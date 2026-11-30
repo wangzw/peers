@@ -186,6 +186,87 @@ func TestREQBrokerConfig041_SystemInstallScript(t *testing.T) {
 	})
 }
 
+// TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory checks that a
+// system install into a binary directory an ordinary account owns and its group
+// can write succeeds when the script re-execs through sudo, and leaves that
+// directory's owner and mode unchanged.
+func TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	assertInstallImageHasNoFish(t)
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	removePreinstalledSystemBinary(t)
+	configureInstallSudo(t)
+
+	dir := filepath.Dir(installSystemPrefix)
+	mustRun(t, "root", nil, "chown", "2100:2100", dir)
+	mustRun(t, "root", nil, "chmod", "0775", dir)
+
+	// Running the script as the ordinary account makes it re-exec through sudo
+	// itself, the path the default install takes.
+	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--system")
+	if res.ExitCode != 0 {
+		t.Fatalf("sh ./install.sh --system as %s: exit %d\nstdout: %s\nstderr: %s",
+			installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+
+	assertSystemInstall(t)
+	assertInstallMCPAdd(t, 1, installSystemPrefix, installUID, installHome)
+
+	uid, gid, mode := fileOwnerAndMode(t, dir)
+	if uid != installUID || gid != installUID {
+		t.Errorf("%s owner = %d:%d, want %d:%d; the install changed the directory's owner",
+			dir, uid, gid, installUID, installUID)
+	}
+	if mode != 0o775 {
+		t.Errorf("%s mode = %#o, want 0775; the install changed the directory's mode", dir, mode)
+	}
+}
+
+// TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory checks that a
+// system install creates a missing binary directory owned by root with mode
+// 0755.
+func TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	assertInstallImageHasNoFish(t)
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	removePreinstalledSystemBinary(t)
+	configureInstallSudo(t)
+
+	// The fake claude lives in this directory; --no-mcp keeps the install from
+	// needing it after the removal.
+	dir := filepath.Dir(installSystemPrefix)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("removing %s: %v", dir, err)
+	}
+
+	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--system", "--no-mcp")
+	if res.ExitCode != 0 {
+		t.Fatalf("sh ./install.sh --system --no-mcp as %s: exit %d\nstdout: %s\nstderr: %s",
+			installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+
+	uid, gid, mode := fileOwnerAndMode(t, dir)
+	if uid != 0 || gid != 0 {
+		t.Errorf("%s owner = %d:%d, want 0:0", dir, uid, gid)
+	}
+	if mode != 0o755 {
+		t.Errorf("%s mode = %#o, want 0755", dir, mode)
+	}
+	assertSystemInstall(t)
+}
+
 // TestREQBrokerConfig041_SystemInstallSkipsForeignCompletionDirectory checks that
 // a system install leaves a completion directory owned by another account alone,
 // warns with the manual command, and still succeeds.

@@ -191,39 +191,47 @@ func TestServiceInstall(t *testing.T) {
 		}
 	})
 
-	t.Run("--system refuses a binary another account owns", func(t *testing.T) {
+	t.Run("--system accepts a binary another account owns", func(t *testing.T) {
 		dir := tempDirOutsideTmp(t)
+		if err := os.Chown(dir, 2000, 2000); err != nil {
+			t.Fatalf("chown %s to other: %v", dir, err)
+		}
+		if err := os.Chmod(dir, 0o775); err != nil {
+			t.Fatalf("chmod %s: %v", dir, err)
+		}
 		dst := filepath.Join(dir, "peers")
 		copyBinary(t, dst)
 		if err := os.Chown(dst, 2000, 2000); err != nil {
 			t.Fatalf("chown %s to other: %v", dst, err)
 		}
+		t.Cleanup(func() { removeSystemService(t) })
 
 		res := runCommandAs(t, "root", dst, "service", "install", "--system")
-		if res.ExitCode == 0 {
-			t.Fatalf("service install --system accepted a binary owned by another account")
+		if res.ExitCode != 0 {
+			t.Fatalf("service install --system refused a binary another account owns: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if !strings.Contains(res.Stderr, "not root") {
-			t.Errorf("refusing a non-root binary = exit %d, stderr %q, want it to name the owner",
-				res.ExitCode, strings.TrimSpace(res.Stderr))
+		if content := readFile(t, systemUnitPath); !strings.Contains(content, "ExecStart="+dst+" service run --system") {
+			t.Errorf("the installed unit does not name the binary:\n%s", content)
 		}
 	})
 
-	t.Run("--system refuses a group-writable binary", func(t *testing.T) {
+	t.Run("--system accepts a group-writable binary", func(t *testing.T) {
 		dir := tempDirOutsideTmp(t)
 		dst := filepath.Join(dir, "peers")
 		copyBinary(t, dst)
 		if err := os.Chmod(dst, 0o775); err != nil {
 			t.Fatalf("chmod %s: %v", dst, err)
 		}
+		t.Cleanup(func() { removeSystemService(t) })
 
 		res := runCommandAs(t, "root", dst, "service", "install", "--system")
-		if res.ExitCode == 0 {
-			t.Fatalf("service install --system accepted a group-writable binary")
+		if res.ExitCode != 0 {
+			t.Fatalf("service install --system refused a group-writable binary: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if !strings.Contains(res.Stderr, "writable by group or others") {
-			t.Errorf("refusing a group-writable binary = exit %d, stderr %q, want a writability reason",
-				res.ExitCode, strings.TrimSpace(res.Stderr))
+		if content := readFile(t, systemUnitPath); !strings.Contains(content, "ExecStart="+dst+" service run --system") {
+			t.Errorf("the installed unit does not name the binary:\n%s", content)
 		}
 	})
 }
@@ -453,6 +461,16 @@ func installSystemService(t *testing.T) syscontainer.Result {
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	return res
+}
+
+// removeSystemService removes the system service so a later subtest sees none.
+func removeSystemService(t *testing.T) {
+	t.Helper()
+	res := runCommandAs(t, "root", releaseBinary, "service", "remove", "--system")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers service remove --system: exit %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
 }
 
 func runCommandAs(t *testing.T, account, name string, args ...string) syscontainer.Result {

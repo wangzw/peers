@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	// installedBinary is the root-owned copy of the product the tests run: the
-	// system installation refuses a binary outside a root-owned directory.
+	// installedBinary is the root-owned copy of the product the tests run.
 	installedBinary  = "/usr/local/libexec/peers-test"
 	e2eBinary        = "/usr/local/libexec/peers-e2e"
 	serviceLabel     = "io.github.wangzw.peers"
