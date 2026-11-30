@@ -35,7 +35,7 @@ The unit or plist runs `peers service run --user --allow-degraded` as that accou
 
 The system installation runs as root and makes the Broker start at boot. Answering y to the install command's level question installs the binary and the service in one step, and so does running it as root; [Install `peers`]({{< relref "install.md" >}}) covers the question. The steps below do the two parts by hand. The script also asks whether to add the account that ran the install to the admin group. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group, the answer and the options that control the question.
 
-The binary must be in a directory that root owns and that group and others cannot write, such as `/usr/local/bin`. The service starts the binary as root, so an ordinary account that can modify the binary or one of its parent directories could take over the service:
+The service starts the binary as root, so install it owned by root and not writable by group or others, as below. The install does not check the binary or its directories for owner or write permission: an account that can write the binary or one of its directories can replace it and have it run as root at the next start. On Linux every account the system Broker serves must also be able to execute the binary and enter each directory above it. Use a directory that only administrators can write and every account can enter, such as `/usr/local/bin`:
 
 ```sh
 VERSION={{< release >}}
@@ -43,9 +43,7 @@ sudo install -o root -g 0 -m 0755 peers-${VERSION}/peers /usr/local/bin/peers
 sudo /usr/local/bin/peers service install --system
 ```
 
-On an Intel Mac with Homebrew, `/usr/local/bin` belongs to the ordinary user, so the installation is refused; choose a root-owned directory that group and others cannot write instead.
-
-The install checks the binary and every directory above it, then starts the Broker immediately.
+The install resolves symbolic links in the binary's path, writes the real path into the service definition and refuses a binary inside the temporary directory, then starts the Broker immediately.
 
 On Linux the command writes `/etc/systemd/system/peers.service`, enables it and starts it. On macOS it writes and loads `/Library/LaunchDaemons/io.github.wangzw.peers.plist`. A system install also generates the configuration file at `/etc/peers/config.yaml` from the system template if it does not exist, owned by root, with group `peers` and mode `0660`; an existing file is left unchanged, and the install prints the command to assign it to the group. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group.
 

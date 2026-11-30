@@ -84,8 +84,6 @@ install.sh: warning: skipped the man page <page>: <reason>; install it with: ins
 
 用户级安装写入自己的目录，不做这项检查。
 
-二进制所在的目录另行检查：从二进制所在目录一直到 `/`，每一级都必须属主为 root、组与其他人都不可写，并且其他账户可以进入；任何一级不合格，安装都会失败，以退出码 1 结束，例如输出 `install.sh: system install: <dir> is not owned by root; pass --prefix with a root-owned directory such as /usr/local/bin`。
-
 ## 日志
 
 Broker 把运行日志写到标准错误，把审计日志写到上面的审计文件。

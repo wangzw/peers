@@ -9,7 +9,7 @@ description: "按系统级或用户级安装 peers，可用安装脚本、发布
 
 ## 选择安装级别
 
-一条命令安装与发布包里的 `sh ./install.sh` 两种级别都能装。以 root 运行时，脚本不经询问直接装系统级。其他账户在终端里运行、又没有给出指定级别的选项时，会看到询问 `Install for every account on this host? [y/N]`：回答 y 经 `sudo` 安装为系统级，其他回答装成本账户的用户级。没有终端时，非 root 账户装用户级。主机上已有系统级服务时，询问改为 `Upgrade the system installation? [Y/n]`：直接回车或回答 y 升级系统级安装，回答 n 时主机不做任何改动，以退出码 0 结束，并输出 `install.sh: the system installation was left unchanged.`。`--system` 与 `--user` 跳过询问；同时给出两个是用法错误，以 root 给出 `--user` 会被拒绝并提示去掉它。回答 y 之后 `sudo` 不可用时，脚本失败，并给出 `a system install needs sudo, which was not found; install sudo, or pass --user for a user install`。
+一条命令安装与发布包里的 `sh ./install.sh` 两种级别都能装。以 root 运行时，脚本不经询问直接装系统级。其他账户在终端里运行、又没有给出指定级别的选项时，会看到询问 `Install for every account on this host? [y/N]`：回答 y 经 `sudo` 安装为系统级，其他回答装成本账户的用户级。没有终端时，非 root 账户装用户级。主机上已有系统级服务时，询问改为 `Upgrade the system installation? [Y/n]`：直接回车或回答 y 升级系统级安装，回答 n 时主机不做任何改动，以退出码 0 结束，并输出 `install.sh: the system installation was left unchanged.`。`--system` 与 `--user` 跳过询问；同时给出两个是用法错误，以 root 给出 `--user` 会被拒绝并提示去掉它。回答 y 之后 `sudo` 不可用时，脚本失败，并给出 `a system install needs sudo, which was not found; install sudo, or pass --user for a user install`。经 `sudo` 安装失败时，脚本输出 `install.sh: the system installation did not complete.` 与 `Fix the error above and run the script again.`；`sudo` 没有运行安装程序时，例如密码输错，输出 `install.sh: the system installation did not complete: sudo did not run the installer.` 与 `Fix the problem sudo reported above, or pass --user for a user install.`。两者都以退出码 1 结束。
 
 ## 用一条命令安装
 
@@ -106,7 +106,7 @@ sh ./install.sh
 
 macOS 上，脚本自己清除二进制上的隔离属性，所以用浏览器下载也不需要额外步骤。用户级安装目录不在 `PATH` 上时，脚本会提示；把它加入 `PATH` 才能按名字运行 `peers`。macOS 上的用户级服务需要图形登录会话；没有图形会话的主机改用系统级安装或 `--no-service`。
 
-系统级安装要求二进制所在目录及其每一级上级目录属主为 root，组与其他人都不可写。装了 Homebrew 的 Intel Mac 上，`/usr/local/bin` 属于你的账户，安装会被拒绝；先用 `sudo mkdir -p <dir>` 建一个 root 所有的目录，再用 `--prefix` 指定它。
+系统级安装把二进制装成 root 所有、权限 `0755`，二进制所在目录不存在时，会连同缺失的上级目录一起创建。它不检查二进制所在目录及其上级目录归谁所有：能写其中某一级的账户可以替换二进制，系统级 Broker 下次启动时会以 root 运行被替换的文件。请选择只有管理员可写的 `--prefix`。
 
 ## 补全与 man 页
 
@@ -129,8 +129,6 @@ install.sh: warning: skipped the man page <page>: <reason>; install it with: ins
 ```
 
 用户级安装写入自己的目录，不做这项检查。
-
-二进制所在的目录另行检查：从二进制所在目录一直到 `/`，每一级都必须属主为 root、组与其他人都不可写，并且其他账户可以进入；任何一级不合格，安装都会失败，以退出码 1 结束，例如输出 `install.sh: system install: <dir> is not owned by root; pass --prefix with a root-owned directory such as /usr/local/bin`。
 
 ## 安装输出
 

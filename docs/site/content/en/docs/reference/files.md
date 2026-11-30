@@ -84,8 +84,6 @@ install.sh: warning: skipped the man page <page>: <reason>; install it with: ins
 
 A user installation writes into its own directories without this check.
 
-The binary's own directory is checked separately. Every directory from the binary's directory up to `/` must be owned by root, not writable by group or others and searchable by others; a directory that fails stops the install with exit code 1, for example with `install.sh: system install: <dir> is not owned by root; pass --prefix with a root-owned directory such as /usr/local/bin`.
-
 ## Logs
 
 The Broker writes its run log to standard error and the audit log to the audit file above.

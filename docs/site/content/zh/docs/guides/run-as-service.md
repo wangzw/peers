@@ -35,7 +35,7 @@ peers service install
 
 系统级安装以 root 运行，让 Broker 在开机时启动。对安装命令的级别询问回答 y，或者以 root 运行，就能一步装好二进制与服务；这个询问见[安装 peers]({{< relref "install.md" >}})。下面的步骤则手动完成这两部分。脚本还会询问是否把执行安装的账户加入管理组。[管理组]({{< relref "management-permissions.md" >}}#管理组)介绍这个组、对这个询问的回答，以及控制这个询问的选项。
 
-二进制必须放在 root 拥有、且组和其他人不可写的目录里，例如 `/usr/local/bin`。服务以 root 身份运行这个二进制，能改动它或其上级目录的普通账户可能借此接管服务：
+服务以 root 身份运行这个二进制，所以按下例把它装成 root 所有、组和其他人不可写。安装不检查二进制及其目录的属主或写权限：能写这个二进制或它某个目录的账户可以替换它，让它在下次启动时以 root 运行。在 Linux 上，系统 Broker 服务的每个账户还必须能执行这个二进制、能进入它上面的每一级目录。请使用只有管理员可写、所有账户都能进入的目录，例如 `/usr/local/bin`：
 
 ```sh
 VERSION={{< release >}}
@@ -43,9 +43,7 @@ sudo install -o root -g 0 -m 0755 peers-${VERSION}/peers /usr/local/bin/peers
 sudo /usr/local/bin/peers service install --system
 ```
 
-Intel Mac 上用 Homebrew 时，`/usr/local/bin` 属于普通用户，安装会被拒绝；改选一个 root 拥有、组和其他人不可写的目录。
-
-安装会检查二进制以及它上面的每一层目录，然后立即启动 Broker。
+安装会解析二进制路径里的符号链接，把真实路径写进服务定义，并拒绝位于临时目录里的二进制，然后立即启动 Broker。
 
 在 Linux 上，命令写入 `/etc/systemd/system/peers.service`，启用并启动它；在 macOS 上写入并加载 `/Library/LaunchDaemons/io.github.wangzw.peers.plist`。系统级安装还会在 `/etc/peers/config.yaml` 不存在时，用系统级模板生成它，属主为 root，属组为 `peers`，权限 `0660`；已存在的文件不改动，安装会打印把已有文件交给该组的命令。[管理组]({{< relref "management-permissions.md" >}}#管理组)介绍这个组。
 

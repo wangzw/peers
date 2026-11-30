@@ -191,7 +191,7 @@ Before it writes or enables the service, the install checks the listen address i
 
 The service definition starts the Broker with `service run --system` or `service run --user`, and always passes `--allow-degraded`. When the Broker runs degraded after the service is registered, the install keeps the service installed and running, prints the reason and the fix command and exits with code 3. `peers service start` and `peers service restart` exit with code 3 in the same situation.
 
-On Linux the command uses systemd and runs `systemctl daemon-reload`, `systemctl enable` and `systemctl restart`. On macOS it writes and loads a launchd job. A `--system` install additionally requires the executable and every directory above it to be root-owned, not writable by group or others and searchable by other accounts, and the executable to be executable by other accounts. An executable under the temporary directory is refused. On an Intel Mac with Homebrew, `/usr/local/bin` belongs to the ordinary user, so choose a root-owned directory that group and others cannot write instead.
+On Linux the command uses systemd and runs `systemctl daemon-reload`, `systemctl enable` and `systemctl restart`. On macOS it writes and loads a launchd job. A `--system` install resolves symbolic links in the executable's path and writes the real path into the service definition; it does not check the owner or permissions of the executable or of its directories. An executable under the temporary directory is refused.
 
 The service files and paths are listed under [Files and paths]({{< relref "docs/reference/files" >}}); [Guides]({{< relref "docs/guides" >}}) covers installing and running the service.
 

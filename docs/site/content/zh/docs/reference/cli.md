@@ -191,7 +191,7 @@ peers service install [flags]
 
 服务定义以 `service run --system` 或 `service run --user` 启动 Broker，并且总会带上 `--allow-degraded`。服务注册之后 Broker 进入降级运行时，安装会保留已安装并在运行的服务，输出故障原因与修复命令，并以退出码 3 结束。`peers service start` 与 `peers service restart` 遇到同样情况也以退出码 3 结束。
 
-在 Linux 上，命令使用 systemd，执行 `systemctl daemon-reload`、`systemctl enable` 和 `systemctl restart`。在 macOS 上写入并加载 launchd 作业。`--system` 还要求可执行文件及其上每一级目录属于 root、组和其他人不可写，各级目录对其他账户可进入，并且可执行文件对其他账户可执行。位于临时目录下的可执行文件会被拒绝。Intel Mac 上用 Homebrew 时，`/usr/local/bin` 属于普通用户，要改选一个 root 拥有、组和其他人不可写的目录。
+在 Linux 上，命令使用 systemd，执行 `systemctl daemon-reload`、`systemctl enable` 和 `systemctl restart`。在 macOS 上写入并加载 launchd 作业。`--system` 安装会解析可执行文件路径里的符号链接，把真实路径写进服务定义；它不检查可执行文件及其目录的属主或权限。位于临时目录下的可执行文件会被拒绝。
 
 [文件与路径]({{< relref "docs/reference/files" >}})列出服务的文件和位置，[使用指南]({{< relref "docs/guides" >}})介绍怎样安装和运行服务。
 

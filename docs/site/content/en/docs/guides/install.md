@@ -9,7 +9,7 @@ This guide covers the install level, installing a particular version, installing
 
 ## Choose the install level
 
-The one-command installation and the release archive's `sh ./install.sh` install either level. Run as root, the script installs the system service without asking. Any other account with a terminal and no option that names the level is asked `Install for every account on this host? [y/N]`: `y` installs the system service through `sudo`, and any other answer installs for that account. Without a terminal, a non-root account gets a user installation. When the host already has the system service, the question becomes `Upgrade the system installation? [Y/n]`: pressing Enter or answering y upgrades the system installation, and answering n leaves the host unchanged, exits with code 0 and prints `install.sh: the system installation was left unchanged.` `--system` and `--user` skip the question; giving both is a usage error, and `--user` as root is refused with a message to drop it. If `sudo` is not available after a `y` answer, the script fails with `a system install needs sudo, which was not found; install sudo, or pass --user for a user install`.
+The one-command installation and the release archive's `sh ./install.sh` install either level. Run as root, the script installs the system service without asking. Any other account with a terminal and no option that names the level is asked `Install for every account on this host? [y/N]`: `y` installs the system service through `sudo`, and any other answer installs for that account. Without a terminal, a non-root account gets a user installation. When the host already has the system service, the question becomes `Upgrade the system installation? [Y/n]`: pressing Enter or answering y upgrades the system installation, and answering n leaves the host unchanged, exits with code 0 and prints `install.sh: the system installation was left unchanged.` `--system` and `--user` skip the question; giving both is a usage error, and `--user` as root is refused with a message to drop it. If `sudo` is not available after a `y` answer, the script fails with `a system install needs sudo, which was not found; install sudo, or pass --user for a user install`. When the installation fails under `sudo`, the script prints `install.sh: the system installation did not complete.` and `Fix the error above and run the script again.`; when `sudo` does not run the installer, for example after a wrong password, it prints `install.sh: the system installation did not complete: sudo did not run the installer.` and `Fix the problem sudo reported above, or pass --user for a user install.` Both exit with code 1.
 
 ## Install with one command
 
@@ -106,7 +106,7 @@ If the configuration file for the level does not exist, `service install` create
 
 On macOS, the script clears the quarantine attribute from the binary itself, so a browser download needs no extra step. If the user installation directory is not on `PATH`, the script says so; add it to `PATH` to run `peers` by name. The user service on macOS needs a graphical login session; on a host without one, install the system service or use `--no-service`.
 
-The system installation requires the binary's directory and every directory above it to be owned by root and not writable by group or others. On an Intel Mac with Homebrew, `/usr/local/bin` belongs to your account, so the installation is refused; create a root-owned directory with `sudo mkdir -p <dir>` and pass it with `--prefix` instead.
+The system installation installs the binary owned by root with mode `0755`, and creates the binary's directory, with any missing parent, when it does not exist. It does not check who owns the binary's directory or the directories above it: an account that can write one of them can replace the binary, and the system Broker runs the replacement as root at its next start. Choose a `--prefix` that only administrators can write.
 
 ## Shell completions and man pages
 
@@ -129,8 +129,6 @@ install.sh: warning: skipped the man page <page>: <reason>; install it with: ins
 ```
 
 A user installation writes into its own directories without this check.
-
-The binary's own directory is checked separately. Every directory from the binary's directory up to `/` must be owned by root, not writable by group or others and searchable by others; a directory that fails stops the install with exit code 1, for example with `install.sh: system install: <dir> is not owned by root; pass --prefix with a root-owned directory such as /usr/local/bin`.
 
 ## Installation output
 
