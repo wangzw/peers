@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/broker/service"
 )
 
 // installScriptPath is the script under test, relative to this package.
@@ -105,6 +107,7 @@ func newFixture(t *testing.T) *fixture {
 	writeExecutable(t, filepath.Join(f.fakes, "id"), strings.ReplaceAll(fakeID, "@REAL_ID@", shellQuote(realID)))
 	writeExecutable(t, filepath.Join(f.fakes, "uname"), strings.ReplaceAll(fakeUname, "@REAL_UNAME@", shellQuote(realUname)))
 	writeExecutable(t, filepath.Join(f.fakes, "xattr"), fakeXattr)
+	writeExecutable(t, filepath.Join(f.fakes, "plutil"), fakePlutil)
 	writeExecutable(t, filepath.Join(f.fakes, "install"), strings.ReplaceAll(fakeInstall, "@REAL_INSTALL@", shellQuote(realInstall)))
 	writeExecutable(t, filepath.Join(f.fakes, "sudo"), fakeSudo)
 	writeExecutable(t, filepath.Join(f.fakes, "usermod"), fakeUsermod)
@@ -380,6 +383,19 @@ func (f *fixture) resolvedArchive(t *testing.T) string {
 	resolved, err := filepath.EvalSymlinks(f.archive)
 	if err != nil {
 		t.Fatalf("resolving %s: %v", f.archive, err)
+	}
+	return resolved
+}
+
+// resolvedBase returns the fixture base after the same symlink resolution the
+// script applies to a system install directory. A system install resolves the
+// prefix with cd -P, so the confinement check must compare against the
+// resolved spelling.
+func (f *fixture) resolvedBase(t *testing.T) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(f.base)
+	if err != nil {
+		t.Fatalf("resolving %s: %v", f.base, err)
 	}
 	return resolved
 }
@@ -2826,6 +2842,614 @@ func TestInstallScriptIgnoresQuarantineFailure(t *testing.T) {
 	}
 }
 
+// writeServiceDefinition writes a service definition and creates its directory.
+func writeServiceDefinition(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("creating %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+}
+
+// userUnitPath is the systemd user unit the script reads for a user install.
+func (f *fixture) userUnitPath() string {
+	return filepath.Join(f.home, ".config", "systemd", "user", "peers.service")
+}
+
+// launchAgentPath is the launchd agent the script reads for a user install.
+func (f *fixture) launchAgentPath() string {
+	return filepath.Join(f.home, "Library", "LaunchAgents", "io.github.wangzw.peers.plist")
+}
+
+// mustHaveDefinitionWarning fails unless stderr holds a line that starts with
+// "install.sh: warning:" and names the definition file.
+func mustHaveDefinitionWarning(t *testing.T, stderr, path string) {
+	t.Helper()
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(line, "install.sh: warning:") && strings.Contains(line, path) {
+			return
+		}
+	}
+	t.Errorf("stderr has no install.sh warning naming %s:\n%s", path, stderr)
+}
+
+// mustHaveNoDefinitionWarning fails when the script warned about a definition.
+func mustHaveNoDefinitionWarning(t *testing.T, stderr string) {
+	t.Helper()
+	if strings.Contains(stderr, "install.sh: warning:") {
+		t.Errorf("stderr has an unexpected warning:\n%s", stderr)
+	}
+}
+
+// newServiceDirectory creates the directory a service definition will name and
+// returns the directory and the binary path in it.
+func (f *fixture) newServiceDirectory(t *testing.T, name string) (dir, binary string) {
+	t.Helper()
+	dir = filepath.Join(f.base, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", dir, err)
+	}
+	return dir, filepath.Join(dir, "peers")
+}
+
+// TestInstallScriptSystemKeepsServiceDirectory covers a system install without
+// --prefix when the installed system service definition runs a binary outside
+// the default directory.
+func TestInstallScriptSystemKeepsServiceDirectory(t *testing.T) {
+	t.Run("linux unit", func(t *testing.T) {
+		f := newFixture(t)
+		dir, binary := f.newServiceDirectory(t, "opt-bin")
+		unit, err := service.SystemdSystemUnit(binary)
+		if err != nil {
+			t.Fatalf("building the system unit: %v", err)
+		}
+		definition := filepath.Join(f.base, "system", "peers.service")
+		writeServiceDefinition(t, definition, unit)
+
+		env := f.systemInstallEnv("")
+		env["FAKE_UNAME"] = "Linux"
+		env["FAKE_INSTALL_CONFINE"] = f.resolvedBase(t)
+		env["PEERS_INSTALL_SYSTEM_DEFINITION"] = definition
+		stdout, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+			t.Errorf("the binary is not in the service's directory: %v", err)
+		}
+		mustHaveNoDefinitionWarning(t, stderr)
+		for _, line := range readLines(t, f.installLog) {
+			mustNotContain(t, "install log", line, "/usr/local/bin")
+		}
+	})
+
+	t.Run("darwin plist", func(t *testing.T) {
+		f := newFixture(t)
+		dir, binary := f.newServiceDirectory(t, "opt-bin")
+		plist, err := service.LaunchDaemonPlist(binary)
+		if err != nil {
+			t.Fatalf("building the system plist: %v", err)
+		}
+		definition := filepath.Join(f.base, "LaunchDaemons", "io.github.wangzw.peers.plist")
+		writeServiceDefinition(t, definition, plist)
+
+		env := f.systemInstallEnv("")
+		env["FAKE_UNAME"] = "Darwin"
+		env["FAKE_INSTALL_CONFINE"] = f.resolvedBase(t)
+		env["PEERS_INSTALL_SYSTEM_DEFINITION"] = definition
+		stdout, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+			t.Errorf("the binary is not in the service's directory: %v", err)
+		}
+		mustHaveNoDefinitionWarning(t, stderr)
+		for _, line := range readLines(t, f.installLog) {
+			mustNotContain(t, "install log", line, "/usr/local/bin")
+		}
+	})
+}
+
+// TestInstallScriptUserKeepsServiceDirectory covers a user install without
+// --prefix when the installed user service definition runs a binary outside the
+// default directory.
+func TestInstallScriptUserKeepsServiceDirectory(t *testing.T) {
+	t.Run("linux unit", func(t *testing.T) {
+		f := newFixture(t)
+		dir, binary := f.newServiceDirectory(t, "opt-bin")
+		unit, err := service.SystemdUserUnit(binary)
+		if err != nil {
+			t.Fatalf("building the user unit: %v", err)
+		}
+		writeServiceDefinition(t, f.userUnitPath(), unit)
+
+		stdout, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Linux"},
+			"--user", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+			t.Errorf("the binary is not in the service's directory: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(f.home, ".local", "bin", "peers")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the default directory was used as well: %v", err)
+		}
+		mustHaveNoDefinitionWarning(t, stderr)
+	})
+
+	t.Run("linux unit under XDG_CONFIG_HOME", func(t *testing.T) {
+		f := newFixture(t)
+		dir, binary := f.newServiceDirectory(t, "opt-bin")
+		unit, err := service.SystemdUserUnit(binary)
+		if err != nil {
+			t.Fatalf("building the user unit: %v", err)
+		}
+		xdg := filepath.Join(f.base, "xdg")
+		writeServiceDefinition(t, filepath.Join(xdg, "systemd", "user", "peers.service"), unit)
+
+		stdout, stderr, code := f.run(
+			map[string]string{"FAKE_UNAME": "Linux", "XDG_CONFIG_HOME": xdg},
+			"--user", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+			t.Errorf("the binary is not in the service's directory: %v", err)
+		}
+		mustHaveNoDefinitionWarning(t, stderr)
+	})
+
+	t.Run("darwin plist", func(t *testing.T) {
+		f := newFixture(t)
+		dir, binary := f.newServiceDirectory(t, "opt-bin")
+		plist, err := service.LaunchAgentPlist(binary,
+			filepath.Join(f.home, "Library", "Logs", "peers", "broker.log"))
+		if err != nil {
+			t.Fatalf("building the user plist: %v", err)
+		}
+		writeServiceDefinition(t, f.launchAgentPath(), plist)
+
+		stdout, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Darwin"},
+			"--user", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+			t.Errorf("the binary is not in the service's directory: %v", err)
+		}
+		mustHaveNoDefinitionWarning(t, stderr)
+	})
+
+	for _, tc := range []struct {
+		name string
+		dir  string
+	}{
+		{"directory with a space", "opt dir"},
+		{"directory with a percent sign", "opt%bin"},
+		{"directory with a dollar sign", "opt$bin"},
+		{"directory with a space and a percent sign", "opt dir%"},
+		{"directory with a backslash", `opt\bin`},
+		{"directory with a double quote", `opt"bin`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			dir, binary := f.newServiceDirectory(t, tc.dir)
+			unit, err := service.SystemdUserUnit(binary)
+			if err != nil {
+				t.Fatalf("building the user unit: %v", err)
+			}
+			writeServiceDefinition(t, f.userUnitPath(), unit)
+
+			stdout, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Linux"},
+				"--user", "--no-service", "--no-mcp")
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+				t.Errorf("the binary is not in the service's directory: %v", err)
+			}
+			mustHaveNoDefinitionWarning(t, stderr)
+		})
+	}
+}
+
+// TestInstallScriptFallsBackToDefaultDirectory covers a definition the script
+// cannot use: it warns, names the definition file and installs into the
+// default directory.
+func TestInstallScriptFallsBackToDefaultDirectory(t *testing.T) {
+	defaultBinary := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		return filepath.Join(f.home, ".local", "bin", "peers")
+	}
+	checkUserFallback := func(t *testing.T, f *fixture, definition, overrides map[string]string) {
+		t.Helper()
+		stdout, stderr, code := f.run(overrides, "--user", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		mustHaveDefinitionWarning(t, stderr, definition["path"])
+		if _, err := os.Stat(defaultBinary(t, f)); err != nil {
+			t.Errorf("the binary is not in the default directory: %v", err)
+		}
+	}
+
+	t.Run("unit without ExecStart", func(t *testing.T) {
+		f := newFixture(t)
+		path := f.userUnitPath()
+		writeServiceDefinition(t, path, "[Unit]\nDescription=peers\n")
+		checkUserFallback(t, f, map[string]string{"path": path},
+			map[string]string{"FAKE_UNAME": "Linux"})
+	})
+
+	t.Run("plutil cannot read the plist", func(t *testing.T) {
+		f := newFixture(t)
+		path := f.launchAgentPath()
+		writeServiceDefinition(t, path, "not a plist\n")
+		checkUserFallback(t, f, map[string]string{"path": path},
+			map[string]string{"FAKE_UNAME": "Darwin", "FAKE_PLUTIL_EXIT": "1"})
+	})
+
+	t.Run("relative binary path", func(t *testing.T) {
+		f := newFixture(t)
+		path := f.userUnitPath()
+		writeServiceDefinition(t, path, "[Service]\nExecStart=bin/peers service run --user\n")
+		checkUserFallback(t, f, map[string]string{"path": path},
+			map[string]string{"FAKE_UNAME": "Linux"})
+	})
+
+	t.Run("missing directory", func(t *testing.T) {
+		f := newFixture(t)
+		unit, err := service.SystemdUserUnit(filepath.Join(f.base, "missing", "peers"))
+		if err != nil {
+			t.Fatalf("building the user unit: %v", err)
+		}
+		path := f.userUnitPath()
+		writeServiceDefinition(t, path, unit)
+		checkUserFallback(t, f, map[string]string{"path": path},
+			map[string]string{"FAKE_UNAME": "Linux"})
+	})
+
+	t.Run("unwritable directory", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can write every directory; the check is the account's own access")
+		}
+		f := newFixture(t)
+		dir, binary := f.newServiceDirectory(t, "read-only")
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatalf("making %s read-only: %v", dir, err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		unit, err := service.SystemdUserUnit(binary)
+		if err != nil {
+			t.Fatalf("building the user unit: %v", err)
+		}
+		path := f.userUnitPath()
+		writeServiceDefinition(t, path, unit)
+		checkUserFallback(t, f, map[string]string{"path": path},
+			map[string]string{"FAKE_UNAME": "Linux"})
+	})
+
+	t.Run("system unit without ExecStart", func(t *testing.T) {
+		if info, err := os.Stat("/usr/local/bin"); err != nil || !info.IsDir() {
+			t.Skip("/usr/local/bin is not a directory on this host")
+		}
+		f := newFixture(t)
+		path := filepath.Join(f.base, "system", "peers.service")
+		writeServiceDefinition(t, path, "[Unit]\nDescription=peers\n")
+
+		env := f.systemInstallEnv("")
+		env["FAKE_UNAME"] = "Linux"
+		env["FAKE_INSTALL_CONFINE"] = f.resolvedBase(t)
+		env["PEERS_INSTALL_SYSTEM_DEFINITION"] = path
+		_, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1 because the confined install refuses /usr/local/bin\nstderr:\n%s", code, stderr)
+		}
+		mustHaveDefinitionWarning(t, stderr, path)
+		mustContain(t, "stderr", stderr, "cannot install the binary to /usr/local/bin")
+		mustContain(t, "install log", strings.Join(readLines(t, f.installLog), "\n"), "/usr/local/bin/peers")
+	})
+}
+
+// TestInstallScriptPrefixWinsOverServiceDefinition checks that an explicit
+// --prefix is used even when the installed service runs a binary elsewhere,
+// without a warning.
+func TestInstallScriptPrefixWinsOverServiceDefinition(t *testing.T) {
+	f := newFixture(t)
+	defDir, binary := f.newServiceDirectory(t, "service-bin")
+	unit, err := service.SystemdUserUnit(binary)
+	if err != nil {
+		t.Fatalf("building the user unit: %v", err)
+	}
+	writeServiceDefinition(t, f.userUnitPath(), unit)
+
+	given := filepath.Join(f.base, "given-bin")
+	stdout, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Linux"},
+		"--user", "--prefix", given, "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(given, "peers")); err != nil {
+		t.Errorf("the binary is not in the --prefix directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(defDir, "peers")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the service's directory was used although --prefix was given: %v", err)
+	}
+	mustHaveNoDefinitionWarning(t, stderr)
+}
+
+// TestInstallScriptUsesDefaultWithoutServiceDefinition checks that no
+// definition means the default directory with no warning.
+func TestInstallScriptUsesDefaultWithoutServiceDefinition(t *testing.T) {
+	f := newFixture(t)
+	_, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Linux"},
+		"--user", "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(f.home, ".local", "bin", "peers")); err != nil {
+		t.Errorf("the binary is not in the default directory: %v", err)
+	}
+	mustHaveNoDefinitionWarning(t, stderr)
+}
+
+// TestInstallScriptSymlinkedUserInstallKeepsMCPRegistration covers a reinstall
+// without --prefix when the service definition holds the resolved path while
+// the MCP registration and PATH keep a symbolic-link spelling. The script must
+// compare physical locations, not spellings, so it reports neither a different
+// command nor a directory missing from PATH.
+func TestInstallScriptSymlinkedUserInstallKeepsMCPRegistration(t *testing.T) {
+	check := func(t *testing.T, f *fixture, env map[string]string, registered, wantPrefix string) {
+		t.Helper()
+		writeRegistered(t, f.claudeState, registered)
+		stdout, stderr, code := f.run(env, "--user", "--no-service")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		combined := stdout + stderr
+		mustNotContain(t, "output", combined, "already registered with")
+		mustNotContain(t, "output", combined, "is not on PATH")
+		mustContain(t, "stdout", stdout, "MCP:        already registered\n")
+		if _, err := os.Stat(filepath.Join(wantPrefix, "peers")); err != nil {
+			t.Errorf("the binary is not in the definition's directory: %v", err)
+		}
+		if got := countLines(readLines(t, f.claudeLog), "mcp add"); got != 0 {
+			t.Errorf("mcp add calls = %d, want 0; the existing registration must stay", got)
+		}
+	}
+
+	t.Run("home reached through a symbolic link", func(t *testing.T) {
+		f := newFixture(t)
+		realHome := filepath.Join(f.base, "real-home")
+		linkHome := filepath.Join(f.base, "home-link")
+		prefix := filepath.Join(realHome, ".local", "bin")
+		if err := os.MkdirAll(prefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", prefix, err)
+		}
+		if err := os.Symlink(realHome, linkHome); err != nil {
+			t.Fatalf("linking %s: %v", linkHome, err)
+		}
+		unit, err := service.SystemdUserUnit(filepath.Join(prefix, "peers"))
+		if err != nil {
+			t.Fatalf("building the user unit: %v", err)
+		}
+		writeServiceDefinition(t, filepath.Join(linkHome, ".config", "systemd", "user", "peers.service"), unit)
+		env := map[string]string{
+			"HOME":       linkHome,
+			"PATH":       f.fakes + string(os.PathListSeparator) + filepath.Join(linkHome, ".local", "bin") + string(os.PathListSeparator) + systemPath,
+			"FAKE_UNAME": "Linux",
+		}
+		check(t, f, env, filepath.Join(linkHome, ".local", "bin", "peers"), prefix)
+	})
+
+	t.Run("prefix reached through a symbolic link", func(t *testing.T) {
+		f := newFixture(t)
+		realPrefix := filepath.Join(f.base, "real-bin")
+		linkPrefix := filepath.Join(f.base, "link-bin")
+		if err := os.MkdirAll(realPrefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", realPrefix, err)
+		}
+		if err := os.Symlink(realPrefix, linkPrefix); err != nil {
+			t.Fatalf("linking %s: %v", linkPrefix, err)
+		}
+		unit, err := service.SystemdUserUnit(filepath.Join(realPrefix, "peers"))
+		if err != nil {
+			t.Fatalf("building the user unit: %v", err)
+		}
+		writeServiceDefinition(t, f.userUnitPath(), unit)
+		env := map[string]string{
+			"PATH":       f.fakes + string(os.PathListSeparator) + linkPrefix + string(os.PathListSeparator) + systemPath,
+			"FAKE_UNAME": "Linux",
+		}
+		check(t, f, env, filepath.Join(linkPrefix, "peers"), realPrefix)
+	})
+}
+
+// TestInstallScriptReportsRegisteredCommandInAnotherFile covers a registration
+// in the install's own directory but under another file name. The script must
+// not mistake it for this install's binary: it reports the different command,
+// the summary says so, and the registration stays as it is.
+func TestInstallScriptReportsRegisteredCommandInAnotherFile(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(f.base, "install-bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", dir, err)
+	}
+	registered := filepath.Join(dir, "peers-old")
+	writeRegistered(t, f.claudeState, registered)
+
+	stdout, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Linux"},
+		"--user", "--prefix", dir, "--no-service")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+		t.Errorf("the binary is not in the --prefix directory: %v", err)
+	}
+	mustContain(t, "stdout", stdout, "already registered with "+registered)
+	mustContain(t, "stdout", stdout, "MCP:        already registered with a different command")
+	if got := countLines(readLines(t, f.claudeLog), "mcp add"); got != 0 {
+		t.Errorf("mcp add calls = %d, want 0; the existing registration must stay", got)
+	}
+}
+
+// TestInstallScriptIgnoresBinaryOwnedByAnotherAccount covers a user install
+// without --prefix whose service definition runs a binary another account owns
+// in a directory this account can write. The script must warn, name the
+// definition file and install into the default directory without touching that
+// binary.
+func TestInstallScriptIgnoresBinaryOwnedByAnotherAccount(t *testing.T) {
+	f := newFixture(t)
+	_, binary := f.newServiceDirectory(t, "shared-bin")
+	const original = "another account's binary\n"
+	if err := os.WriteFile(binary, []byte(original), 0o755); err != nil {
+		t.Fatalf("writing %s: %v", binary, err)
+	}
+	unit, err := service.SystemdUserUnit(binary)
+	if err != nil {
+		t.Fatalf("building the user unit: %v", err)
+	}
+	writeServiceDefinition(t, f.userUnitPath(), unit)
+
+	// The fake id reports an account different from the owner the fake stat
+	// reports for the binary. A test account cannot create a file another uid
+	// owns, so the owner is simulated.
+	env := map[string]string{
+		"FAKE_UNAME":      "Linux",
+		"FAKE_ID_UID":     "1000",
+		"FAKE_STAT_OWNER": "0",
+	}
+	stdout, stderr, code := f.run(env, "--user", "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	mustHaveDefinitionWarning(t, stderr, f.userUnitPath())
+	if got := readFile(t, binary); got != original {
+		t.Errorf("the binary another account owns was replaced: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.home, ".local", "bin", "peers")); err != nil {
+		t.Errorf("the binary is not in the default directory: %v", err)
+	}
+}
+
+// TestInstallScriptOwnerCheckFallsBackToBSDStat covers the owner check reading
+// an existing binary's owner through the BSD stat form, as on macOS. With the
+// GNU form rejected, the definition's directory must be kept and the script
+// must not warn.
+func TestInstallScriptOwnerCheckFallsBackToBSDStat(t *testing.T) {
+	f := newFixture(t)
+	dir, binary := f.newServiceDirectory(t, "opt-bin")
+	if err := os.WriteFile(binary, []byte("installed binary\n"), 0o755); err != nil {
+		t.Fatalf("writing %s: %v", binary, err)
+	}
+	unit, err := service.SystemdUserUnit(binary)
+	if err != nil {
+		t.Fatalf("building the user unit: %v", err)
+	}
+	writeServiceDefinition(t, f.userUnitPath(), unit)
+
+	env := map[string]string{
+		"FAKE_UNAME":           "Linux",
+		"FAKE_STAT_REJECT_GNU": "1",
+		"FAKE_STAT_OWNER":      strconv.FormatInt(int64(os.Geteuid()), 10),
+	}
+	stdout, stderr, code := f.run(env, "--user", "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+		t.Errorf("the binary is not in the service's directory: %v", err)
+	}
+	mustHaveNoDefinitionWarning(t, stderr)
+}
+
+// TestInstallScriptFallsBackWhenOwnerCannotBeRead covers a definition whose
+// binary exists but whose owner neither stat form can read. The script must
+// warn, naming the definition file and the reason, and install into the
+// default directory.
+func TestInstallScriptFallsBackWhenOwnerCannotBeRead(t *testing.T) {
+	f := newFixture(t)
+	_, binary := f.newServiceDirectory(t, "opt-bin")
+	if err := os.WriteFile(binary, []byte("installed binary\n"), 0o755); err != nil {
+		t.Fatalf("writing %s: %v", binary, err)
+	}
+	unit, err := service.SystemdUserUnit(binary)
+	if err != nil {
+		t.Fatalf("building the user unit: %v", err)
+	}
+	writeServiceDefinition(t, f.userUnitPath(), unit)
+
+	stdout, stderr, code := f.run(map[string]string{
+		"FAKE_UNAME":             "Linux",
+		"FAKE_STAT_REJECT_OWNER": "1",
+	}, "--user", "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	mustHaveDefinitionWarning(t, stderr, f.userUnitPath())
+	mustContain(t, "stderr", stderr, "cannot read the owner")
+	if _, err := os.Stat(filepath.Join(f.home, ".local", "bin", "peers")); err != nil {
+		t.Errorf("the binary is not in the default directory: %v", err)
+	}
+}
+
+// TestInstallScriptUserDefinitionPointingAtArchive covers a definition that
+// runs the archive's own binary. Installing that file onto itself fails, so
+// the script must leave the copy out and finish.
+func TestInstallScriptUserDefinitionPointingAtArchive(t *testing.T) {
+	f := newFixture(t)
+	archiveBinary := filepath.Join(f.resolvedArchive(t), "peers")
+	unit, err := service.SystemdUserUnit(archiveBinary)
+	if err != nil {
+		t.Fatalf("building the user unit: %v", err)
+	}
+	writeServiceDefinition(t, f.userUnitPath(), unit)
+
+	stdout, stderr, code := f.run(map[string]string{
+		"FAKE_UNAME":      "Linux",
+		"FAKE_STAT_OWNER": strconv.FormatInt(int64(os.Geteuid()), 10),
+	}, "--user", "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; a definition that runs the archive's own binary is not an error\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(archiveBinary); err != nil {
+		t.Errorf("the archive binary is missing after the install: %v", err)
+	}
+	mustHaveNoDefinitionWarning(t, stderr)
+}
+
+// TestInstallScriptReadsRealDarwinPlist runs a user install against the real
+// plutil, on a plist written by service.LaunchAgentPlist. Only macOS has
+// plutil, so the test skips elsewhere.
+func TestInstallScriptReadsRealDarwinPlist(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the real plutil exists only on macOS")
+	}
+	f := newFixture(t)
+	if err := os.Remove(filepath.Join(f.fakes, "plutil")); err != nil {
+		t.Fatalf("removing the fake plutil: %v", err)
+	}
+	dir, binary := f.newServiceDirectory(t, "opt-bin")
+	plist, err := service.LaunchAgentPlist(binary,
+		filepath.Join(f.home, "Library", "Logs", "peers", "broker.log"))
+	if err != nil {
+		t.Fatalf("building the user plist: %v", err)
+	}
+	writeServiceDefinition(t, f.launchAgentPath(), plist)
+
+	stdout, stderr, code := f.run(nil, "--user", "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+		t.Errorf("the binary is not in the service's directory: %v", err)
+	}
+	mustHaveNoDefinitionWarning(t, stderr)
+}
+
 func TestInstallScriptHasNoNetworkOperations(t *testing.T) {
 	data, err := os.ReadFile(installScriptPath)
 	if err != nil {
@@ -2930,6 +3554,11 @@ done
 if [ "$gnu" = 1 ] && [ "${FAKE_STAT_REJECT_GNU:-0}" = "1" ]; then
 	exit 1
 fi
+# FAKE_STAT_REJECT_OWNER fails both the GNU and the BSD owner read, so a test
+# can reach the fallback for a binary whose owner cannot be read.
+if [ "$format" = "%u" ] && [ "${FAKE_STAT_REJECT_OWNER:-0}" = "1" ]; then
+	exit 1
+fi
 # A bare path asks only whether the path exists. FAKE_STAT_PRESENT_PATH makes the
 # platform's system service definition answer yes, so the level prompt can take
 # its upgrade branch without touching the real system directories.
@@ -2947,6 +3576,33 @@ case $format in
 %a|%Lp) printf '%s\n' "$mode" ;;
 *) exit 1 ;;
 esac
+`
+
+// fakePlutil prints the first ProgramArguments item of a launchd plist. It
+// accepts only the invocation the installer makes, -extract
+// ProgramArguments.0 raw -o - <file>, and exits non-zero for any other, so a
+// wrong call fails here instead of only on a macOS host with the real plutil.
+// FAKE_PLUTIL_EXIT stands for a plist the property list tool cannot read.
+const fakePlutil = `#!/bin/sh
+if [ "${FAKE_PLUTIL_EXIT:-0}" != "0" ]; then
+	printf 'ProgramArguments: no such key\n' >&2
+	exit "$FAKE_PLUTIL_EXIT"
+fi
+if [ "$#" -ne 6 ] || [ "$1" != "-extract" ] || [ "$2" != "ProgramArguments.0" ] || [ "$3" != "raw" ] || [ "$4" != "-o" ] || [ "$5" != "-" ]; then
+	printf 'plutil: unexpected arguments: %s\n' "$*" >&2
+	exit 2
+fi
+file=$6
+awk '
+/<key>ProgramArguments<\/key>/ { found=1; next }
+found && /<string>/ {
+	line=$0
+	sub(/^.*<string>/, "", line)
+	sub(/<\/string>.*$/, "", line)
+	print line
+	exit
+}
+' "$file"
 `
 
 const fakeID = `#!/bin/sh
@@ -3051,6 +3707,16 @@ exit "${FAKE_GROUP_EXIT:-0}"
 
 const fakeInstall = `#!/bin/sh
 printf 'install %s\n' "$*" >> "$FAKE_ORDER_LOG"
+if [ -n "${FAKE_INSTALL_CONFINE:-}" ]; then
+	for arg in "$@"; do dst=$arg; done
+	case $dst in
+	"$FAKE_INSTALL_CONFINE"/*) ;;
+	*)
+		printf 'refused install %s\n' "$*" >> "${FAKE_INSTALL_LOG:-/dev/null}"
+		exit 1
+		;;
+	esac
+fi
 case ${FAKE_INSTALL_COPY:-0} in
 1)
 	printf '%s\n' "$*" >> "$FAKE_INSTALL_LOG"

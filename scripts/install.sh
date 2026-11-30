@@ -19,7 +19,9 @@
 #                   must not be root.
 #   --prefix <dir>  install the binary in <dir> instead of the default:
 #                   $HOME/.local/bin for a user install and
-#                   /usr/local/bin for a system install.
+#                   /usr/local/bin for a system install. Without it, when a
+#                   service of the same level is installed, the binary goes
+#                   into the directory of the binary that service runs.
 #   --no-service    do not install the Broker service.
 #   --no-mcp        do not register the MCP server with Claude Code.
 #   --admin-group <name>
@@ -218,7 +220,9 @@ Install peers from the extracted release archive.
                   must not be root
   --prefix <dir>  install the binary in <dir> instead of $HOME/.local/bin
                   for a user install or /usr/local/bin for a
-                  system install
+                  system install. Without it, when a service of the same
+                  level is installed, the binary goes into the directory of
+                  the binary that service runs.
   --no-service    do not install the Broker service
   --no-mcp        do not register the MCP server with Claude Code
   --admin-group <name>
@@ -511,6 +515,229 @@ if [ "$system" -eq 1 ] && [ "$_current_uid" -ne 0 ]; then
 	esac
 fi
 
+# service_definition_path prints the service definition for the level being
+# installed, at the path service install writes. PEERS_INSTALL_SYSTEM_DEFINITION
+# points the tests at a system definition inside their temporary tree; a real
+# run leaves it unset and reads the real path. It returns 1 when a user
+# definition path cannot be built because neither XDG_CONFIG_HOME nor HOME is
+# set.
+service_definition_path() {
+	if [ "$system" -eq 1 ]; then
+		if [ -n "${PEERS_INSTALL_SYSTEM_DEFINITION:-}" ]; then
+			printf '%s\n' "$PEERS_INSTALL_SYSTEM_DEFINITION"
+			return 0
+		fi
+		case $_os in
+			Darwin) printf '%s\n' /Library/LaunchDaemons/io.github.wangzw.peers.plist ;;
+			*) printf '%s\n' /etc/systemd/system/peers.service ;;
+		esac
+		return 0
+	fi
+	if [ "$_os" = "Darwin" ]; then
+		if [ -z "${HOME:-}" ]; then
+			return 1
+		fi
+		printf '%s\n' "$HOME/Library/LaunchAgents/io.github.wangzw.peers.plist"
+		return 0
+	fi
+	_config_home=
+	if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+		case $XDG_CONFIG_HOME in
+			/*) _config_home=$XDG_CONFIG_HOME ;;
+		esac
+	fi
+	if [ -z "$_config_home" ]; then
+		if [ -z "${HOME:-}" ]; then
+			return 1
+		fi
+		_config_home=$HOME/.config
+	fi
+	printf '%s\n' "$_config_home/systemd/user/peers.service"
+}
+
+# systemd_first_field prints the first field of a systemd ExecStart value the
+# way systemd reads it: double quotes group, a backslash escapes the next
+# character or stands for itself at the end, and unquoted whitespace separates
+# fields. It returns 1 when the value holds no field.
+systemd_first_field() {
+	_field_rest=$1
+	_field_out=
+	_field_quoted=0
+	_field_started=0
+	while [ -n "$_field_rest" ]; do
+		_field_char=${_field_rest%"${_field_rest#?}"}
+		_field_rest=${_field_rest#?}
+		case $_field_char in
+			\\)
+				if [ -n "$_field_rest" ]; then
+					_field_char=${_field_rest%"${_field_rest#?}"}
+					_field_rest=${_field_rest#?}
+					case $_field_char in
+						# A control character cannot appear in an installed
+						# path; a hand-written unit may spell a space as \s
+						# and a tab as \t.
+						n) _field_char=$(printf '\nx'); _field_char=${_field_char%x} ;;
+						t) _field_char='	' ;;
+						r) _field_char=$(printf '\rx'); _field_char=${_field_char%x} ;;
+						s) _field_char=' ' ;;
+					esac
+				fi
+				_field_out="$_field_out$_field_char"
+				_field_started=1
+				;;
+			'"')
+				if [ "$_field_quoted" -eq 1 ]; then
+					_field_quoted=0
+				else
+					_field_quoted=1
+				fi
+				_field_started=1
+				;;
+			' '|'	')
+				if [ "$_field_quoted" -eq 1 ]; then
+					_field_out="$_field_out$_field_char"
+				elif [ "$_field_started" -eq 1 ]; then
+					break
+				fi
+				;;
+			*)
+				_field_out="$_field_out$_field_char"
+				_field_started=1
+				;;
+		esac
+	done
+	if [ "$_field_started" -eq 0 ]; then
+		return 1
+	fi
+	printf '%s\n' "$_field_out"
+}
+
+# systemd_definition_binary prints the program a systemd unit runs: the first
+# field of its ExecStart line, decoded from the forms service install writes,
+# which double % and $. It returns 1 when the unit cannot be read or has no
+# ExecStart line.
+systemd_definition_binary() {
+	if [ ! -r "$1" ]; then
+		return 1
+	fi
+	_unit_found=0
+	_unit_line=
+	while IFS= read -r _unit_line || [ -n "$_unit_line" ]; do
+		_unit_trimmed=$(printf '%s\n' "$_unit_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+		case $_unit_trimmed in
+			ExecStart=*)
+				_unit_value=${_unit_trimmed#ExecStart=}
+				_unit_found=1
+				break
+				;;
+		esac
+	done < "$1"
+	if [ "$_unit_found" -eq 0 ]; then
+		return 1
+	fi
+	_unit_value=$(printf '%s\n' "$_unit_value" | sed 's/^[[:space:]]*//')
+	# systemd allows a run of prefix characters with special meanings.
+	while :; do
+		case $_unit_value in
+			[-@+!:]*) _unit_value=${_unit_value#?} ;;
+			*) break ;;
+		esac
+	done
+	if ! _unit_field=$(systemd_first_field "$_unit_value"); then
+		return 1
+	fi
+	printf '%s\n' "$_unit_field" | sed 's/%%/%/g; s/\$\$/$/g'
+}
+
+# service_binary_directory sets _definition_directory to the directory of the
+# binary the service definition at $1 runs. It returns 1 with
+# _definition_problem set when the definition cannot be read, names no absolute
+# path, or names a directory that does not exist or, for a user installation,
+# that this account cannot write or a binary another account owns.
+service_binary_directory() {
+	_definition_file=$1
+	if [ "$_os" = "Darwin" ]; then
+		if ! _definition_binary=$(plutil -extract ProgramArguments.0 raw -o - "$_definition_file" 2>/dev/null); then
+			_definition_problem="the definition cannot be read"
+			return 1
+		fi
+	elif ! _definition_binary=$(systemd_definition_binary "$_definition_file"); then
+		_definition_problem="the definition cannot be read"
+		return 1
+	fi
+	case $_definition_binary in
+		/*) ;;
+		*)
+			_definition_problem="the definition names a relative path"
+			return 1
+			;;
+	esac
+	_definition_directory=$(dirname "$_definition_binary")
+	if [ ! -d "$_definition_directory" ]; then
+		_definition_problem="the directory $_definition_directory does not exist"
+		return 1
+	fi
+	if [ "$system" -eq 0 ]; then
+		if [ ! -w "$_definition_directory" ]; then
+			_definition_problem="the directory $_definition_directory is not writable by this account"
+			return 1
+		fi
+		# A definition can run another installation's binary, such as the
+		# system installation's, in a directory this account can write. Copying
+		# over it would let an uninstall of this account remove that file.
+		if [ -e "$_definition_binary" ]; then
+			if ! _definition_binary_uid=$(stat -L -c '%u' "$_definition_binary" 2>/dev/null); then
+				if ! _definition_binary_uid=$(stat -L -f '%u' "$_definition_binary" 2>/dev/null); then
+					_definition_problem="cannot read the owner of $_definition_binary"
+					return 1
+				fi
+			fi
+			if [ "$_definition_binary_uid" != "$_current_uid" ]; then
+				_definition_problem="the binary $_definition_binary is owned by another account"
+				return 1
+			fi
+		fi
+	fi
+	return 0
+}
+
+# same_directory returns 0 when its two arguments name the same directory after
+# symbolic links are resolved. A definition holds the resolved path
+# (os.Executable reads /proc/self/exe on Linux), while HOME, --prefix and PATH
+# may keep a symbolic-link spelling, so the checks below compare locations
+# rather than strings. A relative argument is left to the string comparison,
+# and an argument that cannot be resolved is not the same.
+same_directory() {
+	case $1 in /*) ;; *) return 1 ;; esac
+	case $2 in /*) ;; *) return 1 ;; esac
+	if ! _same_left=$(CDPATH='' cd -P "$1" 2>/dev/null && pwd); then
+		return 1
+	fi
+	if ! _same_right=$(CDPATH='' cd -P "$2" 2>/dev/null && pwd); then
+		return 1
+	fi
+	[ "$_same_left" = "$_same_right" ]
+}
+
+# Without --prefix, an installed service of the level being installed decides
+# the directory: the binary goes where that service runs it, so a reinstall or
+# upgrade keeps the directory an earlier --prefix chose and the reinstalled
+# service and the MCP registration name the same binary. A definition the
+# script cannot use is reported and the default directory applies.
+if [ "$prefix_set" -eq 0 ]; then
+	_definition_path=
+	if _definition_path=$(service_definition_path); then
+		if [ -f "$_definition_path" ]; then
+			if service_binary_directory "$_definition_path"; then
+				prefix=$_definition_directory
+			else
+				printf 'install.sh: warning: cannot use the service definition %s: %s; installing into the default directory.\n' \
+					"$_definition_path" "$_definition_problem" >&2
+			fi
+		fi
+	fi
+fi
+
 if [ "$system" -eq 1 ]; then
 	if [ -z "$prefix" ]; then
 		prefix=/usr/local/bin
@@ -564,13 +791,18 @@ if [ -f "$prefix/peers" ]; then
 	fi
 fi
 
-# 1. Install the binary.
-if [ "$system" -eq 1 ]; then
-	if ! install -o root -g 0 -m 0755 "$archive_binary" "$prefix/peers"; then
+# 1. Install the binary. A definition can name the archive's own binary; the
+# copy would then replace the file with itself, which install refuses, so leave
+# the binary in place when the target directory is the archive's.
+_install_target=$prefix/peers
+if [ -e "$_install_target" ] && same_directory "$prefix" "$script_dir"; then
+	:
+elif [ "$system" -eq 1 ]; then
+	if ! install -o root -g 0 -m 0755 "$archive_binary" "$_install_target"; then
 		fail "cannot install the binary to $prefix"
 	fi
 else
-	if ! install -m 0755 "$archive_binary" "$prefix/peers"; then
+	if ! install -m 0755 "$archive_binary" "$_install_target"; then
 		fail "cannot install the binary to $prefix"
 	fi
 fi
@@ -1093,7 +1325,8 @@ if [ "$install_mcp" -eq 1 ]; then
 
 			if [ "$_get_status" -eq 0 ]; then
 				_existing=$(printf '%s\n' "$_get_output" | sed -n 's/^[[:space:]]*Command:[[:space:]]*//p' | head -n 1)
-				if [ -n "$_existing" ] && [ "$_existing" != "$prefix/peers" ]; then
+				if [ -n "$_existing" ] && [ "$_existing" != "$prefix/peers" ] \
+					&& { [ "${_existing##*/}" != peers ] || ! same_directory "$(dirname "$_existing")" "$prefix"; }; then
 					_mcp_state="already registered with a different command; left unchanged"
 					printf 'install.sh: the peer MCP server is already registered with %s; leaving it unchanged.\n' "$_existing"
 					printf 'install.sh: to point it at this install, run "claude mcp remove -s user peer", then rerun this script.\n'
@@ -1118,12 +1351,27 @@ if [ "$install_mcp" -eq 1 ]; then
 fi
 
 # 7. A user prefix is often outside PATH. Say so instead of leaving the
-# caller with "peers: command not found" in the next terminal.
+# caller with "peers: command not found" in the next terminal. A PATH entry
+# spelled through a symbolic link still names the prefix's directory.
 if [ "$system" -eq 0 ]; then
+	_prefix_on_path=0
 	case ":${PATH:-}:" in
-		*":$prefix:"*) ;;
-		*) printf 'install.sh: %s is not on PATH; add it to PATH to run peers by name.\n' "$prefix" ;;
+		*":$prefix:"*) _prefix_on_path=1 ;;
 	esac
+	_path_rest=${PATH:-}
+	while [ "$_prefix_on_path" -eq 0 ] && [ -n "$_path_rest" ]; do
+		_path_entry=${_path_rest%%:*}
+		case $_path_rest in
+			*:*) _path_rest=${_path_rest#*:} ;;
+			*) _path_rest= ;;
+		esac
+		if same_directory "$_path_entry" "$prefix"; then
+			_prefix_on_path=1
+		fi
+	done
+	if [ "$_prefix_on_path" -eq 0 ]; then
+		printf 'install.sh: %s is not on PATH; add it to PATH to run peers by name.\n' "$prefix"
+	fi
 fi
 
 # 8. Summarize what the script alone knows. service install printed the binary,
