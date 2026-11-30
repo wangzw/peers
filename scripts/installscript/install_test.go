@@ -672,7 +672,9 @@ func TestInstallScriptWarnsAboutCompletionFailure(t *testing.T) {
 }
 
 // TestInstallScriptWarnsAboutManPageFailure checks the same for the man pages:
-// a directory that cannot be created only produces a warning.
+// a regular file where the man directory belongs skips every page with one
+// warning, not one per page, and the warning names no file in the installer's
+// own directory, which the online installer deletes on exit.
 func TestInstallScriptWarnsAboutManPageFailure(t *testing.T) {
 	f := newFixture(t)
 	writeArchiveManPages(t, f)
@@ -690,9 +692,14 @@ func TestInstallScriptWarnsAboutManPageFailure(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	for _, want := range []string{"skipped the man page peers.1", "is not a directory", "install it with:"} {
+	if got := strings.Count(stderr, "skipped the man pages"); got != 1 {
+		t.Errorf("man-page skip warnings = %d, want 1\nstderr:\n%s", got, stderr)
+	}
+	for _, want := range []string{"is not a directory", "copy them from the man/ directory of the release archive into"} {
 		mustContain(t, "stderr", stderr, want)
 	}
+	mustNotContain(t, "stderr", stderr, filepath.Join(f.resolvedArchive(t), "man"))
+	mustNotContain(t, "stderr", stderr, "install -m 0644")
 }
 
 // TestInstallScriptSystemCompletionReplacesSymlink checks that a system install
@@ -1198,53 +1205,278 @@ func TestInstallScriptSystemCompletionFailureKeepsTarget(t *testing.T) {
 	}
 }
 
-// TestInstallScriptSystemSkipsWritableCompletionDirectory checks that a
-// completion directory writable by group or others is left alone with a
-// warning, while the other completions are installed.
-func TestInstallScriptSystemSkipsWritableCompletionDirectory(t *testing.T) {
+// TestInstallScriptSystemWritesGroupWritableShare checks that a system install
+// writes every completion and man page when the share directory is writable by
+// its group: the owner and the permission bits of the directories do not
+// decide whether a file is written.
+func TestInstallScriptSystemWritesGroupWritableShare(t *testing.T) {
 	f := newFixture(t)
-	bashDir := f.systemShare(t, "bash-completion", "completions")
+	writeArchiveManPages(t, f)
 	prefix := f.systemPrefix(t)
 	env := f.systemInstallEnv("")
-	env["FAKE_STAT_UNSAFE_PATH"] = bashDir
+	env["FAKE_STAT_UNSAFE_PATH"] = f.systemShare(t)
 	env["FAKE_STAT_UNSAFE_OWNER"] = "0"
 	env["FAKE_STAT_UNSAFE_MODE"] = "775"
-	_, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
+
+	stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
 	if code != 0 {
-		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	for _, want := range []string{"skipped the bash completion", bashDir + " is writable by group or others", "install it with:"} {
-		mustContain(t, "stderr", stderr, want)
+	for _, path := range []string{
+		f.systemShare(t, "bash-completion", "completions", "peers"),
+		f.systemShare(t, "zsh", "site-functions", "_peers"),
+		f.systemShare(t, "man", "man1", "peers.1"),
+		f.systemShare(t, "man", "man1", "peers-update.1"),
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the installed file %s is missing: %v", path, err)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(bashDir, "peers")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the completion was written into a writable directory: %v", err)
-	}
-	if _, err := os.Stat(f.systemShare(t, "zsh", "site-functions", "_peers")); err != nil {
-		t.Errorf("the zsh completion is missing although only the bash directory is unsafe: %v", err)
+	if strings.Contains(stderr, "warning") {
+		t.Errorf("stderr has a warning although every file was written:\n%s", stderr)
 	}
 }
 
-// TestInstallScriptSystemSkipsWritableManDirectory checks that the man pages
-// get the same directory check as the completions.
-func TestInstallScriptSystemSkipsWritableManDirectory(t *testing.T) {
+// TestInstallScriptSystemWritesInForeignCompletionDirectory checks that a
+// completion directory owned by another account is written: the owner only
+// decides whether the account that ran sudo writes, and here root does.
+func TestInstallScriptSystemWritesInForeignCompletionDirectory(t *testing.T) {
+	f := newFixture(t)
+	zshDir := f.systemShare(t, "zsh", "site-functions")
+	if err := os.MkdirAll(zshDir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", zshDir, err)
+	}
+	prefix := f.systemPrefix(t)
+	env := f.systemInstallEnv("alice")
+	env["FAKE_ID_UID_FOR_NAME"] = "2100"
+	env["FAKE_STAT_UNSAFE_PATH"] = zshDir
+	env["FAKE_STAT_UNSAFE_OWNER"] = "501"
+	env["FAKE_STAT_UNSAFE_MODE"] = "755"
+
+	stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(zshDir, "_peers")); err != nil {
+		t.Errorf("the zsh completion is missing: %v", err)
+	}
+	for _, line := range readLines(t, f.writeLog) {
+		if strings.Contains(line, zshDir) && strings.Contains(line, "as=alice") {
+			t.Errorf("the account that ran sudo operated in a directory it does not own: %q", line)
+		}
+	}
+	if strings.Contains(stderr, "warning") {
+		t.Errorf("stderr has a warning although the completion was written:\n%s", stderr)
+	}
+}
+
+// TestInstallScriptSystemSkipsManPagesThroughSymlinkedDirectory checks that a
+// symbolic link at the man directory's level still skips every man page with
+// one warning and writes nothing through the link.
+func TestInstallScriptSystemSkipsManPagesThroughSymlinkedDirectory(t *testing.T) {
+	f := newFixture(t)
+	writeArchiveManPages(t, f)
+	shareDir := f.systemShare(t)
+	if err := os.MkdirAll(shareDir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", shareDir, err)
+	}
+	elsewhere := filepath.Join(f.base, "elsewhere")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", elsewhere, err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(shareDir, "man")); err != nil {
+		t.Fatalf("creating the symlinked man directory: %v", err)
+	}
+
+	prefix := f.systemPrefix(t)
+	stdout, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if got := strings.Count(stderr, "skipped the man pages"); got != 1 {
+		t.Errorf("man-page skip warnings = %d, want 1\nstderr:\n%s", got, stderr)
+	}
+	mustContain(t, "stderr", stderr, "is a symbolic link")
+	entries, err := os.ReadDir(elsewhere)
+	if err != nil {
+		t.Fatalf("reading %s: %v", elsewhere, err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the install wrote %v through the symlinked man directory", entries)
+	}
+}
+
+// TestInstallScriptSystemReplacesSymlinkAtManPageTarget checks that a symbolic
+// link at a man page's own place is replaced rather than followed, like a
+// completion's.
+func TestInstallScriptSystemReplacesSymlinkAtManPageTarget(t *testing.T) {
 	f := newFixture(t)
 	writeArchiveManPages(t, f)
 	manDir := f.systemShare(t, "man", "man1")
+	if err := os.MkdirAll(manDir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", manDir, err)
+	}
+	victim := filepath.Join(f.base, "man-page-victim")
+	const victimContent = "the install must not rewrite this file\n"
+	if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", victim, err)
+	}
+	target := filepath.Join(manDir, "peers.1")
+	if err := os.Symlink(victim, target); err != nil {
+		t.Fatalf("creating the symlink %s: %v", target, err)
+	}
+
+	prefix := f.systemPrefix(t)
+	_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+	}
+	if got := readFile(t, victim); got != victimContent {
+		t.Errorf("the symlink target was rewritten: %q", got)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatalf("reading %s: %v", target, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("%s is still a symlink; the man page must replace the link itself", target)
+	}
+	mustContain(t, "man page", readFile(t, target), ".TH PEERS")
+}
+
+// TestInstallScriptSystemReplacesDanglingSymlinkAtManPageTarget checks that a
+// dangling symbolic link at a man page's own place is replaced rather than
+// followed. An install that only writes through the link would create or
+// truncate the file the link points at, which an account that can write the man
+// directory could choose.
+func TestInstallScriptSystemReplacesDanglingSymlinkAtManPageTarget(t *testing.T) {
+	f := newFixture(t)
+	writeArchiveManPages(t, f)
+	manDir := f.systemShare(t, "man", "man1")
+	if err := os.MkdirAll(manDir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", manDir, err)
+	}
+	victim := filepath.Join(f.base, "dangling-man-page-victim")
+	target := filepath.Join(manDir, "peers.1")
+	if err := os.Symlink(victim, target); err != nil {
+		t.Fatalf("creating the symlink %s: %v", target, err)
+	}
+
+	prefix := f.systemPrefix(t)
+	_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+	}
+	if _, err := os.Lstat(victim); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the install followed the dangling link and created %s: %v", victim, err)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatalf("reading %s: %v", target, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("%s is still a symlink; the man page must replace the link itself", target)
+	}
+	mustContain(t, "man page", readFile(t, target), ".TH PEERS")
+}
+
+// TestInstallScriptSystemRemovesDanglingManPageLinkAsTheAccount checks that a
+// dangling symbolic link at a man page's own place is removed by the account
+// that ran sudo when that account owns the man directory, before install(1)
+// writes the page. The fake install, like Apple's, follows a dangling link, so
+// skipping the removal would create the link's destination as a root-owned file
+// and leave the link in place.
+func TestInstallScriptSystemRemovesDanglingManPageLinkAsTheAccount(t *testing.T) {
+	f := newFixture(t)
+	writeArchiveManPages(t, f)
+	manDir := f.systemShare(t, "man", "man1")
+	if err := os.MkdirAll(manDir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", manDir, err)
+	}
+	victim := filepath.Join(f.base, "dangling-man-page-victim")
+	target := filepath.Join(manDir, "peers.1")
+	if err := os.Symlink(victim, target); err != nil {
+		t.Fatalf("creating the symlink %s: %v", target, err)
+	}
+
+	prefix := f.systemPrefix(t)
+	env := f.systemInstallEnv("alice")
+	env["FAKE_ID_UID_FOR_NAME"] = "2100"
+	env["FAKE_STAT_UNSAFE_PATH"] = manDir
+	env["FAKE_STAT_UNSAFE_OWNER"] = "2100"
+	env["FAKE_STAT_UNSAFE_MODE"] = "755"
+
+	stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if _, err := os.Lstat(victim); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the install followed the dangling link and created %s: %v", victim, err)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatalf("reading %s: %v", target, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("%s is still a symlink; the man page must replace the link itself", target)
+	}
+	if !info.Mode().IsRegular() {
+		t.Errorf("%s is not a regular file; mode = %v", target, info.Mode())
+	}
+	mustContain(t, "man page", readFile(t, target), ".TH PEERS")
+}
+
+// TestInstallScriptSystemWarnsAboutUnwrittenManPages checks that man pages that
+// cannot be written produce one warning naming every page, not one per page.
+func TestInstallScriptSystemWarnsAboutUnwrittenManPages(t *testing.T) {
+	f := newFixture(t)
+	writeArchiveManPages(t, f)
+	manDir := f.systemShare(t, "man", "man1")
+	for _, name := range []string{"peers.1", "peers-update.1"} {
+		if err := os.MkdirAll(filepath.Join(manDir, name), 0o755); err != nil {
+			t.Fatalf("creating the directory at the man page target: %v", err)
+		}
+	}
+
+	prefix := f.systemPrefix(t)
+	stdout, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	warnings := linesContaining(stderr, "could not write the man pages")
+	if len(warnings) != 1 {
+		t.Fatalf("man-page write warnings = %d, want 1\nstderr:\n%s", len(warnings), stderr)
+	}
+	for _, want := range []string{"peers.1", "peers-update.1", "copy them from the man/ directory of the release archive"} {
+		mustContain(t, "the man-page write warning", warnings[0], want)
+	}
+}
+
+// TestInstallScriptSystemCountsDirectoryManPageTarget checks that a directory
+// at a man page's own place counts as a page that was not written even when
+// install(1) reports success: the install of macOS up to 15.3 exits 0 after it
+// fails to write such a page.
+func TestInstallScriptSystemCountsDirectoryManPageTarget(t *testing.T) {
+	f := newFixture(t)
+	writeArchiveManPages(t, f)
+	manDir := f.systemShare(t, "man", "man1")
+	if err := os.MkdirAll(filepath.Join(manDir, "peers.1"), 0o755); err != nil {
+		t.Fatalf("creating the directory at the man page target: %v", err)
+	}
+
 	prefix := f.systemPrefix(t)
 	env := f.systemInstallEnv("")
-	env["FAKE_STAT_UNSAFE_PATH"] = manDir
-	env["FAKE_STAT_UNSAFE_OWNER"] = "0"
-	env["FAKE_STAT_UNSAFE_MODE"] = "777"
+	env["FAKE_INSTALL_DIR_OK"] = "1"
 	_, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
 	}
-	for _, want := range []string{"skipped the man page peers.1", manDir + " is writable by group or others", "install it with:"} {
-		mustContain(t, "stderr", stderr, want)
+	warnings := linesContaining(stderr, "could not write the man pages")
+	if len(warnings) != 1 {
+		t.Fatalf("man-page write warnings = %d, want 1\nstderr:\n%s", len(warnings), stderr)
 	}
-	if _, err := os.Stat(filepath.Join(manDir, "peers.1")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the man page was installed into a writable directory: %v", err)
-	}
+	mustContain(t, "the man-page write warning", warnings[0], "peers.1")
+	mustNotContain(t, "the man-page write warning", warnings[0], "peers-update.1")
 }
 
 // TestInstallScriptSystemChecksShareDirectoriesWithBSDStat checks that the
@@ -3726,6 +3958,30 @@ case ${FAKE_INSTALL_COPY:-0} in
 		src=$dst
 		dst=$arg
 	done
+	target=$dst
+	if [ -d "$dst" ]; then
+		target=$dst/${src##*/}
+	fi
+	if [ -n "${FAKE_INSTALL_DIR_OK:-}" ] && [ -d "$target" ] && [ ! -L "$target" ]; then
+		# The install of macOS up to 15.3 reports a directory at the destination
+		# on its own stderr and still exits 0.
+		printf 'install: %s is a directory\n' "$target" >&2
+		exit 0
+	fi
+	# The install of Apple file_cmds 400 and 430 follows only a dangling
+	# symbolic link at the destination and unlinks a link to an existing file.
+	# This fake follows every destination link on purpose, a weaker install
+	# than any real one, so a destination the fake writes through would be
+	# caught here even when the real install leaves it alone.
+	if [ -L "$target" ]; then
+		link=$(readlink "$target") || exit 1
+		case $link in
+		/*) target=$link ;;
+		*) target=$(dirname "$target")/$link ;;
+		esac
+		cp "$src" "$target"
+		exit $?
+	fi
 	cp "$src" "$dst"
 	exit $?
 	;;
@@ -3936,6 +4192,17 @@ func countLines(lines []string, prefix string) int {
 		}
 	}
 	return count
+}
+
+// linesContaining returns the non-empty lines of s that contain want.
+func linesContaining(s, want string) []string {
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		if line != "" && strings.Contains(line, want) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 func mustContain(t *testing.T, what, got, want string) {

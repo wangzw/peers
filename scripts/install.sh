@@ -885,20 +885,16 @@ else
 	printf 'install.sh: warning: HOME is not set; the shell completions were not installed\n' >&2
 fi
 
-# The accounts that may own a directory the system installation writes into:
-# the account running the script, which is root in production, and, when sudo
-# started it, the account that ran sudo. Homebrew on Intel macOS owns the
-# directories under /usr/local/share as the account that installed it, and
-# that account could already become root through sudo.
+# The owner of a directory the system installation writes into decides which
+# account writes: the account that ran sudo when it owns the directory, root
+# otherwise. Homebrew on Intel macOS owns the directories under
+# /usr/local/share as the account that installed it, and having that account
+# write there keeps root from creating files in a directory another process can
+# redirect.
 if [ "$system" -eq 1 ]; then
-	_allowed_uids=" $_current_uid "
-	_owner_name=root
 	_sudo_uid=
 	if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
-		if _sudo_uid=$(id -u "$SUDO_USER" 2>/dev/null); then
-			_allowed_uids="$_allowed_uids $_sudo_uid "
-			_owner_name="root or $SUDO_USER"
-		fi
+		_sudo_uid=$(id -u "$SUDO_USER" 2>/dev/null) || _sudo_uid=
 	fi
 fi
 
@@ -908,14 +904,13 @@ as_sudo_user() {
 }
 
 # check_install_dir checks one directory the system installation writes into.
-# It returns 0 when the directory exists, is not a symlink, is owned by an
-# allowed account and is not writable by group or others; otherwise it returns 1
-# and sets _dir_reason, which the caller turns into a warning. On success it
-# sets _dir_needs_user to 1 when the account that ran sudo owns the directory,
-# so the caller must write into it as that account. It reads the owner and mode
-# with the GNU stat form, falling back to the BSD form when GNU rejects it; a
-# directory writable by group or others is refused outright, which is stricter
-# than writing into it as the account.
+# It returns 0 when the directory exists and is not a symlink; otherwise it
+# returns 1 and sets _dir_reason, which the caller turns into a warning. On
+# success it sets _dir_needs_user to 1 when the account that ran sudo owns the
+# directory, so the caller must write into it as that account. It reads the
+# owner with the GNU stat form, falling back to the BSD form when GNU rejects
+# it. The owner and the permission bits never cause a skip; only an unreadable
+# owner does.
 check_install_dir() {
 	_check_dir=$1
 	if [ -L "$_check_dir" ]; then
@@ -932,26 +927,6 @@ check_install_dir() {
 			return 1
 		fi
 	fi
-	if ! _dir_mode=$(stat -L -c '%a' "$_check_dir" 2>/dev/null); then
-		if ! _dir_mode=$(stat -L -f '%Lp' "$_check_dir" 2>/dev/null); then
-			_dir_reason="cannot read the mode of $_check_dir"
-			return 1
-		fi
-	fi
-	case " $_allowed_uids " in
-		*" $_dir_uid "*) ;;
-		*)
-			_dir_reason="$_check_dir is not owned by $_owner_name"
-			return 1
-			;;
-	esac
-	case $_dir_mode in
-		[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;;
-		*)
-			_dir_reason="unexpected mode '$_dir_mode' for $_check_dir"
-			return 1
-			;;
-	esac
 	# A directory owned by the account that ran sudo can have an entry swapped
 	# by another process of that account between this check and a later write.
 	# Record the decision here, from the owner this check already read, so the
@@ -960,13 +935,6 @@ check_install_dir() {
 	_dir_needs_user=0
 	if [ -n "${_sudo_uid:-}" ] && [ "$_dir_uid" = "$_sudo_uid" ]; then
 		_dir_needs_user=1
-	fi
-	# The last three octal digits are the permission bits; 022 selects group
-	# write and other write.
-	_dir_last=${_dir_mode#"${_dir_mode%???}"}
-	if [ $((0$_dir_last & 022)) -ne 0 ]; then
-		_dir_reason="$_check_dir is writable by group or others"
-		return 1
 	fi
 	return 0
 }
@@ -977,9 +945,8 @@ check_install_dir() {
 # created through it. On success it sets _ensure_write_as_user to 1 when any
 # component is owned by the account that ran sudo; the caller must then perform
 # every later write into $1 (the temporary file, its content, its mode and the
-# rename) as that account. It is 0 only when every component is owned by root
-# and not writable by group or others, where no other account can replace any
-# component after the check, so root may write directly.
+# rename) as that account. Root writes directly when no component belongs to
+# that account.
 #
 # A directory created below one owned by the account that ran sudo is created
 # by that account with sudo -u; the decision comes from the accumulated walk,
@@ -1182,31 +1149,59 @@ fi
 if [ "$system" -eq 1 ]; then
 	place_completion zsh "$_completion_zsh_dir" _peers 1
 	if ! ensure_install_dir "$_man_dir"; then
+		# One warning for all man pages, and only when the archive carries some.
 		for _page in "$script_dir"/man/*.1; do
 			[ -e "$_page" ] || continue
-			printf 'install.sh: warning: skipped the man page %s: %s; install it with: install -m 0644 %s %s/\n' \
-				"${_page##*/}" "$_dir_reason" "$_page" "$_man_dir" >&2
+			printf 'install.sh: warning: skipped the man pages: %s; copy them from the man/ directory of the release archive into %s\n' \
+				"$_dir_reason" "$_man_dir" >&2
+			break
 		done
 	else
 		# The write identity comes from the walk above; it is never a second
 		# stat of the destination, which a swapped ancestor could redirect to a
 		# root-owned directory.
 		_man_as_user=$_ensure_write_as_user
+		_failed_pages=
 		for _page in "$script_dir"/man/*.1; do
 			[ -e "$_page" ] || continue
-			if [ "$_man_as_user" -eq 1 ]; then
-				# The account that owns the directory writes the page itself, so
-				# root never creates a file there that a swapped link could
-				# redirect.
-				if ! as_sudo_user install -m 0644 "$_page" "$_man_dir/"; then
-					printf 'install.sh: warning: could not install the man page %s\n' \
-						"${_page##*/}" >&2
+			_page_target=$_man_dir/${_page##*/}
+			_page_ok=1
+			# A directory at the page's place swallows the write whatever
+			# install(1) reports, so count it as not written without calling
+			# install.
+			if [ -d "$_page_target" ] && [ ! -L "$_page_target" ]; then
+				_page_ok=0
+			else
+				# Remove a symbolic link at the page's place as the account that
+				# writes the page. install(1) follows a link, a dangling one
+				# included, and would create the file wherever it points; rm
+				# removes the link, never what it points at.
+				if [ -L "$_page_target" ]; then
+					if [ "$_man_as_user" -eq 1 ]; then
+						as_sudo_user rm -f "$_page_target" || _page_ok=0
+					else
+						rm -f "$_page_target" || _page_ok=0
+					fi
 				fi
-			elif ! install -o root -g 0 -m 0644 "$_page" "$_man_dir/"; then
-				printf 'install.sh: warning: could not install the man page %s\n' \
-					"${_page##*/}" >&2
+				if [ "$_page_ok" -eq 1 ]; then
+					if [ "$_man_as_user" -eq 1 ]; then
+						# The account that owns the directory writes the page
+						# itself, so root never creates a file there that a
+						# swapped link could redirect.
+						as_sudo_user install -m 0644 "$_page" "$_man_dir/" || _page_ok=0
+					else
+						install -o root -g 0 -m 0644 "$_page" "$_man_dir/" || _page_ok=0
+					fi
+				fi
+			fi
+			if [ "$_page_ok" -eq 0 ]; then
+				_failed_pages="${_failed_pages:+$_failed_pages, }${_page##*/}"
 			fi
 		done
+		if [ -n "$_failed_pages" ]; then
+			printf 'install.sh: warning: could not write the man pages %s into %s; copy them from the man/ directory of the release archive\n' \
+				"$_failed_pages" "$_man_dir" >&2
+		fi
 	fi
 else
 	printf 'install.sh: the zsh completion was not installed; enable it with: %s completion zsh > ~/.zfunc/_peers (create ~/.zfunc and add it to fpath).\n' "$prefix/peers"
