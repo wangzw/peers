@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A system installation now writes the shell completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them, so on a Mac whose `/usr/local/share` is writable by the `admin` group it no longer skips every completion and man page. A directory on their path that is a symbolic link still makes the installation skip that kind of file, and a symbolic link at a file's place is replaced rather than followed. A skipped or unwritten kind of file now produces one warning, one for each shell's completion and one for all man pages, instead of one per file, and the man-page warning says to copy the pages from the `man/` directory of the release archive instead of naming a file in the installer's temporary directory, which the online installer deletes when it exits.
+
 ## [0.6.2] - 2026-11-30
 
 ### Changed

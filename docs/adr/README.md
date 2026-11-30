@@ -14,7 +14,7 @@ This directory records the architecture decisions in force in peers. A decision 
 |---|
 | [Use direct links between Brokers only](adr-direct-links-only.md) |
 | [Deploy a Broker in two forms, system and user](adr-broker-deployment-modes.md) |
-| [Install the system binary without an ownership check](adr-system-install-without-ownership-check.md) |
+| [Install system files without an ownership check](adr-system-install-without-ownership-check.md) |
 | [Derive the default alias from the hostname and account](adr-default-alias-host-and-account.md) |
 | [Listen by default and keep the address on conflict](adr-listen-by-default.md) |
 | [Do not exit on a partial startup failure after the account lock](adr-degraded-run.md) |
