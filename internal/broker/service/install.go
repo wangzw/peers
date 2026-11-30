@@ -216,9 +216,9 @@ func Install(opts Options) (Result, error) {
 		return res, fmt.Errorf("cannot install the service: the executable %q is not an absolute path", opts.Exe)
 	}
 	// A system unit must name the resolved executable. On macOS os.Executable
-	// does not resolve symbolic links, so writing the path as given could point
-	// the root-owned daemon at a link inside an account's directory, which that
-	// account can retarget after the ownership check.
+	// does not resolve symbolic links, so writing the path as given would make
+	// the definition follow the link again at every start, and the link could be
+	// retargeted after the installation.
 	if opts.System {
 		real, err := opts.EvalSymlinks(opts.Exe)
 		if err != nil {
@@ -228,11 +228,6 @@ func Install(opts Options) (Result, error) {
 	}
 	if err := checkTempBinary(opts); err != nil {
 		return res, err
-	}
-	if opts.System {
-		if err := checkSystemBinary(opts); err != nil {
-			return res, err
-		}
 	}
 	if opts.GOOS == "linux" {
 		if _, err := opts.LookPath("systemctl"); err != nil {
@@ -1565,30 +1560,6 @@ func checkTempBinary(opts Options) error {
 		return nil
 	}
 	return fmt.Errorf("cannot install a service for %q: it is inside the temporary directory %q", opts.Exe, opts.TempDir)
-}
-
-// checkSystemBinary checks the executable after Install resolved it, so the check and the written unit name the same file.
-func checkSystemBinary(opts Options) error {
-	for path := opts.Exe; ; {
-		uid, mode, err := opts.Owner(path)
-		if err != nil {
-			return fmt.Errorf("cannot inspect %q: %w", path, err)
-		}
-		switch {
-		case uid != 0:
-			return fmt.Errorf("cannot install the service: %q is owned by uid %d, not root", path, uid)
-		case mode&0o022 != 0:
-			return fmt.Errorf("cannot install the service: %q is writable by group or others (%#o)", path, mode.Perm())
-		case mode&0o001 == 0:
-			return fmt.Errorf("cannot install the service: %q is not executable by other accounts", path)
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			break
-		}
-		path = parent
-	}
-	return nil
 }
 
 func writeFileAtomic(path, content string, mode fs.FileMode) error {

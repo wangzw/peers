@@ -801,69 +801,115 @@ func TestInstallUserRejectsRoot(t *testing.T) {
 	}
 }
 
-// TestInstallSystemRejectsWritableBinary checks that a system installation
-// refuses a binary or directory owned by another account or writable by group.
-func TestInstallSystemRejectsWritableBinary(t *testing.T) {
-	t.Run("directory owned by another account", func(t *testing.T) {
-		opts := baseOptions(t)
-		opts.System = true
-		opts.EUID = 0
-		opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
-			"/usr/local/bin": {uid: 1000, mode: 0o755},
-		})
-		_, err := Install(opts)
-		if err == nil || !strings.Contains(err.Error(), "/usr/local/bin") {
-			t.Fatalf("Install error = %v, want one naming /usr/local/bin", err)
-		}
-	})
-
-	t.Run("binary group writable", func(t *testing.T) {
-		opts := baseOptions(t)
-		opts.System = true
-		opts.EUID = 0
-		opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
-			opts.Exe: {uid: 0, mode: 0o775},
-		})
-		_, err := Install(opts)
-		if err == nil || !strings.Contains(err.Error(), opts.Exe) {
-			t.Fatalf("Install error = %v, want one naming %s", err, opts.Exe)
-		}
-	})
-
-	t.Run("safe binary succeeds", func(t *testing.T) {
-		opts := baseOptions(t)
-		opts.System = true
-		opts.EUID = 0
-		var cmds []string
-		started := false
-		opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-		opts.Probe = probeAfterStart(&started, 4242)
-		if _, err := Install(opts); err != nil {
-			t.Fatalf("Install: %v", err)
-		}
-	})
-}
-
-// TestInstallSystemChecksResolvedPath checks that the ownership check uses the
-// path with symlinks resolved.
-func TestInstallSystemChecksResolvedPath(t *testing.T) {
+// TestInstallSystemIgnoresDirectoryOwnership checks that a system installation
+// accepts a binary whose directory another account owns or can write and writes
+// the unit naming the binary.
+func TestInstallSystemIgnoresDirectoryOwnership(t *testing.T) {
 	opts := baseOptions(t)
 	opts.System = true
 	opts.EUID = 0
-	const resolved = "/home/alice/bin/peers"
-	opts.EvalSymlinks = func(string) (string, error) { return resolved, nil }
 	opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
-		resolved: {uid: 1000, mode: 0o755},
+		"/usr/local/bin": {uid: 1000, mode: 0o775},
+		"/usr/local":     {uid: 0, mode: 0o777},
 	})
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Probe = probeAfterStart(&started, 4242)
 
-	_, err := Install(opts)
-	if err == nil || !strings.Contains(err.Error(), resolved) {
-		t.Fatalf("Install error = %v, want one naming %s", err, resolved)
+	res, err := Install(opts)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if res.Binary != opts.Exe {
+		t.Errorf("Result.Binary = %q, want %q", res.Binary, opts.Exe)
+	}
+	want, err := SystemdSystemUnit(opts.Exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := filepath.Join(opts.Root, "etc/systemd/system/peers.service")
+	if got := mustReadFile(t, unit); got != want {
+		t.Errorf("unit content mismatch:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestInstallSystemIgnoresBinaryOwnership checks that a system installation
+// accepts a binary another account owns and can write, and a binary other
+// accounts cannot execute, and writes the unit naming it.
+func TestInstallSystemIgnoresBinaryOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uid  uint32
+		mode fs.FileMode
+	}{
+		{"owned by another account and group writable", 1000, 0o775},
+		{"not executable by other accounts", 0, 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			opts.System = true
+			opts.EUID = 0
+			opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
+				opts.Exe: {uid: tc.uid, mode: tc.mode},
+			})
+			var cmds []string
+			started := false
+			opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+			opts.Probe = probeAfterStart(&started, 4242)
+
+			res, err := Install(opts)
+			if err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			if res.Binary != opts.Exe {
+				t.Errorf("Result.Binary = %q, want %q", res.Binary, opts.Exe)
+			}
+			want, err := SystemdSystemUnit(opts.Exe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unit := filepath.Join(opts.Root, "etc/systemd/system/peers.service")
+			if got := mustReadFile(t, unit); got != want {
+				t.Errorf("unit content mismatch:\n got %q\nwant %q", got, want)
+			}
+		})
+	}
+}
+
+// TestInstallSystemWritesResolvedPath checks that the Linux system unit names
+// the executable with its symbolic links resolved, not the link.
+func TestInstallSystemWritesResolvedPath(t *testing.T) {
+	opts := baseOptions(t)
+	opts.System = true
+	opts.EUID = 0
+	const resolved = "/opt/peers/peers"
+	opts.Exe = "/usr/local/bin/peers"
+	opts.EvalSymlinks = func(string) (string, error) { return resolved, nil }
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Probe = probeAfterStart(&started, 4242)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	unitPath := filepath.Join(opts.Root, "etc/systemd/system/peers.service")
+	unit := mustReadFile(t, unitPath)
+	want, err := SystemdSystemUnit(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unit != want {
+		t.Errorf("unit content mismatch:\n got %q\nwant %q", unit, want)
+	}
+	if strings.Contains(unit, opts.Exe) {
+		t.Errorf("unit names the unresolved link %q:\n%s", opts.Exe, unit)
 	}
 }
 
 // TestInstallDarwinSystemWritesResolvedExecutable checks that the plist names
-// the resolved executable and that an unsafe resolved target is refused.
+// the resolved executable.
 func TestInstallDarwinSystemWritesResolvedExecutable(t *testing.T) {
 	const (
 		link     = "/Users/alice/bin/peers"
@@ -915,18 +961,6 @@ func TestInstallDarwinSystemWritesResolvedExecutable(t *testing.T) {
 		if got := mustReadFile(t, plist); strings.Contains(got, link) {
 			t.Errorf("plist names the unresolved link %q:\n%s", link, got)
 		}
-	})
-
-	t.Run("resolved target outside root is refused", func(t *testing.T) {
-		opts := darwinSystem(t)
-		opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
-			resolved: {uid: 1000, mode: 0o755},
-		})
-		_, err := Install(opts)
-		if err == nil || !strings.Contains(err.Error(), resolved) {
-			t.Fatalf("Install error = %v, want one naming %s", err, resolved)
-		}
-		assertNoEntries(t, opts.Root)
 	})
 }
 

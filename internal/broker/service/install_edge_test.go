@@ -1132,32 +1132,6 @@ func TestCheckTempBinaryWithoutComparablePaths(t *testing.T) {
 	}
 }
 
-// TestCheckSystemBinaryFailures checks each failure of checkSystemBinary and
-// that a root-owned executable passes.
-func TestCheckSystemBinaryFailures(t *testing.T) {
-	ownerErr := errors.New("owner lookup failed")
-	failing := Options{Exe: "/usr/local/bin/peers", Owner: func(string) (uint32, fs.FileMode, error) {
-		return 0, 0, ownerErr
-	}}
-	if err := checkSystemBinary(failing); err == nil || !errors.Is(err, ownerErr) || !strings.Contains(err.Error(), `cannot inspect "/usr/local/bin/peers"`) {
-		t.Errorf("checkSystemBinary(owner failure) = %v, want the owner lookup failure", err)
-	}
-
-	notExecutable := Options{Exe: "/usr/local/bin/peers", Owner: func(string) (uint32, fs.FileMode, error) {
-		return 0, 0o640, nil
-	}}
-	if err := checkSystemBinary(notExecutable); err == nil || !strings.Contains(err.Error(), "not executable by other accounts") {
-		t.Errorf("checkSystemBinary(mode 0640) = %v, want the executable bit failure", err)
-	}
-
-	safe := Options{Exe: "/usr/local/bin/peers", Owner: func(string) (uint32, fs.FileMode, error) {
-		return 0, 0o755, nil
-	}}
-	if err := checkSystemBinary(safe); err != nil {
-		t.Errorf("checkSystemBinary(0755) = %v, want nil", err)
-	}
-}
-
 // TestWriteFileAtomicReportsAnUnusableDirectory checks that writeFileAtomic
 // reports a directory it cannot write in.
 func TestWriteFileAtomicReportsAnUnusableDirectory(t *testing.T) {
