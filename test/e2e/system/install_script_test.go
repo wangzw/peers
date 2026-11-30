@@ -29,6 +29,12 @@ const (
 	installUserPrefix   = installHome + "/.local/bin/peers"
 	installSystemPrefix = "/usr/local/bin/peers"
 
+	// installPrefixDir is the directory a system installation made with
+	// --prefix uses in the reinstall test; the test creates it as root, and the
+	// reinstall without --prefix must keep the binary there.
+	installPrefixDir    = "/opt/peers/bin"
+	installPrefixBinary = installPrefixDir + "/peers"
+
 	installArchiveDir = "/var/lib/peers-install-archive"
 
 	installClaudePath = "/usr/local/bin/claude"
@@ -394,6 +400,91 @@ func TestREQBrokerConfig041_InstallScriptFilesRemovedByUninstall(t *testing.T) {
 				res.ExitCode, res.Stdout, res.Stderr)
 		}
 		assertSystemInstallCompletionsAndManRemoved(t)
+	})
+}
+
+// TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory checks that a system
+// install made with --prefix, run again without --prefix, keeps the binary in the
+// prefix directory: the service unit keeps running it, the MCP registration is
+// left alone, and nothing appears in the default system directory.
+func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	installFakeClaudeReportingCommand(t)
+	archive := prepareInstallArchive(t)
+	removePreinstalledSystemBinary(t)
+	configureInstallSudo(t)
+
+	// The first run passes --prefix; the test creates that directory as root
+	// beforehand, and the second run without --prefix must keep the binary in it.
+	if err := os.MkdirAll(installPrefixDir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", installPrefixDir, err)
+	}
+	if err := os.Chmod(installPrefixDir, 0o755); err != nil {
+		t.Fatalf("chmod %s: %v", installPrefixDir, err)
+	}
+
+	t.Run("REQ-broker-config-070 system install with a prefix", func(t *testing.T) {
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
+			"sudo", "-n", "sh", "./install.sh", "--system", "--prefix", installPrefixDir)
+		if res.ExitCode != 0 {
+			t.Fatalf("sudo sh ./install.sh --system --prefix %s as %s: exit %d\nstdout: %s\nstderr: %s",
+				installPrefixDir, installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		assertInstallBinary(t, installPrefixBinary, 0)
+		assertInstallMCPAdd(t, 1, installPrefixBinary, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-070 reinstall without a prefix keeps the directory", func(t *testing.T) {
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
+			"sudo", "-n", "sh", "./install.sh", "--system")
+		if res.ExitCode != 0 {
+			t.Fatalf("sudo sh ./install.sh --system as %s after the prefix install: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+
+		if _, err := os.Stat(installSystemPrefix); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the reinstall without --prefix wrote %s; want it to keep %s: %v",
+				installSystemPrefix, installPrefixBinary, err)
+		}
+		if _, err := os.Stat(installPrefixBinary); err != nil {
+			t.Errorf("the reinstall removed or replaced the binary %s: %v", installPrefixBinary, err)
+		}
+
+		unit, err := os.ReadFile(installSystemUnitPath)
+		if err != nil {
+			t.Fatalf("reading the system unit %s: %v", installSystemUnitPath, err)
+		}
+		if want := "ExecStart=" + installPrefixBinary + " "; !strings.Contains(string(unit), want) {
+			t.Errorf("the system unit does not run %s; want %q in:\n%s", installPrefixBinary, want, unit)
+		}
+
+		waitInstallSocket(t, "/run/peers/broker.sock")
+		waitInstallUnitState(t, "root", nil, "active")
+		if procs := syscontainer.Pids("peers", "service", "run", "--system"); len(procs) == 0 {
+			t.Fatalf("no system Broker process is running")
+		}
+
+		registration, err := os.ReadFile(filepath.Join(installStateDir, "registered-peer"))
+		if err != nil {
+			t.Fatalf("reading the fake claude's registration: %v", err)
+		}
+		if got := strings.TrimSpace(string(registration)); got != installPrefixBinary {
+			t.Errorf("the MCP registration names %q, want %q", got, installPrefixBinary)
+		}
+		assertInstallMCPAdd(t, 1, installPrefixBinary, installUID, installHome)
+
+		output := res.Stdout + res.Stderr
+		if want := "install.sh: the peer MCP server is already registered; leaving it unchanged."; !strings.Contains(output, want) {
+			t.Errorf("the second run's output does not contain %q:\n%s", want, output)
+		}
+		if unwanted := "already registered with"; strings.Contains(output, unwanted) {
+			t.Errorf("the second run's output contains %q, want the registration left as it was:\n%s", unwanted, output)
+		}
 	})
 }
 
@@ -906,6 +997,29 @@ func copyInstallFile(src, dst string, mode os.FileMode) error {
 func installFakeClaude(t *testing.T) {
 	t.Helper()
 
+	writeInstallFakeClaude(t, installFakeClaudeScript)
+}
+
+// installFakeClaudeReportingCommand installs the fake claude with an mcp get
+// answer that names the command and its arguments on separate lines, as claude
+// does. installFakeClaudeScript puts the mcp argument on the Command line, which
+// makes the install script read a registration it wrote itself as a different
+// command.
+func installFakeClaudeReportingCommand(t *testing.T) {
+	t.Helper()
+
+	script := strings.Replace(installFakeClaudeScript,
+		`  Command: %s mcp\n`,
+		`  Command: %s\n  Args: mcp\n`, 1)
+	if script == installFakeClaudeScript {
+		t.Fatalf("the fake claude script no longer contains the Command line to replace")
+	}
+	writeInstallFakeClaude(t, script)
+}
+
+func writeInstallFakeClaude(t *testing.T, script string) {
+	t.Helper()
+
 	if err := os.RemoveAll(installStateDir); err != nil {
 		t.Fatalf("clearing the fake claude's state directory %s: %v", installStateDir, err)
 	}
@@ -915,7 +1029,7 @@ func installFakeClaude(t *testing.T) {
 	if err := os.Chmod(installStateDir, 0o777); err != nil {
 		t.Fatalf("chmod %s: %v", installStateDir, err)
 	}
-	if err := os.WriteFile(installClaudePath, []byte(installFakeClaudeScript), 0o755); err != nil {
+	if err := os.WriteFile(installClaudePath, []byte(script), 0o755); err != nil {
 		t.Fatalf("writing the fake claude %s: %v", installClaudePath, err)
 	}
 	if err := os.Chmod(installClaudePath, 0o755); err != nil {
