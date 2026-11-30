@@ -224,6 +224,35 @@ func (f *fixture) runDetached(stdin string, overrides map[string]string, args ..
 	return out.String(), errOut.String(), code
 }
 
+// runWithUnwritableStdout runs install.sh with stdout on a read-only
+// descriptor, so its first write to stdout fails. A run that reaches such a
+// write ends through set -e with status 1 rather than through fail, which is a
+// path the exit trap must map under --via-sudo.
+func (f *fixture) runWithUnwritableStdout(overrides map[string]string, args ...string) (stderr string, code int) {
+	f.t.Helper()
+	readOnly, err := os.Open(f.script)
+	if err != nil {
+		f.t.Fatalf("opening %s read-only: %v", f.script, err)
+	}
+	defer func() { _ = readOnly.Close() }()
+	command := exec.Command("sh", append([]string{f.script}, args...)...)
+	command.Dir = f.archive
+	command.Env = f.environ(overrides)
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	command.Stdout = readOnly
+	var errOut strings.Builder
+	command.Stderr = &errOut
+	err = command.Run()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			f.t.Fatalf("running install.sh: %v", err)
+		}
+		code = exitErr.ExitCode()
+	}
+	return errOut.String(), code
+}
+
 // ttyTimeout bounds one pseudo-terminal run. The install waits for the service
 // to answer, and a loaded CI runner can take several seconds.
 const ttyTimeout = time.Minute
@@ -369,6 +398,7 @@ func TestInstallScriptHelpAndUsageErrors(t *testing.T) {
 		} {
 			mustContain(t, "help output", stdout, want)
 		}
+		mustNotContain(t, "help output", stdout, "via-sudo")
 	})
 
 	t.Run("admin group without value", func(t *testing.T) {
@@ -1680,7 +1710,7 @@ func TestInstallScriptSystemReexecutesThroughSudo(t *testing.T) {
 	}
 
 	want := "sudo sh " + filepath.Join(f.resolvedArchive(t), "install.sh") +
-		" --system --prefix " + prefix +
+		" --via-sudo --system --prefix " + prefix +
 		" --no-service --no-mcp --admin-group ops --join-admin-group"
 	calls := readLines(t, f.sudoLog)
 	if len(calls) != 1 || calls[0] != want {
@@ -1715,13 +1745,44 @@ func TestInstallScriptSystemWithoutSudo(t *testing.T) {
 	}
 }
 
-func TestInstallScriptReportsSudoFailure(t *testing.T) {
+// TestInstallScriptReportsInstallerFailureUnderSudo checks that an installer
+// that fails under sudo, on a host where sudo -n -v would fail, is reported as
+// the installation failing rather than as sudo being unusable. The inner run
+// carries the internal marker and exits with 4, which the outer run tells
+// apart from sudo's own failure.
+func TestInstallScriptReportsInstallerFailureUnderSudo(t *testing.T) {
+	f := newFixture(t)
+	prefix := f.systemPrefix(t)
+	env := map[string]string{
+		"FAKE_ID_UID":           "1000",
+		"FAKE_SUDO_VERIFY_EXIT": "1",
+		"FAKE_INSTALL_COPY":     "fail",
+	}
+	_, stderr, code := f.run(env, "--system", "--prefix", prefix, "--no-service", "--no-mcp")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+	}
+	mustContain(t, "stderr", stderr, "the system installation did not complete")
+	mustContain(t, "stderr", stderr, "Fix the error above and run the script again.")
+	mustNotContain(t, "stderr", stderr, "not usable")
+	mustNotContain(t, "stderr", stderr, "--user")
+	if calls := readLines(t, f.sudoLog); len(calls) != 1 {
+		t.Errorf("sudo calls = %q, want exactly the install re-exec", calls)
+	}
+	if got := readLines(t, f.installLog); len(got) != 0 {
+		t.Errorf("the binary was installed although the installer failed: %q", got)
+	}
+}
+
+// TestInstallScriptReportsSudoDidNotRunInstaller checks that a sudo failure,
+// where sudo itself exits with 1 without running the installer, is reported as
+// sudo not running the installer and suggests a user install, rather than
+// telling the caller to fix an installer error that was never printed.
+func TestInstallScriptReportsSudoDidNotRunInstaller(t *testing.T) {
 	f := newFixture(t)
 	prefix := f.systemPrefix(t)
 	env := map[string]string{
 		"FAKE_ID_UID":       "1000",
-		"FAKE_STAT_OWNER":   "0",
-		"FAKE_STAT_MODE":    "755",
 		"FAKE_INSTALL_COPY": "1",
 		"FAKE_SUDO_EXIT":    "1",
 	}
@@ -1729,53 +1790,110 @@ func TestInstallScriptReportsSudoFailure(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
 	}
-	mustContain(t, "stderr", stderr, "the system installation did not complete")
-	mustContain(t, "stderr", stderr, "sudo exited with status 1")
-	// The command under sudo failed while sudo itself works. The sudo run has
-	// already printed its own error; the outer message must only tell the
-	// caller to fix it and rerun, not suggest a level change that would hit the
-	// same failure.
-	mustContain(t, "stderr", stderr, "Fix the error above and run the script again.")
-	mustNotContain(t, "stderr", stderr, "--user")
-	mustNotContain(t, "stderr", stderr, "Rerun the installation command with sudo")
-	mustNotContain(t, "stderr", stderr, "rerun with sudo")
-	if calls := readLines(t, f.sudoLog); len(calls) != 2 || calls[1] != "sudo -n -v" {
-		t.Errorf("sudo calls = %q, want the install and a sudo -n -v check", calls)
+	mustContain(t, "stderr", stderr, "sudo did not run the installer")
+	mustContain(t, "stderr", stderr, "--user")
+	mustNotContain(t, "stderr", stderr, "Fix the error above")
+	if calls := readLines(t, f.sudoLog); len(calls) != 1 {
+		t.Errorf("sudo calls = %q, want exactly the install re-exec", calls)
 	}
 	if got := readLines(t, f.installLog); len(got) != 0 {
-		t.Errorf("the binary was installed although sudo failed: %q", got)
+		t.Errorf("the binary was installed although sudo did not run the installer: %q", got)
 	}
 }
 
-// TestInstallScriptReportsSudoVerifyFailure checks that a sudo that cannot run
-// at all, through an authentication failure or an account absent from
-// sudoers, is distinguished from a command that failed under sudo: only the
-// former suggests a user install, because rerunning the same command cannot
-// fix the sudo problem.
-func TestInstallScriptReportsSudoVerifyFailure(t *testing.T) {
+// TestInstallScriptViaSudoMapsFailureToStatusFour checks that the internal
+// marker turns an exit status of 1 into 4, so the outer run can tell an
+// installer failure from sudo's own failure. The same failure without the
+// marker keeps status 1.
+func TestInstallScriptViaSudoMapsFailureToStatusFour(t *testing.T) {
 	f := newFixture(t)
 	prefix := f.systemPrefix(t)
 	env := map[string]string{
-		"FAKE_ID_UID":           "1000",
-		"FAKE_STAT_OWNER":       "0",
-		"FAKE_STAT_MODE":        "755",
-		"FAKE_INSTALL_COPY":     "1",
-		"FAKE_SUDO_EXIT":        "1",
-		"FAKE_SUDO_VERIFY_EXIT": "1",
+		"FAKE_ID_UID":       "0",
+		"FAKE_INSTALL_COPY": "fail",
 	}
-	_, stderr, code := f.run(env, "--system", "--prefix", prefix, "--no-service", "--no-mcp")
+	_, stderr, code := f.run(env, "--via-sudo", "--system", "--prefix", prefix, "--no-service", "--no-mcp")
+	if code != 4 {
+		t.Fatalf("exit with --via-sudo = %d, want 4\nstderr:\n%s", code, stderr)
+	}
+	_, stderr, code = f.run(env, "--system", "--prefix", prefix, "--no-service", "--no-mcp")
+	if code != 1 {
+		t.Fatalf("exit without --via-sudo = %d, want 1\nstderr:\n%s", code, stderr)
+	}
+}
+
+// TestInstallScriptViaSudoMapsEarlyExitToStatusFour checks that an exit that
+// happens before _current_uid is set is still mapped to 4 for the root inner
+// run: the script cannot resolve its own directory and exits 1, and the exit
+// trap turns that into 4.
+func TestInstallScriptViaSudoMapsEarlyExitToStatusFour(t *testing.T) {
+	f := newFixture(t)
+	data, err := os.ReadFile(f.script)
+	if err != nil {
+		t.Fatalf("reading %s: %v", f.script, err)
+	}
+	missing := filepath.Join(f.archive, "missing", "install.sh")
+	command := exec.Command("sh", append([]string{"-c", string(data), missing}, "--via-sudo", "--system")...)
+	_, stderr, code := f.runCommand(command, map[string]string{"FAKE_ID_UID": "0"})
+	if code != 4 {
+		t.Fatalf("exit = %d, want 4 from an exit before _current_uid is set\nstderr:\n%s", code, stderr)
+	}
+	mustContain(t, "stderr", stderr, "cannot resolve the directory that contains this script")
+}
+
+// TestInstallScriptIgnoresViaSudoOnNonRootRun checks that a caller who passes
+// the internal marker to a non-root run cannot make that run exit with 4: only
+// the root run sudo starts honours the marker, so a sudo failure in the re-exec
+// keeps status 1 at the caller.
+func TestInstallScriptIgnoresViaSudoOnNonRootRun(t *testing.T) {
+	f := newFixture(t)
+	prefix := f.systemPrefix(t)
+	env := map[string]string{
+		"FAKE_ID_UID":    "1000",
+		"FAKE_SUDO_EXIT": "1",
+	}
+	_, stderr, code := f.run(env, "--via-sudo", "--system", "--prefix", prefix, "--no-service", "--no-mcp")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
 	}
-	mustContain(t, "stderr", stderr, "the system installation did not complete")
-	mustContain(t, "stderr", stderr, "sudo exited with status 1")
-	mustContain(t, "stderr", stderr, "sudo is not usable; pass --user for a user install.")
-	mustNotContain(t, "stderr", stderr, "Fix the error above and run the script again.")
-	if calls := readLines(t, f.sudoLog); len(calls) != 2 || calls[1] != "sudo -n -v" {
-		t.Errorf("sudo calls = %q, want the install and a sudo -n -v check", calls)
+	mustContain(t, "stderr", stderr, "sudo did not run the installer")
+	mustNotContain(t, "stderr", stderr, "Fix the error above")
+}
+
+// TestInstallScriptViaSudoMapsSetEExitToStatusFour checks that a status-1 exit
+// from set -e is mapped to 4 under --via-sudo, as one from fail is.
+func TestInstallScriptViaSudoMapsSetEExitToStatusFour(t *testing.T) {
+	f := newFixture(t)
+	prefix := f.systemPrefix(t)
+	env := map[string]string{
+		"FAKE_ID_UID":       "0",
+		"FAKE_INSTALL_COPY": "1",
 	}
-	if got := readLines(t, f.installLog); len(got) != 0 {
-		t.Errorf("the binary was installed although sudo failed: %q", got)
+	if _, code := f.runWithUnwritableStdout(env, "--via-sudo", "--system", "--prefix", prefix, "--no-service", "--no-mcp"); code != 4 {
+		t.Fatalf("exit with --via-sudo = %d, want 4", code)
+	}
+	if _, code := f.runWithUnwritableStdout(env, "--system", "--prefix", prefix, "--no-service", "--no-mcp"); code != 1 {
+		t.Fatalf("exit without --via-sudo = %d, want 1", code)
+	}
+}
+
+// TestInstallScriptReportsInstallerOtherStatus checks that a status other than
+// 0, 1, 3 or 4 is reported with the status it carried and passed through.
+func TestInstallScriptReportsInstallerOtherStatus(t *testing.T) {
+	f := newFixture(t)
+	prefix := f.systemPrefix(t)
+	env := map[string]string{
+		"FAKE_ID_UID":    "1000",
+		"FAKE_SUDO_EXIT": "2",
+	}
+	_, stderr, code := f.run(env, "--system", "--prefix", prefix, "--no-service", "--no-mcp")
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2\nstderr:\n%s", code, stderr)
+	}
+	mustContain(t, "stderr", stderr, "the installer exited with status 2")
+	mustContain(t, "stderr", stderr, "Fix the error above and run the script again.")
+	if calls := readLines(t, f.sudoLog); len(calls) != 1 {
+		t.Errorf("sudo calls = %q, want exactly the install re-exec", calls)
 	}
 }
 
@@ -1801,6 +1919,29 @@ func TestInstallScriptPassesThroughSudoDegradedExit(t *testing.T) {
 	}
 	if got := readLines(t, f.installLog); len(got) != 0 {
 		t.Errorf("the outer install installed a binary although the sudo run reported a degraded service: %q", got)
+	}
+}
+
+// TestInstallScriptPassesThroughInnerDegradedExit checks that the inner run
+// sudo starts, ending with the degraded service status 3, keeps that status at
+// the caller: the marker maps only status 1, so the outer run passes 3 through.
+func TestInstallScriptPassesThroughInnerDegradedExit(t *testing.T) {
+	f := newFixture(t)
+	prefix := f.systemPrefix(t)
+	env := map[string]string{
+		"FAKE_ID_UID":             "1000",
+		"FAKE_INSTALL_COPY":       "1",
+		"FAKE_AGENT_SERVICE_EXIT": "3",
+	}
+	_, stderr, code := f.run(env, "--system", "--prefix", prefix, "--no-mcp", "--no-admin-group")
+	if code != 3 {
+		t.Fatalf("exit = %d, want 3 from the inner degraded service\nstderr:\n%s", code, stderr)
+	}
+	if strings.Contains(stderr, "did not complete") {
+		t.Errorf("a degraded inner service was reported as a failed install:\n%s", stderr)
+	}
+	if calls := readLines(t, f.sudoLog); len(calls) != 1 {
+		t.Errorf("sudo calls = %q, want exactly the install re-exec", calls)
 	}
 }
 

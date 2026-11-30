@@ -34,6 +34,11 @@
 #                   group.
 #   -h, --help      print this help and exit.
 #
+# --via-sudo is internal to the re-exec through sudo: the outer run passes it
+# to the inner run, which then reports a failed installation with status 4
+# instead of 1, because sudo itself exits with 1 when it fails. It is not an
+# option for callers and is absent from the usage text.
+#
 # Without --system or --user the script chooses the level itself. Root installs
 # for every account without asking. An account without a controlling terminal
 # gets a user install without waiting for input. An account with a
@@ -63,6 +68,7 @@ admin_group=peers
 admin_group_set=0
 join_admin_group=0
 no_admin_group=0
+via_sudo=0
 
 # fail reports the step that failed and exits. Every step that can fail calls
 # it explicitly, so the message names the part of the installation that stopped
@@ -87,7 +93,17 @@ remove_stage() {
 		rm -f "$_stage_path" || :
 	fi
 }
-trap remove_stage EXIT
+# on_exit removes the staging file and maps status 1 to 4 for the inner run
+# under sudo; every other status is unchanged.
+on_exit() {
+	_exit_status=$?
+	remove_stage
+	if [ "$via_sudo" -eq 1 ] && [ "$_exit_status" -eq 1 ]; then
+		exit 4
+	fi
+	exit "$_exit_status"
+}
+trap on_exit EXIT
 trap 'remove_stage; trap - EXIT; exit 129' HUP
 trap 'remove_stage; trap - EXIT; exit 130' INT
 trap 'remove_stage; trap - EXIT; exit 143' TERM
@@ -222,6 +238,21 @@ anything.
 EOF
 }
 
+# --via-sudo marks the inner run of a system install that the re-exec below
+# started through sudo. Detect it before the script directory is resolved so
+# every status-1 exit is mapped, including an early one. Only a root run
+# honours it, so a caller that passes it to a non-root run keeps that run's own
+# status and 4 never reaches the caller. The argument loop below consumes it.
+_marker_root=0
+if [ "$(id -u 2>/dev/null)" = 0 ]; then
+	_marker_root=1
+fi
+for _argument in "$@"; do
+	if [ "$_argument" = "--via-sudo" ] && [ "$_marker_root" -eq 1 ]; then
+		via_sudo=1
+	fi
+done
+
 # The archive root is the directory that holds this script. When $0 carries no
 # slash, the caller reached the script through the current directory, as in
 # "sh install.sh", so resolve it there rather than searching PATH for another
@@ -252,6 +283,9 @@ while [ "$#" -gt 0 ]; do
 			;;
 		--user)
 			user_set=1
+			;;
+		--via-sudo)
+			# Read by the loop above; consumed here.
 			;;
 		--prefix)
 			if [ "$#" -lt 2 ]; then
@@ -425,7 +459,7 @@ fi
 # options the caller gave, so a system choice made at the prompt and an
 # explicit --system take the same path.
 if [ "$system" -eq 1 ] && [ "$_current_uid" -ne 0 ]; then
-	set -- --system
+	set -- --via-sudo --system
 	if [ "$prefix_set" -eq 1 ]; then
 		set -- "$@" --prefix "$prefix"
 	fi
@@ -450,18 +484,31 @@ if [ "$system" -eq 1 ] && [ "$_current_uid" -ne 0 ]; then
 	_sudo_status=0
 	sudo sh "$script_dir/install.sh" "$@" || _sudo_status=$?
 	case $_sudo_status in
-		0|3) exit "$_sudo_status" ;;
+		0|3)
+			# The installation finished, or installed a degraded service that
+			# has already explained itself.
+			exit "$_sudo_status"
+			;;
+		4)
+			# The inner run carries --via-sudo and exits with 4 where it would
+			# exit with 1; an installation failure never leaves it as 1.
+			printf 'install.sh: the system installation did not complete.\n' >&2
+			printf 'Fix the error above and run the script again.\n' >&2
+			exit 1
+			;;
+		1)
+			# sudo itself failed and never ran the installer, for example on a
+			# wrong password or a policy refusal.
+			printf 'install.sh: the system installation did not complete: sudo did not run the installer.\n' >&2
+			printf 'Fix the problem sudo reported above, or pass --user for a user install.\n' >&2
+			exit 1
+			;;
+		*)
+			printf 'install.sh: the system installation did not complete: the installer exited with status %d.\n' "$_sudo_status" >&2
+			printf 'Fix the error above and run the script again.\n' >&2
+			exit "$_sudo_status"
+			;;
 	esac
-	printf 'install.sh: the system installation did not complete: sudo exited with status %d.\n' "$_sudo_status" >&2
-	# A sudo that cannot run at all cannot be fixed by rerunning the same
-	# command; a user install does not need sudo. -n keeps the check from
-	# asking for a password a second time on a terminal that is still open.
-	if sudo -n -v >/dev/null 2>&1; then
-		printf 'Fix the error above and run the script again.\n' >&2
-	else
-		printf 'sudo is not usable; pass --user for a user install.\n' >&2
-	fi
-	exit "$_sudo_status"
 fi
 
 if [ "$system" -eq 1 ]; then
