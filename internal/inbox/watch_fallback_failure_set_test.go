@@ -455,6 +455,13 @@ func TestWatch_FallbackReinstallDoesNotRereport(t *testing.T) {
 	testWatchAdd.Store(&fail)
 	t.Cleanup(func() { testWatchAdd.Store(nil) })
 
+	// The probe's own event is fed through the test hook, so the reinstall runs
+	// whether or not the backend reports the directory's creation.
+	probe := filepath.Join(dir, "probe")
+	probeEvents := make(chan fsnotify.Event, 1)
+	testWatchEventSource = func() <-chan fsnotify.Event { return probeEvents }
+	t.Cleanup(func() { testWatchEventSource = nil })
+
 	var zeros atomic.Int64
 	pids := make(chan int, 128)
 	stop, err := Watch(dir, func(pid int) {
@@ -474,7 +481,6 @@ func TestWatch_FallbackReinstallDoesNotRereport(t *testing.T) {
 	// The drop leaves the watch as a removal does; a successful re-add must not
 	// clear the reported failure set, so the only 0 the probe adds is the
 	// configuration directory's own.
-	probe := filepath.Join(dir, "probe")
 	var zerosAtStart int64
 	var dropOnce sync.Once
 	beforeHandle := func(event fsnotify.Event) {
@@ -504,6 +510,7 @@ func TestWatch_FallbackReinstallDoesNotRereport(t *testing.T) {
 	if err := os.Mkdir(probe, 0o700); err != nil {
 		t.Fatalf("creating a probe directory: %v", err)
 	}
+	probeEvents <- fsnotify.Event{Name: probe, Op: fsnotify.Create}
 	select {
 	case delta := <-handled:
 		if delta != 1 {

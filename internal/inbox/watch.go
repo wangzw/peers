@@ -54,6 +54,12 @@ var testWatchAfterInstall func()
 // before the loop starts. Production leaves it nil.
 var testWatchErrorSource func() <-chan error
 
+// testWatchEventSource, when set by a test, returns a channel whose events the
+// run goroutine handles as it handles events from fsw.Events; the channel is
+// read for the watcher's lifetime and must not be closed. It is read before the
+// loop starts, and production leaves it nil.
+var testWatchEventSource func() <-chan fsnotify.Event
+
 // testWatchBeforeHandleEvent, when set by a test, runs at the start of
 // handleEvent with the event that is about to be handled.
 var testWatchBeforeHandleEvent atomic.Pointer[func(fsnotify.Event)]
@@ -135,7 +141,11 @@ func makeWatcher(configDir string, onChange func(int)) (*watcher, *callbackEntry
 	if testWatchErrorSource != nil {
 		w.watchErrors = testWatchErrorSource()
 	}
-	go w.run(initial)
+	var testEvents <-chan fsnotify.Event
+	if testWatchEventSource != nil {
+		testEvents = testWatchEventSource()
+	}
+	go w.run(initial, testEvents)
 	return w, entry, nil
 }
 
@@ -382,7 +392,7 @@ func (w *watcher) shutdown() {
 	})
 }
 
-func (w *watcher) run(initial []int) {
+func (w *watcher) run(initial []int, testEvents <-chan fsnotify.Event) {
 	for _, pid := range initial {
 		w.notify(pid)
 	}
@@ -394,6 +404,8 @@ func (w *watcher) run(initial []int) {
 			if !ok {
 				return
 			}
+			w.handleEvent(event)
+		case event := <-testEvents:
 			w.handleEvent(event)
 		case _, ok := <-w.watchErrors:
 			if !ok {
