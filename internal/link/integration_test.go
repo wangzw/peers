@@ -515,12 +515,48 @@ func TestREQBrokerPairing015_StrangerRejected(t *testing.T) {
 	}
 }
 
+// gateConnectedPeers wraps a FakePeers and holds back its hold-th
+// ObserveConnected call until gate is closed, widening the window between the
+// link's up notification and the dialer recording the address.
+type gateConnectedPeers struct {
+	*linktest.FakePeers
+	hold  int
+	gate  <-chan struct{}
+	mu    sync.Mutex
+	calls int
+}
+
+func (g *gateConnectedPeers) ObserveConnected(fp pairing.Fingerprint, address string) {
+	g.mu.Lock()
+	g.calls++
+	n := g.calls
+	g.mu.Unlock()
+	if n == g.hold {
+		<-g.gate
+	}
+	g.FakePeers.ObserveConnected(fp, address)
+}
+
 // TestREQBrokerPairing034_DialerUsesUpdatedAcceptorList checks that the dialer
 // picks up an address list announced during the link and later reconnects
 // through the new candidate.
 func TestREQBrokerPairing034_DialerUsesUpdatedAcceptorList(t *testing.T) {
 	acceptor := newNode(t, "a")
-	dialer := newNode(t, "b")
+	connectedGate := make(chan struct{})
+	dialer := newNode(t, "b", func(opts *link.Options) {
+		opts.Peers = &gateConnectedPeers{
+			FakePeers: opts.Peers.(*linktest.FakePeers),
+			hold:      2,
+			gate:      connectedGate,
+		}
+	})
+	// Release the gate even when the test fails before its success-path close:
+	// the dialing goroutine would otherwise stay blocked in ObserveConnected and
+	// the node's shutdown would wait for it until the package timeout. The
+	// cleanup is registered after both nodes so it runs before their Close.
+	var releaseGate sync.Once
+	release := func() { releaseGate.Do(func() { close(connectedGate) }) }
+	t.Cleanup(release)
 	directAddr := listenAt(t, acceptor)
 	proxy := linktest.NewProxy(t, directAddr)
 
@@ -560,6 +596,10 @@ func TestREQBrokerPairing034_DialerUsesUpdatedAcceptorList(t *testing.T) {
 	dialer.waitUp(t, fpAcceptor, 2)
 	acceptor.waitUp(t, fpDialer, 2)
 
+	release()
+	dialer.Peers.Wait(t, func() bool {
+		return len(dialer.Peers.Observed(fpAcceptor).Connected) >= 2
+	})
 	connected := dialer.Peers.Observed(fpAcceptor).Connected
 	if len(connected) == 0 || connected[len(connected)-1] != directAddr {
 		t.Fatalf("dialer reconnected through %v, want the announced direct address %s", connected, directAddr)
