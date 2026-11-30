@@ -110,6 +110,13 @@ func (f *loopbackFixture) send(text string) error {
 	return f.sender.Send(context.Background(), f.caller, "frontend@hostB", text)
 }
 
+// setSendSettings replaces both ends' settings; a size-limit test calls it to
+// take a budget larger than the fixture default.
+func (f *loopbackFixture) setSendSettings(settings sendSettings) {
+	f.sender.deps.Settings.(*fakeSettings).SetSettings(settings)
+	f.receiver.deps.Settings.(*fakeSettings).SetSettings(settings)
+}
+
 // TestLoopbackDeliver checks that a message reaches the simulated session across
 // a real gRPC stream with the sender's address as the from-name.
 func TestLoopbackDeliver(t *testing.T) {
@@ -138,6 +145,10 @@ func TestLoopbackDeliver(t *testing.T) {
 // is exactly the 1 000 000-byte limit survives the real gRPC path.
 func TestLoopbackMaxSizeMessage(t *testing.T) {
 	f := newLoopbackFixture(t)
+	settings := f.sender.deps.Settings.(*fakeSettings).Send()
+	settings.RequestTimeout = eventTimeout
+	settings.InboxTimeout = eventTimeout
+	f.setSendSettings(settings)
 
 	text := sendTextAtLimit(t, f.caller.Name, f.caller.Ref)
 	if err := f.send(text); err != nil {

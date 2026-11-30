@@ -286,11 +286,17 @@ func TestSendEmptyMessage(t *testing.T) {
 // TestSendTooLargeBoundary checks the inclusive limit on the longest signature for a local and a remote target, and that an oversized message sends no request and writes nothing.
 func TestSendTooLargeBoundary(t *testing.T) {
 	t.Run("local", func(t *testing.T) {
-		f := newSendFixture(t, defaultSendSettings(), "hostA")
+		settings := defaultSendSettings()
+		settings.RequestTimeout = eventTimeout
+		settings.InboxTimeout = eventTimeout
+		f := newSendFixture(t, settings, "hostA")
 		caller := f.caller("api-worker")
 		target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
 		f.share(caller.ID, "t1")
 		f.share(target.ID, "t1")
+		// Slower than a short fixture budget, so a size-limit test that borrows a
+		// timing budget runs out here.
+		fs.SetBusyDelay(1500 * time.Millisecond)
 
 		text := sendTextAtLimit(t, caller.Name, caller.Ref)
 		if err := f.delivery.Send(context.Background(), caller, "frontend@hostA", text); err != nil {
@@ -310,7 +316,10 @@ func TestSendTooLargeBoundary(t *testing.T) {
 	})
 
 	t.Run("remote", func(t *testing.T) {
-		f := newSendFixture(t, defaultSendSettings(), "hostA")
+		settings := defaultSendSettings()
+		settings.RequestTimeout = eventTimeout
+		settings.InboxTimeout = eventTimeout
+		f := newSendFixture(t, settings, "hostA")
 		caller := f.caller("api-worker")
 		peer := fakenetPeer(20)
 		f.addPeer("hostB", peer)

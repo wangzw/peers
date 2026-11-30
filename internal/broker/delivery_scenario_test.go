@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
@@ -172,6 +173,31 @@ func (b *scenarioBroker) setEffectiveAlias(p peerID, alias string) {
 
 func (b *scenarioBroker) send(caller agentView, to, text string) error {
 	return b.d.Send(context.Background(), caller, to, text)
+}
+
+// delayedInbox waits before delegating to the real writer, standing in for a
+// receiver slower than a short fixture budget.
+type delayedInbox struct {
+	delay time.Duration
+	inner inboxWriter
+}
+
+func (d delayedInbox) Deliver(ctx context.Context, s inbox.Session, sig, text, msgID string, timeout time.Duration) error {
+	time.Sleep(d.delay)
+	return d.inner.Deliver(ctx, s, sig, text, msgID, timeout)
+}
+
+// delayInbox makes id's inbox write wait before reaching the real writer.
+func (b *scenarioBroker) delayInbox(id string, delay time.Duration) {
+	b.t.Helper()
+	b.agents.mu.Lock()
+	defer b.agents.mu.Unlock()
+	v, ok := b.agents.byID[id]
+	if !ok {
+		b.t.Fatalf("%s is not in the agent table", id)
+	}
+	v.Inbox = delayedInbox{delay: delay, inner: v.Inbox}
+	b.agents.byID[id] = v
 }
 
 func requireScenarioError(t *testing.T, err error) *Error {
@@ -630,7 +656,15 @@ func TestScenarioTooLargeNoRequest(t *testing.T) {
 	n.net.setUp(a.fp, b.fp, true)
 
 	sender, _ := a.addAgent("api-worker", "t1")
-	_, frontend := b.addAgent("frontend", "t1")
+	target, frontend := b.addAgent("frontend", "t1")
+	// Slower than a short fixture budget, so a size-limit test that borrows a
+	// timing budget runs out here.
+	b.delayInbox(target.ID, 3*time.Second)
+	settings := defaultScenarioSettings()
+	settings.RequestTimeout = eventTimeout
+	settings.InboxTimeout = eventTimeout
+	a.settings.SetSettings(settings)
+	b.settings.SetSettings(settings)
 
 	atLimit := sendTextAtLimit(t, sender.Name, sender.Ref)
 	if err := a.send(sender, "frontend@hostB", atLimit); err != nil {
