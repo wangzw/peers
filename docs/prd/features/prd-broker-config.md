@@ -399,6 +399,14 @@ When a system service is already installed on the host, the prompt of `REQ-broke
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig047_InstallScriptUpgradePrompt`
 
+### REQ-broker-config-070
+
+When the install script runs without `--prefix` and a service of the level being installed is already installed, it MUST install the binary into the directory of the binary that the service definition runs, so that the reinstalled service and the MCP registration name the same binary. With `--prefix`, the given directory MUST be used; when no service of that level is installed, the default directory applies. When the service definition cannot be read, names no absolute path, names a directory that does not exist or, for a user installation, names a directory the account cannot write or a binary another account owns, the script MUST print a warning that names the definition file and use the default directory.
+
+- **Acceptance**: On a Linux host, run `sh ./install.sh --system --prefix /opt/peers/bin`, then `sh ./install.sh --system` without `--prefix`: the only installed binary is `/opt/peers/bin/peers`, and `/usr/local/bin/peers` does not exist; the system service runs `/opt/peers/bin/peers`; `claude mcp get peer` for the account that ran sudo names `/opt/peers/bin/peers`, and the second run reports the MCP service as already registered. A user installation made with `--prefix <dir>` and run again without it installs into `<dir>`, and the user service runs `<dir>/peers`. On macOS the same holds with the launchd plist as the service definition. With a service definition that names a directory that no longer exists, the script prints a warning naming the definition file and installs into the default directory. A user installation whose service runs a binary another account owns, such as the system installation's binary, installs into the default directory with that warning and leaves that binary unchanged.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory` (Linux system installation); the user installation, the macOS plist and the fallback are covered by unit tests in `scripts/installscript/install_test.go`: `TestInstallScriptSystemKeepsServiceDirectory`, `TestInstallScriptUserKeepsServiceDirectory`, `TestInstallScriptReadsRealDarwinPlist`, `TestInstallScriptFallsBackToDefaultDirectory`, `TestInstallScriptIgnoresBinaryOwnedByAnotherAccount`
+
 ### REQ-broker-config-048
 
 An installation with `--user` MUST complete a user installation without asking; an installation with `--system` MUST complete a system installation without the level prompt.
