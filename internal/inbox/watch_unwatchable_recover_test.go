@@ -43,7 +43,10 @@ func TestWatch_UnwatchableRegistryMovesBackDownAfterEvent(t *testing.T) {
 	releaseHandling := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseHandling)
 	var pauseOnce sync.Once
-	beforeHandle := func() {
+	beforeHandle := func(event fsnotify.Event) {
+		if filepath.Clean(event.Name) != trigger {
+			return
+		}
 		pauseOnce.Do(func() {
 			close(arrived)
 			<-release

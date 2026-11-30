@@ -55,8 +55,8 @@ var testWatchAfterInstall func()
 var testWatchErrorSource func() <-chan error
 
 // testWatchBeforeHandleEvent, when set by a test, runs at the start of
-// handleEvent, after the event has been read.
-var testWatchBeforeHandleEvent atomic.Pointer[func()]
+// handleEvent with the event that is about to be handled.
+var testWatchBeforeHandleEvent atomic.Pointer[func(fsnotify.Event)]
 
 // testWatchAfterHandleEvent, when set by a test, runs at the end of
 // handleEvent with the event that was handled.
@@ -417,7 +417,7 @@ func (w *watcher) handleEvent(event fsnotify.Event) {
 		return
 	}
 	if hook := testWatchBeforeHandleEvent.Load(); hook != nil {
-		(*hook)()
+		(*hook)(event)
 	}
 	if w.watchRemoved(event) {
 		// The operating system drops the watch when the watched directory is

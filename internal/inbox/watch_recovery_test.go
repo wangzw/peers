@@ -157,8 +157,10 @@ func TestWatch_RegistryDirectoryRemovedAndRecreated(t *testing.T) {
 
 	var recreated sync.Once
 	// Recreate only when the directory is really absent, and consume the Once
-	// only after that check, or RemoveAll may delete it again.
-	beforeHandle := func() {
+	// only after that check, or RemoveAll may delete it again. Any event will do:
+	// the removal notification may never arrive, and the condition is the
+	// directory's absence, not a particular event.
+	beforeHandle := func(fsnotify.Event) {
 		if info, err := os.Stat(aSessionsDir(dir)); err == nil && info.IsDir() {
 			return
 		}

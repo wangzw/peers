@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 // TestWatch_UnresolvableConfigDir checks that a missing home is reported by both
@@ -191,8 +193,12 @@ func TestWatch_SwitchedReconcileNotifiesZero(t *testing.T) {
 
 	// The configuration directory appears while the sibling's event is handled,
 	// so that event belongs to the old watch.
+	sibling := filepath.Join(root, "sibling")
 	var created sync.Once
-	createConfig := func() {
+	createConfig := func(event fsnotify.Event) {
+		if filepath.Clean(event.Name) != sibling {
+			return
+		}
 		created.Do(func() {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Errorf("creating the configuration directory: %v", err)
@@ -202,7 +208,7 @@ func TestWatch_SwitchedReconcileNotifiesZero(t *testing.T) {
 	testWatchBeforeHandleEvent.Store(&createConfig)
 	t.Cleanup(func() { testWatchBeforeHandleEvent.Store(nil) })
 
-	aWriteFile(t, filepath.Join(root, "sibling"), []byte("x"))
+	aWriteFile(t, sibling, []byte("x"))
 	aWaitPID(t, pids, 0)
 
 	const pid = 7901

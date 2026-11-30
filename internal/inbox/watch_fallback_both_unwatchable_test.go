@@ -107,8 +107,12 @@ func TestWatch_FallbackBelowTwoUnwatchableLevels(t *testing.T) {
 	var releaseOnce sync.Once
 	releaseHandling := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseHandling)
+	restoreEvent := filepath.Join(root, "zzz-restore")
 	var pauseOnce sync.Once
-	beforeHandle := func() {
+	beforeHandle := func(event fsnotify.Event) {
+		if filepath.Clean(event.Name) != restoreEvent {
+			return
+		}
 		pauseOnce.Do(func() {
 			close(arrived)
 			<-release
@@ -117,7 +121,7 @@ func TestWatch_FallbackBelowTwoUnwatchableLevels(t *testing.T) {
 	testWatchBeforeHandleEvent.Store(&beforeHandle)
 	t.Cleanup(func() { testWatchBeforeHandleEvent.Store(nil) })
 
-	aWriteFile(t, filepath.Join(root, "zzz-restore"), []byte("x"))
+	aWriteFile(t, restoreEvent, []byte("x"))
 	select {
 	case <-arrived:
 	case <-time.After(aWaitTimeout):
@@ -225,8 +229,12 @@ func TestWatch_FallbackSkipsFailedAdds(t *testing.T) {
 	var releaseOnce sync.Once
 	releaseHandling := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseHandling)
+	restoreEvent := filepath.Join(root, "zzz-restore")
 	var pauseOnce sync.Once
-	beforeHandle := func() {
+	beforeHandle := func(event fsnotify.Event) {
+		if filepath.Clean(event.Name) != restoreEvent {
+			return
+		}
 		pauseOnce.Do(func() {
 			close(arrived)
 			<-release
@@ -235,7 +243,7 @@ func TestWatch_FallbackSkipsFailedAdds(t *testing.T) {
 	testWatchBeforeHandleEvent.Store(&beforeHandle)
 	t.Cleanup(func() { testWatchBeforeHandleEvent.Store(nil) })
 
-	aWriteFile(t, filepath.Join(root, "zzz-restore"), []byte("x"))
+	aWriteFile(t, restoreEvent, []byte("x"))
 	select {
 	case <-arrived:
 	case <-time.After(aWaitTimeout):

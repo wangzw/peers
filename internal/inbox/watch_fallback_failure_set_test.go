@@ -147,22 +147,27 @@ func TestWatch_FallbackReportsFailureSetChanges(t *testing.T) {
 	}
 	defer stop()
 
-	// An armed loss drops the installed watch once, leaving the state a watch
-	// removal leaves, so the next event must re-add the candidates.
+	// An armed loss drops the installed watch once, when the event for the
+	// record it targets is handled, leaving the state a watch removal leaves, so
+	// that event's reconciliation must re-add the candidates.
 	var (
-		dropMu    sync.Mutex
-		dropArmed bool
+		dropMu     sync.Mutex
+		dropTarget string
+		dropArmed  bool
 	)
-	armLoss := func() {
+	armLoss := func(target string) {
 		dropMu.Lock()
+		dropTarget = target
 		dropArmed = true
 		dropMu.Unlock()
 	}
 	var zerosAtStart int64
-	beforeHandle := func() {
+	beforeHandle := func(event fsnotify.Event) {
 		dropMu.Lock()
-		armed := dropArmed
-		dropArmed = false
+		armed := dropArmed && filepath.Clean(event.Name) == dropTarget
+		if armed {
+			dropArmed = false
+		}
 		dropMu.Unlock()
 		if armed {
 			if w := sharedWatcherForTest(dir); w != nil {
@@ -191,9 +196,9 @@ func TestWatch_FallbackReportsFailureSetChanges(t *testing.T) {
 	t.Cleanup(func() { testWatchAfterHandleEvent.Store(nil) })
 
 	setFail("injected watch failure one")
-	armLoss()
 	const firstPID = 7881
 	record := filepath.Join(sessions, strconv.Itoa(firstPID)+".json")
+	armLoss(record)
 	aWriteRecord(t, dir, firstPID, map[string]any{
 		"name":                "agent",
 		"messagingSocketPath": "/tmp/watch-failure-set.sock",
@@ -246,9 +251,17 @@ func TestWatch_FallbackReportsFailureSetChanges(t *testing.T) {
 	// The same failure as before is reported again because the failure-free
 	// pass cleared the record.
 	setFail("injected watch failure two")
-	armLoss()
 	const secondPID = 7882
 	record2 := filepath.Join(sessions, strconv.Itoa(secondPID)+".json")
+	armLoss(record2)
+
+	// An event the loss does not target must not consume it: the backend may
+	// deliver events the test did not cause, and the loss belongs to the record
+	// written below.
+	noise := filepath.Join(sessions, "zzz-noise")
+	aWriteFile(t, noise, []byte("x"))
+	aWaitFailureSetEvent(t, handled, noise)
+
 	aWriteRecord(t, dir, secondPID, map[string]any{
 		"name":                "agent",
 		"messagingSocketPath": "/tmp/watch-failure-set.sock",
@@ -312,24 +325,27 @@ func TestWatch_FallbackReportsPathOnlyChange(t *testing.T) {
 	}
 	defer stop()
 
-	// The watcher goroutine runs beforeAction at the start of the next event, so
-	// the test moves the watch and changes the failure set without racing the
-	// event loop.
+	// The watcher goroutine runs beforeAction when the event for the path it
+	// names is about to be handled, so the test moves the watch and changes the
+	// failure set without racing the event loop.
 	var (
 		actionMu     sync.Mutex
+		actionTarget string
 		beforeAction func()
 		zerosAtStart int64
 	)
-	setAction := func(action func()) {
+	setAction := func(target string, action func()) {
 		actionMu.Lock()
+		actionTarget = target
 		beforeAction = action
 		actionMu.Unlock()
 	}
-	beforeHandle := func() {
+	beforeHandle := func(event fsnotify.Event) {
 		actionMu.Lock()
+		target := actionTarget
 		action := beforeAction
 		actionMu.Unlock()
-		if action != nil {
+		if action != nil && filepath.Clean(event.Name) == target {
 			action()
 		}
 		zerosAtStart = zeros.Load()
@@ -373,8 +389,8 @@ func TestWatch_FallbackReportsPathOnlyChange(t *testing.T) {
 	// the watch to the parent: one 0 for the report and one for the event's own
 	// non-record name.
 	setFailPaths(sessions, dir)
-	setAction(moveWatch(sessions, root))
 	first := filepath.Join(sessions, "aaa-first")
+	setAction(first, moveWatch(sessions, root))
 	if err := os.Mkdir(first, 0o700); err != nil {
 		t.Fatalf("creating the trigger in the registry directory: %v", err)
 	}
@@ -387,7 +403,7 @@ func TestWatch_FallbackReportsPathOnlyChange(t *testing.T) {
 	}
 
 	// The same paths and text add no 0.
-	setAction(nil)
+	setAction("", nil)
 	same := filepath.Join(root, "aaa-same")
 	if err := os.Mkdir(same, 0o700); err != nil {
 		t.Fatalf("creating the unchanged-set trigger: %v", err)
@@ -405,8 +421,8 @@ func TestWatch_FallbackReportsPathOnlyChange(t *testing.T) {
 		t.Fatalf("removing the registry directory: %v", err)
 	}
 	setFailPaths(dir, root)
-	setAction(moveWatch(root, superRoot))
 	changed := filepath.Join(root, "bbb-changed")
+	setAction(changed, moveWatch(root, superRoot))
 	if err := os.Mkdir(changed, 0o700); err != nil {
 		t.Fatalf("creating the changed-set trigger: %v", err)
 	}
@@ -461,13 +477,15 @@ func TestWatch_FallbackReinstallDoesNotRereport(t *testing.T) {
 	probe := filepath.Join(dir, "probe")
 	var zerosAtStart int64
 	var dropOnce sync.Once
-	beforeHandle := func() {
-		dropOnce.Do(func() {
-			if w := sharedWatcherForTest(dir); w != nil {
-				_ = w.fsw.Remove(w.watchPath)
-				w.watchPath = ""
-			}
-		})
+	beforeHandle := func(event fsnotify.Event) {
+		if filepath.Clean(event.Name) == probe {
+			dropOnce.Do(func() {
+				if w := sharedWatcherForTest(dir); w != nil {
+					_ = w.fsw.Remove(w.watchPath)
+					w.watchPath = ""
+				}
+			})
+		}
 		zerosAtStart = zeros.Load()
 	}
 	testWatchBeforeHandleEvent.Store(&beforeHandle)
