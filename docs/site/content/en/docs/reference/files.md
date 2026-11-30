@@ -70,19 +70,31 @@ The install script writes the shell completions, and the system installation als
 
 The user installation does not install a zsh completion; `install.sh` prints the command that enables one by hand.
 
-The system installation checks the directories it writes the shell completions and man pages into before writing them. Starting from `/usr/local`, a component that is a symbolic link, is not owned by root or the account that ran `sudo` or is writable by group or others makes the install skip that file: it prints a warning with the command to install the file by hand, and the rest of the installation still completes. A completion is skipped with
+The system installation writes the shell completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them, so an account that can write one of those directories can change the files afterwards. Starting from `/usr/local`, it creates a missing directory with mode `0755`, and a component that is a symbolic link or not a directory makes the install skip that kind of file; a symbolic link in a file's own place is replaced, not followed. Each skipped kind gets one warning, and the rest of the installation still completes. A shell's completion is skipped with
 
 ```
 install.sh: warning: skipped the <shell> completion: <reason>; install it with: <prefix>/peers completion <shell> > <path>
 ```
 
-and a man page with
+and the man pages with
 
 ```
-install.sh: warning: skipped the man page <page>: <reason>; install it with: install -m 0644 <src> <dir>/
+install.sh: warning: skipped the man pages: <reason>; copy them from the man/ directory of the release archive into <dir>
 ```
 
-A user installation writes into its own directories without this check.
+A completion or man page that cannot be written gets a warning: one for each shell's completion, and one for all man pages together, naming every page that failed. The completion warning is
+
+```
+install.sh: warning: could not write the <shell> completion to <path>
+```
+
+and the man-page warning is
+
+```
+install.sh: warning: could not write the man pages <page>, <page> into <dir>; copy them from the man/ directory of the release archive
+```
+
+A user installation writes into its own directories the same way, without walking `/usr/local`.
 
 ## Logs
 

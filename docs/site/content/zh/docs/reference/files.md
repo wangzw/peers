@@ -70,19 +70,31 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 
 用户级安装不装 zsh 补全；`install.sh` 会打印手动启用它的命令。
 
-系统级安装写入 shell 补全与 man 页之前，会从 `/usr/local` 起逐级检查目标目录。某一级是符号链接，属主不是 root 也不是执行 `sudo` 的账户，或组与其他账户可写时，安装跳过这个文件：打印一条警告，并给出手动安装该文件的命令，其余安装照常完成。跳过补全时的警告为
+系统级安装写入 shell 补全与 man 页时，不看这些目录及其上级目录归谁所有、组与其他账户能否写入，因此能写其中某一级目录的账户，事后可以改动这些文件。安装从 `/usr/local` 起逐级处理，缺失的目录以权限 `0755` 创建；某一级是符号链接或不是目录时，安装跳过这一类文件。文件本身的位置上是符号链接时，安装替换这个链接，不顺着它写入。每跳过一类文件打印一条警告，其余安装照常完成。跳过某个 shell 的补全时，警告为
 
 ```
 install.sh: warning: skipped the <shell> completion: <reason>; install it with: <prefix>/peers completion <shell> > <path>
 ```
 
-跳过 man 页时的警告为
+跳过 man 页时，警告为
 
 ```
-install.sh: warning: skipped the man page <page>: <reason>; install it with: install -m 0644 <src> <dir>/
+install.sh: warning: skipped the man pages: <reason>; copy them from the man/ directory of the release archive into <dir>
 ```
 
-用户级安装写入自己的目录，不做这项检查。
+补全或 man 页写入失败时也会打印警告：每个 shell 的补全各一条，man 页不论失败几页只有一条，列出每个失败页的文件名。补全的警告为
+
+```
+install.sh: warning: could not write the <shell> completion to <path>
+```
+
+man 页的警告为
+
+```
+install.sh: warning: could not write the man pages <page>, <page> into <dir>; copy them from the man/ directory of the release archive
+```
+
+用户级安装用同样的方式写入自己的目录，不从 `/usr/local` 逐级处理。
 
 ## 日志
 
