@@ -273,10 +273,12 @@ func TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory(t *testing.T) {
 	assertSystemInstall(t)
 }
 
-// TestREQBrokerConfig041_SystemInstallSkipsForeignCompletionDirectory checks that
-// a system install leaves a completion directory owned by another account alone,
-// warns with the manual command, and still succeeds.
-func TestREQBrokerConfig041_SystemInstallSkipsForeignCompletionDirectory(t *testing.T) {
+// TestREQBrokerConfig041_SystemInstallWritesIntoForeignCompletionDirectory checks
+// that a system install writes the completions and man pages even when
+// /usr/local/share is writable by its group and the zsh completion directory is
+// owned by another account and writable by its group, warns about none of them,
+// and leaves that directory's owner and mode unchanged.
+func TestREQBrokerConfig041_SystemInstallWritesIntoForeignCompletionDirectory(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
 		syscontainer.Run(t, syscontainer.Systemd)
@@ -289,32 +291,50 @@ func TestREQBrokerConfig041_SystemInstallSkipsForeignCompletionDirectory(t *test
 	removePreinstalledSystemBinary(t)
 	configureInstallSudo(t)
 
-	// 65534 is neither root nor the account that ran sudo, so the install must
-	// leave this directory alone.
+	// 65534 is neither root nor the account that ran sudo; the install writes the
+	// zsh completion there as root and leaves the directory's owner and mode alone.
 	zshDir := filepath.Dir(installSystemZshCompletion)
 	mustRun(t, "root", nil, "mkdir", "-p", zshDir)
 	mustRun(t, "root", nil, "chown", "65534:65534", zshDir)
-	mustRun(t, "root", nil, "chmod", "0755", zshDir)
+	mustRun(t, "root", nil, "chmod", "0775", zshDir)
+
+	// A group-writable share directory must not make the install skip the
+	// completions and man pages written below it.
+	shareDir := filepath.Dir(filepath.Dir(zshDir))
+	mustRun(t, "root", nil, "chmod", "g+w", shareDir)
 
 	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sudo", "-n", "sh", "./install.sh", "--system")
 	if res.ExitCode != 0 {
-		t.Fatalf("the install failed although only the zsh completion should be skipped: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("the install failed: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 
 	output := res.Stdout + res.Stderr
-	for _, want := range []string{"skipped the zsh completion", "is not owned by root", zshDir, "install it with:"} {
-		if !strings.Contains(output, want) {
-			t.Errorf("output does not contain %q:\n%s", want, output)
+	for _, unwanted := range []string{"skipped the", "could not write"} {
+		if strings.Contains(output, unwanted) {
+			t.Errorf("output contains %q, want the install to write every completion and man page:\n%s", unwanted, output)
 		}
 	}
-	if _, err := os.Stat(installSystemZshCompletion); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the zsh completion %s was written into a directory owned by another account: %v", installSystemZshCompletion, err)
+
+	uid, gid, mode := fileOwnerAndMode(t, installSystemZshCompletion)
+	if uid != 0 || gid != 0 {
+		t.Errorf("%s owner = %d:%d, want 0:0", installSystemZshCompletion, uid, gid)
+	}
+	if mode != 0o644 {
+		t.Errorf("%s mode = %#o, want 0644", installSystemZshCompletion, mode)
 	}
 	for _, path := range []string{installSystemBashCompletion, installSystemManPage, installSystemUpdateManPage} {
 		if _, err := os.Stat(path); err != nil {
-			t.Errorf("the install skipped %s as well: %v", path, err)
+			t.Errorf("the install skipped %s: %v", path, err)
 		}
+	}
+
+	uid, gid, mode = fileOwnerAndMode(t, zshDir)
+	if uid != 65534 || gid != 65534 {
+		t.Errorf("%s owner = %d:%d, want 65534:65534; the install changed the directory's owner", zshDir, uid, gid)
+	}
+	if mode != 0o775 {
+		t.Errorf("%s mode = %#o, want 0775; the install changed the directory's mode", zshDir, mode)
 	}
 }
 
