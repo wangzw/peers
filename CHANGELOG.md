@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The MCP server's instructions now direct the model to start a conversation with an agent whose session appears in Claude Code's built-in session list through the built-in session tools, even when that agent is registered with peers. `send_message` starts the conversation when the user names the agent by its agent address, asks to send with peers, or names an agent whose session is not in that list. A reply to a message whose sender is an agent address still goes through `send_message`, to that address verbatim.
 
+### Fixed
+
+- A system installation no longer checks the owner or write permission of the binary or of its directories: it accepts a binary directory, or a directory above it, that an ordinary account owns or that group or others can write, and `peers service install --system` accepts a binary owned by another account or writable by group or others, which the system service then runs as root. So the default system installation succeeds on a Mac whose `/usr/local/bin` belongs to an ordinary account. The install script creates a missing binary directory as root with mode 0755 instead of failing, and still installs the binary owned by root with mode 0755; `peers service install --system` still refuses a binary inside the temporary directory. When the installer fails under `sudo`, the script now says to fix the error above, and says that `sudo` did not run the installer only when it did not, instead of reporting that `sudo` is not usable.
+
 ## [0.6.1] - 2026-11-26
 
 ### Fixed
