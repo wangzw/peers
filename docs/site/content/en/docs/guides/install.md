@@ -89,7 +89,7 @@ The script accepts these options:
 |---|---|
 | `--system` | Install the system service without the level question; the script re-runs itself through `sudo` when it is not root. |
 | `--user` | Install for your account without the level question. Cannot be combined with `--system`. |
-| `--prefix <dir>` | Install the binary into `<dir>` instead of the default, `~/.local/bin` for the user installation or `/usr/local/bin` for the system installation. |
+| `--prefix <dir>` | Install the binary into `<dir>` instead of the default, `~/.local/bin` for the user installation or `/usr/local/bin` for the system installation. Without it, when a service of the same level is already installed, the binary goes into the directory of the binary that service runs. |
 | `--no-service` | Do not install the Broker service. [Start the Broker](#start-the-broker) yourself. |
 | `--no-mcp` | Do not register the MCP server. |
 | `--admin-group <name>` | Manage the system Broker through the group `<name>` instead of the default `peers` group; the name may start only with a lowercase letter or an underscore and may contain only lowercase letters, digits, underscores and hyphens. Valid only with `--system`. |
@@ -98,7 +98,7 @@ The script accepts these options:
 
 Giving both `--join-admin-group` and `--no-admin-group` is a usage error.
 
-The script is safe to run again: it replaces the binary, restarts the service with it and does not register the MCP server twice. If the server is already registered with a different command, the script keeps the existing registration; to change it, run `claude mcp remove -s user peer` and run the script again. It never accesses the network; everything it installs comes from the extracted archive.
+The script is safe to run again: without `--prefix`, it replaces the binary in the directory the installed service runs it from, restarts the service with it and does not register the MCP server twice. If the installed service's definition cannot be read or names a directory that no longer exists, the script prints a warning that names the definition file and installs into the default directory. If the server is already registered with a different command, the script keeps the existing registration; to change it, run `claude mcp remove -s user peer` and run the script again. It never accesses the network; everything it installs comes from the extracted archive.
 
 With `--no-mcp`, the script skips the registration, and you run the registration command in the manual section yourself. When it cannot find `claude`, or runs as root without `sudo` and has no account to register for, it prints the `claude mcp add` command to run.
 
