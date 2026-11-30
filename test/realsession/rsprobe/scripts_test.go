@@ -187,8 +187,8 @@ func TestRealSessionWorkflowShape(t *testing.T) {
 			if got := asString(t, with["if-no-files-found"], "upload-artifact.if-no-files-found"); got != "error" {
 				t.Errorf("%s: upload-artifact if-no-files-found = %q, want error", tc.job, got)
 			}
-			if got, ok := with["retention-days"].(int); !ok || got != 7 {
-				t.Errorf("%s: upload-artifact retention-days = %v, want 7", tc.job, with["retention-days"])
+			if got, ok := with["retention-days"].(int); !ok || got != 1 {
+				t.Errorf("%s: upload-artifact retention-days = %v, want 1", tc.job, with["retention-days"])
 			}
 
 			selectStep := findWorkflowStepByName(t, steps, "Select the probe")

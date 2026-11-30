@@ -115,7 +115,7 @@ jobs:
             ${{ runner.temp }}/cover/unit
             ${{ runner.temp }}/cover/testenv
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   docs-check:
     name: documentation
@@ -367,7 +367,7 @@ jobs:
           name: e2e-artifacts-${{ matrix.shard }}
           path: ${{ runner.temp }}/e2e-artifacts/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
       # A single directory path publishes its contents at the artifact root,
       # so the download leaves plain covdata under coverage-e2e-<shard> rather
       # than a second e2e/ level.
@@ -377,7 +377,7 @@ jobs:
           name: coverage-e2e-${{ matrix.shard }}
           path: ${{ runner.temp }}/cover/e2e
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   coverage:
     name: coverage meets the thresholds
@@ -491,7 +491,7 @@ jobs:
           name: coverage-profile
           path: ${{ runner.temp }}/cover/coverage.txt
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 1
 
   third-party-licenses:
     name: third-party licenses are current

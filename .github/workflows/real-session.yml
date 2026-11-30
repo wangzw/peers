@@ -120,7 +120,7 @@ jobs:
           name: probe-${{ env.PROBE }}
           path: /tmp/peers-rs/out/${{ env.PROBE }}/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   # The macOS job runs the probes that need no Linux-only tooling: it installs
   # tmux and jq through Homebrew, copies the same pinned Claude Code build and
@@ -229,4 +229,4 @@ jobs:
           name: probe-macos-${{ env.PROBE }}
           path: /private/tmp/peers-rs/out/${{ env.PROBE }}/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
