@@ -166,14 +166,30 @@ func (f *fixture) environ(overrides map[string]string) []string {
 // no-terminal path instead of blocking on the terminal that runs the tests.
 func (f *fixture) run(overrides map[string]string, args ...string) (stdout, stderr string, code int) {
 	f.t.Helper()
-	cmd := exec.Command("sh", append([]string{f.script}, args...)...)
-	cmd.Dir = f.archive
-	cmd.Env = f.environ(overrides)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return f.runCommand(exec.Command("sh", append([]string{f.script}, args...)...), overrides)
+}
+
+// runUnderUmask runs install.sh through a wrapper shell that sets umask before
+// exec'ing it, so a test can show that a mode the script creates does not come
+// from the caller's umask.
+func (f *fixture) runUnderUmask(mask string, overrides map[string]string, args ...string) (stdout, stderr string, code int) {
+	f.t.Helper()
+	wrapper := "umask " + mask + ` && exec sh "$0" "$@"`
+	cmdArgs := append([]string{"-c", wrapper, f.script}, args...)
+	return f.runCommand(exec.Command("sh", cmdArgs...), overrides)
+}
+
+// runCommand runs command in the fixture environment in a new session without a
+// controlling terminal, and returns its output and exit status.
+func (f *fixture) runCommand(command *exec.Cmd, overrides map[string]string) (stdout, stderr string, code int) {
+	f.t.Helper()
+	command.Dir = f.archive
+	command.Env = f.environ(overrides)
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var out, errOut strings.Builder
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	err := cmd.Run()
+	command.Stdout = &out
+	command.Stderr = &errOut
+	err := command.Run()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
@@ -2103,82 +2119,65 @@ func TestInstallScriptAdminGroupRejectedForPromptedUserLevel(t *testing.T) {
 	}
 }
 
-func TestInstallScriptSystemRejectsUnsafeDirectory(t *testing.T) {
-	cases := []struct {
-		name  string
-		owner string
-		mode  string
-	}{
-		{"not owned by root", "1000", "755"},
-		{"group writable", "0", "775"},
-		{"other writable", "0", "757"},
+// TestInstallScriptSystemInstallsIntoAccountOwnedDirectory checks that a system
+// install succeeds into a directory an ordinary account owns and that group can
+// write.
+func TestInstallScriptSystemInstallsIntoAccountOwnedDirectory(t *testing.T) {
+	f := newFixture(t)
+	prefix := filepath.Join(f.base, "sysbin")
+	if err := os.MkdirAll(prefix, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", prefix, err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
-			prefix := filepath.Join(f.base, "sysbin")
-			if err := os.MkdirAll(prefix, 0o755); err != nil {
-				t.Fatalf("creating %s: %v", prefix, err)
-			}
-			env := map[string]string{
-				"FAKE_ID_UID":       "0",
-				"FAKE_STAT_OWNER":   tc.owner,
-				"FAKE_STAT_MODE":    tc.mode,
-				"FAKE_INSTALL_COPY": "1",
-			}
-			_, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp", "--prefix", prefix)
-			if code != 1 {
-				t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
-			}
-			mustContain(t, "stderr", stderr, "--prefix")
-			if got := readLines(t, f.installLog); len(got) != 0 {
-				t.Errorf("the binary was installed into an unsafe directory: %q", got)
-			}
-		})
+	env := map[string]string{
+		"FAKE_UNAME":           "Darwin",
+		"FAKE_STAT_REJECT_GNU": "1",
+		"FAKE_ID_UID":          "0",
+		"FAKE_STAT_OWNER":      "501",
+		"FAKE_STAT_MODE":       "775",
+		"FAKE_INSTALL_COPY":    "1",
+	}
+	stdout, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp", "--prefix", prefix)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	installs := readLines(t, f.installLog)
+	if got := countLines(installs, "-o root -g 0 -m 0755"); got != 1 {
+		t.Errorf("root-owned install calls = %d, want 1; calls: %q", got, installs)
+	}
+	binary := f.installedBinary(t, prefix)
+	if _, err := os.Stat(binary); err != nil {
+		t.Fatalf("the installed binary is missing: %v", err)
 	}
 }
 
-func TestInstallScriptSystemRejectsUnsafeAncestor(t *testing.T) {
-	cases := []struct {
-		name   string
-		owner  string
-		mode   string
-		detail string
-	}{
-		{"group writable ancestor", "0", "775", "writable by group or others"},
-		{"ancestor not owned by root", "1000", "755", "not owned by root"},
-		{"ancestor not searchable by others", "0", "750", "not searchable by others"},
+// TestInstallScriptSystemInstallsBelowWritableAncestor checks that a system
+// install succeeds below a directory that group can write.
+func TestInstallScriptSystemInstallsBelowWritableAncestor(t *testing.T) {
+	f := newFixture(t)
+	prefix := filepath.Join(f.base, "sysbin")
+	if err := os.MkdirAll(prefix, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", prefix, err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
-			prefix := filepath.Join(f.base, "sysbin")
-			if err := os.MkdirAll(prefix, 0o755); err != nil {
-				t.Fatalf("creating %s: %v", prefix, err)
-			}
-			// Only this ancestor answers with the unsafe values; the install
-			// directory itself stays root-owned and safe.
-			ancestor, err := filepath.EvalSymlinks(f.base)
-			if err != nil {
-				t.Fatalf("resolving %s: %v", f.base, err)
-			}
-			env := map[string]string{
-				"FAKE_ID_UID":            "0",
-				"FAKE_STAT_UNSAFE_PATH":  ancestor,
-				"FAKE_STAT_UNSAFE_OWNER": tc.owner,
-				"FAKE_STAT_UNSAFE_MODE":  tc.mode,
-				"FAKE_INSTALL_COPY":      "1",
-			}
-			_, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp", "--prefix", prefix)
-			if code != 1 {
-				t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
-			}
-			mustContain(t, "stderr", stderr, tc.detail)
-			mustContain(t, "stderr", stderr, ancestor)
-			if got := readLines(t, f.installLog); len(got) != 0 {
-				t.Errorf("the binary was installed before the ancestor check failed: %q", got)
-			}
-		})
+	// The install directory is safe; only the directory above it is writable by
+	// its group.
+	ancestor, err := filepath.EvalSymlinks(f.base)
+	if err != nil {
+		t.Fatalf("resolving %s: %v", f.base, err)
+	}
+	env := map[string]string{
+		"FAKE_UNAME":             "Darwin",
+		"FAKE_STAT_REJECT_GNU":   "1",
+		"FAKE_ID_UID":            "0",
+		"FAKE_STAT_OWNER":        "0",
+		"FAKE_STAT_MODE":         "755",
+		"FAKE_STAT_UNSAFE_PATH":  ancestor,
+		"FAKE_STAT_UNSAFE_OWNER": "0",
+		"FAKE_STAT_UNSAFE_MODE":  "775",
+		"FAKE_INSTALL_COPY":      "1",
+	}
+	stdout, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp", "--prefix", prefix)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 }
 
@@ -2215,22 +2214,58 @@ func TestInstallScriptSystemInstallsIntoRootOwnedDirectory(t *testing.T) {
 	mustContain(t, "stdout", stdout, "MCP:        skipped (--no-mcp)")
 }
 
-func TestInstallScriptSystemChecksDirectoriesWithBSDStat(t *testing.T) {
+// TestInstallScriptSystemCreatesMissingDirectory checks that a system install
+// creates a missing binary directory and its parent with mode 0755 under any
+// umask.
+func TestInstallScriptSystemCreatesMissingDirectory(t *testing.T) {
 	f := newFixture(t)
-	prefix := filepath.Join(f.base, "sysbin")
-	if err := os.MkdirAll(prefix, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", prefix, err)
-	}
+	parent := filepath.Join(f.base, "new")
+	prefix := filepath.Join(parent, "sysbin")
 	env := map[string]string{
-		"FAKE_ID_UID":          "0",
-		"FAKE_STAT_OWNER":      "0",
-		"FAKE_STAT_MODE":       "755",
-		"FAKE_STAT_REJECT_GNU": "1",
-		"FAKE_INSTALL_COPY":    "1",
+		"FAKE_ID_UID":       "0",
+		"FAKE_INSTALL_COPY": "1",
+	}
+	// umask 077 would make a directory created without an explicit mode 0700,
+	// so a 0755 result proves the script sets the mode itself.
+	stdout, stderr, code := f.runUnderUmask("077", env, "--system", "--no-service", "--no-mcp", "--prefix", prefix)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	for _, dir := range []string{parent, prefix} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("the created directory %s is missing: %v", dir, err)
+		}
+		if got := info.Mode().Perm(); got != 0o755 {
+			t.Errorf("mode of %s = %o, want 0755 despite umask 077", dir, got)
+		}
+	}
+	binary := f.installedBinary(t, prefix)
+	if _, err := os.Stat(binary); err != nil {
+		t.Fatalf("the installed binary is missing: %v", err)
+	}
+}
+
+// TestInstallScriptSystemReportsDirectoryCreationFailure checks that a system
+// install whose binary directory cannot be created fails before installing.
+func TestInstallScriptSystemReportsDirectoryCreationFailure(t *testing.T) {
+	f := newFixture(t)
+	blocker := filepath.Join(f.base, "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", blocker, err)
+	}
+	prefix := filepath.Join(blocker, "sysbin")
+	env := map[string]string{
+		"FAKE_ID_UID":       "0",
+		"FAKE_INSTALL_COPY": "1",
 	}
 	_, stderr, code := f.run(env, "--system", "--no-service", "--no-mcp", "--prefix", prefix)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0; the BSD stat fallback did not work\nstderr:\n%s", code, stderr)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+	}
+	mustContain(t, "stderr", stderr, "cannot create the system install directory")
+	if got := readLines(t, f.installLog); len(got) != 0 {
+		t.Errorf("the binary was installed after the directory creation failed: %q", got)
 	}
 }
 

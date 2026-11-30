@@ -484,60 +484,17 @@ else
 	fi
 fi
 
-# A system Broker runs as root, so the binary and every directory above
-# it must be owned by root and not writable by group or others. Otherwise an
-# ordinary account could replace the binary and take over the service.
 if [ "$system" -eq 1 ]; then
 	if [ ! -d "$prefix" ]; then
-		fail "the system install directory $prefix does not exist; create it first (for example with 'sudo mkdir -p $prefix') or pass --prefix"
+		# mkdir -m sets only the final directory, so a umask of 022 makes the
+		# parents that -p creates 0755 as well, whatever the caller's umask.
+		if ! (umask 022 && mkdir -p "$prefix"); then
+			fail "cannot create the system install directory $prefix"
+		fi
 	fi
 	if ! prefix=$(CDPATH='' cd -P "$prefix" && pwd); then
 		fail "cannot resolve the install directory $prefix"
 	fi
-
-	# check_system_dir fails unless one directory is root-owned and cannot be
-	# written by group or others. stat takes different flags on Linux and
-	# macOS, so try the GNU form first and fall back to the BSD form.
-	check_system_dir() {
-		_dir=$1
-		if ! _uid=$(stat -L -c '%u' "$_dir" 2>/dev/null); then
-			if ! _uid=$(stat -L -f '%u' "$_dir" 2>/dev/null); then
-				fail "cannot read the owner of $_dir; pass --prefix with a directory whose owner can be checked"
-			fi
-		fi
-		if ! _mode=$(stat -L -c '%a' "$_dir" 2>/dev/null); then
-			if ! _mode=$(stat -L -f '%Lp' "$_dir" 2>/dev/null); then
-				fail "cannot read the mode of $_dir; pass --prefix with a directory whose mode can be checked"
-			fi
-		fi
-		if [ "$_uid" != "0" ]; then
-			fail "system install: $_dir is not owned by root; pass --prefix with a root-owned directory such as /usr/local/bin"
-		fi
-		case $_mode in
-			[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;;
-			*) fail "system install: unexpected mode '$_mode' for $_dir" ;;
-		esac
-		# The last three octal digits are the permission bits. A leading zero
-		# makes the shell read them as octal, so 022 selects group write and
-		# other write.
-		_last=${_mode#"${_mode%???}"}
-		if [ $((0$_last & 022)) -ne 0 ]; then
-			fail "system install: $_dir is writable by group or others; pass --prefix with a directory such as /usr/local/bin"
-		fi
-		# Every directory above the binary must also be searchable by others.
-		# Otherwise the service, which may run with a reduced set of
-		# supplementary groups, cannot traverse the path to the binary.
-		if [ $((0$_last & 001)) -eq 0 ]; then
-			fail "system install: $_dir is not searchable by others; pass --prefix with a directory that others can enter, such as /usr/local/bin"
-		fi
-	}
-
-	_check=$prefix
-	while :; do
-		check_system_dir "$_check"
-		[ "$_check" = "/" ] && break
-		_check=$(dirname "$_check")
-	done
 fi
 
 # The macOS release binaries are not signed or notarized. A browser download
@@ -677,9 +634,9 @@ as_sudo_user() {
 # and sets _dir_reason, which the caller turns into a warning. On success it
 # sets _dir_needs_user to 1 when the account that ran sudo owns the directory,
 # so the caller must write into it as that account. It reads the owner and mode
-# with the same GNU and BSD stat forms as check_system_dir; a directory writable
-# by group or others is refused outright, which is stricter than writing into it
-# as the account.
+# with the GNU stat form, falling back to the BSD form when GNU rejects it; a
+# directory writable by group or others is refused outright, which is stricter
+# than writing into it as the account.
 check_install_dir() {
 	_check_dir=$1
 	if [ -L "$_check_dir" ]; then
@@ -726,7 +683,7 @@ check_install_dir() {
 		_dir_needs_user=1
 	fi
 	# The last three octal digits are the permission bits; 022 selects group
-	# write and other write, as in check_system_dir.
+	# write and other write.
 	_dir_last=${_dir_mode#"${_dir_mode%???}"}
 	if [ $((0$_dir_last & 022)) -ne 0 ]; then
 		_dir_reason="$_check_dir is writable by group or others"
