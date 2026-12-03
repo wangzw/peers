@@ -101,6 +101,9 @@ func RestartPossible(Options) error         // user-level macOS only: whether th
 func LocalSocketPath(Options) string        // the level's local socket, the one the readiness wait probes
 func Remove(Options) (Result, error)
 
+func RuntimeDir(euid int) string // config.RuntimeDir: for cmd/peers, which may not import config
+func CheckRuntimeDir() error     // config.CheckRuntimeDir: for cmd/peers, which may not import config
+
 func Installed(Options) (bool, error)
 func DefinitionBinary(Options) (path string, ok bool, err error)
 func MainPID(Options) (pid int, running bool)
