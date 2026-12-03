@@ -242,6 +242,32 @@ rs_req023_evidence() {
 	rs_obs "REQ-023 evidence: pane-req023.txt and req023-record.jsonl excerpted to req023-evidence.txt"
 }
 
+# REQ-098: the arriving envelope's from-name is the sender field and it carries
+# no from attribute. Observation only, because the exact field is what the real
+# session alone can show.
+rs_req098() {
+	local file="$OUT/req022-record.jsonl" from
+	from="$(jq -Rr '
+		fromjson?
+		| select(type == "object" and .type == "user")
+		| ((.message.content? // empty)
+			| if type == "string" then .
+			  elif type == "array" then [.[] | (.text // "")] | join("\n")
+			  else "" end)
+		| capture("from-name=\"(?<n>[^\"]*)\"").n
+	' "$file" 2>/dev/null | head -1)"
+	if [[ "$from" =~ ^api-worker@hostA#[0-9a-f]{12}$ ]]; then
+		rs_obs "REQ-098: from-name is the sender field ($from)"
+	else
+		rs_obs "REQ-098: from-name is ${from:-missing}, want api-worker@hostA#<12 hex>"
+	fi
+	if grep -qF ' from="' "$file" 2>/dev/null; then
+		rs_obs "REQ-098: an arriving envelope carries a from attribute"
+	else
+		rs_obs "REQ-098: the arriving envelope carries no from attribute"
+	fi
+}
+
 # a<b is cleaned to ab and carries a disambiguator, so the reply must address that exact signature to reach a<b and not ab.
 rs_hosta_send 'a<b' 'sig-target@hostB' "$PONG_REQUEST"
 if rs_wait_hosta_recv 'a<b' 'pong' 180; then
@@ -283,6 +309,7 @@ rs_hosta_recv 'a\b'
 rs_excerpt 'cs-' cs-record.jsonl
 rs_excerpt 'lib-' lib-record.jsonl
 rs_excerpt 'hello from api-worker' req022-record.jsonl
+rs_req098
 rs_excerpt 'forged' req023-record.jsonl
 rs_req023_evidence
 rs_excerpt 'single word pong' pong-requests-record.jsonl
