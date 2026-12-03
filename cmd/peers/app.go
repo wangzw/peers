@@ -111,6 +111,7 @@ func (a *app) newRootCommand() *cobra.Command {
 	root.AddGroup(
 		&cobra.Group{ID: groupPairing, Title: "Pairing:"},
 		&cobra.Group{ID: groupLocal, Title: "Local Broker:"},
+		&cobra.Group{ID: groupMessaging, Title: "Messaging:"},
 		&cobra.Group{ID: groupInstall, Title: "Installation:"},
 	)
 	// The hidden help command belongs to no product group: the usage template
@@ -149,6 +150,7 @@ func (a *app) newRootCommand() *cobra.Command {
 	addPairingCommands(root, a)
 	addConfigCommands(root, a)
 	addServiceCommands(root, a)
+	addChatCommands(root, a)
 	addInstallationCommands(root, a)
 	a.addMCPCommand(root)
 	a.addInternalCommands(root)

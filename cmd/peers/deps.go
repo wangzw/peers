@@ -89,4 +89,20 @@ type deps struct {
 
 	updateAPIBase func() string
 	updateRun     func(ctx context.Context, o update.RunOptions) (update.Outcome, error)
+
+	chatNew    func(ctx context.Context, name string, o chatIO) error
+	chatResume func(ctx context.Context, nameOrID string, o chatIO) error
+	chatList   func(stdout, stderr io.Writer) error
+	chatRename func(nameOrID, newName string) error
+	chatDelete func(nameOrID string) error
+}
+
+// chatIO carries the chat commands' inputs to the wired functions. WorkDir is
+// the directory new reads the default topic from and is empty for resume.
+type chatIO struct {
+	WorkDir string
+	JSON    bool
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
 }

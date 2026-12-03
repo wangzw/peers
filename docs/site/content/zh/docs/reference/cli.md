@@ -21,6 +21,9 @@ Local Broker:
   config      Read and change the Broker configuration
   service     Run and manage the local Broker service
 
+Messaging:
+  chat        Message agents from a terminal
+
 Installation:
   completion  Generate the autocompletion script for the specified shell
   uninstall   Remove the peers installation
@@ -355,6 +358,87 @@ peers service audit [flags]
 被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。被拒绝的对外地址列表按对端合并，无效的 Broker 名片按发布方合并，都在自第一个事件起的十分钟内合并，每个打开的窗口都占用上面这 256 个名额。某一类窗口用满后，更多来源并入该类自己的一条记录，`detail` 为 `other sources`。
 
 读取审计日志需要 Broker 配置文件的读权限。用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers chat
+
+```
+peers chat [command]
+```
+
+把聊天会话作为本账户 Broker 上的一个 agent 运行。聊天会话存放在账户主目录下的 `~/.peers/chat/`；agent 只在程序运行期间存在，不运行期间发给它的消息不会保留。`new` 与 `resume` 运行会话，`list`、`rename` 与 `delete` 管理已存的会话。每个子命令只作用于运行它的账户自己的会话。
+
+聊天会话的名称与标识符都不是秘密，`resume`、`rename` 与 `delete` 都接受两者之一。标识符就是会话目录的名字。
+
+退出码：`new` 或 `resume` 因 `/quit`、`quit` 操作、输入结束、Ctrl-C、Ctrl-D、`SIGINT` 或 `SIGTERM` 结束时为 0，`list`、`rename` 或 `delete` 成功时也为 0；失败为 1，并写成 `<command path>: <text>`；用法错误为 2，例如缺少或多给参数、未知选项。
+
+行模式已经写出第一条记录之后，写标准输出失败会以退出码 1 结束运行，不再打印任何内容；标准输出上那条不完整的记录标出运行在哪里结束。
+
+失败文本如下：
+
+- 名称不合规：`the name <rule>`，即合规检查最先不满足的那条规则，不回显名称。
+- 名称已被别的会话占用：`this account already has a chat session named "<x>"`。
+- 参数匹配不到任何会话：`this account has no chat session named or identified "<x>"`。
+- 会话正由另一个进程运行：`chat session "<name>" (<id>) is running in another process`。
+- 聊天目录或会话目录是符号链接或不是目录：`<path> is not a directory owned by this account`。
+- 目录属于别的账户：`<path> is owned by uid <uid>, not by this account`。
+- 目录给了组或其他账户任何权限：`<path> must not be accessible to other accounts; fix it with chmod 700 <path>`。
+- 聊天目录因其他原因打不开：`cannot open the chat directory <path>: <error>`。
+- 会话文件由更新的版本写入：`chat session "<name>" (<id>) was written by a newer version of peers (format <n>)`。
+- 其他存储失败：`cannot <action> chat session "<name>": <error>`。
+
+以上失败都不改变任何东西，只有一种例外：`delete` 在会话目录改名之后删除失败时，会话已经从列表和解析中消失，下一次 `new` 或 `delete` 会清掉剩下的部分。
+
+## peers chat new
+
+```
+peers chat new <name> [flags]
+```
+
+在当前工作目录创建名为 `<name>` 的聊天会话，并在本进程里运行它。默认话题取自创建时的工作目录，之后不再改变，即使以后在别的目录恢复该会话也一样。
+
+- `--json` 在终端上使用行模式。不给时，只要标准输入不是终端就用行模式，否则使用交互界面。
+
+缺少或多给参数属于用法错误。名称已被别的会话占用时失败，文本为 `this account already has a chat session named "<name>"`；名称不合规时失败，文本为 `the name <rule>`。创建被拒绝时不留下任何会话。
+
+## peers chat resume
+
+```
+peers chat resume <name-or-id> [flags]
+```
+
+运行已有的聊天会话。参数先与本账户各会话的标识符比较，再与名称比较。在新消息到达之前，先显示已存的消息记录。
+
+- `--json` 在终端上使用行模式，规则同 `new`。
+
+参数匹配不到任何会话时失败，文本为 `this account has no chat session named or identified "<name-or-id>"`；会话正由另一个进程运行时失败，文本为 `chat session "<name>" (<id>) is running in another process`。恢复被拒绝时不注册 agent。
+
+## peers chat list
+
+```
+peers chat list [flags]
+```
+
+打印一张表，列为 `NAME`、`ID`、`RUNNING`（`yes` 或 `no`）与 `CREATED`（UTC，RFC 3339），每个会话一行，按名称排序。不需要 Broker。持有运行锁的会话显示为 `RUNNING`。会话文件读不出来的会话报到标准错误并排除在表外，命令仍以退出码 0 结束。没有任何会话时只打印表头。
+
+## peers chat rename
+
+```
+peers chat rename <old> <new> [flags]
+```
+
+把未运行的会话从 `<old>` 改名为 `<new>`；`<old>` 是名称或标识符，解析方式与 `resume` 相同。标识符不变。不需要 Broker。
+
+`<new>` 不合规或已被占用时的失败同 `new`；参数匹配不到任何会话、会话正在运行时的失败文本见上；改名被拒绝时会话保持原样。
+
+## peers chat delete
+
+```
+peers chat delete <name-or-id> [flags]
+```
+
+删除未运行的会话及其消息记录，不询问。不需要 Broker。
+
+参数匹配不到任何会话、会话正在运行时的失败文本见上；删除被拒绝时会话保持原样。
 
 ## peers update
 

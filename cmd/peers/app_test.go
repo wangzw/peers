@@ -136,16 +136,16 @@ func TestHelpPrintsUsageToStdout(t *testing.T) {
 	}
 }
 
-// TestHelpListsTheThreeCommandGroups checks that help lists the three groups
-// and the completion command.
-func TestHelpListsTheThreeCommandGroups(t *testing.T) {
+// TestHelpListsTheFourCommandGroups checks that help lists the four groups and
+// the completion command.
+func TestHelpListsTheFourCommandGroups(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
 
 	if got := a.run(context.Background(), []string{"-h"}); got != exitOK {
 		t.Fatalf("run(-h) = %d, want %d", got, exitOK)
 	}
 	out := stdout.String()
-	for _, want := range []string{"Pairing:", "Local Broker:", "Installation:", "completion"} {
+	for _, want := range []string{"Pairing:", "Local Broker:", "Messaging:", "Installation:", "completion", "chat"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help does not contain %q:\n%s", want, out)
 		}

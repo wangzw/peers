@@ -21,6 +21,9 @@ Local Broker:
   config      Read and change the Broker configuration
   service     Run and manage the local Broker service
 
+Messaging:
+  chat        Message agents from a terminal
+
 Installation:
   completion  Generate the autocompletion script for the specified shell
   uninstall   Remove the peers installation
@@ -355,6 +358,87 @@ The command talks to the Broker the account selector chooses, with no option to 
 Rejected connections are merged before they are written. Rejected connections from one source, where a source is one IPv4 address or one IPv6 /64, are written at most once every ten minutes, and the record carries a `count` when it stands for more than one rejection. The Broker keeps at most 256 such merge windows open at a time, shared with repeated pairing failures; rejections from sources beyond that are folded into a single record whose `detail` is `other sources`, and `count` says how many were merged. Repeated pairing failures of two kinds merge the same way, keyed by source and by reason: a source refused for too many requests and the same source refused for an incompatible link protocol version each get their own record, merged within ten minutes, and each open window counts against the same 256-window limit. Failures for an invalid or expired key or a failed verification are written one record per failure. Refused advertised address lists merge per peer and invalid broker cards per publisher, each within ten minutes from its first event, and each open window counts against the same 256-window limit. A kind whose windows are full folds further sources into its own record whose `detail` is `other sources`.
 
 Reading the audit log requires read permission on the Broker's configuration file. On a user Broker the account has that permission. A usage error exits with code 2; any other failure exits with code 1.
+
+## peers chat
+
+```
+peers chat [command]
+```
+
+Runs a chat session as an agent on this account's Broker. A chat session is stored under `~/.peers/chat/` in the account's home directory, and its agent exists only while the program runs; nothing sent to it while it is not running is kept. `new` and `resume` run a session, and `list`, `rename` and `delete` manage the stored sessions. Every subcommand acts only on the sessions of the account running it.
+
+A chat session's name and identifier are not secret, and `resume`, `rename` and `delete` accept either. The identifier is the name of the session's directory.
+
+Exit codes: 0 when `new` or `resume` ends at `/quit`, the `quit` operation, end of input, Ctrl-C, Ctrl-D, `SIGINT` or `SIGTERM`, and when `list`, `rename` or `delete` succeeds; 1 for a failure, written as `<command path>: <text>`; 2 for a usage error, such as a missing or extra argument or an unknown option.
+
+After line mode has written its first record, a failure to write to standard output ends the run with code 1 and prints nothing more; the incomplete record on standard output marks where the run ended.
+
+The failure texts are:
+
+- A non-compliant name: `the name <rule>`, the compliance check's first broken rule, without echoing the name.
+- A name another session already has: `this account already has a chat session named "<x>"`.
+- An argument that matches no session: `this account has no chat session named or identified "<x>"`.
+- A session another process runs: `chat session "<name>" (<id>) is running in another process`.
+- A chat or session directory that is a symbolic link or not a directory: `<path> is not a directory owned by this account`.
+- A directory owned by another account: `<path> is owned by uid <uid>, not by this account`.
+- A directory that grants the group or others any permission: `<path> must not be accessible to other accounts; fix it with chmod 700 <path>`.
+- A chat directory that cannot be opened for another reason: `cannot open the chat directory <path>: <error>`.
+- A session file written by a newer version: `chat session "<name>" (<id>) was written by a newer version of peers (format <n>)`.
+- Any other storage failure: `cannot <action> chat session "<name>": <error>`.
+
+None of these changes anything, except a `delete` whose removal fails after the session directory was renamed: the session is already gone from listing and resolution, and the next `new` or `delete` removes what is left.
+
+## peers chat new
+
+```
+peers chat new <name> [flags]
+```
+
+Creates a chat session named `<name>` in the current working directory and runs it in this process. The default topic is taken from the working directory at creation and never changes, even when the session is resumed elsewhere.
+
+- `--json` uses line mode on a terminal. Without it, line mode is used whenever standard input is not a terminal, and the interactive interface is used otherwise.
+
+A missing or extra argument is a usage error. A name another session has fails with `this account already has a chat session named "<name>"`, and a non-compliant name fails with `the name <rule>`; a refused creation creates no session.
+
+## peers chat resume
+
+```
+peers chat resume <name-or-id> [flags]
+```
+
+Runs an existing chat session. The argument is compared with the identifiers of the account's sessions first and with their names second. The stored message record is shown before anything new arrives.
+
+- `--json` uses line mode on a terminal, as for `new`.
+
+An argument that matches no session fails with `this account has no chat session named or identified "<name-or-id>"`, and a session another process runs fails with `chat session "<name>" (<id>) is running in another process`; a refused resumption registers no agent.
+
+## peers chat list
+
+```
+peers chat list [flags]
+```
+
+Prints a table with the columns `NAME`, `ID`, `RUNNING` (`yes` or `no`) and `CREATED` (UTC, RFC 3339), one row per session, ordered by name. It needs no Broker. A session is `RUNNING` when its run lock is held. A session whose file cannot be read is reported on standard error and left out of the table; the command still exits with code 0. With no session it prints the header only.
+
+## peers chat rename
+
+```
+peers chat rename <old> <new> [flags]
+```
+
+Renames a session that is not running, from `<old>`, a name or identifier resolved as `resume` resolves it, to `<new>`. The identifier is unchanged. It needs no Broker.
+
+A non-compliant or already taken `<new>` fails as for `new`; an argument that matches no session and a running session fail with the texts above; a refused rename leaves the session as it was.
+
+## peers chat delete
+
+```
+peers chat delete <name-or-id> [flags]
+```
+
+Deletes a session that is not running, with its message record, without asking. It needs no Broker.
+
+An argument that matches no session and a running session fail with the texts above; a refused delete leaves the session as it was.
 
 ## peers update
 

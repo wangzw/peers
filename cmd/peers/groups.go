@@ -16,6 +16,10 @@ func addServiceCommands(root *cobra.Command, a *app) {
 	root.AddCommand(a.serviceCommand())
 }
 
+func addChatCommands(root *cobra.Command, a *app) {
+	root.AddCommand(a.newChatCommand())
+}
+
 func addInstallationCommands(root *cobra.Command, a *app) {
 	root.AddCommand(newUpdateCommand(a), newUninstallCommand(a))
 }
