@@ -183,13 +183,14 @@ func RemoveRuntimeDir(opts Options) ([]string, error) {
 }
 
 // PurgeData removes the configuration, data, audit log and service log of opts'
-// level, the systemd drop-in directory (peers.service.d), and for the system
-// installation the admin group the installation recorded creating. The account
-// data directory is removed last, so a purge that fails on an earlier path
-// leaves it for a rerun. removed lists the paths removed, "link <path> (its
-// target <target> is kept)" for a symbolic link whose target was kept, "group
-// <name>" for a deleted group and "kept group <name>: <reason>" for a group
-// left in place; a group that does not exist is skipped.
+// level, the systemd drop-in directories (peers.service.d and
+// peers-relay.service.d), and for the system installation the admin group the
+// installation recorded creating. The account data directory is removed last,
+// so a purge that fails on an earlier path leaves it for a rerun. removed lists
+// the paths removed, "link <path> (its target <target> is kept)" for a symbolic
+// link whose target was kept, "group <name>" for a deleted group and "kept
+// group <name>: <reason>" for a group left in place; a group that does not
+// exist is skipped.
 func PurgeData(opts Options) (removed []string, err error) {
 	if err := checkPlatform(opts, "purge data"); err != nil {
 		return nil, err
@@ -255,22 +256,26 @@ func purgePaths(opts Options) []string {
 			paths = append(paths,
 				filepath.Join(systemLogDir, "audit.log"),
 				filepath.Join(systemdUnitDir, UnitName+".d"),
+				filepath.Join(systemdUnitDir, RelayUnitName+".d"),
 			)
 		case "darwin":
 			paths = append(paths, systemLogDir)
 		}
 		return paths
 	}
-	var path string
+	var paths []string
 	if opts.GOOS == "linux" {
-		path = filepath.Join(configHome(opts), "systemd", "user", UnitName+".d")
+		paths = []string{
+			filepath.Join(configHome(opts), "systemd", "user", UnitName+".d"),
+			filepath.Join(configHome(opts), "systemd", "user", RelayUnitName+".d"),
+		}
 	} else {
-		path = filepath.Join(opts.Home, "Library", "Logs", "peers")
+		paths = []string{filepath.Join(opts.Home, "Library", "Logs", "peers")}
 	}
 	// The data directory comes last: it is the path whose existence makes
 	// `peers uninstall --purge` purge again, so a failure on an earlier path
 	// leaves a rerun able to finish the purge.
-	return []string{path, filepath.Join(opts.Home, ".peers")}
+	return append(paths, filepath.Join(opts.Home, ".peers"))
 }
 
 // removePurgePath removes one purge target, removing only the link when the

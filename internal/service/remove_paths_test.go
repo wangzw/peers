@@ -532,6 +532,66 @@ func TestPurgeDataReportsPruneError(t *testing.T) {
 	}
 }
 
+// TestPurgeDataRemovesOnlyTheRelayDropIn checks that a user-level purge with
+// no data directory still removes and lists the relay drop-in.
+func TestPurgeDataRemovesOnlyTheRelayDropIn(t *testing.T) {
+	opts := baseOptions(t)
+	writeFileUnder(t, opts.Root, "/home/alice/.config/systemd/user/peers-relay.service.d/proxy.conf", "[Service]\n")
+
+	removed, err := PurgeData(opts)
+	if err != nil {
+		t.Fatalf("PurgeData: %v", err)
+	}
+	want := []string{"/home/alice/.config/systemd/user/peers-relay.service.d"}
+	if !slices.Equal(removed, want) {
+		t.Errorf("removed = %q, want %q", removed, want)
+	}
+	if _, err := os.Stat(filepath.Join(opts.Root, want[0])); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s still exists: %v", want[0], err)
+	}
+}
+
+// TestPurgeDataSkipsMissingRelayDropIn checks that a purge without a relay
+// drop-in directory is not an error and does not list it.
+func TestPurgeDataSkipsMissingRelayDropIn(t *testing.T) {
+	opts := baseOptions(t)
+	writeFileUnder(t, opts.Root, "/home/alice/.peers/config.yaml", "broker: {}\n")
+
+	removed, err := PurgeData(opts)
+	if err != nil {
+		t.Fatalf("PurgeData: %v", err)
+	}
+	if want := []string{"/home/alice/.peers"}; !slices.Equal(removed, want) {
+		t.Errorf("removed = %q, want %q", removed, want)
+	}
+}
+
+// TestPurgeDataSystemLeavesAccountHomes checks that a system-level purge
+// touches no path under an account's home directory.
+func TestPurgeDataSystemLeavesAccountHomes(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	writeFileUnder(t, opts.Root, "/home/alice/.peers/relay.yaml", "relay: {}\n")
+	writeFileUnder(t, opts.Root, "/root/.peers/relay.yaml", "relay: {}\n")
+
+	removed, err := PurgeData(opts)
+	if err != nil {
+		t.Fatalf("PurgeData: %v", err)
+	}
+	for _, path := range []string{"/home/alice/.peers/relay.yaml", "/root/.peers/relay.yaml"} {
+		if _, err := os.Stat(filepath.Join(opts.Root, path)); err != nil {
+			t.Errorf("%s was touched: %v", path, err)
+		}
+	}
+	for _, entry := range removed {
+		if strings.HasPrefix(entry, "/home") || strings.HasPrefix(entry, "/root") {
+			t.Errorf("removed = %q, want no path under an account home", removed)
+			break
+		}
+	}
+}
+
 // TestRemoveRuntimeDirErrors checks the platform check and an unreadable
 // runtime path.
 func TestRemoveRuntimeDirErrors(t *testing.T) {

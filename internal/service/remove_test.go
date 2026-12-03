@@ -319,19 +319,26 @@ func TestRemoveRuntimeDir(t *testing.T) {
 }
 
 // TestPurgeDataLinuxUser checks that a Linux user purge removes the data
-// directory and the systemd drop-in.
+// directory, the relay's files inside it, and both systemd drop-ins.
 func TestPurgeDataLinuxUser(t *testing.T) {
 	opts := baseOptions(t)
 	writeFileUnder(t, opts.Root, "/home/alice/.peers/config.yaml", "broker: {}\n")
 	writeFileUnder(t, opts.Root, "/home/alice/.peers/identity.key", "key")
-	dropIn := "/home/alice/.config/systemd/user/peers.service.d/proxy.conf"
-	writeFileUnder(t, opts.Root, dropIn, "[Service]\n")
+	writeFileUnder(t, opts.Root, "/home/alice/.peers/relay.yaml", "relay: {}\n")
+	writeFileUnder(t, opts.Root, "/home/alice/.peers/relay-users.yaml", "users: []\n")
+	writeFileUnder(t, opts.Root, "/home/alice/.peers/relay/relay-status.json", "{}\n")
+	writeFileUnder(t, opts.Root, "/home/alice/.config/systemd/user/peers.service.d/proxy.conf", "[Service]\n")
+	writeFileUnder(t, opts.Root, "/home/alice/.config/systemd/user/peers-relay.service.d/proxy.conf", "[Service]\n")
 
 	removed, err := PurgeData(opts)
 	if err != nil {
 		t.Fatalf("PurgeData: %v", err)
 	}
-	want := []string{"/home/alice/.config/systemd/user/peers.service.d", "/home/alice/.peers"}
+	want := []string{
+		"/home/alice/.config/systemd/user/peers.service.d",
+		"/home/alice/.config/systemd/user/peers-relay.service.d",
+		"/home/alice/.peers",
+	}
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed = %q, want %q", removed, want)
 	}
@@ -351,9 +358,13 @@ func TestPurgeDataLinuxSystem(t *testing.T) {
 	opts.EUID = 0
 
 	writeFileUnder(t, opts.Root, "/etc/peers/config.yaml", "broker: {}\n")
+	writeFileUnder(t, opts.Root, "/etc/peers/relay.yaml", "relay: {}\n")
+	writeFileUnder(t, opts.Root, "/etc/peers/relay-users.yaml", "users: []\n")
 	writeFileUnder(t, opts.Root, "/var/lib/peers/identity.key", "key")
+	writeFileUnder(t, opts.Root, "/var/lib/peers/relay/relay-status.json", "{}\n")
 	writeFileUnder(t, opts.Root, "/var/log/peers/audit.log", "audit\n")
 	writeFileUnder(t, opts.Root, "/etc/systemd/system/peers.service.d/proxy.conf", "[Service]\n")
+	writeFileUnder(t, opts.Root, "/etc/systemd/system/peers-relay.service.d/proxy.conf", "[Service]\n")
 
 	gid := configGID(t, opts, "/etc/peers/config.yaml")
 	writeFileUnder(t, opts.Root, adminGroupRecord, "ops\n")
@@ -383,6 +394,7 @@ func TestPurgeDataLinuxSystem(t *testing.T) {
 		"/var/lib/peers",
 		"/var/log/peers/audit.log",
 		"/etc/systemd/system/peers.service.d",
+		"/etc/systemd/system/peers-relay.service.d",
 		"/var/log/peers",
 		"group ops",
 	}
@@ -392,7 +404,7 @@ func TestPurgeDataLinuxSystem(t *testing.T) {
 	if !slices.Contains(cmds, "groupdel ops") {
 		t.Errorf("commands = %q, want groupdel ops", cmds)
 	}
-	for _, path := range want[:5] {
+	for _, path := range want {
 		if !strings.HasPrefix(path, "/") {
 			continue
 		}
@@ -403,13 +415,15 @@ func TestPurgeDataLinuxSystem(t *testing.T) {
 }
 
 // TestPurgeDataDarwinUser checks that a darwin user purge removes the data
-// directory and the log directory.
+// directory and the log directory, including the relay's files in each.
 func TestPurgeDataDarwinUser(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
 	opts.Home = "/Users/alice"
 	writeFileUnder(t, opts.Root, "/Users/alice/.peers/config.yaml", "broker: {}\n")
+	writeFileUnder(t, opts.Root, "/Users/alice/.peers/relay.yaml", "relay: {}\n")
 	writeFileUnder(t, opts.Root, "/Users/alice/Library/Logs/peers/broker.log", "log\n")
+	writeFileUnder(t, opts.Root, "/Users/alice/Library/Logs/peers/relay.log", "log\n")
 
 	removed, err := PurgeData(opts)
 	if err != nil {
@@ -419,10 +433,19 @@ func TestPurgeDataDarwinUser(t *testing.T) {
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed = %q, want %q", removed, want)
 	}
+	for _, path := range []string{
+		"/Users/alice/.peers/relay.yaml",
+		"/Users/alice/Library/Logs/peers/relay.log",
+	} {
+		if _, err := os.Stat(filepath.Join(opts.Root, path)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s still exists: %v", path, err)
+		}
+	}
 }
 
 // TestPurgeDataDarwinSystem checks that a darwin system purge removes the
-// configuration, data and log directories and deletes the recorded admin group.
+// configuration, data and log directories, including the relay's files, and
+// deletes the recorded admin group.
 func TestPurgeDataDarwinSystem(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
@@ -431,9 +454,12 @@ func TestPurgeDataDarwinSystem(t *testing.T) {
 	opts.EUID = 0
 
 	writeFileUnder(t, opts.Root, "/etc/peers/config.yaml", "broker: {}\n")
+	writeFileUnder(t, opts.Root, "/etc/peers/relay.yaml", "relay: {}\n")
 	writeFileUnder(t, opts.Root, "/var/lib/peers/identity.key", "key")
+	writeFileUnder(t, opts.Root, "/var/lib/peers/relay/relay-status.json", "{}\n")
 	writeFileUnder(t, opts.Root, "/var/log/peers/audit.log", "audit\n")
 	writeFileUnder(t, opts.Root, "/var/log/peers/broker.log", "log\n")
+	writeFileUnder(t, opts.Root, "/var/log/peers/relay.log", "log\n")
 
 	gid := configGID(t, opts, "/etc/peers/config.yaml")
 	writeFileUnder(t, opts.Root, adminGroupRecord, "ops\n")
