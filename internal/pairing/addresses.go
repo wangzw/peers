@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 // maxAdvertisedAddrLen bounds one stored candidate address: a 253-byte domain
@@ -94,35 +95,64 @@ func mergeCandidateList(e *peerEntry) []Candidate {
 		return nil
 	}
 
-	var out []Candidate
-	seen := make(map[string]struct{})
+	var direct, relay []Candidate
+	seenDirect := make(map[string]struct{})
+	seenRelay := make(map[string]struct{})
 
-	appendAddr := func(addr string, source AddressSource) {
+	appendDirect := func(addr string, source AddressSource) {
 		if addr == "" {
 			return
 		}
-		if _, dup := seen[addr]; dup {
+		if _, dup := seenDirect[addr]; dup {
 			return
 		}
-		seen[addr] = struct{}{}
-		out = append(out, Candidate{Source: source, Addr: addr})
+		seenDirect[addr] = struct{}{}
+		direct = append(direct, Candidate{Source: source, Addr: addr})
+	}
+	appendRelay := func(addr string, source AddressSource) {
+		relayHost, id, err := relayaddr.Parse(addr)
+		if err != nil {
+			return
+		}
+		canonical := relayaddr.Format(relayHost, id)
+		if _, dup := seenRelay[canonical]; dup {
+			return
+		}
+		seenRelay[canonical] = struct{}{}
+		relay = append(relay, Candidate{Source: source, Addr: canonical})
 	}
 
 	for _, a := range e.acceptor {
-		if a.Kind != config.AdvertisedKindDirect {
-			continue
+		if a.Kind == config.AdvertisedKindDirect {
+			appendDirect(a.Addr, SourceAcceptor)
 		}
-		appendAddr(a.Addr, SourceAcceptor)
 	}
 	for _, a := range e.card {
-		if a.Kind != config.AdvertisedKindDirect {
-			continue
+		if a.Kind == config.AdvertisedKindDirect {
+			appendDirect(a.Addr, SourceCard)
 		}
-		appendAddr(a.Addr, SourceCard)
 	}
-	appendAddr(e.pairingAddr, SourcePairing)
+	pairingIsRelay := len(e.pairingAddr) >= len(relayaddr.Scheme) &&
+		strings.EqualFold(e.pairingAddr[:len(relayaddr.Scheme)], relayaddr.Scheme)
+	if !pairingIsRelay {
+		appendDirect(e.pairingAddr, SourcePairing)
+	}
 
-	return out
+	for _, a := range e.acceptor {
+		if a.Kind == config.AdvertisedKindRelay {
+			appendRelay(a.Addr, SourceAcceptor)
+		}
+	}
+	for _, a := range e.card {
+		if a.Kind == config.AdvertisedKindRelay {
+			appendRelay(a.Addr, SourceCard)
+		}
+	}
+	if pairingIsRelay {
+		appendRelay(e.pairingAddr, SourcePairing)
+	}
+
+	return append(direct, relay...)
 }
 
 // The last connected address is returned even when no candidate source is

@@ -1,13 +1,24 @@
 package pairing
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
+
+// testRelayID is a rendezvous id accepted by relayaddr: 32 characters of its
+// lowercase alphabet.
+const testRelayID = "0123456789abcdefghjkmnpqrstvwxyz"
 
 func direct(addr string) config.AdvertisedAddr {
 	return config.AdvertisedAddr{Kind: config.AdvertisedKindDirect, Addr: addr}
+}
+
+func relay(host, id string) config.AdvertisedAddr {
+	return config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: relayaddr.Format(host, id)}
 }
 
 // TestValidDialPortBounds checks the accepted port range and digit rules: 1 to
@@ -34,13 +45,15 @@ func TestValidDialPortBounds(t *testing.T) {
 }
 
 // TestCandidateMergeOrderAndDedup checks the merge order acceptor, card,
-// pairing and that a duplicate keeps its first source.
+// pairing and that a duplicate keeps its first source; relay items follow the
+// direct ones.
 func TestCandidateMergeOrderAndDedup(t *testing.T) {
 	t.Parallel()
+	r1 := relay("r1.example:17444", testRelayID)
 	e := &peerEntry{
 		role: RoleDialer,
 		acceptor: []config.AdvertisedAddr{
-			direct("a1:1"), direct("a2:2"),
+			direct("a1:1"), r1, direct("a2:2"),
 		},
 		card: []config.AdvertisedAddr{
 			direct("a2:2"), direct("a3:3"),
@@ -53,6 +66,7 @@ func TestCandidateMergeOrderAndDedup(t *testing.T) {
 		{Source: SourceAcceptor, Addr: "a2:2"},
 		{Source: SourceCard, Addr: "a3:3"},
 		{Source: SourcePairing, Addr: "a4:4"},
+		{Source: SourceAcceptor, Addr: r1.Addr},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("merged candidates = %v, want %v", got, want)
@@ -66,8 +80,101 @@ func TestCandidateMergeOrderAndDedup(t *testing.T) {
 	if last != "" {
 		t.Errorf("last connected = %q, want empty", last)
 	}
-	if len(addrs) != 4 || addrs[0] != "a1:1" || addrs[3] != "a4:4" {
+	if len(addrs) != 5 || addrs[0] != "a1:1" || addrs[3] != "a4:4" || addrs[4] != r1.Addr {
 		t.Errorf("addresses = %v", addrs)
+	}
+}
+
+// TestCandidateRelayOrderAndDedup checks that relay items follow every direct
+// item in source order and that a relay repeated across sources keeps its first
+// source, in both the peer view and the Pairing query.
+func TestCandidateRelayOrderAndDedup(t *testing.T) {
+	t.Parallel()
+	rAcceptor := relay("r1.example:17444", testRelayID)
+	rShared := relay("r2.example:17444", testRelayID)
+	rCard := relay("r3.example:17444", testRelayID)
+	rPairing := relay("r4.example:17444", testRelayID)
+
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	e := peerTestEntry(fp, pub, "hostB", RoleDialer)
+	e.acceptor = []config.AdvertisedAddr{direct("a1:1"), rAcceptor, rShared}
+	e.card = []config.AdvertisedAddr{direct("c1:2"), rShared, rCard}
+	e.pairingAddr = rPairing.Addr
+	table.mu.Lock()
+	table.peers[fp] = &e
+	table.mu.Unlock()
+
+	want := []Candidate{
+		{Source: SourceAcceptor, Addr: "a1:1"},
+		{Source: SourceCard, Addr: "c1:2"},
+		{Source: SourceAcceptor, Addr: rAcceptor.Addr},
+		{Source: SourceAcceptor, Addr: rShared.Addr},
+		{Source: SourceCard, Addr: rCard.Addr},
+		{Source: SourcePairing, Addr: rPairing.Addr},
+	}
+	if peer := e.toPeer(); !slices.Equal(peer.Candidates, want) {
+		t.Fatalf("Peer.Candidates = %v, want %v", peer.Candidates, want)
+	}
+	wantAddrs := make([]string, len(want))
+	for i := range want {
+		wantAddrs[i] = want[i].Addr
+	}
+	p := &Pairing{peers: table}
+	addrs, last := p.Candidates(fp)
+	if !slices.Equal(addrs, wantAddrs) {
+		t.Fatalf("Candidates = %v, want %v", addrs, wantAddrs)
+	}
+	if last != "" {
+		t.Errorf("last connected = %q, want empty", last)
+	}
+}
+
+// TestCandidateDirectAndRelayItemsTogether checks that a list within the direct
+// and relay caps yields all its direct items and then all its relay items.
+func TestCandidateDirectAndRelayItemsTogether(t *testing.T) {
+	t.Parallel()
+	e := &peerEntry{role: RoleDialer}
+	e.acceptor = append(e.acceptor, directItems(8, "d")...)
+	for i := 0; i < 4; i++ {
+		e.acceptor = append(e.acceptor, relay(fmt.Sprintf("r%d.example:17444", i), testRelayID))
+	}
+	got := mergeCandidateList(e)
+	if len(got) != 12 {
+		t.Fatalf("candidates = %d, want 12", len(got))
+	}
+	for i := 0; i < 8; i++ {
+		if want := (Candidate{Source: SourceAcceptor, Addr: fmt.Sprintf("d%d:1", i)}); got[i] != want {
+			t.Errorf("candidate %d = %+v, want %+v", i, got[i], want)
+		}
+	}
+	for i := 8; i < 12; i++ {
+		want := Candidate{Source: SourceAcceptor, Addr: relay(fmt.Sprintf("r%d.example:17444", i-8), testRelayID).Addr}
+		if got[i] != want {
+			t.Errorf("candidate %d = %+v, want %+v", i, got[i], want)
+		}
+	}
+}
+
+// TestCandidateRelayLastConnected checks that a relay last connected address is
+// returned when no candidate source is populated.
+func TestCandidateRelayLastConnected(t *testing.T) {
+	t.Parallel()
+	last := relay("r9.example:17444", testRelayID).Addr
+	e := &peerEntry{role: RoleDialer, lastConnected: last}
+	if addrs, gotLast := mergeCandidates(e); addrs != nil || gotLast != last {
+		t.Fatalf("mergeCandidates = (%v, %q), want (nil, %q)", addrs, gotLast, last)
+	}
+
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostB", RoleDialer)
+	entry.lastConnected = last
+	mustPut(t, table, entry)
+	p := &Pairing{peers: table}
+	addrs, gotLast := p.Candidates(fp)
+	if addrs != nil || gotLast != last {
+		t.Fatalf("Candidates = (%v, %q), want (nil, %q)", addrs, gotLast, last)
 	}
 }
 
@@ -124,10 +231,27 @@ func TestCandidatesSkipUnknownKinds(t *testing.T) {
 	e := &peerEntry{
 		role: RoleDialer,
 		acceptor: []config.AdvertisedAddr{
-			{Kind: "relay", Addr: "relay:1"},
+			{Kind: "future", Addr: "future:1"},
 			direct("direct:1"),
 		},
-		card: []config.AdvertisedAddr{{Kind: "future", Addr: "future:1"}},
+		card: []config.AdvertisedAddr{{Kind: "future", Addr: "future:2"}},
+	}
+	got := mergeCandidateList(e)
+	if len(got) != 1 || got[0].Addr != "direct:1" {
+		t.Fatalf("candidates = %v, want only the direct address", got)
+	}
+}
+
+// TestCandidatesSkipInvalidRelay checks that a relay-kind item relayaddr does
+// not parse is not a candidate.
+func TestCandidatesSkipInvalidRelay(t *testing.T) {
+	t.Parallel()
+	e := &peerEntry{
+		role: RoleDialer,
+		acceptor: []config.AdvertisedAddr{
+			{Kind: config.AdvertisedKindRelay, Addr: "relay://not-a-relay-address"},
+			direct("direct:1"),
+		},
 	}
 	got := mergeCandidateList(e)
 	if len(got) != 1 || got[0].Addr != "direct:1" {
