@@ -35,7 +35,7 @@ func startVersionCheck(ctx context.Context, srv *server, st *statusWriter, versi
 		Enabled:   func() bool { return srv.cfg.Load().updateCheck },
 		Interval:  func() time.Duration { return srv.cfg.Load().updateCheckInterval },
 		Lookup:    updateCheckLookup,
-		AfterFunc: runner.after,
+		AfterFunc: relayUpdateAfterFunc(runner.after),
 		LookupFailed: func(err error) {
 			log.Debug("update_check_failed", "error", err)
 		},
