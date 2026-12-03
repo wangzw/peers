@@ -69,13 +69,31 @@ func mapLinkFailure(r link.FailReason) LinkFailure {
 	}
 }
 
+func mapRelayFailure(f link.RelayFailure) RelayFailure {
+	kind := RelayFailureNone
+	switch f.Reason {
+	case link.RelayFailWrongEndpoint:
+		kind = RelayFailureWrongEndpoint
+	case link.RelayFailUserLimit:
+		kind = RelayFailureUserLimit
+	case link.RelayFailCannotJoin:
+		kind = RelayFailureCannotJoin
+	}
+	if kind == RelayFailureNone {
+		return RelayFailure{}
+	}
+	return RelayFailure{Reason: kind, Relay: f.Relay}
+}
+
 // peerLinkStatus converts a link state. The detail carries the peer's version
 // only when an incompatible version failed the link and that version is known:
 // reporting version 0 would name a version the peer never spoke.
 func peerLinkStatus(st link.LinkState) PeerLinkStatus {
 	out := PeerLinkStatus{
-		Phase:   mapLinkPhase(st.Phase),
-		Failure: mapLinkFailure(st.LastFailure),
+		Phase:        mapLinkPhase(st.Phase),
+		Failure:      mapLinkFailure(st.LastFailure),
+		Via:          st.Via,
+		RelayFailure: mapRelayFailure(st.LastRelayFailure),
 	}
 	if out.Failure == FailureVersionIncompatible && st.PeerVersion != 0 {
 		out.Detail = fmt.Sprintf("peer speaks link protocol version %d", st.PeerVersion)

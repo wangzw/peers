@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bytes"
+	"fmt"
 	"sort"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -93,6 +94,21 @@ func linkStateToProto(ph LinkPhase) localpb.LinkState {
 	}
 }
 
+// relayFailureText returns the status detail for a peer's latest attempt through
+// a relay, or the empty string when no reported attempt failed.
+func relayFailureText(f RelayFailure) string {
+	switch f.Reason {
+	case RelayFailureWrongEndpoint:
+		return fmt.Sprintf("the endpoint reached through relay %s is not the Broker the address names", f.Relay)
+	case RelayFailureUserLimit:
+		return fmt.Sprintf("relay %s refused: this relay user exceeded a limit", f.Relay)
+	case RelayFailureCannotJoin:
+		return fmt.Sprintf("relay %s cannot join the connection at this time", f.Relay)
+	default:
+		return ""
+	}
+}
+
 func peerStatusDetail(st PeerLinkStatus, refused bool) string {
 	var detail string
 	switch st.Failure {
@@ -107,6 +123,12 @@ func peerStatusDetail(st PeerLinkStatus, refused bool) string {
 	}
 	if detail != "" && st.Detail != "" {
 		detail += ": " + st.Detail
+	}
+	if text := relayFailureText(st.RelayFailure); text != "" {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += text
 	}
 	if refused {
 		if detail != "" {
@@ -160,6 +182,17 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 	fp := make([]byte, len(p.Fingerprint))
 	copy(fp, p.Fingerprint[:])
 
+	var linkPath localpb.LinkPath
+	var relayAddress string
+	if st.Phase == LinkEstablished {
+		if st.Via == "" {
+			linkPath = localpb.LinkPath_LINK_PATH_DIRECT
+		} else {
+			linkPath = localpb.LinkPath_LINK_PATH_RELAYED
+			relayAddress = st.Via
+		}
+	}
+
 	return &localpb.BrokerInfo{
 		Alias:               alias,
 		Fingerprint:         fp,
@@ -169,6 +202,8 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		Role:                role,
 		StatusDetail:        peerStatusDetail(st, p.AddressListRefused),
 		LinkState:           linkStateToProto(st.Phase),
+		LinkPath:            linkPath,
+		RelayAddress:        relayAddress,
 	}
 }
 

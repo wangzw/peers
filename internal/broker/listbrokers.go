@@ -34,6 +34,8 @@ func (b *Broker) ListBrokers(_ context.Context, _ *localpb.ListBrokersRequest) (
 			entry.IsPeer = false
 			entry.Role = localpb.PeerRole_PEER_ROLE_UNSPECIFIED
 			entry.LinkState = localpb.LinkState_LINK_STATE_UNSPECIFIED
+			entry.LinkPath = localpb.LinkPath_LINK_PATH_UNSPECIFIED
+			entry.RelayAddress = ""
 			out = append(out, entry)
 		}
 	}

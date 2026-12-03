@@ -60,6 +60,83 @@ func TestMapLinkFailure(t *testing.T) {
 	}
 }
 
+// TestPeerLinkStatusLinkPath checks that the status carries the link's relay and
+// its latest attempt through a relay.
+func TestPeerLinkStatusLinkPath(t *testing.T) {
+	tests := []struct {
+		name string
+		in   link.LinkState
+		want PeerLinkStatus
+	}{
+		{
+			name: "direct established link",
+			in:   link.LinkState{Phase: link.PhaseEstablished},
+			want: PeerLinkStatus{Phase: LinkEstablished},
+		},
+		{
+			name: "relayed established link",
+			in:   link.LinkState{Phase: link.PhaseEstablished, Via: "relay.example.net:17444"},
+			want: PeerLinkStatus{Phase: LinkEstablished, Via: "relay.example.net:17444"},
+		},
+		{
+			name: "wrong endpoint",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailWrongEndpoint, Relay: "r.example:17444"},
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureWrongEndpoint, Relay: "r.example:17444"},
+			},
+		},
+		{
+			name: "user limit",
+			in: link.LinkState{
+				Phase:            link.PhaseRejected,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailUserLimit, Relay: "r.example:17444"},
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkRejected,
+				RelayFailure: RelayFailure{Reason: RelayFailureUserLimit, Relay: "r.example:17444"},
+			},
+		},
+		{
+			name: "cannot join",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailCannotJoin, Relay: "r.example:17444"},
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureCannotJoin, Relay: "r.example:17444"},
+			},
+		},
+		{
+			name: "no relay failure",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailNone},
+			},
+			want: PeerLinkStatus{Phase: LinkBackoff},
+		},
+		{
+			name: "unknown relay failure",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailReason(200), Relay: "r.example:17444"},
+			},
+			want: PeerLinkStatus{Phase: LinkBackoff},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := peerLinkStatus(tt.in); got != tt.want {
+				t.Fatalf("peerLinkStatus(%+v) = %+v, want %+v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestPeerLinkStatusVersionDetail checks that the detail names the peer's version
 // only for an incompatible version.
 func TestPeerLinkStatusVersionDetail(t *testing.T) {

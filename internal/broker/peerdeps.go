@@ -76,6 +76,33 @@ const (
 	FailureInboundLimit
 )
 
+// RelayFailureKind mirrors link.RelayFailReason without importing link.
+type RelayFailureKind uint8
+
+// Relay failures the broker reports for a peer's latest attempt through a relay.
+const (
+	// RelayFailureNone reports no failed attempt through a relay.
+	RelayFailureNone RelayFailureKind = iota
+	// RelayFailureWrongEndpoint means the endpoint reached through the relay is
+	// not the peer.
+	RelayFailureWrongEndpoint
+	// RelayFailureUserLimit means the relay refused because this side's relay
+	// user exceeded a limit.
+	RelayFailureUserLimit
+	// RelayFailureCannotJoin means the relay cannot join the connection at this
+	// time.
+	RelayFailureCannotJoin
+)
+
+// RelayFailure is a peer's latest attempt through a relay as the broker reports
+// it.
+type RelayFailure struct {
+	// Reason is the attempt's outcome.
+	Reason RelayFailureKind
+	// Relay is the relay's canonical host:port; empty with RelayFailureNone.
+	Relay string
+}
+
 // PeerLinkStatus is the link state of one peer as the broker reports it.
 type PeerLinkStatus struct {
 	// Phase is the link's current phase.
@@ -85,6 +112,11 @@ type PeerLinkStatus struct {
 	Failure LinkFailure
 	// Detail is set only for FailureVersionIncompatible with a known peer version.
 	Detail string
+	// Via is the relay's canonical host:port when the link is established
+	// through a relay; empty for a direct link and while no link is established.
+	Via string
+	// RelayFailure is the outcome of the peer's latest attempt through a relay.
+	RelayFailure RelayFailure
 }
 
 // PeerLinks is the part of link the peer RPCs and pairing need.

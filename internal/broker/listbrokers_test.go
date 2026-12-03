@@ -124,6 +124,78 @@ func TestListBrokersDialerAndAcceptor(t *testing.T) {
 	}
 }
 
+// TestListBrokersLinkPaths checks the link path of a relayed and a direct peer
+// side by side and the relay texts of dialers in backoff.
+func TestListBrokersLinkPaths(t *testing.T) {
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer},
+		{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleAcceptor},
+		{Fingerprint: fp(4), Alias: "hostD", Role: pairing.RoleDialer},
+		{Fingerprint: fp(5), Alias: "hostE", Role: pairing.RoleDialer},
+	}}
+	l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		fp(2): {Phase: LinkEstablished, Via: "relay.example.net:17444"},
+		fp(3): {Phase: LinkEstablished},
+		fp(4): {Phase: LinkBackoff, RelayFailure: RelayFailure{
+			Reason: RelayFailureWrongEndpoint,
+			Relay:  "relay.example.net:17444",
+		}},
+		fp(5): {Phase: LinkBackoff, RelayFailure: RelayFailure{
+			Reason: RelayFailureUserLimit,
+			Relay:  "relay.example.net:17444",
+		}},
+	}}
+	tb := newTestBroker(t, withPeers(p, l))
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	brokers := resp.GetBrokers()
+	if len(brokers) != 4 {
+		t.Fatalf("brokers = %v, want hostB through hostE", brokers)
+	}
+	byAlias := make(map[string]*localpb.BrokerInfo, len(brokers))
+	for _, info := range brokers {
+		byAlias[info.GetAlias()] = info
+	}
+
+	relayed := byAlias["hostB"]
+	if relayed.GetLinkPath() != localpb.LinkPath_LINK_PATH_RELAYED {
+		t.Fatalf("hostB link_path = %v, want RELAYED", relayed.GetLinkPath())
+	}
+	if relayed.GetRelayAddress() != "relay.example.net:17444" {
+		t.Fatalf("hostB relay_address = %q, want the relay", relayed.GetRelayAddress())
+	}
+
+	direct := byAlias["hostC"]
+	if direct.GetLinkPath() != localpb.LinkPath_LINK_PATH_DIRECT {
+		t.Fatalf("hostC link_path = %v, want DIRECT", direct.GetLinkPath())
+	}
+	if direct.GetRelayAddress() != "" {
+		t.Fatalf("hostC relay_address = %q, want none", direct.GetRelayAddress())
+	}
+
+	for _, alias := range []string{"hostD", "hostE"} {
+		info := byAlias[alias]
+		if info.GetLinkPath() != localpb.LinkPath_LINK_PATH_UNSPECIFIED {
+			t.Fatalf("%s link_path = %v, want UNSPECIFIED", alias, info.GetLinkPath())
+		}
+		if info.GetRelayAddress() != "" {
+			t.Fatalf("%s relay_address = %q, want none", alias, info.GetRelayAddress())
+		}
+	}
+
+	if got, want := byAlias["hostD"].GetStatusDetail(),
+		"the endpoint reached through relay relay.example.net:17444 is not the Broker the address names"; got != want {
+		t.Fatalf("hostD status_detail = %q, want %q", got, want)
+	}
+	if got, want := byAlias["hostE"].GetStatusDetail(),
+		"relay relay.example.net:17444 refused: this relay user exceeded a limit"; got != want {
+		t.Fatalf("hostE status_detail = %q, want %q", got, want)
+	}
+}
+
 // TestListBrokersRefusedAddressListDetail checks that a peer whose advertised
 // address list was refused carries the refused-list text in status_detail.
 func TestListBrokersRefusedAddressListDetail(t *testing.T) {
@@ -192,12 +264,14 @@ func TestListBrokersMergesNonPeers(t *testing.T) {
 	}}
 	catalog := &fakeCatalog{nonPeers: []*localpb.BrokerInfo{
 		{
-			Alias:       "hostD",
-			Fingerprint: fingerprintBytes(4),
-			IsPeer:      true,
-			Role:        localpb.PeerRole_PEER_ROLE_DIALER,
-			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
-			LinkState:   localpb.LinkState_LINK_STATE_ESTABLISHED,
+			Alias:        "hostD",
+			Fingerprint:  fingerprintBytes(4),
+			IsPeer:       true,
+			Role:         localpb.PeerRole_PEER_ROLE_DIALER,
+			Status:       localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
+			LinkState:    localpb.LinkState_LINK_STATE_ESTABLISHED,
+			LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+			RelayAddress: "relay.example.net:17444",
 		},
 		{
 			// A stale duplicate of the peer hostB: the peer entry wins.
@@ -244,6 +318,12 @@ func TestListBrokersMergesNonPeers(t *testing.T) {
 	}
 	if nonPeer.GetLinkState() != localpb.LinkState_LINK_STATE_UNSPECIFIED {
 		t.Fatalf("hostD link_state = %v, want UNSPECIFIED", nonPeer.GetLinkState())
+	}
+	if nonPeer.GetLinkPath() != localpb.LinkPath_LINK_PATH_UNSPECIFIED {
+		t.Fatalf("hostD link_path = %v, want UNSPECIFIED", nonPeer.GetLinkPath())
+	}
+	if nonPeer.GetRelayAddress() != "" {
+		t.Fatalf("hostD relay_address = %q, want none", nonPeer.GetRelayAddress())
 	}
 }
 

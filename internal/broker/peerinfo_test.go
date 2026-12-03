@@ -42,6 +42,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 		Status:    localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
 		Role:      localpb.PeerRole_PEER_ROLE_DIALER,
 		LinkState: localpb.LinkState_LINK_STATE_ESTABLISHED,
+		LinkPath:  localpb.LinkPath_LINK_PATH_DIRECT,
 	}
 	if !proto.Equal(got, want) {
 		t.Fatalf("peerBrokerInfo = %v, want %v", got, want)
@@ -274,6 +275,41 @@ func TestPeerInfoDialerBackoffConnectable(t *testing.T) {
 	}
 }
 
+// TestPeerInfoLinkPath checks that only an established link carries a link path,
+// that a relayed one names its relay, and that other phases carry neither.
+func TestPeerInfoLinkPath(t *testing.T) {
+	p := pairing.Peer{Fingerprint: fp(5), Alias: "hostE", Role: pairing.RoleDialer}
+	tests := []struct {
+		name      string
+		st        PeerLinkStatus
+		wantPath  localpb.LinkPath
+		wantRelay string
+	}{
+		{"established direct", PeerLinkStatus{Phase: LinkEstablished}, localpb.LinkPath_LINK_PATH_DIRECT, ""},
+		{
+			name:      "established relayed",
+			st:        PeerLinkStatus{Phase: LinkEstablished, Via: "relay.example.net:17444"},
+			wantPath:  localpb.LinkPath_LINK_PATH_RELAYED,
+			wantRelay: "relay.example.net:17444",
+		},
+		{"dialing", PeerLinkStatus{Phase: LinkDialing, Via: "relay.example.net:17444"}, localpb.LinkPath_LINK_PATH_UNSPECIFIED, ""},
+		{"waiting", PeerLinkStatus{Phase: LinkWaiting, Via: "relay.example.net:17444"}, localpb.LinkPath_LINK_PATH_UNSPECIFIED, ""},
+		{"backoff", PeerLinkStatus{Phase: LinkBackoff, Via: "relay.example.net:17444"}, localpb.LinkPath_LINK_PATH_UNSPECIFIED, ""},
+		{"rejected", PeerLinkStatus{Phase: LinkRejected, Via: "relay.example.net:17444"}, localpb.LinkPath_LINK_PATH_UNSPECIFIED, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := peerBrokerInfo(p, tt.st, nil, nil)
+			if got.GetLinkPath() != tt.wantPath {
+				t.Fatalf("link_path = %v, want %v", got.GetLinkPath(), tt.wantPath)
+			}
+			if got.GetRelayAddress() != tt.wantRelay {
+				t.Fatalf("relay_address = %q, want %q", got.GetRelayAddress(), tt.wantRelay)
+			}
+		})
+	}
+}
+
 // TestPeerStatusDetailRejected checks that a not-a-peer rejection explains
 // re-pairing and maps to REJECTED.
 func TestPeerStatusDetailRejected(t *testing.T) {
@@ -360,6 +396,88 @@ func TestPeerStatusDetailTable(t *testing.T) {
 			st:      PeerLinkStatus{Phase: LinkBackoff, Failure: FailureInboundLimit},
 			refused: true,
 			want:    "the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name: "wrong endpoint through a relay",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureWrongEndpoint,
+				Relay:  "relay.example.net:17444",
+			}},
+			want: "the endpoint reached through relay relay.example.net:17444 is not the Broker the address names",
+		},
+		{
+			name: "user limit at a relay",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureUserLimit,
+				Relay:  "relay.example.net:17444",
+			}},
+			want: "relay relay.example.net:17444 refused: this relay user exceeded a limit",
+		},
+		{
+			name: "cannot join through a relay",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureCannotJoin,
+				Relay:  "relay.example.net:17444",
+			}},
+			want: "relay relay.example.net:17444 cannot join the connection at this time",
+		},
+		{
+			name: "version incompatible with peer version and wrong endpoint through a relay",
+			st: PeerLinkStatus{
+				Failure: FailureVersionIncompatible,
+				Detail:  "peer speaks link protocol version 2",
+				RelayFailure: RelayFailure{
+					Reason: RelayFailureWrongEndpoint,
+					Relay:  "relay.example.net:17444",
+				},
+			},
+			want: "link protocol version incompatible with this peer; upgrade the older Broker: peer speaks link protocol version 2; the endpoint reached through relay relay.example.net:17444 is not the Broker the address names",
+		},
+		{
+			name: "wrong endpoint with not a peer",
+			st: PeerLinkStatus{
+				Failure: FailureNotAPeer,
+				RelayFailure: RelayFailure{
+					Reason: RelayFailureWrongEndpoint,
+					Relay:  "relay.example.net:17444",
+				},
+			},
+			want: "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect; the endpoint reached through relay relay.example.net:17444 is not the Broker the address names",
+		},
+		{
+			name: "user limit with inbound limit",
+			st: PeerLinkStatus{
+				Phase:   LinkBackoff,
+				Failure: FailureInboundLimit,
+				RelayFailure: RelayFailure{
+					Reason: RelayFailureUserLimit,
+					Relay:  "relay.example.net:17444",
+				},
+			},
+			want: "the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record; relay relay.example.net:17444 refused: this relay user exceeded a limit",
+		},
+		{
+			name: "wrong endpoint with refused address list",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureWrongEndpoint,
+				Relay:  "relay.example.net:17444",
+			}},
+			refused: true,
+			want:    "the endpoint reached through relay relay.example.net:17444 is not the Broker the address names; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name: "cannot join with refused address list",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureCannotJoin,
+				Relay:  "relay.example.net:17444",
+			}},
+			refused: true,
+			want:    "relay relay.example.net:17444 cannot join the connection at this time; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name: "no relay failure adds nothing",
+			st:   PeerLinkStatus{RelayFailure: RelayFailure{Relay: "relay.example.net:17444"}},
+			want: "",
 		},
 	}
 	for _, tt := range tests {
