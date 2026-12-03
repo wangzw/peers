@@ -1,0 +1,57 @@
+# hostA, hostB and relay1 have no profile and always run; hostC, hostD and
+# relay2 start only when COMPOSE_PROFILES names their service.
+services:
+  hostA:
+    image: ${E2E_IMAGE}
+    hostname: ${HOSTA_NAME:-hostA}
+    init: true
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes: ["${CTL_HOSTA}:/ctl"]
+    networks: [net]
+
+  hostB:
+    image: ${E2E_IMAGE}
+    hostname: ${HOSTB_NAME:-hostB}
+    init: true
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes: ["${CTL_HOSTB}:/ctl"]
+    networks: [net]
+
+  hostC:
+    image: ${E2E_IMAGE}
+    hostname: ${HOSTC_NAME:-hostC}
+    init: true
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes: ["${CTL_HOSTC}:/ctl"]
+    networks: [net]
+    profiles: ["hostC"]
+
+  hostD:
+    image: ${E2E_IMAGE}
+    hostname: ${HOSTD_NAME:-hostD}
+    init: true
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes: ["${CTL_HOSTD}:/ctl"]
+    networks: [net]
+    profiles: ["hostD"]
+
+  relay1:
+    image: ${E2E_IMAGE}
+    hostname: ${RELAY1_NAME:-relay1}
+    init: true
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes: ["${CTL_RELAY1}:/ctl"]
+    networks: [net]
+
+  relay2:
+    image: ${E2E_IMAGE}
+    hostname: ${RELAY2_NAME:-relay2}
+    init: true
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes: ["${CTL_RELAY2}:/ctl"]
+    networks: [net]
+    profiles: ["relay2"]
+
+networks:
+  net:
+    internal: true

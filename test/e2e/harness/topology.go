@@ -191,6 +191,47 @@ func TopoFlat(n int) Topology {
 	}
 }
 
+// TopoRelay returns a topology of brokers Broker nodes and relays relay nodes
+// on one flat network: hostA to hostD, then relay1 and relay2. It panics unless
+// brokers is between 2 and 4 and relays between 1 and 2.
+func TopoRelay(brokers, relays int) Topology {
+	if brokers < 2 || brokers > 4 {
+		panic(fmt.Sprintf("harness.TopoRelay: brokers must be between 2 and 4, got %d", brokers))
+	}
+	if relays < 1 || relays > 2 {
+		panic(fmt.Sprintf("harness.TopoRelay: relays must be between 1 and 2, got %d", relays))
+	}
+	allBrokers := []string{"hostA", "hostB", "hostC", "hostD"}
+	allRelays := []string{"relay1", "relay2"}
+	nodes := append(append([]string(nil), allBrokers[:brokers]...), allRelays[:relays]...)
+	networks := make(map[string]string, len(nodes))
+	for _, node := range nodes {
+		networks[node] = "net"
+	}
+	var profiles []string
+	if brokers >= 3 {
+		profiles = append(profiles, "hostC")
+	}
+	if brokers >= 4 {
+		profiles = append(profiles, "hostD")
+	}
+	if relays >= 2 {
+		profiles = append(profiles, "relay2")
+	}
+	return Topology{
+		file:     "relay.yaml",
+		nodes:    nodes,
+		networks: networks,
+		env:      map[string]string{"COMPOSE_PROFILES": strings.Join(profiles, ",")},
+		init: func(t *testing.T, c *Cluster) {
+			for _, node := range nodes {
+				c.SetDefaultRoute(t, node, "")
+			}
+			registerFaults(c, faultPlan{network: "net"})
+		},
+	}
+}
+
 // TopoFlatV6 has hostA and hostB on one dual-stack network and hostB on a
 // second dual-stack network. Neither node has an IPv6 default route.
 var TopoFlatV6 = Topology{
