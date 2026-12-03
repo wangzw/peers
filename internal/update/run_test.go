@@ -117,9 +117,18 @@ type fakeService struct {
 	after       []fakeRestart
 	restarted   int
 
+	restartPossibleErr   error
+	restartPossibleCalls int
+	noRestartPossible    bool
+
 	mainPIDFn func() (int, bool)
 	restartFn func() error
 	probeFn   func(context.Context) (Report, error)
+}
+
+func (f *fakeService) restartPossible() error {
+	f.restartPossibleCalls++
+	return f.restartPossibleErr
 }
 
 type fakeRestart struct {
@@ -171,7 +180,7 @@ func (f *fakeService) Probe(ctx context.Context) (Report, error) {
 }
 
 func (f *fakeService) ops() ServiceOps {
-	return ServiceOps{
+	ops := ServiceOps{
 		Kind:      f.kind,
 		Installed: func() (bool, error) { return f.installed, f.installErr },
 		Binary:    func() (string, bool, error) { return f.binary, f.binaryOK, f.binaryErr },
@@ -179,6 +188,10 @@ func (f *fakeService) ops() ServiceOps {
 		Restart:   f.Restart,
 		Probe:     f.Probe,
 	}
+	if !f.noRestartPossible {
+		ops.RestartPossible = f.restartPossible
+	}
+	return ops
 }
 
 type fakeSavedDefinitions struct {
@@ -426,6 +439,73 @@ func TestRunRefusesDefinitionStartingAnotherBinary(t *testing.T) {
 	}
 	if got := h.server.requests.Load(); got != 0 {
 		t.Errorf("release server received %d requests, want 0", got)
+	}
+}
+
+// TestRunRefusesAServiceThisSessionCannotRestart checks that a running service
+// whose restart this session cannot perform stops the update before the lock
+// and before any request.
+func TestRunRefusesAServiceThisSessionCannotRestart(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.restartPossibleErr = errors.New(`the session is "Background", not a graphical login session`)
+
+	_, err := h.run()
+	want := `the user-level Broker service cannot be restarted from this session: the session is "Background", not a graphical login session; run peers update in a terminal of the account's graphical login session`
+	if err == nil || err.Error() != want {
+		t.Fatalf("Run() error = %v, want %q", err, want)
+	}
+	if got := h.server.requests.Load(); got != 0 {
+		t.Errorf("release server received %d requests, want 0", got)
+	}
+	if _, err := os.Stat(h.lockPath); !os.IsNotExist(err) {
+		t.Errorf("the update lock file exists after the refusal: %v", err)
+	}
+	h.assertOriginalTarget()
+	h.assertNoLeftovers()
+}
+
+// TestRunAsksARunningServiceWhetherItCanBeRestarted checks that the procedure
+// asks a running service and proceeds when the answer is yes.
+func TestRunAsksARunningServiceWhetherItCanBeRestarted(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if h.svc.restartPossibleCalls != 1 {
+		t.Errorf("RestartPossible asked %d times, want 1", h.svc.restartPossibleCalls)
+	}
+}
+
+// TestRunDoesNotAskAStoppedServiceWhetherItCanBeRestarted checks that a service
+// stopped at the inventory is not asked.
+func TestRunDoesNotAskAStoppedServiceWhetherItCanBeRestarted(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.running = false
+	h.svc.pid = 0
+	h.svc.restartPossibleErr = errors.New("a stopped service was asked")
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if h.svc.restartPossibleCalls != 0 {
+		t.Errorf("RestartPossible asked %d times, want 0", h.svc.restartPossibleCalls)
+	}
+}
+
+// TestRunDoesNotAskWithoutARestartPossibleFunction checks that a nil
+// RestartPossible leaves the question unasked.
+func TestRunDoesNotAskWithoutARestartPossibleFunction(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.noRestartPossible = true
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if h.svc.restartPossibleCalls != 0 {
+		t.Errorf("RestartPossible asked %d times, want 0", h.svc.restartPossibleCalls)
 	}
 }
 

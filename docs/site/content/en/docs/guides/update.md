@@ -41,7 +41,7 @@ peers update
 
 It acts on the level of the account that runs it: root updates the system level, and any other account its own user level. Run `sudo peers update` to update the system installation.
 
-The command performs the update in its own process. It first refuses, before downloading anything, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition that starts another binary, a directory that does not accept a new file, and a level whose update lock is held. It then looks up the latest formal release and asks before changing anything; answering `y` or `yes` goes ahead, and any other answer cancels the update and leaves everything as it was. When the installed version is already the latest, the command prints `peers {{< release >}} is up to date` and exits without changing anything.
+The command performs the update in its own process. It first refuses, before downloading anything, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition that starts another binary, a directory that does not accept a new file, a session that cannot restart a running user-level service on macOS, and a level whose update lock is held. It then looks up the latest formal release and asks before changing anything; answering `y` or `yes` goes ahead, and any other answer cancels the update and leaves everything as it was. When the installed version is already the latest, the command prints `peers {{< release >}} is up to date` and exits without changing anything.
 
 After you confirm, the command saves a hard link to the old binary and the bytes and mode of every installed definition of the level. It downloads the archive for this platform and architecture, checks it against `checksums.txt`, and runs the new binary to confirm that it reports the expected version. It then replaces the binary and runs the new binary's hidden post-update step, which rewrites every installed definition of the level in the new format. A systemd drop-in and a macOS plist's `EnvironmentVariables` are kept. A definition of a stopped service is rewritten too, and the service stays stopped: it runs the new version when you next start it. On Linux the command then checks that the service manager loaded the rewritten definitions. Finally it restarts every service that was running at the start and waits up to 60 seconds for each one to report the new version. The question is written to standard error.
 
@@ -67,6 +67,8 @@ A line per installed service says whether it was restarted onto the new version 
 ### Update a user installation
 
 Run `peers update` as the account that owns the installation. A running user-level Broker service is restarted onto the new version. A stopped one is left stopped, and runs the new version when you next start it. The update changes no service of the system level.
+
+On macOS, a running user-level Broker service is updated only from a terminal of the account's graphical login session. An update from another session, such as an SSH connection, is refused before the question and before anything is downloaded, with `the user-level Broker service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session`.
 
 ### Update the system installation
 

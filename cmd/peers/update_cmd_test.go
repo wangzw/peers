@@ -147,7 +147,7 @@ func TestUpdateBuildsTheRunOptions(t *testing.T) {
 			}
 			broker := got.Services[0]
 			if broker.Installed == nil || broker.Binary == nil || broker.MainPID == nil ||
-				broker.Restart == nil || broker.Probe == nil {
+				broker.Restart == nil || broker.Probe == nil || broker.RestartPossible == nil {
 				t.Errorf("Broker service operations are incomplete: %+v", broker)
 			}
 			if got.SystemBinaries == nil || got.SaveDefinitions == nil {

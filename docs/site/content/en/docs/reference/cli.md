@@ -331,7 +331,7 @@ The command prints every version without the leading `v`. It acts on one level o
 
 The steps, in order:
 
-1. Refuses, before any download, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition of the level that starts another binary, a directory that does not accept a new file, and a level whose update lock is held.
+1. Refuses, before any download, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition of the level that starts another binary, a directory that does not accept a new file, a session that cannot restart a running user-level service on macOS, and a level whose update lock is held.
 2. Takes the level's update lock.
 3. Looks up the latest formal release. When it is not newer, the command prints `peers <current> is up to date` and exits with code 0; when a running service of the level reports an older version than the binary on disk, it adds `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers service restart.`
 4. Asks the question, unless `--yes` is given.
@@ -371,6 +371,7 @@ Refusals, each before any download and with nothing changed:
 | The caller is not root and the binary is one a system-level definition starts | `the system-level installation is updated as root; run sudo peers update` |
 | An installed definition of the level starts another binary | `the <level>-level Broker service starts <path>, not <binary>; run <path> update` |
 | The binary's directory does not accept a new file from the caller | `cannot write to <dir>: <reason>; run peers update as an account that can write it` |
+| A running user-level service cannot be restarted from this session (macOS) | `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session` |
 | Another `peers update` of the level holds the lock | `another peers update of the <level> level is running` |
 
 Failures after the replacement, each of which rolls back:

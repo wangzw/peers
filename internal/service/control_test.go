@@ -1055,3 +1055,83 @@ func TestRestartNoWaitIssuesOnlyTheRestart(t *testing.T) {
 		}
 	})
 }
+
+// TestRestartPossible checks that only a user-level macOS session asks
+// launchctl for the session kind, and that any kind other than Aqua refuses.
+func TestRestartPossible(t *testing.T) {
+	quiet := func(t *testing.T, opts Options) (Options, *int) {
+		t.Helper()
+		calls := 0
+		opts.Run = func(string, ...string) ([]byte, error) {
+			calls++
+			return nil, nil
+		}
+		return opts, &calls
+	}
+	for _, level := range []Level{LevelUser, LevelSystem} {
+		opts, calls := quiet(t, baseOptions(t))
+		opts.Level = level
+		if level == LevelSystem {
+			opts.EUID = 0
+			opts.UID = 0
+		}
+		if err := RestartPossible(opts); err != nil {
+			t.Errorf("Linux %s: RestartPossible: %v", level, err)
+		}
+		if *calls != 0 {
+			t.Errorf("Linux %s: commands run = %d, want 0", level, *calls)
+		}
+	}
+
+	darwin := func(t *testing.T, level Level, out []byte, runErr error) (Options, *[]string) {
+		t.Helper()
+		opts, _ := darwinControlOptions(t)
+		opts.Level = level
+		if level == LevelSystem {
+			opts.EUID = 0
+			opts.UID = 0
+		}
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			return out, runErr
+		}
+		return opts, &cmds
+	}
+
+	opts, cmds := darwin(t, LevelSystem, nil, nil)
+	if err := RestartPossible(opts); err != nil {
+		t.Errorf("macOS system level: RestartPossible: %v", err)
+	}
+	if len(*cmds) != 0 {
+		t.Errorf("macOS system level: commands = %q, want none", *cmds)
+	}
+
+	opts, cmds = darwin(t, LevelUser, []byte("Aqua\n"), nil)
+	if err := RestartPossible(opts); err != nil {
+		t.Errorf("macOS user level in Aqua: RestartPossible: %v", err)
+	}
+	if want := []string{"launchctl managername"}; !slices.Equal(*cmds, want) {
+		t.Errorf("macOS user level in Aqua: commands = %q, want %q", *cmds, want)
+	}
+
+	opts, cmds = darwin(t, LevelUser, []byte("Background\n"), nil)
+	err := RestartPossible(opts)
+	if err == nil {
+		t.Fatal("macOS user level in Background: RestartPossible = nil, want an error")
+	}
+	for _, want := range []string{`"Background"`, "graphical login session"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("macOS user level in Background: error = %v, want it to contain %q", err, want)
+		}
+	}
+	if want := []string{"launchctl managername"}; !slices.Equal(*cmds, want) {
+		t.Errorf("macOS user level in Background: commands = %q, want %q", *cmds, want)
+	}
+
+	opts, _ = darwin(t, LevelUser, []byte("Could not find service\n"), errors.New("exit status 1"))
+	err = RestartPossible(opts)
+	if err == nil || !strings.Contains(err.Error(), "cannot run launchctl managername") {
+		t.Errorf("macOS user level with a failing launchctl: error = %v, want the command failure", err)
+	}
+}

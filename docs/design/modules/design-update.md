@@ -55,6 +55,7 @@ Refusals before any download request, each exit 1 with nothing changed:
 | The caller is not root and the binary is one a system-level definition starts | `the system-level installation is updated as root; run sudo peers update` (`REQ-update-028`) |
 | An installed definition of the level starts another binary | `the <level>-level <kind> service starts <path>, not <binary>; run <path> update` |
 | The binary's directory does not accept a new file from the caller | `cannot write to <dir>: <reason>; run peers update as an account that can write it` (`REQ-update-006`) |
+| A running user-level service cannot be restarted from this session (macOS) | `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session` |
 | Another `peers update` of the level holds the lock | `another peers update of the <level> level is running` |
 
 A failure after the replacement prints the failure as `peers update: <reason>`, then either the rollback line or the rollback failure report of "Rollback". Exit codes: 0 updated, up to date or canceled; 1 any failure, rolled back or not; 2 usage error; 3 updated, and the restarted Broker runs degraded, with the degraded sentence of [service](design-service.md).

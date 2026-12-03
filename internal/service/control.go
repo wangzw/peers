@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -115,6 +116,25 @@ func Stop(opts Options) (Result, error) {
 func RestartNoWait(opts Options) (Result, error) {
 	res, _, _, err := restartService(opts)
 	return res, err
+}
+
+// RestartPossible reports whether this process can restart the service of
+// opts' level. It runs no command on a platform other than macOS or at the
+// system level; at the user level on macOS it reads the session kind with
+// launchctl managername and returns an error naming the kind unless it is Aqua.
+func RestartPossible(opts Options) error {
+	if opts.GOOS != "darwin" || opts.Level == LevelSystem {
+		return nil
+	}
+	out, err := opts.Run("launchctl", "managername")
+	if err != nil {
+		return commandError("cannot run launchctl managername", out, err)
+	}
+	kind := strings.TrimSpace(string(out))
+	if kind == "Aqua" {
+		return nil
+	}
+	return fmt.Errorf("the session is %q, not a graphical login session", kind)
 }
 
 // Restart restarts opts' level service; on macOS it re-reads the plist.

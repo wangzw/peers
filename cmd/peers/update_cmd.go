@@ -126,7 +126,8 @@ func brokerServiceOps(opts service.Options) update.ServiceOps {
 			_, err := service.RestartNoWait(opts)
 			return err
 		},
-		Probe: brokerProbe(opts),
+		Probe:           brokerProbe(opts),
+		RestartPossible: func() error { return service.RestartPossible(opts) },
 	}
 }
 

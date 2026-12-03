@@ -70,6 +70,10 @@ type ServiceOps struct {
 	MainPID   func() (pid int, running bool)            // the service manager's main process id and whether it runs
 	Restart   func() error                              // issues the restart only
 	Probe     func(ctx context.Context) (Report, error) // the service's report; an error means nothing answered yet
+	// RestartPossible reports whether this session can restart the service;
+	// nil means the question is not asked. Run asks it for a service that was
+	// running at the inventory.
+	RestartPossible func() error
 }
 
 // Report is a service's answer to a version probe.
@@ -202,6 +206,9 @@ func (r *run) run(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	if err := r.checkIdentity(); err != nil {
+		return Outcome{}, err
+	}
+	if err := r.checkRestartPossible(); err != nil {
 		return Outcome{}, err
 	}
 
@@ -374,6 +381,19 @@ func (r *run) checkIdentity() error {
 		}
 	}
 	return checkTargetDirWritable(filepath.Dir(r.o.Target))
+}
+
+func (r *run) checkRestartPossible() error {
+	for _, st := range r.services {
+		if !st.running || st.ops.RestartPossible == nil {
+			continue
+		}
+		if err := st.ops.RestartPossible(); err != nil {
+			return fmt.Errorf("the %s-level %s service cannot be restarted from this session: %v; run peers update in a terminal of the account's graphical login session",
+				r.level, st.ops.Kind, err)
+		}
+	}
+	return nil
 }
 
 func checkTargetDirWritable(dir string) error {

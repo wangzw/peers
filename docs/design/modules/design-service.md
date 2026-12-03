@@ -97,6 +97,7 @@ func Start(Options) (Result, error)
 func Stop(Options) (Result, error)
 func Restart(Options) (Result, error)
 func RestartNoWait(Options) (Result, error) // issues the restart and returns without the readiness wait
+func RestartPossible(Options) error         // user-level macOS only: whether this session can restart the running service
 func LocalSocketPath(Options) string        // the level's local socket, the one the readiness wait probes
 func Remove(Options) (Result, error)
 
@@ -309,6 +310,8 @@ Completions and man pages. The script writes the fish completion only when fish 
 | `restart` | `systemctl [--user] restart <unit>` | `bootout`, wait until unloaded (exit 3 ignored when not loaded), `enable`, `bootstrap` |
 
 `start` enables because a relay installed without a certificate, and a service whose install failed, are disabled. `stop` does not disable. A macOS `restart` rereads the plist, so a rewritten definition takes effect, and a `restart` never uses `kickstart -k`, which restarts with the definition already loaded. After `start` and `restart` the command waits for readiness as installation does and, for the Broker, reports a degraded run with exit 3 (`REQ-broker-config-102`). A relay that does not become ready within 20 seconds fails the command with the reason from its run log.
+
+`RestartPossible` reports whether this process can restart the service of the level. It runs no command on a platform other than macOS or at the system level. At the user level on macOS it runs `launchctl managername`, which prints `Aqua` in a graphical login session, and returns an error naming the kind it found and the reason unless the kind is `Aqua`; an update asks it before changing anything.
 
 ### Removing a Service
 

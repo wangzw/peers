@@ -331,7 +331,7 @@ peers update [flags]
 
 步骤依次为：
 
-1. 在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；该级别已安装的某个定义启动的是另一个二进制；目标目录不接受执行者新建文件；该级别的更新锁被占用。
+1. 在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；该级别已安装的某个定义启动的是另一个二进制；目标目录不接受执行者新建文件；macOS 上当前会话无法重启正在运行的用户级服务；该级别的更新锁被占用。
 2. 取得该级别的更新锁。
 3. 查询最新的正式发布版本。不比当前版本新时，输出 `peers <current> is up to date`，以退出码 0 结束；该级别有正在运行的服务报告的版本比磁盘上的二进制旧时，再输出 `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers service restart.`
 4. 询问确认，除非给了 `--yes`。
@@ -371,6 +371,7 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 | 执行者不是 root，而二进制正是系统级定义启动的文件 | `the system-level installation is updated as root; run sudo peers update` |
 | 该级别已安装的某个定义启动的是另一个二进制 | `the <level>-level Broker service starts <path>, not <binary>; run <path> update` |
 | 二进制所在目录不接受执行者新建文件 | `cannot write to <dir>: <reason>; run peers update as an account that can write it` |
+| macOS 上，当前会话无法重启正在运行的用户级服务 | `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session` |
 | 该级别的另一个 `peers update` 持有锁 | `another peers update of the <level> level is running` |
 
 替换之后的失败，都会回滚：
