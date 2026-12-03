@@ -26,8 +26,8 @@ peers config set broker.public true
 | 状态 | 含义 |
 |---|---|
 | `connected` | 当前与它之间有链路。 |
-| `connectable` | 当前没有链路，但至少知道它的一个对外地址。 |
-| `not_directly_reachable` | 当前没有链路，也不知道它的任何对外地址。 |
+| `connectable` | 当前没有链路，但至少有一个可用的对外地址。relay 地址只有在本 Broker 持有该 relay 的 relay API key 时才可用。 |
+| `not_directly_reachable` | 当前没有链路，也没有可用的对外地址。 |
 
 尚未配对的公开 Broker 显示为 `is_peer: false`，状态通常是 `connectable`。
 

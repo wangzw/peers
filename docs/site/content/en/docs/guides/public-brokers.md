@@ -26,8 +26,8 @@ Say “List the Brokers this Broker knows.” (the model calls `list_brokers`), 
 | Status | Meaning |
 |---|---|
 | `connected` | There is a link to this Broker now. |
-| `connectable` | There is no link, but at least one advertised address is known. |
-| `not_directly_reachable` | There is no link and no advertised address is known. |
+| `connectable` | There is no link, but at least one advertised address is usable. A relay address is usable only when this Broker holds a relay API key for its relay. |
+| `not_directly_reachable` | There is no link and no usable advertised address is known. |
 
 A public Broker you have not paired with appears with `is_peer: false` and, normally, status `connectable`.
 
