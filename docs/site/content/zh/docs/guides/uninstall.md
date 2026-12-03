@@ -21,6 +21,8 @@ sudo peers uninstall
 
 卸载还会删除安装脚本在安装时写入的补全文件与 man 页。
 
+命令先移除该级别的中继服务，再移除 Broker 服务。加 `--purge` 时还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录，中继 API 密钥在新安装后不再有效。不加 `--purge` 时，中继的这些文件全部保留。
+
 ## 保留还是删除数据
 
 账户的 peers 数据目录 `~/.peers` 属于账户本身，而不属于它的用户级安装：配置、身份、审计与服务日志，以及聊天会话与消息记录，都存放在这里。对 root 询问 `Also remove configuration, identity, audit and service logs? [y/N]`；对其他账户询问 `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`，其中 `<data directory>` 是该账户 `~/.peers` 的绝对路径。除非回答 `y`，这些数据都会保留。
@@ -39,4 +41,4 @@ root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或�
 
 ## 只卸载服务
 
-只想停止并移除服务、保留二进制时，运行 `peers service remove`，系统级服务用 `sudo peers service remove`。退出码与其余行为见 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)。
+只想停止并移除服务、保留二进制时，运行 `peers service remove`，系统级服务用 `sudo peers service remove`。加 `--relay` 则只移除中继服务，它的配置文件、用户及密钥文件与数据目录都保留。退出码与其余行为见 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)。

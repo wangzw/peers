@@ -70,7 +70,7 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 
 以拥有该安装的账户运行 `peers update`。正在运行的用户级 Broker 服务会重启到新版本；已停止的服务保持停止，下次启动时才运行新版本。更新不会改动系统级的任何服务。
 
-macOS 上，正在运行的用户级 Broker 服务只能在账户图形登录会话的终端里更新。从其他会话更新，例如通过 SSH 连接，会在提问之前、任何下载之前被拒绝，并给出 `the user-level Broker service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session`。
+macOS 上，正在运行的用户级 Broker 服务或中继服务只能在账户图形登录会话的终端里更新。从其他会话更新，例如通过 SSH 连接，会在提问之前、任何下载之前被拒绝，并给出 `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session`，其中 `<kind>` 为 `Broker` 或 `relay`。
 
 ### 更新系统级安装
 
@@ -84,13 +84,21 @@ sudo peers update
 
 下载使用运行 `peers update` 的进程的代理环境变量。
 
+### 更新中继服务
+
+该级别的中继服务随 Broker 服务一起更新。命令按新版本的格式重写该级别的中继服务定义。正在运行的中继服务在 Broker 服务之后重启，并且必须通过状态记录报出新版本，更新才算成功；已停止的中继服务保持停止，下次启动时运行新版本。后续步骤失败时，回滚会恢复中继服务定义，并再次重启它重启过的中继服务。该级别没有中继服务定义时，更新与以前完全相同。
+
+已安装的中继服务定义启动的是另一个二进制时，命令在任何下载之前拒绝执行，错误为 `the <level>-level relay service starts <path>, not <binary>; run <path> update`。
+
+中继服务在输出中有一行：运行中时为 `Restarted the <level>-level relay service; it runs peers <latest>.`；已停止时为 `The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.`。已经是最新版本、而正在运行的中继服务报告的版本更旧时，命令还会输出 `The <level>-level relay service runs peers <old>; restart it with [sudo ]peers service restart --relay.`
+
 ### 没有 Broker 服务时
 
 该级别没有安装 Broker 服务时，命令只替换二进制，不启动任何东西。提问之后只有二进制那一行；手动启动的 Broker 一直运行旧版本，直到你重启它。
 
 ## 回滚与中断
 
-替换二进制之后的任何一步失败，命令都会恢复旧二进制与保存的定义，重启这次更新重启过的服务，并最多等 60 秒让它们报出旧版本。随后它输出原因与 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，以退出码 1 结束。该级别回到更新前的版本。
+替换二进制之后的任何一步失败，命令都会恢复旧二进制与保存的定义，重启这次更新重启过的服务，并最多等 60 秒让它们报出旧版本。随后它输出原因与 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，其中 `<services>` 列出更新重启过的 Broker 服务与中继服务，并以退出码 1 结束。该级别回到更新前的版本。
 
 回滚步骤本身失败时，命令不重试。它输出 `Rollback failed: <reason>` 以及实际状态：磁盘上二进制的版本；每个恢复不了的定义及其路径；原来在运行的服务现在是否在运行。命令以退出码 1 结束，不输出成功字样；再次更新之前，先用 `peers --version` 与 `peers service status` 核对。
 

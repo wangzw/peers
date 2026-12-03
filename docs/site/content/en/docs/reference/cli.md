@@ -646,9 +646,28 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 
 The question is written to standard error, and `Release:` appears only when the release has a URL. A line per installed service says whether it was restarted onto the new version or left stopped: `The <level>-level Broker service is not running and was not started; it runs peers <latest> when next started.` With no service installed at the level, the binary line is the only one after the question. The session line appears when the Broker service was restarted. When a Broker that no service manager started answers on the level's local socket, the line `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.` follows.
 
-When any step after the replacement fails, the command restores the binary and the definitions and restarts the services it restarted, and waits up to 60 seconds for them to report the old version. It prints the reason, then `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.` and exits with code 1. `<services>` is `the <level>-level Broker service`, with `runs` for one service and `run` for more; with no service in the restart set, the line ends at `were restored.`
+### The relay service
 
-When a rollback step fails, the command does not retry. It prints `Rollback failed: <reason>` and then the actual state: `The binary at <path> is peers <v>.`, from running the binary with `--version` for at most 5 seconds, or `The version of the binary at <path> cannot be determined: <reason>.`; one `The service definition at <path> could not be restored.` line for each definition; `The service manager did not reload the restored service definitions: <error>.` when the reload failed; and `Not running: the <level>-level Broker service.` or `Every peers service of the <level> level that was running when the update started is running.` It exits with code 1 and prints no success line.
+The command updates the relay service of the same level with the Broker service. It rewrites the level's relay definition in the new version's format, restarts a running relay service after the Broker service and waits for it to report the new version from its status record, and leaves a stopped relay service stopped; it runs the new version when next started. When a later step fails, the binary, every definition of the level and the restarted services are rolled back together, the relay service included. A level with no relay definition is updated as before.
+
+An installed definition that starts another binary stops the command before any download. For the relay the error is `the <level>-level relay service starts <path>, not <binary>; run <path> update`.
+
+The relay service's lines in the output are:
+
+```text
+Restarted the <level>-level relay service; it runs peers <latest>.
+The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.
+```
+
+When the installed version is already the latest and a running relay service reports an older version, the command adds:
+
+```text
+The <level>-level relay service runs peers <old>; restart it with [sudo ]peers service restart --relay.
+```
+
+When any step after the replacement fails, the command restores the binary and the definitions and restarts the services it restarted, and waits up to 60 seconds for them to report the old version. It prints the reason, then `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.` and exits with code 1. `<services>` names the restarted services, either `the <level>-level Broker service`, `the <level>-level relay service` or both joined with `and`, with `runs` for one service and `run` for more; with no service in the restart set, the line ends at `were restored.`
+
+When a rollback step fails, the command does not retry. It prints `Rollback failed: <reason>` and then the actual state: `The binary at <path> is peers <v>.`, from running the binary with `--version` for at most 5 seconds, or `The version of the binary at <path> cannot be determined: <reason>.`; one `The service definition at <path> could not be restored.` line for each definition; `The service manager did not reload the restored service definitions: <error>.` when the reload failed; and `Not running: the <level>-level Broker service.`, `Not running: the <level>-level relay service.` or `Not running: the <level>-level Broker service, the <level>-level relay service.` for whichever restarted services are not running, or `Every peers service of the <level> level that was running when the update started is running.` It exits with code 1 and prints no success line.
 
 Before the replacement, `SIGINT`, `SIGTERM` and `SIGHUP` stop the command with nothing changed. After it, the first of them rolls the update back as soon as the step in progress returns, and later signals, those during the rollback included, are ignored. `SIGKILL` can leave the update half done; the backup link stays beside the binary, and the next `peers update` of the level reports it with `peers update: <path> is left from an earlier peers update that did not finish; it was left in place` and leaves it in place.
 
@@ -660,7 +679,7 @@ Refusals, each before any download and with nothing changed:
 | The caller is not root and the binary is one a system-level definition starts | `the system-level installation is updated as root; run sudo peers update` |
 | An installed definition of the level starts another binary | `the <level>-level Broker service starts <path>, not <binary>; run <path> update` |
 | The binary's directory does not accept a new file from the caller | `cannot write to <dir>: <reason>; run peers update as an account that can write it` |
-| A running user-level service cannot be restarted from this session (macOS) | `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session` |
+| A running user-level Broker or relay service cannot be restarted from this session (macOS) | `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session` |
 | Another `peers update` of the level holds the lock | `another peers update of the <level> level is running` |
 
 Failures after the replacement, each of which rolls back:
@@ -683,6 +702,8 @@ peers uninstall [flags]
 Removes an installation: the service, the binary that the service starts, the MCP registration of the account that ran `sudo` (or of the account that runs the command when it is not run through `sudo`), the shell completion files and man pages the install script placed and the runtime directory.
 
 Once the level is decided, the command first prints `Removing the <level>-level installation.`. The service step prints the same line as [peers service remove](#peers-service-remove): `Removed the <level>-level Broker service (<name>).`, where `<name>` is `peers.service` on Linux and `io.github.wangzw.peers` on macOS, or `No Broker service is installed at the <level> level; nothing was removed.` when the level has no service.
+
+The command removes the relay service of the level before the Broker service, each with the removal line or the nothing-to-remove line of [peers service remove](#peers-service-remove) for its kind. `--purge` also removes the relay's configuration file, its users and keys file, its data directory and the relay drop-in directory; relay API keys issued before the uninstall do not work after a new installation. Without `--purge` the relay's files stay, and `peers service remove --relay` removes only the relay service.
 
 - Run as root to remove the system installation. Another account removes its own user installation; when the host also has the system installation, the command removes the user one and then prints `A system installation is still present; run: sudo peers uninstall --yes`, with `--purge` added when that option was given.
 - An account whose host has only the system installation is asked `Remove the system installation through sudo? [y/N]`. Answering `y` runs the command again with `sudo`; `--yes` skips the question and runs it through `sudo` directly. Any other answer prints `Run: sudo peers uninstall --yes` and exits with code 0. Without a terminal and without `--yes`, the command fails, prints the complete `sudo peers uninstall --yes` command to run and exits with code 1. When `--purge` is given, both of those commands carry it: `sudo peers uninstall --purge --yes`.

@@ -21,6 +21,8 @@ The account that runs the command decides the level. Root removes the system ins
 
 The uninstall also removes the shell completion files and man pages that the install script wrote.
 
+The command removes the relay service of the level before the Broker service. With `--purge` it also removes the relay's configuration file, its users and keys file, its data directory and the relay drop-in directory, so relay API keys issued before the uninstall do not work after a new installation. Without `--purge`, all of the relay's files stay.
+
 ## Keep or delete the data
 
 The account's peers data directory, `~/.peers`, belongs to the account itself, not to its user-level installation: it holds the configuration, identity, audit and service logs, and the chat sessions with their message records. Root is asked `Also remove configuration, identity, audit and service logs? [y/N]`; any other account is asked `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`, where `<data directory>` is the absolute path of the account's `~/.peers`. The command keeps the data unless you answer `y`.
@@ -39,4 +41,4 @@ The command removes the MCP registration of the account that ran `sudo`, or of t
 
 ## Remove only the service
 
-To stop and remove the service but keep the binary, run `peers service remove`, or `sudo peers service remove` for the system service. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) gives the exit codes and the rest of the behavior.
+To stop and remove the service but keep the binary, run `peers service remove`, or `sudo peers service remove` for the system service. Add `--relay` to remove only the relay service; its configuration, users and keys file and data directory stay. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) gives the exit codes and the rest of the behavior.

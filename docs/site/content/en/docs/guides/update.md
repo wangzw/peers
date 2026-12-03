@@ -70,7 +70,7 @@ A line per installed service says whether it was restarted onto the new version 
 
 Run `peers update` as the account that owns the installation. A running user-level Broker service is restarted onto the new version. A stopped one is left stopped, and runs the new version when you next start it. The update changes no service of the system level.
 
-On macOS, a running user-level Broker service is updated only from a terminal of the account's graphical login session. An update from another session, such as an SSH connection, is refused before the question and before anything is downloaded, with `the user-level Broker service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session`.
+On macOS, a running user-level Broker service or relay service is updated only from a terminal of the account's graphical login session. An update from another session, such as an SSH connection, is refused before the question and before anything is downloaded, with `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session`, where `<kind>` is `Broker` or `relay`.
 
 ### Update the system installation
 
@@ -84,13 +84,21 @@ A caller other than root whose binary is the one the system-level service defini
 
 Downloads use the proxy environment variables of the process that runs `peers update`.
 
+### Update the relay service
+
+The relay service of the level is updated with the Broker service. The command rewrites the level's relay definition in the new version's format. A running relay service is restarted after the Broker service and must report the new version from its status record before the update succeeds; a stopped relay service is left stopped and runs the new version when you next start it. When a later step fails, the rollback restores the relay definition and restarts the relay service it restarted. A level with no relay definition is updated as before.
+
+An installed relay definition that starts another binary is refused before anything is downloaded, with `the <level>-level relay service starts <path>, not <binary>; run <path> update`.
+
+The relay service's line in the output is `Restarted the <level>-level relay service; it runs peers <latest>.` when it was running, or `The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.` when it was stopped. When the installed version is already the latest and a running relay service reports an older version, the command adds `The <level>-level relay service runs peers <old>; restart it with [sudo ]peers service restart --relay.`
+
 ### Update with no Broker service
 
 With no Broker service at the level, the command replaces the binary and starts nothing. The binary line is the only line after the question, and a running Broker that was started by hand keeps the old version until you restart it.
 
 ## Rollback and interruption
 
-Any failure after the binary is replaced restores the old binary and the saved definitions, restarts the services the update restarted, and waits up to 60 seconds for them to report the old version. The command then prints the reason and `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`, and exits with code 1. The level is back on the version it had before the update.
+Any failure after the binary is replaced restores the old binary and the saved definitions, restarts the services the update restarted, and waits up to 60 seconds for them to report the old version. The command then prints the reason and `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`, where `<services>` names the restarted Broker and relay services, and exits with code 1. The level is back on the version it had before the update.
 
 When a rollback step itself fails, the command does not retry. It prints `Rollback failed: <reason>` and the actual state: the version of the binary on disk, each definition it could not restore with its path, and whether the services that were running are running. It exits with code 1 and prints no success statement; check `peers --version` and `peers service status` before running the update again.
 

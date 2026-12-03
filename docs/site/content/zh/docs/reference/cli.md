@@ -646,9 +646,28 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 
 提问写到标准错误；只有发布填了地址时才出现 `Release:`。每个已安装的服务占一行，说明是重启到了新版本，还是保持停止：`The <level>-level Broker service is not running and was not started; it runs peers <latest> when next started.` 该级别没有安装任何服务时，提问之后只有二进制那一行。Broker 服务被重启时才有会话提示行。服务管理器之外启动的 Broker 在该级别的本机 socket 上应答时，随后输出 `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.`
 
-替换之后的任何一步失败，命令都会恢复二进制与定义，重启它重启过的服务，并最多等 60 秒让它们报出旧版本。它先输出原因，再输出 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，以退出码 1 结束。`<services>` 是 `the <level>-level Broker service`，一个服务用 `runs`，多个用 `run`；重启集合为空时，这句到 `were restored.` 为止。
+### 中继服务
 
-回滚步骤失败时，命令不重试。它输出 `Rollback failed: <reason>`，然后输出实际状态：运行二进制 `--version`（最多 5 秒）得到的 `The binary at <path> is peers <v>.`，或 `The version of the binary at <path> cannot be determined: <reason>.`；每个恢复不了的定义各一行 `The service definition at <path> could not be restored.`；重新加载失败时输出 `The service manager did not reload the restored service definitions: <error>.`；以及 `Not running: the <level>-level Broker service.` 或 `Every peers service of the <level> level that was running when the update started is running.`。命令以退出码 1 结束，不输出任何成功字样。
+命令在更新 Broker 服务的同时更新同一级别的中继服务。它按新版本的格式重写该级别的中继服务定义，在 Broker 服务之后重启正在运行的中继服务，并等它通过状态记录报出新版本；已停止的中继服务不启动，下次启动时运行新版本。后续步骤失败时，二进制、该级别的每个服务定义与已重启的服务一起回滚，中继服务也在其中。该级别没有中继服务定义时，更新与以前完全相同。
+
+某个已安装的服务定义启动的是另一个二进制时，命令在任何下载之前停下。中继服务对应的错误为 `the <level>-level relay service starts <path>, not <binary>; run <path> update`。
+
+中继服务在输出中的各行是：
+
+```text
+Restarted the <level>-level relay service; it runs peers <latest>.
+The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.
+```
+
+已经是最新版本、而正在运行的中继服务报告的版本更旧时，命令还会输出：
+
+```text
+The <level>-level relay service runs peers <old>; restart it with [sudo ]peers service restart --relay.
+```
+
+替换之后的任何一步失败，命令都会恢复二进制与定义，重启它重启过的服务，并最多等 60 秒让它们报出旧版本。它先输出原因，再输出 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，以退出码 1 结束。`<services>` 列出重启过的服务，可以是 `the <level>-level Broker service`、`the <level>-level relay service` 或两者用 `and` 连接，一个服务用 `runs`，多个用 `run`；重启集合为空时，这句到 `were restored.` 为止。
+
+回滚步骤失败时，命令不重试。它输出 `Rollback failed: <reason>`，然后输出实际状态：运行二进制 `--version`（最多 5 秒）得到的 `The binary at <path> is peers <v>.`，或 `The version of the binary at <path> cannot be determined: <reason>.`；每个恢复不了的定义各一行 `The service definition at <path> could not be restored.`；重新加载失败时输出 `The service manager did not reload the restored service definitions: <error>.`；以及 `Not running: the <level>-level Broker service.`、`Not running: the <level>-level relay service.` 或 `Not running: the <level>-level Broker service, the <level>-level relay service.`（列出没在运行的重启服务），或 `Every peers service of the <level> level that was running when the update started is running.`。命令以退出码 1 结束，不输出任何成功字样。
 
 替换之前，`SIGINT`、`SIGTERM` 与 `SIGHUP` 会停下命令，什么都不改。替换之后，其中第一个信号会在当前步骤返回后立即回滚；其后的信号，包括回滚期间的信号，一律忽略。`SIGKILL` 可能让更新停在半途；备份链接留在二进制旁边，下一次该级别运行 `peers update` 时会用 `peers update: <path> is left from an earlier peers update that did not finish; it was left in place` 报告它，并原样保留。
 
@@ -660,7 +679,7 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 | 执行者不是 root，而二进制正是系统级定义启动的文件 | `the system-level installation is updated as root; run sudo peers update` |
 | 该级别已安装的某个定义启动的是另一个二进制 | `the <level>-level Broker service starts <path>, not <binary>; run <path> update` |
 | 二进制所在目录不接受执行者新建文件 | `cannot write to <dir>: <reason>; run peers update as an account that can write it` |
-| macOS 上，当前会话无法重启正在运行的用户级服务 | `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session` |
+| macOS 上，当前会话无法重启正在运行的用户级 Broker 或中继服务 | `the user-level <kind> service cannot be restarted from this session: <reason>; run peers update in a terminal of the account's graphical login session` |
 | 该级别的另一个 `peers update` 持有锁 | `another peers update of the <level> level is running` |
 
 替换之后的失败，都会回滚：
@@ -683,6 +702,8 @@ peers uninstall [flags]
 卸载一个安装：服务、服务启动的二进制、执行 `sudo` 的账户（未经 `sudo` 时为执行命令的账户）的 MCP 注册、安装脚本放置的 shell 补全文件与 man 页，以及运行时目录。
 
 级别确定后，命令先输出 `Removing the <level>-level installation.`。卸载服务的步骤输出与 [peers service remove](#peers-service-remove) 相同的一行：`Removed the <level>-level Broker service (<name>).`，`<name>` 在 Linux 上是 `peers.service`，在 macOS 上是 `io.github.wangzw.peers`；该级别没有服务时输出 `No Broker service is installed at the <level> level; nothing was removed.`。
+
+命令先移除该级别的中继服务，再移除 Broker 服务；每个服务输出 [peers service remove](#peers-service-remove) 对该类服务给出的已移除那一行或无需移除那一行。`--purge` 还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录；中继 API 密钥在新安装后不再有效。不加 `--purge` 时中继的文件全部保留；`peers service remove --relay` 只移除中继服务。
 
 - 以 root 执行时，卸载系统级安装。其他账户卸载自己的用户级安装；主机上同时有系统级安装时，命令先卸载用户级安装，结束后输出 `A system installation is still present; run: sudo peers uninstall --yes`；给过 `--purge` 时命令里也带 `--purge`。
 - 主机上只有系统级安装时，命令询问 `Remove the system installation through sudo? [y/N]`。回答 `y` 时命令经 `sudo` 重新执行；给出 `--yes` 时跳过询问，直接经 `sudo` 执行。回答其他内容时输出 `Run: sudo peers uninstall --yes`，以退出码 0 结束。没有终端又没有 `--yes` 时命令失败，输出可以直接重跑的完整 `sudo peers uninstall --yes` 命令，以退出码 1 结束。给过 `--purge` 时，这两处给出的命令都带 `--purge`，即 `sudo peers uninstall --purge --yes`。
