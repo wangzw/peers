@@ -14,84 +14,161 @@ import (
 	"github.com/wangzw/peers/internal/mcpserver/pairingprompt"
 )
 
-// TestWriteStatusListsAgentsAndTopics checks the two tables, their sorting and
-// the fingerprint, status and address columns.
-func TestWriteStatusListsAgentsAndTopics(t *testing.T) {
+// TestWriteStatusLayout checks the header, the agents table, the update line and
+// the absent peers section at each level.
+func TestWriteStatusLayout(t *testing.T) {
 	fingerprint := make([]byte, 32)
 	for i := range fingerprint {
 		fingerprint[i] = byte(i + 1)
 	}
 
-	resp := &localpb.StatusResponse{
-		Agents: []*localpb.AgentStatusEntry{
-			{
-				AgentId: "bob",
-				Address: "bob@h",
-				Account: "wangzw",
-				Topics:  []string{"t2"},
-				Status:  localpb.AgentStatus_AGENT_STATUS_BUSY,
-			},
-			{
-				AgentId: "alice",
-				Address: "alice@h",
-				Account: "wangzw",
-				Topics:  []string{"t1", "t0"},
-				Status:  localpb.AgentStatus_AGENT_STATUS_IDLE,
-			},
+	agents := []*localpb.AgentStatusEntry{
+		{
+			AgentId: "bob",
+			Address: "bob@h",
+			Account: "wangzw",
+			Topics:  []string{"t2"},
+			Status:  localpb.AgentStatus_AGENT_STATUS_BUSY,
 		},
-		Peers: []*localpb.BrokerInfo{
-			{
-				Alias:       "host-b",
-				Fingerprint: fingerprint,
-				Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
-				Role:        localpb.PeerRole_PEER_ROLE_DIALER,
-				LinkState:   localpb.LinkState_LINK_STATE_BACKOFF,
-				AdvertisedAddresses: []*localpb.AdvertisedAddress{
-					{Kind: "direct", Addr: "10.0.0.2:17443"},
-					{Kind: "relay", Addr: "10.0.0.4:17443"},
-				},
-			},
+		{
+			AgentId: "alice",
+			Address: "alice@h",
+			Account: "wangzw",
+			Topics:  []string{"t1", "t0"},
+			Status:  localpb.AgentStatus_AGENT_STATUS_IDLE,
 		},
 	}
-
-	var buf bytes.Buffer
-	if err := WriteStatus(&buf, resp); err != nil {
-		t.Fatalf("WriteStatus: %v", err)
+	addresses := []*localpb.AdvertisedAddress{
+		{Kind: "direct", Addr: "10.0.0.2:17443"},
+		{Kind: "direct", Addr: "10.0.0.4:17443"},
 	}
 
-	want := "Agents (2):\n" +
-		"  ADDRESS  ACCOUNT  STATUS  TOPICS  PREVIOUS NAME\n" +
-		"  alice@h  wangzw   idle    t0,t1   -\n" +
-		"  bob@h    wangzw   busy    t2      -\n" +
-		"Peers (1):\n" +
-		"  ALIAS   FINGERPRINT                                                       ROLE    STATUS       LINK     ADDRESSES                                    DETAIL\n" +
-		"  host-b  0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20  dialer  connectable  backoff  direct 10.0.0.2:17443, relay 10.0.0.4:17443  -\n"
-	if got := buf.String(); got != want {
-		t.Errorf("WriteStatus output =\n%q\nwant\n%q", got, want)
+	cases := []struct {
+		name  string
+		level localpb.ServiceLevel
+		resp  *localpb.StatusResponse
+		want  string
+	}{
+		{
+			name:  "user level",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp: &localpb.StatusResponse{
+				CurrentVersion:      "0.7.0",
+				AvailableVersion:    "0.7.1",
+				Alias:               "host-a",
+				Fingerprint:         fingerprint,
+				AdvertisedAddresses: addresses,
+				Agents:              agents,
+			},
+			want: "Broker service, user level\n" +
+				"  version:      peers 0.7.0\n" +
+				"  alias:        host-a\n" +
+				"  fingerprint:  0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\n" +
+				"  addresses:    direct 10.0.0.2:17443, direct 10.0.0.4:17443\n" +
+				"\n" +
+				"Agents (2):\n" +
+				"  ADDRESS  ACCOUNT  STATUS  TOPICS  PREVIOUS NAME\n" +
+				"  alice@h  wangzw   idle    t0,t1   -\n" +
+				"  bob@h    wangzw   busy    t2      -\n" +
+				"\n" +
+				"Update: 0.7.1 available (running 0.7.0); run peers update\n",
+		},
+		{
+			name:  "system level uses sudo",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM,
+			resp: &localpb.StatusResponse{
+				CurrentVersion:   "0.7.0",
+				AvailableVersion: "0.7.1",
+			},
+			want: "Broker service, system level\n" +
+				"  version:      peers 0.7.0\n" +
+				"  alias:        -\n" +
+				"  fingerprint:  -\n" +
+				"  addresses:    -\n" +
+				"\n" +
+				"Agents: none\n" +
+				"\n" +
+				"Update: 0.7.1 available (running 0.7.0); run sudo peers update\n",
+		},
+		{
+			name:  "no level named",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED,
+			resp: &localpb.StatusResponse{
+				CurrentVersion:   "0.7.0",
+				AvailableVersion: "0.7.1",
+			},
+			want: "Broker service\n" +
+				"  version:      peers 0.7.0\n" +
+				"  alias:        -\n" +
+				"  fingerprint:  -\n" +
+				"  addresses:    -\n" +
+				"\n" +
+				"Agents: none\n" +
+				"\n" +
+				"Update: 0.7.1 available (running 0.7.0); run peers update\n",
+		},
+		{
+			name:  "unknown level names none",
+			level: localpb.ServiceLevel(7),
+			resp: &localpb.StatusResponse{
+				CurrentVersion:   "0.7.0",
+				AvailableVersion: "0.7.1",
+			},
+			want: "Broker service\n" +
+				"  version:      peers 0.7.0\n" +
+				"  alias:        -\n" +
+				"  fingerprint:  -\n" +
+				"  addresses:    -\n" +
+				"\n" +
+				"Agents: none\n" +
+				"\n" +
+				"Update: 0.7.1 available (running 0.7.0); run peers update\n",
+		},
+		{
+			name:  "no update line",
+			level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			resp: &localpb.StatusResponse{
+				CurrentVersion: "0.7.0",
+			},
+			want: "Broker service, user level\n" +
+				"  version:      peers 0.7.0\n" +
+				"  alias:        -\n" +
+				"  fingerprint:  -\n" +
+				"  addresses:    -\n" +
+				"\n" +
+				"Agents: none\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := WriteStatus(&buf, tc.level, tc.resp); err != nil {
+				t.Fatalf("WriteStatus: %v", err)
+			}
+			if got := buf.String(); got != tc.want {
+				t.Errorf("WriteStatus output =\n%q\nwant\n%q", got, tc.want)
+			}
+			if strings.Contains(buf.String(), "Peers") {
+				t.Errorf("WriteStatus output names a Peers section: %q", buf.String())
+			}
+		})
 	}
 }
 
-// TestWriteStatusEmptySections checks that empty agent and peer sections are
-// written as "none".
-func TestWriteStatusEmptySections(t *testing.T) {
-	var buf bytes.Buffer
-	if err := WriteStatus(&buf, &localpb.StatusResponse{}); err != nil {
-		t.Fatalf("WriteStatus: %v", err)
-	}
-	if got, want := buf.String(), "Agents: none\nPeers: none\n"; got != want {
-		t.Errorf("WriteStatus output = %q, want %q", got, want)
-	}
-}
-
-// TestWriteStatusBrokerState checks the status lines and section hiding for each
-// degraded and offline combination.
+// TestWriteStatusBrokerState checks the degraded and offline lines before the
+// agents section for each combination.
 func TestWriteStatusBrokerState(t *testing.T) {
 	const reason = "listen address :17443 is unavailable: address already in use"
 	const fix = "peers config set broker.listen <free address>"
+	const header = "Broker service, user level\n" +
+		"  version:      peers 0.7.0\n" +
+		"  alias:        -\n" +
+		"  fingerprint:  -\n" +
+		"  addresses:    -\n"
 	const degradedLocal = "Broker: degraded (local only): " + reason + "\nFix: " + fix + "\n"
 	const degradedDiagnostics = "Broker: degraded (diagnostics only): " + reason + "\nFix: " + fix + "\n"
 	const offline = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them.\n"
-	const sections = "Agents: none\nPeers: none\n"
+	const agents = "\nAgents: none\n"
 
 	cases := []struct {
 		name string
@@ -100,49 +177,50 @@ func TestWriteStatusBrokerState(t *testing.T) {
 	}{
 		{
 			name: "local only",
-			resp: &localpb.StatusResponse{Degraded: &localpb.DegradedState{
+			resp: &localpb.StatusResponse{CurrentVersion: "0.7.0", Degraded: &localpb.DegradedState{
 				Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
 				Reason: reason,
 				Fix:    fix,
 			}},
-			want: degradedLocal + sections,
+			want: header + degradedLocal + agents,
 		},
 		{
 			name: "diagnostics only",
-			resp: &localpb.StatusResponse{Degraded: &localpb.DegradedState{
+			resp: &localpb.StatusResponse{CurrentVersion: "0.7.0", Degraded: &localpb.DegradedState{
 				Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 				Reason: reason,
 				Fix:    fix,
 			}},
-			want: degradedDiagnostics,
+			want: header + degradedDiagnostics,
 		},
 		{
 			name: "offline",
-			resp: &localpb.StatusResponse{Offline: true},
-			want: offline + sections,
+			resp: &localpb.StatusResponse{CurrentVersion: "0.7.0", Offline: true},
+			want: header + offline + agents,
 		},
 		{
 			name: "local only and offline",
 			resp: &localpb.StatusResponse{
-				Offline: true,
+				CurrentVersion: "0.7.0",
+				Offline:        true,
 				Degraded: &localpb.DegradedState{
 					Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
 					Reason: reason,
 					Fix:    fix,
 				},
 			},
-			want: degradedLocal + offline + sections,
+			want: header + degradedLocal + offline + agents,
 		},
 		{
-			name: "normal stays unchanged",
-			resp: &localpb.StatusResponse{},
-			want: sections,
+			name: "normal",
+			resp: &localpb.StatusResponse{CurrentVersion: "0.7.0"},
+			want: header + agents,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if err := WriteStatus(&buf, tc.resp); err != nil {
+			if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, tc.resp); err != nil {
 				t.Fatalf("WriteStatus: %v", err)
 			}
 			if got := buf.String(); got != tc.want {
@@ -153,11 +231,13 @@ func TestWriteStatusBrokerState(t *testing.T) {
 }
 
 // TestWriteStatusDiagnosticsOnlyKeepsUpdateLineOut checks that a diagnostics
-// only Broker prints exactly its two status lines.
+// only Broker prints the header and the degraded lines and nothing else.
 func TestWriteStatusDiagnosticsOnlyKeepsUpdateLineOut(t *testing.T) {
 	resp := &localpb.StatusResponse{
 		CurrentVersion:   "0.2.0",
 		AvailableVersion: "0.3.0",
+		Alias:            "host-a",
+		Offline:          true,
 		Degraded: &localpb.DegradedState{
 			Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 			Reason: "config parse failed",
@@ -165,29 +245,18 @@ func TestWriteStatusDiagnosticsOnlyKeepsUpdateLineOut(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := WriteStatus(&buf, resp); err != nil {
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
-	want := "Broker: degraded (diagnostics only): config parse failed\nFix: fix the config\n"
+	want := "Broker service, user level\n" +
+		"  version:      peers 0.2.0\n" +
+		"  alias:        host-a\n" +
+		"  fingerprint:  -\n" +
+		"  addresses:    -\n" +
+		"Broker: degraded (diagnostics only): config parse failed\n" +
+		"Fix: fix the config\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WriteStatus output = %q, want %q", got, want)
-	}
-}
-
-// TestWriteStatusPeersOmitted checks that a status with only agents still ends
-// with the empty peers line.
-func TestWriteStatusPeersOmitted(t *testing.T) {
-	resp := &localpb.StatusResponse{
-		Agents: []*localpb.AgentStatusEntry{
-			{Address: "alice@h", Status: localpb.AgentStatus_AGENT_STATUS_IDLE},
-		},
-	}
-	var buf bytes.Buffer
-	if err := WriteStatus(&buf, resp); err != nil {
-		t.Fatalf("WriteStatus: %v", err)
-	}
-	if got := buf.String(); !strings.Contains(got, "Agents (1):") || !strings.HasSuffix(got, "Peers: none\n") {
-		t.Errorf("WriteStatus output = %q, want an Agents section followed by %q", got, "Peers: none\n")
 	}
 }
 
@@ -195,39 +264,14 @@ func TestWriteStatusPeersOmitted(t *testing.T) {
 // full lowercase hex.
 func TestWriteStatusFingerprintFullHex(t *testing.T) {
 	fingerprint := bytes.Repeat([]byte{0xab}, 32)
-	resp := &localpb.StatusResponse{
-		Peers: []*localpb.BrokerInfo{{Fingerprint: fingerprint}},
-	}
+	resp := &localpb.StatusResponse{Fingerprint: fingerprint}
 	var buf bytes.Buffer
-	if err := WriteStatus(&buf, resp); err != nil {
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
 	want := strings.Repeat("ab", 32)
 	if !strings.Contains(buf.String(), want) {
 		t.Errorf("WriteStatus output = %q, want it to contain the full lowercase fingerprint %q", buf.String(), want)
-	}
-}
-
-// TestWriteStatusSortsPeers checks that peers are listed in alias order.
-func TestWriteStatusSortsPeers(t *testing.T) {
-	resp := &localpb.StatusResponse{
-		Peers: []*localpb.BrokerInfo{
-			{Alias: "host-z", Fingerprint: bytes.Repeat([]byte{0x02}, 32)},
-			{Alias: "host-a", Fingerprint: bytes.Repeat([]byte{0x01}, 32)},
-		},
-	}
-	var buf bytes.Buffer
-	if err := WriteStatus(&buf, resp); err != nil {
-		t.Fatalf("WriteStatus: %v", err)
-	}
-	got := buf.String()
-	first := strings.Index(got, "host-a")
-	last := strings.Index(got, "host-z")
-	if first < 0 || last < 0 {
-		t.Fatalf("WriteStatus output = %q, want both peers listed", got)
-	}
-	if first > last {
-		t.Errorf("WriteStatus output = %q, want host-a before host-z", got)
 	}
 }
 
@@ -549,8 +593,8 @@ func TestWritePairingKeyNoAddressNoPrompt(t *testing.T) {
 	}
 }
 
-// TestWriteBrokerList checks the table's alias order and its peer, status,
-// direction and address columns.
+// TestWriteBrokerList checks the columns, the kept server order and the non-peer,
+// link and detail cells.
 func TestWriteBrokerList(t *testing.T) {
 	fingerprint := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 	brokers := []*localpb.BrokerInfo{
@@ -560,9 +604,18 @@ func TestWriteBrokerList(t *testing.T) {
 			IsPeer:      true,
 			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
 			Role:        localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			LinkState:   localpb.LinkState_LINK_STATE_ESTABLISHED,
 			AdvertisedAddresses: []*localpb.AdvertisedAddress{
 				{Kind: "direct", Addr: "hostb.example:17443"},
 			},
+			StatusDetail: "link reset",
+		},
+		{
+			Alias:       "hostC",
+			Fingerprint: fingerprint(0x01),
+			IsPeer:      false,
+			Status:      localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE,
+			LinkState:   localpb.LinkState_LINK_STATE_BACKOFF,
 		},
 		{
 			Alias:       "hostA",
@@ -570,28 +623,22 @@ func TestWriteBrokerList(t *testing.T) {
 			IsPeer:      true,
 			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
 			Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			LinkState:   localpb.LinkState_LINK_STATE_BACKOFF,
 			AdvertisedAddresses: []*localpb.AdvertisedAddress{
 				{Kind: "direct", Addr: "hosta.example:17443"},
-				{Kind: "relay", Addr: "relay.example:17443"},
 			},
-		},
-		{
-			Alias:       "hostC",
-			Fingerprint: fingerprint(0x01),
-			IsPeer:      false,
-			Status:      localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE,
 		},
 	}
 
 	var buf bytes.Buffer
-	if err := WriteBrokerList(&buf, brokers, &localpb.LocalBrokerState{}); err != nil {
+	if err := WriteBrokerList(&buf, brokers); err != nil {
 		t.Fatalf("WriteBrokerList: %v", err)
 	}
 
-	want := "  ALIAS  FINGERPRINT" + strings.Repeat(" ", 55) + "PEER  STATUS" + strings.Repeat(" ", 18) + "DIRECTION  ADDRESSES\n" +
-		"  hostA  " + strings.Repeat("ab", 32) + "  yes   connected" + strings.Repeat(" ", 15) + "dialer     direct hosta.example:17443, relay relay.example:17443\n" +
-		"  hostB  " + strings.Repeat("cd", 32) + "  yes   connectable" + strings.Repeat(" ", 13) + "acceptor   direct hostb.example:17443\n" +
-		"  hostC  " + strings.Repeat("01", 32) + "  no    not_directly_reachable  -          -\n"
+	want := "  ALIAS  FINGERPRINT" + strings.Repeat(" ", 55) + "PEER  STATUS" + strings.Repeat(" ", 18) + "DIRECTION  LINK" + strings.Repeat(" ", 9) + "ADDRESSES" + strings.Repeat(" ", 19) + "DETAIL\n" +
+		"  hostB  " + strings.Repeat("cd", 32) + "  yes   connectable" + strings.Repeat(" ", 13) + "acceptor" + strings.Repeat(" ", 3) + "established" + strings.Repeat(" ", 2) + "direct hostb.example:17443" + strings.Repeat(" ", 2) + "link reset\n" +
+		"  hostC  " + strings.Repeat("01", 32) + "  no    not_directly_reachable" + strings.Repeat(" ", 2) + "-" + strings.Repeat(" ", 10) + "-" + strings.Repeat(" ", 12) + "-" + strings.Repeat(" ", 27) + "-\n" +
+		"  hostA  " + strings.Repeat("ab", 32) + "  yes   connected" + strings.Repeat(" ", 15) + "dialer" + strings.Repeat(" ", 5) + "backoff" + strings.Repeat(" ", 6) + "direct hosta.example:17443" + strings.Repeat(" ", 2) + "-\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WriteBrokerList output =\n%q\nwant\n%q", got, want)
 	}
@@ -600,78 +647,11 @@ func TestWriteBrokerList(t *testing.T) {
 // TestWriteBrokerListEmpty checks that no Brokers write "Brokers: none".
 func TestWriteBrokerListEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	if err := WriteBrokerList(&buf, nil, &localpb.LocalBrokerState{}); err != nil {
+	if err := WriteBrokerList(&buf, nil); err != nil {
 		t.Fatalf("WriteBrokerList: %v", err)
 	}
 	if got, want := buf.String(), "Brokers: none\n"; got != want {
 		t.Errorf("WriteBrokerList output = %q, want %q", got, want)
-	}
-}
-
-// TestWriteBrokerListWithoutLocalState checks that a response without local state
-// is rejected and nothing is written.
-func TestWriteBrokerListWithoutLocalState(t *testing.T) {
-	var buf bytes.Buffer
-	err := WriteBrokerList(&buf, nil, nil)
-	if err == nil {
-		t.Fatal("WriteBrokerList returned no error without local state")
-	}
-	if !strings.Contains(err.Error(), "the Broker did not report its local state") {
-		t.Errorf("error = %q, want the missing-local-state text", err)
-	}
-	if buf.Len() != 0 {
-		t.Errorf("WriteBrokerList wrote %q, want nothing", buf.String())
-	}
-}
-
-// TestWriteBrokerListBrokerState covers the local state broker list shows before
-// the table: local only degradation, offline, and both together.
-func TestWriteBrokerListBrokerState(t *testing.T) {
-	const reason = "listen address :17443 is unavailable: address already in use"
-	const fix = "peers config set broker.listen <free address>"
-	const degradedLocal = "Broker: degraded (local only): " + reason + "\nFix: " + fix + "\n"
-	const offline = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them.\n"
-	const table = "Brokers: none\n"
-
-	cases := []struct {
-		name  string
-		local *localpb.LocalBrokerState
-		want  string
-	}{
-		{name: "online and not degraded", local: &localpb.LocalBrokerState{}, want: table},
-		{
-			name: "local only",
-			local: &localpb.LocalBrokerState{Degraded: &localpb.DegradedState{
-				Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
-				Reason: reason,
-				Fix:    fix,
-			}},
-			want: degradedLocal + table,
-		},
-		{name: "offline", local: &localpb.LocalBrokerState{Offline: true}, want: offline + table},
-		{
-			name: "local only and offline",
-			local: &localpb.LocalBrokerState{
-				Offline: true,
-				Degraded: &localpb.DegradedState{
-					Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
-					Reason: reason,
-					Fix:    fix,
-				},
-			},
-			want: degradedLocal + offline + table,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if err := WriteBrokerList(&buf, nil, tc.local); err != nil {
-				t.Fatalf("WriteBrokerList: %v", err)
-			}
-			if got := buf.String(); got != tc.want {
-				t.Errorf("WriteBrokerList output = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -793,18 +773,25 @@ func TestFormatConfigValueKinds(t *testing.T) {
 }
 
 // TestWriteStatusShowsAvailableUpdate checks that an available version adds the
-// update line after the sections.
+// update line after the agents section.
 func TestWriteStatusShowsAvailableUpdate(t *testing.T) {
 	resp := &localpb.StatusResponse{
 		CurrentVersion:   "0.1.1",
 		AvailableVersion: "0.1.2",
 	}
 	var buf bytes.Buffer
-	if err := WriteStatus(&buf, resp); err != nil {
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, resp); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
-	want := "Agents: none\nPeers: none\n" +
-		"Update: 0.1.2 available (current 0.1.1); run peers update\n"
+	want := "Broker service\n" +
+		"  version:      peers 0.1.1\n" +
+		"  alias:        -\n" +
+		"  fingerprint:  -\n" +
+		"  addresses:    -\n" +
+		"\n" +
+		"Agents: none\n" +
+		"\n" +
+		"Update: 0.1.2 available (running 0.1.1); run peers update\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WriteStatus output = %q, want %q", got, want)
 	}
@@ -815,7 +802,7 @@ func TestWriteStatusShowsAvailableUpdate(t *testing.T) {
 func TestWriteStatusOmitsUpdateLineWithoutAvailableVersion(t *testing.T) {
 	resp := &localpb.StatusResponse{CurrentVersion: "0.1.1"}
 	var buf bytes.Buffer
-	if err := WriteStatus(&buf, resp); err != nil {
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
 	if got := buf.String(); strings.Contains(got, "Update:") {
@@ -849,32 +836,33 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 	esc, bel, bidi := rune(0x1b), rune(0x07), rune(0x202e)
 	evil := string(esc) + "]52;c;AAAA" + string(bel) + "x" + string(bidi) + "y"
 
-	t.Run("WriteBrokerList address", func(t *testing.T) {
+	t.Run("WriteBrokerList address and detail", func(t *testing.T) {
 		brokers := []*localpb.BrokerInfo{{
 			Alias:               "peer",
 			AdvertisedAddresses: []*localpb.AdvertisedAddress{{Kind: "direct", Addr: evil}},
+			StatusDetail:        "line\nnext" + string(esc),
 		}}
 		var buf bytes.Buffer
-		if err := WriteBrokerList(&buf, brokers, &localpb.LocalBrokerState{}); err != nil {
+		if err := WriteBrokerList(&buf, brokers); err != nil {
 			t.Fatalf("WriteBrokerList: %v", err)
 		}
-		assertNoControlCharacters(t, buf.String(), esc, bel, bidi)
-	})
-
-	t.Run("WriteStatus peer status detail", func(t *testing.T) {
-		resp := &localpb.StatusResponse{Peers: []*localpb.BrokerInfo{{
-			Alias:        "peer",
-			StatusDetail: "line\nnext" + string(esc),
-		}}}
-		var buf bytes.Buffer
-		if err := WriteStatus(&buf, resp); err != nil {
-			t.Fatalf("WriteStatus: %v", err)
-		}
 		out := buf.String()
-		assertNoControlCharacters(t, out, esc)
+		assertNoControlCharacters(t, out, esc, bel, bidi)
 		if want := "line next" + escapeForTest(esc); !strings.Contains(out, want) {
 			t.Errorf("status detail = %q, want %q", out, want)
 		}
+	})
+
+	t.Run("WriteStatus alias and addresses", func(t *testing.T) {
+		resp := &localpb.StatusResponse{
+			Alias:               "host" + string(esc),
+			AdvertisedAddresses: []*localpb.AdvertisedAddress{{Kind: "direct", Addr: evil}},
+		}
+		var buf bytes.Buffer
+		if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+			t.Fatalf("WriteStatus: %v", err)
+		}
+		assertNoControlCharacters(t, buf.String(), esc, bel, bidi)
 	})
 
 	t.Run("WriteDegraded", func(t *testing.T) {
@@ -903,7 +891,7 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 			AvailableVersion: "0.1.2" + string(bel),
 		}
 		var buf bytes.Buffer
-		if err := WriteStatus(&buf, resp); err != nil {
+		if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 			t.Fatalf("WriteStatus: %v", err)
 		}
 		out := buf.String()
@@ -956,28 +944,5 @@ func TestSanitizeText(t *testing.T) {
 				t.Errorf("sanitizeText(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
-	}
-}
-
-// TestSortBrokersBreaksAliasTiesByFingerprint checks that brokers sharing an
-// alias are ordered by fingerprint.
-func TestSortBrokersBreaksAliasTiesByFingerprint(t *testing.T) {
-	low := bytes.Repeat([]byte{0x01}, 32)
-	high := bytes.Repeat([]byte{0xff}, 32)
-	brokers := []*localpb.BrokerInfo{
-		{Alias: "host-a", Fingerprint: high},
-		{Alias: "host-a", Fingerprint: low},
-	}
-
-	sorted := sortBrokers(brokers)
-
-	if got, want := fingerprintHex(sorted[0].GetFingerprint()), fingerprintHex(low); got != want {
-		t.Errorf("first fingerprint = %s, want the lower one %s", got, want)
-	}
-	if got, want := fingerprintHex(sorted[1].GetFingerprint()), fingerprintHex(high); got != want {
-		t.Errorf("second fingerprint = %s, want the higher one %s", got, want)
-	}
-	if got, want := fingerprintHex(brokers[0].GetFingerprint()), fingerprintHex(high); got != want {
-		t.Errorf("input order changed: first fingerprint = %s, want %s", got, want)
 	}
 }

@@ -39,7 +39,7 @@ type Selector func(ctx context.Context) (socketPath string, dial Dialer, err err
 // ErrDiagnosticsOnly after writing the status lines when the Broker runs
 // diagnostics only.
 func RunStatus(ctx context.Context, sel Selector, w io.Writer) error {
-	client, _, closeConn, err := dial(ctx, sel)
+	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -52,7 +52,7 @@ func RunStatus(ctx context.Context, sel Selector, w io.Writer) error {
 	if err != nil {
 		return describedError(err)
 	}
-	if err := WriteStatus(w, resp); err != nil {
+	if err := WriteStatus(w, level, resp); err != nil {
 		return err
 	}
 	if resp.GetDegraded().GetLevel() == localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY {
@@ -193,8 +193,9 @@ func pairingKeyErrorText(err error) string {
 	return text
 }
 
-// RunPeerList connects to the selected Broker and writes every Broker it knows
-// as a table sorted by alias.
+// RunPeerList connects to the selected Broker and writes every other Broker it
+// knows as a table. When the Broker runs diagnostics only it writes nothing and
+// returns the error naming peers service status.
 func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
 	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
@@ -204,9 +205,12 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
 
 	resp, err := listBrokers(ctx, client)
 	if err != nil {
+		if errorCode(err) == localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED {
+			return errors.New("the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix")
+		}
 		return describedError(err)
 	}
-	return WriteBrokerList(w, resp.GetBrokers(), resp.GetLocal())
+	return WriteBrokerList(w, resp.GetBrokers())
 }
 
 // RunPeerConnect connects to the selected Broker and pairs with the Broker at
@@ -306,6 +310,12 @@ func listBrokers(ctx context.Context, client localpb.LocalClient) (*localpb.List
 func dial(ctx context.Context, sel Selector) (localpb.LocalClient, localpb.ServiceLevel, func(), error) {
 	path, open, err := sel(ctx)
 	if err != nil {
+		// A NoPermissionError already names the socket and the permission in
+		// a complete sentence, so it is returned as it is rather than wrapped.
+		var denied *localclient.NoPermissionError
+		if errors.As(err, &denied) {
+			return nil, 0, nil, denied
+		}
 		return nil, 0, nil, fmt.Errorf("cannot reach the Broker: %w", err)
 	}
 

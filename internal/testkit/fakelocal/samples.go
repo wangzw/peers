@@ -55,10 +55,17 @@ func RecordingHandlers(record func(method string)) Handlers {
 	}
 }
 
-// SampleStatus is the status a SampleHandlers server answers with: two
-// registered agents and one peer whose link is backing off.
+// SampleStatus is the status a SampleHandlers server answers with: this
+// Broker's identity and two registered agents.
 func SampleStatus() *localpb.StatusResponse {
 	return &localpb.StatusResponse{
+		CurrentVersion: "0.6.0",
+		Alias:          "hostA",
+		Fingerprint:    sampleFingerprint(),
+		AdvertisedAddresses: []*localpb.AdvertisedAddress{
+			{Kind: "direct", Addr: "hosta.example:17443"},
+			{Kind: "direct", Addr: "[::1]:17443"},
+		},
 		Agents: []*localpb.AgentStatusEntry{
 			{
 				AgentId: "agent-alice",
@@ -74,19 +81,6 @@ func SampleStatus() *localpb.StatusResponse {
 				Address:      "bob@hostA",
 				Status:       localpb.AgentStatus_AGENT_STATUS_BUSY,
 				PreviousName: "bob-old",
-			},
-		},
-		Peers: []*localpb.BrokerInfo{
-			{
-				Alias:       "hostB",
-				Fingerprint: sampleFingerprint(),
-				AdvertisedAddresses: []*localpb.AdvertisedAddress{
-					{Kind: "direct", Addr: "hostb.example:17443"},
-				},
-				IsPeer:    true,
-				Status:    localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
-				Role:      localpb.PeerRole_PEER_ROLE_ACCEPTOR,
-				LinkState: localpb.LinkState_LINK_STATE_BACKOFF,
 			},
 		},
 	}
@@ -145,13 +139,16 @@ func sampleTime(hour, minute int) *timestamppb.Timestamp {
 // sampleStatusText is the exact terminal output for SampleStatus, which the cmd
 // subprocess tests compare against.
 const sampleStatusText = "" +
+	"Broker service, user level\n" +
+	"  version:      peers 0.6.0\n" +
+	"  alias:        hostA\n" +
+	"  fingerprint:  cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\n" +
+	"  addresses:    direct hosta.example:17443, direct [::1]:17443\n" +
+	"\n" +
 	"Agents (2):\n" +
 	"  ADDRESS      ACCOUNT  STATUS  TOPICS                    PREVIOUS NAME\n" +
 	"  alice@hostA  wangzw   idle    project:alpha,topic:beta  -\n" +
-	"  bob@hostA    wangzw   busy    -                         bob-old\n" +
-	"Peers (1):\n" +
-	"  ALIAS  FINGERPRINT                                                       ROLE      STATUS       LINK     ADDRESSES                   DETAIL\n" +
-	"  hostB  cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd  acceptor  connectable  backoff  direct hostb.example:17443  -\n"
+	"  bob@hostA    wangzw   busy    -                         bob-old\n"
 
 // SampleStatusText is the terminal output the status command is expected to
 // print for SampleStatus.
@@ -177,13 +174,19 @@ func SampleAuditText(limit uint32) string {
 	return strings.Join(lines, "")
 }
 
-// SampleHandlers returns handlers that answer Status with SampleStatus and
-// Audit with the events of SampleAuditEvents. A zero limit sends every event;
-// a nonzero limit sends only the latest n. The limits are recorded in audit
-// when it is not nil. When auditErr is not nil, Audit records the limit and
-// returns the error without sending an event.
+// SampleHandlers returns handlers that answer Hello with the user level, Status
+// with SampleStatus and Audit with the events of SampleAuditEvents. A zero limit
+// sends every event; a nonzero limit sends only the latest n. The limits are
+// recorded in audit when it is not nil. When auditErr is not nil, Audit records
+// the limit and returns the error without sending an event.
 func SampleHandlers(audit *AuditRequests, auditErr error) Handlers {
 	return Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{
+				ProtocolVersion: localpb.ProtocolVersion,
+				Level:           localpb.ServiceLevel_SERVICE_LEVEL_USER,
+			}, nil
+		},
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return SampleStatus(), nil
 		},

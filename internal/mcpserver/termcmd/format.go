@@ -2,7 +2,6 @@ package termcmd
 
 import (
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -29,12 +28,15 @@ const emptyCell = "-"
 
 const brokerOfflineLine = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them.\n"
 
-// WriteStatus writes resp as the two sections shown by the status command: a
-// table of registered agents followed by a table of peers. A Broker that runs
-// degraded or offline gets status lines before the sections; one that runs
-// diagnostics only prints just those lines. An empty section is written as
-// "Agents: none" or "Peers: none".
-func WriteStatus(w io.Writer, resp *localpb.StatusResponse) error {
+// WriteStatus writes resp as the status command's terminal output: the header
+// with the Broker's level and identity, the degraded and offline lines when they
+// apply, the agents table and the update hint when a newer release is known. A
+// Broker running diagnostics only gets the header and the degraded lines.
+func WriteStatus(w io.Writer, level localpb.ServiceLevel, resp *localpb.StatusResponse) error {
+	if err := writeStatusHeader(w, level, resp); err != nil {
+		return err
+	}
+
 	done, err := writeBrokerStateLines(w, resp.GetDegraded(), resp.GetOffline())
 	if err != nil {
 		return err
@@ -43,66 +45,78 @@ func WriteStatus(w io.Writer, resp *localpb.StatusResponse) error {
 		return nil
 	}
 
-	agents, peers := statusEntries(resp)
-
-	if len(agents) == 0 {
-		if _, err := io.WriteString(w, "Agents: none\n"); err != nil {
-			return err
-		}
-	} else {
-		if _, err := fmt.Fprintf(w, "Agents (%d):\n", len(agents)); err != nil {
-			return err
-		}
-		rows := make([][]string, 0, len(agents))
-		for _, a := range agents {
-			rows = append(rows, []string{
-				cell(a.GetAddress()),
-				cell(a.GetAccount()),
-				agentStatusName(a.GetStatus()),
-				cell(strings.Join(sortedTopics(a.GetTopics()), ",")),
-				cell(a.GetPreviousName()),
-			})
-		}
-		header := []string{"ADDRESS", "ACCOUNT", "STATUS", "TOPICS", "PREVIOUS NAME"}
-		if err := writeTable(w, header, rows); err != nil {
-			return err
-		}
+	if _, err := io.WriteString(w, "\n"); err != nil {
+		return err
 	}
-
-	if len(peers) == 0 {
-		if _, err := io.WriteString(w, "Peers: none\n"); err != nil {
-			return err
-		}
-	} else {
-		if _, err := fmt.Fprintf(w, "Peers (%d):\n", len(peers)); err != nil {
-			return err
-		}
-		rows := make([][]string, 0, len(peers))
-		for _, p := range peers {
-			rows = append(rows, []string{
-				cell(p.GetAlias()),
-				cell(fingerprintHex(p.GetFingerprint())),
-				peerRoleName(p.GetRole()),
-				brokerStatusName(p.GetStatus()),
-				linkStateName(p.GetLinkState()),
-				formatAddresses(p.GetAdvertisedAddresses()),
-				cell(p.GetStatusDetail()),
-			})
-		}
-		header := []string{"ALIAS", "FINGERPRINT", "ROLE", "STATUS", "LINK", "ADDRESSES", "DETAIL"}
-		if err := writeTable(w, header, rows); err != nil {
-			return err
-		}
+	if err := writeAgents(w, resp); err != nil {
+		return err
 	}
 
 	if available := resp.GetAvailableVersion(); available != "" {
-		if _, err := fmt.Fprintf(w, "Update: %s available (current %s); run peers update\n",
-			sanitizeText(available), sanitizeText(resp.GetCurrentVersion())); err != nil {
+		if _, err := io.WriteString(w, "\n"); err != nil {
+			return err
+		}
+		prefix := ""
+		if level == localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM {
+			prefix = "sudo "
+		}
+		if _, err := fmt.Fprintf(w, "Update: %s available (running %s); run %speers update\n",
+			sanitizeText(available), sanitizeText(resp.GetCurrentVersion()), prefix); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// writeStatusHeader writes the level, version, alias, fingerprint and advertised
+// addresses lines.
+func writeStatusHeader(w io.Writer, level localpb.ServiceLevel, resp *localpb.StatusResponse) error {
+	if name := levelName(level); name != "" {
+		if _, err := fmt.Fprintf(w, "Broker service, %s level\n", name); err != nil {
+			return err
+		}
+	} else if _, err := io.WriteString(w, "Broker service\n"); err != nil {
+		return err
+	}
+
+	lines := []struct{ label, value string }{
+		{"  version:      peers ", sanitizeText(resp.GetCurrentVersion())},
+		{"  alias:        ", cell(resp.GetAlias())},
+		{"  fingerprint:  ", cell(fingerprintHex(resp.GetFingerprint()))},
+		{"  addresses:    ", formatAddresses(resp.GetAdvertisedAddresses())},
+	}
+	for _, line := range lines {
+		if _, err := io.WriteString(w, line.label+line.value+"\n"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeAgents writes the agents section: the heading and its table, or
+// "Agents: none".
+func writeAgents(w io.Writer, resp *localpb.StatusResponse) error {
+	agents := statusEntries(resp)
+	if len(agents) == 0 {
+		_, err := io.WriteString(w, "Agents: none\n")
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "Agents (%d):\n", len(agents)); err != nil {
+		return err
+	}
+	rows := make([][]string, 0, len(agents))
+	for _, a := range agents {
+		rows = append(rows, []string{
+			cell(a.GetAddress()),
+			cell(a.GetAccount()),
+			agentStatusName(a.GetStatus()),
+			cell(strings.Join(sortedTopics(a.GetTopics()), ",")),
+			cell(a.GetPreviousName()),
+		})
+	}
+	header := []string{"ADDRESS", "ACCOUNT", "STATUS", "TOPICS", "PREVIOUS NAME"}
+	return writeTable(w, header, rows)
 }
 
 // DegradedLevel is the wire enum WriteDegraded prints.
@@ -119,9 +133,9 @@ func WriteDegraded(w io.Writer, level localpb.DegradedLevel, reason, fix string)
 	return err
 }
 
-// writeBrokerStateLines writes the degraded and offline lines shared by status
-// and broker list; done reports that the Broker runs diagnostics only, so the
-// caller writes nothing else.
+// writeBrokerStateLines writes the degraded and offline lines of the status
+// output; done reports that the Broker runs diagnostics only, so the caller
+// writes nothing else.
 func writeBrokerStateLines(w io.Writer, degraded *localpb.DegradedState, offline bool) (done bool, err error) {
 	if degraded != nil {
 		if err := WriteDegraded(w, degraded.GetLevel(), degraded.GetReason(), degraded.GetFix()); err != nil {
@@ -192,15 +206,24 @@ func WriteConfigEntries(w io.Writer, entries []*localpb.ConfigEntry) error {
 	return nil
 }
 
-func levelBroker(level localpb.ServiceLevel) string {
+// levelName is the word every output line uses for a level; it is empty when
+// Hello named none or a value this binary does not know.
+func levelName(level localpb.ServiceLevel) string {
 	switch level {
 	case localpb.ServiceLevel_SERVICE_LEVEL_USER:
-		return "user-level Broker"
+		return "user"
 	case localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM:
-		return "system-level Broker"
+		return "system"
 	default:
-		return "Broker"
+		return ""
 	}
+}
+
+func levelBroker(level localpb.ServiceLevel) string {
+	if name := levelName(level); name != "" {
+		return name + "-level Broker"
+	}
+	return "Broker"
 }
 
 // WriteConfigChange writes the line shown after one configuration change:
@@ -256,44 +279,33 @@ func WritePairingKey(w io.Writer, level localpb.ServiceLevel, resp *localpb.Crea
 	return nil
 }
 
-// WriteBrokerList writes the Brokers named by brokers as a table sorted by
-// alias, each showing whether it is a peer, its status, which side dialed and
-// its advertised addresses; with no Brokers it writes "Brokers: none".
-//
-// local is the state of the Broker that answered. A nil value is a protocol
-// violation and the command fails without writing anything; otherwise the status
-// lines come before the table, exactly as WriteStatus writes them.
-func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo, local *localpb.LocalBrokerState) error {
-	if local == nil {
-		return errors.New("the Broker did not report its local state")
-	}
-	done, err := writeBrokerStateLines(w, local.GetDegraded(), local.GetOffline())
-	if err != nil {
-		return err
-	}
-	if done {
-		return nil
-	}
-
+// WriteBrokerList writes brokers as a table in the order given, one row per
+// Broker with its peer flag, status, direction, link, addresses and status
+// detail; with no Brokers it writes "Brokers: none".
+func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo) error {
 	if len(brokers) == 0 {
 		_, err := io.WriteString(w, "Brokers: none\n")
 		return err
 	}
 
-	sorted := sortBrokers(brokers)
-
-	rows := make([][]string, 0, len(sorted))
-	for _, b := range sorted {
+	rows := make([][]string, 0, len(brokers))
+	for _, b := range brokers {
+		link := linkStateName(b.GetLinkState())
+		if !b.GetIsPeer() {
+			link = emptyCell
+		}
 		rows = append(rows, []string{
 			cell(b.GetAlias()),
 			cell(fingerprintHex(b.GetFingerprint())),
 			yesNo(b.GetIsPeer()),
 			brokerStatusName(b.GetStatus()),
 			peerRoleName(b.GetRole()),
+			link,
 			formatAddresses(b.GetAdvertisedAddresses()),
+			cell(b.GetStatusDetail()),
 		})
 	}
-	header := []string{"ALIAS", "FINGERPRINT", "PEER", "STATUS", "DIRECTION", "ADDRESSES"}
+	header := []string{"ALIAS", "FINGERPRINT", "PEER", "STATUS", "DIRECTION", "LINK", "ADDRESSES", "DETAIL"}
 	return writeTable(w, header, rows)
 }
 
@@ -342,41 +354,18 @@ func FormatConfigValue(v *localpb.ConfigValue) string {
 	}
 }
 
-func statusEntries(resp *localpb.StatusResponse) ([]*localpb.AgentStatusEntry, []*localpb.BrokerInfo) {
+func statusEntries(resp *localpb.StatusResponse) []*localpb.AgentStatusEntry {
 	if resp == nil {
-		return nil, nil
+		return nil
 	}
 	agents := append([]*localpb.AgentStatusEntry(nil), resp.GetAgents()...)
-	peers := sortBrokers(resp.GetPeers())
-
 	sort.SliceStable(agents, func(i, j int) bool {
 		if agents[i].GetAddress() != agents[j].GetAddress() {
 			return agents[i].GetAddress() < agents[j].GetAddress()
 		}
 		return agents[i].GetAgentId() < agents[j].GetAgentId()
 	})
-	return agents, peers
-}
-
-func sortBrokers(brokers []*localpb.BrokerInfo) []*localpb.BrokerInfo {
-	sorted := append([]*localpb.BrokerInfo(nil), brokers...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		left, right := peerSortKey(sorted[i]), peerSortKey(sorted[j])
-		if left != right {
-			return left < right
-		}
-		return fingerprintHex(sorted[i].GetFingerprint()) < fingerprintHex(sorted[j].GetFingerprint())
-	})
-	return sorted
-}
-
-// peerSortKey orders a peer by its alias, or by its fingerprint when it has no
-// local alias.
-func peerSortKey(p *localpb.BrokerInfo) string {
-	if alias := p.GetAlias(); alias != "" {
-		return alias
-	}
-	return fingerprintHex(p.GetFingerprint())
+	return agents
 }
 
 func writeTable(w io.Writer, header []string, rows [][]string) error {

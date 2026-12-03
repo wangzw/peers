@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 )
 
@@ -14,7 +15,7 @@ func TestSamplesMatchTermcmdFormat(t *testing.T) {
 	t.Parallel()
 
 	var status bytes.Buffer
-	if err := termcmd.WriteStatus(&status, SampleStatus()); err != nil {
+	if err := termcmd.WriteStatus(&status, localpb.ServiceLevel_SERVICE_LEVEL_USER, SampleStatus()); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
 	if got := status.String(); got != SampleStatusText() {

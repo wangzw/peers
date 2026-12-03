@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
@@ -129,7 +130,7 @@ func TestRunStatusUsesSelectedSocket(t *testing.T) {
 	}
 
 	var want bytes.Buffer
-	if err := WriteStatus(&want, resp); err != nil {
+	if err := WriteStatus(&want, localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, resp); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
 	if got.String() != want.String() {
@@ -167,7 +168,12 @@ func TestRunStatusDiagnosticsOnly(t *testing.T) {
 	if !errors.Is(err, ErrDiagnosticsOnly) {
 		t.Fatalf("RunStatus error = %v, want ErrDiagnosticsOnly", err)
 	}
-	want := "Broker: degraded (diagnostics only): " + reason + "\nFix: " + fix + "\n"
+	want := "Broker service\n" +
+		"  version:      peers 0.2.0\n" +
+		"  alias:        -\n" +
+		"  fingerprint:  -\n" +
+		"  addresses:    -\n" +
+		"Broker: degraded (diagnostics only): " + reason + "\nFix: " + fix + "\n"
 	if got.String() != want {
 		t.Errorf("RunStatus output = %q, want %q", got.String(), want)
 	}
@@ -190,6 +196,30 @@ func TestRunStatusSelectorError(t *testing.T) {
 	}
 	if got.Len() != 0 {
 		t.Errorf("RunStatus wrote %q, want nothing", got.String())
+	}
+}
+
+// TestRunPeerListNoPermissionText checks that a socket this account may not
+// connect to reads as one denial, naming the path and the permission and saying
+// "cannot reach" once, and that nothing is written.
+func TestRunPeerListNoPermissionText(t *testing.T) {
+	const socket = "/run/peers/broker.sock"
+	var got bytes.Buffer
+	err := RunPeerList(t.Context(), func(context.Context) (string, Dialer, error) {
+		return "", nil, &localclient.NoPermissionError{Path: socket, Kind: localclient.KindSystem}
+	}, &got)
+	if err == nil {
+		t.Fatal("RunPeerList returned nil, want an error")
+	}
+	want := "cannot reach the system Broker at " + socket + ": permission denied"
+	if err.Error() != want {
+		t.Errorf("RunPeerList error = %q, want %q", err, want)
+	}
+	if n := strings.Count(err.Error(), "cannot reach"); n != 1 {
+		t.Errorf("RunPeerList error %q contains %q %d times, want once", err, "cannot reach", n)
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunPeerList wrote %q, want nothing", got.String())
 	}
 }
 
@@ -801,9 +831,11 @@ func TestRunPeerList(t *testing.T) {
 			IsPeer:      true,
 			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
 			Role:        localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			LinkState:   localpb.LinkState_LINK_STATE_ESTABLISHED,
 			AdvertisedAddresses: []*localpb.AdvertisedAddress{
 				{Kind: "direct", Addr: "hostb.example:17443"},
 			},
+			StatusDetail: "link reset",
 		},
 		{
 			Alias:       "hostA",
@@ -811,6 +843,7 @@ func TestRunPeerList(t *testing.T) {
 			IsPeer:      true,
 			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
 			Role:        localpb.PeerRole_PEER_ROLE_DIALER,
+			LinkState:   localpb.LinkState_LINK_STATE_BACKOFF,
 		},
 	}}
 	srv := fakelocal.Start(t, path, fakelocal.Handlers{
@@ -824,7 +857,7 @@ func TestRunPeerList(t *testing.T) {
 		t.Fatalf("RunPeerList: %v", err)
 	}
 	var want bytes.Buffer
-	if err := WriteBrokerList(&want, resp.GetBrokers(), resp.GetLocal()); err != nil {
+	if err := WriteBrokerList(&want, resp.GetBrokers()); err != nil {
 		t.Fatalf("WriteBrokerList: %v", err)
 	}
 	if got.String() != want.String() {
@@ -853,20 +886,24 @@ func TestRunPeerListEmpty(t *testing.T) {
 	}
 }
 
-// TestRunPeerListShowsLocalState checks that broker list prints the state the
-// Broker reports for itself, without calling Status.
-func TestRunPeerListShowsLocalState(t *testing.T) {
+// TestRunPeerListIgnoresLocalState checks that broker list prints neither a
+// degraded nor an offline line whatever local state the Broker reports.
+func TestRunPeerListIgnoresLocalState(t *testing.T) {
 	path := fakelocal.SocketPath(t)
+	brokers := []*localpb.BrokerInfo{{Alias: "peer1", IsPeer: true}}
 	srv := fakelocal.Start(t, path, fakelocal.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
-			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{
-				Offline: true,
-				Degraded: &localpb.DegradedState{
-					Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
-					Reason: "listen address :17443 is unavailable",
-					Fix:    "peers config set broker.listen <free address>",
+			return &localpb.ListBrokersResponse{
+				Local: &localpb.LocalBrokerState{
+					Offline: true,
+					Degraded: &localpb.DegradedState{
+						Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+						Reason: "listen address :17443 is unavailable",
+						Fix:    "peers config set broker.listen <free address>",
+					},
 				},
-			}}, nil
+				Brokers: brokers,
+			}, nil
 		},
 	})
 
@@ -874,12 +911,17 @@ func TestRunPeerListShowsLocalState(t *testing.T) {
 	if err := RunPeerList(t.Context(), fixedSelector(path), &got); err != nil {
 		t.Fatalf("RunPeerList: %v", err)
 	}
-	want := "Broker: degraded (local only): listen address :17443 is unavailable\n" +
-		"Fix: peers config set broker.listen <free address>\n" +
-		"Broker: offline; messages from other hosts are refused. Run peers service online to accept them.\n" +
-		"Brokers: none\n"
-	if got.String() != want {
-		t.Errorf("RunPeerList output = %q, want %q", got.String(), want)
+	var want bytes.Buffer
+	if err := WriteBrokerList(&want, brokers); err != nil {
+		t.Fatalf("WriteBrokerList: %v", err)
+	}
+	if got.String() != want.String() {
+		t.Errorf("RunPeerList output = %q, want %q", got.String(), want.String())
+	}
+	for _, line := range []string{"degraded", "offline", "Fix:"} {
+		if strings.Contains(got.String(), line) {
+			t.Errorf("RunPeerList output = %q, want no %q line", got.String(), line)
+		}
 	}
 	if n := methodCalls(srv, "Status"); n != 0 {
 		t.Errorf("Status calls = %d, want 0", n)
@@ -910,8 +952,8 @@ func TestPeerNamesCollectsAliasesAndFingerprints(t *testing.T) {
 	}
 }
 
-// TestRunPeerListBrokerDegraded checks that RunPeerList reports the described
-// error when the Broker refuses ListBrokers.
+// TestRunPeerListBrokerDegraded checks that RunPeerList points a diagnostics-only
+// refusal at peers service status and writes nothing.
 func TestRunPeerListBrokerDegraded(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	fail, err := status.New(codes.FailedPrecondition, "config parse failed").WithDetails(&localpb.ErrorDetail{
@@ -929,8 +971,9 @@ func TestRunPeerListBrokerDegraded(t *testing.T) {
 
 	var got bytes.Buffer
 	err = RunPeerList(t.Context(), fixedSelector(path), &got)
-	if err == nil || err.Error() != "broker_degraded: config parse failed" {
-		t.Fatalf("RunPeerList error = %v, want %q", err, "broker_degraded: config parse failed")
+	want := "the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix"
+	if err == nil || err.Error() != want {
+		t.Fatalf("RunPeerList error = %v, want %q", err, want)
 	}
 	if got.Len() != 0 {
 		t.Errorf("RunPeerList wrote %q, want nothing", got.String())

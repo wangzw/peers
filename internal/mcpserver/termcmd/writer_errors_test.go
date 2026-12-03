@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"strings"
 	"testing"
 	"time"
 
@@ -33,12 +32,15 @@ func (w *failWriter) Write(p []byte) (int, error) {
 // reporter makes.
 func TestWriteErrorsArePropagated(t *testing.T) {
 	status := &localpb.StatusResponse{
-		Agents:           []*localpb.AgentStatusEntry{{Address: "alice@host-a", Account: "a", Status: localpb.AgentStatus_AGENT_STATUS_IDLE}},
-		Peers:            []*localpb.BrokerInfo{{Alias: "peer1"}},
+		Agents:      []*localpb.AgentStatusEntry{{Address: "alice@host-a", Account: "a", Status: localpb.AgentStatus_AGENT_STATUS_IDLE}},
+		Alias:       "host-a",
+		Fingerprint: []byte{0xab},
+		AdvertisedAddresses: []*localpb.AdvertisedAddress{
+			{Kind: "direct", Addr: "host-a:17443"},
+		},
 		AvailableVersion: "0.2.0",
 		CurrentVersion:   "0.1.0",
 	}
-	brokerListLocal := &localpb.LocalBrokerState{}
 	brokers := []*localpb.BrokerInfo{{Alias: "peer1"}}
 	auditEvent := &localpb.AuditEvent{Event: localpb.AuditEventKind_AUDIT_EVENT_KIND_CONFIG_SET, Actor: "a"}
 	configEntries := []*localpb.ConfigEntry{
@@ -55,10 +57,14 @@ func TestWriteErrorsArePropagated(t *testing.T) {
 		name string
 		fn   func(io.Writer) error
 	}{
-		{"WriteStatus", func(w io.Writer) error { return WriteStatus(w, status) }},
-		{"WriteStatusEmpty", func(w io.Writer) error { return WriteStatus(w, &localpb.StatusResponse{}) }},
+		{"WriteStatus", func(w io.Writer) error {
+			return WriteStatus(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, status)
+		}},
+		{"WriteStatusEmpty", func(w io.Writer) error {
+			return WriteStatus(w, localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, &localpb.StatusResponse{})
+		}},
 		{"WriteStatusState", func(w io.Writer) error {
-			return WriteStatus(w, &localpb.StatusResponse{
+			return WriteStatus(w, localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, &localpb.StatusResponse{
 				Degraded: &localpb.DegradedState{Level: localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY, Reason: "r", Fix: "f"},
 				Offline:  true,
 			})
@@ -74,7 +80,7 @@ func TestWriteErrorsArePropagated(t *testing.T) {
 		{"WritePairingKey", func(w io.Writer) error {
 			return WritePairingKey(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, pairingKey)
 		}},
-		{"WriteBrokerList", func(w io.Writer) error { return WriteBrokerList(w, brokers, brokerListLocal) }},
+		{"WriteBrokerList", func(w io.Writer) error { return WriteBrokerList(w, brokers) }},
 		{"WritePairingResult", func(w io.Writer) error {
 			return WritePairingResult(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, &localpb.ConnectResponse{Alias: "peer1"})
 		}},
@@ -102,26 +108,6 @@ func TestWriteErrorsArePropagated(t *testing.T) {
 	}
 }
 
-// TestWriteBrokerListDiagnosticsOnlyWritesNoTable writes only the state lines for
-// a diagnostics-only Broker.
-func TestWriteBrokerListDiagnosticsOnlyWritesNoTable(t *testing.T) {
-	local := &localpb.LocalBrokerState{Degraded: &localpb.DegradedState{
-		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
-		Reason: "config parse failed",
-		Fix:    "fix the config",
-	}}
-	var buf bytes.Buffer
-	if err := WriteBrokerList(&buf, []*localpb.BrokerInfo{{Alias: "peer1"}}, local); err != nil {
-		t.Fatalf("WriteBrokerList: %v", err)
-	}
-	if strings.Contains(buf.String(), "Brokers") || strings.Contains(buf.String(), "peer1") {
-		t.Fatalf("output = %q, want only the diagnostics lines", buf.String())
-	}
-	if !strings.Contains(buf.String(), "degraded (diagnostics only)") {
-		t.Fatalf("output = %q, want the degraded line", buf.String())
-	}
-}
-
 // TestStatusEntriesSortsByAgentIDWithinAddress orders agents by agent id inside
 // one address.
 func TestStatusEntriesSortsByAgentIDWithinAddress(t *testing.T) {
@@ -129,21 +115,9 @@ func TestStatusEntriesSortsByAgentIDWithinAddress(t *testing.T) {
 		{Address: "same@host", AgentId: "b"},
 		{Address: "same@host", AgentId: "a"},
 	}}
-	agents, _ := statusEntries(resp)
+	agents := statusEntries(resp)
 	if len(agents) != 2 || agents[0].GetAgentId() != "a" || agents[1].GetAgentId() != "b" {
 		t.Fatalf("statusEntries order = %v, want agent ids a then b", agents)
-	}
-}
-
-// TestPeerSortKeyFallsBackToFingerprint uses the fingerprint when a Broker has
-// no alias.
-func TestPeerSortKeyFallsBackToFingerprint(t *testing.T) {
-	p := &localpb.BrokerInfo{Fingerprint: []byte{0xab, 0xcd}}
-	if got := peerSortKey(p); got != "abcd" {
-		t.Fatalf("peerSortKey = %q, want abcd", got)
-	}
-	if got := peerSortKey(&localpb.BrokerInfo{Alias: "z"}); got != "z" {
-		t.Fatalf("peerSortKey(alias) = %q, want z", got)
 	}
 }
 

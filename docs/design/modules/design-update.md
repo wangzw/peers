@@ -283,7 +283,7 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Release lookup and version comparison | Implemented | `internal/update/api.go` `Latest`, `internal/update/version.go` `Newer`, `IsReleaseVersion` |
 | Download, verification, staging and replacement | Implemented | `internal/update/apply.go` `Stage`, `Commit` |
 | Periodic version check | Partially implemented | `internal/update/checker.go` `Checker`, `NewChecker`, `internal/broker/updatecheck.go` `startUpdateChecks` |
-| Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/updatehint.go` `hintText` |
+| Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `internal/mcpserver/updatehint.go` `hintText` |
 | Question and `--yes` | Implemented | `cmd/peers/update_cmd.go`, `internal/update/run.go` |
 | Write permission check before any download | Implemented | `internal/update/run.go` (the identity step) |
 | Root required for the system level | Partially implemented | `internal/update/run.go` (the identity step) |
