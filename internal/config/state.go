@@ -190,14 +190,16 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		c.startAddressTickerLocked(v.Duration)
 	}
 
-	c.auditAppend(Event{
-		Event:   EventConfigSet,
-		Actor:   actor.Agent,
-		Account: actor.Account,
-		Key:     key,
-		Old:     ptrValue(old),
-		New:     ptrValue(v),
-	})
+	if !valueEqual(old, v) {
+		c.auditAppend(Event{
+			Event:   EventConfigSet,
+			Actor:   actor.Agent,
+			Account: actor.Account,
+			Key:     key,
+			Old:     ptrValue(old),
+			New:     ptrValue(v),
+		})
+	}
 	c.notifyKeyLocked(key, old, v)
 	if !valueEqual(oldAlias, newAlias) && key != "broker.alias" {
 		c.notifyKeyLocked("broker.alias", oldAlias, newAlias)

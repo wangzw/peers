@@ -828,9 +828,9 @@ func TestREQBrokerConfig002_SetUnknownKeyRejected(t *testing.T) {
 	}
 }
 
-// TestREQBrokerConfig002_SetSameValueStillAudits checks that a Set to the
-// current value still returns the old value and appends a config_set record.
-func TestREQBrokerConfig002_SetSameValueStillAudits(t *testing.T) {
+// TestREQBrokerConfig106_SetSameValueIsNotAudited checks that a Set to the
+// current value returns the old value and appends no config_set record.
+func TestREQBrokerConfig106_SetSameValueIsNotAudited(t *testing.T) {
 	c, _ := newValueCore(t, "broker:\n  public: false\n", "")
 	installCoreForTest(t, c)
 
@@ -841,14 +841,7 @@ func TestREQBrokerConfig002_SetSameValueStillAudits(t *testing.T) {
 	if old.Kind != KindBool || old.Bool {
 		t.Errorf("same-value Set returned old = %+v, want false", old)
 	}
-	e, ok := gapEvent(t, c, EventConfigSet, "broker.public")
-	if !ok {
-		t.Fatal("same-value Set wrote no config_set record")
-	}
-	if e.Old == nil || e.Old.Bool || e.New == nil || e.New.Bool {
-		t.Errorf("same-value audit old/new = %+v/%+v, want false/false", e.Old, e.New)
-	}
-	if n := countEvent(t, c, EventConfigSet, "broker.public"); n != 1 {
-		t.Errorf("config_set records = %d, want 1", n)
+	if n := countEvent(t, c, EventConfigSet, "broker.public"); n != 0 {
+		t.Errorf("config_set records for an unchanged value = %d, want 0", n)
 	}
 }
