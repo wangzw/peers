@@ -388,17 +388,17 @@ func pkPromptCommand(t *testing.T, prompt string) string {
 
 func pkPairedOutput(t *testing.T, stdout string) (alias, fingerprint string) {
 	t.Helper()
-	const prefix = "Paired with "
+	const prefix = "Paired the user-level Broker with "
 	line := strings.TrimSpace(stdout)
 	if !strings.HasPrefix(line, prefix) {
-		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>)", line, prefix)
+		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>).", line, prefix)
 	}
 	rest := strings.TrimPrefix(line, prefix)
 	open := strings.LastIndex(rest, " (")
-	if open < 0 || !strings.HasSuffix(rest, ")") {
-		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>)", line, prefix)
+	if open < 0 || !strings.HasSuffix(rest, ").") {
+		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>).", line, prefix)
 	}
-	return strings.TrimSpace(rest[:open]), rest[open+2 : len(rest)-1]
+	return strings.TrimSpace(rest[:open]), rest[open+2 : len(rest)-2]
 }
 
 func pkConnect(t *testing.T, op *harness.Session, address, key, localAlias string) harness.Result {

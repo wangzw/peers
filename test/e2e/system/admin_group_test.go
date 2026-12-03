@@ -187,7 +187,7 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 			t.Fatalf("peers config set as %s: exit %d\nstdout: %s\nstderr: %s",
 				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if !strings.Contains(res.Stdout, "broker.alias:") {
+		if !strings.Contains(res.Stdout, "Changed broker.alias on the system-level Broker:") {
 			t.Errorf("config set as %s printed %q, want the changed item", installAccount, res.Stdout)
 		}
 
@@ -196,7 +196,7 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 			t.Fatalf("peers broker connect as %s: exit %d\nstdout: %s\nstderr: %s",
 				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if !strings.Contains(res.Stdout, "Paired with ") {
+		if !strings.Contains(res.Stdout, "Paired the system-level Broker with ") {
 			t.Errorf("broker connect as %s printed %q, want the paired alias", installAccount, res.Stdout)
 		}
 

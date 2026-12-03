@@ -133,7 +133,7 @@ func termAdminHostA(t *testing.T) {
 
 	set := syscontainer.RunAs(t, "root", nil, "config", "set", termAdminConfigKey, termAdminConfigNew)
 	termAdminRequireOK(t, set, "peers config set as root")
-	wantSet := termAdminConfigKey + ": " + termAdminConfigOld + " -> " + termAdminConfigNew
+	wantSet := "Changed " + termAdminConfigKey + " on the system-level Broker: " + termAdminConfigOld + " -> " + termAdminConfigNew
 	if got := strings.TrimSpace(set.Stdout); got != wantSet {
 		t.Fatalf("config set printed %q, want %q", got, wantSet)
 	}
@@ -147,7 +147,7 @@ func termAdminHostA(t *testing.T) {
 
 	disconnected := syscontainer.RunAs(t, "root", nil, "broker", "disconnect", hostAPeer.alias)
 	termAdminRequireOK(t, disconnected, "peers broker disconnect as root")
-	wantDisconnect := "Disconnected " + hostAPeer.alias
+	wantDisconnect := "Unpaired the system-level Broker from " + hostAPeer.alias + "."
 	if got := strings.TrimSpace(disconnected.Stdout); got != wantDisconnect {
 		t.Fatalf("broker disconnect printed %q, want %q", got, wantDisconnect)
 	}
@@ -351,18 +351,18 @@ func termAdminRequireNoBrokers(t *testing.T, account string, env []string, host 
 func termAdminConnectOutput(t *testing.T, stdout string) (alias, fingerprint string) {
 	t.Helper()
 
-	const prefix = "Paired with "
+	const prefix = "Paired the user-level Broker with "
 	line := strings.TrimSpace(stdout)
 	if !strings.HasPrefix(line, prefix) {
-		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>)", line, prefix)
+		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>).", line, prefix)
 	}
 	rest := strings.TrimPrefix(line, prefix)
 	open := strings.LastIndex(rest, " (")
-	if open < 0 || !strings.HasSuffix(rest, ")") {
-		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>)", line, prefix)
+	if open < 0 || !strings.HasSuffix(rest, ").") {
+		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>).", line, prefix)
 	}
 	alias = strings.TrimSpace(rest[:open])
-	fingerprint = rest[open+2 : len(rest)-1]
+	fingerprint = rest[open+2 : len(rest)-2]
 	if alias == "" {
 		t.Fatalf("broker connect printed no alias: %q", line)
 	}
