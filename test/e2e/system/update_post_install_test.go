@@ -273,27 +273,34 @@ type postUpdateSourceEdit struct {
 
 // postUpdateBuildOverlayVersion builds version with an overlay substituting
 // edited source copies; each edit must match exactly once so a tree change fails
-// instead of building an unmodified release.
+// instead of building an unmodified release. Edits naming the same file apply
+// in order to one copy, and each must still match exactly once.
 func postUpdateBuildOverlayVersion(t *testing.T, version string, edits ...postUpdateSourceEdit) string {
 	t.Helper()
 
 	root := harness.ModuleRoot(t)
 	dir := t.TempDir()
+	current := make(map[string][]byte, len(edits))
 	replace := make(map[string]string, len(edits))
 	for i, edit := range edits {
 		source := filepath.Join(root, edit.path)
-		data, err := os.ReadFile(source)
-		if err != nil {
-			t.Fatalf("reading %s: %v", source, err)
+		data, ok := current[source]
+		if !ok {
+			var err error
+			data, err = os.ReadFile(source)
+			if err != nil {
+				t.Fatalf("reading %s: %v", source, err)
+			}
 		}
 		if got := strings.Count(string(data), edit.original); got != 1 {
 			t.Fatalf("%s has %d matches of the text the next-version build replaces, want exactly 1", source, got)
 		}
+		modified := []byte(strings.Replace(string(data), edit.original, edit.replacement, 1))
 		modifiedPath := filepath.Join(dir, fmt.Sprintf("%d-%s", i, filepath.Base(edit.path)))
-		modified := strings.Replace(string(data), edit.original, edit.replacement, 1)
-		if err := os.WriteFile(modifiedPath, []byte(modified), 0o644); err != nil {
+		if err := os.WriteFile(modifiedPath, modified, 0o644); err != nil {
 			t.Fatalf("writing the overlaid %s: %v", edit.path, err)
 		}
+		current[source] = modified
 		replace[source] = modifiedPath
 	}
 
