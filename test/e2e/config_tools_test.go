@@ -62,7 +62,6 @@ func TestConfigToolAnnotations(t *testing.T) {
 		"get_config":         true,
 		"set_config":         false,
 		"set_broker_online":  false,
-		"update_broker":      false,
 	}
 
 	tools := s.Tools(t)

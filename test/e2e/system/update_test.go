@@ -142,6 +142,11 @@ func TestREQUpdate003_SessionHintOncePerSession(t *testing.T) {
 	if !strings.Contains(first, hint) {
 		t.Fatalf("the first tool result does not carry the update hint %q:\n%s", hint, first)
 	}
+	for _, forbidden := range []string{"update_broker", "call"} {
+		if strings.Contains(first, forbidden) {
+			t.Fatalf("the update hint names the tool %q, want only the terminal command:\n%s", forbidden, first)
+		}
+	}
 	second, isError := a.Call(t, "list_agents", nil)
 	if isError {
 		t.Fatalf("the second list_agents of session hint-a failed: %s", second)

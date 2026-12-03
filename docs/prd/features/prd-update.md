@@ -52,8 +52,8 @@ When a new version is available, a user viewing a Broker's status in the termina
 When a new version is available, in every session with the tools enabled the result of the first tool call MUST carry an update hint stating the available version and that the update is made by running `peers update` in a terminal; in one session the same version is hinted only once.
 
 - **Acceptance**: When a new version is available, calling a tool twice in a row in one session produces a hint only on the first result, and the hint names `peers update` and names no tool for updating; opening another session and calling again produces the hint once more.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate003_SessionHintOncePerSession`
 
 ### REQ-update-004
 
@@ -149,7 +149,7 @@ An update through `peers update` MUST NOT change the MCP server registration of 
 
 - **Acceptance**: On a host with only a system-level installation and its Broker service and relay service running, an account that is not root but belongs to the Broker's admin group and has write permission on the Broker's configuration file runs `peers update`: the command fails, the test release server receives no download request, the output states that root (sudo) is needed, and the binary with its owner and permissions, each service's version and each service's process id are unchanged. Run with sudo, the update succeeds and both services run the new version.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate028_NonRootRefusedOnSystemInstallation`
 
 ### REQ-update-029
 
@@ -157,7 +157,7 @@ The download, verification and replacement of the binary in an update MUST be pe
 
 - **Acceptance**: At user level, and at system level run as root, with the Broker service and the relay service running, the test release server receives the release package and checksum requests only from the process running `peers update`, and neither service process sends it any request other than the version check (`REQ-update-001`, `REQ-update-012`). With every peers service of the level stopped, `peers update` replaces the binary the same way and `peers --version` then prints the new version.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate029_CommandDownloadsNotTheService`
 
 ### REQ-update-030
 
