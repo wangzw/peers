@@ -36,7 +36,7 @@ After replacing the binary and before restarting anything, the old binary runs a
 
 Adopt the division in which the old binary invokes and the new binary owns the format. The invocation is `<new binary> internal post-update`, with no argument: the step acts on the level of the account that runs it ([ADR-level-from-account](adr-level-from-account.md)). It rewrites in place the definition of each service installed at that level, never creates or deletes one, keeps what the user added outside the generated content (systemd drop-ins, a plist's `EnvironmentVariables`), reloads systemd on Linux and calls no `launchctl` on macOS ([ADR-launchd-definition-loaded-on-restart](adr-launchd-definition-loaded-on-restart.md)). It starts, stops and restarts nothing. On failure it restores every definition it rewrote and exits 1.
 
-The name, the absence of required arguments and the exit codes are a contract between consecutive releases. A later release may add only optional options, written `--name=value`; the step ignores option names it does not know, and a positional argument is a usage error. Exit status 2 is reserved for a binary that has no such subcommand, which cobra's unknown-command path produces; the caller then treats the update as needing no post-update step.
+The name, the absence of required arguments and the exit codes are a contract between consecutive releases. A later release may add only optional options, written `--name=value`; the step ignores option names it does not know, except `--system` and `--user`, which would select a level and are usage errors with or without a value, and a positional argument is a usage error. Exit status 2 is reserved for a binary that has no such subcommand, which cobra's unknown-command path produces; the caller then treats the update as needing no post-update step.
 
 ## Consequences
 
@@ -45,7 +45,7 @@ The definition format can change between releases, and the release being replace
 **Costs accepted:**
 
 - Every release must implement this hidden subcommand with this name and these exit codes.
-- A caller that passes arguments the step does not accept, such as a level written as `--level system`, fails the step and rolls the update back; such a release reaches this one only through the install script, which rewrites the definitions.
+- A caller that passes arguments the step does not accept, such as `--system`, `--user` or a level written as `--level system`, fails the step and rolls the update back; such a release reaches this one only through the install script, which rewrites the definitions.
 - Each update adds one process start and, on Linux, one service manager reload, both inside the step's time limit.
 - When the step fails, the whole update fails and the binary is rolled back, even if the new binary itself would run.
 - An account can run the subcommand directly to rewrite the definitions of its own level, with the same effect as reinstalling them without restarting.

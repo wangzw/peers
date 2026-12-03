@@ -17,221 +17,227 @@ func levelForTest(system bool) service.Level {
 	return service.LevelUser
 }
 
+// setPostUpdateSeams replaces the effective user id, the options builder and
+// the rewrite, restoring them when the test ends.
 func setPostUpdateSeams(
 	t *testing.T,
-	options func(bool) (service.Options, error),
-	post func(service.Options) error,
+	euid func() int,
+	options func(service.Level) (service.Options, error),
+	rewrite func(service.Options) error,
 ) {
 	t.Helper()
-	previousOptions, previousPost := postUpdateOptionsFn, postUpdateFn
+	previousEUID, previousOptions, previousRewrite := effectiveUIDFn, postUpdateOptionsFn, postUpdateFn
+	if euid != nil {
+		effectiveUIDFn = euid
+	}
 	if options != nil {
 		postUpdateOptionsFn = options
 	}
-	if post != nil {
-		postUpdateFn = post
+	if rewrite != nil {
+		postUpdateFn = rewrite
 	}
 	t.Cleanup(func() {
-		postUpdateOptionsFn = previousOptions
-		postUpdateFn = previousPost
+		effectiveUIDFn, postUpdateOptionsFn, postUpdateFn = previousEUID, previousOptions, previousRewrite
 	})
 }
 
-// TestPostUpdateCmdMapsLevel checks that --level selects the system or user
-// installation.
-func TestPostUpdateCmdMapsLevel(t *testing.T) {
+// TestPostUpdateCmdTakesTheLevelFromTheAccount checks that the step rewrites
+// the level of the effective user id: the system level as root, that account's
+// user level otherwise.
+func TestPostUpdateCmdTakesTheLevelFromTheAccount(t *testing.T) {
 	cases := []struct {
-		level      string
-		wantSystem bool
+		name  string
+		euid  int
+		level service.Level
 	}{
-		{"user", false},
-		{"system", true},
+		{name: "root", euid: 0, level: service.LevelSystem},
+		{name: "account", euid: 501, level: service.LevelUser},
 	}
 	for _, tc := range cases {
-		t.Run(tc.level, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			var (
-				optionsSystem bool
-				gotSystem     bool
-				calls         int
+				optionsLevel service.Level
+				calls        int
+				rewriteLevel service.Level
 			)
 			setPostUpdateSeams(t,
-				func(system bool) (service.Options, error) {
-					optionsSystem = system
-					return service.Options{Level: levelForTest(system), Exe: "/usr/local/bin/peers"}, nil
+				func() int { return tc.euid },
+				func(level service.Level) (service.Options, error) {
+					optionsLevel = level
+					return service.Options{Level: level, Exe: "/usr/local/bin/peers"}, nil
 				},
 				func(opts service.Options) error {
 					calls++
-					gotSystem = opts.Level == service.LevelSystem
+					rewriteLevel = opts.Level
 					return nil
 				},
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), []string{"internal", "post-update", "--level", tc.level}); got != exitOK {
-				t.Fatalf("run(internal post-update --level %s) = %d, want %d", tc.level, got, exitOK)
+			if got := a.run(context.Background(), []string{"internal", "post-update"}); got != exitOK {
+				t.Fatalf("run(internal post-update) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
-			if optionsSystem != tc.wantSystem {
-				t.Errorf("PostUpdateOptions(system) got %t, want %t", optionsSystem, tc.wantSystem)
+			if optionsLevel != tc.level {
+				t.Errorf("PostUpdateOptions level = %v, want %v", optionsLevel, tc.level)
 			}
-			if calls != 1 || gotSystem != tc.wantSystem {
-				t.Errorf("PostUpdate calls = %d with system %t, want one call with %t", calls, gotSystem, tc.wantSystem)
+			if calls != 1 || rewriteLevel != tc.level {
+				t.Errorf("rewrite calls = %d at level %v, want one at %v", calls, rewriteLevel, tc.level)
 			}
-			if stdout.Len() != 0 {
-				t.Errorf("stdout = %q, want empty", stdout.String())
-			}
-			if stderr.Len() != 0 {
-				t.Errorf("stderr = %q, want empty", stderr.String())
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
 			}
 		})
 	}
 }
 
-// TestPostUpdateCmdSystemNeedsNoHome checks that the system installation
-// rewrites with no account home.
-func TestPostUpdateCmdSystemNeedsNoHome(t *testing.T) {
-	t.Setenv("HOME", "")
-	var got *service.Options
-	setPostUpdateSeams(t, nil, func(opts service.Options) error {
-		got = &opts
-		return nil
-	})
-
-	a, stdout, stderr, _ := newDispatchApp("dev")
-	if code := a.run(context.Background(), []string{"internal", "post-update", "--level", "system"}); code != exitOK {
-		t.Fatalf("run(internal post-update --level system) = %d, want %d; stderr: %s", code, exitOK, stderr.String())
-	}
-	if got == nil {
-		t.Fatal("PostUpdate did not run")
-	}
-	if got.Level != service.LevelSystem {
-		t.Errorf("Level = %v, want the system installation", got.Level)
-	}
-	if got.Home != "" {
-		t.Errorf("Home = %q, want empty: the system installation must not read the account home", got.Home)
-	}
-	if got.Exe == "" {
-		t.Error("Exe is empty, so the rewritten definition would not name a binary")
-	}
-	if stdout.Len() != 0 {
-		t.Errorf("stdout = %q, want empty", stdout.String())
-	}
-}
-
-// TestPostUpdateCmdUserNeedsHome checks that a user options build without a
-// home reports the failure instead of rewriting.
-func TestPostUpdateCmdUserNeedsHome(t *testing.T) {
-	var called bool
-	setPostUpdateSeams(t,
-		func(bool) (service.Options, error) {
-			return service.Options{}, errors.New("cannot locate the home directory: no home directory")
-		},
-		func(service.Options) error {
-			called = true
-			return nil
-		},
-	)
-
-	a, stdout, stderr, _ := newDispatchApp("dev")
-	if code := a.run(context.Background(), []string{"internal", "post-update", "--level", "user"}); code != exitFailure {
-		t.Fatalf("run(internal post-update --level user) = %d, want %d", code, exitFailure)
-	}
-	if called {
-		t.Fatal("PostUpdate ran without a home directory for the user installation")
-	}
-	if !strings.Contains(stderr.String(), "cannot locate the home directory") {
-		t.Errorf("stderr = %q, want it to name the missing home directory", stderr.String())
-	}
-	if stdout.Len() != 0 {
-		t.Errorf("stdout = %q, want empty", stdout.String())
-	}
-}
-
-// TestPostUpdateCmdIgnoresUnknownOptions checks that an option this version
-// does not know does not stop the step.
-func TestPostUpdateCmdIgnoresUnknownOptions(t *testing.T) {
-	var called bool
-	setPostUpdateSeams(t, nil, func(service.Options) error {
-		called = true
-		return nil
-	})
-
-	a, stdout, stderr, _ := newDispatchApp("dev")
-	args := []string{"internal", "post-update", "--level", "user", "--future-option", "--future=value"}
-	if got := a.run(context.Background(), args); got != exitOK {
-		t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
-	}
-	if !called {
-		t.Fatal("the unknown options kept the post-update step from running")
-	}
-	if stdout.Len() != 0 || stderr.Len() != 0 {
-		t.Errorf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
-	}
-}
-
-// TestPostUpdateCmdPassesTheBrokerPID checks that --pid reaches the service
-// rewrite.
-func TestPostUpdateCmdPassesTheBrokerPID(t *testing.T) {
-	var gotPPID func() int
-	setPostUpdateSeams(t, nil, func(opts service.Options) error {
-		gotPPID = opts.PPID
-		return nil
-	})
-
-	a, _, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"internal", "post-update", "--level", "system", "--pid", "4242"}); got != exitOK {
-		t.Fatalf("run(internal post-update --pid 4242) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-	}
-	if gotPPID == nil {
-		t.Fatal("the command did not pass the Broker pid to the service rewrite")
-	}
-	if got := gotPPID(); got != 4242 {
-		t.Errorf("the Broker pid = %d, want 4242", got)
-	}
-}
-
-// TestPostUpdateCmdRejectsUsage checks that a usage error exits 1 with the
-// reason and prints no usage line.
-func TestPostUpdateCmdRejectsUsage(t *testing.T) {
+// TestPostUpdateCmdRefusesLevelOptions checks that an option that selects a
+// level is a usage error that reads no definition and changes nothing.
+func TestPostUpdateCmdRefusesLevelOptions(t *testing.T) {
 	cases := []struct {
+		arg  string
 		name string
-		args []string
-		want string
 	}{
-		{
-			name: "missing level",
-			args: []string{"internal", "post-update"},
-			want: "peers internal post-update: missing --level; want system or user\n",
-		},
-		{
-			name: "invalid level",
-			args: []string{"internal", "post-update", "--level", "host"},
-			want: "peers internal post-update: invalid --level \"host\"; want system or user\n",
-		},
-		{
-			name: "unexpected argument",
-			args: []string{"internal", "post-update", "--level", "user", "extra"},
-			want: "peers internal post-update: unexpected argument \"extra\"\n",
-		},
+		{arg: "--system", name: "--system"},
+		{arg: "--user", name: "--user"},
+		{arg: "--system=x", name: "--system"},
+		{arg: "--user=", name: "--user"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var called bool
-			setPostUpdateSeams(t, nil, func(service.Options) error {
-				called = true
-				return nil
-			})
+		t.Run(tc.arg, func(t *testing.T) {
+			var optionsCalled, rewriteCalled bool
+			setPostUpdateSeams(t, nil,
+				func(service.Level) (service.Options, error) {
+					optionsCalled = true
+					return service.Options{}, nil
+				},
+				func(service.Options) error {
+					rewriteCalled = true
+					return nil
+				},
+			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), tc.args); got != exitFailure {
-				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitFailure)
+			if got := a.run(context.Background(), []string{"internal", "post-update", tc.arg}); got != exitFailure {
+				t.Fatalf("run(internal post-update %s) = %d, want %d", tc.arg, got, exitFailure)
 			}
-			if called {
-				t.Fatalf("run(%q) reached PostUpdate, want it rejected before dispatch", tc.args)
+			if optionsCalled || rewriteCalled {
+				t.Fatal("the step read or rewrote a definition although the option selects a level")
+			}
+			want := "peers internal post-update: " + tc.name + " selects a level; the step acts on the level of the account that runs it\n"
+			if got := stderr.String(); got != want {
+				t.Errorf("stderr = %q, want %q", got, want)
 			}
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
-			if got := stderr.String(); got != tc.want {
-				t.Errorf("stderr = %q, want %q", got, tc.want)
+			if strings.Contains(stderr.String(), "usage: peers") {
+				t.Errorf("stderr = %q, want the hidden command to print no usage", stderr.String())
+			}
+		})
+	}
+}
+
+// TestPostUpdateCmdIgnoresOtherOptions checks that an option this version does
+// not know, and the option terminator, do not stop the step.
+func TestPostUpdateCmdIgnoresOtherOptions(t *testing.T) {
+	for _, arg := range []string{"--level=system", "--future=1", "--"} {
+		t.Run(arg, func(t *testing.T) {
+			rewritten := false
+			setPostUpdateSeams(t, nil,
+				func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level, Exe: "/usr/local/bin/peers"}, nil
+				},
+				func(service.Options) error {
+					rewritten = true
+					return nil
+				},
+			)
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			if got := a.run(context.Background(), []string{"internal", "post-update", arg}); got != exitOK {
+				t.Fatalf("run(internal post-update %s) = %d, want %d (stderr %q)", arg, got, exitOK, stderr.String())
+			}
+			if !rewritten {
+				t.Fatalf("%s kept the post-update step from running", arg)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+// TestPostUpdateCmdIgnoresHelp checks that -h and --help are options this
+// version does not define and so do not stop the step.
+func TestPostUpdateCmdIgnoresHelp(t *testing.T) {
+	for _, arg := range []string{"-h", "--help"} {
+		t.Run(arg, func(t *testing.T) {
+			rewritten := false
+			setPostUpdateSeams(t, nil,
+				func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level, Exe: "/usr/local/bin/peers"}, nil
+				},
+				func(service.Options) error {
+					rewritten = true
+					return nil
+				},
+			)
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			if got := a.run(context.Background(), []string{"internal", "post-update", arg}); got != exitOK {
+				t.Fatalf("run(internal post-update %s) = %d, want %d", arg, got, exitOK)
+			}
+			if !rewritten {
+				t.Fatalf("%s kept the post-update step from running", arg)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+// TestPostUpdateCmdRejectsPositionalArguments checks that a positional argument
+// is a usage error, including the value of an option written apart from its
+// name.
+func TestPostUpdateCmdRejectsPositionalArguments(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		arg  string
+	}{
+		{name: "value apart from its option", args: []string{"--level", "system"}, arg: "system"},
+		{name: "bare word", args: []string{"system"}, arg: "system"},
+		{name: "single dash", args: []string{"-"}, arg: "-"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var optionsCalled, rewriteCalled bool
+			setPostUpdateSeams(t, nil,
+				func(service.Level) (service.Options, error) {
+					optionsCalled = true
+					return service.Options{}, nil
+				},
+				func(service.Options) error {
+					rewriteCalled = true
+					return nil
+				},
+			)
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			args := append([]string{"internal", "post-update"}, tc.args...)
+			if got := a.run(context.Background(), args); got != exitFailure {
+				t.Fatalf("run(%q) = %d, want %d", args, got, exitFailure)
+			}
+			if optionsCalled || rewriteCalled {
+				t.Fatalf("run(%q) reached the rewrite, want it rejected first", args)
+			}
+			want := "peers internal post-update: unexpected argument \"" + tc.arg + "\"\n"
+			if got := stderr.String(); got != want {
+				t.Errorf("stderr = %q, want %q", got, want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
 			if strings.Contains(stderr.String(), "usage: peers") {
 				t.Errorf("stderr = %q, want the hidden command to print no usage", stderr.String())
@@ -243,13 +249,15 @@ func TestPostUpdateCmdRejectsUsage(t *testing.T) {
 // TestPostUpdateCmdReportsFailure checks that a rewrite failure writes one line
 // and exits 1.
 func TestPostUpdateCmdReportsFailure(t *testing.T) {
-	setPostUpdateSeams(t,
-		func(bool) (service.Options, error) { return service.Options{Exe: "/usr/local/bin/peers"}, nil },
+	setPostUpdateSeams(t, nil,
+		func(level service.Level) (service.Options, error) {
+			return service.Options{Level: level, Exe: "/usr/local/bin/peers"}, nil
+		},
 		func(service.Options) error { return errors.New("boom") },
 	)
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"internal", "post-update", "--level", "system"}); got != exitFailure {
+	if got := a.run(context.Background(), []string{"internal", "post-update"}); got != exitFailure {
 		t.Fatalf("run(internal post-update) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
@@ -264,8 +272,8 @@ func TestPostUpdateCmdReportsFailure(t *testing.T) {
 // exits 1 without running the rewrite.
 func TestPostUpdateCmdReportsOptionFailure(t *testing.T) {
 	var called bool
-	setPostUpdateSeams(t,
-		func(bool) (service.Options, error) { return service.Options{}, errors.New("no executable") },
+	setPostUpdateSeams(t, nil,
+		func(service.Level) (service.Options, error) { return service.Options{}, errors.New("no executable") },
 		func(service.Options) error {
 			called = true
 			return nil
@@ -273,11 +281,11 @@ func TestPostUpdateCmdReportsOptionFailure(t *testing.T) {
 	)
 
 	a, _, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"internal", "post-update", "--level", "user"}); got != exitFailure {
+	if got := a.run(context.Background(), []string{"internal", "post-update"}); got != exitFailure {
 		t.Fatalf("run(internal post-update) = %d, want %d", got, exitFailure)
 	}
 	if called {
-		t.Fatal("PostUpdate ran although the options could not be built")
+		t.Fatal("the rewrite ran although the options could not be built")
 	}
 	if want := "peers internal post-update: no executable\n"; stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)

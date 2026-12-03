@@ -26,12 +26,12 @@ func TestDefaultOptionsHomeFromTheAccountDatabase(t *testing.T) {
 		t.Errorf("DefaultOptions(LevelUser).Home = %q, want the account database home %q", opts.Home, accountHome)
 	}
 
-	post, err := PostUpdateOptions(false)
+	post, err := PostUpdateOptions(LevelUser)
 	if err != nil {
-		t.Fatalf("PostUpdateOptions(false): %v", err)
+		t.Fatalf("PostUpdateOptions(LevelUser): %v", err)
 	}
 	if post.Home != accountHome {
-		t.Errorf("PostUpdateOptions(false).Home = %q, want the account database home %q", post.Home, accountHome)
+		t.Errorf("PostUpdateOptions(LevelUser).Home = %q, want the account database home %q", post.Home, accountHome)
 	}
 }
 
@@ -46,15 +46,15 @@ func TestDefaultOptionsHomeDirFailure(t *testing.T) {
 	if _, err := DefaultOptions(LevelUser); err == nil || !strings.Contains(err.Error(), "cannot locate the home directory") {
 		t.Fatalf("DefaultOptions(LevelUser) error = %v, want the home directory failure", err)
 	}
-	if _, err := PostUpdateOptions(false); err == nil || !strings.Contains(err.Error(), "cannot locate the home directory") {
-		t.Fatalf("PostUpdateOptions(false) error = %v, want the home directory failure", err)
+	if _, err := PostUpdateOptions(LevelUser); err == nil || !strings.Contains(err.Error(), "cannot locate the home directory") {
+		t.Fatalf("PostUpdateOptions(LevelUser) error = %v, want the home directory failure", err)
 	}
 
-	opts, err := PostUpdateOptions(true)
+	opts, err := PostUpdateOptions(LevelSystem)
 	if err != nil {
-		t.Fatalf("PostUpdateOptions(true): %v", err)
+		t.Fatalf("PostUpdateOptions(LevelSystem): %v", err)
 	}
 	if opts.Home != "" {
-		t.Errorf("PostUpdateOptions(true).Home = %q, want empty", opts.Home)
+		t.Errorf("PostUpdateOptions(LevelSystem).Home = %q, want empty", opts.Home)
 	}
 }

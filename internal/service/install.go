@@ -88,11 +88,6 @@ type Options struct {
 	ReadyTimeout         time.Duration                                                           // wait for the local socket after start; zero uses readyBound
 	StopTimeout          time.Duration                                                           // one stop-and-replace budget; zero uses serviceStopBound
 	BootstrapTimeout     time.Duration                                                           // wait for a bootstrap that keeps failing with exit 5; zero uses bootstrapRetryBound
-
-	PPID            func() int                               // caller pid for the launchd helper; nil: os.Getppid
-	StartDetached   func(cmd *exec.Cmd) error                // start the launchd helper and release it; nil: start it in its own session
-	WaitProcessExit func(pid int, bound time.Duration) error // wait for a process to exit; nil: poll kill(2)
-	Logf            func(format string, args ...any)         // write one helper log line; nil: drop it
 }
 
 // Result describes what Install or Uninstall did. On error it lists the steps
@@ -128,11 +123,10 @@ func DefaultOptions(level Level) (Options, error) {
 	return defaultOptions(level, home)
 }
 
-// PostUpdateOptions fills the Options PostUpdate needs for a level on this host.
-// The system installation needs no home directory, so a system service whose
-// environment has no HOME can still rewrite its definition.
-func PostUpdateOptions(system bool) (Options, error) {
-	level := levelFor(system)
+// PostUpdateOptions fills the Options the post-update step needs for level on
+// this host. The system level needs no home directory, so a system service
+// whose environment has no HOME can still rewrite its definition.
+func PostUpdateOptions(level Level) (Options, error) {
 	home := ""
 	if level != LevelSystem {
 		var err error
