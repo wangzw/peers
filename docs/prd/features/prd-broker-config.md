@@ -696,8 +696,8 @@ When the relay configuration makes the relay items of the advertised address lis
 `peers service install` MUST install the relay service when given the parameter that selects the relay service, and the Broker service otherwise.
 
 - **Acceptance**: On a host with no peers service installed and a relay configuration file that names a certificate file and a key file (`REQ-relay-059`), run `peers service install` with the parameter that selects the relay service: the relay service runs and accepts relay registrations from Brokers, and no Broker service is installed. On another such host, run `peers service install` without the parameter: the Broker service is installed and running, and no relay service is installed.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`
 
 ### REQ-broker-config-081
 
@@ -744,24 +744,24 @@ After the registrations of all agents on a Broker end, including agents whose [a
 The relay service MUST be installable and controllable at system level and at user level; the level follows from the account that runs the command, system level when run as root and that account's user level otherwise, as for the Broker service (`REQ-broker-config-096`), and does not depend on the parameter that selects the relay service.
 
 - **Acceptance**: As an ordinary account, run `peers service install` with the parameter that selects the relay service: a relay service of that account runs and accepts relay registrations. On another host, run it with sudo: a system-level relay service runs. On a host with a Broker service and a relay service at each level, `stop`, `start`, `restart`, `status` and `remove` with the parameter that selects the relay service act only on the account's user-level relay service when run by an ordinary account, and only on the system-level relay service when run with sudo. Throughout, the Broker service at each level keeps running with the same process id.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`
 
 ### REQ-broker-config-089
 
 A system-level relay service MUST run as root.
 
 - **Acceptance**: After a system-level relay service is installed and started, its process runs with user id 0.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`
 
 ### REQ-broker-config-090
 
 The relay service of a level MUST have its own configuration file, users and keys file and data directory, apart from the configuration file and data directory of the Broker service, under the peers configuration and data directories of that level.
 
 - **Acceptance**: Install both services at user level, and on another host both at system level. In each case the relay's configuration file, users and keys file and data directory are paths different from the Broker's configuration file and data directory, and lie in the same level's configuration and data directories that hold the Broker's files.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`
 
 ### REQ-broker-config-091
 
@@ -992,16 +992,16 @@ Reading and modifying configuration in the terminal MUST cover the relay list, t
 When the relay's configuration does not name both a certificate file and a key file (`REQ-relay-059`), `peers service install` with the parameter that selects the relay service MUST install the relay service without starting it, and state which configuration items to set and the command that starts the relay service.
 
 - **Acceptance**: As an ordinary account, and on another host with sudo, run `peers service install` with the parameter that selects the relay service while the relay's configuration names no certificate file and no key file: the service manager knows the relay service, no relay process runs, and the output names the configuration items for the certificate file and the key file and the `peers service start` command with the parameter that selects the relay service. Set both items to a valid certificate and its key and run that command: the relay service runs and accepts relay registrations from Brokers.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallWithoutCertificate`
 
 ### REQ-broker-config-124
 
 Installing the system-level relay service MUST NOT create a group.
 
 - **Acceptance**: On a host with no peers service installed and no group named `peers`, run `sudo peers service install` with the parameter that selects the relay service: the host's group list is the same as before the installation, and the relay's configuration file and users and keys file grant no group any permission (`REQ-relay-062`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`
 
 ### REQ-broker-config-125
 

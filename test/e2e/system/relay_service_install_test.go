@@ -1,0 +1,708 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/test/e2e/harness"
+	"github.com/wangzw/peers/test/e2e/syscontainer"
+)
+
+const (
+	// relayInstallDefaultAddress is the relay's listen address with
+	// relay.listen unset (design-relay "Configuration File").
+	relayInstallDefaultAddress = "127.0.0.1:17444"
+
+	// relayInstallAltAddress is the user-level relay's address when a case runs
+	// relays at both levels in one container.
+	relayInstallAltAddress = "127.0.0.1:17445"
+
+	// relayInstallMovedAddress is the address TestRelayServiceListenPortSystemLevel
+	// moves the system relay to.
+	relayInstallMovedAddress = "127.0.0.1:17446"
+
+	// relayInstallBrokerListen is the address of the foreground Broker that
+	// registers at the relay; it stays apart from the Broker service's :17443.
+	relayInstallBrokerListen = "127.0.0.1:17543"
+
+	// relayInstallSecondBrokerListen is the address of the second user-level
+	// Broker service, which would otherwise collide with the first on :17443.
+	relayInstallSecondBrokerListen = "127.0.0.1:17447"
+)
+
+// TestRelayServiceInstallUserLevel checks installing the relay service as an
+// ordinary account: it runs at that account's level and accepts a Broker's
+// registration, the Broker service is a separate installation, and the relay's
+// definition and files carry the level's ownership and start command.
+func TestRelayServiceInstallUserLevel(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	const account = "peer"
+	env := relayInstallStartUserManager(t, account)
+	version := relayInstallVersion(t, account, env)
+	files := relayFilesFor(t, account)
+
+	// The relay starts at installation only when its configuration already
+	// names both certificate files (design-service "Installing a Service").
+	certFile, keyFile, fingerprint := writeRelayCertificate(t, account, relayInstallUserCertDir(t))
+	setRelayConfig(t, account, map[string]string{
+		"relay.tls_cert_file": certFile,
+		"relay.tls_key_file":  keyFile,
+	})
+
+	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	if installed.ExitCode != 0 {
+		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+	}
+	waitRelayRunning(t, account, version)
+
+	t.Run("REQ-broker-config-080", func(t *testing.T) {
+		relayInstallAssertNoBrokerService(t, account)
+
+		// The same command without --relay installs the Broker service only; a
+		// second account's level stands for the second host of the acceptance.
+		otherEnv := relayInstallStartUserManager(t, "other")
+		setConfigKeys(t, "other", brokerConfigFile(t, "other"),
+			map[string]string{"broker.listen": relayInstallSecondBrokerListen})
+		broker := runWithEnv(t, "other", otherEnv, syscontainer.PeersBinary(), "service", "install")
+		if broker.ExitCode != 0 {
+			t.Fatalf("service install as other: exit %d\nstdout: %s\nstderr: %s",
+				broker.ExitCode, strings.TrimSpace(broker.Stdout), strings.TrimSpace(broker.Stderr))
+		}
+		if !relayInstallUnitKnown(t, "other", "peers.service") {
+			t.Errorf("service install without --relay installed no Broker service for other")
+		}
+		if got := relayInstallUnitProperty(t, "other", "ActiveState", "peers.service"); got != "active" {
+			t.Errorf("the other Broker service ActiveState = %q, want %q", got, "active")
+		}
+		if relayInstallUnitKnown(t, "other", relayUnitName) {
+			t.Errorf("service install without --relay installed a relay service for other")
+		}
+		if _, err := os.Stat(relayFilesFor(t, "other").Unit); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the other relay unit exists after an install without --relay: %v", err)
+		}
+	})
+
+	t.Run("REQ-broker-config-088", func(t *testing.T) {
+		want := "peers " + version + " relay service installed (user level, starts at login)"
+		if !strings.Contains(installed.Stdout, want) {
+			t.Errorf("install stdout does not contain %q:\n%s", want, installed.Stdout)
+		}
+		if !strings.Contains(installed.Stdout, "peers service start --relay") ||
+			strings.Contains(installed.Stdout, "sudo peers service start --relay") {
+			t.Errorf("the user-level start command is not the account's:\n%s", installed.Stdout)
+		}
+	})
+
+	t.Run("REQ-broker-config-120", func(t *testing.T) {
+		exec := relayInstallUnitProperty(t, account, "ExecStart", relayUnitName)
+		if !strings.Contains(exec, "service run --relay") {
+			t.Errorf("the relay ExecStart does not carry the relay parameter:\n%s", exec)
+		}
+		for _, flag := range []string{"--system", "--user"} {
+			if strings.Contains(exec, flag) {
+				t.Errorf("the relay ExecStart carries the level flag %s:\n%s", flag, exec)
+			}
+		}
+	})
+
+	t.Run("REQ-relay-063", func(t *testing.T) {
+		wantUID := syscontainer.AccountUID(t, account)
+		for _, path := range []string{files.Config, files.Users} {
+			uid, _, mode := fileOwnerAndMode(t, path)
+			if uid != wantUID {
+				t.Errorf("%s owner = %d, want the account's uid %d", path, uid, wantUID)
+			}
+			if mode != 0o600 {
+				t.Errorf("%s mode = %#o, want 0600", path, mode)
+			}
+		}
+	})
+
+	t.Run("REQ-relay-028", func(t *testing.T) {
+		pid, running := relayMainPID(t, account)
+		if !running {
+			t.Fatalf("the relay service reports no main process")
+		}
+		if exe := relayInstallProcessExe(t, pid); exe != releaseBinary {
+			t.Errorf("the relay's main process runs %s, want the installed %s", exe, releaseBinary)
+		}
+		status, ok := readRelayStatus(t, account)
+		if !ok {
+			t.Fatalf("the relay wrote no status record")
+		}
+		if status.CertificateFingerprint != fingerprint {
+			t.Errorf("the relay presents certificate %q, want %q", status.CertificateFingerprint, fingerprint)
+		}
+
+		key := issueRelayKey(t, account, "relayuser")
+		startRegisteringBroker(t, account, relayInstallBrokerListen, relayEntry{
+			Name:        "relay",
+			Address:     relayInstallDefaultAddress,
+			APIKey:      key,
+			Fingerprint: fingerprint,
+		})
+		waitRelayState(t, account, "relay", "registered", "")
+		relayInstallWaitRegistration(t, account)
+	})
+
+	t.Run("REQ-broker-config-090", func(t *testing.T) {
+		broker := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install")
+		if broker.ExitCode != 0 {
+			t.Fatalf("installing the Broker service as %s: exit %d\nstdout: %s\nstderr: %s",
+				account, broker.ExitCode, strings.TrimSpace(broker.Stdout), strings.TrimSpace(broker.Stderr))
+		}
+
+		brokerConfig := brokerConfigFile(t, account)
+		brokerData := filepath.Join(accountHome(t, account), ".peers")
+		for _, path := range []string{files.Config, files.Users} {
+			if path == brokerConfig {
+				t.Errorf("the relay file %s is the Broker's configuration file", path)
+			}
+			if filepath.Dir(path) != filepath.Dir(brokerConfig) {
+				t.Errorf("the relay file %s does not lie in the level's configuration directory %s",
+					path, filepath.Dir(brokerConfig))
+			}
+		}
+		if files.DataDir == brokerData {
+			t.Errorf("the relay data directory is the Broker's data directory %s", brokerData)
+		}
+		if !strings.HasPrefix(files.DataDir, brokerData+string(os.PathSeparator)) {
+			t.Errorf("the relay data directory %s does not lie under the level's data directory %s",
+				files.DataDir, brokerData)
+		}
+		if _, err := os.Stat(files.DataDir); err != nil {
+			t.Errorf("the relay data directory %s: %v", files.DataDir, err)
+		}
+	})
+}
+
+// TestRelayServiceInstallSystemLevel checks installing the relay service as
+// root: it runs at the system level as root, accepts a Broker's registration,
+// creates no group and grants the admin group nothing on its files.
+func TestRelayServiceInstallSystemLevel(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	version := relayInstallVersion(t, "root", nil)
+	files := relayFilesFor(t, "root")
+
+	if res := runWithEnv(t, "root", nil, "getent", "group", systemAdminGroup); res.ExitCode == 0 {
+		t.Fatalf("the image already has a group %s before any installation:\n%s", systemAdminGroup, res.Stdout)
+	}
+	groupsBefore := mustRun(t, "root", nil, "getent", "group").Stdout
+
+	// The system relay's unit confines the file system and reads home
+	// directories read-only, so its certificate lies outside its private
+	// temporary directory.
+	certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
+	setRelayConfig(t, "root", map[string]string{
+		"relay.tls_cert_file": certFile,
+		"relay.tls_key_file":  keyFile,
+	})
+
+	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+	if installed.ExitCode != 0 {
+		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+	}
+	waitRelayRunning(t, "root", version)
+
+	t.Run("REQ-broker-config-080", func(t *testing.T) {
+		relayInstallAssertNoBrokerService(t, "root")
+
+		key := issueRelayKey(t, "root", "relayadmin")
+		startRegisteringBroker(t, "peer", relayInstallBrokerListen, relayEntry{
+			Name:        "relay",
+			Address:     relayInstallDefaultAddress,
+			APIKey:      key,
+			Fingerprint: fingerprint,
+		})
+		waitRelayState(t, "peer", "relay", "registered", "")
+		relayInstallWaitRegistration(t, "root")
+	})
+
+	t.Run("REQ-broker-config-088", func(t *testing.T) {
+		want := "peers " + version + " relay service installed (system level, starts at boot)"
+		if !strings.Contains(installed.Stdout, want) {
+			t.Errorf("install stdout does not contain %q:\n%s", want, installed.Stdout)
+		}
+		if !strings.Contains(installed.Stdout, "sudo peers service start --relay") {
+			t.Errorf("the system-level start command does not name sudo:\n%s", installed.Stdout)
+		}
+		if _, running := relayMainPID(t, "root"); !running {
+			t.Errorf("the system-level relay service is not running")
+		}
+	})
+
+	t.Run("REQ-broker-config-089", func(t *testing.T) {
+		pid, running := relayMainPID(t, "root")
+		if !running {
+			t.Fatalf("the system relay service reports no main process")
+		}
+		if uid := relayInstallProcessUID(t, pid); uid != 0 {
+			t.Errorf("the system relay's main process runs as uid %d, want 0", uid)
+		}
+	})
+
+	t.Run("REQ-broker-config-124", func(t *testing.T) {
+		groupsAfter := mustRun(t, "root", nil, "getent", "group").Stdout
+		if groupsAfter != groupsBefore {
+			t.Errorf("the group list changed across the relay installation:\nbefore:\n%s\nafter:\n%s",
+				groupsBefore, groupsAfter)
+		}
+		for _, path := range []string{files.Config, files.Users} {
+			_, _, mode := fileOwnerAndMode(t, path)
+			if mode.Perm()&0o070 != 0 {
+				t.Errorf("%s mode = %#o, want no group permission", path, mode)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-120", func(t *testing.T) {
+		exec := relayInstallUnitProperty(t, "root", "ExecStart", relayUnitName)
+		if !strings.Contains(exec, "service run --relay") {
+			t.Errorf("the relay ExecStart does not carry the relay parameter:\n%s", exec)
+		}
+		for _, flag := range []string{"--system", "--user"} {
+			if strings.Contains(exec, flag) {
+				t.Errorf("the relay ExecStart carries the level flag %s:\n%s", flag, exec)
+			}
+		}
+	})
+
+	t.Run("REQ-relay-062", func(t *testing.T) {
+		for _, path := range []string{files.Config, files.Users} {
+			uid, _, mode := fileOwnerAndMode(t, path)
+			if uid != 0 {
+				t.Errorf("%s owner = %d, want 0", path, uid)
+			}
+			if mode != 0o600 {
+				t.Errorf("%s mode = %#o, want 0600", path, mode)
+			}
+		}
+
+		// The admin group exists only with the Broker service installed.
+		installSystemService(t)
+		mustRun(t, "root", nil, "usermod", "-aG", systemAdminGroup, "other")
+		line := mustRun(t, "root", nil, "getent", "group", systemAdminGroup).Stdout
+		if !strings.Contains(line, "other") {
+			t.Fatalf("other is not in group %s after usermod:\n%s", systemAdminGroup, line)
+		}
+		for _, path := range []string{files.Config, files.Users} {
+			if res := runWithEnv(t, "other", nil, "cat", path); res.ExitCode == 0 {
+				t.Errorf("an admin-group member read %s:\n%s", path, res.Stdout)
+			}
+			if res := runWithEnv(t, "other", nil, "sh", "-c", "printf x >> "+path); res.ExitCode == 0 {
+				t.Errorf("an admin-group member wrote %s", path)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-090", func(t *testing.T) {
+		brokerData := "/var/lib/peers"
+		for _, path := range []string{files.Config, files.Users} {
+			if path == systemConfigPath {
+				t.Errorf("the relay file %s is the Broker's configuration file", path)
+			}
+			if filepath.Dir(path) != filepath.Dir(systemConfigPath) {
+				t.Errorf("the relay file %s does not lie in the level's configuration directory %s",
+					path, filepath.Dir(systemConfigPath))
+			}
+		}
+		if files.DataDir == brokerData {
+			t.Errorf("the relay data directory is the Broker's data directory %s", brokerData)
+		}
+		if !strings.HasPrefix(files.DataDir, brokerData+string(os.PathSeparator)) {
+			t.Errorf("the relay data directory %s does not lie under the level's data directory %s",
+				files.DataDir, brokerData)
+		}
+		if _, err := os.Stat(files.DataDir); err != nil {
+			t.Errorf("the relay data directory %s: %v", files.DataDir, err)
+		}
+	})
+}
+
+// TestRelayServiceInstallWithoutCertificate checks REQ-broker-config-123 at
+// both levels: an install without a certificate leaves the relay known and
+// disabled, and setting the items and running the printed start command brings
+// it up and lets a Broker register.
+func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	t.Run("REQ-broker-config-123 user level", func(t *testing.T) {
+		const account = "peer"
+		env := relayInstallStartUserManager(t, account)
+		version := relayInstallVersion(t, account, env)
+		files := relayFilesFor(t, account)
+
+		installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+		if installed.ExitCode != 0 {
+			t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+				account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+		}
+		relayInstallAssertInstalledNotStarted(t, account, files, installed.Stdout)
+
+		certFile, keyFile, fingerprint := writeRelayCertificate(t, account, relayInstallUserCertDir(t))
+		setRelayConfig(t, account, map[string]string{
+			"relay.tls_cert_file": certFile,
+			"relay.tls_key_file":  keyFile,
+			"relay.listen":        relayInstallAltAddress,
+		})
+
+		started := relayInstallRunPrintedStart(t, account, env, installed.Stdout)
+		if started.ExitCode != 0 {
+			t.Fatalf("the printed start command as %s: exit %d\nstdout: %s\nstderr: %s",
+				account, started.ExitCode, strings.TrimSpace(started.Stdout), strings.TrimSpace(started.Stderr))
+		}
+		if want := "The user-level relay service has started.\n"; started.Stdout != want {
+			t.Errorf("start stdout = %q, want %q", started.Stdout, want)
+		}
+		waitRelayRunning(t, account, version)
+
+		key := issueRelayKey(t, account, "relayuser")
+		startRegisteringBroker(t, account, relayInstallBrokerListen, relayEntry{
+			Name:        "relay",
+			Address:     relayInstallAltAddress,
+			APIKey:      key,
+			Fingerprint: fingerprint,
+		})
+		waitRelayState(t, account, "relay", "registered", "")
+		relayInstallWaitRegistration(t, account)
+	})
+
+	t.Run("REQ-broker-config-123 system level", func(t *testing.T) {
+		version := relayInstallVersion(t, "root", nil)
+		files := relayFilesFor(t, "root")
+
+		installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+		if installed.ExitCode != 0 {
+			t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+				installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+		}
+		relayInstallAssertInstalledNotStarted(t, "root", files, installed.Stdout)
+
+		certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
+		setRelayConfig(t, "root", map[string]string{
+			"relay.tls_cert_file": certFile,
+			"relay.tls_key_file":  keyFile,
+		})
+
+		started := relayInstallRunPrintedStart(t, "root", nil, installed.Stdout)
+		if started.ExitCode != 0 {
+			t.Fatalf("the printed start command as root: exit %d\nstdout: %s\nstderr: %s",
+				started.ExitCode, strings.TrimSpace(started.Stdout), strings.TrimSpace(started.Stderr))
+		}
+		if want := "The system-level relay service has started.\n"; started.Stdout != want {
+			t.Errorf("start stdout = %q, want %q", started.Stdout, want)
+		}
+		waitRelayRunning(t, "root", version)
+
+		key := issueRelayKey(t, "root", "relayadmin")
+		startRegisteringBroker(t, "peer", relayInstallBrokerListen, relayEntry{
+			Name:        "relay",
+			Address:     relayInstallDefaultAddress,
+			APIKey:      key,
+			Fingerprint: fingerprint,
+		})
+		waitRelayState(t, "peer", "relay", "registered", "")
+		relayInstallWaitRegistration(t, "root")
+	})
+}
+
+// TestRelayServiceListenPortSystemLevel checks REQ-relay-067 at system level:
+// with relay.listen unset the relay binds 17444, and after the item names
+// another port and the service restarts, the relay listens there and a Broker
+// whose entry names that port registers.
+func TestRelayServiceListenPortSystemLevel(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	version := relayInstallVersion(t, "root", nil)
+	certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
+	setRelayConfig(t, "root", map[string]string{
+		"relay.tls_cert_file": certFile,
+		"relay.tls_key_file":  keyFile,
+	})
+
+	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+	if installed.ExitCode != 0 {
+		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+	}
+	waitRelayRunning(t, "root", version)
+
+	t.Run("REQ-relay-067", func(t *testing.T) {
+		status, ok := readRelayStatus(t, "root")
+		if !ok {
+			t.Fatalf("the relay wrote no status record")
+		}
+		if !strings.Contains(status.Listen, "17444") {
+			t.Errorf("the relay status record names listen %q, want the default port 17444", status.Listen)
+		}
+		relayInstallWaitListening(t, relayInstallDefaultAddress)
+
+		setRelayConfig(t, "root", map[string]string{"relay.listen": relayInstallMovedAddress})
+		restarted := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "restart", "--relay")
+		if restarted.ExitCode != 0 {
+			t.Fatalf("service restart --relay as root: exit %d\nstdout: %s\nstderr: %s",
+				restarted.ExitCode, strings.TrimSpace(restarted.Stdout), strings.TrimSpace(restarted.Stderr))
+		}
+		waitRelayRunning(t, "root", version)
+
+		status, ok = readRelayStatus(t, "root")
+		if !ok {
+			t.Fatalf("the relay wrote no status record after the restart")
+		}
+		if !strings.Contains(status.Listen, "17446") {
+			t.Errorf("the relay status record names listen %q, want the configured 17446", status.Listen)
+		}
+		relayInstallWaitListening(t, relayInstallMovedAddress)
+
+		key := issueRelayKey(t, "root", "relayadmin")
+		startRegisteringBroker(t, "peer", relayInstallBrokerListen, relayEntry{
+			Name:        "relay",
+			Address:     relayInstallMovedAddress,
+			APIKey:      key,
+			Fingerprint: fingerprint,
+		})
+		waitRelayState(t, "peer", "relay", "registered", "")
+		relayInstallWaitRegistration(t, "root")
+	})
+}
+
+// relayInstallVersion returns the version the installed peers binary reports.
+func relayInstallVersion(t *testing.T, account string, env []string) string {
+	t.Helper()
+
+	res := mustRun(t, account, env, syscontainer.PeersBinary(), "--version")
+	fields := strings.Fields(res.Stdout)
+	if len(fields) != 2 || fields[0] != "peers" {
+		t.Fatalf("peers --version as %s printed %q, want \"peers <version>\"",
+			account, strings.TrimSpace(res.Stdout))
+	}
+	return fields[1]
+}
+
+// relayInstallStartUserManager enables lingering for account and starts its
+// systemd user manager, returning the environment that reaches it.
+func relayInstallStartUserManager(t *testing.T, account string) []string {
+	t.Helper()
+
+	uid := syscontainer.AccountUID(t, account)
+	uidText := strconv.FormatUint(uint64(uid), 10)
+	mustRun(t, "root", nil, "loginctl", "enable-linger", account)
+	mustRun(t, "root", nil, "systemctl", "start", "user@"+uidText+".service")
+	waitUserManager(t, uid)
+	return relayUserEnv(t, account)
+}
+
+// relayInstallSystemctl runs systemctl at account's level; root is the system
+// level and every other account its user level.
+func relayInstallSystemctl(t *testing.T, account string, args ...string) syscontainer.Result {
+	t.Helper()
+
+	if account != "root" {
+		args = append([]string{"--user"}, args...)
+	}
+	return runWithEnv(t, account, relayUserEnv(t, account), "systemctl", args...)
+}
+
+// relayInstallUnitKnown reports whether the service manager at account's level
+// knows unit.
+func relayInstallUnitKnown(t *testing.T, account, unit string) bool {
+	t.Helper()
+	return relayInstallSystemctl(t, account, "cat", unit).ExitCode == 0
+}
+
+// relayInstallUnitProperty returns one property of a unit the service manager
+// at account's level knows.
+func relayInstallUnitProperty(t *testing.T, account, property, unit string) string {
+	t.Helper()
+
+	res := relayInstallSystemctl(t, account, "show", "--property", property, "--value", unit)
+	if res.ExitCode != 0 {
+		t.Fatalf("systemctl show %s of %s at the %s level: exit %d\nstderr: %s",
+			property, unit, relayInstallLevel(account), res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	return strings.TrimSpace(res.Stdout)
+}
+
+// relayInstallAssertNoBrokerService checks that no Broker service is installed
+// at account's level.
+func relayInstallAssertNoBrokerService(t *testing.T, account string) {
+	t.Helper()
+
+	if relayInstallUnitKnown(t, account, "peers.service") {
+		t.Errorf("the Broker service is installed at the %s level", relayInstallLevel(account))
+	}
+	path := filepath.Join(accountHome(t, account), ".config", "systemd", "user", "peers.service")
+	if account == "root" {
+		path = filepath.Join("/etc/systemd/system", "peers.service")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the Broker unit %s exists at the %s level: %v", path, relayInstallLevel(account), err)
+	}
+}
+
+// relayInstallAssertInstalledNotStarted checks the install without a
+// certificate: the unit is known and disabled, no relay runs, and the output
+// closes with the two lines of design-service "Worked Example".
+func relayInstallAssertInstalledNotStarted(t *testing.T, account string, files relayFiles, stdout string) {
+	t.Helper()
+
+	if !relayInstallUnitKnown(t, account, relayUnitName) {
+		t.Errorf("the service manager at the %s level does not know %s", relayInstallLevel(account), relayUnitName)
+	}
+	if res := relayInstallSystemctl(t, account, "is-enabled", relayUnitName); strings.TrimSpace(res.Stdout) != "disabled" {
+		t.Errorf("systemctl is-enabled %s at the %s level = %q (exit %d), want disabled",
+			relayUnitName, relayInstallLevel(account), strings.TrimSpace(res.Stdout), res.ExitCode)
+	}
+	if pid, running := relayMainPID(t, account); running {
+		t.Errorf("a relay process runs with pid %d after an install without a certificate", pid)
+	}
+	if _, ok := readRelayStatus(t, account); ok {
+		t.Errorf("a relay status record exists after an install without a certificate")
+	}
+
+	sudo := ""
+	if account == "root" {
+		sudo = "sudo "
+	}
+	want := "The relay service was not started: " + files.Config + " names no certificate file and key file.\n" +
+		"Set relay.tls_cert_file and relay.tls_key_file there, then run " + sudo + "peers service start --relay.\n"
+	if !strings.HasSuffix(stdout, want) {
+		t.Errorf("the install output does not end with %q:\n%s", want, stdout)
+	}
+}
+
+// relayInstallRunPrintedStart runs the start command the relay install summary
+// printed, as account.
+func relayInstallRunPrintedStart(t *testing.T, account string, env []string, output string) syscontainer.Result {
+	t.Helper()
+
+	args := printedCommandArgs(t, summaryValue(t, output, "start:"))
+	return runWithEnv(t, account, env, syscontainer.PeersBinary(), args...)
+}
+
+// relayInstallWaitRegistration waits until the relay's status record counts a
+// registration.
+func relayInstallWaitRegistration(t *testing.T, account string) {
+	t.Helper()
+
+	harness.Eventually(t, relayStateBound, "the relay status record to count a registration", func() (bool, string) {
+		status, ok := readRelayStatus(t, account)
+		if !ok {
+			return false, "no status record"
+		}
+		return status.Registrations >= 1, fmt.Sprintf("registrations = %d", status.Registrations)
+	})
+}
+
+// relayInstallWaitListening waits until a TCP connection to address succeeds.
+func relayInstallWaitListening(t *testing.T, address string) {
+	t.Helper()
+
+	harness.Eventually(t, relayStateBound, "the relay to listen on "+address, func() (bool, string) {
+		conn, err := net.DialTimeout("tcp", address, 2*time.Second)
+		if err != nil {
+			return false, err.Error()
+		}
+		_ = conn.Close()
+		return true, ""
+	})
+}
+
+// relayInstallSystemCertDir creates a directory outside the system relay's
+// private temporary directory for a certificate that relay reads.
+func relayInstallSystemCertDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("/var/lib", "peers-e2e-relay-cert-")
+	if err != nil {
+		t.Fatalf("creating a directory under /var/lib: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// relayInstallUserCertDir returns a directory the test creates for a user-level
+// relay's certificate. It lies directly under /tmp, which the relay's account
+// can traverse, unlike a temporary directory under the test's own root.
+func relayInstallUserCertDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("/tmp", "peers-e2e-relay-cert-")
+	if err != nil {
+		t.Fatalf("creating a directory under /tmp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// relayInstallProcessExe returns the executable a process runs, read from
+// /proc.
+func relayInstallProcessExe(t *testing.T, pid int) string {
+	t.Helper()
+
+	target, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		t.Fatalf("reading the executable of pid %d: %v", pid, err)
+	}
+	return target
+}
+
+// relayInstallProcessUID returns a process's real user id, read from /proc.
+func relayInstallProcessUID(t *testing.T, pid int) int {
+	t.Helper()
+
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatalf("reading the status of pid %d: %v", pid, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		value, ok := strings.CutPrefix(line, "Uid:")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(value)
+		if len(fields) == 0 {
+			break
+		}
+		uid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			t.Fatalf("parsing the uid of pid %d: %v", pid, err)
+		}
+		return uid
+	}
+	t.Fatalf("pid %d has no Uid line", pid)
+	return 0
+}
+
+func relayInstallLevel(account string) string {
+	if account == "root" {
+		return "system"
+	}
+	return "user"
+}
