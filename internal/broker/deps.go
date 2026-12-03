@@ -147,7 +147,6 @@ type CardIssuer interface {
 // Deps is everything New needs from the process entry point and the assemblers.
 type Deps struct {
 	Config               ConfigSource                   // nil in Run: PackageConfig()
-	Sessions             SessionRouter                  // nil: UserRouter()
 	Topics               TopicTable                     // required
 	Directory            PublicTopicDirectory           // nil: built-in "not public"
 	Peers                PeerView                       // nil: no peers

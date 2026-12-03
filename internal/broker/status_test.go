@@ -9,7 +9,6 @@ import (
 	"os/user"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -21,12 +20,13 @@ import (
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
+// statusRegisterAgent registers a fake session through RegisterAgent and
+// returns its agent id, for a test that needs one agent's identity.
 func statusRegisterAgent(t *testing.T, tb *testBroker, name string) (AgentID, *fakesession.Fake) {
 	t.Helper()
 	fake := fakesession.New(t, fakesession.Options{Name: name})
-	stream := startRegistration(t, tb, fake)
-	stream.complete(eventTimeout)
-	return mustAgentID(t, fake.SocketPath()), fake
+	agent := registerAgentAs(t, tb, nil, name, withStableID(fake.SocketPath()), withInboxSocket(fake.SocketPath()))
+	return agent.id, fake
 }
 
 func statusCurrentUsername(t *testing.T) string {
@@ -171,22 +171,6 @@ func TestStatusListsAllAgents(t *testing.T) {
 	}
 	if !seen[string(mine.id)] || !seen[string(other.id)] {
 		t.Fatalf("Status agents = %v, want IDs %s and %s", resp.Agents, mine.id, other.id)
-	}
-}
-
-// TestStatusDoesNotReread checks that Status does not reread session records.
-func TestStatusDoesNotReread(t *testing.T) {
-	tb := newTestBroker(t)
-	statusRegisterAgent(t, tb, "worker")
-
-	var calls atomic.Int32
-	setRefreshOne(tb.b, func(*agent) { calls.Add(1) })
-
-	if _, err := tb.client.Status(context.Background(), &localpb.StatusRequest{}); err != nil {
-		t.Fatalf("Status: %v", err)
-	}
-	if got := calls.Load(); got != 0 {
-		t.Fatalf("Status reread %d session records, want 0", got)
 	}
 }
 

@@ -71,7 +71,6 @@ func addNameOwnerAgent(b *Broker, name string, uid uint32, seq uint64) AgentID {
 		accountKey: uid,
 		seq:        seq,
 		public:     make(map[string]string),
-		conns:      make(map[*regConn]struct{}),
 	}
 	return id
 }

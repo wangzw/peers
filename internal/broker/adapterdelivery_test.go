@@ -830,12 +830,10 @@ func TestAdapterDeliveryHandoffAnotherAccountGone(t *testing.T) {
 	}
 	tb.b.mu.Lock()
 	tb.b.agents[id] = &agent{
-		kind:   agentKindAdapter,
 		id:     id,
 		caller: Caller{UID: uint32(os.Geteuid()) + 1},
 		name:   "frontend",
 		public: make(map[string]string),
-		conns:  make(map[*regConn]struct{}),
 		regs:   []*adapterReg{foreign},
 	}
 	tb.b.mu.Unlock()

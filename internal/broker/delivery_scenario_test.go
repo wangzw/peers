@@ -145,12 +145,6 @@ func (b *scenarioBroker) addHandAgentWithNamed(name, prevName string, hand *scri
 	b.t.Helper()
 
 	view := handTestAgent(name, fmt.Sprintf("scenario-%d", testAdapterSeq.Add(1)), uint32(os.Geteuid()), hand)
-	b.agents.mu.Lock()
-	if b.agents.rereadErr == nil {
-		b.agents.rereadErr = make(map[string]error)
-	}
-	b.agents.rereadErr[view.ID] = nil
-	b.agents.mu.Unlock()
 	view = b.addScenarioMember(view, prevName, topics...)
 	return view, hand
 }

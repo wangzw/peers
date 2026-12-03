@@ -18,7 +18,6 @@ import (
 
 	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
@@ -328,38 +327,26 @@ func TestRegisterAgentRefusesUnownedInboxSocket(t *testing.T) {
 }
 
 // TestRegisterAgentRefusesAnotherAccountsID checks that an ID held by another
-// account's agent, of either kind, is refused with permission_denied.
+// account's agent is refused with permission_denied.
 func TestRegisterAgentRefusesAnotherAccountsID(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		kind agentKind
-	}{
-		{"adapter kind", agentKindAdapter},
-		{"session kind", agentKindSession},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tb := newTestBroker(t)
-			socket := testInboxSocket(t)
-			id := mustAgentID(t, socket)
+	tb := newTestBroker(t)
+	socket := testInboxSocket(t)
+	id := mustAgentID(t, socket)
 
-			tb.b.mu.Lock()
-			tb.b.agents[id] = &agent{
-				kind:   tc.kind,
-				id:     id,
-				caller: Caller{UID: uint32(os.Geteuid()) + 1},
-				name:   "owned-elsewhere",
-				public: make(map[string]string),
-				conns:  make(map[*regConn]struct{}),
-			}
-			tb.b.mu.Unlock()
-
-			as := startAgentRegistration(t, tb.client, &localpb.Registration{
-				Name: "bot", StableId: socket, InboxSocketPath: socket,
-			})
-			assertAgentRefusal(t, as.closeErr(eventTimeout),
-				localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "the inbox socket does not belong to this account")
-		})
+	tb.b.mu.Lock()
+	tb.b.agents[id] = &agent{
+		id:     id,
+		caller: Caller{UID: uint32(os.Geteuid()) + 1},
+		name:   "owned-elsewhere",
+		public: make(map[string]string),
 	}
+	tb.b.mu.Unlock()
+
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{
+		Name: "bot", StableId: socket, InboxSocketPath: socket,
+	})
+	assertAgentRefusal(t, as.closeErr(eventTimeout),
+		localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "the inbox socket does not belong to this account")
 }
 
 // TestRegisterAgentRefusesFailedAccountLookup checks the internal refusal when
@@ -621,41 +608,6 @@ func containsAgent(calls []topicCall, id AgentID) bool {
 	return false
 }
 
-// TestRegisterAgentRefusesSessionAgentID checks that a RegisterAgent statement
-// whose ID names an agent created through Register is refused with internal.
-func TestRegisterAgentRefusesSessionAgentID(t *testing.T) {
-	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "session-bot"})
-	session := startRegistration(t, tb, fake)
-	session.complete(eventTimeout)
-
-	as := startAgentRegistration(t, tb.client, &localpb.Registration{
-		Name: "bot", StableId: fake.SocketPath(), InboxSocketPath: fake.SocketPath(),
-	})
-	assertAgentRefusal(t, as.closeErr(eventTimeout), localpb.ErrorCode_ERROR_CODE_INTERNAL,
-		"cannot register: this agent is held through the earlier Register call; register again after that registration ends")
-}
-
-// TestRegisterRefusesAdapterAgentSocketPath checks that a Register connection
-// whose socket path names an adapter agent waits with socket_not_owned.
-func TestRegisterRefusesAdapterAgentSocketPath(t *testing.T) {
-	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "bot"})
-	adapter := startAgentRegistration(t, tb.client, &localpb.Registration{
-		Name: "bot", StableId: fake.SocketPath(), InboxSocketPath: fake.SocketPath(),
-	})
-	adapter.complete(eventTimeout)
-
-	rs := startRegistration(t, tb, fake)
-	waitForReg(t, "the Register connection to start waiting", func() bool {
-		return tb.lockedWaitingCount() > 0
-	})
-	tb.clock.Advance(registrationWait)
-	if reason := rs.problem(eventTimeout); reason != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_NOT_OWNED {
-		t.Fatalf("reason = %v, want socket_not_owned", reason)
-	}
-}
-
 // stalledAgentStream is a Local_RegisterAgentServer whose Send blocks until the
 // test releases it, so events pushed while a Send is in flight pile up in the
 // downstream queue.
@@ -736,7 +688,7 @@ func TestRegisterAgentEndsStreamWhenEventBacklogExceedsLimit(t *testing.T) {
 		return false
 	})
 
-	for i := 0; i < maxQueuedEvents; i++ {
+	for i := 0; i < registrationEventLimit; i++ {
 		reg.out.push(agentChangedDown(fmt.Sprintf("agent-%02d", i), "x@hostA"))
 	}
 	reg.out.push(agentChangedDown("agent-overflow", "x@hostA"))
@@ -769,5 +721,96 @@ func agentChangedDown(id, address string) *localpb.AgentDown {
 		Event: &localpb.AgentDown_AgentChanged{
 			AgentChanged: &localpb.AgentChangedEvent{AgentId: id, AgentAddress: address},
 		},
+	}
+}
+
+// tableProbeAgentStream is a Local_RegisterAgentServer that, inside Send, checks
+// whether the agent named by registration_complete is already in the agent
+// table. The check runs on the sender goroutine before Send returns, so it
+// observes the table at the moment the completion is sent.
+type tableProbeAgentStream struct {
+	grpc.ServerStream
+
+	ctx    context.Context
+	first  *localpb.AgentUp
+	broker *Broker
+	probes chan tableProbe
+}
+
+type tableProbe struct {
+	id      AgentID
+	present bool
+}
+
+func (s *tableProbeAgentStream) Context() context.Context { return s.ctx }
+
+func (s *tableProbeAgentStream) Recv() (*localpb.AgentUp, error) {
+	if s.first != nil {
+		first := s.first
+		s.first = nil
+		return first, nil
+	}
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
+}
+
+func (s *tableProbeAgentStream) Send(down *localpb.AgentDown) error {
+	if down.GetRegistrationComplete() == nil {
+		return nil
+	}
+	id := AgentID(down.GetRegistrationComplete().GetAgentId())
+	s.broker.mu.Lock()
+	_, present := s.broker.agents[id]
+	s.broker.mu.Unlock()
+	select {
+	case s.probes <- tableProbe{id: id, present: present}:
+	default:
+	}
+	return nil
+}
+
+// TestRegisterAgentAgentInTableBeforeRegistrationComplete checks that the agent
+// is already in the agent table when registration_complete is sent, so a
+// receiver that looks the agent up on that event finds it without waiting.
+func TestRegisterAgentAgentInTableBeforeRegistrationComplete(t *testing.T) {
+	tb := newTestBroker(t)
+	base, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ctx := peer.NewContext(base, &peer.Peer{
+		AuthInfo: &callerAuthInfo{caller: Caller{UID: uint32(os.Geteuid()), Username: "alice"}},
+	})
+	stream := &tableProbeAgentStream{
+		ctx: ctx,
+		first: &localpb.AgentUp{Event: &localpb.AgentUp_Registration{
+			Registration: &localpb.Registration{Name: "bot", StableId: "table-probe-1"},
+		}},
+		broker: tb.b,
+		probes: make(chan tableProbe, 1),
+	}
+
+	handlerErr := make(chan error, 1)
+	go func() {
+		err := tb.b.RegisterAgent(stream)
+		cancel()
+		handlerErr <- err
+	}()
+
+	select {
+	case probe := <-stream.probes:
+		if !probe.present {
+			t.Fatalf("agent %s is not in the agent table when registration_complete is sent", probe.id)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("registration_complete was not sent")
+	}
+
+	cancel()
+	select {
+	case err := <-handlerErr:
+		if err != nil {
+			t.Fatalf("RegisterAgent = %v, want nil", err)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("RegisterAgent did not return after the stream ended")
 	}
 }

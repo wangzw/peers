@@ -1,12 +1,10 @@
 package broker
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 func setLocalAlias(t *testing.T, tb *testBroker, alias string) {
@@ -55,28 +53,6 @@ func TestLocalAliasChangedPushesNewAddress(t *testing.T) {
 
 	if got := len(tb.topics.AgentChangedCalls()); got != topicsBefore {
 		t.Fatalf("AgentChanged calls went from %d to %d, want no new calls", topicsBefore, got)
-	}
-}
-
-// TestLocalAliasChangedSkipsWaiting checks that a connection that has not
-// completed registration receives no agent_changed event.
-func TestLocalAliasChangedSkipsWaiting(t *testing.T) {
-	tb := newTestBroker(t)
-	dir := shortTempDir(t)
-	socketPath := filepath.Join(dir, "s.sock")
-	rs := startRegistrationAt(t, tb.client, dir, socketPath)
-
-	setLocalAlias(t, tb, "hostZ")
-	tb.b.localAliasChanged()
-
-	fakesession.New(t, fakesession.Options{ConfigDir: dir, SocketPath: socketPath, Name: "late"})
-
-	complete := rs.complete(eventTimeout)
-	if got := complete.GetAgentAddress(); got != "late@hostZ" {
-		t.Fatalf("agent_address = %q, want late@hostZ", got)
-	}
-	if got := tb.lockedAgentCount(); got != 1 {
-		t.Fatalf("registered agents = %d, want 1", got)
 	}
 }
 

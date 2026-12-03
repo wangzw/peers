@@ -1,16 +1,11 @@
 package broker
 
 import (
-	"context"
-	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 // TestNotSentMessagePrefix pins the fixed prefix of a certainly-not-delivered
@@ -70,31 +65,3 @@ func TestNotSentToStatus(t *testing.T) {
 	}
 }
 
-// TestInboxPackageDelegates checks that the inboxWriter adapter passes the message
-// id and text through to inbox.Deliver and reaches the session socket.
-func TestInboxPackageDelegates(t *testing.T) {
-	fake := fakesession.New(t, fakesession.Options{Name: "api-worker"})
-	session, err := inbox.Lookup(fake.ConfigDir(), fake.SocketPath())
-	if err != nil {
-		t.Fatalf("inbox.Lookup: %v", err)
-	}
-
-	const msgID = "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
-	if err := (inboxPackage{}).Deliver(context.Background(), session, "api-worker@hostA", "hello", msgID, 2*time.Second); err != nil {
-		t.Fatalf("Deliver: %v", err)
-	}
-
-	frame, ok := fake.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatal("no frame reached the session")
-	}
-	if frame.MsgID != msgID {
-		t.Fatalf("frame MsgID = %q, want %q", frame.MsgID, msgID)
-	}
-	if frame.FromName != "api-worker@hostA" {
-		t.Fatalf("frame FromName = %q, want %q", frame.FromName, "api-worker@hostA")
-	}
-	if !strings.Contains(frame.Content, "hello") {
-		t.Fatalf("frame Content = %q, want it to contain the text", frame.Content)
-	}
-}

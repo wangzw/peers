@@ -22,7 +22,6 @@ type testBroker struct {
 	client   localpb.LocalClient
 	clock    *fakeClock
 	cfg      *fakeConfig
-	sessions *fakeSessions
 	topics   *fakeTopics
 	dir      *fakeDirectory
 	peers    *fakePeers
@@ -36,7 +35,6 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 
 	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	cfg := newFakeConfig(dir)
-	sessions := &fakeSessions{}
 	topics := newFakeTopics()
 	directory := newFakeDirectory()
 	peers := newFakePeers()
@@ -46,7 +44,6 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 
 	deps := Deps{
 		Config:    cfg,
-		Sessions:  sessions,
 		Topics:    topics,
 		Directory: directory,
 		Peers:     peers,
@@ -85,7 +82,6 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 		client:   localpb.NewLocalClient(cc),
 		clock:    clock,
 		cfg:      cfg,
-		sessions: sessions,
 		topics:   topics,
 		dir:      directory,
 		peers:    peers,

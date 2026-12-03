@@ -72,7 +72,8 @@ func (b *Broker) RegisterAgent(stream localpb.Local_RegisterAgentServer) error {
 	if socketPath != "" && !socketOwnedBy(socketPath, caller.UID) {
 		return toStatus(inboxSocketDenied())
 	}
-	// The account key is looked up outside Broker.mu, as for Register.
+	// The account key is looked up outside Broker.mu, so the lookup cannot block
+	// other Broker calls.
 	accountKey, err := accountKeyFor(caller.UID)
 	if err != nil {
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
@@ -176,10 +177,6 @@ func (b *Broker) startAdapterRegistration(c *adapterReg, statement *localpb.Regi
 		if existing.caller.UID != c.caller.UID {
 			return inboxSocketDenied()
 		}
-		if existing.kind != agentKindAdapter {
-			return Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
-				"cannot register: this agent is held through the earlier Register call; register again after that registration ends")
-		}
 		// Apply the stated name and status before adding this stream to the
 		// agent, so registration_complete is its first downstream event.
 		status := existing.status
@@ -196,16 +193,13 @@ func (b *Broker) startAdapterRegistration(c *adapterReg, statement *localpb.Regi
 	if refusal := b.agentLimitLocked(c.caller, c.accountKey); refusal != nil {
 		return refusal
 	}
-
 	a := &agent{
-		kind:       agentKindAdapter,
 		id:         c.id,
 		caller:     c.caller,
 		accountKey: c.accountKey,
 		name:       statement.GetName(),
 		status:     initialAgentStatus(statement),
 		public:     make(map[string]string),
-		conns:      make(map[*regConn]struct{}),
 	}
 	b.agents[a.id] = a
 	b.nextAgentSeq++

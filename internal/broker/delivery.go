@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 )
@@ -31,10 +30,7 @@ type agentView struct {
 	// RefMandatory reports that the address and signature must carry a ref.
 	RefMandatory bool
 	PrevName     string // previous name inside the 10-minute window, else ""
-	Session      inbox.Session
-	Inbox        inboxWriter
-	// Hand is the adapter hand-off for an agent registered through
-	// RegisterAgent; it is nil for an agent registered through Register.
+	// Hand hands a message to the agent's adapter.
 	Hand handoff
 }
 
@@ -63,9 +59,6 @@ const (
 type localAgents interface {
 	Lookup(id string) (agentView, bool)
 	All() []agentView
-	// Reread rereads the record, applies it and returns the new snapshot; it
-	// returns errAgentGone when the Agent is gone.
-	Reread(id string) (agentView, error)
 }
 
 // remoteMember is one member entry a peer reports; Account is for display only
@@ -98,10 +91,6 @@ type deliveryLink interface {
 	Subscribe(onUp func(p peerID, salt []byte), onDown func(p peerID))
 	Established(p peerID) bool
 	Kick(p peerID)
-}
-
-type inboxWriter interface {
-	Deliver(ctx context.Context, s inbox.Session, sig, text, msgID string, timeout time.Duration) error
 }
 
 type sendSettings struct {
@@ -228,12 +217,3 @@ func unknownResult(format string, args ...any) *Error {
 	return Errorf(localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, "Delivery unknown: "+format, args...)
 }
 
-// inboxPackage implements inboxWriter with inbox.Deliver; tests use it for
-// agents backed by fakesession.
-type inboxPackage struct{}
-
-func (inboxPackage) Deliver(ctx context.Context, s inbox.Session, sig, text, msgID string, timeout time.Duration) error {
-	return inbox.Deliver(ctx, s.SocketPath, sig, text, msgID, "", timeout)
-}
-
-var _ inboxWriter = inboxPackage{}

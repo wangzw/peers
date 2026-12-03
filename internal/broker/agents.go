@@ -3,39 +3,20 @@ package broker
 import (
 	"context"
 	"sort"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/topic"
 )
 
-// agentKind reports how an agent entered the table: through the Register call,
-// which reads a session record, or through RegisterAgent, which its registration
-// streams feed.
-type agentKind int
-
-const (
-	agentKindSession agentKind = iota
-	agentKindAdapter
-)
-
-// agent is one local agent. A session agent is identified by its socket path and
-// every Register connection at that path attaches to it; an adapter agent is
-// identified by the RegisterAgent statement's derived ID and its
-// registrations are ordered by attachment. All fields except refreshMu are
-// guarded by Broker.mu.
+// agent is one local agent, created by a RegisterAgent statement and identified
+// by that statement's derived ID. Its registrations are ordered by attachment.
+// All fields are guarded by Broker.mu.
 type agent struct {
-	kind         agentKind
 	id           AgentID
 	ref          string
-	socketPath   string
 	caller       Caller
 	accountKey   uint32
-	backend      SessionBackend
-	session      inbox.Session
 	name         string
 	status       string
 	refPinned    bool
@@ -47,64 +28,10 @@ type agent struct {
 	prevTimer   Timer
 	lastAddress string
 	public      map[string]string
-	conns       map[*regConn]struct{}
-	// regs holds an adapter agent's open registrations in attachment order.
-	regs      []*adapterReg
-	refreshMu sync.Mutex
+	// regs holds an agent's open registrations in attachment order.
+	regs []*adapterReg
 
 	introduced bool
-	// watching cannot be derived from watchDir: the key carries the owner uid
-	// and may have an empty directory, so root's default directory gives the
-	// zero watchKey.
-	watchDir watchKey
-	watching bool
-
-	warnedPeerProtocol int
-}
-
-// regConn is one registration stream. Fields other than attemptMu are guarded
-// by Broker.mu; attemptMu serializes the record lookup of this connection.
-type regConn struct {
-	caller     Caller
-	accountKey uint32
-	rawPath    string
-	id         AgentID
-	socketPath string
-	configDir  string
-	backend    SessionBackend
-	release    func()
-	agent      *agent
-	waitReason localpb.NotRegisteredReason
-	waitDetail string
-	attempted  bool // an attempt has stored waitReason; the timer must not report before that
-	reportDue  bool
-	reported   bool
-	waitTimer  Timer
-	watchDir   watchKey
-	watching   bool
-	out        *eventQueue
-
-	// refusal is set under Broker.mu when creating this connection's agent
-	// would exceed the account's limit, and refused is then closed so the
-	// Register handler returns the status.
-	refusal *Error
-	refused chan struct{}
-
-	attemptMu sync.Mutex
-	// retry asks the running attempt to reread the agent after it attaches,
-	// because a registry event or watch creation may have changed the record
-	// since it was read.
-	retry atomic.Bool
-}
-
-// dirWatch is one shared inbox.Watch registration for a configuration directory;
-// creating is true while a Watch call is in flight so another acquirer waits
-// instead of starting a second watcher.
-type dirWatch struct {
-	stop     func()
-	refs     int
-	creating bool
-	wait     chan struct{}
 }
 
 type agentSnapshot struct {
@@ -116,8 +43,6 @@ type agentSnapshot struct {
 	PrevName         string
 	Address          string
 	Caller           Caller
-	Session          inbox.Session
-	Inbox            SessionBackend
 	Hand             handoff
 	NameOwnerUID     uint32
 	NameOwned        bool
@@ -177,7 +102,7 @@ func (b *Broker) snapshotLocked(a *agent) agentSnapshot {
 		prevOwnerUID, prevOwned = b.nameOwnerOfLocked(a.prevName, now)
 	}
 	needRef := b.nameNeedsRefLocked(a)
-	snap := agentSnapshot{
+	return agentSnapshot{
 		ID:               a.id,
 		Name:             a.name,
 		Ref:              a.ref,
@@ -186,17 +111,12 @@ func (b *Broker) snapshotLocked(a *agent) agentSnapshot {
 		PrevName:         a.prevName,
 		Address:          FormatAddress(a.name, a.ref, b.localAlias(), needRef),
 		Caller:           a.caller,
-		Session:          a.session,
-		Inbox:            a.backend,
+		Hand:             adapterHandoff{broker: b, id: a.id, uid: a.caller.UID},
 		NameOwnerUID:     ownerUID,
 		NameOwned:        owned,
 		PrevNameOwnerUID: prevOwnerUID,
 		PrevNameOwned:    prevOwned,
 	}
-	if a.kind == agentKindAdapter {
-		snap.Hand = adapterHandoff{broker: b, id: a.id, uid: a.caller.UID}
-	}
-	return snap
 }
 
 // onUnregister registers a callback that runs outside Broker.mu whenever an
@@ -226,23 +146,6 @@ func (b *Broker) publicTopicSet() map[string]string {
 		}
 	}
 	return out
-}
-
-// refreshAgents rereads the given agents in order, skipping IDs that left the
-// table; the reread runs outside Broker.mu.
-func (b *Broker) refreshAgents(ids []AgentID) {
-	b.mu.Lock()
-	fn := b.refreshOne
-	agents := make([]*agent, 0, len(ids))
-	for _, id := range ids {
-		if a, ok := b.agents[id]; ok {
-			agents = append(agents, a)
-		}
-	}
-	b.mu.Unlock()
-	for _, a := range agents {
-		fn(a)
-	}
 }
 
 // agentFor resolves the agent named by an RPC for the caller that carries ctx.
@@ -387,9 +290,8 @@ func (b *Broker) memberLocked(a *agent, ref string, pinned bool) Member {
 	}
 }
 
-// unregisterLocked removes a from the table and its topic memberships and
-// returns the watch stops to run outside Broker.mu. Callers must hold
-// Broker.mu.
+// unregisterLocked removes a from the table and its topic memberships. Callers
+// must hold Broker.mu.
 func (b *Broker) unregisterLocked(a *agent) []func() {
 	delete(b.agents, a.id)
 	b.releaseNameOwnerLocked(a.name, a.caller.UID, b.deps.Clock.Now())
@@ -401,19 +303,15 @@ func (b *Broker) unregisterLocked(a *agent) []func() {
 	}
 	b.retireOrphanedPublicTopicsLocked(a, names)
 
-	var stops []func()
 	if a.prevTimer != nil {
 		a.prevTimer.Stop()
 		a.prevTimer = nil
 	}
-	stops = append(stops, b.releaseWatchLocked(a.watchDir, a.watching)...)
-	a.watching = false
-	a.watchDir = watchKey{}
 
 	b.recomputeRefsLocked()
 	b.gone = append(b.gone, a.id)
 	b.log.Info(EvAgentUnregistered, "agent", shortID(a.id), "name", a.name)
-	return stops
+	return nil
 }
 
 // retireOrphanedPublicTopicsLocked retires the public topics in names that no
@@ -459,83 +357,8 @@ func (b *Broker) unlockAndNotify(stops []func()) {
 	}
 }
 
-// acquireWatchLocked takes a reference on the inbox watch of configDir for uid,
-// creating the watch on the first reference. The caller must hold Broker.mu on
-// entry and it returns with Broker.mu held; ok is false when configDir does not
-// belong to uid or the watch could not be created. The ownership check and
-// Watch run outside Broker.mu.
-func (b *Broker) acquireWatchLocked(uid uint32, configDir string, backend SessionBackend) (key watchKey, ok bool) {
-	if v, verifies := backend.(configDirVerifier); verifies {
-		// The check reads the account database and stats a caller-chosen path,
-		// so it runs bounded and outside Broker.mu.
-		b.mu.Unlock()
-		err := verifyConfigDirBounded(b.ctx, uid, &b.configDirChecks, v, configDir)
-		b.mu.Lock()
-		if err != nil {
-			b.log.Error(EvRegistryWatchFailed, "config_dir", configDir, "uid", uid, "error", err)
-			return watchKey{}, false
-		}
-	}
-	key = watchKeyFor(uid, configDir)
-	for {
-		if w, exists := b.watches[key]; exists {
-			if w.creating {
-				wait := w.wait
-				b.mu.Unlock()
-				<-wait
-				b.mu.Lock()
-				continue
-			}
-			w.refs++
-			return key, true
-		}
-
-		w := &dirWatch{refs: 1, creating: true, wait: make(chan struct{})}
-		b.watches[key] = w
-		b.mu.Unlock()
-		callCtx, cancel := sessionCallContext(b.ctx)
-		stop, err := backend.Watch(callCtx, key.dir, func(pid int) {
-			b.events.push(uid, key.dir, pid)
-		})
-		cancel()
-		b.mu.Lock()
-		w.creating = false
-		if err != nil {
-			delete(b.watches, key)
-			close(w.wait)
-			b.log.Error(EvRegistryWatchFailed, "config_dir", key.dir, "uid", uid, "error", err)
-			return key, false
-		}
-		w.stop = stop
-		close(w.wait)
-		return key, true
-	}
-}
-
-// releaseWatchLocked drops one reference on key and returns the stop to run
-// outside Broker.mu when the last reference goes; present reports whether the
-// caller holds a reference.
-func (b *Broker) releaseWatchLocked(key watchKey, present bool) []func() {
-	if !present {
-		return nil
-	}
-	w, ok := b.watches[key]
-	if !ok {
-		return nil
-	}
-	w.refs--
-	if w.refs > 0 {
-		return nil
-	}
-	delete(b.watches, key)
-	if w.stop != nil {
-		return []func(){w.stop}
-	}
-	return nil
-}
-
-// topicStatus maps a session registry status to the value the topic table
-// carries; unknown values become the empty string.
+// topicStatus maps an adapter's status to the value the topic table carries;
+// unknown values become the empty string.
 func topicStatus(s string) string {
 	switch s {
 	case "idle", "busy", "waiting", "shell":

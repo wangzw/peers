@@ -17,9 +17,8 @@ type listAgentEntry struct {
 }
 
 // ListAgents answers a list_agents request with the caller's own address and
-// every agent visible to it through a shared topic, local and remote, after
-// rereading the local records involved. A remote entry whose peer alias is
-// unknown is omitted. The caller must be registered.
+// every agent visible to it through a shared topic, local and remote. A remote
+// entry whose peer alias is unknown is omitted. The caller must be registered.
 func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 	self, err := b.agentFor(ctx, req.GetAgentId())
 	if err != nil {
@@ -28,21 +27,6 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 	selfID := self.id
 
 	vis := b.deps.Topics.VisibleAgents(selfID)
-	ids := make([]AgentID, 0, len(vis)+1)
-	ids = append(ids, selfID)
-	for _, v := range vis {
-		if v.Local != "" && v.Local != selfID {
-			ids = append(ids, v.Local)
-		}
-	}
-	b.refreshAgents(ids)
-
-	// A reread may have unregistered the caller, which may no longer use the
-	// interface.
-	if _, err := b.agentFor(ctx, req.GetAgentId()); err != nil {
-		return nil, toStatus(err)
-	}
-	vis = b.deps.Topics.VisibleAgents(selfID)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -64,8 +48,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 			if v.Local == selfID {
 				continue
 			}
-			// The agent table, not the roster entry, is authoritative: the
-			// roster may lag behind the reread just performed.
+			// The agent table, not the roster entry, is authoritative.
 			ag, ok := b.agents[v.Local]
 			if !ok {
 				continue

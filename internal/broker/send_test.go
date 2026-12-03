@@ -21,25 +21,18 @@ import (
 const sendTestMsgID = "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
 
 type sendAgents struct {
-	mu        sync.Mutex
-	views     map[string]agentView
-	rereadErr map[string]error
+	mu    sync.Mutex
+	views map[string]agentView
 }
 
 func newSendAgents() *sendAgents {
-	return &sendAgents{views: make(map[string]agentView), rereadErr: make(map[string]error)}
+	return &sendAgents{views: make(map[string]agentView)}
 }
 
 func (a *sendAgents) put(v agentView) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.views[v.ID] = v
-}
-
-func (a *sendAgents) setRereadErr(id string, err error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.rereadErr[id] = err
 }
 
 func (a *sendAgents) Lookup(id string) (agentView, bool) {
@@ -57,19 +50,6 @@ func (a *sendAgents) All() []agentView {
 		views = append(views, v)
 	}
 	return views
-}
-
-func (a *sendAgents) Reread(id string) (agentView, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err, ok := a.rereadErr[id]; ok {
-		return agentView{}, err
-	}
-	v, ok := a.views[id]
-	if !ok {
-		return agentView{}, errAgentGone
-	}
-	return v, nil
 }
 
 var _ localAgents = (*sendAgents)(nil)
@@ -461,7 +441,8 @@ func TestSendLocalTargetEnded(t *testing.T) {
 	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
-	f.agents.setRereadErr(target.ID, errAgentGone)
+	target.Hand = newScriptedHandoff(handGone)
+	f.agents.put(target)
 
 	err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi")
 	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
@@ -664,7 +645,8 @@ func TestHandoffSendLocalTargetRemoved(t *testing.T) {
 	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
-	f.agents.setRereadErr(target.ID, errAgentGone)
+	target.Hand = newScriptedHandoff(handGone)
+	f.agents.put(target)
 
 	err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi")
 	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
@@ -690,7 +672,8 @@ func TestHandoffSendLocalDisambiguator(t *testing.T) {
 	f.agents.put(target)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
-	f.agents.setRereadErr(target.ID, errAgentGone)
+	target.Hand = newScriptedHandoff(handGone)
+	f.agents.put(target)
 
 	err := f.delivery.Send(context.Background(), caller, "frontend ["+target.Ref+"]@hostA", "hi")
 	want := "Not sent: frontend [" + target.Ref + "] is no longer registered"

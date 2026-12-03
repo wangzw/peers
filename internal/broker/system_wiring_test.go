@@ -3,59 +3,15 @@ package broker
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
-	"os"
-	"path/filepath"
-	"reflect"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/wangzw/peers/internal/broker/helper"
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
-	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
-
-type fakeHelperPool struct {
-	mu       sync.Mutex
-	backend  *helper.Backend
-	err      error
-	acquired []uint32
-	releases int
-	closes   int
-}
-
-var _ helperPool = (*fakeHelperPool)(nil)
-
-func (p *fakeHelperPool) Acquire(_ context.Context, uid uint32) (*helper.Backend, func(), error) {
-	p.mu.Lock()
-	p.acquired = append(p.acquired, uid)
-	b, err := p.backend, p.err
-	p.mu.Unlock()
-	if err != nil {
-		return nil, nil, err
-	}
-	return b, func() {
-		p.mu.Lock()
-		p.releases++
-		p.mu.Unlock()
-	}, nil
-}
-
-func (p *fakeHelperPool) Close() error {
-	p.mu.Lock()
-	p.closes++
-	p.mu.Unlock()
-	return nil
-}
 
 type helperAccessCall struct {
 	uid  uint32
@@ -167,68 +123,18 @@ func TestSystemCheckerRejectsUnknownAccess(t *testing.T) {
 	}
 }
 
-// TestSystemRouterForwards checks that Acquire returns the pool's backend
-// wrapped with the uid and forwards the release.
-func TestSystemRouterForwards(t *testing.T) {
-	backend := &helper.Backend{}
-	pool := &fakeHelperPool{backend: backend}
-	router := systemRouter{pool: pool}
-
-	got, release, err := router.Acquire(context.Background(), 4242)
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	owned, ok := got.(ownedBackend)
-	if !ok {
-		t.Fatalf("Acquire returned %T, want ownedBackend", got)
-	}
-	if owned.SessionBackend != SessionBackend(backend) {
-		t.Fatalf("Acquire returned %p, want the pool's backend %p", owned.SessionBackend, backend)
-	}
-	if owned.uid != 4242 {
-		t.Errorf("ownedBackend uid = %d, want 4242", owned.uid)
-	}
-	if len(pool.acquired) != 1 || pool.acquired[0] != 4242 {
-		t.Errorf("pool acquired uids = %v, want [4242]", pool.acquired)
-	}
-	if release == nil {
-		t.Fatal("Acquire returned a nil release")
-	}
-	release()
-	if pool.releases != 1 {
-		t.Errorf("release called %d times, want 1", pool.releases)
-	}
-
-	pool.err = errors.New("no helper")
-	got, release, err = router.Acquire(context.Background(), 4242)
-	if err == nil {
-		t.Fatal("Acquire returned a nil error after the pool failed")
-	}
-	if got != nil {
-		t.Errorf("Acquire returned a non-nil SessionBackend on error: %v", got)
-	}
-	if release != nil {
-		t.Error("Acquire returned a non-nil release on error")
-	}
-}
-
-// TestSystemAssemblerFillsDeps checks that the system assembler fills Sessions,
-// AllowCaller and Assembly.Access and returns one closeable component.
+// TestSystemAssemblerFillsDeps checks that the system assembler installs
+// AllowCaller and Assembly.Access and returns no component.
 func TestSystemAssemblerFillsDeps(t *testing.T) {
-	router := &fakeSessions{}
 	checker := &wiringChecker{granted: true}
-	closes := 0
 	var gotExe string
 	called := false
 	a := systemAssembler{
 		executable: func() (string, error) { return "/bin/true", nil },
-		newDeps: func(exe string, _ *slog.Logger) (SessionRouter, accessChecker, func() error) {
+		newDeps: func(exe string, _ *slog.Logger) accessChecker {
 			called = true
 			gotExe = exe
-			return router, checker, func() error {
-				closes++
-				return nil
-			}
+			return checker
 		},
 	}
 	deps := &Deps{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -238,14 +144,14 @@ func TestSystemAssemblerFillsDeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
+	if len(comps) != 0 {
+		t.Fatalf("Assemble returned %d components, want none", len(comps))
+	}
 	if !called {
 		t.Fatal("newDeps was not called")
 	}
 	if gotExe != "/bin/true" {
 		t.Errorf("newDeps exe = %q, want /bin/true", gotExe)
-	}
-	if deps.Sessions != SessionRouter(router) {
-		t.Error("Assemble did not put the router in Deps.Sessions")
 	}
 	if deps.AllowCaller == nil || !deps.AllowCaller(Caller{UID: 4242}) {
 		t.Error("Deps.AllowCaller does not allow account 4242")
@@ -253,27 +159,13 @@ func TestSystemAssemblerFillsDeps(t *testing.T) {
 	if asm.Access != accessChecker(checker) {
 		t.Error("Assemble did not put the checker in Assembly.Access")
 	}
-	if len(comps) != 1 {
-		t.Fatalf("Assemble returned %d components, want 1", len(comps))
-	}
-	if comps[0].Name() != "system" {
-		t.Errorf("component name = %q, want system", comps[0].Name())
-	}
-	if err := comps[0].Start(context.Background(), nil); err != nil {
-		t.Errorf("component Start: %v", err)
-	}
-	comps[0].Stop()
-	comps[0].Stop()
-	if closes != 1 {
-		t.Errorf("close called %d times, want 1", closes)
-	}
 
 	boom := errors.New("executable is gone")
 	failing := systemAssembler{
 		executable: func() (string, error) { return "", boom },
-		newDeps: func(string, *slog.Logger) (SessionRouter, accessChecker, func() error) {
+		newDeps: func(string, *slog.Logger) accessChecker {
 			t.Error("newDeps was called after locating the executable failed")
-			return nil, nil, nil
+			return nil
 		},
 	}
 	if _, err := failing.Assemble(context.Background(), nil, &Deps{}, &Assembly{}); !errors.Is(err, boom) {
@@ -284,14 +176,7 @@ func TestSystemAssemblerFillsDeps(t *testing.T) {
 // TestNewSystemDepsFillsAccessCheckLimits checks that the access checker carries
 // the Broker's check limits rather than the helper defaults.
 func TestNewSystemDepsFillsAccessCheckLimits(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	_, checker, closeFn := newSystemDeps(ctx, "/bin/true", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	defer func() {
-		if err := closeFn(); err != nil {
-			t.Errorf("closing the helper pool: %v", err)
-		}
-	}()
+	checker := newSystemDeps("/bin/true", slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	sc, ok := checker.(systemChecker)
 	if !ok {
@@ -307,136 +192,6 @@ func TestNewSystemDepsFillsAccessCheckLimits(t *testing.T) {
 	if ac.MaxPerAccount != accessChecksPerAccount {
 		t.Errorf("MaxPerAccount = %d, want %d", ac.MaxPerAccount, accessChecksPerAccount)
 	}
-}
-
-// inProcessHelperStart serves the helper protocol over pipes instead of
-// spawning a child; exits receives one function per helper that ends it.
-func inProcessHelperStart(t *testing.T, exits chan<- func()) func(context.Context, helper.Account) (*helper.Process, error) {
-	t.Helper()
-	return func(_ context.Context, acct helper.Account) (*helper.Process, error) {
-		toServerR, toServerW := io.Pipe()
-		fromServerR, fromServerW := io.Pipe()
-		srvCtx, srvCancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() {
-			err := helper.Serve(srvCtx, toServerR, fromServerW, helper.InboxOps{}, helper.Identity{
-				UID:    acct.UID,
-				GID:    acct.GID,
-				Groups: acct.Groups,
-			})
-			_ = fromServerW.Close()
-			_ = toServerR.Close()
-			done <- err
-		}()
-		exits <- srvCancel
-		return &helper.Process{
-			Stdin:  toServerW,
-			Stdout: fromServerR,
-			Wait: func() error {
-				srvCancel()
-				return <-done
-			},
-			Kill: func() error {
-				srvCancel()
-				return nil
-			},
-		}, nil
-	}
-}
-
-func waitForAccountHelperRecord(t *testing.T, logs *syncBuffer) {
-	t.Helper()
-	deadline := time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) {
-		if strings.Contains(logs.String(), "account_helper_") {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("no account_helper_ record before the event timeout: %s", logs.String())
-}
-
-// TestSystemStopDoesNotLogHelperExitAsError checks that a normal stop does not
-// log the helper exit at ERROR or WARN.
-func TestSystemStopDoesNotLogHelperExitAsError(t *testing.T) {
-	uid := uint32(os.Getuid())
-	if _, err := helper.LookupAccount(uid); err != nil {
-		t.Skipf("the current account is not in the account database: %v", err)
-	}
-
-	var logs syncBuffer
-	level := new(slog.LevelVar)
-	level.Set(slog.LevelDebug)
-	logger := runlog.NewLogger(&logs, level)
-
-	exits := make(chan func(), 4)
-	old := newHelperPool
-	newHelperPool = func(opts helper.PoolOptions) *helper.Pool {
-		opts.Start = inProcessHelperStart(t, exits)
-		return helper.NewPool(opts)
-	}
-	t.Cleanup(func() { newHelperPool = old })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	a := systemAssembler{executable: func() (string, error) { return "/bin/true", nil }}
-	deps := &Deps{Logger: logger}
-	comps, err := a.Assemble(ctx, nil, deps, &Assembly{})
-	if err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
-	if len(comps) != 1 {
-		t.Fatalf("Assemble returned %d components, want 1", len(comps))
-	}
-	stopped := false
-	defer func() {
-		if !stopped {
-			comps[0].Stop()
-		}
-	}()
-
-	backend, release, err := deps.Sessions.Acquire(ctx, uid)
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer release()
-	lookupCtx, cancelLookup := context.WithTimeout(ctx, eventTimeout)
-	_, lookupErr := backend.Lookup(lookupCtx, "/no/such/dir", "/no/such/dir/inbox.sock")
-	cancelLookup()
-	if lookupErr != nil && !errors.Is(lookupErr, inbox.ErrNoRecord) {
-		t.Fatalf("Lookup: %v", lookupErr)
-	}
-
-	var exit func()
-	select {
-	case exit = <-exits:
-	case <-time.After(eventTimeout):
-		t.Fatal("the in-process helper did not start")
-	}
-
-	cancel()
-	exit()
-
-	// Read after watchLive wrote its record, before pool Close can hide it.
-	waitForAccountHelperRecord(t, &logs)
-	records := decodeLogLines(t, logs.String())
-	found := false
-	for _, rec := range records {
-		event, _ := rec["event"].(string)
-		if !strings.HasPrefix(event, "account_helper_") {
-			continue
-		}
-		found = true
-		if lvl := rec["level"]; lvl == "ERROR" || lvl == "WARN" {
-			t.Fatalf("%s was logged at %v during a stop (log: %s)", event, lvl, logs.String())
-		}
-	}
-	if !found {
-		t.Fatalf("the helper exit was not logged: %s", logs.String())
-	}
-	stopped = true
-	comps[0].Stop()
 }
 
 // TestAssemblersForPrependsSystem checks that a system run gets the system
@@ -526,443 +281,3 @@ func TestAllowCallerOverridesSameAccount(t *testing.T) {
 	})
 }
 
-// TestSystemRegisterAcquiresCallerAccount checks that a registration in the
-// system form takes the caller account's session backend.
-func TestSystemRegisterAcquiresCallerAccount(t *testing.T) {
-	sessions := &fakeSessions{}
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Sessions = sessions
-		d.Geteuid = func() int { return 0 }
-		d.ReadPeerCred = func(net.Conn) (Caller, error) { return Caller{UID: 4242}, nil }
-		d.AllowCaller = func(Caller) bool { return true }
-	})
-
-	fake := fakesession.New(t, fakesession.Options{Name: "api-worker"})
-	rs := startRegistration(t, tb, fake)
-
-	waitForReg(t, "the connection to wait", func() bool {
-		return tb.lockedWaitingCount() == 1
-	})
-	if got := sessions.AcquiredUIDs(); !reflect.DeepEqual(got, []uint32{4242}) {
-		t.Fatalf("Acquire uids = %v, want [4242]", got)
-	}
-
-	tb.clock.Advance(10 * time.Second)
-	if reason := rs.problem(eventTimeout); reason != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_NOT_OWNED {
-		t.Fatalf("reason = %v, want socket_not_owned", reason)
-	}
-}
-
-type recordedDelivery struct {
-	session inbox.Session
-	sig     string
-	text    string
-	msgID   string
-}
-
-type recordingBackend struct {
-	SessionBackend
-	mu         sync.Mutex
-	deliveries []recordedDelivery
-}
-
-func newRecordingBackend() *recordingBackend {
-	base, _, _ := UserRouter().Acquire(context.Background(), 0)
-	return &recordingBackend{SessionBackend: base}
-}
-
-func (b *recordingBackend) Deliver(ctx context.Context, s inbox.Session, sig, text, msgID string, timeout time.Duration) error {
-	b.mu.Lock()
-	b.deliveries = append(b.deliveries, recordedDelivery{session: s, sig: sig, text: text, msgID: msgID})
-	b.mu.Unlock()
-	return b.SessionBackend.Deliver(ctx, s, sig, text, msgID, timeout)
-}
-
-func (b *recordingBackend) snapshot() []recordedDelivery {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]recordedDelivery(nil), b.deliveries...)
-}
-
-type sequenceSessions struct {
-	mu       sync.Mutex
-	backends []SessionBackend
-	uids     []uint32
-	next     int
-}
-
-var _ SessionRouter = (*sequenceSessions)(nil)
-
-func (s *sequenceSessions) Acquire(_ context.Context, uid uint32) (SessionBackend, func(), error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.uids = append(s.uids, uid)
-	if s.next >= len(s.backends) {
-		return nil, nil, errors.New("no more backends")
-	}
-	b := s.backends[s.next]
-	s.next++
-	return b, func() {}, nil
-}
-
-// TestSystemDeliveryUsesTargetAgentBackend checks that a delivery goes through
-// the target account's backend, not the sender's.
-func TestSystemDeliveryUsesTargetAgentBackend(t *testing.T) {
-	senderBackend := newRecordingBackend()
-	targetBackend := newRecordingBackend()
-	router := &sequenceSessions{backends: []SessionBackend{senderBackend, targetBackend}}
-
-	var adapter *agentTableAdapter
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Sessions = router
-		d.Geteuid = func() int { return 0 }
-		d.ReadPeerCred = func(net.Conn) (Caller, error) {
-			// The fake session's socket belongs to the test process, so the
-			// caller must be that account for the socket owner check to pass.
-			return Caller{UID: uint32(os.Geteuid())}, nil
-		}
-		d.AllowCaller = func(Caller) bool { return true }
-		adapter = &agentTableAdapter{}
-		d.Delivery = newRPCDelivery(adapter, topicVisibility{d.Topics}, emptyDeliveryPeerTable(),
-			newFakeSettings(defaultSendSettings(), "hostA"))
-	})
-	adapter.setBroker(tb.b)
-
-	senderFake := fakesession.New(t, fakesession.Options{Name: "api-worker"})
-	targetFake := fakesession.New(t, fakesession.Options{Name: "frontend"})
-	sender := registerListAgent(t, tb, senderFake)
-	rs := startRegistrationAt(t, tb.newClient(t), targetFake.ConfigDir(), targetFake.SocketPath())
-	target := AgentID(rs.complete(eventTimeout).GetAgentId())
-	joinListTopics(t, tb, sender, "t1")
-	joinListTopics(t, tb, target, "t1")
-
-	targetView, ok := tb.b.lookupAgent(target)
-	if !ok {
-		t.Fatal("target agent disappeared from the table")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-	if _, err := tb.client.Send(ctx, &localpb.SendRequest{
-		AgentId:   string(sender),
-		ToAddress: targetView.Address,
-		Message:   "hello from the system Broker",
-	}); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-
-	if got := len(senderBackend.snapshot()); got != 0 {
-		t.Errorf("the sender's backend recorded %d deliveries, want 0", got)
-	}
-	deliveries := targetBackend.snapshot()
-	if len(deliveries) != 1 {
-		t.Fatalf("the target's backend recorded %d deliveries, want 1", len(deliveries))
-	}
-	if deliveries[0].sig != "api-worker@hostA" {
-		t.Errorf("Deliver signature = %q, want api-worker@hostA", deliveries[0].sig)
-	}
-}
-
-type statBlockingRouter struct {
-	SessionRouter
-	stuckUID uint32
-	stat     func(string) (fs.FileInfo, error)
-}
-
-func (r statBlockingRouter) Acquire(ctx context.Context, uid uint32) (SessionBackend, func(), error) {
-	base, release, err := r.SessionRouter.Acquire(ctx, uid)
-	if err != nil {
-		return nil, nil, err
-	}
-	if uid != r.stuckUID {
-		return base, release, nil
-	}
-	return ownedBackend{SessionBackend: base, uid: uid, stat: r.stat}, release, nil
-}
-
-func sequencePeerCreds(uids ...uint32) func(net.Conn) (Caller, error) {
-	var mu sync.Mutex
-	next := 0
-	return func(net.Conn) (Caller, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		uid := uids[next]
-		if next < len(uids)-1 {
-			next++
-		}
-		return Caller{UID: uid}, nil
-	}
-}
-
-// configDirVerifyWaitBound is how long the test waits for the bounded ownership
-// check to return: the product timeout plus eventTimeout as a fallback.
-const configDirVerifyWaitBound = configDirVerifyTimeout + eventTimeout
-
-// TestVerifyConfigDirBoundedTimesOut checks that a blocked ownership check is
-// abandoned after the timeout and reported as a failure.
-func TestVerifyConfigDirBoundedTimesOut(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
-	started := make(chan struct{})
-	var once sync.Once
-
-	backend := ownedBackend{
-		uid: uint32(os.Geteuid()),
-		stat: func(string) (fs.FileInfo, error) {
-			once.Do(func() { close(started) })
-			<-release
-			return nil, errors.New("stat was released")
-		},
-	}
-
-	begin := time.Now()
-	done := make(chan error, 1)
-	var checks configDirCheckSet
-	go func() { done <- verifyConfigDirBounded(context.Background(), backend.uid, &checks, backend, "") }()
-
-	select {
-	case <-started:
-	case <-time.After(eventTimeout):
-		t.Fatal("the ownership check did not reach stat")
-	}
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(configDirVerifyWaitBound):
-		t.Fatal("the bounded ownership check did not return")
-	}
-	if err == nil {
-		t.Fatal("the bounded ownership check reported success while stat was blocked")
-	}
-	if elapsed := time.Since(begin); elapsed < configDirVerifyTimeout {
-		t.Fatalf("the bounded ownership check returned after %s, want at least %s", elapsed, configDirVerifyTimeout)
-	}
-}
-
-// TestBlockedConfigDirCheckDoesNotHoldBrokerLock checks that one account stuck
-// in the ownership check does not prevent another account from registering.
-func TestBlockedConfigDirCheckDoesNotHoldBrokerLock(t *testing.T) {
-	realUID := uint32(os.Geteuid())
-	statStarted := make(chan struct{})
-	releaseStat := make(chan struct{})
-	var once sync.Once
-
-	stat := func(string) (fs.FileInfo, error) {
-		once.Do(func() { close(statStarted) })
-		<-releaseStat
-		return nil, errors.New("stat was released")
-	}
-
-	const stuckUID = 9001
-	router := statBlockingRouter{SessionRouter: &fakeSessions{}, stuckUID: stuckUID, stat: stat}
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Sessions = router
-		d.AllowCaller = func(Caller) bool { return true }
-		d.ReadPeerCred = sequencePeerCreds(stuckUID, realUID)
-	})
-	t.Cleanup(func() { close(releaseStat) })
-
-	dir := shortTempDir(t)
-	startRegistrationAt(t, tb.client, dir, filepath.Join(dir, "stuck.sock"))
-	select {
-	case <-statStarted:
-	case <-time.After(eventTimeout):
-		t.Fatal("the stuck account's ownership check did not reach stat")
-	}
-
-	fake := fakesession.New(t, fakesession.Options{Name: "other"})
-	other := tb.newClient(t)
-	rs := startRegistrationAt(t, other, fake.ConfigDir(), fake.SocketPath())
-	rs.complete(eventTimeout)
-
-	waitForReg(t, "the blocked ownership check to time out", func() bool {
-		for _, line := range tb.logLines(t) {
-			if line["event"] != EvRegistryWatchFailed {
-				continue
-			}
-			uid, ok := line["uid"].(float64)
-			if ok && uint32(uid) == stuckUID {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// TestBlockedConfigDirCheckKeepsOneGoroutinePerAccount checks that repeated
-// registrations of one stuck account leave only one ownership-check goroutine
-// alive.
-func TestBlockedConfigDirCheckKeepsOneGoroutinePerAccount(t *testing.T) {
-	const (
-		stuckUID      = 9004
-		registrations = 10
-	)
-
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	started := make(chan struct{})
-	var startedOnce sync.Once
-	var active, peak atomic.Int32
-	stat := func(string) (fs.FileInfo, error) {
-		n := active.Add(1)
-		defer active.Add(-1)
-		for {
-			seen := peak.Load()
-			if n <= seen || peak.CompareAndSwap(seen, n) {
-				break
-			}
-		}
-		startedOnce.Do(func() { close(started) })
-		<-release
-		return nil, errors.New("stat was released")
-	}
-
-	router := statBlockingRouter{SessionRouter: &fakeSessions{}, stuckUID: stuckUID, stat: stat}
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Sessions = router
-		d.AllowCaller = func(Caller) bool { return true }
-		d.ReadPeerCred = sequencePeerCreds(stuckUID)
-	})
-
-	dir := shortTempDir(t)
-	for i := 0; i < registrations; i++ {
-		startRegistrationAt(t, tb.client, dir, filepath.Join(dir, fmt.Sprintf("stuck-%d.sock", i)))
-	}
-
-	select {
-	case <-started:
-	case <-time.After(eventTimeout):
-		t.Fatal("the first ownership check did not reach stat")
-	}
-
-	expiredChecks := func() int {
-		n := 0
-		for _, line := range tb.logLines(t) {
-			if line["event"] != EvRegistryWatchFailed {
-				continue
-			}
-			uid, ok := line["uid"].(float64)
-			if !ok || uint32(uid) != stuckUID {
-				continue
-			}
-			if msg, _ := line["error"].(string); strings.Contains(msg, "context deadline exceeded") {
-				n++
-			}
-		}
-		return n
-	}
-	waitUntil := time.Now().Add(configDirVerifyTimeout / 2)
-	for time.Now().Before(waitUntil) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := expiredChecks(); got != 0 {
-		t.Fatalf("registrations failed %d times before the budget expired, want 0", got)
-	}
-	deadline := time.Now().Add(configDirVerifyWaitBound)
-	for time.Now().Before(deadline) {
-		if expiredChecks() >= registrations {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := expiredChecks(); got != registrations {
-		t.Fatalf("registrations that timed out waiting for the check slot = %d, want %d", got, registrations)
-	}
-	if got := peak.Load(); got != 1 {
-		t.Fatalf("ownership check goroutines alive at once = %d, want 1", got)
-	}
-}
-
-type countingSessionRouter struct {
-	SessionRouter
-	acquired atomic.Int32
-	want     int32
-	all      chan struct{}
-}
-
-func (r *countingSessionRouter) Acquire(ctx context.Context, uid uint32) (SessionBackend, func(), error) {
-	base, release, err := r.SessionRouter.Acquire(ctx, uid)
-	if err == nil && r.acquired.Add(1) == r.want {
-		close(r.all)
-	}
-	return base, release, err
-}
-
-// TestConcurrentConfigDirChecksAllTakeTheWatch checks that registrations of one
-// account arriving while an ownership check runs wait for the slot and then take
-// their watch.
-func TestConcurrentConfigDirChecksAllTakeTheWatch(t *testing.T) {
-	uid := uint32(os.Geteuid())
-	const registrations = 5
-
-	var checks atomic.Int32
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var first atomic.Bool
-	stat := func(path string) (fs.FileInfo, error) {
-		checks.Add(1)
-		if first.CompareAndSwap(false, true) {
-			// Hold the first check until every registration reaches its handler.
-			close(entered)
-			<-release
-		}
-		return os.Stat(path)
-	}
-
-	arrived := make(chan struct{})
-	router := statBlockingRouter{
-		SessionRouter: &countingSessionRouter{
-			SessionRouter: &fakeSessions{},
-			want:          registrations,
-			all:           arrived,
-		},
-		stuckUID: uid,
-		stat:     stat,
-	}
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Sessions = router
-		d.AllowCaller = func(Caller) bool { return true }
-		d.ReadPeerCred = sequencePeerCreds(uid)
-	})
-
-	dir := shortTempDir(t)
-	for i := 0; i < registrations; i++ {
-		startRegistrationAt(t, tb.client, dir, filepath.Join(dir, fmt.Sprintf("queued-%d.sock", i)))
-	}
-
-	select {
-	case <-entered:
-	case <-time.After(eventTimeout):
-		t.Fatal("the first ownership check did not reach stat")
-	}
-	select {
-	case <-arrived:
-	case <-time.After(eventTimeout):
-		t.Fatal("the registrations did not all reach their session backend")
-	}
-	close(release)
-
-	deadline := time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) && checks.Load() < registrations {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := checks.Load(); got != registrations {
-		t.Fatalf("ownership checks run = %d, want %d: a later registration was rejected instead of waiting for the slot", got, registrations)
-	}
-
-	watchRefs := func() int {
-		tb.b.mu.Lock()
-		defer tb.b.mu.Unlock()
-		if w := tb.b.watches[watchKeyFor(uid, dir)]; w != nil {
-			return w.refs
-		}
-		return 0
-	}
-	deadline = time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) && watchRefs() < registrations {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := watchRefs(); got != registrations {
-		t.Fatalf("watch references = %d, want %d", got, registrations)
-	}
-}

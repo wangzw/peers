@@ -45,25 +45,6 @@ func waitDone(t *testing.T, done <-chan struct{}, what string) {
 	}
 }
 
-func waitStreamError(t *testing.T, stream localpb.Local_RegisterClient) error {
-	t.Helper()
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := stream.Recv()
-		errCh <- err
-	}()
-	select {
-	case err := <-errCh:
-		if err == nil {
-			t.Fatal("expected the register stream to end with an error")
-		}
-		return err
-	case <-time.After(eventTimeout):
-		t.Fatal("timed out waiting for the register stream to end")
-		return nil
-	}
-}
-
 // TestHelloAnswersProtocolVersion checks that Hello answers with the protocol
 // version whatever the request asks for.
 func TestHelloAnswersProtocolVersion(t *testing.T) {
@@ -83,82 +64,27 @@ func TestHelloAnswersProtocolVersion(t *testing.T) {
 	}
 }
 
-// TestRegisterStream checks that a Register stream delivers its first frame,
-// answers a completion and closes Done when the client cancels.
-func TestRegisterStream(t *testing.T) {
-	t.Parallel()
-	path := SocketPath(t)
-	s := Start(t, path, Handlers{})
-	client := localpb.NewLocalClient(dial(t, path))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stream, err := client.Register(ctx)
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	first := &localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock", ClaudeConfigDir: "/cfg"}
-	if err := stream.Send(first); err != nil {
-		t.Fatalf("sending the first frame: %v", err)
-	}
-
-	waitCtx, waitCancel := waitContext(t)
-	defer waitCancel()
-	conn, err := s.NextRegister(waitCtx)
-	if err != nil {
-		t.Fatalf("NextRegister: %v", err)
-	}
-	if !proto.Equal(conn.First, first) {
-		t.Fatalf("First = %v, want %v", conn.First, first)
-	}
-
-	if err := conn.Complete("agent-1", "alice@hostB", true); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	resp, err := stream.Recv()
-	if err != nil {
-		t.Fatalf("receiving registration_complete: %v", err)
-	}
-	got := resp.GetRegistrationComplete()
-	if got == nil {
-		t.Fatalf("response = %v, want registration_complete", resp)
-	}
-	if got.GetAgentId() != "agent-1" || got.GetAgentAddress() != "alice@hostB" || !got.GetAutoJoin() {
-		t.Fatalf("registration_complete = %v", got)
-	}
-
-	cancel()
-	waitDone(t, conn.Done(), "Done to close after the client cancels")
-}
-
 // TestStopRemovesSocketAndRestartWorks checks that Stop removes the socket and
 // ends the stream, and that a new server can listen on the same path.
 func TestStopRemovesSocketAndRestartWorks(t *testing.T) {
 	t.Parallel()
 	path := SocketPath(t)
 	s := Start(t, path, Handlers{})
-	client := localpb.NewLocalClient(dial(t, path))
+	cc := dial(t, path)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stream, err := client.Register(ctx)
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if err := stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"}); err != nil {
-		t.Fatalf("sending the first frame: %v", err)
-	}
+	stream := agentStream(t, cc)
+	sendRegistration(t, stream, &localpb.Registration{Name: "a", StableId: "a"})
 	waitCtx, waitCancel := waitContext(t)
 	defer waitCancel()
-	if _, err := s.NextRegister(waitCtx); err != nil {
-		t.Fatalf("NextRegister: %v", err)
+	if _, err := s.NextAgent(waitCtx); err != nil {
+		t.Fatalf("NextAgent: %v", err)
 	}
 
 	s.Stop()
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("socket file after Stop: stat error = %v, want a not-exist error", err)
 	}
-	_ = waitStreamError(t, stream)
+	_ = recvAgentError(t, stream)
 
 	Start(t, path, Handlers{})
 	reconnected := localpb.NewLocalClient(dial(t, path))
@@ -213,7 +139,8 @@ func TestRestart(t *testing.T) {
 			return &localpb.ListAgentsResponse{}, nil
 		},
 	})
-	client := localpb.NewLocalClient(dial(t, path))
+	cc := dial(t, path)
+	client := localpb.NewLocalClient(cc)
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -221,23 +148,16 @@ func TestRestart(t *testing.T) {
 		t.Fatalf("ListAgents: %v", err)
 	}
 
-	streamCtx, streamCancel := context.WithCancel(context.Background())
-	defer streamCancel()
-	stream, err := client.Register(streamCtx)
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if err := stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"}); err != nil {
-		t.Fatalf("sending the first frame: %v", err)
-	}
+	stream := agentStream(t, cc)
+	sendRegistration(t, stream, &localpb.Registration{Name: "a", StableId: "a"})
 	waitCtx, waitCancel := waitContext(t)
 	defer waitCancel()
-	if _, err := s.NextRegister(waitCtx); err != nil {
-		t.Fatalf("NextRegister: %v", err)
+	if _, err := s.NextAgent(waitCtx); err != nil {
+		t.Fatalf("NextAgent: %v", err)
 	}
 
 	s.Restart()
-	_ = waitStreamError(t, stream)
+	_ = recvAgentError(t, stream)
 
 	helloCtx, helloCancel := waitContext(t)
 	defer helloCancel()
@@ -313,103 +233,3 @@ func TestSocketPath(t *testing.T) {
 	}
 }
 
-type blockingRegisterStream struct {
-	grpc.ServerStream
-
-	ctx         context.Context
-	first       *localpb.RegisterRequest
-	sendEntered chan struct{}
-	sendRelease chan struct{}
-}
-
-func (s *blockingRegisterStream) Context() context.Context { return s.ctx }
-
-func (s *blockingRegisterStream) Recv() (*localpb.RegisterRequest, error) {
-	if s.first != nil {
-		req := s.first
-		s.first = nil
-		return req, nil
-	}
-	<-s.ctx.Done()
-	return nil, s.ctx.Err()
-}
-
-func (s *blockingRegisterStream) Send(*localpb.RegisterResponse) error {
-	close(s.sendEntered)
-	<-s.sendRelease
-	return nil
-}
-
-// TestRegisterWaitsForInFlightSend checks that the Register handler does not
-// return while a Send is still writing on the stream.
-func TestRegisterWaitsForInFlightSend(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stream := &blockingRegisterStream{
-		ctx:         ctx,
-		first:       &localpb.RegisterRequest{InboxSocketPath: "/s"},
-		sendEntered: make(chan struct{}),
-		sendRelease: make(chan struct{}),
-	}
-	s := &Server{
-		t:       t,
-		streams: make(map[*RegisterConn]struct{}),
-		notify:  make(chan struct{}, 1),
-		closed:  make(chan struct{}),
-	}
-	handlerDone := make(chan struct{})
-	go func() {
-		_ = (&service{s: s}).Register(stream)
-		close(handlerDone)
-	}()
-
-	regCtx, regCancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer regCancel()
-	conn, err := s.NextRegister(regCtx)
-	if err != nil {
-		t.Fatalf("waiting for the Register stream: %v", err)
-	}
-
-	sendDone := make(chan error, 1)
-	go func() { sendDone <- conn.Send(&localpb.RegisterResponse{}) }()
-	select {
-	case <-stream.sendEntered:
-	case <-time.After(eventTimeout):
-		t.Fatal("Send did not reach the stream")
-	}
-
-	conn.End()
-	deadline := time.Now().Add(eventTimeout)
-	for {
-		s.mu.Lock()
-		left := len(s.streams)
-		s.mu.Unlock()
-		if left == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the Register handler did not reach its cleanup")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	select {
-	case <-conn.Done():
-		t.Fatal("the Register stream closed Done while a Send was still in flight")
-	default:
-	}
-	select {
-	case <-handlerDone:
-		t.Fatal("the Register handler returned while a Send was still in flight")
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	close(stream.sendRelease)
-	if err := <-sendDone; err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	select {
-	case <-handlerDone:
-	case <-time.After(eventTimeout):
-		t.Fatal("the Register handler did not return after the Send finished")
-	}
-}

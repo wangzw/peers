@@ -126,7 +126,6 @@ The Broker refuses a registration by ending the stream with a gRPC status carryi
 | The inbox socket path breaks its rule | `invalid_argument` | `the inbox socket path must be absolute, contain no "..", and equal the stable identifier string` |
 | The name, in the registration or a later name report, is not compliant | `invalid_argument` | `the name <rule>`, with `<rule>` from `CheckName` |
 | The inbox socket is not a socket owned by the caller's account, or the agent ID already belongs to another account's agent | `permission_denied` | `the inbox socket does not belong to this account` |
-| The agent ID already belongs to an agent of the same account that was created through the earlier `Register` call | `internal` | `cannot register: this agent is held through the earlier Register call; register again after that registration ends` |
 | The account already holds as many agents as `broker.max_agents_per_account` allows | `quota_exceeded` | `cannot register: account <account> already holds <n> agents, the limit set by broker.max_agents_per_account` |
 | The caller's account cannot be looked up | `internal` | the existing account lookup text |
 
@@ -382,7 +381,7 @@ A new agent program served through MCP is added as an agent type of [mcpserver](
 | Capability | Status | Code |
 |---|---|---|
 | `RegisterAgent` messages on the local interface | Implemented | `internal/broker/localpb/local.proto` (`RegisterAgent`, `AgentUp`, `AgentDown`) |
-| Refusing the earlier `Register` call with the reconnect text | Not implemented | — |
+| Refusing the earlier `Register` call with the reconnect text | Implemented | `internal/broker/register.go` |
 | Runtime: registrations, re-registration and backoff | Implemented | `internal/adapter/client.go` `Client`, `acquire`, `release`; `internal/adapter/registration.go` `Registration`, `Open`, `run`, `serveStream`, `nextRegistrationBackoff` |
 | Runtime: delivery dispatch and reports | Implemented | `internal/adapter/delivery.go` `Delivery`, `Outcome`, `dispatcher`; `internal/adapter/registration.go` `streamState.reportDelivery` |
 | Runtime: name and status reports | Implemented | `internal/adapter/registration.go` `ReportName`, `ReportStatus` |

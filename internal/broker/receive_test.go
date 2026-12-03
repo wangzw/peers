@@ -98,29 +98,8 @@ func (f *receiveFixture) share(id string, topics ...string) {
 	f.topics.local[id] = topics
 }
 
-func (f *receiveFixture) keepReread(id string) {
-	f.agents.mu.Lock()
-	defer f.agents.mu.Unlock()
-	if f.agents.rereadErr == nil {
-		f.agents.rereadErr = make(map[string]error)
-	}
-	f.agents.rereadErr[id] = nil
-}
-
-func (f *receiveFixture) setInbox(id string, w inboxWriter) {
-	f.agents.mu.Lock()
-	defer f.agents.mu.Unlock()
-	view := f.agents.byID[id]
-	view.Inbox = w
-	f.agents.byID[id] = view
-}
-
-// setHand installs an adapter hand-off for a view. An adapter has no session
-// record, so the fake's reread returns the current snapshot and the view keeps
-// no inbox writer.
+// setHand installs an adapter hand-off for a view.
 func (f *receiveFixture) setHand(id string, h handoff) {
-	f.keepReread(id)
-	f.setInbox(id, nil)
 	f.agents.mu.Lock()
 	defer f.agents.mu.Unlock()
 	view := f.agents.byID[id]
@@ -511,9 +490,7 @@ func TestReceiveTargetEnded(t *testing.T) {
 	target, hand := newHandTarget("frontend", "frontend")
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
 	f.setHand(target.ID, hand)
-	f.agents.mu.Lock()
-	f.agents.rereadErr = map[string]error{target.ID: errAgentGone}
-	f.agents.mu.Unlock()
+	f.setHand(target.ID, newScriptedHandoff(handGone))
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")
@@ -1112,9 +1089,7 @@ func TestHandoffReceiveTargetRemoved(t *testing.T) {
 	target, hand := newHandTarget("frontend", "handoff-removed")
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
 	f.setHand(target.ID, hand)
-	f.agents.mu.Lock()
-	f.agents.rereadErr = map[string]error{target.ID: errAgentGone}
-	f.agents.mu.Unlock()
+	f.setHand(target.ID, newScriptedHandoff(handGone))
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")
@@ -1136,9 +1111,7 @@ func TestHandoffReceiveDisambiguator(t *testing.T) {
 	target.RefMandatory = true
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
 	f.setHand(target.ID, hand)
-	f.agents.mu.Lock()
-	f.agents.rereadErr = map[string]error{target.ID: errAgentGone}
-	f.agents.mu.Unlock()
+	f.setHand(target.ID, newScriptedHandoff(handGone))
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")

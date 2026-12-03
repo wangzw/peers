@@ -157,22 +157,7 @@ func (a *agentTableAdapter) All() []agentView {
 	return out
 }
 
-// Reread refreshes one Agent and returns the new snapshot, or errAgentGone as
-// the Broker does.
-func (a *agentTableAdapter) Reread(id string) (agentView, error) {
-	b := a.broker.Load()
-	if b == nil {
-		return agentView{}, errAgentGone
-	}
-	s, err := b.rereadAgent(AgentID(id))
-	if err != nil {
-		return agentView{}, err
-	}
-	return viewOf(s), nil
-}
-
-// viewOf converts an agent snapshot to a read-only view; a nil Inbox stays nil
-// so writeInbox reports it.
+// viewOf converts an agent snapshot to a read-only view.
 func viewOf(s agentSnapshot) agentView {
 	return agentView{
 		ID:               string(s.ID),
@@ -186,8 +171,6 @@ func viewOf(s agentSnapshot) agentView {
 		PrevNameOwnerUID: s.PrevNameOwnerUID,
 		PrevNameOwned:    s.PrevNameOwned,
 		PrevName:         s.PrevName,
-		Session:          s.Session,
-		Inbox:            s.Inbox,
 		Hand:             s.Hand,
 	}
 }
@@ -257,5 +240,4 @@ var (
 	_ peerTable      = PairingOps(nil)
 	_ Assembler      = deliveryAssembler{}
 	_ Component      = (*deliveryComponent)(nil)
-	_ inboxWriter    = SessionBackend(nil)
 )

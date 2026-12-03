@@ -73,8 +73,8 @@ var (
 	localTotalConnLimit = maxLocalConnectionsTotal
 )
 
-func newLocalAccountLimits(log *slog.Logger) (conns *accountLimit) {
-	conns = newAccountLimit(localConnLimit, EvLocalConnectionLimitReached, log)
+func newLocalAccountLimits(log *slog.Logger) *accountLimit {
+	conns := newAccountLimit(localConnLimit, EvLocalConnectionLimitReached, log)
 	conns.totalLimit = localTotalConnLimit
 	return conns
 }

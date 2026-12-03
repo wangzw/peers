@@ -167,22 +167,8 @@ func (s *degradedService) Status(context.Context, *localpb.StatusRequest) (*loca
 	return resp, nil
 }
 
-func (s *degradedService) Register(stream localpb.Local_RegisterServer) error {
-	if _, err := stream.Recv(); err != nil {
-		return err
-	}
-	detail := ""
-	if d := s.currentState(); d != nil {
-		detail = d.Reason
-	}
-	if err := stream.Send(notRegisteredResponse(localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED, detail)); err != nil {
-		return err
-	}
-	for {
-		if _, err := stream.Recv(); err != nil {
-			return nil
-		}
-	}
+func (s *degradedService) Register(localpb.Local_RegisterServer) error {
+	return toStatus(registerRefused())
 }
 
 func (s *degradedService) RegisterAgent(stream localpb.Local_RegisterAgentServer) error {

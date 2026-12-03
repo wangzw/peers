@@ -11,29 +11,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/link"
-	"github.com/wangzw/peers/internal/testkit/socktest"
 )
-
-// orderedSessions records when a registration handler releases its session
-// backend and closes released the first time it happens.
-type orderedSessions struct {
-	*fakeSessions
-	order    *orderLog
-	released chan struct{}
-	once     sync.Once
-}
-
-func (s *orderedSessions) Acquire(ctx context.Context, uid uint32) (SessionBackend, func(), error) {
-	base, release, err := s.fakeSessions.Acquire(ctx, uid)
-	if err != nil {
-		return nil, nil, err
-	}
-	return base, func() {
-		s.order.add("release")
-		s.once.Do(func() { close(s.released) })
-		release()
-	}, nil
-}
 
 // waitingRunner is a LinkRunner whose Close waits for a frame handler, bounded
 // by closeWait.
@@ -162,94 +140,6 @@ func dialRunLocal(t *testing.T, sock string) localpb.LocalClient {
 	}
 	t.Cleanup(func() { _ = cc.Close() })
 	return localpb.NewLocalClient(cc)
-}
-
-// TestRunShutdownWaitsForRegistrationHandlers checks that Run returns only
-// after an in-flight Register handler has released its backend and left no
-// watch.
-func TestRunShutdownWaitsForRegistrationHandlers(t *testing.T) {
-	sessions := &fakeSessions{}
-	order := &orderLog{}
-	released := make(chan struct{})
-	captured := make(chan *Broker, 1)
-	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.Deps.Sessions = &orderedSessions{fakeSessions: sessions, order: order, released: released}
-		rt.opts.Components = []Component{&orderComponent{
-			name:     "capture",
-			order:    order,
-			captured: captured,
-		}}
-	})
-	rt.start()
-	if got := rt.readyLine(); got != "ok\n" {
-		t.Fatalf("readiness line = %q", got)
-	}
-
-	var b *Broker
-	select {
-	case b = <-captured:
-	case <-time.After(eventTimeout):
-		t.Fatal("the component never received the Broker")
-	}
-
-	// A valid absolute path with no session record keeps the handler on its watch.
-	client := dialRunLocal(t, rt.socketPath())
-	configDir := t.TempDir()
-	startRegistrationAt(t, client, configDir, socktest.Path(t, "s.sock"))
-
-	deadline := time.Now().Add(eventTimeout)
-	for {
-		b.mu.Lock()
-		n := len(b.watches)
-		b.mu.Unlock()
-		if n == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the registration handler did not take a watch; watches = %d", n)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	// Holding Broker.mu keeps the handler inside dropConn; cancelling and
-	// releasing it lets the handler finish and release its backend.
-	b.mu.Lock()
-	rt.cancel()
-	b.mu.Unlock()
-
-	select {
-	case <-released:
-	case <-time.After(eventTimeout):
-		t.Fatal("the registration handler did not release its backend")
-	}
-
-	if err := rt.waitErr(); err != nil {
-		t.Fatalf("Run error = %v, want nil", err)
-	}
-
-	entries := order.list()
-	releasedAt, stoppedAt := -1, -1
-	for i, entry := range entries {
-		switch entry {
-		case "release":
-			releasedAt = i
-		case "capture.Stop":
-			stoppedAt = i
-		}
-	}
-	if releasedAt < 0 || stoppedAt < 0 || stoppedAt < releasedAt {
-		t.Fatalf("shutdown order = %v, want the handler's release before capture.Stop", entries)
-	}
-
-	b.mu.Lock()
-	watches := len(b.watches)
-	b.mu.Unlock()
-	if watches != 0 {
-		t.Errorf("b.watches has %d entries after Run returned, want 0", watches)
-	}
-	if got, want := sessions.ReleaseCount(), len(sessions.AcquiredUIDs()); got != want {
-		t.Errorf("session backend releases = %d, Acquire calls = %d", got, want)
-	}
 }
 
 // TestRunShutdownWaitsForRegisterAgentHandlers checks that Run returns only

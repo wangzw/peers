@@ -275,7 +275,6 @@ func copyTestBinary(t *testing.T) string {
 func runRegisterClientRole() int {
 	socket := os.Getenv("PEERS_TEST_SOCKET")
 	inboxSocket := os.Getenv("E2E_SOCKET")
-	configDir := os.Getenv("E2E_CONFIG_DIR")
 
 	ctx, cancel := context.WithTimeout(context.Background(), registerClientBound)
 	defer cancel()
@@ -296,7 +295,6 @@ func runRegisterClientRole() int {
 	}
 	if err := stream.Send(&localpb.RegisterRequest{
 		InboxSocketPath: inboxSocket,
-		ClaudeConfigDir: configDir,
 	}); err != nil {
 		return failRegisterClientRole("send", err)
 	}

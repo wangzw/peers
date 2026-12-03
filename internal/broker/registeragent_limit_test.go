@@ -10,7 +10,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 func adapterLimitMessage(account string, count int) string {
@@ -70,33 +69,6 @@ func TestRegisterAgentLimitAttachesAtLimit(t *testing.T) {
 	if n := tb.lockedAgentCount(); n != 1 {
 		t.Fatalf("agents = %d, want 1", n)
 	}
-}
-
-// TestRegisterAgentLimitCountsBothKinds checks that agents created through
-// Register and RegisterAgent share one per-account count.
-func TestRegisterAgentLimitCountsBothKinds(t *testing.T) {
-	uid := uint32(os.Geteuid())
-	t.Run("session agent fills the limit", func(t *testing.T) {
-		tb := newTestBroker(t)
-		setAgentLimit(tb, 1)
-		fake := fakesession.New(t, fakesession.Options{Name: "session"})
-		startRegistration(t, tb, fake).complete(eventTimeout)
-
-		as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "adapter", StableId: "stable-1"})
-		assertAgentRefusal(t, as.closeErr(eventTimeout),
-			localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, adapterLimitMessage(usernameFor(uid), 1))
-	})
-	t.Run("adapter agent fills the limit", func(t *testing.T) {
-		tb := newTestBroker(t)
-		setAgentLimit(tb, 1)
-		startAgentRegistration(t, tb.client, &localpb.Registration{Name: "adapter", StableId: "stable-1"}).complete(eventTimeout)
-
-		fake := fakesession.New(t, fakesession.Options{Name: "session"})
-		err := startRegistration(t, tb, fake).closeErr(eventTimeout)
-		if status.Code(err) != codes.ResourceExhausted {
-			t.Fatalf("session registration: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
-		}
-	})
 }
 
 // TestRegisterAgentLimitUnknownAccountsShareCount checks that uids without an

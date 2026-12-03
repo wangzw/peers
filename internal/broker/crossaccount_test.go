@@ -42,7 +42,6 @@ func insertCrossAccountAgent(b *Broker, id AgentID, name string, uid uint32, seq
 		accountKey: uid,
 		seq:        seq,
 		public:     make(map[string]string),
-		conns:      make(map[*regConn]struct{}),
 	}
 }
 
@@ -55,14 +54,14 @@ func newCrossAccountAgents() *crossAccountAgents {
 	return &crossAccountAgents{views: make(map[string]agentView)}
 }
 
-func (a *crossAccountAgents) refresh(b *Broker, inboxes map[string]*recordingInbox) {
+func (a *crossAccountAgents) refresh(b *Broker, hands map[string]*scriptedHandoff) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.views = make(map[string]agentView)
 	for _, s := range b.allAgents() {
 		v := viewOf(s)
-		if in, ok := inboxes[v.ID]; ok {
-			v.Inbox = in
+		if h, ok := hands[v.ID]; ok {
+			v.Hand = h
 		}
 		a.views[v.ID] = v
 	}
@@ -83,14 +82,6 @@ func (a *crossAccountAgents) All() []agentView {
 		out = append(out, v)
 	}
 	return out
-}
-
-func (a *crossAccountAgents) Reread(id string) (agentView, error) {
-	v, ok := a.Lookup(id)
-	if !ok {
-		return agentView{}, errAgentGone
-	}
-	return v, nil
 }
 
 var _ localAgents = (*crossAccountAgents)(nil)
@@ -115,7 +106,7 @@ type collisionFixture struct {
 	callerID     AgentID
 	sharedPrefix string
 	attackerRef  string
-	inboxes      map[string]*recordingInbox
+	inboxes      map[string]*scriptedHandoff
 	agents       *crossAccountAgents
 	logs         *syncBuffer
 	d            *delivery
@@ -133,7 +124,7 @@ func newCollisionFixture(t *testing.T) *collisionFixture {
 		victimID:   crossAccountID(t, collisionVictimPath),
 		attackerID: crossAccountID(t, collisionAttackerPath),
 		callerID:   crossAccountID(t, "/run/user/1003/claude/agents/observer.sock"),
-		inboxes:    make(map[string]*recordingInbox),
+		inboxes:    make(map[string]*scriptedHandoff),
 		agents:     newCrossAccountAgents(),
 		logs:       &syncBuffer{},
 	}
@@ -175,7 +166,7 @@ func newCollisionFixture(t *testing.T) *collisionFixture {
 	}
 
 	for _, id := range []AgentID{f.victimID, f.attackerID, f.callerID} {
-		f.inboxes[string(id)] = newRecordingInbox()
+		f.inboxes[string(id)] = newScriptedHandoff()
 	}
 	topics := &deliveryTopics{
 		local: map[string][]string{

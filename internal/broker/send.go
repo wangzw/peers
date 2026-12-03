@@ -92,12 +92,9 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 	}
 	name := trimAlias(cands[idx].Address)
 
-	target, err := d.deps.Agents.Reread(cands[idx].ID)
-	if err != nil {
-		if errors.Is(err, errAgentGone) {
-			return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
-		}
-		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s could not be reread: %v", name, err)
+	target, ok := d.deps.Agents.Lookup(cands[idx].ID)
+	if !ok {
+		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
 	}
 
 	sig, ok := signatureFor(caller.Name, caller.Ref, !caller.RefMandatory, alias)

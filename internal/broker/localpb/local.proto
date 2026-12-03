@@ -48,7 +48,8 @@ enum ServiceLevel {
 
 message RegisterRequest {
   string inbox_socket_path = 1;
-  string claude_config_dir = 2;
+  reserved 2;
+  reserved "claude_config_dir";
 }
 
 message RegisterResponse {
@@ -156,10 +157,7 @@ enum NotRegisteredReason {
   // Broker runs degraded with diagnostics only; detail repeats
   // StatusResponse.degraded.reason and the stream stays open.
   NOT_REGISTERED_REASON_BROKER_DEGRADED = 5;
-  // NOT_REGISTERED_REASON_ACCOUNT_HELPER_FAILED answers a registration when the
-  // account's helper process could not start, including an account lookup
-  // failure, or stopped answering; it is distinct from a missing session
-  // record, the stream stays open and the Broker retries.
+  // NOT_REGISTERED_REASON_ACCOUNT_HELPER_FAILED is no longer sent.
   NOT_REGISTERED_REASON_ACCOUNT_HELPER_FAILED = 6;
 }
 

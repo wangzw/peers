@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/pairing"
 )
 
@@ -129,73 +128,6 @@ func (s *fakeSettings) SetLocalAlias(alias string) {
 	s.alias = alias
 }
 
-type inboxCall struct {
-	Sig      string
-	Text     string
-	MsgID    string
-	Timeout  time.Duration
-	At       time.Time // when the call started
-	Deadline time.Time // the deadline carried by the call's context
-}
-
-type recordingInbox struct {
-	mu      sync.Mutex
-	results []error
-	next    int
-	calls   []inboxCall
-}
-
-func newRecordingInbox(results ...error) *recordingInbox {
-	return &recordingInbox{results: results}
-}
-
-func (r *recordingInbox) Deliver(ctx context.Context, _ inbox.Session, sig, text, msgID string, timeout time.Duration) error {
-	// The time and the deadline are read before taking the lock so At marks the
-	// call's start and not its wait for an earlier call to finish.
-	at := time.Now()
-	deadline, _ := ctx.Deadline()
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.calls = append(r.calls, inboxCall{
-		Sig:      sig,
-		Text:     text,
-		MsgID:    msgID,
-		Timeout:  timeout,
-		At:       at,
-		Deadline: deadline,
-	})
-
-	if len(r.results) == 0 {
-		return nil
-	}
-	result := r.results[r.next]
-	if r.next < len(r.results)-1 {
-		r.next++
-	}
-	return result
-}
-
-func (r *recordingInbox) Calls() []inboxCall {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]inboxCall(nil), r.calls...)
-}
-
-func (r *recordingInbox) Count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.calls)
-}
-
-func (r *recordingInbox) SetResults(results ...error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.results = results
-	r.next = 0
-}
-
 type handoffCall struct {
 	Sig      string
 	Text     string
@@ -262,7 +194,6 @@ var (
 	_ visibility     = (*deliveryTopics)(nil)
 	_ peerTable      = (*deliveryPeers)(nil)
 	_ settingsSource = (*fakeSettings)(nil)
-	_ inboxWriter    = (*recordingInbox)(nil)
 	_ handoff        = (*scriptedHandoff)(nil)
 
 	// The production peer table must keep satisfying the consumer interface.

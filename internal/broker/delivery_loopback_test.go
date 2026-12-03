@@ -74,7 +74,6 @@ func newLoopbackFixture(t *testing.T) *loopbackFixture {
 	})
 
 	receiverAgents := newFakeAgents(target)
-	receiverAgents.rereadErr = map[string]error{target.ID: nil}
 	receiverTopics := &deliveryTopics{
 		local: map[string][]string{target.ID: {"t1"}},
 		remote: map[peerID][]deliveryRemoteEntry{

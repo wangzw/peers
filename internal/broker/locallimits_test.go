@@ -2,11 +2,9 @@ package broker
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,7 +15,6 @@ import (
 	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 // These pin the local interface limit event names as literals, so a change to
@@ -240,54 +237,6 @@ func TestLocalStreamLimitHoldsExtraStreams(t *testing.T) {
 	_ = next.CloseSend()
 }
 
-// TestRegisterLimitRefusesExtraStream checks that creating an agent past the
-// account limit is refused with quota_exceeded and logged once.
-func TestRegisterLimitRefusesExtraStream(t *testing.T) {
-	tb := newTestBroker(t)
-	setAgentLimit(tb, 1)
-
-	first := fakesession.New(t, fakesession.Options{Name: "first"})
-	startRegistration(t, tb, first).complete(eventTimeout)
-
-	second := fakesession.New(t, fakesession.Options{Name: "second"})
-	err := startRegistration(t, tb, second).closeErr(eventTimeout)
-	if status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("second registration: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
-	}
-	var detail *localpb.ErrorDetail
-	st, _ := status.FromError(err)
-	for _, d := range st.Details() {
-		if ed, ok := d.(*localpb.ErrorDetail); ok {
-			detail = ed
-		}
-	}
-	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED {
-		t.Fatalf("error code = %v, want quota_exceeded", detail.GetCode())
-	}
-	want := fmt.Sprintf("cannot register: account %s already holds 1 agents, the limit set by broker.max_agents_per_account",
-		usernameFor(uint32(os.Geteuid())))
-	if got := detail.GetMessage(); got != want {
-		t.Fatalf("message = %q, want %q", got, want)
-	}
-	if n := tb.lockedAgentCount(); n != 1 {
-		t.Fatalf("agents = %d, want 1", n)
-	}
-
-	records := limitLogRecords(t, tb, registerLimitEventName)
-	if len(records) != 1 {
-		t.Fatalf("%s records = %d, want 1 for one refused agent", registerLimitEventName, len(records))
-	}
-	if got := records[0]["level"]; got != "WARN" {
-		t.Errorf("log level = %v, want WARN", got)
-	}
-	if got := records[0]["limit"]; got != float64(1) {
-		t.Errorf("log limit = %v, want 1", got)
-	}
-	if got, ok := records[0]["scope"]; ok {
-		t.Errorf("log scope = %v, want no scope field", got)
-	}
-}
-
 func stubAccountDB(t *testing.T, known map[uint32]string) {
 	t.Helper()
 	resetUsernameCache(t)
@@ -376,54 +325,6 @@ func TestUnknownUIDsShareConnectionQuota(t *testing.T) {
 	if err := callHello(t, known); err != nil {
 		t.Fatalf("known account connection: %v, want it accepted while the unknown bucket is full", err)
 	}
-}
-
-// TestUnknownUIDsShareRegisterQuota checks that agents of uids with no account
-// entry share one limit while a known account keeps its own.
-func TestUnknownUIDsShareRegisterQuota(t *testing.T) {
-	stubAccountDB(t, map[uint32]string{uint32(os.Geteuid()): "bob"})
-	tb := newTestBroker(t)
-	setAgentLimit(tb, 2)
-
-	tb.b.mu.Lock()
-	for i := 0; i < 2; i++ {
-		tb.b.agents[testAgentID(fmt.Sprintf("%06d", i))] = &agent{accountKey: unknownAccountKey}
-	}
-	refusal := tb.b.agentLimitLocked(Caller{UID: 300003}, unknownAccountKey)
-	tb.b.mu.Unlock()
-	if refusal == nil {
-		t.Fatal("a third agent in the unknown-account bucket was accepted")
-	}
-	if !strings.Contains(refusal.Message, "already holds 2 agents") {
-		t.Fatalf("message = %q, want it to name the count 2", refusal.Message)
-	}
-
-	known := fakesession.New(t, fakesession.Options{Name: "bob-agent"})
-	startRegistration(t, tb, known).complete(eventTimeout)
-}
-
-// TestRegisterSlotReturnsAfterStreamEnds checks that ending an agent's only
-// registration stream removes the agent and frees its slot.
-func TestRegisterSlotReturnsAfterStreamEnds(t *testing.T) {
-	tb := newTestBroker(t)
-	setAgentLimit(tb, 1)
-
-	first := fakesession.New(t, fakesession.Options{Name: "first"})
-	held := startRegistration(t, tb, first)
-	held.complete(eventTimeout)
-
-	second := fakesession.New(t, fakesession.Options{Name: "second"})
-	if err := startRegistration(t, tb, second).closeErr(eventTimeout); status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("second registration: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
-	}
-
-	held.cancel()
-	waitForReg(t, "the agent to leave the table", func() bool {
-		return tb.lockedAgentCount() == 0
-	})
-
-	third := fakesession.New(t, fakesession.Options{Name: "third"})
-	startRegistration(t, tb, third).complete(eventTimeout)
 }
 
 // TestCountedConnReleasesOnce checks that closing a connection more than once

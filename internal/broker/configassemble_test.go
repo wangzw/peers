@@ -291,11 +291,10 @@ func newWiringServer(t *testing.T, checker accessChecker) (*fakeConfig, localpb.
 	level := new(slog.LevelVar)
 	level.Set(slog.LevelDebug)
 	deps := Deps{
-		Config:    cfg,
-		Sessions:  &fakeSessions{},
-		Topics:    newFakeTopics(),
-		Logger:    runlog.NewLogger(logs, level),
-		Geteuid:   os.Geteuid,
+		Config:  cfg,
+		Topics:  newFakeTopics(),
+		Logger:  runlog.NewLogger(logs, level),
+		Geteuid: os.Geteuid,
 		ReadPeerCred: func(net.Conn) (Caller, error) {
 			return Caller{UID: uint32(os.Geteuid()), Username: "alice"}, nil
 		},

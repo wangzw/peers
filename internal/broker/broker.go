@@ -27,18 +27,14 @@ type Broker struct {
 	grpc   *grpc.Server
 	ctx    context.Context
 	cancel context.CancelFunc
-	// mu guards agents, waiting, watches, events, unregHooks, gone, refreshOne,
-	// lastAlias, nextAgentSeq, nameOwners (except the fields nameOwnerState
-	// documents otherwise) and nameOwnerPushPending.
+	// mu guards agents, unregHooks, gone, lastAlias, nextAgentSeq, nameOwners
+	// (except the fields nameOwnerState documents otherwise) and
+	// nameOwnerPushPending.
 	mu sync.Mutex
 
 	agents     map[AgentID]*agent
-	waiting    map[*regConn]struct{}
-	watches    map[watchKey]*dirWatch
-	events     registryQueue
 	unregHooks []func(AgentID)
 	gone       []AgentID
-	refreshOne func(a *agent)
 	lastAlias  string
 
 	nextAgentSeq uint64
@@ -49,10 +45,6 @@ type Broker struct {
 	// degradedMu guards degraded.
 	degradedMu sync.Mutex
 	degraded   *localpb.DegradedState
-
-	// configDirChecks has its own lock, so an ownership check never takes
-	// Broker.mu.
-	configDirChecks configDirCheckSet
 
 	topicRate topicRateLimiter
 
@@ -76,9 +68,6 @@ func New(deps Deps) (*Broker, error) {
 	}
 	if deps.Config == nil {
 		return nil, fmt.Errorf("cannot create the Broker: Deps.Config is required")
-	}
-	if deps.Sessions == nil {
-		deps.Sessions = UserRouter()
 	}
 	if deps.Clock == nil {
 		deps.Clock = SystemClock()
@@ -127,9 +116,9 @@ func New(deps Deps) (*Broker, error) {
 		// Bound the streams one connection may run at once. A client that
 		// ignores the advertised limit is refused by the HTTP/2 server.
 		grpc.MaxConcurrentStreams(uint32(localStreamLimit)),
-		// Stop must wait for method handlers: the Register handler removes its
-		// agent and releases its watch after the stream ends, and shutdown
-		// closes the configuration and the account lock right after Stop.
+		// Stop must wait for method handlers: a RegisterAgent handler removes
+		// its agent after the stream ends, and shutdown closes the configuration
+		// and the account lock right after Stop.
 		grpc.WaitForHandlers(true),
 	}
 	opts = append(opts, versionServerOptions()...)
@@ -137,18 +126,14 @@ func New(deps Deps) (*Broker, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Broker{
-		deps:    deps,
-		log:     deps.Logger,
-		grpc:    grpc.NewServer(opts...),
-		ctx:     ctx,
-		cancel:  cancel,
-		agents:  make(map[AgentID]*agent),
-		waiting: make(map[*regConn]struct{}),
-		watches: make(map[watchKey]*dirWatch),
-		events:  newRegistryQueue(),
-		conns:   conns,
+		deps:   deps,
+		log:    deps.Logger,
+		grpc:   grpc.NewServer(opts...),
+		ctx:    ctx,
+		cancel: cancel,
+		agents: make(map[AgentID]*agent),
+		conns:  conns,
 	}
-	b.refreshOne = b.refreshAgent
 	b.updateChecker = update.NewChecker(update.CheckerOptions{
 		Version:   deps.Version,
 		Enabled:   b.updateCheckEnabled,
@@ -163,7 +148,6 @@ func New(deps Deps) (*Broker, error) {
 		cancel()
 		return nil, err
 	}
-	b.events.start(ctx, b.handleRegistryEvent)
 	localpb.RegisterLocalServer(b.grpc, b)
 	return b, nil
 }

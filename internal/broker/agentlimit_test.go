@@ -3,7 +3,6 @@ package broker
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,12 +12,15 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 // setAgentLimit sets broker.max_agents_per_account on one test Broker.
 func setAgentLimit(tb *testBroker, limit int) {
 	tb.cfg.setValue(agentLimitKey, config.Value{Kind: config.KindInt, Int: int64(limit)})
+}
+
+func agentUp(reg *localpb.Registration) *localpb.AgentUp {
+	return &localpb.AgentUp{Event: &localpb.AgentUp_Registration{Registration: reg}}
 }
 
 func refusalDetail(t *testing.T, err error) *localpb.ErrorDetail {
@@ -40,13 +42,11 @@ func TestAgentLimitRefusesNewAgentAndLogs(t *testing.T) {
 	setAgentLimit(tb, 1)
 	uid := uint32(os.Geteuid())
 
-	first := fakesession.New(t, fakesession.Options{Name: "first"})
-	startRegistration(t, tb, first).complete(eventTimeout)
+	startAgentFirstFrame(t, tb.client, agentUp(&localpb.Registration{Name: "first", StableId: "first"})).complete(eventTimeout)
 
 	for i := 0; i < 2; i++ {
-		fake := fakesession.New(t, fakesession.Options{Name: fmt.Sprintf("extra-%d", i)})
-		watchesBefore := tb.lockedWatchCount()
-		err := startRegistration(t, tb, fake).closeErr(eventTimeout)
+		reg := &localpb.Registration{Name: fmt.Sprintf("extra-%d", i), StableId: fmt.Sprintf("extra-%d", i)}
+		err := startAgentFirstFrame(t, tb.client, agentUp(reg)).closeErr(eventTimeout)
 		if status.Code(err) != codes.ResourceExhausted {
 			t.Fatalf("refusal %d: err = %v (code %v), want ResourceExhausted", i+1, err, status.Code(err))
 		}
@@ -61,12 +61,6 @@ func TestAgentLimitRefusesNewAgentAndLogs(t *testing.T) {
 		}
 		if n := tb.lockedAgentCount(); n != 1 {
 			t.Fatalf("after refusal %d: agents = %d, want 1", i+1, n)
-		}
-		if n := tb.lockedWaitingCount(); n != 0 {
-			t.Fatalf("after refusal %d: waiting = %d, want 0", i+1, n)
-		}
-		if n := tb.lockedWatchCount(); n != watchesBefore {
-			t.Fatalf("after refusal %d: watches = %d, want %d", i+1, n, watchesBefore)
 		}
 	}
 
@@ -95,43 +89,13 @@ func TestAgentLimitRefusesNewAgentAndLogs(t *testing.T) {
 func TestAgentLimitSecondConnectionAttaches(t *testing.T) {
 	tb := newTestBroker(t)
 	setAgentLimit(tb, 1)
-	fake := fakesession.New(t, fakesession.Options{Name: "shared"})
+	reg := &localpb.Registration{Name: "shared", StableId: "shared"}
 
-	want := startRegistration(t, tb, fake).complete(eventTimeout).GetAgentId()
-	second := startRegistrationAt(t, localpb.NewLocalClient(newCredClient(t, tb.sock)), fake.ConfigDir(), fake.SocketPath())
+	want := startAgentFirstFrame(t, tb.client, agentUp(reg)).complete(eventTimeout).GetAgentId()
+	second := startAgentFirstFrame(t, localpb.NewLocalClient(newCredClient(t, tb.sock)), agentUp(reg))
 	if got := second.complete(eventTimeout).GetAgentId(); got != want {
 		t.Fatalf("second registration agent = %q, want %q", got, want)
 	}
-	if n := tb.lockedAgentCount(); n != 1 {
-		t.Fatalf("agents = %d, want 1", n)
-	}
-}
-
-// TestAgentLimitWaitingStreamsStayOpen checks that waiting registrations of an
-// account at the limit are not refused.
-func TestAgentLimitWaitingStreamsStayOpen(t *testing.T) {
-	tb := newTestBroker(t)
-	setAgentLimit(tb, 1)
-	first := fakesession.New(t, fakesession.Options{Name: "first"})
-	startRegistration(t, tb, first).complete(eventTimeout)
-
-	missingPath := startRegistrationAt(t, tb.client, "", "")
-	if got := missingPath.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("missing-path reason = %v, want socket_path_missing", got)
-	}
-
-	dir := shortTempDir(t)
-	noRecord := startRegistrationAt(t, tb.client, dir, filepath.Join(dir, "s.sock"))
-	waitForReg(t, "the connection to wait", func() bool {
-		return tb.lockedWaitingCount() == 2
-	})
-	tb.clock.Advance(registrationWait)
-	if got := noRecord.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SESSION_RECORD_NOT_FOUND {
-		t.Fatalf("no-record reason = %v, want session_record_not_found", got)
-	}
-
-	missingPath.expectNoEvent(50 * time.Millisecond)
-	noRecord.expectNoEvent(50 * time.Millisecond)
 	if n := tb.lockedAgentCount(); n != 1 {
 		t.Fatalf("agents = %d, want 1", n)
 	}
@@ -143,11 +107,9 @@ func TestAgentLimitLoweringEndsNoRegistration(t *testing.T) {
 	tb := newTestBroker(t)
 	setAgentLimit(tb, 3)
 
-	first := fakesession.New(t, fakesession.Options{Name: "first"})
-	firstReg := startRegistration(t, tb, first)
+	firstReg := startAgentFirstFrame(t, tb.client, agentUp(&localpb.Registration{Name: "first", StableId: "first"}))
 	firstReg.complete(eventTimeout)
-	second := fakesession.New(t, fakesession.Options{Name: "second"})
-	startRegistration(t, tb, second).complete(eventTimeout)
+	startAgentFirstFrame(t, tb.client, agentUp(&localpb.Registration{Name: "second", StableId: "second"})).complete(eventTimeout)
 
 	setAgentLimit(tb, 1)
 
@@ -156,8 +118,7 @@ func TestAgentLimitLoweringEndsNoRegistration(t *testing.T) {
 		t.Fatalf("agents after lowering = %d, want 2", n)
 	}
 
-	third := fakesession.New(t, fakesession.Options{Name: "third"})
-	err := startRegistration(t, tb, third).closeErr(eventTimeout)
+	err := startAgentFirstFrame(t, tb.client, agentUp(&localpb.Registration{Name: "third", StableId: "third"})).closeErr(eventTimeout)
 	if status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("next new agent: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
 	}
@@ -247,46 +208,10 @@ func TestAgentLimitLockedCountsOnlyGivenKey(t *testing.T) {
 	}
 }
 
-// TestAgentLimitRaceAfterWatchCreation checks that a registration blocked while
-// its agent's watch is created cannot create an agent after another session
-// takes the account's last slot.
-func TestAgentLimitRaceAfterWatchCreation(t *testing.T) {
-	gate := newWatchGate()
-	blocked := fakesession.New(t, fakesession.Options{Name: "blocked"})
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Sessions = &resolvedDirSessions{SessionRouter: d.Sessions, gate: gate, dir: blocked.ConfigDir()}
-	})
-	setAgentLimit(tb, 1)
-
-	a := startRegistrationAt(t, tb.client, "", blocked.SocketPath())
-	gate.waitSecond(t, eventTimeout)
-
-	winner := fakesession.New(t, fakesession.Options{Name: "winner"})
-	startRegistration(t, tb, winner).complete(eventTimeout)
-	if n := tb.lockedAgentCount(); n != 1 {
-		t.Fatalf("agents after the second session registered = %d, want 1", n)
-	}
-
-	close(gate.release)
-	err := a.closeErr(eventTimeout)
-	if status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("blocked session: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
-	}
-	if n := tb.lockedAgentCount(); n != 1 {
-		t.Fatalf("agents after the refusal = %d, want 1", n)
-	}
-	if n := tb.lockedWaitingCount(); n != 0 {
-		t.Fatalf("waiting registrations after the refusal = %d, want 0", n)
-	}
-	if n := tb.lockedWatchCount(); n != 1 {
-		t.Fatalf("watches after the refusal = %d, want the winner's only", n)
-	}
-}
-
-// TestAgentLimitUnknownAccountViaRegister checks that a uid with no account
-// entry is refused through Register when the shared unknown-account bucket
-// already holds the limit.
-func TestAgentLimitUnknownAccountViaRegister(t *testing.T) {
+// TestAgentLimitUnknownAccountViaRegisterAgent checks that a uid with no
+// account entry is refused through RegisterAgent when the shared unknown-account
+// bucket already holds the limit.
+func TestAgentLimitUnknownAccountViaRegisterAgent(t *testing.T) {
 	stubAccountDB(t, map[uint32]string{})
 	tb := newTestBroker(t)
 	setAgentLimit(tb, 1)
@@ -295,8 +220,7 @@ func TestAgentLimitUnknownAccountViaRegister(t *testing.T) {
 	tb.b.agents[testAgentID("aaaaaa")] = &agent{accountKey: unknownAccountKey}
 	tb.b.mu.Unlock()
 
-	fake := fakesession.New(t, fakesession.Options{Name: "unknown"})
-	err := startRegistration(t, tb, fake).closeErr(eventTimeout)
+	err := startAgentFirstFrame(t, tb.client, agentUp(&localpb.Registration{Name: "unknown", StableId: "unknown"})).closeErr(eventTimeout)
 	if status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("err = %v (code %v), want ResourceExhausted", err, status.Code(err))
 	}

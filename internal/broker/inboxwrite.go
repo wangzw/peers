@@ -2,21 +2,18 @@ package broker
 
 import (
 	"context"
-	"errors"
 	"time"
-
-	"github.com/wangzw/peers/internal/inbox"
 )
 
 type writeOutcome int
 
 const (
-	// written means the frame was written and the receiver closed the
-	// connection.
+	// written means the adapter accepted the message.
 	written writeOutcome = iota
-	// notWritten means nothing reached the session, so retrying is safe.
+	// notWritten means the adapter certainly did not accept the message, so
+	// retrying is safe.
 	notWritten
-	// uncertain means the frame may have been received. Retrying could deliver
+	// uncertain means the message may have been accepted. Retrying could deliver
 	// the message twice, so it is never retried.
 	uncertain
 	// gone means the agent left the table before or during the attempt; the
@@ -33,50 +30,20 @@ func (d *delivery) writeInbox(ctx context.Context, deadline time.Time, target ag
 			return notWritten
 		}
 
-		if target.Hand != nil {
-			opCtx, cancel := context.WithDeadline(ctx, deadline)
-			outcome := target.Hand.Hand(opCtx, sig, text, msgID, min(settings.InboxTimeout, remaining))
-			cancel()
-			switch outcome {
-			case handWritten:
-				return written
-			case handUncertain:
-				return uncertain
-			case handGone:
-				return gone
-			}
-			// handNotWritten: retry until the configured attempts are used up.
-			if attempt == settings.InboxRetries || !waitInboxBackoff(ctx, deadline, settings.InboxBackoff) {
-				return notWritten
-			}
-			continue
-		}
-
-		if target.Inbox == nil {
-			d.logInboxError("no_inbox_writer", target)
-			return notWritten
-		}
-
 		opCtx, cancel := context.WithDeadline(ctx, deadline)
-		err := target.Inbox.Deliver(opCtx, target.Session, sig, text, msgID, min(settings.InboxTimeout, remaining))
+		outcome := target.Hand.Hand(opCtx, sig, text, msgID, min(settings.InboxTimeout, remaining))
 		cancel()
-
-		switch {
-		case err == nil:
+		switch outcome {
+		case handWritten:
 			return written
-		case errors.Is(err, inbox.ErrUncertain):
+		case handUncertain:
 			return uncertain
-		case errors.Is(err, inbox.ErrBadSignature):
-			// This Broker generates the signature, so a bad one is a defect
-			// rather than a transient failure; retrying would repeat it.
-			d.logInboxError("bad_signature", target)
+		case handGone:
+			return gone
+		}
+		// handNotWritten: retry until the configured attempts are used up.
+		if attempt == settings.InboxRetries || !waitInboxBackoff(ctx, deadline, settings.InboxBackoff) {
 			return notWritten
-		case errors.Is(err, inbox.ErrNotWritten):
-			if attempt == settings.InboxRetries || !waitInboxBackoff(ctx, deadline, settings.InboxBackoff) {
-				return notWritten
-			}
-		default:
-			return uncertain
 		}
 	}
 	return notWritten
@@ -93,8 +60,4 @@ func waitInboxBackoff(ctx context.Context, deadline time.Time, backoff time.Dura
 	case <-ctx.Done():
 		return false
 	}
-}
-
-func (d *delivery) logInboxError(event string, target agentView) {
-	d.logger().Error(event, "target", target.Name)
 }

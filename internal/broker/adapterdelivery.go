@@ -40,7 +40,7 @@ func (h adapterHandoff) Hand(ctx context.Context, sig, text, msgID string, durat
 	}
 	h.broker.mu.Lock()
 	a, ok := h.broker.agents[h.id]
-	if !ok || a.kind != agentKindAdapter || a.caller.UID != h.uid {
+	if !ok || a.caller.UID != h.uid {
 		h.broker.mu.Unlock()
 		return handGone
 	}

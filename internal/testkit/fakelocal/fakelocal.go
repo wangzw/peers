@@ -1,8 +1,8 @@
 // Package fakelocal provides a scriptable fake of the Broker's Local gRPC
 // service for tests. A Server listens on a Unix socket, answers each RPC from a
 // Handlers value, records every unary request and the first frame of each
-// Register and RegisterAgent stream, and gives the test control of each
-// Register and RegisterAgent stream.
+// RegisterAgent stream, and gives the test control of each RegisterAgent
+// stream.
 package fakelocal
 
 import (
@@ -114,8 +114,7 @@ func AdminHandlers() Handlers {
 }
 
 // Call is one recorded request, either a unary request or the first frame of a
-// Register stream (Method "Register") or a RegisterAgent stream (Method
-// "RegisterAgent"), in arrival order.
+// RegisterAgent stream (Method "RegisterAgent"), in arrival order.
 type Call struct {
 	// Method is the RPC name.
 	Method string
@@ -131,8 +130,6 @@ type Server struct {
 
 	mu           sync.Mutex
 	calls        []Call
-	ready        []*RegisterConn
-	streams      map[*RegisterConn]struct{}
 	agentReady   []*AgentConn
 	agentStreams map[*AgentConn]struct{}
 	connIDs      *connIDStats
@@ -152,7 +149,6 @@ func Start(t testing.TB, path string, h Handlers) *Server {
 		t:            t,
 		path:         path,
 		handlers:     h,
-		streams:      make(map[*RegisterConn]struct{}),
 		agentStreams: make(map[*AgentConn]struct{}),
 		notify:       make(chan struct{}, 1),
 	}
@@ -177,7 +173,6 @@ func (s *Server) start() {
 	s.gs = gs
 	s.closed = make(chan struct{})
 	s.stopped = false
-	s.ready = nil
 	s.mu.Unlock()
 
 	go func() { _ = gs.Serve(lis) }()
@@ -186,9 +181,9 @@ func (s *Server) start() {
 // Path returns the socket path the server listens on.
 func (s *Server) Path() string { return s.path }
 
-// Stop closes the listener, ends every open Register and RegisterAgent stream
-// with codes.Unavailable, stops the gRPC server and removes the socket file. It
-// is idempotent.
+// Stop closes the listener, ends every open RegisterAgent stream with
+// codes.Unavailable, stops the gRPC server and removes the socket file. It is
+// idempotent.
 func (s *Server) Stop() { s.stop() }
 
 func (s *Server) stop() {
@@ -199,29 +194,20 @@ func (s *Server) stop() {
 	}
 	s.stopped = true
 	lis, gs := s.lis, s.gs
-	streams := make([]*RegisterConn, 0, len(s.streams))
-	for c := range s.streams {
-		streams = append(streams, c)
-	}
 	agents := make([]*AgentConn, 0, len(s.agentStreams))
 	for c := range s.agentStreams {
 		agents = append(agents, c)
 	}
 	close(s.closed)
-	s.ready = nil
 	s.agentReady = nil
 	s.mu.Unlock()
 
 	if lis != nil {
 		_ = lis.Close()
 	}
-	for _, c := range streams {
-		c.End()
-	}
 	for _, c := range agents {
 		c.End()
 	}
-	s.regWG.Wait()
 	if gs != nil {
 		gs.Stop()
 	}
@@ -235,33 +221,8 @@ func (s *Server) Restart() {
 	s.start()
 }
 
-// NextRegister waits for the next Register stream whose first frame has
-// arrived.
-func (s *Server) NextRegister(ctx context.Context) (*RegisterConn, error) {
-	for {
-		s.mu.Lock()
-		if len(s.ready) > 0 {
-			c := s.ready[0]
-			s.ready = s.ready[1:]
-			s.mu.Unlock()
-			return c, nil
-		}
-		closed := s.closed
-		notify := s.notify
-		s.mu.Unlock()
-
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-closed:
-			return nil, status.Error(codes.Unavailable, "fakelocal: server stopped")
-		case <-notify:
-		}
-	}
-}
-
-// Calls returns every unary request and the first frame of each Register and
-// RegisterAgent stream received so far, in arrival order.
+// Calls returns every unary request and the first frame of each RegisterAgent
+// stream received so far, in arrival order.
 func (s *Server) Calls() []Call {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -283,64 +244,6 @@ func (s *Server) signal() {
 	}
 }
 
-// RegisterConn is one open Register stream, controlled by the test.
-type RegisterConn struct {
-	// First is the first RegisterRequest the client sent on this stream, as
-	// received by the server.
-	First *localpb.RegisterRequest
-
-	s      *Server
-	stream localpb.Local_RegisterServer
-	done   chan struct{}
-	end    chan struct{}
-	endOne sync.Once
-	sendMu sync.Mutex
-}
-
-// Send writes one response on the stream.
-func (c *RegisterConn) Send(r *localpb.RegisterResponse) error {
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
-	select {
-	case <-c.done:
-		return status.Error(codes.Unavailable, "fakelocal: register stream ended")
-	default:
-	}
-	return c.stream.Send(r)
-}
-
-// Complete sends a registration_complete event.
-func (c *RegisterConn) Complete(agentID, address string, autoJoin bool) error {
-	return c.Send(&localpb.RegisterResponse{
-		Event: &localpb.RegisterResponse_RegistrationComplete{
-			RegistrationComplete: &localpb.RegistrationComplete{
-				AgentId:      agentID,
-				AgentAddress: address,
-				AutoJoin:     autoJoin,
-			},
-		},
-	})
-}
-
-// NotRegistered sends a not_registered event carrying reason.
-func (c *RegisterConn) NotRegistered(r localpb.NotRegisteredReason) error {
-	return c.Send(&localpb.RegisterResponse{
-		Event: &localpb.RegisterResponse_NotRegistered{
-			NotRegistered: &localpb.RegistrationProblem{Reason: r},
-		},
-	})
-}
-
-// End makes the server end the stream with codes.Unavailable. It is safe to
-// call more than once.
-func (c *RegisterConn) End() {
-	c.endOne.Do(func() { close(c.end) })
-}
-
-// Done is closed when the stream ends for any reason, the client ending it
-// included.
-func (c *RegisterConn) Done() <-chan struct{} { return c.done }
-
 // ErrorStatus builds a gRPC status error with code carrying exactly one
 // ErrorDetail.
 func ErrorStatus(code codes.Code, detail *localpb.ErrorDetail) error {
@@ -359,91 +262,6 @@ type service struct {
 
 func unimplemented(method string) error {
 	return status.Errorf(codes.Unimplemented, "fakelocal: %s not implemented", method)
-}
-
-func (svc *service) Register(stream localpb.Local_RegisterServer) error {
-	s := svc.s
-
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return status.Error(codes.Unavailable, "fakelocal: server stopped")
-	}
-	s.regWG.Add(1)
-	c := &RegisterConn{
-		s:      s,
-		stream: stream,
-		done:   make(chan struct{}),
-		end:    make(chan struct{}),
-	}
-	s.streams[c] = struct{}{}
-	s.mu.Unlock()
-
-	defer func() {
-		s.mu.Lock()
-		delete(s.streams, c)
-		s.mu.Unlock()
-		// Wait for an in-flight Send before closing Done. Send holds sendMu for
-		// the whole write, and grpc-go forbids using a server stream after its
-		// handler has returned.
-		c.sendMu.Lock()
-		close(c.done)
-		c.sendMu.Unlock()
-		s.regWG.Done()
-	}()
-
-	type recvResult struct {
-		req *localpb.RegisterRequest
-		err error
-	}
-	first := make(chan recvResult, 1)
-	go func() {
-		req, err := stream.Recv()
-		first <- recvResult{req: req, err: err}
-	}()
-
-	select {
-	case <-c.end:
-		return status.Error(codes.Unavailable, "fakelocal: server ended the register stream")
-	case <-stream.Context().Done():
-		return status.Error(codes.Unavailable, "fakelocal: client ended the register stream")
-	case r := <-first:
-		if r.err != nil {
-			return nil
-		}
-		c.First = r.req
-		s.record("Register", r.req)
-	}
-
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return status.Error(codes.Unavailable, "fakelocal: server stopped")
-	}
-	s.ready = append(s.ready, c)
-	s.mu.Unlock()
-	s.signal()
-
-	// The Broker accepts only the first frame; every later frame is read and
-	// discarded until the stream ends.
-	drained := make(chan struct{}, 1)
-	go func() {
-		for {
-			if _, err := stream.Recv(); err != nil {
-				drained <- struct{}{}
-				return
-			}
-		}
-	}()
-
-	select {
-	case <-c.end:
-		return status.Error(codes.Unavailable, "fakelocal: server ended the register stream")
-	case <-stream.Context().Done():
-		return status.Error(codes.Unavailable, "fakelocal: client ended the register stream")
-	case <-drained:
-		return nil
-	}
 }
 
 func (svc *service) Hello(ctx context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {

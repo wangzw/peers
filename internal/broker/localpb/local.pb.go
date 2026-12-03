@@ -137,10 +137,7 @@ const (
 	// Broker runs degraded with diagnostics only; detail repeats
 	// StatusResponse.degraded.reason and the stream stays open.
 	NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED NotRegisteredReason = 5
-	// NOT_REGISTERED_REASON_ACCOUNT_HELPER_FAILED answers a registration when the
-	// account's helper process could not start, including an account lookup
-	// failure, or stopped answering; it is distinct from a missing session
-	// record, the stream stays open and the Broker retries.
+	// NOT_REGISTERED_REASON_ACCOUNT_HELPER_FAILED is no longer sent.
 	NotRegisteredReason_NOT_REGISTERED_REASON_ACCOUNT_HELPER_FAILED NotRegisteredReason = 6
 )
 
@@ -755,7 +752,6 @@ func (x *HelloResponse) GetLevel() ServiceLevel {
 type RegisterRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	InboxSocketPath string                 `protobuf:"bytes,1,opt,name=inbox_socket_path,json=inboxSocketPath,proto3" json:"inbox_socket_path,omitempty"`
-	ClaudeConfigDir string                 `protobuf:"bytes,2,opt,name=claude_config_dir,json=claudeConfigDir,proto3" json:"claude_config_dir,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -793,13 +789,6 @@ func (*RegisterRequest) Descriptor() ([]byte, []int) {
 func (x *RegisterRequest) GetInboxSocketPath() string {
 	if x != nil {
 		return x.InboxSocketPath
-	}
-	return ""
-}
-
-func (x *RegisterRequest) GetClaudeConfigDir() string {
-	if x != nil {
-		return x.ClaudeConfigDir
 	}
 	return ""
 }
@@ -4047,10 +4036,9 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\"w\n" +
 	"\rHelloResponse\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12;\n" +
-	"\x05level\x18\x02 \x01(\x0e2%.internal.broker.localpb.ServiceLevelR\x05level\"i\n" +
+	"\x05level\x18\x02 \x01(\x0e2%.internal.broker.localpb.ServiceLevelR\x05level\"V\n" +
 	"\x0fRegisterRequest\x12*\n" +
-	"\x11inbox_socket_path\x18\x01 \x01(\tR\x0finboxSocketPath\x12*\n" +
-	"\x11claude_config_dir\x18\x02 \x01(\tR\x0fclaudeConfigDir\"\xab\x02\n" +
+	"\x11inbox_socket_path\x18\x01 \x01(\tR\x0finboxSocketPathJ\x04\b\x02\x10\x03R\x11claude_config_dir\"\xab\x02\n" +
 	"\x10RegisterResponse\x12d\n" +
 	"\x15registration_complete\x18\x01 \x01(\v2-.internal.broker.localpb.RegistrationCompleteH\x00R\x14registrationComplete\x12U\n" +
 	"\x0enot_registered\x18\x02 \x01(\v2,.internal.broker.localpb.RegistrationProblemH\x00R\rnotRegistered\x12Q\n" +

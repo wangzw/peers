@@ -177,8 +177,8 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 	deadline := start.Add(budget)
 
 	name := trimAlias(cands[idx].Address)
-	target, err := d.deps.Agents.Reread(cands[idx].ID)
-	if err != nil {
+	target, ok := d.deps.Agents.Lookup(cands[idx].ID)
+	if !ok {
 		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name))
 	}
 

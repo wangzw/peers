@@ -381,11 +381,6 @@ func waitForReg(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	return socktest.Dir(t)
-}
-
 func mustAgentID(t *testing.T, socketPath string) AgentID {
 	t.Helper()
 	id, _, err := AgentIDFor(socketPath)
@@ -407,16 +402,6 @@ func (tb *testBroker) lockedAgentCount() int {
 	tb.b.mu.Lock()
 	defer tb.b.mu.Unlock()
 	return len(tb.b.agents)
-}
-
-func (tb *testBroker) lockedConnCount(id AgentID) int {
-	tb.b.mu.Lock()
-	defer tb.b.mu.Unlock()
-	a, ok := tb.b.agents[id]
-	if !ok {
-		return 0
-	}
-	return len(a.conns)
 }
 
 func drainNotify(ch chan struct{}) {
@@ -593,12 +578,12 @@ func assertOverflowLog(t *testing.T, tb *testBroker, id AgentID) {
 	t.Helper()
 	var overflow map[string]any
 	for _, rec := range tb.logLines(t) {
-		if rec["event"] == overflowEventName {
+		if rec["event"] == EvRegisterEventsOverflow {
 			overflow = rec
 		}
 	}
 	if overflow == nil {
-		t.Fatalf("no %s record in the runtime log", overflowEventName)
+		t.Fatalf("no %s record in the runtime log", EvRegisterEventsOverflow)
 	}
 	if got := overflow["uid"]; got != float64(os.Geteuid()) {
 		t.Fatalf("log uid = %v, want %d", got, os.Geteuid())

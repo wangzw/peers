@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -16,7 +15,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 func listCall(t *testing.T, client localpb.LocalClient, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
@@ -33,12 +31,6 @@ func mustListAgents(t *testing.T, tb *testBroker, req *localpb.ListAgentsRequest
 		t.Fatalf("ListAgents(%v): %v", req, err)
 	}
 	return resp
-}
-
-func registerListAgent(t *testing.T, tb *testBroker, fake *fakesession.Fake) AgentID {
-	t.Helper()
-	rs := startRegistration(t, tb, fake)
-	return AgentID(rs.complete(eventTimeout).GetAgentId())
 }
 
 func joinListTopics(t *testing.T, tb *testBroker, id AgentID, names ...string) {
@@ -81,21 +73,6 @@ func TestListAgentsIncludesSelf(t *testing.T) {
 	}
 	if got := listAddresses(resp); len(got) != 0 {
 		t.Fatalf("agents = %v, want none besides the caller", got)
-	}
-}
-
-// TestUnregisteredSessionNotListed checks that a session with a registry record
-// but no registration connection is not listed.
-func TestUnregisteredSessionNotListed(t *testing.T) {
-	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "api-worker"}))
-	joinListTopics(t, tb, self, "t1")
-
-	_ = fakesession.New(t, fakesession.Options{Name: "ghost"})
-
-	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
-	if got := listAddresses(resp); len(got) != 0 {
-		t.Fatalf("agents = %v, want the unregistered ghost to be absent", got)
 	}
 }
 
@@ -253,9 +230,6 @@ func TestListAgentsRemote(t *testing.T) {
 func TestListAgentsEntriesCarryAccount(t *testing.T) {
 	tb := newTestBroker(t)
 	b := tb.b
-	// The fixture inserts agents directly, so the session reread would revoke
-	// them; keep it from touching the table.
-	setRefreshOne(b, func(*agent) {})
 
 	caller := testAgentID("cccccc1")
 	owner := testAgentID("aaaaaa1")
@@ -405,47 +379,6 @@ func TestListAgentsStatus(t *testing.T) {
 		if got := listEntryByAddress(t, resp, w.address).GetStatus(); got != w.status {
 			t.Fatalf("%s status = %v, want %v", w.address, got, w.status)
 		}
-	}
-}
-
-// TestListAgentsRereadsBeforeListing checks that a rename made during the reread
-// shows in the same listing.
-func TestListAgentsRereadsBeforeListing(t *testing.T) {
-	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
-	peer := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "bravo"}))
-	joinListTopics(t, tb, self, "t1")
-	joinListTopics(t, tb, peer, "t1")
-
-	var mu sync.Mutex
-	var order []AgentID
-	setRefreshOne(tb.b, func(a *agent) {
-		mu.Lock()
-		order = append(order, a.id)
-		mu.Unlock()
-		if a.id != peer {
-			return
-		}
-		tb.b.mu.Lock()
-		if ag, ok := tb.b.agents[peer]; ok {
-			ag.name = "renamed"
-		}
-		tb.b.mu.Unlock()
-	})
-
-	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
-
-	mu.Lock()
-	got := append([]AgentID(nil), order...)
-	mu.Unlock()
-	if len(got) < 2 || got[0] != self {
-		t.Fatalf("reread order = %v, want the caller %s first", got, self)
-	}
-	if !slices.Contains(got, peer) {
-		t.Fatalf("reread order = %v, want it to include %s", got, peer)
-	}
-	if got := listAddresses(resp); !slices.Equal(got, []string{"renamed@hostA"}) {
-		t.Fatalf("agents = %v, want the renamed address", got)
 	}
 }
 
@@ -625,8 +558,7 @@ func TestListAgentsLongNameAddressCarriesFullRef(t *testing.T) {
 	}
 }
 
-// TestListAgentsNotRegistered checks that an unknown caller and a caller revoked
-// during the reread both get not_registered.
+// TestListAgentsNotRegistered checks that an unknown caller gets not_registered.
 func TestListAgentsNotRegistered(t *testing.T) {
 	t.Run("unknown agent", func(t *testing.T) {
 		tb := newTestBroker(t)
@@ -636,28 +568,6 @@ func TestListAgentsNotRegistered(t *testing.T) {
 		if st.Code() != codes.FailedPrecondition {
 			t.Fatalf("gRPC code = %v, want FailedPrecondition", st.Code())
 		}
-	})
-
-	t.Run("caller revoked during reread", func(t *testing.T) {
-		tb := newTestBroker(t)
-		self := registerAgentAs(t, tb, nil, "caller").id
-
-		setRefreshOne(tb.b, func(a *agent) {
-			if a.id != self {
-				return
-			}
-			tb.b.mu.Lock()
-			ag, ok := tb.b.agents[self]
-			if !ok {
-				tb.b.mu.Unlock()
-				return
-			}
-			stops := tb.b.unregisterLocked(ag)
-			tb.b.unlockAndNotify(stops)
-		})
-
-		_, err := listCall(t, tb.client, &localpb.ListAgentsRequest{AgentId: string(self)})
-		wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	})
 }
 

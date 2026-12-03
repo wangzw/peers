@@ -2,7 +2,6 @@ package broker
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"sort"
 	"sync"
@@ -414,60 +413,6 @@ func copyValue(v config.Value) config.Value {
 		v.Strings = append([]string(nil), v.Strings...)
 	}
 	return v
-}
-
-type fakeSessions struct {
-	mu           sync.Mutex
-	acquiredUIDs []uint32
-	releases     int
-
-	noWatch    bool
-	acquireErr error
-}
-
-var _ SessionRouter = (*fakeSessions)(nil)
-
-func (f *fakeSessions) Acquire(ctx context.Context, uid uint32) (SessionBackend, func(), error) {
-	f.mu.Lock()
-	f.acquiredUIDs = append(f.acquiredUIDs, uid)
-	err := f.acquireErr
-	noWatch := f.noWatch
-	f.mu.Unlock()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	base, _, err := UserRouter().Acquire(ctx, uid)
-	if err != nil {
-		return nil, nil, err
-	}
-	if noWatch {
-		base = noWatchBackend{SessionBackend: base}
-	}
-	release := func() {
-		f.mu.Lock()
-		f.releases++
-		f.mu.Unlock()
-	}
-	return base, release, nil
-}
-
-func (f *fakeSessions) AcquiredUIDs() []uint32 {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]uint32(nil), f.acquiredUIDs...)
-}
-
-func (f *fakeSessions) ReleaseCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.releases
-}
-
-type noWatchBackend struct{ SessionBackend }
-
-func (noWatchBackend) Watch(context.Context, string, func(int)) (func(), error) {
-	return func() {}, nil
 }
 
 type topicCall struct {

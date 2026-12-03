@@ -4,21 +4,13 @@ import (
 	"context"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/peer"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
-
-func setRefreshOne(b *Broker, fn func(a *agent)) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.refreshOne = fn
-}
 
 func testAgentID(prefix string) AgentID {
 	if len(prefix) > 64 {
@@ -27,23 +19,23 @@ func testAgentID(prefix string) AgentID {
 	return AgentID(prefix + strings.Repeat("0", 64-len(prefix)))
 }
 
-func queueLen(q *eventQueue) int {
+func queueLen(q *agentDownQueue) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return len(q.items)
 }
 
-func addTestAgent(b *Broker, id AgentID) *regConn {
-	c := &regConn{out: newEventQueue()}
-	b.agents[id] = &agent{
-		id:       id,
-		name:     "worker",
-		status:   "idle",
-		public:   make(map[string]string),
-		conns:    map[*regConn]struct{}{c: {}},
-		watching: false,
+func addTestAgent(b *Broker, id AgentID) *adapterReg {
+	c := &adapterReg{id: id, out: newAgentDownQueue()}
+	a := &agent{
+		id:     id,
+		name:   "worker",
+		status: "idle",
+		public: make(map[string]string),
 	}
-	c.agent = b.agents[id]
+	a.regs = append(a.regs, c)
+	c.agent = a
+	b.agents[id] = a
 	return c
 }
 
@@ -228,39 +220,6 @@ func TestAgentForChecksAccount(t *testing.T) {
 	}
 	if _, err := tb.b.agentFor(self, string(testAgentID("dddddd0"))); errorCode(err) != localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED {
 		t.Fatalf("agentFor for an unknown id = %v, want not_registered", err)
-	}
-}
-
-// TestRefreshAgentsCallsHookInOrder checks that refreshAgents rereads the
-// requested agents in order and skips unknown IDs.
-func TestRefreshAgentsCallsHookInOrder(t *testing.T) {
-	tb := newTestBroker(t)
-	var ids []AgentID
-	for _, name := range []string{"a", "b", "c"} {
-		fake := fakesession.New(t, fakesession.Options{Name: name})
-		stream := startRegistration(t, tb, fake)
-		stream.complete(eventTimeout)
-		ids = append(ids, mustAgentID(t, fake.SocketPath()))
-	}
-
-	var mu sync.Mutex
-	var order []AgentID
-	setRefreshOne(tb.b, func(a *agent) {
-		// Taking Broker.mu here must not deadlock: the hook runs outside it.
-		_ = tb.b.allAgents()
-		mu.Lock()
-		order = append(order, a.id)
-		mu.Unlock()
-	})
-
-	unknown := testAgentID("eeeeee0")
-	tb.b.refreshAgents([]AgentID{ids[2], unknown, ids[0]})
-
-	mu.Lock()
-	got := append([]AgentID(nil), order...)
-	mu.Unlock()
-	if len(got) != 2 || got[0] != ids[2] || got[1] != ids[0] {
-		t.Fatalf("refresh order = %v, want [%s %s]", got, ids[2], ids[0])
 	}
 }
 

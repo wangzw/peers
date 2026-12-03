@@ -166,65 +166,6 @@ func TestDegradedServiceRefusesOtherCalls(t *testing.T) {
 	}
 }
 
-// TestDegradedServiceRegisterKeepsStreamOpen checks that a registration gets
-// not_registered/broker_degraded and the stream stays open.
-func TestDegradedServiceRegisterKeepsStreamOpen(t *testing.T) {
-	state := &localpb.DegradedState{
-		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
-		Reason: "cannot read peers.json",
-	}
-	path, _, _ := startTestDegradedService(t, state, "", false)
-	client, _ := degradedClient(t, path)
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-
-	stream, err := client.Register(ctx)
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if err := stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"}); err != nil {
-		t.Fatalf("Register send: %v", err)
-	}
-	resp, err := stream.Recv()
-	if err != nil {
-		t.Fatalf("Register recv: %v", err)
-	}
-	problem := resp.GetNotRegistered()
-	if problem == nil {
-		t.Fatalf("Register response = %+v, want not_registered", resp)
-	}
-	if problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED {
-		t.Errorf("reason = %v, want broker_degraded", problem.GetReason())
-	}
-	if problem.GetDetail() != state.Reason {
-		t.Errorf("detail = %q, want %q", problem.GetDetail(), state.Reason)
-	}
-
-	// A second frame must not fail and the next receive keeps waiting.
-	if err := stream.Send(&localpb.RegisterRequest{}); err != nil {
-		t.Fatalf("Register second send: %v", err)
-	}
-	recvDone := make(chan error, 1)
-	go func() {
-		_, err := stream.Recv()
-		recvDone <- err
-	}()
-	// The window is the assertion: a premature return fails, a slow run does
-	// not.
-	select {
-	case err := <-recvDone:
-		t.Fatalf("Register second recv returned %v, want the stream to stay open", err)
-	case <-time.After(300 * time.Millisecond):
-	}
-	_ = stream.CloseSend()
-	select {
-	case err := <-recvDone:
-		_ = err
-	case <-time.After(eventTimeout):
-		t.Fatal("Register stream did not end after CloseSend")
-	}
-}
-
 // TestDegradedServiceRegisterAgentKeepsStreamOpen checks that an adapter
 // registration gets not_registered/broker_degraded, that later frames are
 // ignored and that the stream stays open.
@@ -404,38 +345,28 @@ func TestDegradedServiceStopLeavesListenerOpen(t *testing.T) {
 	}
 }
 
-// TestDegradedServiceReportsBrokerDegradedForEveryStream checks that every
-// degraded Register stream of one account gets not_registered with
-// broker_degraded and stays open.
-func TestDegradedServiceReportsBrokerDegradedForEveryStream(t *testing.T) {
+// TestDegradedServiceRefusesEveryRegisterStream checks that every Register
+// stream of one account on a diagnostics-only service ends at once with the
+// version_mismatch refusal.
+func TestDegradedServiceRefusesEveryRegisterStream(t *testing.T) {
 	state := &localpb.DegradedState{
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 		Reason: "degraded",
 	}
 	path, _, _ := startTestDegradedService(t, state, "", false)
 	client, _ := degradedClient(t, path)
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
 
 	for i := 0; i < 3; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 		stream, err := client.Register(ctx)
 		if err != nil {
+			cancel()
 			t.Fatalf("registration %d: %v", i+1, err)
 		}
-		if err := stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"}); err != nil {
-			t.Fatalf("registration %d send: %v", i+1, err)
-		}
-		resp, err := stream.Recv()
-		if err != nil {
-			t.Fatalf("registration %d recv: %v", i+1, err)
-		}
-		problem := resp.GetNotRegistered()
-		if problem == nil {
-			t.Fatalf("registration %d event = %v, want not_registered", i+1, resp)
-		}
-		if problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED {
-			t.Fatalf("registration %d reason = %v, want broker_degraded", i+1, problem.GetReason())
-		}
+		_ = stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"})
+		_, err = stream.Recv()
+		cancel()
+		assertRegisterRefusal(t, err)
 	}
 }
 
