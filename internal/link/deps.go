@@ -21,9 +21,10 @@ type Peers interface {
 	Peers() []pairing.Peer
 	// Role returns this side's role for fp, or RoleUnknown when fp is not a peer.
 	Role(fp pairing.Fingerprint) pairing.Role
-	// EffectiveAlias returns the alias used to address fp, or an empty string
-	// when fp is not a peer.
-	EffectiveAlias(fp pairing.Fingerprint) string
+	// Alias returns the alias fp reports for itself, or its rendered
+	// fingerprint prefix when that alias is empty; ok is false when fp is not a
+	// peer.
+	Alias(fp pairing.Fingerprint) (string, bool)
 	// Candidates returns the candidate addresses of a dialer peer in dial order
 	// and its last connected address.
 	Candidates(fp pairing.Fingerprint) (addresses []string, last string)

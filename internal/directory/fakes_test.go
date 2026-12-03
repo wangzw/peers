@@ -685,17 +685,17 @@ func (p *fakePeers) Peers() []pairing.Peer {
 	return out
 }
 
-func (p *fakePeers) EffectiveAlias(fp Fingerprint) string {
+func (p *fakePeers) Alias(fp Fingerprint) (string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	peer, ok := p.peers[fp]
 	if !ok {
-		return ""
+		return "", false
 	}
-	if peer.LocalAlias != "" {
-		return peer.LocalAlias
+	if peer.Alias != "" {
+		return peer.Alias, true
 	}
-	return peer.Alias
+	return fp.String()[:12], true
 }
 
 // fakeSettings is a mutable Settings. The zero value uses the config defaults

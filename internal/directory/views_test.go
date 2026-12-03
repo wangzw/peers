@@ -333,7 +333,6 @@ func TestPublicTopicsPrefersSelfAndPeerDescriptions(t *testing.T) {
 	peers.Add(pairing.Peer{
 		Fingerprint: fpPeer,
 		Alias:       "peer-alias",
-		LocalAlias:  "peer-local",
 		Role:        pairing.RoleAcceptor,
 	})
 
@@ -348,7 +347,7 @@ func TestPublicTopicsPrefersSelfAndPeerDescriptions(t *testing.T) {
 	want := []PublicTopic{
 		{Name: "local-name", Description: "A", Publisher: self, PublisherAlias: "", Declarers: 2},
 		{Name: "other-name", Description: "S", Publisher: fpOther, PublisherAlias: "other-card", Declarers: 2},
-		{Name: "peer-name", Description: "P", Publisher: fpPeer, PublisherAlias: "peer-local", Declarers: 2},
+		{Name: "peer-name", Description: "P", Publisher: fpPeer, PublisherAlias: "peer-alias", Declarers: 2},
 	}
 	if got := d.PublicTopics(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("PublicTopics() = %v, want %v", got, want)
@@ -530,8 +529,9 @@ func TestCardsByAddressTrailingDot(t *testing.T) {
 	}
 }
 
-// TestCardsByAddressFallsBackToCardAlias checks that a peer publisher whose effective alias is empty keeps the alias on its card.
-func TestCardsByAddressFallsBackToCardAlias(t *testing.T) {
+// TestCardsByAddressPeerEmptyAliasUsesPrefix checks that a peer publisher
+// reporting no alias is named under its fingerprint prefix, not its card alias.
+func TestCardsByAddressPeerEmptyAliasUsesPrefix(t *testing.T) {
 	now := dirTestNow()
 	d, peers, _, _ := newViewDirectory(t, 1, now)
 	addr := "198.51.100.23:17443"
@@ -540,13 +540,13 @@ func TestCardsByAddressFallsBackToCardAlias(t *testing.T) {
 	peers.Add(pairing.Peer{Fingerprint: fp, Role: pairing.RoleAcceptor})
 	viewCard(t, d, 2, "card-alias", 1, now.Add(recordTTL), advAddr("direct", addr))
 
-	want := []pairing.CardRef{{Fingerprint: fp, Alias: "card-alias"}}
+	want := []pairing.CardRef{{Fingerprint: fp, Alias: fp.String()[:12]}}
 	if got := d.CardsByAddress(addr); !reflect.DeepEqual(got, want) {
-		t.Fatalf("CardsByAddress(%q) = %v, want the card alias %v", addr, got, want)
+		t.Fatalf("CardsByAddress(%q) = %v, want the fingerprint prefix %v", addr, got, want)
 	}
 }
 
-// TestCardsByAddressAlias checks that a peer publisher carries its effective alias and a non-peer the alias on its card.
+// TestCardsByAddressAlias checks that a peer publisher carries its reported alias and a non-peer the alias on its card.
 func TestCardsByAddressAlias(t *testing.T) {
 	now := dirTestNow()
 	d, peers, _, _ := newViewDirectory(t, 1, now)
@@ -556,19 +556,62 @@ func TestCardsByAddressAlias(t *testing.T) {
 	fpPeer := newTestIdentity(3).Fingerprint()
 	fpCard := newTestIdentity(4).Fingerprint()
 
-	peers.Add(pairing.Peer{Fingerprint: fpLocal, Alias: "peer", LocalAlias: "local", Role: pairing.RoleAcceptor})
+	peers.Add(pairing.Peer{Fingerprint: fpLocal, Alias: "peer", Role: pairing.RoleAcceptor})
 	peers.Add(pairing.Peer{Fingerprint: fpPeer, Alias: "peer-own", Role: pairing.RoleAcceptor})
 	viewCard(t, d, 2, "card-local", 1, expires, advAddr("direct", addr))
 	viewCard(t, d, 3, "card-peer", 1, expires, advAddr("direct", addr))
 	viewCard(t, d, 4, "card-only", 1, expires, advAddr("direct", addr))
 
 	want := cardRefsAscending(
-		pairing.CardRef{Fingerprint: fpLocal, Alias: "local"},
+		pairing.CardRef{Fingerprint: fpLocal, Alias: "peer"},
 		pairing.CardRef{Fingerprint: fpPeer, Alias: "peer-own"},
 		pairing.CardRef{Fingerprint: fpCard, Alias: "card-only"},
 	)
 	if got := d.CardsByAddress(addr); !reflect.DeepEqual(got, want) {
 		t.Fatalf("CardsByAddress(%q) = %v, want %v", addr, got, want)
+	}
+}
+
+// TestPeerAliasEqualToNonPeerCardAlias checks that a peer reporting the same
+// alias as a non-peer's card keeps its own alias in KnownBroker, CardRef and
+// PublicTopic, while the non-peer keeps its card alias.
+func TestPeerAliasEqualToNonPeerCardAlias(t *testing.T) {
+	now := dirTestNow()
+	d, peers, _, _ := newViewDirectory(t, 1, now)
+	expires := now.Add(recordTTL)
+	addr := "198.51.100.30:17443"
+	fpPeer := newTestIdentity(2).Fingerprint()
+	fpCard := newTestIdentity(3).Fingerprint()
+
+	// The peer reports "shared"; its own card carries a different alias.
+	peers.Add(pairing.Peer{Fingerprint: fpPeer, Alias: "shared", Role: pairing.RoleAcceptor})
+	viewCard(t, d, 2, "peer-card", 1, expires, advAddr("direct", addr))
+	viewCard(t, d, 3, "shared", 1, expires, advAddr("direct", addr))
+
+	aliases := map[Fingerprint]string{}
+	for _, b := range d.Brokers() {
+		aliases[b.Fingerprint] = b.Alias
+	}
+	if aliases[fpPeer] != "shared" || aliases[fpCard] != "shared" {
+		t.Fatalf("broker aliases = %v, want both shared", aliases)
+	}
+
+	wantRefs := cardRefsAscending(
+		pairing.CardRef{Fingerprint: fpPeer, Alias: "shared"},
+		pairing.CardRef{Fingerprint: fpCard, Alias: "shared"},
+	)
+	if got := d.CardsByAddress(addr); !reflect.DeepEqual(got, wantRefs) {
+		t.Fatalf("CardsByAddress = %v, want %v", got, wantRefs)
+	}
+
+	viewAnnouncement(t, d, 2, "peer-topic", "P", 1, expires)
+	viewAnnouncement(t, d, 3, "card-topic", "C", 1, expires)
+	wantTopics := []PublicTopic{
+		{Name: "card-topic", Description: "C", Publisher: fpCard, PublisherAlias: "shared", Declarers: 1},
+		{Name: "peer-topic", Description: "P", Publisher: fpPeer, PublisherAlias: "shared", Declarers: 1},
+	}
+	if got := d.PublicTopics(); !reflect.DeepEqual(got, wantTopics) {
+		t.Fatalf("PublicTopics = %v, want %v", got, wantTopics)
 	}
 }
 

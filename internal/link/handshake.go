@@ -99,12 +99,13 @@ func (l *Link) rejectUnknown(c *conn, fp Fingerprint) {
 }
 
 func (l *Link) auditPeerRejected(fp Fingerprint) {
+	alias, _ := l.peers.Alias(fp)
 	l.settings.Audit(config.Event{
 		Time:  l.clock.Now(),
 		Event: config.EventRejectedByPeer,
 		Peer: &config.PeerRef{
 			Fingerprint: fp,
-			Alias:       l.peers.EffectiveAlias(fp),
+			Alias:       alias,
 		},
 	})
 	l.logger.Warn("link: peer no longer treats this Broker as a peer",

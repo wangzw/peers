@@ -127,11 +127,12 @@ func (n *notifier) deliver(ev event) {
 		}
 	}
 
+	alias, _ := l.peers.Alias(ev.peer)
 	e := config.Event{
 		Time: l.clock.Now(),
 		Peer: &config.PeerRef{
 			Fingerprint: ev.peer,
-			Alias:       l.peers.EffectiveAlias(ev.peer),
+			Alias:       alias,
 		},
 	}
 	if ev.up {

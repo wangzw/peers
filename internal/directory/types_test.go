@@ -40,7 +40,6 @@ func TestPairingSatisfiesPeerTable(t *testing.T) {
 		Fingerprint:   fp,
 		PublicKey:     []byte{7},
 		Alias:         "peer-alias",
-		LocalAlias:    "local-alias",
 		Role:          pairing.RoleDialer,
 		PairedAt:      time.Unix(0, 0),
 		Candidates:    []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: "host:1"}},

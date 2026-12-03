@@ -46,9 +46,10 @@ func (d *Directory) Brokers() []KnownBroker {
 		card, hasCard := byPublisher[p.Fingerprint]
 		addrs := viewPeerAddresses(p, card, hasCard)
 		phase := d.links.Status(p.Fingerprint).Phase
+		alias, _ := d.peers.Alias(p.Fingerprint)
 		out = append(out, KnownBroker{
 			Fingerprint: p.Fingerprint,
-			Alias:       d.peers.EffectiveAlias(p.Fingerprint),
+			Alias:       alias,
 			Addresses:   addrs,
 			IsPeer:      true,
 			Role:        p.Role,
@@ -153,11 +154,9 @@ func (d *Directory) PublicTopics() []PublicTopic {
 
 	out := make([]PublicTopic, 0, len(byName))
 	for _, m := range byName {
-		alias := ""
+		alias := cardAlias[m.best.publisher]
 		if m.best.isPeer {
-			alias = d.peers.EffectiveAlias(m.best.publisher)
-		} else {
-			alias = cardAlias[m.best.publisher]
+			alias, _ = d.peers.Alias(m.best.publisher)
 		}
 		out = append(out, PublicTopic{
 			Name:           m.best.name,
@@ -182,9 +181,9 @@ func betterTopicDeclaration(a, b viewTopicRecord) bool {
 // advertises address, deduplicated and sorted ascending by fingerprint, or nil
 // when no card matches. Addresses advertised with an unknown kind and the local
 // Broker's own card are ignored, and both sides are compared in canonical form.
-// A ref carries the publisher's effective alias when it is a peer and that
-// alias is non-empty, and the alias on its card otherwise. A publisher chooses
-// its own version, so do not pick a single winner by version.
+// A ref carries the alias Pairing.Alias returns when the publisher is a peer,
+// and the alias on its card otherwise. A publisher chooses its own version, so
+// do not pick a single winner by version.
 func (d *Directory) CardsByAddress(address string) []pairing.CardRef {
 	now := d.now()
 	self := d.viewSelf()
@@ -204,8 +203,8 @@ func (d *Directory) CardsByAddress(address string) []pairing.CardRef {
 			seen[c.publisher] = true
 			alias := c.alias
 			if d.peers.IsPeer(c.publisher) {
-				if effective := d.peers.EffectiveAlias(c.publisher); effective != "" {
-					alias = effective
+				if peerAlias, ok := d.peers.Alias(c.publisher); ok {
+					alias = peerAlias
 				}
 			}
 			out = append(out, pairing.CardRef{Fingerprint: c.publisher, Alias: alias})

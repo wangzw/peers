@@ -25,8 +25,10 @@ type PeerTable interface {
 	IsPeer(fp Fingerprint) bool
 	// Peers returns a copy of all peer entries.
 	Peers() []pairing.Peer
-	// EffectiveAlias returns the alias the local Broker uses for fp.
-	EffectiveAlias(fp Fingerprint) string
+	// Alias returns the alias fp reports for itself, or its rendered
+	// fingerprint prefix when that alias is empty; ok is false when fp is not a
+	// peer.
+	Alias(fp Fingerprint) (string, bool)
 }
 
 // Links carries directory frames over established links, identified by kind

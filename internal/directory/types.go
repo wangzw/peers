@@ -89,8 +89,8 @@ type LinkView struct {
 type KnownBroker struct {
 	// Fingerprint identifies the Broker.
 	Fingerprint Fingerprint
-	// Alias is the effective alias for a peer and the card alias for a
-	// non-peer.
+	// Alias is the alias the peer reports for itself (its fingerprint prefix
+	// when that alias is empty) and the card alias for a non-peer.
 	Alias string
 	// Addresses holds the advertised addresses this version recognizes, all of
 	// kind "direct"; it may be nil or empty.
@@ -117,8 +117,9 @@ type PublicTopic struct {
 	// Publisher is the fingerprint of the Broker whose declaration supplied
 	// Description.
 	Publisher Fingerprint
-	// PublisherAlias is the effective alias of a peer publisher, the alias on
-	// the live card of any other publisher, and empty when neither is known.
+	// PublisherAlias is the alias a peer publisher reports for itself (its
+	// fingerprint prefix when that alias is empty), the alias on the live card
+	// of any other publisher, and empty when neither is known.
 	PublisherAlias string
 	// Declarers is the number of valid declarations of the name.
 	Declarers int

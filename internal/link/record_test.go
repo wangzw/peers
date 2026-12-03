@@ -142,6 +142,7 @@ func waitAudit(t *testing.T, s *linktest.FakeSettings, kind config.EventKind, n 
 func TestInstallNotifiesUpWithSalt(t *testing.T) {
 	h := newRecordHarness(t)
 	peer := Fingerprint{1}
+	h.peers.Add(peer, pairing.RoleDialer, "hostX")
 	c := newRecordConn(t, peer, pairing.RoleDialer)
 	salt := []byte("salt-one")
 
@@ -170,6 +171,9 @@ func TestInstallNotifiesUpWithSalt(t *testing.T) {
 	}
 	if audits[0].Peer == nil || audits[0].Peer.Fingerprint != [32]byte(peer) {
 		t.Fatalf("link_up Peer = %+v", audits[0].Peer)
+	}
+	if audits[0].Peer.Alias != "hostX" {
+		t.Fatalf("link_up Peer.Alias = %q, want the reported alias hostX", audits[0].Peer.Alias)
 	}
 }
 
