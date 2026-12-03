@@ -22,6 +22,23 @@ func TestRedactSecretsRemovesPairingKeysAndSecretAssignments(t *testing.T) {
 	}
 }
 
+// TestRedactSecretsRemovesRelayAPIKeys checks that relay API keys are redacted in configuration dumps and logs and that a shorter prk_ string survives.
+func TestRedactSecretsRemovesRelayAPIKeys(t *testing.T) {
+	key := "prk_" + strings.Repeat("a", 52)
+	short := "prk_" + strings.Repeat("b", 51)
+	text := []byte("api_key: " + key + "\nrelay connected with " + key + "\nnot a key: " + short + "\n")
+	got := string(redactSecrets(text))
+	if strings.Contains(got, key) {
+		t.Errorf("the relay API key survived:\n%s", got)
+	}
+	if !strings.Contains(got, "[redacted-relay-api-key]") {
+		t.Errorf("the relay API key was not replaced with its marker:\n%s", got)
+	}
+	if !strings.Contains(got, short) {
+		t.Errorf("a shorter prk_ string was redacted:\n%s", got)
+	}
+}
+
 // TestLocalBrokerStackIsAGoroutineDump checks that a local node's Broker stack dump carries the goroutine dump.
 func TestLocalBrokerStackIsAGoroutineDump(t *testing.T) {
 	host := NewLocalHost(t, LocalOptions{Name: "stack"})

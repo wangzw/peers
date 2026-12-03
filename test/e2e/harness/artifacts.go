@@ -19,12 +19,17 @@ const artifactsEnv = "E2E_ARTIFACTS"
 // pairingKeyPattern matches a one-time pairing key: four groups of four Crockford Base32 characters.
 var pairingKeyPattern = regexp.MustCompile(`\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}\b`)
 
+// relayAPIKeyPattern matches a relay API key: the prk_ prefix and 52 lowercase
+// letters or digits.
+var relayAPIKeyPattern = regexp.MustCompile(`prk_[0-9a-z]{52}`)
+
 // secretEnvPattern matches a line that assigns a secret-bearing environment variable.
 var secretEnvPattern = regexp.MustCompile(`(?m)^([A-Z0-9_]*(?:KEY|TOKEN|SECRET)[A-Z0-9_]*)=.*$`)
 
 func redactSecrets(data []byte) []byte {
 	text := secretEnvPattern.ReplaceAllString(string(data), "$1=[redacted]")
 	text = pairingKeyPattern.ReplaceAllString(text, "[redacted-pairing-key]")
+	text = relayAPIKeyPattern.ReplaceAllString(text, "[redacted-relay-api-key]")
 	return []byte(text)
 }
 
