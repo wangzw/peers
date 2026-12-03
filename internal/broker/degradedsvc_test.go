@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -334,31 +335,17 @@ func TestDegradedServiceStopEndsConnections(t *testing.T) {
 	if _, err := client.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion}); err != nil {
 		t.Fatalf("Hello before Stop: %v", err)
 	}
-	stream, err := client.Register(ctx)
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if err := stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"}); err != nil {
-		t.Fatalf("Register send: %v", err)
-	}
-	if _, err := stream.Recv(); err != nil {
-		t.Fatalf("Register recv: %v", err)
+	as := startAgentRegistration(t, client, &localpb.Registration{Name: "worker", StableId: "stable-1"})
+	down := as.next(eventTimeout)
+	if down.GetNotRegistered() == nil {
+		t.Fatalf("registration event = %v, want not_registered", down)
 	}
 
 	svc.Stop()
 
-	recvDone := make(chan error, 1)
-	go func() {
-		_, err := stream.Recv()
-		recvDone <- err
-	}()
-	select {
-	case err := <-recvDone:
-		if err == nil {
-			t.Fatal("the Register stream continued after Stop")
-		}
-	case <-time.After(eventTimeout):
-		t.Fatal("the Register stream did not end after Stop")
+	err := as.closeErr(eventTimeout)
+	if err == nil {
+		t.Fatal("the RegisterAgent stream continued after Stop")
 	}
 
 	deadline := time.Now().Add(eventTimeout)
@@ -439,6 +426,34 @@ func TestDegradedServiceReportsBrokerDegradedForEveryStream(t *testing.T) {
 		problem := resp.GetNotRegistered()
 		if problem == nil {
 			t.Fatalf("registration %d event = %v, want not_registered", i+1, resp)
+		}
+		if problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED {
+			t.Fatalf("registration %d reason = %v, want broker_degraded", i+1, problem.GetReason())
+		}
+	}
+}
+
+// TestDegradedServiceDoesNotLimitRegisterAgentStreams checks that the
+// per-account registration limit, which counts Register streams, does not
+// refuse RegisterAgent streams: every degraded stream gets
+// not_registered/broker_degraded and stays open.
+func TestDegradedServiceDoesNotLimitRegisterAgentStreams(t *testing.T) {
+	withLocalLimits(t, maxLocalConnections, maxLocalStreams)
+	state := &localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: "degraded",
+	}
+	path, _, _ := startTestDegradedService(t, state, false)
+	client, _ := degradedClient(t, path)
+
+	for i := 0; i < 3; i++ {
+		as := startAgentRegistration(t, client, &localpb.Registration{
+			Name:     "worker",
+			StableId: fmt.Sprintf("stable-%d", i+1),
+		})
+		problem := as.next(eventTimeout).GetNotRegistered()
+		if problem == nil {
+			t.Fatalf("registration %d: no not_registered event", i+1)
 		}
 		if problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED {
 			t.Fatalf("registration %d reason = %v, want broker_degraded", i+1, problem.GetReason())

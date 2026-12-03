@@ -219,14 +219,12 @@ func TestLocalStreamLimitHoldsExtraStreams(t *testing.T) {
 		t.Fatalf("warm up: %v", err)
 	}
 
-	held := startRegistrationAt(t, tb.client, "", "")
-	if got := held.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("held registration reason = %v, want socket_path_missing", got)
-	}
+	held := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "bot", StableId: "room-1"})
+	held.complete(eventTimeout)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	if _, err := tb.client.Register(ctx); err == nil {
+	if _, err := tb.client.RegisterAgent(ctx); err == nil {
 		t.Fatal("a second concurrent stream opened on a connection limited to one")
 	} else if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("second stream: err = %v (code %v), want it held until the deadline", err, status.Code(err))
@@ -235,7 +233,7 @@ func TestLocalStreamLimitHoldsExtraStreams(t *testing.T) {
 	held.cancel()
 	nextCtx, nextCancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer nextCancel()
-	next, err := tb.client.Register(nextCtx)
+	next, err := tb.client.RegisterAgent(nextCtx)
 	if err != nil {
 		t.Fatalf("a stream after the held one ended: %v", err)
 	}

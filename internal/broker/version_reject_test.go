@@ -13,7 +13,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 func callTestListAgents(t *testing.T, client localpb.LocalClient, agentID ...string) (*localpb.ListAgentsResponse, error) {
@@ -34,23 +33,22 @@ func callTestListBrokers(t *testing.T, client localpb.LocalClient) (*localpb.Lis
 	return client.ListBrokers(ctx, &localpb.ListBrokersRequest{})
 }
 
-// rejectedRegister opens a Register stream and returns the error it receives. It
-// waits for Header before the first Send: a rejected connection answers with a
-// trailers-only version_mismatch, and without the wait the refusal races the
-// Send on some runners.
-func rejectedRegister(t *testing.T, client localpb.LocalClient, f *fakesession.Fake) error {
+// rejectedRegister opens a RegisterAgent stream and returns the error it
+// receives. It waits for Header before the first Send: a rejected connection
+// answers with a trailers-only version_mismatch, and without the wait the
+// refusal races the Send on some runners.
+func rejectedRegister(t *testing.T, client localpb.LocalClient) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	stream, err := client.Register(ctx)
+	stream, err := client.RegisterAgent(ctx)
 	if err != nil {
 		return err
 	}
 	_, _ = stream.Header()
-	if err := stream.Send(&localpb.RegisterRequest{
-		InboxSocketPath: f.SocketPath(),
-		ClaudeConfigDir: f.ConfigDir(),
-	}); err != nil && !errors.Is(err, io.EOF) {
+	if err := stream.Send(&localpb.AgentUp{Event: &localpb.AgentUp_Registration{
+		Registration: &localpb.Registration{Name: "a", StableId: "rejected"},
+	}}); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	_, err = stream.Recv()
@@ -61,7 +59,6 @@ func rejectedRegister(t *testing.T, client localpb.LocalClient, f *fakesession.F
 // other call on that connection fails with version_mismatch.
 func TestRejectedConnStaysRejected(t *testing.T) {
 	tb := newTestBroker(t)
-	f := fakesession.New(t, fakesession.Options{Name: "a"})
 
 	if _, err := callTestHello(t, tb.client, 2); err == nil {
 		t.Fatal("Hello{2} succeeded, want a version mismatch")
@@ -78,7 +75,7 @@ func TestRejectedConnStaysRejected(t *testing.T) {
 	_, err = callTestListBrokers(t, tb.client)
 	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)
 
-	err = rejectedRegister(t, tb.client, f)
+	err = rejectedRegister(t, tb.client)
 	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)
 
 	w := tb.newClient(t)
@@ -86,10 +83,7 @@ func TestRejectedConnStaysRejected(t *testing.T) {
 		t.Fatalf("Hello on another connection: %v", err)
 	}
 	if got := tb.lockedAgentCount(); got != 0 {
-		t.Fatalf("the agent table lists %d agents, want none: the rejected Register must not have registered anything", got)
-	}
-	if uids := tb.sessions.AcquiredUIDs(); len(uids) != 0 {
-		t.Fatalf("the session backend was acquired %d times, want none: the rejected Register must not have reached the handler", len(uids))
+		t.Fatalf("the agent table lists %d agents, want none: the rejected RegisterAgent must not have registered anything", got)
 	}
 }
 
@@ -116,12 +110,11 @@ func TestRejectionCarriesNoBrokerVersionField(t *testing.T) {
 // connections and registered agents unaffected.
 func TestOtherConnectionsUnaffected(t *testing.T) {
 	tb := newTestBroker(t)
-	f := fakesession.New(t, fakesession.Options{Name: "a"})
 
 	y := tb.newClient(t)
-	stream := startRegistrationAt(t, y, f.ConfigDir(), f.SocketPath())
-	stream.complete(eventTimeout)
-	id := mustAgentID(t, f.SocketPath())
+	socket := testInboxSocket(t)
+	a := registerAgentAs(t, tb, y, "a", withInboxSocket(socket))
+	id := a.id
 	before, ok := tb.b.lookupAgent(id)
 	if !ok {
 		t.Fatal("the registered agent is missing before the rejection")
@@ -153,11 +146,11 @@ func TestOtherConnectionsUnaffected(t *testing.T) {
 	if after.Address != before.Address {
 		t.Errorf("agent address = %q, want unchanged %q", after.Address, before.Address)
 	}
-	if got := tb.lockedConnCount(id); got != 1 {
-		t.Errorf("connections of the agent = %d, want 1", got)
+	if got := a.registrationCount(); got != 1 {
+		t.Errorf("registrations of the agent = %d, want 1", got)
 	}
 	select {
-	case err := <-stream.errs:
+	case err := <-a.errs:
 		t.Errorf("the registration stream of the other connection ended: %v", err)
 	default:
 	}
@@ -257,14 +250,13 @@ func TestVersionInterceptorRunsBeforeAccessCheck(t *testing.T) {
 			grpc.ChainStreamInterceptor(accessStream),
 		}
 	})
-	f := fakesession.New(t, fakesession.Options{Name: "a"})
 
 	if _, err := callTestHello(t, tb.client, 2); err == nil {
 		t.Fatal("Hello{2} succeeded, want a version mismatch")
 	}
 	_, err := callTestListAgents(t, tb.client)
 	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)
-	err = rejectedRegister(t, tb.client, f)
+	err = rejectedRegister(t, tb.client)
 	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)
 
 	got := rec.list()
