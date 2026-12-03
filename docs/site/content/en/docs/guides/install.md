@@ -214,7 +214,7 @@ The user installation must not run as root, and on macOS it needs a graphical lo
 peers service run
 ```
 
-A Broker started inside a session exits with code 6. Starting the Broker does not require reconnecting the MCP server. [Run the Broker as a service]({{< relref "run-as-service.md" >}}) covers both service forms and uninstalling it.
+Starting the Broker does not require reconnecting the MCP server. [Run the Broker as a service]({{< relref "run-as-service.md" >}}) covers both service forms and uninstalling it.
 
 ## Build from source
 

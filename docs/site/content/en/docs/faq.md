@@ -39,7 +39,7 @@ No. Brokers connect directly, messages are not relayed, and there is no central 
 
 ## Do I have to start a Broker by hand?
 
-A session never starts a Broker. If the host already has a system Broker you can use, register the MCP server only; the session connects to it. Otherwise, start one yourself: install the user service with `peers service install`, which starts it immediately and starts it at login from then on, or run `peers service run` in a terminal outside Claude Code. The install script already installs and starts the user service, so an installation done with it needs no further step. A Broker started inside a session exits with code 6. See [Run the Broker as a service]({{< relref "guides/run-as-service.md" >}}).
+A session never starts a Broker. If the host already has a system Broker you can use, register the MCP server only; the session connects to it. Otherwise, start one yourself: install the user service with `peers service install`, which starts it immediately and starts it at login from then on, or run `peers service run` in a terminal outside Claude Code. The install script already installs and starts the user service, so an installation done with it needs no further step. See [Run the Broker as a service]({{< relref "guides/run-as-service.md" >}}).
 
 ## What happens when no Broker is running?
 
@@ -123,4 +123,4 @@ Use `peers service status` for this Broker's version, alias, fingerprint, addres
 
 ## Can a headless session receive messages?
 
-A headless session that also skips permission prompts cannot. The message is held first and then dropped because the sender declares no permission category, while the sending side has already returned success. See [known limitations]({{< relref "limitations.md" >}}).
+Yes, when it sets no inbound policy. Each message is written into the session by its own MCP server process, which Claude Code accepts as the session's own child, so a headless session receives it without an approval dialog. A session that sets an inbound policy to `hold` or `refuse` still holds or refuses it. See the [security model]({{< relref "security.md" >}}).

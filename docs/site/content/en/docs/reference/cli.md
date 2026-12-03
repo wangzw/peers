@@ -164,13 +164,13 @@ Requires write permission on the Broker's configuration file. A usage error exit
 peers service run [flags]
 ```
 
-Runs a Broker in the foreground until it receives `SIGINT` or `SIGTERM`. A Broker started inside a session's process tree fails with exit code 6. The service definitions start the Broker this way.
+Runs a Broker in the foreground until it receives `SIGINT` or `SIGTERM`. The service definitions start the Broker this way.
 
 - The command runs the Broker of the level of the account that runs it: root runs the system Broker and every other account its own user Broker. No option selects the level.
 - `--listen <address>` overrides `broker.listen` for this run only. The address uses the same syntax as the configuration key, for example `:17443` or `127.0.0.1:17443`. An empty value is rejected with a usage error; to stop listening, set `broker.listen` to an empty value in the configuration file.
 - `--allow-degraded` keeps the Broker running after certain startup failures instead of exiting. An unavailable listen address, including one rejected by the low-port rule, leaves it serving local sessions in a local-only degraded run; an unavailable data directory or audit log leaves it in a diagnostics-only run. Either way it answers on the local socket and reports the failure. Without the option, a startup failure reports its cause on standard error and exits, and an unavailable listen address exits with code 4. Configuration errors, a `broker.local_socket_group` that does not exist and failures before the account lock exit either way. The service definition always passes the option; a foreground run does not. A local-only run starts listening by itself once the address becomes available or `broker.listen` changes. A diagnostics-only run retries when the configuration file changes and once a minute, and `peers service restart` also works after the fix. Neither recovery restarts the process.
 
-Without `--listen`, the configured `broker.listen` applies. A usage error exits with code 2. A startup failure exits with the code for its cause: 3 when another Broker of this account already runs and holds the account lock, 4 when the listen address is unavailable, 5 when the configuration is invalid, 6 when the Broker starts inside a session's process tree and 8 when the runtime directory is not usable. Any other failure exits with code 1.
+Without `--listen`, the configured `broker.listen` applies. A usage error exits with code 2. A startup failure exits with the code for its cause: 3 when another Broker of this account already runs and holds the account lock, 4 when the listen address is unavailable, 5 when the configuration is invalid and 8 when the runtime directory is not usable. Any other failure exits with code 1.
 
 ## peers service install
 

@@ -214,7 +214,7 @@ peers service install
 peers service run
 ```
 
-在会话里启动的 Broker 会以退出码 6 退出。启动 Broker 之后，会话不必重新连接 MCP 服务。系统级与用户级两种服务形态以及卸载方法见[把 Broker 安装为服务]({{< relref "run-as-service.md" >}})。
+启动 Broker 之后，会话不必重新连接 MCP 服务。系统级与用户级两种服务形态以及卸载方法见[把 Broker 安装为服务]({{< relref "run-as-service.md" >}})。
 
 ## 从源码构建
 

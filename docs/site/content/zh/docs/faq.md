@@ -39,7 +39,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 需要手动启动 Broker 吗？
 
-会话不会自己启动 Broker。主机上已经有你能使用的系统级 Broker 时，只需注册 MCP 服务，会话会连接到它。否则需要自己启动：用 `peers service install` 把它安装为用户级服务，安装完成就会启动，此后随登录启动；另一种做法是在 Claude Code 之外的终端里运行 `peers service run`。安装脚本已经默认安装并启动用户级服务，用它装好之后无需再做这一步。在会话里启动的 Broker 会以退出码 6 退出。见[把 Broker 安装为服务]({{< relref "guides/run-as-service.md" >}})。
+会话不会自己启动 Broker。主机上已经有你能使用的系统级 Broker 时，只需注册 MCP 服务，会话会连接到它。否则需要自己启动：用 `peers service install` 把它安装为用户级服务，安装完成就会启动，此后随登录启动；另一种做法是在 Claude Code 之外的终端里运行 `peers service run`。安装脚本已经默认安装并启动用户级服务，用它装好之后无需再做这一步。见[把 Broker 安装为服务]({{< relref "guides/run-as-service.md" >}})。
 
 ## 没有 Broker 在运行时会怎样？
 
@@ -123,4 +123,4 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 无界面会话能收到消息吗？
 
-以无界面方式运行且跳过权限确认的会话不能。接收方的 Claude Code 先把消息暂扣，随后因发送方没有声明权限类别而丢弃，而发送方那边已经返回成功。见[已知限制]({{< relref "limitations.md" >}})。
+能，只要没有设置入站策略。消息由会话自己的 MCP 服务进程写入会话，Claude Code 把它当作会话的子进程，所以无界面会话无需弹出批准对话框就能收到。会话把入站策略设为 `hold` 或 `refuse` 时，仍然会暂扣或拒绝。见[安全模型]({{< relref "security.md" >}})。

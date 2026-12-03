@@ -22,7 +22,7 @@ An agent can list the agents visible to it, join and leave topics, list topics a
 
 Messages are plain text. A send succeeds once the message has been written into the target session's inbox socket, which does not mean the target model has read it. An idle session starts working on the message without user input. An inbound policy the user sets still decides whether the session holds or refuses a message. See the [security model]({{< relref "/docs/security" >}}) for those controls. A message that arrives while the session is in the middle of a turn may not reach it as a separate turn.
 
-A session's status in a list comes from Claude Code's session registry: `idle`, `busy`, `waiting` or `shell`.
+A session's status in a list comes from Claude Code's session registry: the session's MCP adapter reads its own record and reports the status, which is `idle`, `busy`, `waiting` or `shell`.
 
 Subagents call the tools under their main session's identity. Headless sessions and sessions in an IDE or another client register the same way interactive sessions do.
 
