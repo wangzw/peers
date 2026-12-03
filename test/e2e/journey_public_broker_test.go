@@ -10,19 +10,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
 const journeyBrokerPort = "17443"
 
-func journeyConfig(public bool, noListen bool) string {
+func journeyConfig(public bool, noListen bool, advertiseExtra ...string) string {
 	broker := "broker:"
 	if public {
 		broker += "\n  public: true"
 	}
 	if noListen {
 		broker += "\n  listen: \"\""
+	}
+	if len(advertiseExtra) > 0 {
+		broker += "\n  advertise_extra: [" + strings.Join(advertiseExtra, ", ") + "]"
 	}
 	parts := []string{
 		harness.FastTimers,
@@ -128,8 +132,8 @@ func journeyWaitPeer(t *testing.T, session *harness.Session, alias, role string,
 
 // TestJourneyConnectPublicBroker covers discovering a public Broker from its
 // card, seeing its public topic, pairing, joining the topic, listing its agent
-// and messaging it, plus a fingerprint-mismatch warning and an acceptor that
-// does not listen.
+// and messaging it, plus a pairing refused because the Broker contradicts a
+// held card, and an acceptor that does not listen.
 func TestJourneyConnectPublicBroker(t *testing.T) {
 	t.Run("main", func(t *testing.T) {
 		c := harness.Up(t, harness.TopoFlat(3))
@@ -205,9 +209,6 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		if connected.Fingerprint != discovered.Fingerprint {
 			t.Fatalf("connect_broker fingerprint is %q, want the card's %q", connected.Fingerprint, discovered.Fingerprint)
 		}
-		if len(connected.Warnings) != 0 {
-			t.Fatalf("connect_broker warnings are %v, want none", connected.Warnings)
-		}
 
 		journeyCallOK(t, scout, "join_topic", map[string]any{"name": "infra-help"}, harness.EventTimeout)
 		var target string
@@ -279,10 +280,14 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		}
 	})
 
-	t.Run("fingerprint_mismatch", func(t *testing.T) {
+	t.Run("card_mismatch", func(t *testing.T) {
 		c := harness.Up(t, harness.TopoFlat(3))
 		hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
-		pairStartBroker(t, hostA, journeyConfig(true, false))
+		const advertisedHost = "puba.example"
+		advertisedAddr := net.JoinHostPort(advertisedHost, journeyBrokerPort)
+		c.Root(t, "hostC", "sh", "-c", fmt.Sprintf("echo '%s %s' >> /etc/hosts", c.Addr("hostA", "net"), advertisedHost))
+
+		pairStartBroker(t, hostA, journeyConfig(true, false, advertisedHost))
 		pairStartBroker(t, hostB, journeyConfig(false, false))
 		pairStartBroker(t, hostC, journeyConfig(false, false))
 
@@ -293,8 +298,11 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		defer scout.End(t)
 		pairWaitRegistered(t, scout, "scout")
 
+		// The card must list A's private address as well: the pairing at the end
+		// of this subtest needs it as a precondition.
+		privateAddr := journeyNodeAddr(c, "hostA")
 		var oldFingerprint string
-		harness.EventuallyPoll(t, discBound(2), "C sees A's card before A changes identity", func(deadline time.Time) (bool, string) {
+		harness.EventuallyPoll(t, discBound(2), "C sees A's card listing "+advertisedAddr+" and "+privateAddr, func(deadline time.Time) (bool, string) {
 			out, state := pairListBrokersPoll(t, deadline, scout)
 			if state != "" {
 				return false, state
@@ -303,31 +311,102 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 			if !ok {
 				return false, "hostA.peer is not listed"
 			}
-			oldFingerprint = broker.Fingerprint
-			return true, ""
+			var listedAdvertised, listedPrivate bool
+			for _, address := range broker.Addresses {
+				if address.Kind != "direct" {
+					continue
+				}
+				switch address.Addr {
+				case advertisedAddr:
+					listedAdvertised = true
+				case privateAddr:
+					listedPrivate = true
+				}
+			}
+			if listedAdvertised && listedPrivate {
+				oldFingerprint = broker.Fingerprint
+				return true, ""
+			}
+			return false, fmt.Sprintf("addresses are %v, want %s and %s among them", broker.Addresses, advertisedAddr, privateAddr)
 		})
+		if !pairIsFingerprint(oldFingerprint) {
+			t.Fatalf("A's card fingerprint is %q, want 64 lowercase hex digits", oldFingerprint)
+		}
 
 		hostA.StopBroker(t, syscall.SIGTERM)
 		c.Root(t, "hostA", "rm", "-rf", "/home/peer/.peers")
-		pairStartBroker(t, hostA, journeyConfig(true, false))
+		pairStartBroker(t, hostA, journeyConfig(true, false, advertisedHost))
 
 		operator := pairOperator(t, hostA, journeyWorkspace(t, hostA))
 		defer operator.End(t)
 		key := journeyCreateKey(t, operator)
 
+		// A's link hands a connection to pairing only after a PairRequest, so a
+		// pairing frame that reached A would have left one of these events.
+		since := time.Now()
+		result := scout.Call(t, "connect_broker", map[string]any{"address": advertisedAddr, "key": key.Key})
+		if !result.IsError {
+			t.Fatalf("connect_broker to %s succeeded, want a pairing_rejected error: %s", advertisedAddr, result.Text)
+		}
+		prefix := "Not connected: the Broker at " + advertisedAddr + " presented fingerprint "
+		if !strings.HasPrefix(result.Text, prefix) {
+			t.Fatalf("the error is %q, want it to begin %q", result.Text, prefix)
+		}
+		presented := strings.TrimPrefix(result.Text, prefix)
+		if end := strings.IndexByte(presented, ','); end >= 0 {
+			presented = presented[:end]
+		}
+		if !pairIsFingerprint(presented) {
+			t.Fatalf("the presented fingerprint is %q, want 64 lowercase hex digits", presented)
+		}
+		if presented == oldFingerprint {
+			t.Fatalf("the presented fingerprint %q equals the held card's, want a different one", presented)
+		}
+		if !strings.Contains(result.Text, "hostA.peer ("+oldFingerprint+")") {
+			t.Fatalf("the error %q does not name the held card hostA.peer (%s)", result.Text, oldFingerprint)
+		}
+		if !strings.Contains(result.Text, "(code: pairing_rejected)") {
+			t.Fatalf("the error %q does not carry code pairing_rejected", result.Text)
+		}
+
+		if out, state := pairListBrokers(t, scout); state != "" {
+			t.Fatalf("list_brokers on C: %s", state)
+		} else if broker, ok := pairBrokerByAlias(out, "hostA.peer"); ok && broker.IsPeer {
+			t.Fatalf("C lists hostA.peer as a peer after the rejected pairing")
+		}
+		if out, state := pairListBrokers(t, operator); state != "" {
+			t.Fatalf("list_brokers on A: %s", state)
+		} else if broker, ok := pairBrokerByAlias(out, "hostC.peer"); ok && broker.IsPeer {
+			t.Fatalf("A lists hostC.peer as a peer after the rejected pairing")
+		}
+
+		for _, event := range ctAudit(t, hostA, since, 0) {
+			switch event.GetEvent() {
+			case localpb.AuditEventKind_AUDIT_EVENT_KIND_PAIRING_FAILED, localpb.AuditEventKind_AUDIT_EVENT_KIND_PAIRING_SUCCEEDED:
+				t.Fatalf("A recorded %s after the rejected pairing", ctAuditKindName(event.GetEvent()))
+			}
+		}
+
+		// A repeated attempt with the same key must fail the same way; the
+		// refusal is not consumed by the first call, and no call completes the
+		// pairing against the wrong endpoint.
+		again := scout.Call(t, "connect_broker", map[string]any{"address": advertisedAddr, "key": key.Key})
+		if !again.IsError {
+			t.Fatalf("the second connect_broker to %s succeeded, want a pairing_rejected error: %s", advertisedAddr, again.Text)
+		}
+		if !strings.HasPrefix(again.Text, prefix) {
+			t.Fatalf("the second error is %q, want it to begin %q", again.Text, prefix)
+		}
+		if !strings.Contains(again.Text, "hostA.peer ("+oldFingerprint+")") {
+			t.Fatalf("the second error %q does not name the held card hostA.peer (%s)", again.Text, oldFingerprint)
+		}
+		if !strings.Contains(again.Text, "(code: pairing_rejected)") {
+			t.Fatalf("the second error %q does not carry code pairing_rejected", again.Text)
+		}
+
 		connected := journeyConnect(t, scout, journeyNodeAddr(c, "hostA"), key.Key)
-		if connected.Fingerprint == oldFingerprint {
-			t.Fatalf("A kept fingerprint %q across the identity reset", oldFingerprint)
-		}
-		if len(connected.Warnings) != 1 {
-			t.Fatalf("connect_broker warnings are %v, want exactly one", connected.Warnings)
-		}
-		warning := connected.Warnings[0]
-		if !strings.HasPrefix(warning, "fingerprint mismatch") {
-			t.Fatalf("the warning is %q, want it to start with \"fingerprint mismatch\"", warning)
-		}
-		if !strings.Contains(warning, oldFingerprint) || !strings.Contains(warning, connected.Fingerprint) {
-			t.Fatalf("the warning %q does not name both fingerprints %q and %q", warning, oldFingerprint, connected.Fingerprint)
+		if connected.Fingerprint != presented {
+			t.Fatalf("connect_broker fingerprint is %q, want the presented %q", connected.Fingerprint, presented)
 		}
 	})
 

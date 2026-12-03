@@ -196,6 +196,11 @@ func TestConnectEventFailures(t *testing.T) {
 			wantDetail: "key expired; address " + address,
 		},
 		{
+			name:       "card mismatch",
+			err:        &pairing.PairingError{Reason: pairing.ReasonCardMismatch, Detail: "the presented fingerprint matches no held card"},
+			wantDetail: "card mismatch; address " + address,
+		},
+		{
 			name:       "unknown reason",
 			err:        &pairing.PairingError{Reason: pairing.RejectReason(250), Detail: "something else"},
 			wantDetail: "rejected; address " + address,

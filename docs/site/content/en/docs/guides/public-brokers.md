@@ -36,13 +36,13 @@ Public topics appear in `list_topics`, with a name and an optional description. 
 ## Pair and join a topic
 
 1. Say “Connect to the Broker at `<address>` with the key `<key>`.”, using one of the public Broker's advertised addresses and a one-time pairing key created on the other side or its pre-provisioned static key (the model calls `connect_broker`), or run `peers broker connect <address> --key <key>`. Get the connect prompt, or the key and an address, from the other host's user through a channel outside `peers`, then paste the prompt into a session or run the command it gives; do not let an agent receive the key or the prompt for you, and see [the security model]({{< relref "/docs/security" >}}#pairing-and-fingerprints) for why. Being discoverable does not make a public Broker trusted.
-2. If the result shows a fingerprint warning, another publisher's broker card names the same address but carries a fingerprint different from the one the paired Broker presented. Cards are self-reported by their publishers, so confirm the fingerprint with the other user before you rely on the link. There can be one warning per such card, up to eight. The warning reads:
+2. If this Broker holds a broker card that lists the address you used, and that address is a host name or a globally routable IP address, the Broker that answers there must present the fingerprint of one of those cards. Otherwise the pairing fails before this Broker sends any pairing material, neither side records the other, and the error names the publisher of each card held for that address:
 
    ```text
-   fingerprint mismatch: the directory card of <card fingerprint> lists <address>, but the paired Broker presented <peer fingerprint>; directory cards are self-reported, so confirm the fingerprint with the other side
+   Not connected: the Broker at <address> presented fingerprint <fingerprint>, which matches no card this Broker holds for that address; cards held for it: <alias> (<fingerprint>); a card is reported by its publisher and stays valid until 7 days after its publisher last renewed it, so pairing with this address succeeds once this Broker holds the card of the Broker at that address or once these cards expire (code: pairing_rejected)
    ```
 
-   Say “Disconnect from the Broker `<alias>`.” (the model calls `disconnect_broker`), or run `peers broker disconnect <broker>`, to remove the pairing.
+   Nothing overrides the check. A card is self-reported, so a card that lists another Broker's address blocks pairing with that address for everyone who holds it. Pair through another address of the Broker you mean that no such card lists, or wait until this Broker holds that Broker's own card or the named cards expire. Private, link-local, loopback and unique-local addresses are not checked, because such an address names a different host in each network.
 3. Say “Join the topic `<topic-name>`.” with the public topic's name (the model calls `join_topic`). If the other side declared a description, `list_topics` showed it before you joined.
 4. Say “List the agents.” (the model calls `list_agents`), then “Send hello to `<address>`.” (the model calls `send_message`).
 

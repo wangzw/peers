@@ -43,7 +43,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 	commands := []struct {
 		name     string
 		handlers func(err error) fakelocal.Handlers
-		run      func(ctx context.Context, sel Selector, w, warn io.Writer) error
+		run      func(ctx context.Context, sel Selector, w io.Writer) error
 	}{
 		{
 			name: "config get",
@@ -52,7 +52,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 					return nil, err
 				}}
 			},
-			run: func(ctx context.Context, sel Selector, w, _ io.Writer) error {
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
 				return RunConfigGet(ctx, sel, "directory.max_records", w)
 			},
 		},
@@ -63,7 +63,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 					return nil, err
 				}}
 			},
-			run: func(ctx context.Context, sel Selector, w, _ io.Writer) error {
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
 				return RunConfigSet(ctx, sel, "directory.max_records", "900", w)
 			},
 		},
@@ -74,7 +74,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 					return nil, err
 				}}
 			},
-			run: func(ctx context.Context, sel Selector, w, _ io.Writer) error {
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
 				return RunPairingKeyCreate(ctx, sel, w)
 			},
 		},
@@ -85,7 +85,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 					return nil, err
 				}}
 			},
-			run: func(ctx context.Context, sel Selector, w, _ io.Writer) error {
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
 				return RunPeerList(ctx, sel, w)
 			},
 		},
@@ -96,8 +96,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 					return nil, err
 				}}
 			},
-			run: func(ctx context.Context, sel Selector, w, warn io.Writer) error {
-				return RunPeerConnect(ctx, sel, "hostb.example:17443", "one-time-key", "", w, warn)
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
+				return RunPeerConnect(ctx, sel, "hostb.example:17443", "one-time-key", "", w)
 			},
 		},
 		{
@@ -107,7 +107,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 					return nil, err
 				}}
 			},
-			run: func(ctx context.Context, sel Selector, w, _ io.Writer) error {
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
 				return RunPeerDisconnect(ctx, sel, "hostB", w)
 			},
 		},
@@ -119,8 +119,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				path := fakelocal.SocketPath(t)
 				fakelocal.Start(t, path, cmd.handlers(kind.brokerErr()))
 
-				var out, warn bytes.Buffer
-				err := cmd.run(t.Context(), fixedSelector(path), &out, &warn)
+				var out bytes.Buffer
+				err := cmd.run(t.Context(), fixedSelector(path), &out)
 				if err == nil {
 					t.Fatalf("%s returned nil for %s, want an error", cmd.name, kind.name)
 				}
@@ -129,9 +129,6 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}
 				if out.Len() != 0 {
 					t.Errorf("%s wrote %q to the output writer, want nothing", cmd.name, out.String())
-				}
-				if warn.Len() != 0 {
-					t.Errorf("%s wrote %q to the warning writer, want nothing", cmd.name, warn.String())
 				}
 			})
 		}

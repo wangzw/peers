@@ -14,7 +14,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
@@ -136,9 +135,6 @@ func TestConnectSuccessResponse(t *testing.T) {
 	if resp.GetShownHost() != "hostA" {
 		t.Fatalf("ShownHost = %q, want %q", resp.GetShownHost(), "hostA")
 	}
-	if n := len(resp.GetWarnings()); n != 0 {
-		t.Fatalf("Warnings = %v, want none", resp.GetWarnings())
-	}
 	if got, want := connectLinkCalls(links), []string{"Kick 07070707"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("link calls = %q, want %q", got, want)
 	}
@@ -202,6 +198,36 @@ func TestConnectRejectedCarriesReason(t *testing.T) {
 	}
 	if strings.Contains(tb.logs.String(), key) {
 		t.Fatalf("runtime log carries the pairing key: %s", tb.logs.String())
+	}
+}
+
+// TestConnectCardMismatch checks that a card mismatch returns pairing_rejected
+// with the detail as the description and one card mismatch audit record.
+func TestConnectCardMismatch(t *testing.T) {
+	const detailText = "the Broker at pub.example:443 presented fingerprint abc, which matches no card this Broker holds for that address"
+	const address = "pub.example:443"
+	presented := fp(3)
+	p := &fakePairing{connectFn: connectFunc(pairing.Peer{}, "",
+		&pairing.PairingError{
+			Reason:    pairing.ReasonCardMismatch,
+			Detail:    detailText,
+			Presented: presented,
+			Cards:     []pairing.CardRef{{Fingerprint: fp(9), Alias: "hostA"}},
+		})}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: address, Key: "K"})
+	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_PAIRING_REJECTED)
+	if detail.GetMessage() != detailText {
+		t.Fatalf("message = %q, want the detail %q", detail.GetMessage(), detailText)
+	}
+
+	failed := auditsOf(tb.cfg, config.EventPairingFailed)
+	if len(failed) != 1 {
+		t.Fatalf("pairing_failed records = %d, want 1", len(failed))
+	}
+	if want := "card mismatch; address " + address; failed[0].Detail != want {
+		t.Fatalf("Detail = %q, want %q", failed[0].Detail, want)
 	}
 }
 
@@ -307,47 +333,6 @@ func TestConnectSucceededAudited(t *testing.T) {
 	if strings.Contains(tb.logs.String(), key) {
 		t.Fatalf("runtime log carries the pairing key: %s", tb.logs.String())
 	}
-}
-
-// TestConnectWarningsFromWarner checks that the warner's warnings are returned
-// on success and not consulted on failure.
-func TestConnectWarningsFromWarner(t *testing.T) {
-	warn := &localpb.Warning{
-		Kind:    localpb.WarningKind_WARNING_KIND_FINGERPRINT_MISMATCH,
-		Message: "m",
-	}
-
-	t.Run("success", func(t *testing.T) {
-		warner := &fakeWarner{warnings: []*localpb.Warning{warn}}
-		p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "hostA", nil)}
-		tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Warner = warner })
-
-		resp, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: "198.51.100.4:17443", Key: "K"})
-		if err != nil {
-			t.Fatalf("Connect: %v", err)
-		}
-		if got := resp.GetWarnings(); len(got) != 1 || !proto.Equal(got[0], warn) {
-			t.Fatalf("Warnings = %v, want exactly %v", got, warn)
-		}
-		if len(warner.got) != 1 {
-			t.Fatalf("warner saw %d peers, want 1", len(warner.got))
-		}
-		if warner.got[0].Fingerprint != fp(7) {
-			t.Fatalf("warner peer fingerprint = %x, want %x", warner.got[0].Fingerprint, fp(7))
-		}
-	})
-
-	t.Run("failure", func(t *testing.T) {
-		warner := &fakeWarner{warnings: []*localpb.Warning{warn}}
-		p := &fakePairing{connectFn: connectFunc(pairing.Peer{}, "", pairing.ErrPeerUnreachable)}
-		tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Warner = warner })
-
-		_, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: "198.51.100.4:17443", Key: "K"})
-		wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE)
-		if len(warner.got) != 0 {
-			t.Fatalf("warner saw %d peers on a failed Connect, want 0", len(warner.got))
-		}
-	})
 }
 
 // TestConnectCanceled checks that a canceled request returns Canceled and writes

@@ -207,8 +207,8 @@ After unpairing, the unpaired Broker MUST be rejected when it connects again, un
 When the advertised address used to initiate pairing is a host name or a globally routable IP address, this Broker holds a card for that address, and the fingerprint the other side presents during pairing matches none of the cards it holds for that address, the pairing MUST fail with a reason that names the alias and fingerprint of the publisher of each card it holds for that address, neither side storing the other's identity. A private, link-local, loopback or unique-local address is not checked.
 
 - **Acceptance**: C holds public Broker A's card, which lists the host name X. C initiates pairing with X and a valid pairing key while X leads to a Broker D that presents another fingerprint: the call fails, states that the fingerprint presented matches no card held for X and names A's alias and fingerprint as the publisher of that card, and neither C's nor D's result of listing peers contains the other. The same holds when the card lists a globally routable IP address in place of X. C holds two cards that list X with different fingerprints, and the Broker reached at X presents one of them: the pairing succeeds. C holds no card that lists X: pairing with X and a valid pairing key succeeds whatever fingerprint the other side presents. A's card lists a private IPv4 address, a link-local address, a loopback address and a unique-local IPv6 address, and pairing with each of them reaches a Broker that presents another fingerprint: each pairing with a valid pairing key succeeds. In the failing case no parameter of `connect_broker` or `peers broker connect` and no further call completes the pairing.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/journey_public_broker_test.go` `TestJourneyConnectPublicBroker/card_mismatch`
 
 ### REQ-broker-pairing-024
 

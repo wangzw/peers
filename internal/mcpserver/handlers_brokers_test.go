@@ -232,7 +232,7 @@ func TestListBrokersBeforeRegistration(t *testing.T) {
 }
 
 // TestConnectBrokerSuccess checks that connect_broker forwards the address, key
-// and local alias and reports the alias, fingerprint and warnings it got back.
+// and local alias and reports the alias, fingerprint and shown host it got back.
 func TestConnectBrokerSuccess(t *testing.T) {
 	var got *localpb.ConnectRequest
 	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
@@ -242,9 +242,6 @@ func TestConnectBrokerSuccess(t *testing.T) {
 				Alias:       "peer",
 				Fingerprint: []byte{0xde, 0xad},
 				ShownHost:   "peer.example:17443",
-				Warnings: []*localpb.Warning{
-					{Message: "the fingerprint changed since the last pairing"},
-				},
 			}, nil
 		},
 	})
@@ -270,9 +267,6 @@ func TestConnectBrokerSuccess(t *testing.T) {
 
 	if out.Alias != "peer" || out.Fingerprint != "dead" || out.Host != "peer.example:17443" {
 		t.Errorf("output = %+v", out)
-	}
-	if len(out.Warnings) != 1 || out.Warnings[0] != "the fingerprint changed since the last pairing" {
-		t.Errorf("warnings = %v", out.Warnings)
 	}
 }
 

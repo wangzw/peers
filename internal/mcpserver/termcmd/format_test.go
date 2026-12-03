@@ -629,32 +629,6 @@ func TestWritePairingResult(t *testing.T) {
 	}
 }
 
-// TestWriteWarnings checks that each warning is written on its own line and an
-// empty list writes nothing.
-func TestWriteWarnings(t *testing.T) {
-	warnings := []*localpb.Warning{
-		{Message: "fingerprint mismatch: directory card differs"},
-		{Message: "second warning"},
-	}
-	var buf bytes.Buffer
-	if err := WriteWarnings(&buf, warnings); err != nil {
-		t.Fatalf("WriteWarnings: %v", err)
-	}
-	want := "warning: fingerprint mismatch: directory card differs\n" +
-		"warning: second warning\n"
-	if got := buf.String(); got != want {
-		t.Errorf("WriteWarnings output = %q, want %q", got, want)
-	}
-
-	buf.Reset()
-	if err := WriteWarnings(&buf, nil); err != nil {
-		t.Fatalf("WriteWarnings: %v", err)
-	}
-	if buf.Len() != 0 {
-		t.Errorf("WriteWarnings wrote %q, want nothing", buf.String())
-	}
-}
-
 // TestFormatConfigValueKinds checks the rendering of every ConfigValue kind and
 // the empty forms.
 func TestFormatConfigValueKinds(t *testing.T) {
@@ -732,7 +706,7 @@ func assertNoControlCharacters(t *testing.T, out string, chars ...rune) {
 }
 
 // TestTerminalOutputNeutralizesControlCharacters checks that control and format
-// characters in strings from the Broker are escaped in the list, status, warning,
+// characters in strings from the Broker are escaped in the list, status,
 // degraded, audit and pairing key output.
 func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 	esc, bel, bidi := rune(0x1b), rune(0x07), rune(0x202e)
@@ -764,14 +738,6 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 		if want := "line next" + escapeForTest(esc); !strings.Contains(out, want) {
 			t.Errorf("status detail = %q, want %q", out, want)
 		}
-	})
-
-	t.Run("WriteWarnings", func(t *testing.T) {
-		var buf bytes.Buffer
-		if err := WriteWarnings(&buf, []*localpb.Warning{{Message: "warn " + evil}}); err != nil {
-			t.Fatalf("WriteWarnings: %v", err)
-		}
-		assertNoControlCharacters(t, buf.String(), esc, bel, bidi)
 	})
 
 	t.Run("WriteDegraded", func(t *testing.T) {

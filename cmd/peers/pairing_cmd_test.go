@@ -142,9 +142,6 @@ func TestPeerConnectCallsRunner(t *testing.T) {
 			if got.out != stdout {
 				t.Fatalf("runPeerConnect got writer %T, want app.stdout", got.out)
 			}
-			if got.warn != stderr {
-				t.Fatalf("runPeerConnect got warn %T, want app.stderr", got.warn)
-			}
 			if stdout.Len() != 0 || stderr.Len() != 0 {
 				t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
 			}
@@ -169,23 +166,6 @@ func TestPeerConnectRejectsSingleDashKey(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "-key") {
 		t.Fatalf("stderr = %q, want it to name the rejected option", stderr.String())
-	}
-}
-
-// TestPeerConnectWarningsReachStderr checks that a runner warning reaches
-// standard error with a "warning: " prefix and the command still exits 0.
-func TestPeerConnectWarningsReachStderr(t *testing.T) {
-	stub := &termcmdStub{peerConnectWarnings: []string{"peer is already paired"}}
-	a, stdout, stderr := newTermcmdApp(stub)
-
-	if got := a.run(context.Background(), []string{"broker", "connect", "peer.example:17443", "--key", "secret"}); got != exitOK {
-		t.Fatalf("run(broker connect) = %d, want %d", got, exitOK)
-	}
-	if want := "warning: peer is already paired\n"; stderr.String() != want {
-		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
 }
 

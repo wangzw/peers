@@ -124,9 +124,3 @@ type BrokerCatalog interface {
 	// NonPeers returns the brokers with a card that are not peers.
 	NonPeers() []*localpb.BrokerInfo
 }
-
-// ConnectWarner adds warnings to a successful Connect. nil means none.
-type ConnectWarner interface {
-	// ConnectWarnings returns the warnings to add for peer.
-	ConnectWarnings(peer pairing.Peer) []*localpb.Warning
-}

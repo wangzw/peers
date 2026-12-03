@@ -194,7 +194,6 @@ type Deps struct {
 	Pairing        PairingOps    // nil: peer management RPCs return internal; ListBrokers lists only the catalog's non-peers
 	PeerLinks      PeerLinks     // nil: peer management RPCs return internal; ListBrokers lists only the catalog's non-peers
 	Catalog        BrokerCatalog // nil: no directory
-	Warner         ConnectWarner // nil: no warnings
 	ListenOverride string        // --listen value of this run, set by Run after Load; empty: not given
 	CardIssuer     CardIssuer    // nil: the card is not re-signed; filled by the directory assembler
 

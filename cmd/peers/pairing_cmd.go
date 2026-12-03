@@ -41,7 +41,7 @@ func (a *app) newBrokerConnectCommand() *cobra.Command {
 			if key == "" {
 				return usageErrorf("missing --key")
 			}
-			return a.deps.runPeerConnect(cmd.Context(), args[0], key, alias, a.stdout, a.stderr)
+			return a.deps.runPeerConnect(cmd.Context(), args[0], key, alias, a.stdout)
 		},
 	}
 	cmd.Flags().String("key", "", "one-time pairing key printed by the other Broker")

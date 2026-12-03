@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -106,8 +107,8 @@ var (
 // RejectReason is the local reason a pairing was refused.
 type RejectReason uint8
 
-// RejectReason values. ReasonTimeout and ReasonNotConnected are local only and
-// never travel on the wire.
+// RejectReason values. ReasonTimeout, ReasonNotConnected and ReasonCardMismatch
+// are local only and never travel on the wire.
 const (
 	ReasonKeyInvalid RejectReason = iota + 1
 	ReasonVerificationFailed
@@ -116,14 +117,19 @@ const (
 	ReasonNotConnected
 	ReasonKeyExpired
 	ReasonVersionIncompatible
+	// ReasonCardMismatch means the endpoint presented a fingerprint that matches
+	// no held card for the address dialed.
+	ReasonCardMismatch
 )
 
 // PairingError is a refusal with a reason and a human-readable detail. Its
 // message starts with "Not connected" and it unwraps to ErrPairingRejected, so
 // brokers can map it to the pairing_rejected error code.
 type PairingError struct {
-	Reason RejectReason // the refusal kind
-	Detail string       // the explanation shown after "Not connected: "
+	Reason    RejectReason // the refusal kind
+	Detail    string       // the explanation shown after "Not connected: "
+	Presented Fingerprint  // the endpoint's fingerprint, set with ReasonCardMismatch
+	Cards     []CardRef    // held cards that were compared, in CardsByAddress order, set with ReasonCardMismatch
 }
 
 // Error implements error.
@@ -146,6 +152,13 @@ type Pairing struct {
 
 	storeOps fileOps
 	randRead func([]byte) (int, error) // crypto/rand.Read, injectable only in tests
+
+	// cardsMu guards cards, which SetCardIndex writes during assembly and the
+	// card check reads when it looks up the cards held for an address. cardIndex
+	// copies the interface value under the lock so the lookup can call it with
+	// no lock held.
+	cardsMu sync.RWMutex
+	cards   CardIndex
 }
 
 // Verify checks an Ed25519 signature made by the key behind pub. pub is either a

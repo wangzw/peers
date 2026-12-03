@@ -290,16 +290,6 @@ func WritePairingResult(w io.Writer, resp *localpb.ConnectResponse) error {
 	return err
 }
 
-// WriteWarnings writes each warning as one line prefixed with "warning: ".
-func WriteWarnings(w io.Writer, warnings []*localpb.Warning) error {
-	for _, warning := range warnings {
-		if _, err := fmt.Fprintf(w, "warning: %s\n", sanitizeText(warning.GetMessage())); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // FormatConfigValue renders one configuration value for the terminal. A nil
 // value and a ConfigValue with no oneof member set render as the empty string,
 // which makes the caller omit the field.

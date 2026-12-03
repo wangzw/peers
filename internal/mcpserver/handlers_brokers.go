@@ -159,12 +159,6 @@ func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (Conne
 		Fingerprint: hex.EncodeToString(resp.GetFingerprint()),
 		Host:        resp.GetShownHost(),
 	}
-	if warnings := resp.GetWarnings(); len(warnings) > 0 {
-		out.Warnings = make([]string, 0, len(warnings))
-		for _, w := range warnings {
-			out.Warnings = append(out.Warnings, w.GetMessage())
-		}
-	}
 	return out, nil
 }
 

@@ -229,17 +229,8 @@ message ConnectResponse {
   string alias = 1;
   bytes fingerprint = 2;
   string shown_host = 3;
-  repeated Warning warnings = 4;
-}
-
-message Warning {
-  WarningKind kind = 1;
-  string message = 2;
-}
-
-enum WarningKind {
-  WARNING_KIND_UNSPECIFIED = 0;
-  WARNING_KIND_FINGERPRINT_MISMATCH = 1;
+  reserved 4;
+  reserved "warnings";
 }
 
 message DisconnectRequest {

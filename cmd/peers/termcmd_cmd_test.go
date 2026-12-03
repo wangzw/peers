@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -28,7 +27,6 @@ type peerConnectCall struct {
 	key     string
 	alias   string
 	out     io.Writer
-	warn    io.Writer
 }
 
 type termcmdStub struct {
@@ -56,7 +54,6 @@ type termcmdStub struct {
 	peerListCalls       []io.Writer
 	peerListErr         error
 	peerConnectCalls    []peerConnectCall
-	peerConnectWarnings []string
 	peerConnectErr      error
 	peerDisconnectCalls []string
 	peerDisconnectOut   []io.Writer
@@ -104,13 +101,10 @@ func (s *termcmdStub) deps() deps {
 			s.peerListCalls = append(s.peerListCalls, stdout)
 			return s.peerListErr
 		},
-		runPeerConnect: func(_ context.Context, address, key, alias string, stdout, warn io.Writer) error {
+		runPeerConnect: func(_ context.Context, address, key, alias string, stdout io.Writer) error {
 			s.peerConnectCalls = append(s.peerConnectCalls, peerConnectCall{
-				address: address, key: key, alias: alias, out: stdout, warn: warn,
+				address: address, key: key, alias: alias, out: stdout,
 			})
-			for _, warning := range s.peerConnectWarnings {
-				_, _ = fmt.Fprintf(warn, "warning: %s\n", warning)
-			}
 			return s.peerConnectErr
 		},
 		runPeerDisconnect: func(_ context.Context, broker string, stdout io.Writer) error {

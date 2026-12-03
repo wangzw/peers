@@ -76,9 +76,6 @@ func TestWriteErrorsArePropagated(t *testing.T) {
 		{"WritePairingResult", func(w io.Writer) error {
 			return WritePairingResult(w, &localpb.ConnectResponse{Alias: "peer1"})
 		}},
-		{"WriteWarnings", func(w io.Writer) error {
-			return WriteWarnings(w, []*localpb.Warning{{Message: "careful"}, {Message: "again"}})
-		}},
 	}
 
 	for _, reporter := range reporters {

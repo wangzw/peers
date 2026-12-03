@@ -15,9 +15,11 @@ type directoryOps interface {
 	RetirePublicTopic(name string)
 	PublicTopics() []directory.PublicTopic
 	Brokers() []directory.KnownBroker
-	CardsByAddress(address string) []pairing.Fingerprint
+	CardsByAddress(address string) []pairing.CardRef
 	Reissue()
 }
+
+var _ pairing.CardIndex = (*directoryAdapter)(nil)
 
 type directoryAdapter struct {
 	d directoryOps
@@ -60,6 +62,10 @@ func (a *directoryAdapter) RetirePublicTopic(name string) {
 
 func (a *directoryAdapter) Reissue() {
 	a.d.Reissue()
+}
+
+func (a *directoryAdapter) CardsByAddress(address string) []pairing.CardRef {
+	return a.d.CardsByAddress(address)
 }
 
 func (a *directoryAdapter) PublicTopics() []PublicTopic {
@@ -113,14 +119,9 @@ func (a *directoryAdapter) NonPeers() []*localpb.BrokerInfo {
 	return out
 }
 
-func (a *directoryAdapter) ConnectWarnings(peer pairing.Peer) []*localpb.Warning {
-	return fingerprintWarnings(peer, a.d)
-}
-
 func (a *directoryAdapter) install(deps *Deps) {
 	deps.Directory = a
 	deps.Catalog = a
-	deps.Warner = a
 	deps.CardIssuer = a
 }
 

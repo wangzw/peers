@@ -67,5 +67,4 @@
 | admission connection limit | The fixed caps on the local connections a Broker admits: at most 4096 local connections at once, of which at most 64 are admitted to wait on an account lookup, each for at most 5 seconds. |
 | directory receive limit | The cap on the directory records a Broker accepts: the records accepted over one link may not exceed `directory.max_records_per_link`, and the total may not exceed `directory.max_records`. |
 | lookup tag | The value computed from a pairing key, the initiator's nonce and the initiator's fingerprint, by which an acceptor identifies which key the initiator used. |
-| fingerprint warning | A warning that a directory card for a candidate address lists a fingerprint different from the paired Broker's. It marks that cards are self-reported, so the fingerprint is confirmed with the other side before the link is relied on. |
 | self-reported card | A broker card whose content its publisher reports about itself and other Brokers cannot verify, so a value it carries, such as a fingerprint, is confirmed with the other side before it is relied on. |

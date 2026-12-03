@@ -87,6 +87,7 @@ func (a *directoryAssembler) assembleWith(dd directory.Deps, cp cardPairing, cfg
 	})
 	ad := newDirectoryAdapter(d)
 	ad.install(deps)
+	cp.SetCardIndex(ad)
 	return []Component{&directoryComponent{d: d, a: ad, cfg: cfg}}, nil
 }
 

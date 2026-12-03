@@ -829,8 +829,8 @@ func TestRunPeerListBrokerDegraded(t *testing.T) {
 	}
 }
 
-// TestRunPeerConnect checks that the result line and each warning are written and
-// the request carries the address, key and alias.
+// TestRunPeerConnect checks that the result line is written and the request
+// carries the address, key and alias.
 func TestRunPeerConnect(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
@@ -839,16 +839,12 @@ func TestRunPeerConnect(t *testing.T) {
 			return &localpb.ConnectResponse{
 				Alias:       "hostB",
 				Fingerprint: fingerprint,
-				Warnings: []*localpb.Warning{
-					{Message: "first warning"},
-					{Message: "second warning"},
-				},
 			}, nil
 		},
 	})
 
-	var got, warned bytes.Buffer
-	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", "lab-b", &got, &warned)
+	var got bytes.Buffer
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", "lab-b", &got)
 	if err != nil {
 		t.Fatalf("RunPeerConnect: %v", err)
 	}
@@ -857,38 +853,12 @@ func TestRunPeerConnect(t *testing.T) {
 	if got.String() != wantLine {
 		t.Errorf("RunPeerConnect output = %q, want %q", got.String(), wantLine)
 	}
-	wantWarnings := "warning: first warning\nwarning: second warning\n"
-	if warned.String() != wantWarnings {
-		t.Errorf("RunPeerConnect warnings = %q, want %q", warned.String(), wantWarnings)
-	}
 
 	req := requestOf[*localpb.ConnectRequest](t, srv, "Connect")
 	if req.GetAddress() != "hostb.example:17443" || req.GetKey() != "one-time-key" || req.GetLocalAlias() != "lab-b" {
 		t.Errorf("Connect request = (%q, %q, %q), want (%q, %q, %q)",
 			req.GetAddress(), req.GetKey(), req.GetLocalAlias(),
 			"hostb.example:17443", "one-time-key", "lab-b")
-	}
-}
-
-// TestRunPeerConnectNoWarnings checks that a reply with no warnings writes nothing
-// to the warning writer.
-func TestRunPeerConnectNoWarnings(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
-		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
-			return &localpb.ConnectResponse{
-				Alias:       "hostB",
-				Fingerprint: bytes.Repeat([]byte{0xcd}, 32),
-			}, nil
-		},
-	})
-
-	var got, warned bytes.Buffer
-	if err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", "", &got, &warned); err != nil {
-		t.Fatalf("RunPeerConnect: %v", err)
-	}
-	if warned.Len() != 0 {
-		t.Errorf("RunPeerConnect warnings = %q, want nothing", warned.String())
 	}
 }
 
@@ -905,8 +875,8 @@ func TestRunPeerConnectNeedsLocalAlias(t *testing.T) {
 		},
 	})
 
-	var got, warned bytes.Buffer
-	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", "", &got, &warned)
+	var got bytes.Buffer
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", "", &got)
 	if err == nil {
 		t.Fatal("RunPeerConnect returned nil, want an error")
 	}
@@ -916,8 +886,8 @@ func TestRunPeerConnectNeedsLocalAlias(t *testing.T) {
 	if strings.Contains(err.Error(), "retry with local_alias") {
 		t.Errorf("error = %q, want no MCP parameter name", err)
 	}
-	if got.Len() != 0 || warned.Len() != 0 {
-		t.Errorf("RunPeerConnect wrote %q and %q, want nothing", got.String(), warned.String())
+	if got.Len() != 0 {
+		t.Errorf("RunPeerConnect wrote %q, want nothing", got.String())
 	}
 }
 

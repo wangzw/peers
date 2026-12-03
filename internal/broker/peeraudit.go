@@ -81,6 +81,8 @@ func pairReasonText(reason pairing.RejectReason) string {
 		return "key expired"
 	case pairing.ReasonVersionIncompatible:
 		return "version incompatible"
+	case pairing.ReasonCardMismatch:
+		return "card mismatch"
 	default:
 		return "rejected"
 	}

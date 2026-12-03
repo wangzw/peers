@@ -36,13 +36,13 @@ peers config set broker.public true
 ## 配对并加入 topic
 
 1. 说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址用公开 Broker 的某个对外地址，密钥用对方生成的一次性配对密钥或对方配置的预置静态密钥（模型会调用 `connect_broker`），或者运行 `peers broker connect <address> --key <key>`。连接提示词，或密钥与一个地址，经 peers 之外的途径从对方主机的用户那里取得，取得后把提示词粘贴进会话，或运行其中给出的命令；不要让 Agent 代为接收密钥或提示词，原因见[安全模型]({{< relref "/docs/security" >}}#配对与指纹)。能被发现不等于可以信任。
-2. 如果结果里出现指纹警告，说明有另一个发布者的名片写着这个地址，但名片上的指纹与配对到的 Broker 出示的不同。名片由发布者自己报告，所以在依赖这条链路之前，先与另一位用户核对指纹。每张这样的名片各产生一条警告，最多 8 条。警告原文是：
+2. 本 Broker 持有的名片里，有写着你要用的这个地址的，而该地址是主机名或全局可路由的 IP 地址时，在那里应答的 Broker 必须出示其中某张名片的指纹。否则配对会在本 Broker 发出任何配对材料之前失败，双方都不记录对方，报错信息会列出为这个地址持有的每张名片的发布者：
 
    ```text
-   fingerprint mismatch: the directory card of <card fingerprint> lists <address>, but the paired Broker presented <peer fingerprint>; directory cards are self-reported, so confirm the fingerprint with the other side
+   Not connected: the Broker at <address> presented fingerprint <fingerprint>, which matches no card this Broker holds for that address; cards held for it: <alias> (<fingerprint>); a card is reported by its publisher and stays valid until 7 days after its publisher last renewed it, so pairing with this address succeeds once this Broker holds the card of the Broker at that address or once these cards expire (code: pairing_rejected)
    ```
 
-   说“断开与 Broker `<alias>` 的配对。”（模型会调用 `disconnect_broker`），或者运行 `peers broker disconnect <broker>`，可以解除配对。
+   没有任何办法绕过这项检查。名片由发布者自行报告，所以一张写着另一个 Broker 地址的名片，会让所有持有它的主机都无法与那个地址配对。改用目标 Broker 的另一个没有名片写着的地址来配对，或者等本 Broker 持有目标 Broker 自己的名片，或等上面这些名片过期。私有地址、链路本地地址、回环地址和唯一本地地址不在检查之列，因为这类地址在每个网络里指的是不同主机。
 3. 说“加入 topic `<topic-name>`。”，名字用公开 topic 的名字（模型会调用 `join_topic`）。如果对方声明了简介，加入之前 `list_topics` 已经显示过它。
 4. 说“列出 Agent。”（模型会调用 `list_agents`），再说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。
 

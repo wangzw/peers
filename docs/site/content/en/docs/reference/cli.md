@@ -59,7 +59,7 @@ Pairs this Broker with another Broker and prints one line, `Paired with <alias> 
 - `--key <key>` is a one-time pairing key created on the other Broker, or its pre-provisioned static key. The value is required, and only the double-dash form is accepted.
 - `--alias <alias>` sets the local alias. When the other Broker's own alias conflicts with this Broker's own alias, another peer's alias or a former alias that another peer still keeps reserved, and no local alias is given, the pairing fails and asks for a local alias. When the peer already keeps 8 former aliases or its alias is already frozen, `--alias` has no effect and the frozen alias is used.
 
-Warnings in the reply are written to standard error, one per line with the prefix `warning: `, and the command still exits with code 0.
+When this Broker holds a broker card for a host name or globally routable IP address and the Broker there presents a fingerprint that matches none of the cards held for it, the pairing fails with `pairing_rejected`.
 
 Requires write permission on the Broker's configuration file. A usage error exits with code 2; any other failure exits with code 1.
 

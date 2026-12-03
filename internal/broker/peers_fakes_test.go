@@ -17,7 +17,6 @@ var (
 	_ PeerStore     = (*fakePairing)(nil)
 	_ PeerLinks     = (*fakePeerLinks)(nil)
 	_ BrokerCatalog = (*fakeCatalog)(nil)
-	_ ConnectWarner = (*fakeWarner)(nil)
 )
 
 type fakePairing struct {
@@ -198,16 +197,6 @@ func (f *fakeCatalog) CardAddresses(fp pairing.Fingerprint) []config.AdvertisedA
 
 func (f *fakeCatalog) NonPeers() []*localpb.BrokerInfo {
 	return append([]*localpb.BrokerInfo(nil), f.nonPeers...)
-}
-
-type fakeWarner struct {
-	warnings []*localpb.Warning
-	got      []pairing.Peer
-}
-
-func (f *fakeWarner) ConnectWarnings(peer pairing.Peer) []*localpb.Warning {
-	f.got = append(f.got, peer)
-	return f.warnings
 }
 
 func auditsOf(cfg *fakeConfig, kind config.EventKind) []config.Event {

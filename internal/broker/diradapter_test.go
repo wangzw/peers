@@ -19,7 +19,6 @@ var (
 	_ directoryOps         = (*discoveryDir)(nil)
 	_ PublicTopicDirectory = (*directoryAdapter)(nil)
 	_ BrokerCatalog        = (*directoryAdapter)(nil)
-	_ ConnectWarner        = (*directoryAdapter)(nil)
 	_ CardIssuer           = (*directoryAdapter)(nil)
 )
 
@@ -214,38 +213,8 @@ func TestAdapterPublicTopicsConverts(t *testing.T) {
 	}
 }
 
-// TestAdapterConnectWarnings checks that a card at a presented address with a
-// different fingerprint produces a mismatch warning.
-func TestAdapterConnectWarnings(t *testing.T) {
-	dialed := adapterFP(1)
-	cardOwner := adapterFP(2)
-	peer := pairing.Peer{
-		Fingerprint: dialed,
-		Candidates: []pairing.Candidate{
-			{Source: pairing.SourcePairing, Addr: "10.0.0.1:17443"},
-		},
-	}
-	d := &discoveryDir{cards: map[string]pairing.Fingerprint{
-		"10.0.0.1:17443": cardOwner,
-	}}
-	ad := newDirectoryAdapter(d)
-
-	got := ad.ConnectWarnings(peer)
-	if len(got) != 1 {
-		t.Fatalf("ConnectWarnings returned %d warnings, want 1: %v", len(got), got)
-	}
-	if got[0].Kind != localpb.WarningKind_WARNING_KIND_FINGERPRINT_MISMATCH {
-		t.Errorf("warning kind = %v, want WARNING_KIND_FINGERPRINT_MISMATCH", got[0].Kind)
-	}
-	for _, want := range []string{"10.0.0.1:17443", cardOwner.String(), dialed.String()} {
-		if !strings.Contains(got[0].Message, want) {
-			t.Errorf("message %q does not mention %q", got[0].Message, want)
-		}
-	}
-}
-
-// TestAdapterInstallFillsHooks checks that install fills Directory, Catalog,
-// Warner and CardIssuer with the adapter.
+// TestAdapterInstallFillsHooks checks that install fills Directory, Catalog
+// and CardIssuer with the adapter.
 func TestAdapterInstallFillsHooks(t *testing.T) {
 	ad := newDirectoryAdapter(&discoveryDir{})
 	deps := &Deps{}
@@ -258,11 +227,24 @@ func TestAdapterInstallFillsHooks(t *testing.T) {
 	if deps.Catalog != ad {
 		t.Errorf("Deps.Catalog = %v, want the adapter", deps.Catalog)
 	}
-	if deps.Warner != ad {
-		t.Errorf("Deps.Warner = %v, want the adapter", deps.Warner)
-	}
 	if deps.CardIssuer != ad {
 		t.Errorf("Deps.CardIssuer = %v, want the adapter", deps.CardIssuer)
+	}
+}
+
+// TestAdapterForwardsCardIndex checks that the adapter forwards the held cards
+// by address and returns nil for an address no card lists.
+func TestAdapterForwardsCardIndex(t *testing.T) {
+	ref := pairing.CardRef{Fingerprint: adapterFP(5), Alias: "pub"}
+	d := &discoveryDir{cards: map[string][]pairing.CardRef{"pub.example:443": {ref}}}
+	ad := newDirectoryAdapter(d)
+
+	got := ad.CardsByAddress("pub.example:443")
+	if len(got) != 1 || got[0] != ref {
+		t.Fatalf("CardsByAddress(%q) = %v, want %v", "pub.example:443", got, []pairing.CardRef{ref})
+	}
+	if got := ad.CardsByAddress("other:443"); got != nil {
+		t.Fatalf("CardsByAddress(%q) = %v, want nil", "other:443", got)
 	}
 }
 

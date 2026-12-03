@@ -52,6 +52,7 @@ type cardUpdate struct {
 type discoveryPairing struct {
 	roles   map[pairing.Fingerprint]pairing.Role
 	updates []cardUpdate
+	index   pairing.CardIndex
 }
 
 func (p *discoveryPairing) Role(fp pairing.Fingerprint) pairing.Role {
@@ -60,6 +61,10 @@ func (p *discoveryPairing) Role(fp pairing.Fingerprint) pairing.Role {
 
 func (p *discoveryPairing) UpdateCardAddresses(fp pairing.Fingerprint, addrs []config.AdvertisedAddr) {
 	p.updates = append(p.updates, cardUpdate{FP: fp, Addrs: addrs})
+}
+
+func (p *discoveryPairing) SetCardIndex(ix pairing.CardIndex) {
+	p.index = ix
 }
 
 func relayTestLogger(t *testing.T) (*slog.Logger, *bytes.Buffer) {

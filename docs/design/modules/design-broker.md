@@ -810,7 +810,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Relays between packages | Implemented | `internal/broker/latetransport.go` (`lateTransport`), `internal/broker/aliaswire.go`, `internal/broker/peerassemble.go`, `internal/broker/topicassemble.go`, `internal/broker/localalias.go` (`localAliasChanged`) |
 | Configuration change and advertised address change relays | Implemented | `internal/broker/configwire.go`, `internal/broker/configassemble.go` |
 | Card addresses to pairing | Implemented | `internal/broker/discoveryrelay.go` (`relayCard`) |
-| Card index for pairing's card check | Not implemented | — |
+| Card index for pairing's card check | Implemented | `internal/broker/dirassemble.go` (`assembleWith`) |
 | Directory assembly: public switch, public topic adapter and non-peer listing | Implemented | `internal/broker/diradapter.go` (`directoryAdapter`), `internal/broker/dirassemble.go` (`directoryAssembler`, `directoryComponent`), `internal/broker/discoveryrelay.go` (`publicChanged`) |
 | Relay client assembly | Not implemented | — |
 | Pairing and peer management local calls | Implemented | `internal/broker/connect_rpc.go` (`Connect`), `internal/broker/disconnect_rpc.go`, `internal/broker/pairkey_rpc.go`, `internal/broker/listbrokers.go` (`ListBrokers`), `internal/broker/peerinfo.go` (`peerStatusDetail`, `sortBrokerInfos`) |

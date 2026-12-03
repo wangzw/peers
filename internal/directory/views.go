@@ -182,19 +182,20 @@ func betterTopicDeclaration(a, b viewTopicRecord) bool {
 	return bytes.Compare(a.publisher[:], b.publisher[:]) < 0
 }
 
-// CardsByAddress returns the fingerprints of every publisher whose live card
+// CardsByAddress returns one CardRef for every publisher whose live card
 // advertises address, deduplicated and sorted ascending by fingerprint, or nil
 // when no card matches. Addresses advertised with an unknown kind and the local
 // Broker's own card are ignored, and both sides are compared in canonical form.
-// A publisher chooses its own version, so do not pick a single winner by
-// version.
-func (d *Directory) CardsByAddress(address string) []Fingerprint {
+// A ref carries the publisher's effective alias when it is a peer and that
+// alias is non-empty, and the alias on its card otherwise. A publisher chooses
+// its own version, so do not pick a single winner by version.
+func (d *Directory) CardsByAddress(address string) []pairing.CardRef {
 	now := d.now()
 	self := d.viewSelf()
 	cards := d.viewCards(now)
 	address = pairing.CanonicalAddress(address)
 
-	var out []Fingerprint
+	var out []pairing.CardRef
 	seen := make(map[Fingerprint]bool, len(cards))
 	for _, c := range cards {
 		if c.publisher == self || seen[c.publisher] {
@@ -205,7 +206,13 @@ func (d *Directory) CardsByAddress(address string) []Fingerprint {
 				continue
 			}
 			seen[c.publisher] = true
-			out = append(out, c.publisher)
+			alias := c.alias
+			if d.peers.IsPeer(c.publisher) {
+				if effective := d.peers.EffectiveAlias(c.publisher); effective != "" {
+					alias = effective
+				}
+			}
+			out = append(out, pairing.CardRef{Fingerprint: c.publisher, Alias: alias})
 			break
 		}
 	}
@@ -213,7 +220,7 @@ func (d *Directory) CardsByAddress(address string) []Fingerprint {
 		return nil
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return bytes.Compare(out[i][:], out[j][:]) < 0
+		return bytes.Compare(out[i].Fingerprint[:], out[j].Fingerprint[:]) < 0
 	})
 	return out
 }

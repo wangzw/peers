@@ -31,6 +31,8 @@ const (
 // "host(addr:port)" form. It returns ErrNotOpen, ErrInvalidAddress,
 // ErrInvalidAlias, ErrPeerUnreachable, ErrProtocol, ErrStore, link's ErrClosed,
 // the ctx error or a *PairingError, and leaves the connection to link on success.
+// At a checked address the endpoint must present the fingerprint of a card held
+// for it, or the result is a *PairingError with ReasonCardMismatch.
 func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) (Peer, string, error) {
 	if !p.handshakeReady() {
 		return Peer{}, "", ErrNotOpen
@@ -39,9 +41,16 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 	if err != nil {
 		return Peer{}, "", err
 	}
+	if host, _, splitErr := net.SplitHostPort(dialAddr); splitErr == nil && nonCanonicalNumericHost(host) {
+		return Peer{}, "", ErrInvalidAddress
+	}
 	if localAlias != "" && !validAlias(localAlias) {
 		return Peer{}, "", ErrInvalidAlias
 	}
+	// The cards held for a globally unique address are the expectation the
+	// endpoint must meet; the lookup happens before the dial and is skipped for
+	// every other address.
+	expected := p.heldCards(dialAddr)
 	ownAlias, err := p.alias()
 	if err != nil {
 		return Peer{}, "", err
@@ -59,7 +68,7 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 		runCtx, cancel := withClockTimeout(ctx, p.clock, handshakeTimeout)
 		defer cancel()
 
-		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, localAlias, dialAddr)
+		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, localAlias, dialAddr, expected)
 		if err != nil {
 			return err
 		}
@@ -87,11 +96,16 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 // runInitiator withholds the initiator's alias until the responder proof
 // verifies: the alias travels only in PairConfirm, sent after that check and
 // after the alias is reserved.
-func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias, localAlias, dialAddr string) (Peer, error) {
+func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias, localAlias, dialAddr string, expected []CardRef) (Peer, error) {
 	acceptorFP := conn.PeerFingerprint()
 	acceptorPub := conn.PeerPublicKey()
 	if len(acceptorPub) != 32 || FingerprintOf(acceptorPub) != acceptorFP {
 		return closeAndFail(conn, &PairingError{Reason: ReasonVerificationFailed, Detail: "peer certificate does not match its fingerprint"})
+	}
+	// A card mismatch fails before PairRequest, so the endpoint receives no
+	// lookup tag or other pairing material.
+	if !presentsHeldCard(expected, acceptorFP) {
+		return closeAndFail(conn, cardMismatchError(dialAddr, acceptorFP, expected))
 	}
 
 	request := &pairingpb.PairRequest{
@@ -179,6 +193,59 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 		auditLocalAliasAssigned(p.settings, p.clock.Now(), acceptorFP, committedAlias)
 	}
 	return p.peerView(acceptorFP), nil
+}
+
+// heldCards returns the cards this Broker holds for dialAddr when the card
+// check covers it, and nil otherwise. The index is copied under its own lock
+// and then called with no lock held, because it takes its own lock and may call
+// back into pairing.
+func (p *Pairing) heldCards(dialAddr string) []CardRef {
+	ix := p.cardIndex()
+	if ix == nil || !checkedPairingAddress(dialAddr) {
+		return nil
+	}
+	return ix.CardsByAddress(CanonicalAddress(dialAddr))
+}
+
+// presentsHeldCard reports whether fp matches one of cards. An empty list means
+// no card is held, so every fingerprint passes.
+func presentsHeldCard(cards []CardRef, fp Fingerprint) bool {
+	if len(cards) == 0 {
+		return true
+	}
+	for _, c := range cards {
+		if c.Fingerprint == fp {
+			return true
+		}
+	}
+	return false
+}
+
+// cardMismatchError names the presented fingerprint and every card held for
+// address. address is the dialed address as the caller spelled it.
+func cardMismatchError(address string, presented Fingerprint, cards []CardRef) *PairingError {
+	var b strings.Builder
+	b.WriteString("the Broker at ")
+	b.WriteString(address)
+	b.WriteString(" presented fingerprint ")
+	b.WriteString(presented.String())
+	b.WriteString(", which matches no card this Broker holds for that address; cards held for it: ")
+	for i, c := range cards {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(c.Alias)
+		b.WriteString(" (")
+		b.WriteString(c.Fingerprint.String())
+		b.WriteString(")")
+	}
+	b.WriteString("; a card is reported by its publisher and stays valid until 7 days after its publisher last renewed it, so pairing with this address succeeds once this Broker holds the card of the Broker at that address or once these cards expire")
+	return &PairingError{
+		Reason:    ReasonCardMismatch,
+		Detail:    b.String(),
+		Presented: presented,
+		Cards:     append([]CardRef(nil), cards...),
+	}
 }
 
 // Accept runs the acceptor side of a pairing handshake over conn, which link

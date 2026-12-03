@@ -21,7 +21,7 @@ type discoveryDir struct {
 	brokers []directory.KnownBroker
 	topics  []directory.PublicTopic
 
-	cards map[string]pairing.Fingerprint
+	cards map[string][]pairing.CardRef
 
 	startErr error
 	onCard   func(fp pairing.Fingerprint, addrs []config.AdvertisedAddr)
@@ -69,14 +69,10 @@ func (d *discoveryDir) Brokers() []directory.KnownBroker {
 	return d.brokers
 }
 
-func (d *discoveryDir) CardsByAddress(address string) []pairing.Fingerprint {
+func (d *discoveryDir) CardsByAddress(address string) []pairing.CardRef {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	fp, ok := d.cards[address]
-	if !ok {
-		return nil
-	}
-	return []pairing.Fingerprint{fp}
+	return append([]pairing.CardRef(nil), d.cards[address]...)
 }
 
 func (d *discoveryDir) Reissue() {

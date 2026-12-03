@@ -170,8 +170,6 @@ type ConnectBrokerOut struct {
 	Fingerprint string `json:"fingerprint"`
 	// Host is the host shown to the user, when the address carried a hostname.
 	Host string `json:"shown_host,omitempty"`
-	// Warnings lists non-fatal messages from the pairing.
-	Warnings []string `json:"warnings,omitempty"`
 }
 
 // DisconnectBrokerIn is the input of disconnect_broker.

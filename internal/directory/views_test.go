@@ -434,14 +434,17 @@ func TestBrokersSkipsMalformedDirectAddresses(t *testing.T) {
 	if got := d.CardsByAddress(bad); got != nil {
 		t.Errorf("CardsByAddress(%q) = %v, want nil", bad, got)
 	}
-	if got := d.CardsByAddress(good); !reflect.DeepEqual(got, []Fingerprint{fpX}) {
-		t.Errorf("CardsByAddress(%q) = %v, want %v", good, got, fpX)
+	wantRef := []pairing.CardRef{{Fingerprint: fpX, Alias: "x"}}
+	if got := d.CardsByAddress(good); !reflect.DeepEqual(got, wantRef) {
+		t.Errorf("CardsByAddress(%q) = %v, want %v", good, got, wantRef)
 	}
 }
 
-func fingerprintsAscending(fps ...Fingerprint) []Fingerprint {
-	sort.Slice(fps, func(i, j int) bool { return bytes.Compare(fps[i][:], fps[j][:]) < 0 })
-	return fps
+func cardRefsAscending(refs ...pairing.CardRef) []pairing.CardRef {
+	sort.Slice(refs, func(i, j int) bool {
+		return bytes.Compare(refs[i].Fingerprint[:], refs[j].Fingerprint[:]) < 0
+	})
+	return refs
 }
 
 // TestCardsByAddress checks that every publisher advertising an address is returned and unknown or self addresses are not.
@@ -461,7 +464,10 @@ func TestCardsByAddress(t *testing.T) {
 	viewCard(t, d, 5, "d", 7, expires, advAddr("direct", tie))
 	viewCard(t, d, 1, "self", 9, expires, advAddr("direct", "198.51.100.1:17443"))
 
-	wantShared := fingerprintsAscending(fpA, fpB)
+	wantShared := cardRefsAscending(
+		pairing.CardRef{Fingerprint: fpA, Alias: "a"},
+		pairing.CardRef{Fingerprint: fpB, Alias: "b"},
+	)
 	if got := d.CardsByAddress(shared); !reflect.DeepEqual(got, wantShared) {
 		t.Fatalf("CardsByAddress(%q) = %v, want every matching publisher %v", shared, got, wantShared)
 	}
@@ -475,7 +481,10 @@ func TestCardsByAddress(t *testing.T) {
 		}
 	}
 
-	wantTie := fingerprintsAscending(fpB, fpD)
+	wantTie := cardRefsAscending(
+		pairing.CardRef{Fingerprint: fpB, Alias: "b"},
+		pairing.CardRef{Fingerprint: fpD, Alias: "d"},
+	)
 	if got := d.CardsByAddress(tie); !reflect.DeepEqual(got, wantTie) {
 		t.Fatalf("CardsByAddress(%q) = %v, want both publishers %v", tie, got, wantTie)
 	}
@@ -494,16 +503,112 @@ func TestCardsByAddressCanonicalForm(t *testing.T) {
 
 	for _, tc := range []struct {
 		lookup string
-		want   []Fingerprint
+		want   []pairing.CardRef
 	}{
-		{"service.example:17443", []Fingerprint{fpMixedCase}},
-		{"Service.Example:17443", []Fingerprint{fpMixedCase}},
-		{"[2001:db8::1]:443", []Fingerprint{fpIPv6}},
-		{"[2001:0db8:0:0:0:0:0:1]:0443", []Fingerprint{fpIPv6}},
+		{"service.example:17443", []pairing.CardRef{{Fingerprint: fpMixedCase, Alias: "mixed"}}},
+		{"Service.Example:17443", []pairing.CardRef{{Fingerprint: fpMixedCase, Alias: "mixed"}}},
+		{"[2001:db8::1]:443", []pairing.CardRef{{Fingerprint: fpIPv6, Alias: "v6"}}},
+		{"[2001:0db8:0:0:0:0:0:1]:0443", []pairing.CardRef{{Fingerprint: fpIPv6, Alias: "v6"}}},
 	} {
 		if got := d.CardsByAddress(tc.lookup); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("CardsByAddress(%q) = %v, want %v", tc.lookup, got, tc.want)
 		}
+	}
+}
+
+// TestCardsByAddressTrailingDot checks that a trailing dot on a listed host name does not hide a match.
+func TestCardsByAddressTrailingDot(t *testing.T) {
+	now := dirTestNow()
+	d, _, _, _ := newViewDirectory(t, 1, now)
+	fp := newTestIdentity(2).Fingerprint()
+
+	viewCard(t, d, 2, "dot", 1, now.Add(recordTTL), advAddr("direct", "pub.example:443"))
+
+	want := []pairing.CardRef{{Fingerprint: fp, Alias: "dot"}}
+	if got := d.CardsByAddress("pub.example.:443"); !reflect.DeepEqual(got, want) {
+		t.Errorf("CardsByAddress(%q) = %v, want %v", "pub.example.:443", got, want)
+	}
+}
+
+// TestCardsByAddressFallsBackToCardAlias checks that a peer publisher whose effective alias is empty keeps the alias on its card.
+func TestCardsByAddressFallsBackToCardAlias(t *testing.T) {
+	now := dirTestNow()
+	d, peers, _, _ := newViewDirectory(t, 1, now)
+	addr := "198.51.100.23:17443"
+	fp := newTestIdentity(2).Fingerprint()
+
+	peers.Add(pairing.Peer{Fingerprint: fp, Role: pairing.RoleAcceptor})
+	viewCard(t, d, 2, "card-alias", 1, now.Add(recordTTL), advAddr("direct", addr))
+
+	want := []pairing.CardRef{{Fingerprint: fp, Alias: "card-alias"}}
+	if got := d.CardsByAddress(addr); !reflect.DeepEqual(got, want) {
+		t.Fatalf("CardsByAddress(%q) = %v, want the card alias %v", addr, got, want)
+	}
+}
+
+// TestCardsByAddressAlias checks that a peer publisher carries its effective alias and a non-peer the alias on its card.
+func TestCardsByAddressAlias(t *testing.T) {
+	now := dirTestNow()
+	d, peers, _, _ := newViewDirectory(t, 1, now)
+	expires := now.Add(recordTTL)
+	addr := "198.51.100.20:17443"
+	fpLocal := newTestIdentity(2).Fingerprint()
+	fpPeer := newTestIdentity(3).Fingerprint()
+	fpCard := newTestIdentity(4).Fingerprint()
+
+	peers.Add(pairing.Peer{Fingerprint: fpLocal, Alias: "peer", LocalAlias: "local", Role: pairing.RoleAcceptor})
+	peers.Add(pairing.Peer{Fingerprint: fpPeer, Alias: "peer-own", Role: pairing.RoleAcceptor})
+	viewCard(t, d, 2, "card-local", 1, expires, advAddr("direct", addr))
+	viewCard(t, d, 3, "card-peer", 1, expires, advAddr("direct", addr))
+	viewCard(t, d, 4, "card-only", 1, expires, advAddr("direct", addr))
+
+	want := cardRefsAscending(
+		pairing.CardRef{Fingerprint: fpLocal, Alias: "local"},
+		pairing.CardRef{Fingerprint: fpPeer, Alias: "peer-own"},
+		pairing.CardRef{Fingerprint: fpCard, Alias: "card-only"},
+	)
+	if got := d.CardsByAddress(addr); !reflect.DeepEqual(got, want) {
+		t.Fatalf("CardsByAddress(%q) = %v, want %v", addr, got, want)
+	}
+}
+
+// TestCardsByAddressExcludesExpired checks that a card past its expiry is left out before the maintenance loop purges it.
+func TestCardsByAddressExcludesExpired(t *testing.T) {
+	now := dirTestNow()
+	d, _, _, _ := newViewDirectory(t, 1, now)
+	addr := "198.51.100.21:17443"
+	r := mustSignRecord(t, 2, recKindCard, "", 1, now.Add(-time.Second),
+		recTestCard("late", advAddr("direct", addr)))
+	viewPut(t, d, r)
+
+	if got := d.CardsByAddress(addr); got != nil {
+		t.Fatalf("CardsByAddress(%q) = %v, want no publisher for an expired card", addr, got)
+	}
+	d.mu.RLock()
+	_, held := d.st.records[r.id]
+	d.mu.RUnlock()
+	if !held {
+		t.Fatal("the expired record is gone, so the test no longer covers the read filter before the purge")
+	}
+}
+
+// TestCardsByAddressExcludesRevoked checks that a card with a newer revocation record is left out.
+func TestCardsByAddressExcludesRevoked(t *testing.T) {
+	now := dirTestNow()
+	d, _, _, _ := newViewDirectory(t, 1, now)
+	expires := now.Add(recordTTL)
+	addr := "198.51.100.22:17443"
+	fp := newTestIdentity(2).Fingerprint()
+
+	viewCard(t, d, 2, "revoked", 1, expires, advAddr("direct", addr))
+	want := []pairing.CardRef{{Fingerprint: fp, Alias: "revoked"}}
+	if got := d.CardsByAddress(addr); !reflect.DeepEqual(got, want) {
+		t.Fatalf("CardsByAddress(%q) = %v before the revocation, want %v", addr, got, want)
+	}
+
+	viewRevocation(t, d, 2, recKindCard, "", 2, expires)
+	if got := d.CardsByAddress(addr); got != nil {
+		t.Fatalf("CardsByAddress(%q) = %v after the revocation, want nil", addr, got)
 	}
 }
 

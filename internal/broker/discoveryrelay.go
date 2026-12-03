@@ -19,6 +19,7 @@ type publicSwitch interface {
 type cardPairing interface {
 	Role(fp pairing.Fingerprint) pairing.Role
 	UpdateCardAddresses(fp pairing.Fingerprint, addrs []config.AdvertisedAddr)
+	SetCardIndex(ix pairing.CardIndex)
 }
 
 // publicChanged snapshots the public topics and declares them, then reads the

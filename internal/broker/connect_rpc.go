@@ -14,10 +14,9 @@ const (
 )
 
 // Connect pairs with the Broker at req.Address using a one-time pairing key.
-// The response carries the peer's effective alias, fingerprint, the host name
-// from the address and any directory fingerprint warnings. A failure returns
-// the local interface error and, once dialing has started, writes one audit
-// record.
+// The response carries the peer's effective alias, fingerprint and the host
+// name from the address. A failure returns the local interface error and, once
+// dialing has started, writes one audit record.
 func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 	actor, err := b.auditActor(ctx, req.GetAgentId())
 	if err != nil {
@@ -53,13 +52,9 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 	alias := effectivePeerAlias(peer)
 	b.log.Info(EvPeerPaired, "fingerprint", peer.Fingerprint.String(), "alias", alias, "role", "dialer")
 
-	resp := &localpb.ConnectResponse{
+	return &localpb.ConnectResponse{
 		Alias:       alias,
 		Fingerprint: append([]byte(nil), peer.Fingerprint[:]...),
 		ShownHost:   shownHost,
-	}
-	if b.deps.Warner != nil {
-		resp.Warnings = b.deps.Warner.ConnectWarnings(peer)
-	}
-	return resp, nil
+	}, nil
 }

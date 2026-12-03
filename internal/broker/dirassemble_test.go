@@ -59,8 +59,8 @@ func TestDirectoryAssemblerFillsDeps(t *testing.T) {
 	if !ok {
 		t.Fatalf("Deps.Directory is %T, want *directoryAdapter", deps.Directory)
 	}
-	if deps.Catalog != ad || deps.Warner != ad || deps.CardIssuer != CardIssuer(ad) {
-		t.Error("install did not fill Directory, Catalog, Warner and CardIssuer with the same adapter")
+	if deps.Catalog != ad || deps.CardIssuer != CardIssuer(ad) {
+		t.Error("install did not fill Directory, Catalog and CardIssuer with the same adapter")
 	}
 	if ad.d != dir {
 		t.Error("the adapter does not forward to the opened directory")
@@ -68,18 +68,29 @@ func TestDirectoryAssemblerFillsDeps(t *testing.T) {
 }
 
 // TestDirectoryAssemblerSkipsWithoutLink checks that Assemble without pairing
-// and link installs no directory.
+// and link installs no directory, and without link installs nothing either.
 func TestDirectoryAssemblerSkipsWithoutLink(t *testing.T) {
-	deps := &Deps{}
-	comps, err := (&directoryAssembler{}).Assemble(context.Background(), nil, deps, &Assembly{})
-	if err != nil {
-		t.Fatalf("Assemble without pairing and link: %v", err)
+	cases := []struct {
+		name string
+		asm  *Assembly
+	}{
+		{"without pairing and link", &Assembly{}},
+		{"without link", &Assembly{Pairing: &pairing.Pairing{}}},
 	}
-	if comps != nil {
-		t.Fatalf("Assemble without pairing and link returned %d components, want none", len(comps))
-	}
-	if deps.Directory != nil {
-		t.Error("Assemble without pairing and link installed a directory")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := &Deps{}
+			comps, err := (&directoryAssembler{}).Assemble(context.Background(), nil, deps, tc.asm)
+			if err != nil {
+				t.Fatalf("Assemble %s: %v", tc.name, err)
+			}
+			if comps != nil {
+				t.Fatalf("Assemble %s returned %d components, want none", tc.name, len(comps))
+			}
+			if deps.Directory != nil {
+				t.Errorf("Assemble %s installed a directory", tc.name)
+			}
+		})
 	}
 }
 
@@ -258,8 +269,19 @@ func TestDirectoryComponentOnCardRelays(t *testing.T) {
 	dir := &discoveryDir{}
 	a := &directoryAssembler{open: func(directory.Deps) (directoryHandle, error) { return dir, nil }}
 
-	if _, err := a.assembleWith(directory.Deps{}, cp, nil, &Deps{}); err != nil {
+	deps := &Deps{}
+	if _, err := a.assembleWith(directory.Deps{}, cp, nil, deps); err != nil {
 		t.Fatalf("assembleWith: %v", err)
+	}
+	if cp.index == nil {
+		t.Fatal("assembleWith did not install a card index")
+	}
+	ad, ok := deps.Directory.(*directoryAdapter)
+	if !ok {
+		t.Fatalf("Deps.Directory is %T, want *directoryAdapter", deps.Directory)
+	}
+	if cp.index != ad {
+		t.Errorf("card index = %T, want the installed directory adapter %T", cp.index, ad)
 	}
 	callback := dir.cardCallback()
 	if callback == nil {

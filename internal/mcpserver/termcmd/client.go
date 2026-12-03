@@ -199,11 +199,11 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
 }
 
 // RunPeerConnect connects to the selected Broker and pairs with the Broker at
-// address. The result line goes to w and every warning goes to warn, each on
-// its own line. The call is not bounded by UnaryTimeout: the Broker's pairing
-// handshake has its own ten-second timeout, and a deadline of the same length
-// would cancel the call before the Broker could report a pairing failure.
-func RunPeerConnect(ctx context.Context, sel Selector, address, key, alias string, w, warn io.Writer) error {
+// address. The result line goes to w. The call is not bounded by UnaryTimeout:
+// the Broker's pairing handshake has its own ten-second timeout, and a deadline
+// of the same length would cancel the call before the Broker could report a
+// pairing failure.
+func RunPeerConnect(ctx context.Context, sel Selector, address, key, alias string, w io.Writer) error {
 	client, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -218,10 +218,7 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key, alias strin
 	if err != nil {
 		return errors.New(connectErrorText(err))
 	}
-	if err := WritePairingResult(w, resp); err != nil {
-		return err
-	}
-	return WriteWarnings(warn, resp.GetWarnings())
+	return WritePairingResult(w, resp)
 }
 
 func connectErrorText(err error) string {
