@@ -41,7 +41,7 @@ type Options struct {
     OnAccepted func(conn net.Conn)  // receives each joined accept leg; broker wires link.AcceptRelayed
     RootCAs    *x509.CertPool       // nil: the system roots
     Clock      Clock                // nil: the real clock
-    Rand       *rand.Rand           // nil: seeded from the operating system; the source of wait offsets
+    Rand       *rand.Rand           // nil: seeded from the operating system; math/rand/v2; the source of wait offsets
     Logger     *slog.Logger
 }
 
@@ -58,6 +58,13 @@ type Settings interface {
     KeepaliveInterval() time.Duration
     KeepaliveTimeout() time.Duration
     DialTimeout() time.Duration
+}
+
+// Clock is the time source of every wait and time limit of the client;
+// it has the method set of link's Clock.
+type Clock interface {
+    Now() time.Time
+    AfterFunc(d time.Duration, f func()) (stop func() bool)
 }
 
 // Start begins registering at every entry set to register.
