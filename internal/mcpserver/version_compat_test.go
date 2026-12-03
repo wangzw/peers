@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc/codes"
 
+	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
@@ -48,12 +48,14 @@ func versionOptions(t *testing.T, userSocket string) (Options, *versionAfter) {
 	after := &versionAfter{}
 	dir := t.TempDir()
 	return Options{
-		Logger:     loopTestLogger(),
-		getenv:     func(string) string { return "" },
-		getwd:      func() (string, error) { return dir, nil },
-		target:     &localclient.Target{Path: userSocket, Kind: localclient.KindUser},
-		readOrigin: func(context.Context, string) (string, error) { return "", errors.New("no origin") },
-		after:      after.after,
+		Logger: loopTestLogger(),
+		getenv: func(string) string { return "" },
+		getwd:  func() (string, error) { return dir, nil },
+		target: &localclient.Target{Path: userSocket, Kind: localclient.KindUser},
+		defaultTopics: func(context.Context, string) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Settled: true}
+		},
+		after: after.after,
 	}, after
 }
 

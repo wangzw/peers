@@ -2,10 +2,10 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
@@ -106,13 +107,29 @@ func runTestOptions(t *testing.T, clock *loopClock, env map[string]string) Optio
 	t.Helper()
 	dir := t.TempDir()
 	return Options{
-		Logger:     loopTestLogger(),
-		getenv:     func(name string) string { return env[name] },
-		getwd:      func() (string, error) { return dir, nil },
-		target:     &localclient.Target{Path: socktest.Path(t, "user.sock"), Kind: localclient.KindUser},
-		readOrigin: func(context.Context, string) (string, error) { return "", errors.New("no origin") },
-		after:      clock.after,
+		Logger: loopTestLogger(),
+		getenv: func(name string) string { return env[name] },
+		getwd:  func() (string, error) { return dir, nil },
+		target: &localclient.Target{Path: socktest.Path(t, "user.sock"), Kind: localclient.KindUser},
+		defaultTopics: func(context.Context, string) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Settled: true}
+		},
+		after: clock.after,
 	}
+}
+
+// writeProjectFile writes a .peers.yaml in dir for a test whose run reads the
+// default topics through adapter.DefaultTopics.
+func writeProjectFile(t *testing.T, dir, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create %s: %v", dir, err)
+	}
+	path := filepath.Join(dir, ".peers.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
 }
 
 func runNextRegister(t *testing.T, srv *fakelocal.Server, clock *loopClock) *fakelocal.RegisterConn {
@@ -295,6 +312,7 @@ func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {
 	})
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
 
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
@@ -330,6 +348,7 @@ func TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistration(t *testing.T) {
 	})
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
 
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
@@ -384,6 +403,7 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 	})
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
 
 	handlers := fakelocal.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
@@ -437,6 +457,7 @@ func TestRunRestoresTopicsAfterBrokerRestart(t *testing.T) {
 	})
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
 
 	handlers := fakelocal.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
@@ -486,6 +507,7 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 	})
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
 
 	handlers := fakelocal.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {

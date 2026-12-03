@@ -177,8 +177,18 @@ type Topic struct{ Name string; Public bool; Description string }
 
 // DefaultTopics returns the default topics of dir and whether the project file
 // turns automatic joining off; Settled is false when a transient failure, such as
-// a git timeout, left the answer undecided.
-func DefaultTopics(ctx context.Context, dir string) DefaultTopicsResult
+// a git timeout, left the answer undecided. log receives the warnings of
+// "Project Configuration File"; nil means slog.Default().
+func DefaultTopics(ctx context.Context, dir string, log *slog.Logger) DefaultTopicsResult
+
+type DefaultTopicsResult struct {
+    Topics      []string // the default topics of the directory; empty when none
+    AutoJoinOff bool     // the project configuration file found sets auto_join to false
+    Settled     bool     // false when a transient failure, such as a git timeout, left the answer undecided
+}
+
+// Automatic returns Topics when brokerAutoJoin is true and AutoJoinOff is false, nil otherwise.
+func (r DefaultTopicsResult) Automatic(brokerAutoJoin bool) []string
 ```
 
 `ReportName` with a name `CheckName` refuses returns the `*NameError` without sending anything; the adapter decides whether to close the registration. A refused registration (`invalid_argument` or `permission_denied`) stays refused until its adapter calls `ReportName` with another name, which opens it again with the new name. `Join` and `Leave` go to the Broker with the registration's agent ID and update the memory only on success.
@@ -360,5 +370,5 @@ A new agent program served through MCP is added as an agent type of [mcpserver](
 | Runtime: delivery dispatch and reports | Not implemented | — |
 | Runtime: name and status reports | Not implemented | — |
 | Topic memory and restoration after registration | Partially implemented | `internal/mcpserver/topics.go` `topicMemory`, `restorer.onComplete` |
-| Default topic of a working directory | Partially implemented | `internal/mcpserver/defaulttopic.go` `lookupDefaultTopics`, `gitOrigin`; `internal/mcpserver/project.go` `findProjectConfig`, `checkProjectConfigOwner` |
-| Repository address normalization | Implemented | `internal/mcpserver/remote.go` `normalizeRemote` |
+| Default topic of a working directory | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`, `gitOrigin`; `internal/adapter/project.go` `findProjectConfig`, `checkProjectConfigOwner` |
+| Repository address normalization | Implemented | `internal/adapter/remote.go` `normalizeRemote` |

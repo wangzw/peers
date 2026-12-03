@@ -301,7 +301,7 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Ending the registration on record deletion | Not implemented | — |
 | Ending the registration on SIGINT, SIGTERM and transport end | Implemented | `internal/mcpserver/run.go` `Run`; `cmd/peers/app.go` `newSignalContext` |
 | Writing deliveries into the session with the token rule | Not implemented | — |
-| Default topics and calls without a name | Implemented | `internal/mcpserver/defaulttopic.go` `lookupDefaultTopics`, `sessionTopicList`; `internal/mcpserver/handlers_topics.go` `joinDefaultTopics`, `leaveDefaultTopics` |
+| Default topics and calls without a name | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`; `internal/mcpserver/sessiontopics.go` `sessionTopicList`; `internal/mcpserver/handlers_topics.go` `joinDefaultTopics`, `leaveDefaultTopics` |
 | Tool call forwarding and error text | Implemented | `internal/mcpserver/handlers_messaging.go`, `handlers_topics.go`, `handlers_brokers.go`, `handlers_config.go`; `internal/mcpserver/errtext.go` `rpcError`, `codeName` |
 | Relay fields of `list_brokers` | Not implemented | — |
 | Update hint | Partially implemented | `internal/mcpserver/updatehint.go` `updateHint`, `middleware`; `internal/mcpserver/update_status.go` `queryUpdateStatus` |

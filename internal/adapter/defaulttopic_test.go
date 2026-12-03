@@ -1,4 +1,4 @@
-package mcpserver
+package adapter
 
 import (
 	"bytes"
@@ -26,11 +26,11 @@ func defaultTopicsFailReader(t *testing.T) originReader {
 }
 
 func automaticForTest(ctx context.Context, dir string, brokerAutoJoin bool, readOrigin originReader, log *slog.Logger) []string {
-	return automaticTopics(lookupDefaultTopics(ctx, dir, readOrigin, log), brokerAutoJoin)
+	return lookupDefaultTopics(ctx, dir, readOrigin, log).Automatic(brokerAutoJoin)
 }
 
 func sessionForTest(ctx context.Context, dir string, readOrigin originReader, log *slog.Logger) []string {
-	return lookupDefaultTopics(ctx, dir, readOrigin, log).topics
+	return lookupDefaultTopics(ctx, dir, readOrigin, log).Topics
 }
 
 func defaultTopicsEqual(got, want []string) bool {
@@ -213,78 +213,37 @@ func TestLookupDefaultTopicsSettled(t *testing.T) {
 			dir := t.TempDir()
 			readOrigin := func(context.Context, string) (string, error) { return "", tc.err }
 			got := lookupDefaultTopics(ctx, dir, readOrigin, defaultTopicsLogger())
-			if got.settled != tc.settled {
-				t.Fatalf("settled = %v, want %v", got.settled, tc.settled)
+			if got.Settled != tc.settled {
+				t.Fatalf("settled = %v, want %v", got.Settled, tc.settled)
 			}
-			if len(got.topics) != 0 {
-				t.Fatalf("topics = %v, want none", got.topics)
+			if len(got.Topics) != 0 {
+				t.Fatalf("topics = %v, want none", got.Topics)
 			}
 		})
 	}
 }
 
-// TestSessionTopicList checks that a settled computation is cached and an
-// unsettled one is computed again.
-func TestSessionTopicList(t *testing.T) {
-	t.Run("computes once and keeps the result", func(t *testing.T) {
-		calls := 0
-		list := &sessionTopicList{compute: func(context.Context) defaultLookup {
-			calls++
-			return defaultLookup{topics: []string{"a"}, settled: true}
-		}}
-		for i := 0; i < 3; i++ {
-			if got := list.get(context.Background()); !defaultTopicsEqual(got, []string{"a"}) {
-				t.Fatalf("call %d = %v, want [a]", i, got)
+// TestDefaultTopicsResultAutomatic checks that Automatic returns the topics only
+// when both the Broker and the project file allow automatic joining.
+func TestDefaultTopicsResultAutomatic(t *testing.T) {
+	topics := []string{"a"}
+	for _, tc := range []struct {
+		name           string
+		result         DefaultTopicsResult
+		brokerAutoJoin bool
+		want           []string
+	}{
+		{"both switches on", DefaultTopicsResult{Topics: topics}, true, topics},
+		{"broker switch off", DefaultTopicsResult{Topics: topics}, false, nil},
+		{"project switch off", DefaultTopicsResult{Topics: topics, AutoJoinOff: true}, true, nil},
+		{"both switches off", DefaultTopicsResult{Topics: topics, AutoJoinOff: true}, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.result.Automatic(tc.brokerAutoJoin); !defaultTopicsEqual(got, tc.want) {
+				t.Fatalf("Automatic(%v) = %v, want %v", tc.brokerAutoJoin, got, tc.want)
 			}
-		}
-		if calls != 1 {
-			t.Fatalf("compute ran %d times, want 1", calls)
-		}
-	})
-
-	t.Run("does not keep a computation whose context ended", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		calls := 0
-		list := &sessionTopicList{compute: func(context.Context) defaultLookup {
-			calls++
-			return defaultLookup{settled: false}
-		}}
-		list.get(ctx)
-		if calls != 1 {
-			t.Fatalf("compute ran %d times, want 1", calls)
-		}
-		list.get(context.Background())
-		if calls != 2 {
-			t.Fatalf("compute ran %d times after an interrupted call, want 2", calls)
-		}
-	})
-
-	t.Run("does not keep a result that did not settle", func(t *testing.T) {
-		calls := 0
-		list := &sessionTopicList{compute: func(context.Context) defaultLookup {
-			calls++
-			if calls == 1 {
-				return defaultLookup{settled: false}
-			}
-			return defaultLookup{topics: []string{"a"}, settled: true}
-		}}
-		if got := list.get(context.Background()); len(got) != 0 {
-			t.Fatalf("first get = %v, want none", got)
-		}
-		if got := list.get(context.Background()); !defaultTopicsEqual(got, []string{"a"}) {
-			t.Fatalf("second get = %v, want [a]", got)
-		}
-		if calls != 2 {
-			t.Fatalf("compute ran %d times, want 2", calls)
-		}
-		if got := list.get(context.Background()); !defaultTopicsEqual(got, []string{"a"}) {
-			t.Fatalf("third get = %v, want the settled [a]", got)
-		}
-		if calls != 2 {
-			t.Fatalf("compute ran %d times after a settled result, want 2", calls)
-		}
-	})
+		})
+	}
 }
 
 func gitOriginGit(t *testing.T, dir string, args ...string) {

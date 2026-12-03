@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
 )
@@ -24,12 +25,12 @@ type Options struct {
 	// LocalProtocolVersion is sent in Hello; 0 means localpb.ProtocolVersion.
 	LocalProtocolVersion uint32
 
-	getenv       func(string) string
-	getwd        func() (string, error)
-	target       *localclient.Target
-	readOrigin   originReader
-	after        func(time.Duration) <-chan time.Time
-	updateStatus updateStatusSource
+	getenv        func(string) string
+	getwd         func() (string, error)
+	target        *localclient.Target
+	defaultTopics func(ctx context.Context, dir string) adapter.DefaultTopicsResult
+	after         func(time.Duration) <-chan time.Time
+	updateStatus  updateStatusSource
 }
 
 // Run serves the MCP server "peer" until ctx is done or the client closes the
@@ -75,20 +76,21 @@ func Run(ctx context.Context, opts Options) error {
 	st := &statusStore{}
 	mem := &topicMemory{}
 
-	readOrigin := opts.readOrigin
-	if readOrigin == nil {
-		readOrigin = gitOrigin
-	}
-	session := &sessionTopicList{compute: func(ctx context.Context) defaultLookup {
-		if !haveDir {
-			return defaultLookup{settled: true}
+	defaultTopics := opts.defaultTopics
+	if defaultTopics == nil {
+		defaultTopics = func(ctx context.Context, dir string) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopics(ctx, dir, log)
 		}
-		return lookupDefaultTopics(ctx, dir, readOrigin, log)
+	}
+	session := &sessionTopicList{compute: func(ctx context.Context) adapter.DefaultTopicsResult {
+		if !haveDir {
+			return adapter.DefaultTopicsResult{Settled: true}
+		}
+		return defaultTopics(ctx, dir)
 	}}
 	defaults := func(ctx context.Context, autoJoin bool) defaultLookup {
 		res := session.lookup(ctx)
-		res.topics = automaticTopics(res, autoJoin)
-		return res
+		return defaultLookup{topics: res.Automatic(autoJoin), settled: res.Settled}
 	}
 	restore := &restorer{mem: mem, defaults: defaults, log: log}
 

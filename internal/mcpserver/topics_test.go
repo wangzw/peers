@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
@@ -120,18 +121,15 @@ func TestRestorerAndNamelessCallsShareTheDefaultList(t *testing.T) {
 
 	current := []string{"team"}
 	reads := 0
-	session := &sessionTopicList{compute: func(context.Context) defaultLookup {
+	session := &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 		reads++
-		return defaultLookup{topics: append([]string{}, current...), settled: true}
+		return adapter.DefaultTopicsResult{Topics: append([]string{}, current...), Settled: true}
 	}}
 	r := &restorer{
 		mem: &topicMemory{},
 		defaults: func(ctx context.Context, autoJoin bool) defaultLookup {
 			res := session.lookup(ctx)
-			if !autoJoin || res.projectAutoJoinOff {
-				res.topics = nil
-			}
-			return res
+			return defaultLookup{topics: res.Automatic(autoJoin), settled: res.Settled}
 		},
 		log: topicsLogger(),
 	}

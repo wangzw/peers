@@ -1,4 +1,4 @@
-package mcpserver
+package adapter
 
 import (
 	"fmt"
@@ -18,8 +18,8 @@ type projectConfig struct {
 	// Topics is the declared topic list with empty strings dropped and
 	// duplicates removed, keeping the first occurrence.
 	Topics []string
-	// AutoJoin reports whether the MCP server should join the default topics.
-	// It is true when the key is absent.
+	// AutoJoin reports whether the adapter should join the default topics. It
+	// is true when the key is absent.
 	AutoJoin bool
 }
 

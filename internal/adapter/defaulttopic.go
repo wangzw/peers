@@ -1,4 +1,4 @@
-package mcpserver
+package adapter
 
 import (
 	"bytes"
@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -44,23 +43,36 @@ func gitOrigin(ctx context.Context, dir string) (string, error) {
 	return url, nil
 }
 
-type defaultLookup struct {
-	topics             []string
-	projectAutoJoinOff bool
-	// settled is false when the lookup failed for a reason that does not decide
-	// the answer, such as a git command that timed out; such a result must not
-	// be cached.
-	settled bool
+// DefaultTopicsResult is the default topic list of a working directory and the
+// switches automatic joining obeys.
+type DefaultTopicsResult struct {
+	// Topics is the default topics of the directory; empty when none.
+	Topics []string
+	// AutoJoinOff reports that the project configuration file found sets
+	// auto_join to false.
+	AutoJoinOff bool
+	// Settled is false when a transient failure, such as a git timeout, left the
+	// answer undecided; such a result must not be cached.
+	Settled bool
 }
 
-func automaticTopics(res defaultLookup, brokerAutoJoin bool) []string {
-	if !brokerAutoJoin || res.projectAutoJoinOff {
+// Automatic returns Topics when brokerAutoJoin is true and AutoJoinOff is false,
+// nil otherwise.
+func (r DefaultTopicsResult) Automatic(brokerAutoJoin bool) []string {
+	if !brokerAutoJoin || r.AutoJoinOff {
 		return nil
 	}
-	return res.topics
+	return r.Topics
 }
 
-func lookupDefaultTopics(ctx context.Context, dir string, readOrigin originReader, log *slog.Logger) defaultLookup {
+// DefaultTopics returns the default topics of dir and whether the project
+// configuration file turns automatic joining off. log receives the warnings of
+// "Project Configuration File"; nil means slog.Default().
+func DefaultTopics(ctx context.Context, dir string, log *slog.Logger) DefaultTopicsResult {
+	return lookupDefaultTopics(ctx, dir, gitOrigin, log)
+}
+
+func lookupDefaultTopics(ctx context.Context, dir string, readOrigin originReader, log *slog.Logger) DefaultTopicsResult {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -68,58 +80,29 @@ func lookupDefaultTopics(ctx context.Context, dir string, readOrigin originReade
 	if err != nil {
 		log.Error("cannot read the project configuration; not joining any default topic",
 			"path", cfg.Path, "error", err)
-		return defaultLookup{settled: true}
+		return DefaultTopicsResult{Settled: true}
 	}
-	out := defaultLookup{projectAutoJoinOff: found && !cfg.AutoJoin}
+	out := DefaultTopicsResult{AutoJoinOff: found && !cfg.AutoJoin}
 	if found && len(cfg.Topics) > 0 {
-		out.topics = cfg.Topics
-		out.settled = true
+		out.Topics = cfg.Topics
+		out.Settled = true
 		return out
 	}
 
 	raw, err := readOrigin(ctx, dir)
 	if err != nil {
 		log.Debug("no usable git origin; not joining a default topic", "dir", dir, "error", err)
-		out.settled = !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+		out.Settled = !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
 		return out
 	}
 	topic, ok := normalizeRemote(raw)
 	if !ok {
 		log.Debug("the git origin does not name a remote repository; not joining a default topic",
 			"dir", dir, "origin", raw)
-		out.settled = true
+		out.Settled = true
 		return out
 	}
-	out.topics = []string{topic}
-	out.settled = true
+	out.Topics = []string{topic}
+	out.Settled = true
 	return out
-}
-
-// sessionTopicList caches a settled result for the process's life; leaving a
-// topic does not remove it from the list.
-type sessionTopicList struct {
-	mu      sync.Mutex
-	result  defaultLookup
-	compute func(context.Context) defaultLookup
-}
-
-// lookup returns the session's default topics, computing them on the first
-// call; a computation whose context ended or did not settle is returned but
-// not kept.
-func (s *sessionTopicList) lookup(ctx context.Context) defaultLookup {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.result.settled {
-		return s.result
-	}
-	got := s.compute(ctx)
-	if ctx.Err() != nil || !got.settled {
-		return got
-	}
-	s.result = got
-	return got
-}
-
-func (s *sessionTopicList) get(ctx context.Context) []string {
-	return s.lookup(ctx).topics
 }
