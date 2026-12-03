@@ -431,16 +431,16 @@ Setting, changing or deleting the pre-provisioned static key through a terminal 
 When pairing is initiated with an address that `REQ-broker-pairing-023` checks, the initiating Broker MUST NOT present its own certificate or any pairing material to an endpoint whose fingerprint matches none of the cards it holds for that address.
 
 - **Acceptance**: In the failing case of `REQ-broker-pairing-023`, D records every certificate and every message it receives on the connection from C: it receives neither C's certificate nor any pairing material, and the pairing fails as `REQ-broker-pairing-023` specifies.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/journey_public_broker_test.go` `TestJourneyConnectPublicBroker/card_mismatch_no_certificate`
 
 ### REQ-broker-pairing-053
 
 When it re-establishes a link with a peer directly, the dialer MUST NOT present its own certificate to an endpoint whose fingerprint differs from that peer's.
 
 - **Acceptance**: B and A are peers linked directly, with B the dialer. Cut the link and make A's advertised address lead to a Broker C: C records every certificate it receives and receives none from B, no link is established with C, and B keeps trying to re-establish the link (`REQ-broker-pairing-018`). Make the address lead to A again: the link between B and A is established with no user action.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/links_test.go` `TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost`
 
 ## Data Requirements
 

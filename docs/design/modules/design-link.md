@@ -545,9 +545,9 @@ Link state transitions are protected by a lock on the link record. While holding
 |---|---|---|
 | Binding the listen address and handling inbound connections | Implemented | `internal/link/listen.go`, `internal/link/handshake.go`, `internal/link/unauth.go`, `internal/link/source.go` (`Listen`, `acceptStream`, `serveInbound`, `unauthRegistry`, `sourcePrefix`) |
 | Dialing direct candidate addresses, backoff and re-establishing | Implemented | `internal/link/dial.go`, `internal/link/order.go`, `internal/link/transport.go` (`startDialLoop`, `orderCandidates`, `backoffDelay`, `dialTLS`) |
-| Checking the expected identity inside the TLS handshake | Not implemented | — |
+| Checking the expected identity inside the TLS handshake | Implemented | `internal/link/expect.go`, `internal/link/transport.go` (`identityCheck`, `clientHandshake`, `dialTLS`), `internal/link/dial.go` (`dialRound`) |
 | Dialing relay candidate addresses and recording the outcome of the latest attempt through a relay | Not implemented | — |
-| Pairing dial with an expectation and through a relay | Not implemented | — |
+| Pairing dial with an expectation and through a relay | Partially implemented | `internal/link/pairdial.go` (`PairDial`) |
 | Accepting relayed connections and counting each relay as one source | Not implemented | — |
 | Recording whether a link is direct or relayed | Not implemented | — |
 | Direct probe and replacement of a relayed connection | Not implemented | — |

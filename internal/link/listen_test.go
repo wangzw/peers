@@ -154,7 +154,7 @@ func (n *listenNode) waitFirstFrameTimer(t *testing.T) {
 
 func dialOnce(t *testing.T, from *Link, addr string) *conn {
 	t.Helper()
-	tc, id, err := from.dialTLS(context.Background(), addr)
+	tc, id, err := from.dialTLS(context.Background(), addr, nil)
 	if err != nil {
 		t.Fatalf("dialTLS %s: %v", addr, err)
 	}

@@ -36,7 +36,7 @@ peers config set broker.public true
 ## 配对并加入 topic
 
 1. 说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址用公开 Broker 的某个对外地址，密钥用对方生成的一次性配对密钥或对方配置的预置静态密钥（模型会调用 `connect_broker`），或者运行 `peers broker connect <address> --key <key>`。连接提示词，或密钥与一个地址，经 peers 之外的途径从对方主机的用户那里取得，取得后把提示词粘贴进会话，或运行其中给出的命令；不要让 Agent 代为接收密钥或提示词，原因见[安全模型]({{< relref "/docs/security" >}}#配对与指纹)。能被发现不等于可以信任。
-2. 本 Broker 持有的名片里，有写着你要用的这个地址的，而该地址是主机名或全局可路由的 IP 地址时，在那里应答的 Broker 必须出示其中某张名片的指纹。否则配对会在本 Broker 发出任何配对材料之前失败，双方都不记录对方，报错信息会列出为这个地址持有的每张名片的发布者：
+2. 本 Broker 持有的名片里，有写着你要用的这个地址的，而该地址是主机名或全局可路由的 IP 地址时，在那里应答的 Broker 必须出示其中某张名片的指纹。否则配对会在 TLS 握手中失败，发生在本 Broker 出示证书或发出任何配对材料之前，双方都不记录对方，报错信息会列出为这个地址持有的每张名片的发布者：
 
    ```text
    Not connected: the Broker at <address> presented fingerprint <fingerprint>, which matches no card this Broker holds for that address; cards held for it: <alias> (<fingerprint>); a card is reported by its publisher and stays valid until 7 days after its publisher last renewed it, so pairing with this address succeeds once this Broker holds the card of the Broker at that address or once these cards expire (code: pairing_rejected)

@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -12,13 +13,15 @@ import (
 type recordingTarget struct {
 	mu      sync.Mutex
 	address string
+	expect  []pairing.Fingerprint
 	dials   int
 	dropped []pairing.Fingerprint
 }
 
-func (r *recordingTarget) PairDial(_ context.Context, address string, run func(pairing.PairConn) error) error {
+func (r *recordingTarget) PairDial(_ context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
 	r.mu.Lock()
 	r.address = address
+	r.expect = append([]pairing.Fingerprint(nil), expect...)
 	r.dials++
 	r.mu.Unlock()
 	return run(nil)
@@ -42,12 +45,18 @@ func (r *recordingTarget) gotDropped() []pairing.Fingerprint {
 	return append([]pairing.Fingerprint(nil), r.dropped...)
 }
 
+func (r *recordingTarget) gotExpect() []pairing.Fingerprint {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]pairing.Fingerprint(nil), r.expect...)
+}
+
 // TestLateTransportBeforeSet checks that PairDial fails with ErrDialFailed and Drop does nothing before a target is bound.
 func TestLateTransportBeforeSet(t *testing.T) {
 	tr := &lateTransport{}
 
 	called := false
-	err := tr.PairDial(context.Background(), "h:1", func(pairing.PairConn) error {
+	err := tr.PairDial(context.Background(), "h:1", nil, func(pairing.PairConn) error {
 		called = true
 		return nil
 	})
@@ -67,8 +76,9 @@ func TestLateTransportForwards(t *testing.T) {
 	target := &recordingTarget{}
 	tr.set(target)
 
+	expect := []pairing.Fingerprint{{1}, {2}}
 	ran := false
-	err := tr.PairDial(context.Background(), "h:1", func(pairing.PairConn) error {
+	err := tr.PairDial(context.Background(), "h:1", expect, func(pairing.PairConn) error {
 		ran = true
 		return nil
 	})
@@ -77,6 +87,9 @@ func TestLateTransportForwards(t *testing.T) {
 	}
 	if got := target.gotAddress(); got != "h:1" {
 		t.Fatalf("target got address %q, want %q", got, "h:1")
+	}
+	if got := target.gotExpect(); !slices.Equal(got, expect) {
+		t.Fatalf("target got expect %v, want %v", got, expect)
 	}
 	if !ran {
 		t.Fatal("target did not run the dial callback")
@@ -127,7 +140,7 @@ func TestLateTransportConcurrentSetAndUse(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for j := 0; j < 50; j++ {
-				_ = tr.PairDial(context.Background(), "h:1", func(pairing.PairConn) error { return nil })
+				_ = tr.PairDial(context.Background(), "h:1", nil, func(pairing.PairConn) error { return nil })
 				tr.Drop(fp)
 			}
 		}()

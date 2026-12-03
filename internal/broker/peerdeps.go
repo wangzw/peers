@@ -104,9 +104,9 @@ type PeerLinkStatus struct {
 
 // PeerLinks is the part of link the peer RPCs and pairing need.
 type PeerLinks interface {
-	// PairDial dials address and runs the pairing handshake in run; when run
-	// succeeds link keeps the connection.
-	PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error
+	// PairDial dials address with the endpoint identities in expect and runs the
+	// pairing handshake in run; when run succeeds link keeps the connection.
+	PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
 	// Drop closes the link to fp without removing it from the peer table.
 	Drop(fp pairing.Fingerprint)
 	// Kick ends fp's backoff early so this Broker redials at once when it is

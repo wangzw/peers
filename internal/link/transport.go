@@ -42,9 +42,44 @@ func checkFrameSize(f *linkpb.Frame) error {
 	return nil
 }
 
-// dialTLS does not check the fingerprint; the caller does that before anything
-// is sent.
-func (l *Link) dialTLS(ctx context.Context, address string) (*tls.Conn, peerIdentity, error) {
+// clientHandshake runs the TLS client handshake over raw with this Broker's TLS
+// configuration. A non-nil check runs in the client's connection verification,
+// so an endpoint that fails it receives no certificate; the error then reaches
+// *identityMismatchError through errors.As. It is bounded only by ctx, closes
+// raw on failure, and returns the identity as dialTLS does.
+func (l *Link) clientHandshake(ctx context.Context, raw net.Conn, check identityCheck) (*tls.Conn, peerIdentity, error) {
+	cfg := l.peers.TLSConfig()
+	if cfg == nil {
+		_ = raw.Close()
+		return nil, peerIdentity{}, errors.New("no TLS configuration is available")
+	}
+	if check != nil {
+		cfg.VerifyConnection = func(st tls.ConnectionState) error {
+			id, err := identityFromState(st, connectionRemote(raw))
+			if err != nil {
+				return err
+			}
+			if !check(id.fp) {
+				return &identityMismatchError{Presented: id.fp}
+			}
+			return nil
+		}
+	}
+	tc := tls.Client(raw, cfg)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, peerIdentity{}, err
+	}
+	id, err := identityFromState(tc.ConnectionState(), connectionRemote(raw))
+	if err != nil {
+		_ = tc.Close()
+		return nil, peerIdentity{}, err
+	}
+	return tc, id, nil
+}
+
+// dialTLS dials TCP and calls clientHandshake, both under one link.dial_timeout.
+func (l *Link) dialTLS(ctx context.Context, address string, check identityCheck) (*tls.Conn, peerIdentity, error) {
 	if l.onDial != nil {
 		l.onDial(address)
 	}
@@ -63,22 +98,7 @@ func (l *Link) dialTLS(ctx context.Context, address string) (*tls.Conn, peerIden
 	if err != nil {
 		return nil, peerIdentity{}, err
 	}
-	cfg := l.peers.TLSConfig()
-	if cfg == nil {
-		_ = raw.Close()
-		return nil, peerIdentity{}, errors.New("no TLS configuration is available")
-	}
-	tc := tls.Client(raw, cfg)
-	if err := tc.HandshakeContext(dialCtx); err != nil {
-		_ = raw.Close()
-		return nil, peerIdentity{}, err
-	}
-	id, err := identityFromState(tc.ConnectionState(), connectionRemote(raw))
-	if err != nil {
-		_ = tc.Close()
-		return nil, peerIdentity{}, err
-	}
-	return tc, id, nil
+	return l.clientHandshake(dialCtx, raw, check)
 }
 
 // clientKeepalive returns the gRPC keepalive parameters for dialed links; gRPC

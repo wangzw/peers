@@ -433,6 +433,31 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return RelayStatsResult{Streams: streams, FramesUp: up, FramesDown: down}, nil
 
+	case "/v1/certrecorder/start":
+		req, err := decode[CertRecorderStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.StartCertRecorder(req.Listen); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/certrecorder/stats":
+		if _, err := decode[struct{}](body); err != nil {
+			return nil, err
+		}
+		stats, err := h.agent.CertRecorderStats()
+		if err != nil {
+			return nil, err
+		}
+		return CertRecorderStatsResult{
+			Handshakes:          stats.Handshakes,
+			ClientCertificates:  stats.ClientCertificates,
+			BytesAfterHandshake: stats.BytesAfterHandshake,
+			Fingerprint:         stats.Fingerprint,
+		}, nil
+
 	case "/v1/exec":
 		req, err := decode[ExecRequest](body)
 		if err != nil {

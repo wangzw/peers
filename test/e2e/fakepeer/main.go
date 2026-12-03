@@ -45,14 +45,14 @@ type lateTransport struct {
 	l  *link.Link
 }
 
-func (t *lateTransport) PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error {
+func (t *lateTransport) PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
 	t.mu.Lock()
 	l := t.l
 	t.mu.Unlock()
 	if l == nil {
 		return pairing.ErrDialFailed
 	}
-	return l.PairDial(ctx, address, run)
+	return l.PairDial(ctx, address, expect, run)
 }
 
 func (t *lateTransport) Drop(fp pairing.Fingerprint) {

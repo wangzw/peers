@@ -28,7 +28,7 @@ func TestOtherCallsNeverDial(t *testing.T) {
 	}
 	l := &fakePeerLinks{
 		status: map[pairing.Fingerprint]PeerLinkStatus{},
-		pairDialFn: func(context.Context, string, func(pairing.PairConn) error) error {
+		pairDialFn: func(context.Context, string, []pairing.Fingerprint, func(pairing.PairConn) error) error {
 			dials.Add(1)
 			return nil
 		},

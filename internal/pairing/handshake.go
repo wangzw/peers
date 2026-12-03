@@ -31,8 +31,10 @@ const (
 // "host(addr:port)" form. It returns ErrNotOpen, ErrInvalidAddress,
 // ErrInvalidAlias, ErrPeerUnreachable, ErrProtocol, ErrStore, link's ErrClosed,
 // the ctx error or a *PairingError, and leaves the connection to link on success.
-// At a checked address the endpoint must present the fingerprint of a card held
-// for it, or the result is a *PairingError with ReasonCardMismatch.
+// At a checked address the transport checks inside the TLS handshake that the
+// endpoint presents the fingerprint of a card held for it; a mismatch there is a
+// *PairingError with ReasonCardMismatch. An *EndpointMismatchError from a relay
+// address is returned unchanged.
 func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) (Peer, string, error) {
 	if !p.handshakeReady() {
 		return Peer{}, "", ErrNotOpen
@@ -49,8 +51,10 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 	}
 	// The cards held for a globally unique address are the expectation the
 	// endpoint must meet; the lookup happens before the dial and is skipped for
-	// every other address.
+	// every other address. The transport checks the fingerprints inside the TLS
+	// handshake.
 	expected := p.heldCards(dialAddr)
+	expect := cardFingerprints(expected)
 	ownAlias, err := p.alias()
 	if err != nil {
 		return Peer{}, "", err
@@ -62,13 +66,13 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 	hint := computeHint([]byte(key), ni, p.identity.fingerprint())
 
 	var result Peer
-	err = p.transport.PairDial(ctx, dialAddr, func(conn PairConn) error {
+	err = p.transport.PairDial(ctx, dialAddr, expect, func(conn PairConn) error {
 		// The handshake deadline starts after the dial; link's dial timeout
 		// has already bounded the connect.
 		runCtx, cancel := withClockTimeout(ctx, p.clock, handshakeTimeout)
 		defer cancel()
 
-		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, localAlias, dialAddr, expected)
+		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, localAlias, dialAddr)
 		if err != nil {
 			return err
 		}
@@ -76,6 +80,7 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 		return nil
 	})
 	if err != nil {
+		var mismatch *EndpointMismatchError
 		switch {
 		case errors.Is(err, ErrDialFailed):
 			// A canceled dial is the caller's cancellation: link reports every
@@ -84,6 +89,18 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 				return Peer{}, "", ctxErr
 			}
 			return Peer{}, "", ErrPeerUnreachable
+		case errors.As(err, &mismatch):
+			// The transport checks the expectation inside the TLS handshake. A
+			// direct mismatch is the card check, reported exactly as before; a
+			// relay mismatch is a distinct reason for the caller to map.
+			switch {
+			case mismatch.Relay != "":
+				return Peer{}, "", err
+			case len(expected) == 0:
+				return Peer{}, "", fmt.Errorf("%w: %v", ErrProtocol, err)
+			default:
+				return Peer{}, "", cardMismatchError(dialAddr, mismatch.Presented, expected)
+			}
 		case errors.Is(err, context.DeadlineExceeded):
 			return Peer{}, "", &PairingError{Reason: ReasonTimeout, Detail: "handshake timed out"}
 		default:
@@ -96,16 +113,11 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 // runInitiator withholds the initiator's alias until the responder proof
 // verifies: the alias travels only in PairConfirm, sent after that check and
 // after the alias is reserved.
-func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias, localAlias, dialAddr string, expected []CardRef) (Peer, error) {
+func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias, localAlias, dialAddr string) (Peer, error) {
 	acceptorFP := conn.PeerFingerprint()
 	acceptorPub := conn.PeerPublicKey()
 	if len(acceptorPub) != 32 || FingerprintOf(acceptorPub) != acceptorFP {
 		return closeAndFail(conn, &PairingError{Reason: ReasonVerificationFailed, Detail: "peer certificate does not match its fingerprint"})
-	}
-	// A card mismatch fails before PairRequest, so the endpoint receives no
-	// lookup tag or other pairing material.
-	if !presentsHeldCard(expected, acceptorFP) {
-		return closeAndFail(conn, cardMismatchError(dialAddr, acceptorFP, expected))
 	}
 
 	request := &pairingpb.PairRequest{
@@ -207,18 +219,17 @@ func (p *Pairing) heldCards(dialAddr string) []CardRef {
 	return ix.CardsByAddress(CanonicalAddress(dialAddr))
 }
 
-// presentsHeldCard reports whether fp matches one of cards. An empty list means
-// no card is held, so every fingerprint passes.
-func presentsHeldCard(cards []CardRef, fp Fingerprint) bool {
+// cardFingerprints returns the fingerprints of cards in their order, the
+// expectation handed to the transport. No cards means no expectation.
+func cardFingerprints(cards []CardRef) []Fingerprint {
 	if len(cards) == 0 {
-		return true
+		return nil
 	}
-	for _, c := range cards {
-		if c.Fingerprint == fp {
-			return true
-		}
+	out := make([]Fingerprint, len(cards))
+	for i, c := range cards {
+		out[i] = c.Fingerprint
 	}
-	return false
+	return out
 }
 
 // cardMismatchError names the presented fingerprint and every card held for

@@ -189,14 +189,8 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		}
 
 		gen := l.dropGeneration(fp)
-		tc, id, err := l.dialTLS(ctx, addr)
+		tc, id, err := l.dialTLS(ctx, addr, func(presented Fingerprint) bool { return presented == fp })
 		if err != nil {
-			continue
-		}
-		if id.fp != fp {
-			// A different Broker answers: send nothing; the TLS peer already saw
-			// our certificate.
-			_ = tc.Close()
 			continue
 		}
 

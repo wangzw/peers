@@ -154,18 +154,18 @@ func (f *fakePairing) AliasConflict(alias string) bool {
 type fakePeerLinks struct {
 	mu         sync.Mutex
 	status     map[pairing.Fingerprint]PeerLinkStatus
-	pairDialFn func(ctx context.Context, address string, run func(pairing.PairConn) error) error
+	pairDialFn func(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
 	calls      []string
 }
 
-func (f *fakePeerLinks) PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error {
+func (f *fakePeerLinks) PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
 	f.mu.Lock()
 	fn := f.pairDialFn
 	f.mu.Unlock()
 	if fn == nil {
 		return nil
 	}
-	return fn(ctx, address, run)
+	return fn(ctx, address, expect, run)
 }
 
 func (f *fakePeerLinks) Drop(fp pairing.Fingerprint) {

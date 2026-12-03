@@ -2,6 +2,7 @@ package link
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
@@ -250,16 +251,24 @@ func serveAcceptor(t *testing.T, h *dialHarness) string {
 
 func serveAcceptorWith(t *testing.T, h *dialHarness, onStream func(c *conn, tr *trackedConn)) string {
 	t.Helper()
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	serveAcceptorOn(t, h, raw, onStream)
+	return raw.Addr().String()
+}
+
+// serveAcceptorOn serves the acceptor on raw, so a test can wrap the listener
+// to observe the connections the server accepts.
+func serveAcceptorOn(t *testing.T, h *dialHarness, raw net.Listener, onStream func(c *conn, tr *trackedConn)) {
+	t.Helper()
 	if onStream == nil {
 		onStream = func(c *conn, tr *trackedConn) {
 			if delivered, ok := h.l.serveInbound(c, tr); ok {
 				h.l.runConn(c, delivered)
 			}
 		}
-	}
-	raw, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
 	}
 	ln := &trackingListener{Listener: raw, reg: h.l.unauth}
 	srv := h.l.newGRPCServer(onStream)
@@ -269,7 +278,6 @@ func serveAcceptorWith(t *testing.T, h *dialHarness, onStream func(c *conn, tr *
 		srv.Stop()
 		_ = ln.Close()
 	})
-	return raw.Addr().String()
 }
 
 // TestREQBrokerPairing019_StartDialsDialerPeersImmediately checks that Start
@@ -325,33 +333,152 @@ func TestDialOrderUsesLastConnectedFirst(t *testing.T) {
 	}
 }
 
+// tlsRecorder is a plain TLS server that records what its clients present. The
+// server side of link is out of scope here, so a test that needs to see the
+// client's certificate uses this instead of a Link acceptor.
+type tlsRecorder struct {
+	addr        string
+	handshakes  atomic.Int32
+	finished    atomic.Int32
+	completed   atomic.Int32
+	clientCerts atomic.Int32
+	bytesAfter  atomic.Int64
+}
+
+func startTLSRecorder(t *testing.T, id linktest.Identity) *tlsRecorder {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	r := &tlsRecorder{addr: ln.Addr().String()}
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go r.serve(raw, id)
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	return r
+}
+
+func (r *tlsRecorder) serve(raw net.Conn, id linktest.Identity) {
+	defer r.finished.Add(1)
+	defer func() { _ = raw.Close() }()
+	_ = raw.SetDeadline(time.Now().Add(eventTimeout))
+	tc := tls.Server(raw, id.TLSConfig())
+	r.handshakes.Add(1)
+	if err := tc.Handshake(); err != nil {
+		return
+	}
+	if len(tc.ConnectionState().PeerCertificates) > 0 {
+		r.clientCerts.Add(1)
+	}
+	r.completed.Add(1)
+	buf := make([]byte, 4096)
+	for {
+		n, err := tc.Read(buf)
+		if n > 0 {
+			r.bytesAfter.Add(int64(n))
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 // TestFingerprintMismatchSkipsAddress checks that an address whose certificate
-// fingerprint is not the peer's is abandoned and the next one is tried.
+// fingerprint is not the peer's is abandoned before this side presents its
+// certificate, and the next one is tried.
 func TestFingerprintMismatchSkipsAddress(t *testing.T) {
 	dialer := newDialHarness(t)
 	target := newDialHarness(t)
-	impostor := newDialHarness(t)
+	impostor := startTLSRecorder(t, linktest.NewIdentity(t))
 
 	targetAddr := serveAcceptor(t, target)
-	var impostorStreams atomic.Int32
-	impostorAddr := serveAcceptorWith(t, impostor, func(c *conn, tr *trackedConn) {
-		impostorStreams.Add(1)
-		c.closeAsync(FailProtocol)
-	})
 
 	dialerFP := dialer.peers.Fingerprint()
 	targetFP := target.peers.Fingerprint()
-	dialer.peers.Add(targetFP, pairing.RoleDialer, "target", impostorAddr, targetAddr)
+	dialer.peers.Add(targetFP, pairing.RoleDialer, "target", impostor.addr, targetAddr)
 	target.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
 
 	dialer.start()
 	dialer.waitUp(t, targetFP)
 
-	if n := impostorStreams.Load(); n != 0 {
-		t.Fatalf("impostor saw %d streams, want 0", n)
+	waitFor(t, func() bool { return impostor.finished.Load() >= 1 })
+	if n := impostor.handshakes.Load(); n < 1 {
+		t.Fatalf("impostor saw %d handshakes, want at least 1", n)
+	}
+	if n := impostor.clientCerts.Load(); n != 0 {
+		t.Fatalf("impostor saw %d client certificates, want 0", n)
 	}
 	if st := dialer.state(targetFP); st.Phase != PhaseEstablished {
 		t.Fatalf("phase = %v, want established", st.Phase)
+	}
+}
+
+// TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost checks that
+// redialing a peer whose address now leads to another host presents no
+// certificate and sends no frame, and that the link recovers once the address
+// leads to the peer again.
+func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing.T) {
+	dialer := newDialHarness(t)
+	target := newDialHarness(t)
+	impostor := startTLSRecorder(t, linktest.NewIdentity(t))
+	targetAddr := serveAcceptor(t, target)
+	proxy := linktest.NewProxy(t, targetAddr)
+
+	dialerFP := dialer.peers.Fingerprint()
+	targetFP := target.peers.Fingerprint()
+	dialer.peers.Add(targetFP, pairing.RoleDialer, "target", proxy.Addr())
+	target.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
+
+	dialer.start()
+	dialer.waitUp(t, targetFP)
+	target.waitUp(t, dialerFP)
+
+	proxy.Close()
+	dialer.waitState(t, targetFP, "backoff after the link went down", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
+	})
+
+	// The peer's only candidate address now leads to another host.
+	dialer.peers.SetCandidates(targetFP, []string{impostor.addr}, "")
+
+	for round := 1; round <= 2; round++ {
+		st := dialer.waitState(t, targetFP, "backoff before a redial", func(st LinkState) bool {
+			return st.Phase == PhaseBackoff && st.NextDial.After(dialer.clock.Now())
+		})
+		delay := st.NextDial.Sub(dialer.clock.Now())
+		dialer.clock.WaitPending(t, 1)
+		dialer.clock.Advance(delay)
+		waitFor(t, func() bool { return impostor.handshakes.Load() >= int32(round) })
+	}
+
+	waitFor(t, func() bool { return impostor.finished.Load() >= 2 })
+	if n := impostor.clientCerts.Load(); n != 0 {
+		t.Fatalf("impostor saw %d client certificates across redials, want 0", n)
+	}
+	if n := impostor.bytesAfter.Load(); n != 0 {
+		t.Fatalf("impostor read %d bytes after a handshake, want no stream", n)
+	}
+	if st := dialer.state(targetFP); st.Phase != PhaseDialing && st.Phase != PhaseBackoff {
+		t.Fatalf("phase after redials = %v, want dialing or backoff", st.Phase)
+	}
+
+	// The address leads to the peer again; the link recovers with no call.
+	dialer.peers.SetCandidates(targetFP, []string{targetAddr}, "")
+	st := dialer.waitState(t, targetFP, "backoff before recovery", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(dialer.clock.Now())
+	})
+	dialer.clock.WaitPending(t, 1)
+	dialer.clock.Advance(st.NextDial.Sub(dialer.clock.Now()))
+	waitFor(t, func() bool { return dialer.upCount(targetFP) >= 2 })
+	if st := dialer.state(targetFP); st.Phase != PhaseEstablished {
+		t.Fatalf("phase after recovery = %v, want established", st.Phase)
 	}
 }
 
@@ -677,7 +804,7 @@ func TestPairDialRunsConnAfterDrop(t *testing.T) {
 		dropOnce.Do(func() { dialer.l.Drop(fp) })
 	})
 
-	if err := dialer.l.PairDial(context.Background(), addr, linktest.FakePairRun(dialer.peers, "acceptor")); err != nil {
+	if err := dialer.l.PairDial(context.Background(), addr, nil, linktest.FakePairRun(dialer.peers, "acceptor")); err != nil {
 		t.Fatalf("PairDial: %v", err)
 	}
 
@@ -685,7 +812,7 @@ func TestPairDialRunsConnAfterDrop(t *testing.T) {
 
 	dialed := make(chan error, 1)
 	go func() {
-		dialed <- dialer.l.PairDial(context.Background(), addr, linktest.FakePairRun(dialer.peers, "acceptor"))
+		dialed <- dialer.l.PairDial(context.Background(), addr, nil, linktest.FakePairRun(dialer.peers, "acceptor"))
 	}()
 	select {
 	case err := <-dialed:

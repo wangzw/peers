@@ -230,6 +230,7 @@ type Agent struct {
 	connSeq     int
 	flood       *floodRun
 	relay       *Relay
+	recorder    *CertRecorder
 	shutdown    chan struct{}
 	shutdownOne sync.Once
 	closeOne    sync.Once
@@ -266,9 +267,9 @@ func (a *Agent) Shutdown() {
 	a.shutdownOne.Do(func() { close(a.shutdown) })
 }
 
-// Close ends every session, stops the Broker, closes the relay, the held
-// ports and the open probe connections, and releases the temporary
-// directories. It is idempotent.
+// Close ends every session, stops the Broker, closes the relay, the
+// certificate recorder, the held ports and the open probe connections, and
+// releases the temporary directories. It is idempotent.
 func (a *Agent) Close() error {
 	a.closeOne.Do(func() {
 		a.mu.Lock()
@@ -281,6 +282,8 @@ func (a *Agent) Close() error {
 		a.broker = nil
 		relay := a.relay
 		a.relay = nil
+		recorder := a.recorder
+		a.recorder = nil
 		flood := a.flood
 		a.flood = nil
 		ports := a.ports
@@ -303,6 +306,9 @@ func (a *Agent) Close() error {
 		}
 		if relay != nil {
 			_ = relay.Close()
+		}
+		if recorder != nil {
+			_ = recorder.Close()
 		}
 		if flood != nil {
 			flood.stop()
@@ -1194,6 +1200,41 @@ func (a *Agent) RelayStats() (streams, framesUp, framesDown int, err error) {
 		streams, framesUp, framesDown = relay.Stats()
 	})
 	return streams, framesUp, framesDown, err
+}
+
+// StartCertRecorder starts the certificate recorder.
+func (a *Agent) StartCertRecorder(listen string) error {
+	return Guard(func() {
+		a.mu.Lock()
+		existing := a.recorder
+		a.mu.Unlock()
+		if existing != nil {
+			a.tb.Fatalf("node: a certificate recorder is already running")
+		}
+		recorder, err := StartCertRecorder(listen)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+		a.mu.Lock()
+		a.recorder = recorder
+		a.mu.Unlock()
+	})
+}
+
+// CertRecorderStats reports the counters and fingerprint of the certificate
+// recorder.
+func (a *Agent) CertRecorderStats() (CertRecorderStats, error) {
+	var stats CertRecorderStats
+	err := Guard(func() {
+		a.mu.Lock()
+		recorder := a.recorder
+		a.mu.Unlock()
+		if recorder == nil {
+			a.tb.Fatalf("node: no certificate recorder has been started")
+		}
+		stats = recorder.Stats()
+	})
+	return stats, err
 }
 
 // Exec runs a one-off command as the node account.

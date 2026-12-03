@@ -475,6 +475,26 @@ type RelayStatsResult struct {
 	FramesDown int `json:"frames_down"`
 }
 
+// CertRecorderStartRequest starts the certificate recorder.
+type CertRecorderStartRequest struct {
+	// Listen is the recorder's listen address.
+	Listen string `json:"listen"`
+}
+
+// CertRecorderStatsResult reports what the certificate recorder has seen.
+type CertRecorderStatsResult struct {
+	// Handshakes is the number of TLS handshakes begun.
+	Handshakes int `json:"handshakes"`
+	// ClientCertificates is the number of handshakes in which the client
+	// presented at least one certificate.
+	ClientCertificates int `json:"client_certificates"`
+	// BytesAfterHandshake is the number of bytes read after a completed
+	// handshake.
+	BytesAfterHandshake int64 `json:"bytes_after_handshake"`
+	// Fingerprint is the recorder's own certificate fingerprint.
+	Fingerprint string `json:"fingerprint"`
+}
+
 // ExecRequest runs a one-off command as the node account.
 type ExecRequest struct {
 	// Argv is the command and its arguments.

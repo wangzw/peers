@@ -99,7 +99,7 @@ func TestPairingHandshakeStaysWithinReadBudget(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	if err := dialer.PairDial(ctx, addr, linktest.FakePairRun(dialer.Peers, "acceptor")); err != nil {
+	if err := dialer.PairDial(ctx, addr, nil, linktest.FakePairRun(dialer.Peers, "acceptor")); err != nil {
 		t.Fatalf("PairDial: %v", err)
 	}
 

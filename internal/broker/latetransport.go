@@ -9,7 +9,7 @@ import (
 )
 
 type transportTarget interface {
-	PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error
+	PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
 	Drop(fp pairing.Fingerprint)
 }
 
@@ -27,12 +27,12 @@ func (t *lateTransport) set(target transportTarget) {
 }
 
 // PairDial reports ErrDialFailed while no target is bound so pairing treats the attempt as an unreachable peer.
-func (t *lateTransport) PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error {
+func (t *lateTransport) PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
 	target := t.target.Load()
 	if target == nil {
 		return fmt.Errorf("%w: link is not started", pairing.ErrDialFailed)
 	}
-	return (*target).PairDial(ctx, address, run)
+	return (*target).PairDial(ctx, address, expect, run)
 }
 
 func (t *lateTransport) Drop(fp pairing.Fingerprint) {

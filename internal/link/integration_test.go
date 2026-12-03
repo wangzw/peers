@@ -471,7 +471,7 @@ func TestREQBrokerPairing022_UnpairedPeerRejectedUntilRepair(t *testing.T) {
 	acceptor.Peers.SetAccept(linktest.FakePairAccept(acceptor.Peers, "dialer"))
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	if err := dialer.PairDial(ctx, acceptor.Addr().String(), linktest.FakePairRun(dialer.Peers, "acceptor")); err != nil {
+	if err := dialer.PairDial(ctx, acceptor.Addr().String(), nil, linktest.FakePairRun(dialer.Peers, "acceptor")); err != nil {
 		t.Fatalf("PairDial repair: %v", err)
 	}
 	dialer.waitUp(t, fpAcceptor, 2)
@@ -865,7 +865,7 @@ func TestClosedLinkRejectsStartAndPairDial(t *testing.T) {
 	n.Close()
 
 	runCalled := false
-	err := n.PairDial(context.Background(), "127.0.0.1:1", func(pairing.PairConn) error {
+	err := n.PairDial(context.Background(), "127.0.0.1:1", nil, func(pairing.PairConn) error {
 		runCalled = true
 		return nil
 	})
@@ -959,7 +959,7 @@ func TestTopicStyleLockingDoesNotDeadlock(t *testing.T) {
 		upDialer := dialer.upCount(fpAcceptor)
 		dialer.Drop(fpAcceptor)
 		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-		err := dialer.PairDial(ctx, proxy.Addr(), linktest.FakePairRun(dialer.Peers, "acceptor"))
+		err := dialer.PairDial(ctx, proxy.Addr(), nil, linktest.FakePairRun(dialer.Peers, "acceptor"))
 		cancel()
 		if err != nil {
 			t.Fatalf("PairDial rebuild: %v", err)
@@ -1005,7 +1005,7 @@ func TestPairDialRunsInstalledConnAfterDropCancelsLoop(t *testing.T) {
 		},
 	})
 
-	if err := dialer.PairDial(context.Background(), proxy.Addr(), linktest.FakePairRun(dialer.Peers, "acceptor")); err != nil {
+	if err := dialer.PairDial(context.Background(), proxy.Addr(), nil, linktest.FakePairRun(dialer.Peers, "acceptor")); err != nil {
 		t.Fatalf("PairDial: %v", err)
 	}
 	select {
@@ -1028,7 +1028,7 @@ func TestPairDialRunsInstalledConnAfterDropCancelsLoop(t *testing.T) {
 
 	pairdialDone := make(chan error, 1)
 	go func() {
-		pairdialDone <- dialer.PairDial(context.Background(), proxy.Addr(), linktest.FakePairRun(dialer.Peers, "acceptor"))
+		pairdialDone <- dialer.PairDial(context.Background(), proxy.Addr(), nil, linktest.FakePairRun(dialer.Peers, "acceptor"))
 	}()
 	select {
 	case err := <-pairdialDone:

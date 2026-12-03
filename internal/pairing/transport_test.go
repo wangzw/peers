@@ -56,7 +56,7 @@ type transportTestFake struct {
 	dropped   []Fingerprint
 }
 
-func (f *transportTestFake) PairDial(ctx context.Context, address string, run func(PairConn) error) error {
+func (f *transportTestFake) PairDial(ctx context.Context, address string, _ []Fingerprint, run func(PairConn) error) error {
 	f.address = address
 	f.runCalled = true
 	if f.conn != nil {
@@ -83,7 +83,7 @@ func TestTransportPairDialHandsConnectionToRun(t *testing.T) {
 	tr := &transportTestFake{conn: conn}
 	var got PairConn
 
-	err := tr.PairDial(context.Background(), "192.0.2.10:17443", func(c PairConn) error {
+	err := tr.PairDial(context.Background(), "192.0.2.10:17443", nil, func(c PairConn) error {
 		got = c
 		return nil
 	})
@@ -106,7 +106,7 @@ func TestTransportPairDialPropagatesRunError(t *testing.T) {
 	want := errors.New("handshake failed")
 	tr := &transportTestFake{conn: &transportTestConn{}}
 
-	err := tr.PairDial(context.Background(), "192.0.2.10:17443", func(PairConn) error {
+	err := tr.PairDial(context.Background(), "192.0.2.10:17443", nil, func(PairConn) error {
 		return want
 	})
 	if !errors.Is(err, want) {
@@ -114,6 +114,47 @@ func TestTransportPairDialPropagatesRunError(t *testing.T) {
 	}
 	if !errors.Is(tr.runErr, want) {
 		t.Fatalf("recorded run error = %v, want %v", tr.runErr, want)
+	}
+}
+
+// TestEndpointMismatchErrorText checks both forms of the message.
+func TestEndpointMismatchErrorText(t *testing.T) {
+	fp := auditTestFingerprint(0xab)
+	tests := []struct {
+		name string
+		err  *EndpointMismatchError
+		want string
+	}{
+		{
+			name: "direct",
+			err:  &EndpointMismatchError{Presented: fp},
+			want: "the endpoint presented fingerprint " + fp.String() + ", which is not an expected identity",
+		},
+		{
+			name: "relay",
+			err:  &EndpointMismatchError{Presented: fp, Relay: "relay.example.net:17444"},
+			want: "the endpoint reached through relay relay.example.net:17444 is not the Broker the address names; it presented fingerprint " + fp.String(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.err.Error(); got != tt.want {
+				t.Fatalf("Error() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestEndpointMismatchErrorMatching checks that errors.As reaches the error and
+// that it is not a dial failure.
+func TestEndpointMismatchErrorMatching(t *testing.T) {
+	err := error(&EndpointMismatchError{Presented: auditTestFingerprint(0x01)})
+	var mismatch *EndpointMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("errors.As did not reach *EndpointMismatchError from %v", err)
+	}
+	if errors.Is(err, ErrDialFailed) {
+		t.Fatalf("%v matches ErrDialFailed", err)
 	}
 }
 

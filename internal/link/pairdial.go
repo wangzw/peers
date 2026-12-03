@@ -2,6 +2,7 @@ package link
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/wangzw/peers/internal/pairing"
@@ -13,7 +14,11 @@ var _ pairing.Transport = (*Link)(nil)
 // run, and turns it into a link once pairing committed the peer. A run error is
 // returned unchanged; the caller's context bounds only dialing and run, never
 // the link that starts afterwards. It implements pairing.Transport.
-func (l *Link) PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error {
+//
+// When expect is non-empty the endpoint must present one of its fingerprints in
+// the TLS handshake; the handshake aborts before this side presents its
+// certificate, and an endpoint that fails returns *pairing.EndpointMismatchError.
+func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
 	l.mu.Lock()
 	closed := l.closed
 	l.mu.Unlock()
@@ -21,8 +26,24 @@ func (l *Link) PairDial(ctx context.Context, address string, run func(pairing.Pa
 		return ErrClosed
 	}
 
-	tc, id, err := l.dialTLS(ctx, address)
+	var check identityCheck
+	if len(expect) > 0 {
+		check = func(presented Fingerprint) bool {
+			for _, fp := range expect {
+				if presented == fp {
+					return true
+				}
+			}
+			return false
+		}
+	}
+
+	tc, id, err := l.dialTLS(ctx, address, check)
 	if err != nil {
+		var mismatch *identityMismatchError
+		if errors.As(err, &mismatch) {
+			return &pairing.EndpointMismatchError{Presented: mismatch.Presented}
+		}
 		return fmt.Errorf("%w: %v", pairing.ErrDialFailed, err)
 	}
 	c, err := l.openClientStream(tc, id, address)

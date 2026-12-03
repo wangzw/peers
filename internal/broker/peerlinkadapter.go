@@ -8,10 +8,19 @@ import (
 	"github.com/wangzw/peers/internal/pairing"
 )
 
-type peerLinkAdapter struct{ l *link.Link }
+// peerLink is the part of *link.Link the adapter forwards to. *link.Link
+// satisfies it; tests substitute a recorder.
+type peerLink interface {
+	PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
+	Drop(fp pairing.Fingerprint)
+	Kick(fp pairing.Fingerprint)
+	State(fp pairing.Fingerprint) link.LinkState
+}
 
-func (a peerLinkAdapter) PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error {
-	return a.l.PairDial(ctx, address, run)
+type peerLinkAdapter struct{ l peerLink }
+
+func (a peerLinkAdapter) PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
+	return a.l.PairDial(ctx, address, expect, run)
 }
 
 func (a peerLinkAdapter) Drop(fp pairing.Fingerprint) {

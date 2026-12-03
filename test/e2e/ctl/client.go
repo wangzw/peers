@@ -258,6 +258,18 @@ func (c *Client) RelayStats(ctx context.Context) (RelayStatsResult, error) {
 	return out, err
 }
 
+// CertRecorderStart starts the certificate recorder.
+func (c *Client) CertRecorderStart(ctx context.Context, req CertRecorderStartRequest) error {
+	return c.do(ctx, "/v1/certrecorder/start", req, nil)
+}
+
+// CertRecorderStats reports what the certificate recorder has seen.
+func (c *Client) CertRecorderStats(ctx context.Context) (CertRecorderStatsResult, error) {
+	var out CertRecorderStatsResult
+	err := c.do(ctx, "/v1/certrecorder/stats", struct{}{}, &out)
+	return out, err
+}
+
 // Exec runs a one-off command as the node account.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	var out ExecResult

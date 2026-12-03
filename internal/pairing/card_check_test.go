@@ -72,7 +72,7 @@ func (f *cardCheckFixture) connect(t *testing.T, address string) error {
 // connectWithAcceptor runs a full pairing at address, letting setup install the
 // card index once the acceptor's fingerprint is known. The transport sends the
 // handoff Hello after a successful run.
-func connectWithAcceptor(t *testing.T, address string, setup func(initP *Pairing, accFP Fingerprint)) (Peer, error, error) {
+func connectWithAcceptor(t *testing.T, address string, setup func(initP *Pairing, accFP Fingerprint)) (*hsTransport, Peer, error, error) {
 	t.Helper()
 	clk := newHSClock()
 	initS := newHSSettings(t)
@@ -96,7 +96,19 @@ func connectWithAcceptor(t *testing.T, address string, setup func(initP *Pairing
 	go func() { acceptErr <- accP.Accept(&hsRecordingConn{PairConn: bConn}) }()
 
 	peer, _, connectErr := initP.Connect(context.Background(), address, "STATIC-KEY", "")
-	return peer, connectErr, awaitAccept(acceptErr)
+	return tr, peer, connectErr, awaitAccept(acceptErr)
+}
+
+// assertExpect checks the fingerprints the transport was handed as the
+// endpoint's expected identity.
+func assertExpect(t *testing.T, tr *hsTransport, want []Fingerprint) {
+	t.Helper()
+	tr.mu.Lock()
+	got := append([]Fingerprint(nil), tr.expect...)
+	tr.mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("transport expect = %v, want %v", got, want)
+	}
 }
 
 // wantCardDetail builds the exact failure text independently of the
@@ -183,6 +195,7 @@ func TestConnectRefusesCardMismatch(t *testing.T) {
 			if want := []string{tc.query}; !slices.Equal(ix.queryList(), want) {
 				t.Fatalf("index queries = %v, want %v", ix.queryList(), want)
 			}
+			assertExpect(t, f.tr, []Fingerprint{card.Fingerprint})
 			assertNoSendAndClosed(t, f)
 		})
 	}
@@ -214,6 +227,7 @@ func TestConnectCardMismatchNamesEveryHeldCard(t *testing.T) {
 	if want := wantCardDetail("pair.example:443", f.accFP, cards); pairErr.Detail != want {
 		t.Fatalf("Detail = %q, want %q", pairErr.Detail, want)
 	}
+	assertExpect(t, f.tr, []Fingerprint{cards[0].Fingerprint, cards[1].Fingerprint})
 	assertNoSendAndClosed(t, f)
 }
 
@@ -232,6 +246,7 @@ func TestConnectCardMismatchWithLocalAlias(t *testing.T) {
 	if !errors.As(err, &pairErr) || pairErr.Reason != ReasonCardMismatch {
 		t.Fatalf("Connect error = %v, want a card-mismatch PairingError", err)
 	}
+	assertExpect(t, f.tr, []Fingerprint{card.Fingerprint})
 	assertNoSendAndClosed(t, f)
 }
 
@@ -337,6 +352,7 @@ func TestConnectCardCheckUsesDialAddress(t *testing.T) {
 			if want := []string{tc.query}; !slices.Equal(ix.queryList(), want) {
 				t.Fatalf("index queries = %v, want %v", ix.queryList(), want)
 			}
+			assertExpect(t, f.tr, []Fingerprint{card.Fingerprint})
 			assertNoSendAndClosed(t, f)
 		})
 	}
@@ -346,7 +362,9 @@ func TestConnectCardCheckUsesDialAddress(t *testing.T) {
 // matching any held card passes, with more than one card held.
 func TestConnectCompletesWhenEndpointIsAHeldCard(t *testing.T) {
 	t.Parallel()
-	peer, connectErr, acceptErr := connectWithAcceptor(t, "pair.example:443", func(initP *Pairing, accFP Fingerprint) {
+	var accFP Fingerprint
+	tr, peer, connectErr, acceptErr := connectWithAcceptor(t, "pair.example:443", func(initP *Pairing, fp Fingerprint) {
+		accFP = fp
 		initP.SetCardIndex(newCardIndexFake(map[string][]CardRef{
 			"pair.example:443": {
 				{Fingerprint: Fingerprint{0x01}, Alias: "other"},
@@ -363,6 +381,7 @@ func TestConnectCompletesWhenEndpointIsAHeldCard(t *testing.T) {
 	if peer.Role != RoleDialer {
 		t.Fatalf("peer role = %v, want dialer", peer.Role)
 	}
+	assertExpect(t, tr, []Fingerprint{{0x01}, accFP})
 }
 
 // TestConnectCompletesWithoutHeldCard checks that an empty lookup at a checked
@@ -370,7 +389,7 @@ func TestConnectCompletesWhenEndpointIsAHeldCard(t *testing.T) {
 func TestConnectCompletesWithoutHeldCard(t *testing.T) {
 	t.Parallel()
 	ix := newCardIndexFake(nil)
-	peer, connectErr, acceptErr := connectWithAcceptor(t, "pair.example:443", func(initP *Pairing, _ Fingerprint) {
+	tr, peer, connectErr, acceptErr := connectWithAcceptor(t, "pair.example:443", func(initP *Pairing, _ Fingerprint) {
 		initP.SetCardIndex(ix)
 	})
 	if connectErr != nil {
@@ -385,6 +404,7 @@ func TestConnectCompletesWithoutHeldCard(t *testing.T) {
 	if want := []string{"pair.example:443"}; !slices.Equal(ix.queryList(), want) {
 		t.Fatalf("index queries = %v, want %v", ix.queryList(), want)
 	}
+	assertExpect(t, tr, nil)
 }
 
 // TestConnectSkipsCardCheckForLocalAddresses checks that every address kind the
@@ -420,7 +440,7 @@ func TestConnectSkipsCardCheckForLocalAddresses(t *testing.T) {
 			ix := newCardIndexFake(map[string][]CardRef{
 				tc.query: {{Fingerprint: Fingerprint{0x7}, Alias: "publisher"}},
 			})
-			peer, connectErr, acceptErr := connectWithAcceptor(t, tc.address, func(initP *Pairing, _ Fingerprint) {
+			tr, peer, connectErr, acceptErr := connectWithAcceptor(t, tc.address, func(initP *Pairing, _ Fingerprint) {
 				initP.SetCardIndex(ix)
 			})
 			if connectErr != nil {
@@ -435,6 +455,7 @@ func TestConnectSkipsCardCheckForLocalAddresses(t *testing.T) {
 			if got := ix.queryList(); len(got) != 0 {
 				t.Fatalf("index consulted for an unchecked address: %v", got)
 			}
+			assertExpect(t, tr, nil)
 		})
 	}
 }
@@ -453,7 +474,7 @@ func TestConnectWithoutCardIndexChecksNothing(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			peer, connectErr, acceptErr := connectWithAcceptor(t, "pair.example:443", tc.setup)
+			tr, peer, connectErr, acceptErr := connectWithAcceptor(t, "pair.example:443", tc.setup)
 			if connectErr != nil {
 				t.Fatalf("Connect = %v, want success", connectErr)
 			}
@@ -463,6 +484,51 @@ func TestConnectWithoutCardIndexChecksNothing(t *testing.T) {
 			if peer.Role != RoleDialer {
 				t.Fatalf("peer role = %v, want dialer", peer.Role)
 			}
+			assertExpect(t, tr, nil)
 		})
 	}
+}
+
+// TestConnectReturnsRelayEndpointMismatchUnchanged checks that a transport's
+// relay-carrying EndpointMismatchError passes through Connect unchanged.
+func TestConnectReturnsRelayEndpointMismatchUnchanged(t *testing.T) {
+	t.Parallel()
+	f := newCardCheckFixture(t)
+	want := &EndpointMismatchError{Presented: Fingerprint{0x5a}, Relay: "relay.example.net:17444"}
+	f.tr.pairErr = want
+
+	err := f.connect(t, "pair.example:443")
+	var mismatch *EndpointMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Connect error = %v (%T), want *EndpointMismatchError", err, err)
+	}
+	if mismatch != want {
+		t.Fatalf("Connect returned %v, want the transport's error unchanged", mismatch)
+	}
+	var pairErr *PairingError
+	if errors.As(err, &pairErr) {
+		t.Fatalf("Connect error wraps *PairingError: %v", err)
+	}
+	if errors.Is(err, ErrDialFailed) {
+		t.Fatalf("%v matches ErrDialFailed", err)
+	}
+	assertExpect(t, f.tr, nil)
+}
+
+// TestConnectWrapsUnexpectedDirectMismatch checks that a direct mismatch with
+// no expectation is a transport contract violation reported as ErrProtocol.
+func TestConnectWrapsUnexpectedDirectMismatch(t *testing.T) {
+	t.Parallel()
+	f := newCardCheckFixture(t)
+	f.tr.pairErr = &EndpointMismatchError{Presented: Fingerprint{0x6b}}
+
+	err := f.connect(t, "pair.example:443")
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("Connect error = %v, want ErrProtocol", err)
+	}
+	var pairErr *PairingError
+	if errors.As(err, &pairErr) {
+		t.Fatalf("Connect error wraps *PairingError: %v", err)
+	}
+	assertExpect(t, f.tr, nil)
 }

@@ -45,11 +45,11 @@ type addrRecordingTransport struct {
 	address string
 }
 
-func (t *addrRecordingTransport) PairDial(ctx context.Context, address string, run func(PairConn) error) error {
+func (t *addrRecordingTransport) PairDial(ctx context.Context, address string, expect []Fingerprint, run func(PairConn) error) error {
 	t.mu.Lock()
 	t.address = address
 	t.mu.Unlock()
-	return t.hsTransport.PairDial(ctx, address, run)
+	return t.hsTransport.PairDial(ctx, address, expect, run)
 }
 
 func (t *addrRecordingTransport) dialedAddress() string {
@@ -1105,7 +1105,7 @@ type dialOrderTransport struct {
 	dials    int
 }
 
-func (t *dialOrderTransport) PairDial(ctx context.Context, address string, run func(PairConn) error) error {
+func (t *dialOrderTransport) PairDial(ctx context.Context, address string, _ []Fingerprint, run func(PairConn) error) error {
 	t.dials++
 	t.clock.markDial()
 	t.clock.Advance(30 * time.Second)

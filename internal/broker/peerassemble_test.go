@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func (at *assembleTest) assemble() ([]Component, error) {
 // fail before link is bound and reach link's adapter afterwards.
 func TestPeerAssemblerInjectsTransportBeforeLinkExists(t *testing.T) {
 	at := newAssembleTest(t)
-	at.links.pairDialFn = func(_ context.Context, address string, _ func(pairing.PairConn) error) error {
+	at.links.pairDialFn = func(_ context.Context, address string, _ []pairing.Fingerprint, _ func(pairing.PairConn) error) error {
 		at.links.mu.Lock()
 		at.links.calls = append(at.links.calls, "PairDial "+address)
 		at.links.mu.Unlock()
@@ -92,7 +93,7 @@ func TestPeerAssemblerInjectsTransportBeforeLinkExists(t *testing.T) {
 		runCalled bool
 	)
 	at.onNewLink = func(link.Options) {
-		beforeSet = at.transport.PairDial(context.Background(), "h:1", func(pairing.PairConn) error {
+		beforeSet = at.transport.PairDial(context.Background(), "h:1", nil, func(pairing.PairConn) error {
 			runCalled = true
 			return nil
 		})
@@ -108,7 +109,7 @@ func TestPeerAssemblerInjectsTransportBeforeLinkExists(t *testing.T) {
 		t.Fatal("the pairing callback ran before link existed")
 	}
 
-	if err := at.transport.PairDial(context.Background(), "h:2", func(pairing.PairConn) error { return nil }); err != nil {
+	if err := at.transport.PairDial(context.Background(), "h:2", nil, func(pairing.PairConn) error { return nil }); err != nil {
 		t.Fatalf("PairDial after link exists: %v", err)
 	}
 	at.transport.Drop(fp(4))
@@ -122,6 +123,42 @@ func TestPeerAssemblerInjectsTransportBeforeLinkExists(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("link calls = %v, want %v", got, want)
 		}
+	}
+}
+
+// peerLinkRecorder records what peerLinkAdapter forwards to its link.
+type peerLinkRecorder struct {
+	address string
+	expect  []pairing.Fingerprint
+}
+
+func (r *peerLinkRecorder) PairDial(_ context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
+	r.address = address
+	r.expect = append([]pairing.Fingerprint(nil), expect...)
+	return run(nil)
+}
+
+func (r *peerLinkRecorder) Drop(pairing.Fingerprint) {}
+func (r *peerLinkRecorder) Kick(pairing.Fingerprint) {}
+func (r *peerLinkRecorder) State(pairing.Fingerprint) link.LinkState {
+	return link.LinkState{}
+}
+
+// TestPeerLinkAdapterForwardsExpect checks that the adapter passes the address
+// and expect to the link unchanged.
+func TestPeerLinkAdapterForwardsExpect(t *testing.T) {
+	rec := &peerLinkRecorder{}
+	a := peerLinkAdapter{l: rec}
+	expect := []pairing.Fingerprint{fp(1), fp(2)}
+
+	if err := a.PairDial(context.Background(), "h:1", expect, func(pairing.PairConn) error { return nil }); err != nil {
+		t.Fatalf("PairDial: %v", err)
+	}
+	if rec.address != "h:1" {
+		t.Errorf("link got address %q, want %q", rec.address, "h:1")
+	}
+	if !slices.Equal(rec.expect, expect) {
+		t.Fatalf("link got expect %v, want %v", rec.expect, expect)
 	}
 }
 

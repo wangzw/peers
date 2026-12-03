@@ -456,4 +456,82 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		journeyWaitPeer(t, operator, "hostC.peer", "dialer", harness.EventTimeout)
 		journeyWaitPeer(t, scout, "hostA.peer", "acceptor", harness.EventTimeout)
 	})
+
+	t.Run("card_mismatch_no_certificate", func(t *testing.T) {
+		c := harness.Up(t, harness.TopoFlat(4))
+		hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
+		const advertisedHost = "puba.example"
+		advertisedAddr := net.JoinHostPort(advertisedHost, journeyBrokerPort)
+		writeHosts(t, c, "hostC", c.Addr("hostD", "net"), advertisedHost)
+		recorder := certRecorderStart(t, c, "hostD", ":"+journeyBrokerPort)
+
+		pairStartBroker(t, hostA, journeyConfig(true, false, advertisedHost))
+		pairStartBroker(t, hostB, journeyConfig(false, false))
+		pairStartBroker(t, hostC, journeyConfig(false, false))
+
+		journeyPair(t, hostB, hostA, journeyNodeAddr(c, "hostB"))
+		journeyPair(t, hostB, hostC, journeyNodeAddr(c, "hostB"))
+
+		scout := pairSession(t, hostC, "scout", journeyWorkspace(t, hostC))
+		defer scout.End(t)
+		pairWaitRegistered(t, scout, "scout")
+
+		var heldFingerprint string
+		harness.EventuallyPoll(t, harness.EventTimeout, "C sees A's card listing "+advertisedAddr, func(deadline time.Time) (bool, string) {
+			out, state := pairListBrokersPoll(t, deadline, scout)
+			if state != "" {
+				return false, state
+			}
+			broker, ok := pairBrokerByAlias(out, "hostA.peer")
+			if !ok {
+				return false, "hostA.peer is not listed"
+			}
+			for _, address := range broker.Addresses {
+				if address.Kind == "direct" && address.Addr == advertisedAddr {
+					heldFingerprint = broker.Fingerprint
+					return true, ""
+				}
+			}
+			return false, fmt.Sprintf("addresses are %v, want %s among them", broker.Addresses, advertisedAddr)
+		})
+		if !pairIsFingerprint(heldFingerprint) {
+			t.Fatalf("A's card fingerprint is %q, want 64 lowercase hex digits", heldFingerprint)
+		}
+
+		operator := pairOperator(t, hostA, journeyWorkspace(t, hostA))
+		defer operator.End(t)
+		key := journeyCreateKey(t, operator)
+
+		result := scout.Call(t, "connect_broker", map[string]any{"address": advertisedAddr, "key": key.Key})
+		stats := certRecorderWaitHandshakes(t, recorder, 1)
+		if stats.ClientCertificates != 0 {
+			t.Fatalf("the recorder counted %d client certificates, want none: %+v", stats.ClientCertificates, stats)
+		}
+		if stats.BytesAfterHandshake != 0 {
+			t.Fatalf("the recorder read %d bytes after a handshake, want none: %+v", stats.BytesAfterHandshake, stats)
+		}
+		if !result.IsError {
+			t.Fatalf("connect_broker to %s succeeded, want a pairing_rejected error: %s", advertisedAddr, result.Text)
+		}
+		prefix := "Not connected: the Broker at " + advertisedAddr + " presented fingerprint " + stats.Fingerprint
+		if !strings.HasPrefix(result.Text, prefix) {
+			t.Fatalf("the error is %q, want it to begin %q", result.Text, prefix)
+		}
+		if !strings.Contains(result.Text, "hostA.peer ("+heldFingerprint+")") {
+			t.Fatalf("the error %q does not name the held card hostA.peer (%s)", result.Text, heldFingerprint)
+		}
+		if !strings.Contains(result.Text, "(code: pairing_rejected)") {
+			t.Fatalf("the error %q does not carry code pairing_rejected", result.Text)
+		}
+
+		if out, state := pairListBrokers(t, scout); state != "" {
+			t.Fatalf("list_brokers on C: %s", state)
+		} else {
+			for _, broker := range out.Brokers {
+				if broker.IsPeer && broker.Alias != "hostB.peer" {
+					t.Fatalf("C lists %q as a peer after the rejected pairing", broker.Alias)
+				}
+			}
+		}
+	})
 }

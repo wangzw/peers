@@ -634,3 +634,110 @@ func lkLowerHex(s string) bool {
 	}
 	return s != ""
 }
+
+// TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost checks that
+// a dialer whose peer's address now leads to another host presents no
+// certificate there, and reconnects once the address leads to the peer again.
+func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing.T) {
+	c := harness.Up(t, harness.TopoFlat(3))
+	aNode, bNode := c.Node("hostA"), c.Node("hostB")
+	const advertisedHost = "puba.example"
+	advertisedAddr := net.JoinHostPort(advertisedHost, journeyBrokerPort)
+	aConfig := lkConfig("broker:\n  advertise: \"" + advertisedAddr + "\"")
+	lkStartBroker(t, aNode, aConfig)
+	lkStartBroker(t, bNode, lkConfig())
+	writeHosts(t, c, "hostB", c.Addr("hostA", "net"), advertisedHost)
+
+	opA, opB := lkOperator(t, aNode), lkOperator(t, bNode)
+	defer opA.End(t)
+	defer opB.End(t)
+
+	key := lkCreateKey(t, opA)
+	lkConnect(t, opB, advertisedAddr, key.Key).MustOK(t)
+	lkWaitPeerConnected(t, bNode, "hostA.peer")
+	lkWaitPeerConnected(t, aNode, "hostB.peer")
+
+	aNode.StopBroker(t, syscall.SIGTERM)
+	recorder := certRecorderStart(t, c, "hostC", ":"+journeyBrokerPort)
+	writeHosts(t, c, "hostB", c.Addr("hostC", "net"), advertisedHost)
+
+	stats := certRecorderWaitHandshakes(t, recorder, 2)
+	if stats.ClientCertificates != 0 {
+		t.Fatalf("the recorder counted %d client certificates over %d handshakes, want none: %+v",
+			stats.ClientCertificates, stats.Handshakes, stats)
+	}
+	if stats.BytesAfterHandshake != 0 {
+		t.Fatalf("the recorder read %d bytes after the handshakes, want none: %+v", stats.BytesAfterHandshake, stats)
+	}
+	if got := lkStatus(t, bNode, "hostA.peer"); got == localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
+		t.Fatalf("B considers the link to A connected while the address leads elsewhere")
+	}
+
+	writeHosts(t, c, "hostB", c.Addr("hostA", "net"), advertisedHost)
+	lkStartBroker(t, aNode, aConfig)
+	lkWaitPeerConnected(t, bNode, "hostA.peer")
+	lkWaitPeerConnected(t, aNode, "hostB.peer")
+}
+
+// lkWaitPeerConnected waits until node reports alias connected, over the
+// relink bound.
+func lkWaitPeerConnected(t *testing.T, node *harness.Node, alias string) {
+	t.Helper()
+	harness.Eventually(t, lkRelinkBound, "the link to "+alias+" is connected", func() (bool, string) {
+		status := lkStatus(t, node, alias)
+		return status == localpb.BrokerStatus_BROKER_STATUS_CONNECTED, "status is " + status.String()
+	})
+}
+
+// writeHosts points host at addr in node's /etc/hosts. The file is truncated
+// and written in place: the container's /etc/hosts is a bind mount, so a
+// rename such as sed -i fails.
+func writeHosts(t *testing.T, c *harness.Cluster, node, addr, host string) {
+	t.Helper()
+	c.Root(t, node, "sh", "-c", fmt.Sprintf(
+		"grep -v ' %s$' /etc/hosts > /etc/hosts.new; echo '%s %s' >> /etc/hosts.new; cat /etc/hosts.new > /etc/hosts",
+		host, addr, host))
+}
+
+// certRecorderStart starts the certificate recorder on node listening on
+// listen and returns a control client for it.
+func certRecorderStart(t *testing.T, c *harness.Cluster, node, listen string) *ctl.Client {
+	t.Helper()
+	client := ctl.Dial(filepath.Join(c.CTLDir(t, node), "ctl.sock"))
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), harness.EventTimeout)
+	defer cancel()
+	if err := client.CertRecorderStart(ctx, ctl.CertRecorderStartRequest{Listen: listen}); err != nil {
+		t.Fatalf("starting the certificate recorder on %s: %v", node, err)
+	}
+	return client
+}
+
+func certRecorderStats(t *testing.T, client *ctl.Client) ctl.CertRecorderStatsResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), harness.EventTimeout)
+	defer cancel()
+	stats, err := client.CertRecorderStats(ctx)
+	if err != nil {
+		t.Fatalf("reading the certificate recorder: %v", err)
+	}
+	if !pairIsFingerprint(stats.Fingerprint) {
+		t.Fatalf("the certificate recorder reports fingerprint %q, want 64 lowercase hex digits", stats.Fingerprint)
+	}
+	return stats
+}
+
+// certRecorderWaitHandshakes waits until the recorder has counted at least
+// want TLS handshakes and returns the last reading.
+func certRecorderWaitHandshakes(t *testing.T, client *ctl.Client, want int) ctl.CertRecorderStatsResult {
+	t.Helper()
+	var last ctl.CertRecorderStatsResult
+	harness.Eventually(t, harness.EventTimeout, fmt.Sprintf("the certificate recorder counts %d handshakes", want), func() (bool, string) {
+		last = certRecorderStats(t, client)
+		if last.Handshakes < want {
+			return false, fmt.Sprintf("handshakes %d", last.Handshakes)
+		}
+		return true, ""
+	})
+	return last
+}

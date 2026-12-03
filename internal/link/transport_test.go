@@ -89,7 +89,7 @@ func dialTestConnection(t *testing.T, l *Link, addr string) (*tls.Conn, peerIden
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	tc, id, err := l.dialTLS(ctx, addr)
+	tc, id, err := l.dialTLS(ctx, addr, nil)
 	if err != nil {
 		t.Fatalf("dialTLS: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestDialTimeoutUsesClock(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, _, err := client.dialTLS(context.Background(), ln.Addr().String())
+		_, _, err := client.dialTLS(context.Background(), ln.Addr().String(), nil)
 		result <- err
 	}()
 

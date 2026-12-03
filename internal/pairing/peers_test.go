@@ -104,7 +104,7 @@ type peerTestTransport struct {
 	drops []Fingerprint
 }
 
-func (t *peerTestTransport) PairDial(ctx context.Context, address string, run func(PairConn) error) error {
+func (t *peerTestTransport) PairDial(ctx context.Context, address string, _ []Fingerprint, run func(PairConn) error) error {
 	return errors.New("peerTestTransport: unexpected PairDial")
 }
 

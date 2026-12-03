@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -330,18 +331,22 @@ func (r *hsRecordingConn) sentKinds() []uint32 {
 type hsTransport struct {
 	mu        sync.Mutex
 	dialErr   error
+	pairErr   error
 	raw       PairConn
 	runConn   PairConn
 	beforeRun func()
 	afterRun  func(ctx context.Context, raw PairConn) error
 	dials     int
+	expect    []Fingerprint
 	drops     []Fingerprint
 }
 
-func (t *hsTransport) PairDial(ctx context.Context, address string, run func(PairConn) error) error {
+func (t *hsTransport) PairDial(ctx context.Context, address string, expect []Fingerprint, run func(PairConn) error) error {
 	t.mu.Lock()
 	t.dials++
+	t.expect = append([]Fingerprint(nil), expect...)
 	dialErr := t.dialErr
+	pairErr := t.pairErr
 	raw := t.raw
 	runConn := t.runConn
 	beforeRun := t.beforeRun
@@ -351,12 +356,20 @@ func (t *hsTransport) PairDial(ctx context.Context, address string, run func(Pai
 	if dialErr != nil {
 		return dialErr
 	}
+	if pairErr != nil {
+		return pairErr
+	}
 	if beforeRun != nil {
 		beforeRun()
 	}
 	conn := runConn
 	if conn == nil {
 		conn = raw
+	}
+	if len(expect) > 0 && !slices.Contains(expect, conn.PeerFingerprint()) {
+		presented := conn.PeerFingerprint()
+		_ = conn.Close()
+		return &EndpointMismatchError{Presented: presented}
 	}
 	if err := run(conn); err != nil {
 		return err

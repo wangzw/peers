@@ -138,6 +138,21 @@ func (e *PairingError) Error() string { return "Not connected: " + e.Detail }
 // Unwrap reports ErrPairingRejected so errors.Is(err, ErrPairingRejected) holds.
 func (e *PairingError) Unwrap() error { return ErrPairingRejected }
 
+// EndpointMismatchError is returned by Transport.PairDial when the endpoint does
+// not present an expected identity, before this side presents its certificate.
+type EndpointMismatchError struct {
+	Presented Fingerprint // the identity the endpoint presented
+	Relay     string      // the relay's canonical host:port for a relay address; empty otherwise
+}
+
+// Error implements error.
+func (e *EndpointMismatchError) Error() string {
+	if e.Relay != "" {
+		return "the endpoint reached through relay " + e.Relay + " is not the Broker the address names; it presented fingerprint " + e.Presented.String()
+	}
+	return "the endpoint presented fingerprint " + e.Presented.String() + ", which is not an expected identity"
+}
+
 // Pairing holds the identity, the peer table, the one-time key table and the
 // injected transport. Open returns one instance; all stateful operations are
 // methods on it. A zero Pairing answers read-only queries as if the peer table
