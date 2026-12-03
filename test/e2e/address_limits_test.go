@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
 	"github.com/wangzw/peers/test/e2e/fakepeer/fakerec"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
@@ -51,6 +52,19 @@ func limDocDirect(n, first int) []fakePeerWireAddress {
 	out := make([]fakePeerWireAddress, n)
 	for i := range out {
 		out[i] = fakePeerWireAddress{Kind: "direct", Addr: fmt.Sprintf("198.51.100.%d:17443", first+i)}
+	}
+	return out
+}
+
+// limDocRelay builds n distinct, valid relay addresses at relays that need not
+// exist.
+func limDocRelay(n, first int) []fakePeerWireAddress {
+	out := make([]fakePeerWireAddress, n)
+	for i := range out {
+		out[i] = fakePeerWireAddress{
+			Kind: "relay",
+			Addr: relayaddr.Format(fmt.Sprintf("relay%d.example:17444", first+i), strings.Repeat("0", relayaddr.IDLength)),
+		}
 	}
 	return out
 }
@@ -470,6 +484,82 @@ func TestREQBrokerPairing048_OverLimitListRefusedWhole(t *testing.T) {
 	if got := counter.DialCount(); got != 0 {
 		t.Fatalf("B dialed the refused list's listener %d times", got)
 	}
+
+	// The relay cap is exercised beside the direct cases: 5 relay items are
+	// refused whole in the handshake and on an established link, and nothing
+	// dials them.
+	t.Run("relay items over the relay cap", func(t *testing.T) {
+		rb := limNode(t, "relay-limits-b")
+		ra := startFakePeerWithKey(t, limStaticKeyTwo)
+		raAddr := ra.Listen(t)
+
+		ra.SetAdvertised(t, limDocRelay(5, 100), 0)
+		out := limConnect(t, rb, raAddr, limStaticKeyTwo)
+		fpRelay := out.Fingerprint
+		ra.WaitLinked(t, harness.EventTimeout)
+
+		limWaitBroker(t, rb, fpRelay, harness.EventTimeout, func(info *localpb.BrokerInfo) string {
+			if info.GetStatus() != localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
+				return fmt.Sprintf("status is %v, want CONNECTED", info.GetStatus())
+			}
+			if addrs := info.GetAdvertisedAddresses(); len(addrs) != 0 {
+				return fmt.Sprintf("advertised addresses are %v, want none", addrs)
+			}
+			if !strings.Contains(info.GetStatusDetail(), limRefusedText) {
+				return fmt.Sprintf("status_detail is %q, want the refused-list text", info.GetStatusDetail())
+			}
+			return ""
+		})
+
+		adopted := []fakePeerWireAddress{
+			{Kind: "direct", Addr: "198.51.100.200:17443"},
+			{Kind: "direct", Addr: "198.51.100.201:17443"},
+		}
+		ra.SetAdvertised(t, adopted, 1)
+		limWaitBroker(t, rb, fpRelay, harness.EventTimeout, func(info *localpb.BrokerInfo) string {
+			if addrs := info.GetAdvertisedAddresses(); len(addrs) != 2 {
+				return fmt.Sprintf("advertised addresses are %v, want the 2 adopted items", addrs)
+			}
+			if strings.Contains(info.GetStatusDetail(), limRefusedText) {
+				return "the refused-list text did not clear after an adopted list"
+			}
+			return ""
+		})
+
+		beforeRefusal := time.Now()
+		ra.SetAdvertised(t, limDocRelay(5, 100), 1)
+		limWaitBroker(t, rb, fpRelay, harness.EventTimeout, func(info *localpb.BrokerInfo) string {
+			if addrs := info.GetAdvertisedAddresses(); len(addrs) != 2 {
+				return fmt.Sprintf("advertised addresses are %v, want the earlier 2 items", addrs)
+			}
+			if !limHasAddress(info, adopted[0].Addr) || !limHasAddress(info, adopted[1].Addr) {
+				return fmt.Sprintf("advertised addresses are %v, want the earlier 2 items", info.GetAdvertisedAddresses())
+			}
+			if !strings.Contains(info.GetStatusDetail(), limRefusedText) {
+				return "status_detail does not state the refused list"
+			}
+			if info.GetStatus() != localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
+				return fmt.Sprintf("status is %v, want CONNECTED while the list was refused", info.GetStatus())
+			}
+			return ""
+		})
+		for _, event := range limAudit(t, rb, beforeRefusal) {
+			if event.GetEvent() == localpb.AuditEventKind_AUDIT_EVENT_KIND_LINK_DOWN &&
+				hex.EncodeToString(event.GetPeer().GetFingerprint()) == fpRelay {
+				t.Fatal("B logged a link_down for A after refusing a relay-item update on the established link")
+			}
+		}
+
+		const relayCardSeed = "relay-limits-link-card"
+		ra.Records(t, limCard(t, relayCardSeed, "relay-link-card", []fakerec.Addr{{Kind: "direct", Addr: "198.51.100.210:17443"}}, 1))
+		fpCard := limFingerprintHex(fakerec.PublisherOf(relayCardSeed))
+		limWaitBroker(t, rb, fpCard, harness.EventTimeout, func(info *localpb.BrokerInfo) string {
+			if info.GetIsPeer() {
+				return "the card is listed as a peer"
+			}
+			return ""
+		})
+	})
 }
 
 // TestREQBrokerPairing050_RefusedListsMergeByPeer checks that the refusals of

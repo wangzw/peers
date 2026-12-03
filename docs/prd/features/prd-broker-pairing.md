@@ -375,7 +375,7 @@ A Broker MUST refuse as a whole, adopting none of its addresses, an advertised a
 Refusing an advertised address list (`REQ-broker-pairing-048`) MUST NOT fail the pairing or close the link on which the list arrived.
 
 - **Acceptance**: In the cases of `REQ-broker-pairing-048`, the pairing with a list refused in the handshake succeeds and both sides' result of listing peers shows the other as connected; after the refused update on an established link, the link stays connected throughout and carries a message sent across it afterwards.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole`
 
 ### REQ-broker-pairing-050
