@@ -1,7 +1,7 @@
 ---
 title: Run the Broker as a service
 linkTitle: Run the Broker as a service
-weight: 5
+weight: 6
 description: "Run the Broker as a user or system service that starts at login or boot, keeps running across restarts and can be started, stopped and removed."
 ---
 

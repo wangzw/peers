@@ -1,7 +1,7 @@
 ---
 title: 以配置文件权限管理 Broker
 linkTitle: 管理权限
-weight: 7
+weight: 8
 description: "工具和命令改动 Broker 的范围，不超过调用账户手工修改其配置文件所能做的；管理组成员不用 sudo 就能管理 Broker。"
 ---
 

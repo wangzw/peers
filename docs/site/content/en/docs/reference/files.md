@@ -1,10 +1,10 @@
 ---
 title: Files and paths
 weight: 4
-description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations."
+description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, and the chat client keeps its sessions in the account's home directory."
 ---
 
-The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The locations are chosen by the deployment form: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host.
+The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the deployment form: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host.
 
 ## User Broker
 
@@ -45,6 +45,21 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/run/peers/update.lock` or `/var/run/peers/update.lock` | The update lock, held while `peers update` updates the system level. |
 
 The runtime directory is mode `0755`. The socket's group and mode come from `broker.local_socket_group` and `broker.local_socket_mode`; the mode defaults to `0666`, which lets every local account connect, and the file permission on the configuration then decides what each account may do.
+
+## Chat sessions
+
+The chat directory is `~/.peers/chat/` in the home directory of the account that runs `peers chat`, the same path for a user Broker and for a system Broker; root's sessions are in root's home directory. Every directory under it is mode `0700` and every file is mode `0600`; `~/.peers` itself is created with mode `0700` when it does not exist.
+
+| Path | Contents |
+|---|---|
+| `~/.peers/chat/` | The account's chat sessions, mode `0700`. |
+| `~/.peers/chat/index.lock` | Empty; locked while a name is checked or a session directory is created, renamed or removed, mode `0600`. |
+| `~/.peers/chat/<id>/` | One chat session, mode `0700`; `<id>` is its identifier. |
+| `<id>/session.json` | The session file: the name, identifier, default topics and membership, mode `0600`. |
+| `<id>/messages.jsonl` | The message record, created with the first record line, mode `0600`. |
+| `<id>/run.lock` | Empty; locked by the program running the session and by `rename` and `delete` while they act, mode `0600`. |
+
+A session being created or deleted also has a `.creating-<id>/` or `.deleting-<id>/` directory, mode `0700`; it is never listed, and the next `new` or `delete` removes a leftover one.
 
 ## Service definitions
 

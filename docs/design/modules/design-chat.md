@@ -98,6 +98,8 @@ The interactive interface puts the terminal in raw mode and edits the line itsel
 
 Ctrl-D on an empty line and Ctrl-C end the program as `/quit` does; in raw mode Ctrl-C is an input key, not a signal. Bracketed paste is on: the lines of one paste are gathered with the line being edited into one message, sent by the next Enter typed outside a paste, so pasting several lines never sends several messages.
 
+An ESC inside pasted text neither ends the paste nor disappears: a bare ESC, one that does not begin the paste's end marker, becomes a single `U+FFFD` in the message. A byte that does not begin a valid UTF-8 sequence becomes `U+FFFD` too, inside or outside a paste. Everything else between the start and end markers is inserted as it is, including newlines and control bytes, and a carriage return or a carriage return followed by a line feed counts as one line break. Backspace and the cursor keys move across a newline that came from a paste like any other character.
+
 Output lines:
 
 - An arriving message: `[HH:MM:SS] <sender field>: <text>`, local time; each further line of the text is indented by two spaces.
