@@ -190,8 +190,8 @@ For each connected peer, `list_brokers` MUST show whether the link is direct or 
 A relay address MUST count as a usable advertised address under `REQ-broker-discovery-013` exactly when this Broker holds a relay API key for that relay.
 
 - **Acceptance**: A Broker with no link whose only known advertised address is a relay address at relay R is marked connectable when this Broker holds a relay API key for R, and unreachable when it holds none.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_cards_test.go` `TestREQBrokerDiscovery021_RelayAddressUsableWithKey`
 
 ### REQ-broker-discovery-022
 
