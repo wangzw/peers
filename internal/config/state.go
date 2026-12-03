@@ -263,10 +263,14 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	}
 	spec, ok := lookupKey(key)
 	if !ok {
-		if _, field, relayKey := parseRelayKey(key); relayKey && field == "api_key" {
+		name, field, relayKey := parseRelayKey(key)
+		if !relayKey {
+			return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
+		}
+		if field == "api_key" {
 			return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
 		}
-		return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
+		return c.setRelayLocked(actor, name, field, key, v)
 	}
 	if spec.Secret {
 		return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
@@ -356,24 +360,7 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
-	if err := c.writeFile(c.paths.ConfigFile, data, c.mode); err != nil {
-		c.logger.Error("config: cannot write the configuration file", "error", err)
-		// The in-place rewrite truncates first, so a failed write can leave an
-		// empty or partial file; put the previous bytes back.
-		if existed {
-			if restoreErr := c.writeFile(c.paths.ConfigFile, original, c.mode); restoreErr != nil {
-				c.logger.Error("config: cannot restore the configuration file after a failed write", "error", restoreErr)
-			}
-		}
-		// Remember the hash of the bytes now on disk, so this process does not
-		// adopt the empty or damaged file as an external change.
-		if current, hashErr := readConfigFileLimited(c.paths.ConfigFile); hashErr == nil {
-			c.lastFileHash = sha256.Sum256(current)
-		} else if errors.Is(hashErr, os.ErrNotExist) {
-			c.lastFileHash = sha256.Sum256(nil)
-		} else {
-			c.logger.Error("config: cannot read the configuration file after a failed write", "error", hashErr)
-		}
+	if err := c.writeConfigBytes(data, original, existed); err != nil {
 		return Value{}, err
 	}
 
@@ -420,6 +407,122 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
 	}
 	return old, nil
+}
+
+// setRelayLocked changes one field of an existing relay entry. It adopts the
+// pending external change before the entry lookup, so validation starts from
+// the values on disk.
+func (c *core) setRelayLocked(actor Actor, name, field, key string, v Value) (Value, error) {
+	read, err := c.reloadLocked()
+	if err != nil {
+		return Value{}, fmt.Errorf("cannot read %s: %w", c.paths.ConfigFile, err)
+	}
+	index := -1
+	for i := range c.relays {
+		if c.relays[i].Name == name {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return Value{}, &unknownRelayError{name: name, path: c.paths.ConfigFile}
+	}
+	if v.Kind != relayFieldKind(field) {
+		return Value{}, wrapInvalid(key, "type does not match the key")
+	}
+	normalized, err := normalizeRelayField(name, field, v)
+	if err != nil {
+		return Value{}, err
+	}
+	candidate := copyRelays(c.relays)
+	old := relayFieldValue(candidate[index], field)
+	setRelayField(&candidate[index], field, normalized)
+	if err := checkRelayEntries(candidate); err != nil {
+		return Value{}, err
+	}
+
+	original := read.data
+	existed := read.exists
+	doc, err := parseConfigFile(original)
+	if err != nil {
+		return Value{}, fmt.Errorf("%w: %s: config file cannot be parsed", ErrInvalidValue, key)
+	}
+	// The section was not adopted on reload; writing over it would fail the
+	// re-parse check, so report the section's own error instead.
+	if doc.relaysInvalid != nil {
+		return Value{}, doc.relaysInvalid
+	}
+	if err := doc.setKey(key, normalized); err != nil {
+		return Value{}, err
+	}
+	// verify compares the reparsed file with doc.relays, so the candidate
+	// entries are what it checks.
+	doc.relays = copyRelays(candidate)
+	data, err := doc.bytes()
+	if err != nil {
+		return Value{}, err
+	}
+	if err := c.writeConfigBytes(data, original, existed); err != nil {
+		return Value{}, err
+	}
+
+	oldRelays := copyRelays(c.relays)
+	oldAdvertised := copyAddresses(c.advertised)
+	c.relays = candidate
+	c.advertised = c.composeAdvertised(directAddresses(c.advertised))
+	c.file = &doc
+	c.lastFileHash = sha256.Sum256(data)
+
+	c.auditAppend(Event{
+		Event:   EventConfigSet,
+		Actor:   actor.Agent,
+		Account: actor.Account,
+		Key:     key,
+		Old:     ptrValue(old),
+		New:     ptrValue(normalized),
+	})
+	if !relaysEqual(oldRelays, c.relays) {
+		c.notifyRelaysLocked(oldRelays, c.relays)
+	}
+	if !sameAddresses(oldAdvertised, c.advertised) {
+		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
+	}
+	return old, nil
+}
+
+// setRelayField stores v in one field of entry; an API key never arrives here.
+func setRelayField(entry *RelayEntry, field string, v Value) {
+	switch field {
+	case "address":
+		entry.Address = v.String
+	case "fingerprint":
+		entry.Fingerprint = v.String
+	case "register":
+		entry.Register = v.Bool
+	}
+}
+
+// writeConfigBytes writes the rewritten configuration in place; because the
+// write truncates first, a failure puts the previous bytes back and records
+// whatever remains on disk as adopted.
+func (c *core) writeConfigBytes(data, original []byte, existed bool) error {
+	if err := c.writeFile(c.paths.ConfigFile, data, c.mode); err != nil {
+		c.logger.Error("config: cannot write the configuration file", "error", err)
+		if existed {
+			if restoreErr := c.writeFile(c.paths.ConfigFile, original, c.mode); restoreErr != nil {
+				c.logger.Error("config: cannot restore the configuration file after a failed write", "error", restoreErr)
+			}
+		}
+		if current, hashErr := readConfigFileLimited(c.paths.ConfigFile); hashErr == nil {
+			c.lastFileHash = sha256.Sum256(current)
+		} else if errors.Is(hashErr, os.ErrNotExist) {
+			c.lastFileHash = sha256.Sum256(nil)
+		} else {
+			c.logger.Error("config: cannot read the configuration file after a failed write", "error", hashErr)
+		}
+		return err
+	}
+	return nil
 }
 
 func ptrValue(v Value) *Value {

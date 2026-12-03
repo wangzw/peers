@@ -555,7 +555,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | Appending, merging and reading the audit log | Implemented | `internal/config/audit.go` (`openAudit`, `append`, `mergeLocked`, `flushExpiredLocked`, `read`, `terminatePartialLine`) |
 | The audit actor as the initiating agent's unique address | Not implemented | — |
 | The `broker.offline` configuration key | Implemented | `internal/config/keys.go` (`broker.offline` in `keyTable`) |
-| Relay entries, their validation, reading and modification | Not implemented | — |
+| Relay entries, their validation, reading and modification | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/file.go` (`parseRelaysSection`, `normalizeRelayField`, `checkRelayEntries`, `setRelayLocked`, `setRelayKey`) |
 | Relay items in the advertised address list and the cap of 4 | Implemented | `internal/config/advertise.go`, `internal/config/state.go`, `internal/config/load.go`, `internal/config/api.go` (`relayItems`, `composeAdvertised`, `SetLocalFingerprint`, `Advertised`) |
 | The relay API key as a secret configuration key | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `relayFieldValue`, `Get`, `All`, `Secret`, `setLocked`) |
 | The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |

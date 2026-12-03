@@ -401,6 +401,9 @@ func (d *configDocument) nodeFor(key string) *yaml.Node {
 }
 
 func (d *configDocument) setKey(key string, v Value) error {
+	if name, field, relayKey := parseRelayKey(key); relayKey {
+		return d.setRelayKey(key, name, field, v)
+	}
 	spec, ok := lookupKey(key)
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrUnknownKey, key)
@@ -451,19 +454,61 @@ func (d *configDocument) setKey(key string, v Value) error {
 	if m == nil || m.Kind != yaml.MappingNode {
 		return fmt.Errorf("%w: %s: section %q is not a mapping", ErrInvalidValue, key, section)
 	}
-	newValue := encodeValueNode(spec, v)
-	var old *yaml.Node
-	index := -1
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		k := resolveAliasNode(m.Content[i])
-		if k != nil && k.Kind == yaml.ScalarNode && k.Value == leaf {
-			index = i + 1
-			old = m.Content[i+1]
-			break
+	setMappingValue(m, leaf, encodeValueNode(spec, v))
+	d.values[key] = copyValue(v)
+	d.present[key] = true
+	delete(d.invalid, key)
+	return nil
+}
+
+// setRelayKey writes one field of an existing relay entry. A relay key never
+// uses the placeholder-line replacement, so the whole document is re-encoded.
+func (d *configDocument) setRelayKey(key, name, field string, v Value) error {
+	d.raw = nil
+	if d.root == nil {
+		d.document = nil
+		*d = emptyDocument()
+	}
+	if d.root.Kind != yaml.MappingNode {
+		return fmt.Errorf("%w: %s: top level is not a mapping", ErrInvalidValue, key)
+	}
+	section, ok := findSection(d.root, "relays")
+	if !ok {
+		sectionNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "relays"}
+		d.root.Content = append(d.root.Content, keyNode, sectionNode)
+		section = sectionNode
+	}
+	if section == nil || section.Kind != yaml.MappingNode {
+		return fmt.Errorf("%w: %s: section %q is not a mapping", ErrInvalidValue, key, "relays")
+	}
+	entry, ok := findMappingValue(section, name)
+	if !ok || entry == nil || entry.Kind != yaml.MappingNode {
+		return fmt.Errorf("%w: %s: the relay entry is not a mapping", ErrInvalidValue, key)
+	}
+	setMappingValue(entry, field, encodeValueNode(relaySpec(key, field), v))
+	return nil
+}
+
+func findMappingValue(mapping *yaml.Node, key string) (*yaml.Node, bool) {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		k := resolveAliasNode(mapping.Content[i])
+		if k != nil && k.Kind == yaml.ScalarNode && k.Value == key {
+			return resolveAliasNode(mapping.Content[i+1]), true
 		}
 	}
-	if index >= 0 {
-		oldTarget := resolveAliasNode(old)
+	return nil, false
+}
+
+// setMappingValue replaces the value under leaf, keeping its comments and
+// quoting, or appends the field when leaf is absent.
+func setMappingValue(mapping *yaml.Node, leaf string, newValue *yaml.Node) {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		k := resolveAliasNode(mapping.Content[i])
+		if k == nil || k.Kind != yaml.ScalarNode || k.Value != leaf {
+			continue
+		}
+		oldTarget := resolveAliasNode(mapping.Content[i+1])
 		if oldTarget != nil {
 			newValue.HeadComment = oldTarget.HeadComment
 			newValue.LineComment = oldTarget.LineComment
@@ -472,15 +517,11 @@ func (d *configDocument) setKey(key string, v Value) error {
 				newValue.Style = yaml.DoubleQuotedStyle
 			}
 		}
-		m.Content[index] = newValue
-	} else {
-		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: leaf}
-		m.Content = append(m.Content, keyNode, newValue)
+		mapping.Content[i+1] = newValue
+		return
 	}
-	d.values[key] = copyValue(v)
-	d.present[key] = true
-	delete(d.invalid, key)
-	return nil
+	keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: leaf}
+	mapping.Content = append(mapping.Content, keyNode, newValue)
 }
 
 func encodeValueNode(spec *keySpec, v Value) *yaml.Node {
@@ -592,6 +633,9 @@ func (d *configDocument) verify(data []byte) error {
 		if !valueEqual(want, got) {
 			return fmt.Errorf("%w: encoded config file changed key %s", ErrFileWrite, name)
 		}
+	}
+	if !relaysEqual(d.relays, back.relays) {
+		return fmt.Errorf("%w: encoded config file changed the relay entries", ErrFileWrite)
 	}
 	return nil
 }
