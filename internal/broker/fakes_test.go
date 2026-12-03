@@ -168,6 +168,9 @@ type fakeConfig struct {
 	subscribers    map[string][]func(old, new config.Value)
 	advertised     []func(old, new []config.AdvertisedAddr)
 	advertisedList []config.AdvertisedAddr
+	relays         []config.RelayEntry
+	relaySubs      []func(old, new []config.RelayEntry)
+	fingerprint    [][32]byte
 	audits         []config.Event
 	setActors      []config.Actor
 	setCalls       []setCall
@@ -404,6 +407,51 @@ func (f *fakeConfig) setAdvertised(addrs []config.AdvertisedAddr) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.advertisedList = append([]config.AdvertisedAddr(nil), addrs...)
+}
+
+func (f *fakeConfig) Relays() []config.RelayEntry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]config.RelayEntry(nil), f.relays...)
+}
+
+func (f *fakeConfig) SubscribeRelays(onChange func(old, new []config.RelayEntry)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.relaySubs = append(f.relaySubs, onChange)
+}
+
+func (f *fakeConfig) SetLocalFingerprint(fp [32]byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fingerprint = append(f.fingerprint, fp)
+}
+
+func (f *fakeConfig) setRelays(entries []config.RelayEntry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.relays = append([]config.RelayEntry(nil), entries...)
+}
+
+func (f *fakeConfig) fireRelays(old, new []config.RelayEntry) {
+	f.mu.Lock()
+	callbacks := append([]func(old, new []config.RelayEntry){}, f.relaySubs...)
+	f.mu.Unlock()
+	for _, cb := range callbacks {
+		cb(old, new)
+	}
+}
+
+func (f *fakeConfig) fingerprintCalls() [][32]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][32]byte(nil), f.fingerprint...)
+}
+
+func (f *fakeConfig) relaySubscriberCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.relaySubs)
 }
 
 func (f *fakeConfig) Audit(e config.Event) {

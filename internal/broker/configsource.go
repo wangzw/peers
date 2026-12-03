@@ -48,6 +48,13 @@ type ConfigSource interface {
 	SubscribeAdvertised(onChange func(old, new []config.AdvertisedAddr))
 	// Advertised returns a copy of the advertised address list.
 	Advertised() []config.AdvertisedAddr
+	// Relays returns the configured relay entries in file order.
+	Relays() []config.RelayEntry
+	// SubscribeRelays registers a callback for changes to the relay entries.
+	SubscribeRelays(onChange func(old, new []config.RelayEntry))
+	// SetLocalFingerprint gives this Broker's fingerprint, from which a relay
+	// address derives its rendezvous id.
+	SetLocalFingerprint(fp [32]byte)
 	// Audit appends an event to the audit log.
 	Audit(e config.Event)
 	// ReadAudit returns the events recorded since the given time.
@@ -104,6 +111,14 @@ func (packageConfig) SubscribeAdvertised(onChange func(old, new []config.Adverti
 }
 
 func (packageConfig) Advertised() []config.AdvertisedAddr { return config.Advertised() }
+
+func (packageConfig) Relays() []config.RelayEntry { return config.Relays() }
+
+func (packageConfig) SubscribeRelays(onChange func(old, new []config.RelayEntry)) {
+	config.SubscribeRelays(onChange)
+}
+
+func (packageConfig) SetLocalFingerprint(fp [32]byte) { config.SetLocalFingerprint(fp) }
 
 func (packageConfig) Audit(e config.Event) { config.Audit(e) }
 

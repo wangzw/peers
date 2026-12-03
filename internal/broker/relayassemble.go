@@ -1,0 +1,127 @@
+package broker
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
+)
+
+// pairingSigner is the part of *pairing.Pairing the relay client's identity
+// needs.
+type pairingSigner interface {
+	Fingerprint() pairing.Fingerprint
+	PublicKey() []byte
+	Sign([]byte) []byte
+}
+
+// relayIdentity adapts a pairing identity to relayclient.Identity, giving the
+// fingerprint as [32]byte.
+type relayIdentity struct {
+	source pairingSigner
+}
+
+func (i relayIdentity) Fingerprint() [32]byte { return [32]byte(i.source.Fingerprint()) }
+
+func (i relayIdentity) PublicKey() []byte { return i.source.PublicKey() }
+
+func (i relayIdentity) Sign(data []byte) []byte { return i.source.Sign(data) }
+
+// relaySettings is the relay client's configuration view: entries are read from
+// ConfigSource on every call and timings from link's settings.
+type relaySettings struct {
+	cfg     ConfigSource
+	timings link.Settings
+}
+
+func (s relaySettings) Relays() []config.RelayEntry { return s.cfg.Relays() }
+
+func (s relaySettings) ReconnectMin() time.Duration { return s.timings.ReconnectMin() }
+
+func (s relaySettings) ReconnectMax() time.Duration { return s.timings.ReconnectMax() }
+
+func (s relaySettings) KeepaliveInterval() time.Duration { return s.timings.KeepaliveInterval() }
+
+func (s relaySettings) KeepaliveTimeout() time.Duration { return s.timings.KeepaliveTimeout() }
+
+func (s relaySettings) DialTimeout() time.Duration { return s.timings.DialTimeout() }
+
+// relayRegistrationSink is where pairing receives the registration query.
+type relayRegistrationSink interface {
+	SetRelayRegistered(func() bool)
+}
+
+// relayAssembler constructs the relay client, binds it as link's relay dialer,
+// gives pairing its registration query and applies relay entry changes while the
+// Broker runs. It runs after the pairing and link assembler and before the
+// configuration read/write assembler.
+type relayAssembler struct {
+	newClient          func(relayclient.Options) (*relayclient.Client, error)
+	identity           relayclient.Identity
+	setRelayRegistered func(relayRegistrationSink, func() bool)
+	registrationSink   relayRegistrationSink // nil: asm.Pairing
+}
+
+var (
+	_ Assembler            = (*relayAssembler)(nil)
+	_ link.RelayDialer     = (*relayclient.Client)(nil)
+	_ relayclient.Identity = relayIdentity{}
+	_ relayclient.Settings = relaySettings{}
+	_ relayLifecycle       = (*relayclient.Client)(nil)
+)
+
+func newRelayAssembler() *relayAssembler {
+	return &relayAssembler{
+		newClient: relayclient.New,
+		setRelayRegistered: func(sink relayRegistrationSink, f func() bool) {
+			sink.SetRelayRegistered(f)
+		},
+	}
+}
+
+func (*relayAssembler) Name() string { return "relay client" }
+
+// Assemble constructs the relay client and returns the component that starts and
+// closes it. It does nothing when the pairing and link assembler left something
+// it needs unset.
+func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Deps, asm *Assembly) ([]Component, error) {
+	if asm.Pairing == nil || asm.Link == nil || asm.relayDialer == nil {
+		return nil, nil
+	}
+
+	identity := a.identity
+	if identity == nil {
+		identity = relayIdentity{source: asm.Pairing}
+	}
+	cfg.SetLocalFingerprint(identity.Fingerprint())
+
+	sink := a.registrationSink
+	if sink == nil {
+		sink = asm.Pairing
+	}
+
+	client, err := a.newClient(relayclient.Options{
+		Identity:   identity,
+		Settings:   relaySettings{cfg: cfg, timings: link.ConfigSettings()},
+		OnAccepted: asm.Link.AcceptRelayed,
+		Logger:     deps.Logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("relay client: %w", err)
+	}
+
+	component := newRelayComponent(client)
+	asm.relayDialer.set(client)
+	a.setRelayRegistered(sink, component.AnyRegistered)
+	cfg.SubscribeRelays(func(_, entries []config.RelayEntry) {
+		client.Reconfigure(entries)
+	})
+	// A reload between the constructor call and the subscription above reached
+	// no subscriber; apply the entries as they are now.
+	client.Reconfigure(cfg.Relays())
+	return []Component{component}, nil
+}

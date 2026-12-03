@@ -11,6 +11,7 @@ import (
 type relayLifecycle interface {
 	Start()
 	Close()
+	AnyRegistered() bool
 }
 
 // beforeLinkCloseComponent is a started component whose work must stop before
@@ -70,6 +71,14 @@ func (c *relayComponent) listenBound(string) {
 // Stop closes the client. Close is idempotent, so Stop and the shutdown hook
 // together close it once.
 func (c *relayComponent) Stop() { c.close() }
+
+// AnyRegistered reports whether the client holds a relay registration. It is
+// false once the component has closed, when the Broker holds none.
+func (c *relayComponent) AnyRegistered() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && c.client.AnyRegistered()
+}
 
 // beforeLinkClose closes the client before Run closes link.
 func (c *relayComponent) beforeLinkClose() { c.close() }

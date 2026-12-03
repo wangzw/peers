@@ -45,8 +45,9 @@ type Assembler interface {
 }
 
 // DefaultAssemblers returns the assemblers Run uses when
-// RunOptions.Assemblers is nil. The order must not change: the directory reads
-// the topic registry's public topic set, and configWiring must stay last.
+// RunOptions.Assemblers is nil. The order must not change: the relay assembler
+// needs the pairing and link assembler's state, the directory reads the topic
+// registry's public topic set, and configWiring must stay last.
 func DefaultAssemblers() []Assembler {
-	return []Assembler{newPeerAssembler(), topicAssembler{}, &directoryAssembler{}, newDeliveryAssembler(), &configWiring{}}
+	return []Assembler{newPeerAssembler(), newRelayAssembler(), topicAssembler{}, &directoryAssembler{}, newDeliveryAssembler(), &configWiring{}}
 }

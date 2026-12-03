@@ -110,16 +110,19 @@ func TestTopicAssemblerSelfIsPairingFingerprint(t *testing.T) {
 }
 
 // TestDefaultAssemblersOrder checks that the pairing and link assembler runs
-// before the topic assembler.
+// before the relay client, which runs before the topic assembler.
 func TestDefaultAssemblersOrder(t *testing.T) {
 	as := DefaultAssemblers()
-	if len(as) < 2 {
-		t.Fatalf("DefaultAssemblers has %d entries, want at least 2", len(as))
+	if len(as) < 3 {
+		t.Fatalf("DefaultAssemblers has %d entries, want at least 3", len(as))
 	}
 	if got := as[0].Name(); got != "pairing and link" {
 		t.Fatalf("first assembler = %q, want %q", got, "pairing and link")
 	}
-	if got := as[1].Name(); got != "topic" {
-		t.Fatalf("second assembler = %q, want %q", got, "topic")
+	if got := as[1].Name(); got != "relay client" {
+		t.Fatalf("second assembler = %q, want %q", got, "relay client")
+	}
+	if got := as[2].Name(); got != "topic" {
+		t.Fatalf("third assembler = %q, want %q", got, "topic")
 	}
 }
