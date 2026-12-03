@@ -218,6 +218,110 @@ func TestDegradedServiceRegisterKeepsStreamOpen(t *testing.T) {
 	}
 }
 
+// TestDegradedServiceRegisterAgentKeepsStreamOpen checks that an adapter
+// registration gets not_registered/broker_degraded, that later frames are
+// ignored and that the stream stays open.
+func TestDegradedServiceRegisterAgentKeepsStreamOpen(t *testing.T) {
+	state := &localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: "cannot read peers.json",
+	}
+	path, _, _ := startTestDegradedService(t, state, false)
+	client, _ := degradedClient(t, path)
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+
+	stream, err := client.RegisterAgent(ctx)
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	if err := stream.Send(&localpb.AgentUp{Event: &localpb.AgentUp_Registration{
+		Registration: &localpb.Registration{Name: "worker", StableId: "stable-1"},
+	}}); err != nil {
+		t.Fatalf("RegisterAgent send: %v", err)
+	}
+	resp, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("RegisterAgent recv: %v", err)
+	}
+	problem := resp.GetNotRegistered()
+	if problem == nil {
+		t.Fatalf("RegisterAgent response = %+v, want not_registered", resp)
+	}
+	if problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED {
+		t.Errorf("reason = %v, want broker_degraded", problem.GetReason())
+	}
+	if problem.GetDetail() != state.Reason {
+		t.Errorf("detail = %q, want %q", problem.GetDetail(), state.Reason)
+	}
+
+	// A second registration frame is ignored rather than validated, and the
+	// next receive keeps waiting.
+	if err := stream.Send(&localpb.AgentUp{Event: &localpb.AgentUp_Registration{
+		Registration: &localpb.Registration{Name: "again", StableId: "stable-2"},
+	}}); err != nil {
+		t.Fatalf("RegisterAgent second send: %v", err)
+	}
+	recvDone := make(chan error, 1)
+	go func() {
+		_, err := stream.Recv()
+		recvDone <- err
+	}()
+	// The window is the assertion: a premature return fails, a slow run does
+	// not.
+	select {
+	case err := <-recvDone:
+		t.Fatalf("RegisterAgent second recv returned %v, want the stream to stay open", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	_ = stream.CloseSend()
+	select {
+	case err := <-recvDone:
+		_ = err
+	case <-time.After(eventTimeout):
+		t.Fatal("RegisterAgent stream did not end after CloseSend")
+	}
+}
+
+// TestDegradedServiceRegisterAgentStopEndsStream checks that stopping the
+// diagnostics-only service ends an open registration stream.
+func TestDegradedServiceRegisterAgentStopEndsStream(t *testing.T) {
+	state := &localpb.DegradedState{Level: localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY, Reason: "degraded"}
+	path, _, svc := startTestDegradedService(t, state, false)
+	client, _ := degradedClient(t, path)
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+
+	stream, err := client.RegisterAgent(ctx)
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	if err := stream.Send(&localpb.AgentUp{Event: &localpb.AgentUp_Registration{
+		Registration: &localpb.Registration{Name: "worker", StableId: "stable-1"},
+	}}); err != nil {
+		t.Fatalf("RegisterAgent send: %v", err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatalf("RegisterAgent recv: %v", err)
+	}
+
+	svc.Stop()
+
+	recvDone := make(chan error, 1)
+	go func() {
+		_, err := stream.Recv()
+		recvDone <- err
+	}()
+	select {
+	case err := <-recvDone:
+		if err == nil {
+			t.Fatal("the RegisterAgent stream continued after Stop")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the RegisterAgent stream did not end after Stop")
+	}
+}
+
 // TestDegradedServiceStopEndsConnections checks that Stop closes the
 // connections established before it.
 func TestDegradedServiceStopEndsConnections(t *testing.T) {

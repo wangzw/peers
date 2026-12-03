@@ -178,6 +178,31 @@ func (s *degradedService) Register(stream localpb.Local_RegisterServer) error {
 	}
 }
 
+func (s *degradedService) RegisterAgent(stream localpb.Local_RegisterAgentServer) error {
+	if _, err := stream.Recv(); err != nil {
+		return err
+	}
+	detail := ""
+	if d := s.currentState(); d != nil {
+		detail = d.Reason
+	}
+	if err := stream.Send(&localpb.AgentDown{
+		Event: &localpb.AgentDown_NotRegistered{
+			NotRegistered: &localpb.RegistrationProblem{
+				Reason: localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED,
+				Detail: detail,
+			},
+		},
+	}); err != nil {
+		return err
+	}
+	for {
+		if _, err := stream.Recv(); err != nil {
+			return nil
+		}
+	}
+}
+
 func (s *degradedService) currentState() *localpb.DegradedState {
 	if s.state == nil {
 		return nil
@@ -198,7 +223,8 @@ func degradedUnaryInterceptor(state func() *localpb.DegradedState) grpc.UnarySer
 
 func degradedStreamInterceptor(state func() *localpb.DegradedState) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if info.FullMethod == localpb.Local_Register_FullMethodName {
+		if info.FullMethod == localpb.Local_Register_FullMethodName ||
+			info.FullMethod == localpb.Local_RegisterAgent_FullMethodName {
 			return handler(srv, ss)
 		}
 		return degradedCallError(state)
