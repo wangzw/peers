@@ -10,7 +10,7 @@ import (
 // TestKeyTableCompleteAndDefaults checks that every key's type and default
 // match the table and that no entry is missing.
 func TestKeyTableCompleteAndDefaults(t *testing.T) {
-	if got, want := len(keyTable), 32; got != want {
+	if got, want := len(keyTable), 33; got != want {
 		t.Fatalf("key table has %d keys, want %d", got, want)
 	}
 	type expectation struct {
@@ -27,6 +27,7 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 		"broker.address_check_interval":      {keyDuration, durationValue(time.Minute)},
 		"broker.local_socket_group":          {keyString, stringValue("")},
 		"broker.local_socket_mode":           {keyString, stringValue("0666")},
+		"broker.max_agents_per_account":      {keyInt, intValue(256)},
 		"pairing.static_key":                 {keySecret, secretValue("")},
 		"pairing.max_failures":               {keyInt, intValue(5)},
 		"pairing.max_attempts_per_minute":    {keyInt, intValue(10)},
@@ -155,6 +156,11 @@ func TestValidateValueBoundaries(t *testing.T) {
 		{"broker.local_socket_mode", stringValue("1000"), false},
 		{"broker.local_socket_mode", stringValue("0888"), false},
 		{"broker.local_socket_mode", stringValue("66"), false},
+		{"broker.max_agents_per_account", intValue(1), true},
+		{"broker.max_agents_per_account", intValue(16384), true},
+		{"broker.max_agents_per_account", intValue(0), false},
+		{"broker.max_agents_per_account", intValue(-1), false},
+		{"broker.max_agents_per_account", intValue(16385), false},
 		{"pairing.max_failures", intValue(0), false},
 		{"pairing.max_failures", intValue(1), true},
 		{"send.link_retries", intValue(0), true},
@@ -281,4 +287,73 @@ func TestParseValue(t *testing.T) {
 	if _, err := ParseValue("no.such.key", "x"); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("unknown key error = %v, want ErrUnknownKey", err)
 	}
+}
+
+// TestMaxAgentsPerAccountKey covers the key the Broker reads at each new
+// agent: its kind, default, range, Set round trip and loading from the file.
+func TestMaxAgentsPerAccountKey(t *testing.T) {
+	spec, ok := lookupKey("broker.max_agents_per_account")
+	if !ok {
+		t.Fatal("broker.max_agents_per_account is missing from the key table")
+	}
+	if spec.Kind != keyInt {
+		t.Fatalf("kind = %v, want keyInt", spec.Kind)
+	}
+	if !valueEqual(spec.Default, intValue(256)) {
+		t.Fatalf("default = %+v, want 256", spec.Default)
+	}
+	for _, tc := range []struct {
+		value int64
+		ok    bool
+	}{
+		{1, true},
+		{16384, true},
+		{0, false},
+		{-1, false},
+		{16385, false},
+	} {
+		err := validateValue(spec, intValue(tc.value))
+		if tc.ok && err != nil {
+			t.Errorf("%d: unexpected error %v", tc.value, err)
+		}
+		if !tc.ok {
+			if err == nil {
+				t.Errorf("%d: expected an error", tc.value)
+			} else if err.Error() != "must be between 1 and 16384" {
+				t.Errorf("%d: error = %q, want the range text", tc.value, err)
+			}
+		}
+	}
+
+	t.Run("Set and Get", func(t *testing.T) {
+		c, _ := newValueCore(t, "", "")
+		installCoreForTest(t, c)
+		if _, err := Set(Actor{Account: "ana", Agent: "hostA/ana"}, "broker.max_agents_per_account", intValue(3)); err != nil {
+			t.Fatalf("Set(broker.max_agents_per_account): %v", err)
+		}
+		if v, err := Get("broker.max_agents_per_account"); err != nil || v.Kind != KindInt || v.Int != 3 {
+			t.Fatalf("Get(broker.max_agents_per_account) after Set = %+v, %v, want 3", v, err)
+		}
+	})
+
+	t.Run("from the configuration file", func(t *testing.T) {
+		c, _ := newValueCore(t, "broker:\n  max_agents_per_account: 3\n", "")
+		installCoreForTest(t, c)
+		if v, err := Get("broker.max_agents_per_account"); err != nil || v.Kind != KindInt || v.Int != 3 {
+			t.Fatalf("Get(broker.max_agents_per_account) = %+v, %v, want 3 from the file", v, err)
+		}
+	})
+
+	t.Run("rejects zero from the configuration file", func(t *testing.T) {
+		home := t.TempDir()
+		writeLoadTestConfig(t, home, "broker:\n  max_agents_per_account: 0\n")
+		c := newLoadTestCore(t, home, nil)
+		err := c.load(ModeUser, "")
+		if err == nil {
+			t.Fatal("load accepted broker.max_agents_per_account: 0")
+		}
+		if !strings.Contains(err.Error(), "must be between 1 and 16384") {
+			t.Fatalf("load error = %v, want the range text", err)
+		}
+	})
 }

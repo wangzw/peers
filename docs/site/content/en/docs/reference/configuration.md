@@ -49,6 +49,7 @@ pairing:
 | `broker.local_socket_group` | string | empty | The group that owns the system Broker's local socket. Empty keeps the runtime directory's group. The group must exist in the account database; the value must not contain whitespace, `:` or `/`. Ignored by a user Broker. | Yes |
 | `broker.local_socket_mode` | string | `0666` | The file mode of the system Broker's local socket, written as 3 or 4 octal digits. A user Broker always uses `0600`. | Yes |
 | `broker.offline` | boolean | `false` | Whether this Broker refuses messages from other hosts. Links and the directory keep working, and a change applies while the Broker runs. | Yes |
+| `broker.max_agents_per_account` | integer | `256` | The number of agents one account may hold on this Broker at one time. A registration that would create a further agent fails, stating the limit; a registration that joins an agent the account already holds does not count. A change applies to agents created afterwards and ends no registration. | Yes |
 | `pairing.static_key` | secret string | empty | A pre-provisioned static pairing key, 16 to 128 characters. The key is active as soon as it is set. Generate one with `openssl rand -hex 32`, which produces 64 hexadecimal characters. | No, file only |
 | `pairing.max_failures` | integer | `5` | Failed verifications allowed before a one-time pairing key is discarded. | Yes |
 | `pairing.max_attempts_per_minute` | integer | `10` | Unmatched pairing requests allowed per source per minute, where a source is one IPv4 address or one IPv6 /64. All sources together are limited to 10 times this, a fixed factor. Requests matched by the static key do not count. | Yes |
@@ -87,6 +88,7 @@ When `broker.alias` is not set, a system Broker uses the first segment of the sy
 - The configured advertised addresses, including the implicit one for a specific listen address, may hold at most 8 entries. Addresses taken from the default-route interfaces are dropped from the end when the list would exceed 8; configured entries are all kept.
 - `broker.local_socket_group` must name a group that exists; startup fails when it does not, even with `--allow-degraded`.
 - `broker.local_socket_mode` accepts 3 or 4 octal digits, up to `0777`.
+- `broker.max_agents_per_account` accepts 1 to 16384.
 - `pairing.static_key` accepts 16 to 128 characters; an empty value means no static key.
 - `update.check_interval` must be at least `1h`.
 

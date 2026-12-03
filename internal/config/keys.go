@@ -84,6 +84,15 @@ func nonNegativeInt() func(Value) error {
 	}
 }
 
+func intBetween(min, max int64) func(Value) error {
+	return func(v Value) error {
+		if v.Int < min || v.Int > max {
+			return fmt.Errorf("must be between %d and %d", min, max)
+		}
+		return nil
+	}
+}
+
 func positiveDuration() func(Value) error {
 	return func(v Value) error {
 		if v.Duration <= 0 {
@@ -164,6 +173,11 @@ var keyTable = map[string]*keySpec{
 			}
 			return nil
 		},
+	},
+	"broker.max_agents_per_account": {
+		Name: "broker.max_agents_per_account", Kind: keyInt, Default: intValue(256),
+		Doc:      "Agents one account may hold on this Broker at once; a change applies to agents created afterwards.",
+		Validate: intBetween(1, 16384),
 	},
 	"pairing.static_key": {
 		Name: "pairing.static_key", Kind: keySecret, Secret: true, Default: secretValue(""),

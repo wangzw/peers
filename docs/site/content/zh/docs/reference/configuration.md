@@ -49,6 +49,7 @@ pairing:
 | `broker.local_socket_group` | 字符串 | 空 | 系统级 Broker 本机 socket 的属组。空值沿用运行时目录的属组。组必须存在于账户数据库，取值不能含空白、`:` 或 `/`。用户级 Broker 忽略此项。 | 可以 |
 | `broker.local_socket_mode` | 字符串 | `0666` | 系统级 Broker 本机 socket 的文件权限，写成 3 或 4 位八进制数。用户级 Broker 固定为 `0600`。 | 可以 |
 | `broker.offline` | 布尔 | `false` | 本 Broker 是否拒绝其他主机发来的消息。链路与名录照常工作，运行中修改立即生效。 | 可以 |
+| `broker.max_agents_per_account` | 整数 | `256` | 一个账户在本 Broker 上同时可以持有的 Agent 数量。会让账户再创建一个 Agent 的注册会失败，并说明该上限；加入账户已经持有的 Agent 的注册不计入。改动从之后创建的 Agent 起生效，不会结束任何注册。 | 可以 |
 | `pairing.static_key` | 字符串（密钥） | 空 | 预置静态密钥，16 至 128 个字符。有值即生效。可用 `openssl rand -hex 32` 生成，输出 64 个十六进制字符。 | 不可以，只能改文件 |
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
 | `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数，来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。全部来源合计的上限是它的 10 倍，倍数固定。匹配上预置静态密钥的请求不计入。 | 可以 |
@@ -87,6 +88,7 @@ pairing:
 - 配置的对外地址，连同监听特定地址时隐含的那一项，最多 8 项。默认路由所在接口的地址会使列表超过 8 项时，从这部分末尾舍去；配置的项全部保留。
 - `broker.local_socket_group` 必须指向存在的组，不存在时启动失败，带 `--allow-degraded` 也一样。
 - `broker.local_socket_mode` 接受 3 或 4 位八进制数，最大 `0777`。
+- `broker.max_agents_per_account` 接受 1 至 16384。
 - `pairing.static_key` 接受 16 至 128 个字符；空值表示不设静态密钥。
 - `update.check_interval` 不得小于 `1h`。
 

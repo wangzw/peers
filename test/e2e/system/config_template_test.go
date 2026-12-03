@@ -49,6 +49,7 @@ var cteKeys = []cteKey{
 	{"broker.address_check_interval", "duration"},
 	{"broker.local_socket_group", "string"},
 	{"broker.local_socket_mode", "string"},
+	{"broker.max_agents_per_account", "int"},
 	{"pairing.static_key", "secret"},
 	{"pairing.max_failures", "int"},
 	{"pairing.max_attempts_per_minute", "int"},
