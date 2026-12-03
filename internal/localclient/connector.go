@@ -63,6 +63,9 @@ type ConnectorOptions struct {
 	// ProtocolVersion is sent in Hello and named in a version mismatch; 0 means
 	// localpb.ProtocolVersion.
 	ProtocolVersion uint32
+	// Caller names a non-MCP calling program; the texts of the returned
+	// Unavailable name it. An empty Caller keeps every text unchanged.
+	Caller string
 }
 
 // Connector selects a Broker once and dials only that target afterwards. It
@@ -79,6 +82,7 @@ type Connector struct {
 	protocolVersion uint32
 	target          *Target
 	mismatchCC      *grpc.ClientConn
+	texts           callerTexts
 }
 
 // NewConnector returns a Connector that selects the Broker with Find.
@@ -99,6 +103,7 @@ func NewConnectorWith(o ConnectorOptions) *Connector {
 		hello:           connectorHello,
 		waitNotReady:    waitNotReady,
 		protocolVersion: version,
+		texts:           callerTexts{caller: o.Caller},
 	}
 	if o.Target != nil {
 		t := *o.Target
@@ -129,7 +134,7 @@ func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, selectionUnavailable(err)
+			return nil, c.selectionUnavailable(err)
 		}
 		c.target = &t
 	}
@@ -161,9 +166,9 @@ func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
 		case probed && info.Outcome == probeOK && closedDuringHandshake:
 			return nil, &Unavailable{Phase: PhaseRejected, Detail: handshakeRejectionDetail(err)}
 		case probed:
-			return nil, probeFailureStatus(t, info, err.Error())
+			return nil, c.probeFailureStatus(t, info, err.Error())
 		default:
-			return nil, failureStatusForTarget(t, err.Error())
+			return nil, c.failureStatusForTarget(t, err.Error())
 		}
 	}
 
@@ -173,8 +178,8 @@ func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
 		c.mismatchCC = cc
 		return nil, &Unavailable{
 			Phase:  PhaseVersionMismatch,
-			Detail: versionMismatchDetail(res.BrokerVersion, c.protocolVersion),
-			Remedy: loopRemedy(t),
+			Detail: c.texts.versionMismatchDetail(res.BrokerVersion, c.protocolVersion),
+			Remedy: c.texts.loopRemedy(t),
 		}
 	}
 
@@ -220,13 +225,13 @@ func (c *Connector) waitMismatchEndLocked(ctx context.Context) {
 	c.mismatchCC = nil
 }
 
-func selectionUnavailable(err error) *Unavailable {
+func (c *Connector) selectionUnavailable(err error) *Unavailable {
 	var mismatch *PeerMismatchError
 	switch {
 	case errors.Is(err, ErrNoBroker):
-		return &Unavailable{Phase: PhaseNoBroker, Detail: ErrNoBroker.Error()}
+		return &Unavailable{Phase: PhaseNoBroker, Detail: c.texts.noBroker()}
 	case errors.As(err, &mismatch):
-		return &Unavailable{Phase: PhaseUnavailable, Detail: selectionMismatchText(mismatch)}
+		return &Unavailable{Phase: PhaseUnavailable, Detail: c.texts.selectionMismatch(mismatch)}
 	default:
 		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(err.Error())}
 	}
@@ -234,9 +239,9 @@ func selectionUnavailable(err error) *Unavailable {
 
 func (c *Connector) failureStatus(ctx context.Context, t Target, detail string) *Unavailable {
 	if info, probed := c.probeInfo(ctx, t); probed {
-		return probeFailureStatus(t, info, detail)
+		return c.probeFailureStatus(t, info, detail)
 	}
-	return failureStatusForTarget(t, detail)
+	return c.failureStatusForTarget(t, detail)
 }
 
 func (c *Connector) probeInfo(ctx context.Context, t Target) (probeInfo, bool) {
@@ -246,42 +251,35 @@ func (c *Connector) probeInfo(ctx context.Context, t Target) (probeInfo, bool) {
 	return c.probe(ctx, t.Path), true
 }
 
-func selectionMismatchText(m *PeerMismatchError) string {
-	if m.kind != KindSystem {
-		return m.Error()
-	}
-	return m.Error() + "; " + textNoBroker
-}
-
-func noBrokerStatus(t Target) *Unavailable {
+func (c *Connector) noBrokerStatus(t Target) *Unavailable {
 	if t.Kind == KindSystem {
 		return &Unavailable{Phase: PhaseNoBroker, Detail: textNoSystemBroker}
 	}
-	return &Unavailable{Phase: PhaseNoBroker, Detail: textNoBroker}
+	return &Unavailable{Phase: PhaseNoBroker, Detail: c.texts.noBroker()}
 }
 
-func probeFailureStatus(t Target, info probeInfo, detail string) *Unavailable {
+func (c *Connector) probeFailureStatus(t Target, info probeInfo, detail string) *Unavailable {
 	switch info.Outcome {
 	case probeMissing, probeRefused:
-		return noBrokerStatus(t)
+		return c.noBrokerStatus(t)
 	case probeWrongPeer:
 		return &Unavailable{Phase: PhaseUnavailable, Detail: peerMismatchError(t.Path, t.Kind, info.PeerUID).Error()}
 	case probeOK:
 		if t.Kind == KindSystem {
-			return &Unavailable{Phase: PhaseUnavailable, Detail: systemBrokerUnresponsiveText(detail)}
+			return &Unavailable{Phase: PhaseUnavailable, Detail: c.texts.systemBrokerUnresponsive(detail)}
 		}
 		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(detail)}
 	default: // probeDenied, probeOther
 		if t.Kind == KindSystem {
-			return &Unavailable{Phase: PhaseUnavailable, Detail: systemBrokerUnreachableText(t.Path, detail)}
+			return &Unavailable{Phase: PhaseUnavailable, Detail: c.texts.systemBrokerUnreachable(t.Path, detail)}
 		}
 		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(detail)}
 	}
 }
 
-func failureStatusForTarget(t Target, detail string) *Unavailable {
+func (c *Connector) failureStatusForTarget(t Target, detail string) *Unavailable {
 	if t.Kind == KindSystem {
-		return &Unavailable{Phase: PhaseUnavailable, Detail: systemBrokerUnresponsiveText(detail)}
+		return &Unavailable{Phase: PhaseUnavailable, Detail: c.texts.systemBrokerUnresponsive(detail)}
 	}
 	return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(detail)}
 }

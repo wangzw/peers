@@ -56,6 +56,79 @@ const (
 	loopRemedyTest   = "restart the Broker at %s with the same peers version as this MCP server; this session reconnects by itself"
 )
 
+// The same texts when a non-MCP calling program is named: the caller's name
+// replaces "this session" and "this MCP server", and the clauses about the
+// Claude Code session are dropped.
+const (
+	textNoBrokerCaller = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal"
+
+	textSystemBrokerUnresponsiveCaller = "the system Broker is running but is not answering: %s; %s retries in the background, and if this persists, ask the administrator to check it."
+	textSystemBrokerUnreachableCaller  = "cannot reach the system Broker at %s: %s; %s retries in the background."
+
+	loopRemedyUserCaller   = "restart the Broker of this account with the same peers version as %s, either with `peers service install` or by running `peers service run` in a terminal; %s reconnects by itself"
+	loopRemedySystemCaller = "ask the administrator to restart the Broker system service with the same peers version as %s; %s reconnects by itself"
+	loopRemedyTestCaller   = "restart the Broker at %s with the same peers version as %s; %s reconnects by itself"
+
+	versionMismatchDetailCaller    = "the running Broker speaks local protocol version %d; %s speaks version %d"
+	versionMismatchNoVersionCaller = "the running Broker speaks a different local protocol version; %s speaks version %d"
+)
+
+// callerTexts builds the texts that name the calling program. The empty caller
+// returns every text byte for byte.
+type callerTexts struct{ caller string }
+
+func (t callerTexts) noBroker() string {
+	if t.caller == "" {
+		return textNoBroker
+	}
+	return textNoBrokerCaller
+}
+
+func (t callerTexts) selectionMismatch(m *PeerMismatchError) string {
+	if m.kind != KindSystem {
+		return m.Error()
+	}
+	return m.Error() + "; " + t.noBroker()
+}
+
+func (t callerTexts) systemBrokerUnresponsive(reason string) string {
+	if t.caller == "" {
+		return systemBrokerUnresponsiveText(reason)
+	}
+	return fmt.Sprintf(textSystemBrokerUnresponsiveCaller, reason, t.caller)
+}
+
+func (t callerTexts) systemBrokerUnreachable(path, reason string) string {
+	if t.caller == "" {
+		return systemBrokerUnreachableText(path, reason)
+	}
+	return fmt.Sprintf(textSystemBrokerUnreachableCaller, path, reason, t.caller)
+}
+
+func (t callerTexts) loopRemedy(target Target) string {
+	if t.caller == "" {
+		return loopRemedy(target)
+	}
+	switch target.Kind {
+	case KindSystem:
+		return fmt.Sprintf(loopRemedySystemCaller, t.caller, t.caller)
+	case kindTest:
+		return fmt.Sprintf(loopRemedyTestCaller, target.Path, t.caller, t.caller)
+	default:
+		return fmt.Sprintf(loopRemedyUserCaller, t.caller, t.caller)
+	}
+}
+
+func (t callerTexts) versionMismatchDetail(brokerVersion, version uint32) string {
+	if t.caller == "" {
+		return versionMismatchDetail(brokerVersion, version)
+	}
+	if brokerVersion != 0 {
+		return fmt.Sprintf(versionMismatchDetailCaller, brokerVersion, t.caller, version)
+	}
+	return fmt.Sprintf(versionMismatchNoVersionCaller, t.caller, version)
+}
+
 func unavailableText(reason string) string {
 	return fmt.Sprintf(textUnavailable, reason)
 }

@@ -86,6 +86,7 @@ func NewConnectorWith(o ConnectorOptions) *Connector
 type ConnectorOptions struct {
     Target          *Target // non-nil: the selection is already made; the Connector dials only this target
     ProtocolVersion uint32  // sent in Hello and named in a mismatch; 0 means localpb.ProtocolVersion
+    Caller          string  // the name of a non-MCP calling program; empty keeps every text as it is
 }
 
 // Connect returns a connection whose Hello succeeded and was compatible, or an
@@ -123,7 +124,7 @@ func (c *Connector) WaitMismatchEnd(ctx context.Context)
 func UserSocketPath() string
 ```
 
-`Unavailable.Detail` and `Unavailable.Remedy` are complete sentences an adapter shows as they are: the MCP adapter returns them as the explanation of a tool error, and the command-line client shows them as its state line. `Phase` decides the error code the MCP adapter attaches: `version_mismatch` for `PhaseVersionMismatch` and `internal` for the others.
+`Unavailable.Detail` and `Unavailable.Remedy` are complete sentences an adapter shows as they are: the MCP adapter returns them as the explanation of a tool error, and the command-line client shows them as its state line. `Phase` decides the error code the MCP adapter attaches: `version_mismatch` for `PhaseVersionMismatch` and `internal` for the others. When `ConnectorOptions.Caller` is set, the texts name that calling program instead of this session and this MCP server and drop the clauses about a Claude Code session; an empty `Caller` keeps every text unchanged.
 
 ## Dependencies
 
