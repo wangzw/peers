@@ -584,11 +584,16 @@ func resolveAliasNode(n *yaml.Node) *yaml.Node {
 }
 
 // ParseValue parses the text in a SetConfig request into a Value by the key's
-// type. It checks only the type, not the value or the combination.
+// type. It checks only the type, not the value or the combination. A key of the
+// relay grammar is parsed by its field's type whether or not the entry exists.
 func ParseValue(key, text string) (Value, error) {
 	spec, ok := lookupKey(key)
 	if !ok {
-		return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
+		_, field, relayKey := parseRelayKey(key)
+		if !relayKey {
+			return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
+		}
+		spec = relaySpec(key, field)
 	}
 	if strings.TrimSpace(text) == "" {
 		if spec.Kind == keyString || spec.Kind == keySecret {

@@ -229,7 +229,12 @@ var (
 	ErrInvalidValue       = errors.New("invalid value")
 	ErrInvalidCombination = errors.New("invalid listen/advertise combination")
 	ErrTooManyAddresses   = errors.New("too many advertised addresses")
-	ErrFileWrite          = errors.New("cannot write the configuration file")
+	// ErrTooManyRelayAddresses reports that the relay entries set to register
+	// exceed MaxRelayAdvertised.
+	ErrTooManyRelayAddresses = errors.New("too many relay entries set to register")
+	// ErrUnknownRelay reports a relay key whose entry does not exist.
+	ErrUnknownRelay = errors.New("unknown relay entry")
+	ErrFileWrite    = errors.New("cannot write the configuration file")
 	// ErrLowPortDenied reports that a system Broker refused a listen port
 	// below 1024 because the caller is not root or another account can write
 	// the configuration file.
@@ -348,6 +353,19 @@ func Get(key string) (Value, error) {
 // only the package's key table, so it works before Load and without a Broker.
 func KeyNames() []string {
 	return allKeyNames()
+}
+
+// KeyPatterns returns the key names with a variable part in the order address,
+// api_key, fingerprint, register, written with <name> for the relay entry's
+// name: relays.<name>.address, relays.<name>.api_key,
+// relays.<name>.fingerprint, relays.<name>.register. It does not depend on Load
+// or on a Broker.
+func KeyPatterns() []string {
+	patterns := make([]string, 0, len(relayFields))
+	for _, field := range relayFields {
+		patterns = append(patterns, "relays.<name>."+field)
+	}
+	return patterns
 }
 
 // All returns every known key in lexicographic order.

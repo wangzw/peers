@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 // MaxDirectAdvertised is the cap on the direct items of any advertised address
@@ -140,32 +142,10 @@ func parseAdvertiseHost(raw string) (string, error) {
 // ValidDialHost reports whether host, written without brackets, is an IP
 // address or a domain name this system can dial: labels of 1 to 63 characters
 // from letters, digits, '-' and '_' that do not begin or end with '-', at most
-// 253 characters plus an optional trailing dot.
+// 253 characters plus an optional trailing dot. It applies the host rule of
+// relayaddr, so relay addresses follow it too.
 func ValidDialHost(host string) bool {
-	if net.ParseIP(host) != nil {
-		return true
-	}
-	host = strings.TrimSuffix(host, ".")
-	if len(host) == 0 || len(host) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 {
-			return false
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			switch {
-			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
-			default:
-				return false
-			}
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-	}
-	return true
+	return relayaddr.ValidHost(host)
 }
 
 func parseIPv6Host(raw string) (string, error) {
