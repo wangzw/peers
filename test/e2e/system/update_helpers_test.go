@@ -253,6 +253,24 @@ func updateRequireFeature(t *testing.T) {
 	}
 }
 
+// updateRequireNoUpdateAuditEvent fails when the Broker's audit log holds an
+// update_applied or update_failed record.
+func updateRequireNoUpdateAuditEvent(t *testing.T, account string, env []string) {
+	t.Helper()
+
+	res := syscontainer.RunAs(t, account, env, "service", "audit")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers service audit as %s: exit %d\nstdout:\n%s\nstderr:\n%s",
+			account, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && (fields[1] == "update_applied" || fields[1] == "update_failed") {
+			t.Fatalf("the audit log has an update record, want none:\n%s", line)
+		}
+	}
+}
+
 func updateHint(available, current string) string {
 	return fmt.Sprintf("peers %s is available (this Broker runs %s). "+
 		"To update, the user runs `peers update` in a terminal.",

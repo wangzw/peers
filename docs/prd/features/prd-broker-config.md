@@ -849,7 +849,7 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 
 - **Acceptance**: Run each of these commands once against a user-level and once against a system-level peers service: each output names the level it acted on, user or system, and the level named is the level of the service whose state changed.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-105` (the service-management commands and `peers uninstall`; the relay halves and the remaining commands complete it) and `test/e2e/system/level_in_output_test.go` `TestLevelInCommandOutput/REQ-broker-config-105` (the Broker-facing commands)
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-105` (the service-management commands and `peers uninstall`; the relay halves and the remaining commands complete it), `test/e2e/system/level_in_output_test.go` `TestLevelInCommandOutput/REQ-broker-config-105` (the Broker-facing commands); `test/e2e/system/update_post_install_test.go` `TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat`; `test/e2e/system/update_terminal_test.go` `TestREQUpdate009_UserLevelRewritesAndRestarts`, `TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted`
 
 ### REQ-broker-config-106
 

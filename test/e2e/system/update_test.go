@@ -178,9 +178,6 @@ func TestREQUpdate004_ConfirmedUpdateRestartsUserService(t *testing.T) {
 
 	svc := updateSetupUserService(t)
 	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))
-	// The Broker performs the update, so its own service environment must reach
-	// the fake API; the command's environment only covers a local fallback.
-	selfUpdateSetUserUnitEnv(t, "peer", svc.userEnv, fake.URL())
 	env := append(append([]string(nil), svc.userEnv...), "PEERS_TEST_UPDATE_API="+fake.URL())
 
 	beforeHash := updateFileHash(t, svc.target)
@@ -192,6 +189,15 @@ func TestREQUpdate004_ConfirmedUpdateRestartsUserService(t *testing.T) {
 	for _, want := range []string{updateOldVersion, updateNewVersion} {
 		if !strings.Contains(combined, want) {
 			t.Fatalf("the update output does not name version %s:\n%s", want, combined)
+		}
+	}
+	for _, want := range []string{
+		"is installed at the user level",
+		"Installed peers " + updateNewVersion,
+		"Restarted the user-level Broker service; it runs peers " + updateNewVersion,
+	} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("the update output does not contain %q:\n%s", want, combined)
 		}
 	}
 	if fake.Downloads() == 0 {
@@ -233,9 +239,10 @@ func TestREQUpdate004_RefusedUpdateChangesNothing(t *testing.T) {
 	beforeHash := updateFileHash(t, svc.target)
 	res := updateRunInteractive(t, "peer", env, svc.target, "n\n", "update")
 	combined := res.Stdout + res.Stderr
-	// The command asks before it contacts the Broker, so a refusal names only
-	// the installed version.
-	for _, want := range []string{updateOldVersion, "Update canceled"} {
+	if res.ExitCode != 0 {
+		t.Fatalf("the refused update exited %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	for _, want := range []string{updateOldVersion, "is installed at the user level", "Update canceled; nothing was changed."} {
 		if !strings.Contains(combined, want) {
 			t.Fatalf("the update output does not contain %q:\n%s", want, combined)
 		}
@@ -267,9 +274,6 @@ func TestREQUpdate004_YesSkipsPrompt(t *testing.T) {
 
 	svc := updateSetupUserService(t)
 	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))
-	// The Broker performs the update, so its own service environment must reach
-	// the fake API; the command's environment only covers a local fallback.
-	selfUpdateSetUserUnitEnv(t, "peer", svc.userEnv, fake.URL())
 	env := append(append([]string(nil), svc.userEnv...), "PEERS_TEST_UPDATE_API="+fake.URL())
 
 	beforeHash := updateFileHash(t, svc.target)
@@ -279,8 +283,13 @@ func TestREQUpdate004_YesSkipsPrompt(t *testing.T) {
 		t.Fatalf("peers update --yes exited %d with non-terminal input\nstdout:\n%s\nstderr:\n%s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(combined, updateNewVersion) {
-		t.Fatalf("update --yes output does not name version %s:\n%s", updateNewVersion, combined)
+	for _, want := range []string{
+		"Installed peers " + updateNewVersion,
+		"Restarted the user-level Broker service; it runs peers " + updateNewVersion,
+	} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("the update output does not contain %q:\n%s", want, combined)
+		}
 	}
 	if after := updateFileHash(t, svc.target); after == beforeHash {
 		t.Errorf("the binary at %s was not replaced", svc.target)
@@ -310,10 +319,6 @@ func TestREQUpdate005_FailedUpdateKeepsBinaryAndService(t *testing.T) {
 
 	svc := updateSetupUserService(t)
 	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))
-	// The Broker performs the update, so its service environment must reach the
-	// fake API; otherwise every case would fail at the lookup instead of at the
-	// artifact check under test.
-	selfUpdateSetUserUnitEnv(t, "peer", svc.userEnv, fake.URL())
 
 	cases := []struct {
 		name      string
@@ -353,7 +358,8 @@ func TestREQUpdate005_FailedUpdateKeepsBinaryAndService(t *testing.T) {
 }
 
 // TestREQUpdate006_UpdateRequiresWritePermission checks that an ordinary account
-// updating a root-owned binary fails before downloading and names sudo.
+// updating a root-owned binary fails before downloading and names the write
+// permission the update needs.
 func TestREQUpdate006_UpdateRequiresWritePermission(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
@@ -386,8 +392,8 @@ func TestREQUpdate006_UpdateRequiresWritePermission(t *testing.T) {
 	if res.ExitCode == 0 {
 		t.Fatalf("the update as peer of a root-owned binary succeeded\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(combined, "sudo") {
-		t.Fatalf("the permission error does not suggest sudo:\n%s", combined)
+	if !strings.Contains(combined, "run peers update as an account that can write it") {
+		t.Fatalf("the permission error does not name the write permission the update needs:\n%s", combined)
 	}
 	if n := fake.Requests(); n != 0 {
 		t.Fatalf("the refused update sent %d requests to the API before failing; it must fail before downloading", n)

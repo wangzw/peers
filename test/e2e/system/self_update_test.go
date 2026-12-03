@@ -30,7 +30,6 @@ const (
 	// selfUpdateRestartBound covers systemd's RestartSec=5, the Broker's startup and
 	// readiness, and the MCP server's reconnect window.
 	selfUpdateRestartBound = 30 * time.Second
-	selfUpdateAuditBound   = harness.EventTimeout
 	// selfUpdateStatusRPCTimeout bounds one UpdateStatus call on a local socket;
 	// the Broker answers in milliseconds, so the bound covers a loaded container
 	// without hiding a hung call.
@@ -326,26 +325,6 @@ func selfUpdateWaitUserBrokerVersion(t *testing.T, account, want string) {
 			return false, err.Error()
 		}
 		return got == want, fmt.Sprintf("the user Broker reports %q", got)
-	})
-}
-
-func selfUpdateWaitAuditEventFor(t *testing.T, account, from, to string) {
-	t.Helper()
-
-	harness.Eventually(t, selfUpdateAuditBound, "the audit log to record update_applied by "+account, func() (bool, string) {
-		res := syscontainer.RunAs(t, account, nil, "service", "audit")
-		if res.ExitCode != 0 {
-			return false, fmt.Sprintf("peers service audit exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
-		}
-		for _, line := range strings.Split(res.Stdout, "\n") {
-			if strings.Contains(line, "update_applied") &&
-				strings.Contains(line, account) &&
-				strings.Contains(line, from) &&
-				strings.Contains(line, to) {
-				return true, line
-			}
-		}
-		return false, res.Stdout
 	})
 }
 

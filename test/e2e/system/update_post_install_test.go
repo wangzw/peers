@@ -49,7 +49,8 @@ const (
 
 // TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat checks that a candidate
 // release replacing itself with one whose unit template differs has the new
-// binary rewrite and reload the unit, leaving the drop-in alone.
+// binary rewrite and reload the system unit, leaving the drop-in in place and
+// in effect.
 func TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageHostAssets(t)
@@ -74,20 +75,29 @@ func TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat(t *testing.T) {
 	if got := updateBinaryVersion(t, selfUpdateBinary); got != "peers "+postUpdateOldVersion {
 		t.Fatalf("the installed binary reports %q, want %q", got, "peers "+postUpdateOldVersion)
 	}
+	beforePID, ok := systemServiceMainPID(t)
+	if !ok || beforePID == 0 {
+		t.Fatalf("systemctl did not report the system Broker's MainPID before the update")
+	}
 
-	res := syscontainer.RunAs(t, installAccount, selfUpdateAPIEnv(fake), "update", "--yes")
+	res := syscontainer.RunAs(t, "root", selfUpdateAPIEnv(fake), "update", "--yes")
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode != 0 {
-		t.Fatalf("peers update --yes as %s exited %d\nstdout:\n%s\nstderr:\n%s",
-			installAccount, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers update --yes as root exited %d\nstdout:\n%s\nstderr:\n%s",
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(combined, postUpdateNewVersion) {
-		t.Fatalf("the update output does not name version %s:\n%s", postUpdateNewVersion, combined)
+	for _, want := range []string{postUpdateNewVersion, "system"} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("the update output does not contain %q:\n%s", want, combined)
+		}
 	}
 
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, postUpdateNewVersion)
 	if got := updateBinaryVersion(t, selfUpdateBinary); got != "peers "+postUpdateNewVersion {
 		t.Fatalf("the installed binary reports %q, want %q", got, "peers "+postUpdateNewVersion)
+	}
+	if after, ok := systemServiceMainPID(t); !ok || after == beforePID {
+		t.Fatalf("the system Broker MainPID is %d after the update (was %d), want a new process", after, beforePID)
 	}
 
 	afterUnit := postUpdateReadFile(t, postUpdateUnitPath)
@@ -105,14 +115,16 @@ func TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat(t *testing.T) {
 		t.Fatalf("systemctl show -p Environment peers.service: exit %d\nstdout:\n%s\nstderr:\n%s",
 			env.ExitCode, env.Stdout, env.Stderr)
 	}
-	if !strings.Contains(env.Stdout, postUpdateNextUnitEnv) {
-		t.Fatalf("systemd did not load the next version's unit environment %q; the daemon-reload did not take effect:\n%s",
-			postUpdateNextUnitEnv, env.Stdout)
+	for _, want := range []string{postUpdateNextUnitEnv, "PEERS_TEST_UPDATE_API=" + fake.URL()} {
+		if !strings.Contains(env.Stdout, want) {
+			t.Fatalf("systemd did not load %q; the written unit or the drop-in did not take effect:\n%s",
+				want, env.Stdout)
+		}
 	}
 	if state := selfUpdateUnitState(t, "root", nil, "peers.service"); state != "active" {
 		t.Fatalf("peers.service is %q after the update, want active", state)
 	}
-	selfUpdateWaitAuditEventFor(t, installAccount, postUpdateOldVersion, postUpdateNewVersion)
+	updateRequireNoUpdateAuditEvent(t, "root", nil)
 }
 
 // postUpdateNoStepInternalCmd is the registration block the next release drops;
@@ -178,14 +190,16 @@ func TestREQUpdate010_UpdateWithoutPostUpdateStep(t *testing.T) {
 
 	beforeUnit := postUpdateReadFile(t, postUpdateUnitPath)
 
-	res := syscontainer.RunAs(t, installAccount, selfUpdateAPIEnv(fake), "update", "--yes")
+	res := syscontainer.RunAs(t, "root", selfUpdateAPIEnv(fake), "update", "--yes")
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode != 0 {
-		t.Fatalf("peers update --yes as %s exited %d\nstdout:\n%s\nstderr:\n%s",
-			installAccount, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers update --yes as root exited %d\nstdout:\n%s\nstderr:\n%s",
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(combined, postUpdateNoStepVersion) {
-		t.Fatalf("the update output does not name version %s:\n%s", postUpdateNoStepVersion, combined)
+	for _, want := range []string{postUpdateNoStepVersion, "system"} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("the update output does not contain %q:\n%s", want, combined)
+		}
 	}
 
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, postUpdateNoStepVersion)
@@ -201,7 +215,7 @@ func TestREQUpdate010_UpdateWithoutPostUpdateStep(t *testing.T) {
 
 	// The next binary must answer with the reserved code, so the update above
 	// exercised "no step" rather than a step that happened to succeed.
-	step := runWithEnv(t, "root", nil, selfUpdateBinary, "internal", "post-update", "--level", "system")
+	step := runWithEnv(t, "root", nil, selfUpdateBinary, "internal", "post-update")
 	if step.ExitCode != 2 {
 		t.Fatalf("the next binary's internal post-update exited %d, want the reserved 2\nstdout:\n%s\nstderr:\n%s",
 			step.ExitCode, step.Stdout, step.Stderr)
@@ -312,8 +326,8 @@ func postUpdateStageNext(t *testing.T, version, releaseArtifact, checksumsArtifa
 }
 
 // postUpdateBuildNextVersion builds the next release with a Go build overlay that
-// changes the system unit template, so the next-version format exists only in
-// this test.
+// changes both the system and the user unit templates, so the next-version
+// format exists only in this test.
 func postUpdateBuildNextVersion(t *testing.T) string {
 	t.Helper()
 
@@ -324,12 +338,16 @@ func postUpdateBuildNextVersion(t *testing.T) string {
 		t.Fatalf("reading %s: %v", unitsPath, err)
 	}
 
-	const original = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
-	replacement := "[Service]\nEnvironment=\"" + postUpdateNextUnitEnv + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
-	if got := strings.Count(string(data), original); got != 1 {
-		t.Fatalf("%s has %d matches of the system unit header, want exactly 1; the next-version build cannot change the unit format", unitsPath, got)
+	header := "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\n"
+	modified := string(data)
+	for _, umask := range []string{"0022", "0077"} {
+		original := header + "UMask=" + umask
+		replacement := "[Service]\nEnvironment=\"" + postUpdateNextUnitEnv + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=" + umask
+		if got := strings.Count(modified, original); got != 1 {
+			t.Fatalf("%s has %d matches of the units with UMask=%s, want exactly 1; the next-version build cannot change the unit format", unitsPath, got, umask)
+		}
+		modified = strings.Replace(modified, original, replacement, 1)
 	}
-	modified := strings.Replace(string(data), original, replacement, 1)
 
 	dir := t.TempDir()
 	modifiedPath := filepath.Join(dir, "units.go")
