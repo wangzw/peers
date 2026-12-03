@@ -47,12 +47,13 @@ func (d *delivery) Send(ctx context.Context, caller agentView, to, text string) 
 	}
 	target = addr.Name
 
-	return d.sendResolved(ctx, caller, addr, text, msgID, deadline)
+	return d.sendResolved(ctx, caller, addr, strings.TrimSpace(to), text, msgID, deadline)
 }
 
 // sendResolved routes a parsed address: it resolves the Broker reference, then
-// the agent part, as the two-address model describes.
-func (d *delivery) sendResolved(ctx context.Context, caller agentView, addr parsedAddress, text, msgID string, deadline time.Time) error {
+// the agent part, as the two-address model describes. given is the caller's
+// address text, used in an ambiguity error.
+func (d *delivery) sendResolved(ctx context.Context, caller agentView, addr parsedAddress, given, text, msgID string, deadline time.Time) error {
 	if d.deps.Brokers == nil {
 		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "Broker lookup is not wired")
 	}
@@ -67,7 +68,7 @@ func (d *delivery) sendResolved(ctx context.Context, caller agentView, addr pars
 	if len(matches) == 1 {
 		return d.sendToMatch(ctx, caller, addr, matches[0], text, msgID, deadline)
 	}
-	return d.sendAmongAliases(ctx, caller, addr, matches, text, msgID, deadline)
+	return d.sendAmongAliases(ctx, caller, addr, given, matches, text, msgID, deadline)
 }
 
 // sendToMatch sends to the one Broker the reference names.
@@ -100,7 +101,7 @@ type selectedTarget struct {
 // sendAmongAliases handles a display address whose alias names several Brokers:
 // it selects the agents the agent part names among every Broker's visible
 // candidates and sends to the only one, or reports the ambiguity.
-func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr parsedAddress, matches []brokerMatch, text, msgID string, deadline time.Time) error {
+func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr parsedAddress, given string, matches []brokerMatch, text, msgID string, deadline time.Time) error {
 	var sel []selectedTarget
 	invisible := false
 	selfFP := d.deps.Brokers.Self()
@@ -160,7 +161,7 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 		}
 		sort.Strings(addrs)
 		return notSent(localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
-			"%s is ambiguous: %s", addr.Name, strings.Join(addrs, ", "))
+			"%s is ambiguous: %s", given, strings.Join(addrs, ", "))
 	}
 }
 

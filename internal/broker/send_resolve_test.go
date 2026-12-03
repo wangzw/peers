@@ -231,7 +231,7 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		if !errors.As(err, &e) {
 			t.Fatalf("error = %T %v, want *Error", err, err)
 		}
-		want := "Not sent: frontend is ambiguous: frontend [111111]@" + FingerprintPrefix([32]byte(first)) +
+		want := "Not sent: frontend@hostB is ambiguous: frontend [111111]@" + FingerprintPrefix([32]byte(first)) +
 			", frontend [222222]@" + FingerprintPrefix([32]byte(second))
 		if e.Message != want {
 			t.Fatalf("message = %q, want %q", e.Message, want)
