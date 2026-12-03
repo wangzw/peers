@@ -70,6 +70,8 @@ Pairs this Broker with another Broker and prints one line, `Paired the <level>-l
 
 When this Broker holds a broker card for a host name or globally routable IP address and the Broker there presents a fingerprint that matches none of the cards held for it, the pairing fails with `pairing_rejected`.
 
+A pairing through a relay that fails at the relay fails with `relay_failed`, printed as `peers broker connect: relay_failed: <reason>`, where `<reason>` begins with one of `relay unreachable`, `relay certificate could not be verified`, `relay rejected the API key`, `no API key for the relay named in the address`, `target not registered at the relay`, `the endpoint reached through relay <host:port> is not the Broker the address names`, `relay refused: this relay user exceeded a limit` or `relay cannot join the connection at this time`. When this Broker has stopped using the relay, the pairing fails without contacting it, and the line names the relay, says whether the relay rejected the API key or the Broker's registration was superseded by another registration under the same identity, and says that changing that relay's entry in the configuration file or restarting the Broker resumes it.
+
 Requires write permission on the Broker's configuration file. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers broker disconnect

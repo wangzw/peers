@@ -69,7 +69,7 @@ pairing:
 | `send.inbox_backoff` | 时长 | `200ms` | inbox 写入重试之间的等待。 | 可以 |
 | `send.inbox_timeout` | 时长 | `5s` | 单次 inbox 写入的期限。 | 可以 |
 | `send.dedupe_window` | 时长 | `5m` | 去重表条目的保留时间。 | 可以 |
-| `link.dial_timeout` | 时长 | `5s` | 拨号时对每个地址的连接期限。`connect_broker` 调用最多等 30 秒；把这项调到足以让一次配对超过 30 秒时，先结束的是工具自身的截止时间，这个截止时间同样作用于 Broker，工具放弃时 Broker 随之中止这次配对。调用返回 `Not connected`，进行中的配对可能已经完成，可用 `list_brokers` 核实。 | 可以 |
+| `link.dial_timeout` | 时长 | `5s` | 拨号时对每个地址的连接期限。`connect_broker` 调用最多等 50 秒；把这项调到足以让一次配对超过 50 秒时，先结束的是工具自身的截止时间，这个截止时间同样作用于 Broker，工具放弃时 Broker 随之中止这次配对。调用返回 `Not connected`，进行中的配对可能已经完成，可用 `list_brokers` 核实。 | 可以 |
 | `link.reconnect_min` | 时长 | `1s` | 重建链路的初始退避间隔。 | 可以 |
 | `link.reconnect_max` | 时长 | `1m` | 重建链路的最大退避间隔。 | 可以 |
 | `link.keepalive_interval` | 时长 | `15s` | 保活探测的间隔。小于 10 秒的间隔会提高到 10 秒。 | 可以 |

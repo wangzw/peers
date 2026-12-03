@@ -69,7 +69,7 @@ pairing:
 | `send.inbox_backoff` | duration | `200ms` | Wait between inbox write retries. | Yes |
 | `send.inbox_timeout` | duration | `5s` | Deadline for one inbox write. | Yes |
 | `send.dedupe_window` | duration | `5m` | How long entries stay in the duplicate-message table. | Yes |
-| `link.dial_timeout` | duration | `5s` | Connection deadline for each address while dialing. A `connect_broker` call waits at most 30 seconds regardless; when the key is set long enough to push a pairing past that, the tool's own deadline ends the call first and also applies to the Broker, so the Broker stops the pairing when the tool gives up. The call returns `Not connected`, and a pairing already under way may have completed, so check with `list_brokers`. | Yes |
+| `link.dial_timeout` | duration | `5s` | Connection deadline for each address while dialing. A `connect_broker` call waits at most 50 seconds regardless; when the key is set long enough to push a pairing past that, the tool's own deadline ends the call first and also applies to the Broker, so the Broker stops the pairing when the tool gives up. The call returns `Not connected`, and a pairing already under way may have completed, so check with `list_brokers`. | Yes |
 | `link.reconnect_min` | duration | `1s` | Initial backoff when re-establishing a link. | Yes |
 | `link.reconnect_max` | duration | `1m` | Maximum backoff when re-establishing a link. | Yes |
 | `link.keepalive_interval` | duration | `15s` | Keepalive probe interval. An interval below 10 seconds is raised to 10 seconds. | Yes |
