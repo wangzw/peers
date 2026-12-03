@@ -82,6 +82,28 @@ func agentChanged(t *testing.T, rs *regStream, d time.Duration) *localpb.AgentCh
 	return event
 }
 
+// waitAgentStatus waits until the topic table has recorded an AgentChanged call
+// for id carrying want as its status, ignoring notifications that belong to
+// earlier events.
+func waitAgentStatus(t *testing.T, tb *testBroker, id AgentID, want string) topicCall {
+	t.Helper()
+	deadline := time.After(eventTimeout)
+	var (
+		call topicCall
+		ok   bool
+	)
+	for {
+		if call, ok = tb.topics.LastAgentChanged(id); ok && call.Status == want {
+			return call
+		}
+		select {
+		case <-tb.topics.notify:
+		case <-deadline:
+			t.Fatalf("AgentChanged for %s = %+v (present %v), want status %q", id, call, ok, want)
+		}
+	}
+}
+
 // TestRenameUpdatesAddressAndPrevName checks that a rename carries the new
 // address and keeps the previous name on the stream and the roster.
 func TestRenameUpdatesAddressAndPrevName(t *testing.T) {
@@ -203,15 +225,7 @@ func TestIDAndRefStableAcrossRenameAndClear(t *testing.T) {
 	fake.SetSessionID("after-clear")
 	fake.SetStatus("busy")
 
-	select {
-	case <-tb.topics.notify:
-	case <-time.After(eventTimeout):
-		t.Fatal("the status change did not reach the topic table")
-	}
-	call, ok := tb.topics.LastAgentChanged(id)
-	if !ok || call.Status != "busy" {
-		t.Fatalf("AgentChanged after /clear and a status change = %+v, want status busy", call)
-	}
+	waitAgentStatus(t, tb, id, "busy")
 
 	// Clearing the conversation changes neither the address nor the roster, so
 	// the stream saw only the rename.
@@ -246,15 +260,7 @@ func TestStatusChangeReachesTopic(t *testing.T) {
 	drainNotify(tb.topics.notify)
 
 	fake.SetStatus("busy")
-	select {
-	case <-tb.topics.notify:
-	case <-time.After(eventTimeout):
-		t.Fatal("the status change did not reach the topic table")
-	}
-	call, ok := tb.topics.LastAgentChanged(id)
-	if !ok || call.Status != "busy" {
-		t.Fatalf("AgentChanged = %+v, want status busy", call)
-	}
+	waitAgentStatus(t, tb, id, "busy")
 	if snap, _ := tb.b.lookupAgent(id); snap.Session.Status != "busy" {
 		t.Fatalf("session status = %q, want busy", snap.Session.Status)
 	}
@@ -262,14 +268,7 @@ func TestStatusChangeReachesTopic(t *testing.T) {
 	rs.expectNoEvent(300 * time.Millisecond)
 
 	fake.SetStatus("weird")
-	select {
-	case <-tb.topics.notify:
-	case <-time.After(eventTimeout):
-		t.Fatal("the second status change did not reach the topic table")
-	}
-	if call, _ := tb.topics.LastAgentChanged(id); call.Status != "" {
-		t.Fatalf("AgentChanged status = %q, want empty for an unknown status", call.Status)
-	}
+	waitAgentStatus(t, tb, id, "")
 }
 
 // TestRecordRemovedUnregisters checks that removing a record unregisters the
@@ -433,14 +432,7 @@ func TestPartialRecordKeepsAgent(t *testing.T) {
 	}
 
 	fake.SetStatus("busy")
-	select {
-	case <-tb.topics.notify:
-	case <-time.After(eventTimeout):
-		t.Fatal("the recovered record did not reach the topic table")
-	}
-	if call, _ := tb.topics.LastAgentChanged(id); call.Status != "busy" {
-		t.Fatalf("AgentChanged status = %q, want busy", call.Status)
-	}
+	waitAgentStatus(t, tb, id, "busy")
 	if n := tb.lockedAgentCount(); n != 1 {
 		t.Fatalf("agents = %d, want 1", n)
 	}
