@@ -776,16 +776,16 @@ A change to the configuration file of one peers service MUST NOT change the conf
 `peers uninstall` MUST remove the relay service installed at the level it uninstalls, together with the Broker service there.
 
 - **Acceptance**: On a host with both services installed at user level, run `peers uninstall` and answer the data prompt with a blank line: the service manager knows neither service, no process of either runs, and the relay's configuration file, users and keys file and data directory remain. On a host with only the relay service installed at that level, `peers uninstall` removes it the same way.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_uninstall_test.go` `TestUninstallREQBrokerConfig092RelayService`
 
 ### REQ-broker-config-093
 
 `peers uninstall --purge` MUST also remove the relay's configuration file, users and keys file and data directory at the level it uninstalls.
 
 - **Acceptance**: On a host with both services installed at one level and a [relay user](../../glossary.md) holding a relay API key, run `peers uninstall --purge`: none of the relay's configuration file, users and keys file and data directory exists. Install the relay service again: a Broker configured with the earlier key is refused, and its relay detail states that the relay rejected the API key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_uninstall_test.go` `TestUninstallREQBrokerConfig093RelayPurge`
 
 ### REQ-broker-config-094
 
