@@ -27,14 +27,20 @@ type fakePeerWire struct {
 	Event       string               `json:"event"`
 	Fingerprint string               `json:"fingerprint"`
 	Peer        string               `json:"peer"`
+	Peers       []string             `json:"peers"`
 	Count       int                  `json:"count"`
 	Reason      string               `json:"reason"`
 	Message     string               `json:"message"`
+	Address     string               `json:"address"`
 	Digests     []string             `json:"digests"`
 	Sent        []string             `json:"sent"`
 	Want        []string             `json:"want"`
 	Topics      []string             `json:"topics"`
 	Digest      string               `json:"digest"`
+	Publisher   string               `json:"publisher"`
+	Kind        string               `json:"kind"`
+	Object      string               `json:"object"`
+	Version     uint64               `json:"version"`
 	Members     []fakePeerWireMember `json:"members"`
 	Records     []fakePeerWireRecord `json:"records"`
 }
@@ -44,6 +50,11 @@ type fakePeerWireRecord struct {
 	Kind      string `json:"kind"`
 	Object    string `json:"object"`
 	Version   uint64 `json:"version"`
+}
+
+type fakePeerWireAddress struct {
+	Kind string `json:"kind"`
+	Addr string `json:"addr"`
 }
 
 type fakePeerWireMember struct {
@@ -61,6 +72,8 @@ type fakePeer struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stderr lockedBuffer
+
+	once bool
 
 	mu     sync.Mutex
 	events []*fakePeerEvent
@@ -85,6 +98,13 @@ func (b *lockedBuffer) String() string {
 
 func startFakePeer(t *testing.T) *fakePeer {
 	t.Helper()
+	return startFakePeerWithKey(t, "")
+}
+
+// startFakePeerWithKey starts a fake peer whose configuration holds staticKey
+// as its static pairing key, so it can accept a pairing as the acceptor.
+func startFakePeerWithKey(t *testing.T, staticKey string) *fakePeer {
+	t.Helper()
 
 	bin := harness.BuildPackage(t, "./test/e2e/fakepeer", runtime.GOOS, runtime.GOARCH, "e2e", "peers_testenv")
 	home := t.TempDir()
@@ -100,6 +120,9 @@ func startFakePeer(t *testing.T) *fakePeer {
 		"PEERS_TEST_HOME=" + home,
 		"PEERS_TEST_RUNTIME_ROOT=" + root,
 		"PATH=" + os.Getenv("PATH"),
+	}
+	if staticKey != "" {
+		cmd.Env = append(cmd.Env, "PEERS_TEST_STATIC_KEY="+staticKey)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -214,11 +237,95 @@ func (f *fakePeer) Records(t *testing.T, records ...*directorypb.Record) {
 			"signature": base64.StdEncoding.EncodeToString(record.GetSignature()),
 		})
 	}
-	f.send(t, map[string]any{"cmd": "records", "records": wire})
+	f.send(t, map[string]any{"cmd": "records", "once": f.once, "records": wire})
 	event := f.waitEvent(t, "records_set", harness.EventTimeout)
 	if event.Count != len(records) {
 		t.Fatalf("the fake peer set %d records, want %d", event.Count, len(records))
 	}
+}
+
+// SetAnswerOnce makes every later records command answer each record version at
+// most once.
+func (f *fakePeer) SetAnswerOnce(once bool) {
+	f.once = once
+}
+
+// Listen starts the fake peer listening on a loopback port and returns the
+// address it reports.
+func (f *fakePeer) Listen(t *testing.T) string {
+	t.Helper()
+	f.send(t, map[string]any{"cmd": "listen"})
+	event := f.waitEvent(t, "listening", fakePeerCommandBound)
+	if event.Address == "" {
+		t.Fatal("the fake peer's listening event carries no address")
+	}
+	return event.Address
+}
+
+// SetAdvertised sets the list the fake peer carries in Hello and PeerInfo and
+// sends count PeerInfo announcements.
+func (f *fakePeer) SetAdvertised(t *testing.T, addresses []fakePeerWireAddress, count int) *fakePeerEvent {
+	t.Helper()
+	f.send(t, map[string]any{"cmd": "advertise", "addresses": addresses, "count": count})
+	event := f.waitEvent(t, "advertised", fakePeerCommandBound)
+	if event.Count != count {
+		t.Fatalf("the fake peer queued %d announcements, want %d", event.Count, count)
+	}
+	return event
+}
+
+// DropLink cuts the link to peer, or to every established peer when peer is
+// empty, without unpairing.
+func (f *fakePeer) DropLink(t *testing.T, peer string) *fakePeerEvent {
+	t.Helper()
+	f.send(t, map[string]any{"cmd": "drop", "peer": peer})
+	return f.waitEvent(t, "dropped", fakePeerCommandBound)
+}
+
+// WaitServed waits for the next record answer naming publisher and returns it.
+func (f *fakePeer) WaitServed(t *testing.T, publisher string, bound time.Duration) *fakePeerWire {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		f.mu.Lock()
+		for _, event := range f.events {
+			if event.consumed {
+				continue
+			}
+			if event.Event == "error" {
+				message := event.Message
+				f.mu.Unlock()
+				t.Fatalf("the fake peer reported an error: %s", message)
+				return nil
+			}
+			if event.Event == "served" && event.Publisher == publisher {
+				event.consumed = true
+				wire := event.fakePeerWire
+				f.mu.Unlock()
+				return &wire
+			}
+		}
+		f.mu.Unlock()
+		if !time.Now().Before(deadline) {
+			t.Fatalf("the fake peer served no record of %s within %s (stderr: %s)", publisher, bound, f.stderr.String())
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// ServedCount returns how many record answers named publisher, consumed or not.
+func (f *fakePeer) ServedCount(t *testing.T, publisher string) int {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	count := 0
+	for _, event := range f.events {
+		if event.Event == "served" && event.Publisher == publisher {
+			count++
+		}
+	}
+	return count
 }
 
 func (f *fakePeer) DialUnpaired(t *testing.T, address string) string {

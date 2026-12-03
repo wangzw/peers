@@ -119,7 +119,10 @@ func TestRecordSetAnswer(t *testing.T) {
 		},
 	}}
 
-	got := set.answer(req)
+	got, served := set.answer(req)
+	if len(served) != 1 || served[0].version != 1 {
+		t.Errorf("answer served %+v, want version 1", served)
+	}
 	if n := len(got.GetRecords()); n != 1 {
 		t.Fatalf("answer has %d records, want 1", n)
 	}
@@ -129,5 +132,83 @@ func TestRecordSetAnswer(t *testing.T) {
 	}
 	if !bytes.Equal(rec.GetSignature(), card.GetSignature()) {
 		t.Errorf("answer changed the signature")
+	}
+}
+
+// TestRecordSetAnswerOnce checks that answer-once serves each record version
+// once and answers a new version.
+func TestRecordSetAnswerOnce(t *testing.T) {
+	version := func(v uint64) *directorypb.Record {
+		return buildRecord(t, fakerec.Spec{
+			Seed:      "card-seed",
+			Kind:      "card",
+			Alias:     "peer",
+			Addresses: []fakerec.Addr{{Kind: "direct", Addr: "127.0.0.1:17443"}},
+			Version:   v,
+			ExpiresIn: 24 * time.Hour,
+		})
+	}
+	body := recordBody(t, version(1))
+	req := &directorypb.RecordRequest{Records: []*directorypb.RecordId{{
+		Publisher: append([]byte(nil), body.GetPublisher()...),
+		Kind:      body.GetKind(),
+		Object:    body.GetObject(),
+	}}}
+
+	set := &recordSet{}
+	set.setAnswerOnce(true)
+	set.set([]*directorypb.Record{version(1)})
+
+	first, served := set.answer(req)
+	if n := len(first.GetRecords()); n != 1 {
+		t.Fatalf("first answer has %d records, want 1", n)
+	}
+	if len(served) != 1 || served[0].version != 1 {
+		t.Fatalf("first answer served %+v, want version 1", served)
+	}
+
+	second, served := set.answer(req)
+	if n := len(second.GetRecords()); n != 0 {
+		t.Fatalf("second answer for the same version has %d records, want 0", n)
+	}
+	if len(served) != 0 {
+		t.Fatalf("second answer served %+v, want nothing", served)
+	}
+
+	set.set([]*directorypb.Record{version(2)})
+	third, served := set.answer(req)
+	if n := len(third.GetRecords()); n != 1 {
+		t.Fatalf("answer for the new version has %d records, want 1", n)
+	}
+	if len(served) != 1 || served[0].version != 2 {
+		t.Fatalf("answer for the new version served %+v, want version 2", served)
+	}
+}
+
+// TestRecordSetAnswerRepeatsWithoutOnce checks that answer returns a matching
+// record on every request when answer-once is off.
+func TestRecordSetAnswerRepeatsWithoutOnce(t *testing.T) {
+	card := buildRecord(t, fakerec.Spec{
+		Seed:      "card-seed",
+		Kind:      "card",
+		Alias:     "peer",
+		Addresses: []fakerec.Addr{{Kind: "direct", Addr: "127.0.0.1:17443"}},
+		Version:   1,
+		ExpiresIn: 24 * time.Hour,
+	})
+	body := recordBody(t, card)
+	req := &directorypb.RecordRequest{Records: []*directorypb.RecordId{{
+		Publisher: append([]byte(nil), body.GetPublisher()...),
+		Kind:      body.GetKind(),
+		Object:    body.GetObject(),
+	}}}
+
+	set := &recordSet{}
+	set.set([]*directorypb.Record{card})
+	for i := 0; i < 2; i++ {
+		got, _ := set.answer(req)
+		if n := len(got.GetRecords()); n != 1 {
+			t.Fatalf("answer %d has %d records, want 1", i+1, n)
+		}
 	}
 }

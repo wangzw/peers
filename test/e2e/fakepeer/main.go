@@ -64,6 +64,26 @@ func (t *lateTransport) Drop(fp pairing.Fingerprint) {
 	}
 }
 
+// advertisedSettings is the link settings view: it replaces the advertised
+// address list while the other settings come from the configuration.
+type advertisedSettings struct {
+	link.Settings
+	mu    sync.Mutex
+	addrs []config.AdvertisedAddr
+}
+
+func (s *advertisedSettings) Advertised() []config.AdvertisedAddr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]config.AdvertisedAddr(nil), s.addrs...)
+}
+
+func (s *advertisedSettings) setAdvertised(addrs []config.AdvertisedAddr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.addrs = addrs
+}
+
 // emitter serializes event writes from link callbacks and the command loop.
 type emitter struct {
 	mu  sync.Mutex
@@ -125,6 +145,35 @@ type echoedEvent struct {
 	Event string `json:"event"`
 	Peer  string `json:"peer"`
 	Count int    `json:"count"`
+}
+
+type listeningEvent struct {
+	Event   string `json:"event"`
+	Address string `json:"address"`
+}
+
+type wireAddress struct {
+	Kind string `json:"kind"`
+	Addr string `json:"addr"`
+}
+
+type advertisedEvent struct {
+	Event     string        `json:"event"`
+	Addresses []wireAddress `json:"addresses"`
+	Count     int           `json:"count"`
+}
+
+type droppedEvent struct {
+	Event string   `json:"event"`
+	Peers []string `json:"peers"`
+}
+
+type servedEvent struct {
+	Event     string `json:"event"`
+	Publisher string `json:"publisher"`
+	Kind      string `json:"kind"`
+	Object    string `json:"object"`
+	Version   uint64 `json:"version"`
 }
 
 // Sent holds the digests computed under the fake peer's fingerprint; Want
@@ -398,17 +447,20 @@ func statusFromName(s string) topicpb.AgentStatus {
 }
 
 type command struct {
-	Cmd        string       `json:"cmd"`
-	Address    string       `json:"address"`
-	Key        string       `json:"key"`
-	Records    []wireRecord `json:"records"`
-	Topics     []string     `json:"topics"`
-	Digest     string       `json:"digest"`
-	Members    []wireMember `json:"members"`
-	Count      int          `json:"count"`
-	NamePrefix string       `json:"name_prefix"`
-	RefBase    int          `json:"ref_base"`
-	Extra      []wireMember `json:"extra"`
+	Cmd        string        `json:"cmd"`
+	Address    string        `json:"address"`
+	Key        string        `json:"key"`
+	Records    []wireRecord  `json:"records"`
+	Topics     []string      `json:"topics"`
+	Digest     string        `json:"digest"`
+	Members    []wireMember  `json:"members"`
+	Count      int           `json:"count"`
+	NamePrefix string        `json:"name_prefix"`
+	RefBase    int           `json:"ref_base"`
+	Extra      []wireMember  `json:"extra"`
+	Addresses  []wireAddress `json:"addresses"`
+	Peer       string        `json:"peer"`
+	Once       bool          `json:"once"`
 }
 
 type wireRecord struct {
@@ -444,7 +496,8 @@ func run() error {
 		return fmt.Errorf("open pairing: %w", err)
 	}
 
-	l, err := link.New(link.Options{Peers: p, Settings: link.ConfigSettings()})
+	settings := &advertisedSettings{Settings: link.ConfigSettings()}
+	l, err := link.New(link.Options{Peers: p, Settings: settings})
 	if err != nil {
 		return fmt.Errorf("open link: %w", err)
 	}
@@ -479,7 +532,17 @@ func run() error {
 		if err := proto.Unmarshal(f.Payload, req); err != nil {
 			req = new(directorypb.RecordRequest)
 		}
-		return link.Frame{Kind: directorypb.KindRecords, Payload: marshal(set.answer(req))}
+		records, served := set.answer(req)
+		for _, s := range served {
+			e.emit(servedEvent{
+				Event:     "served",
+				Publisher: hex.EncodeToString(s.publisher),
+				Kind:      s.kind.String(),
+				Object:    s.object,
+				Version:   s.version,
+			})
+		}
+		return link.Frame{Kind: directorypb.KindRecords, Payload: marshal(records)}
 	})
 
 	l.HandleState(topicpb.KindTopicDigests, func(peer link.Fingerprint, f link.Frame) {
@@ -526,7 +589,7 @@ func run() error {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	for scanner.Scan() {
-		handleCommand(scanner.Bytes(), p, l, set, established, topics, e)
+		handleCommand(scanner.Bytes(), p, l, settings, set, established, topics, e)
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read commands: %w", err)
@@ -535,7 +598,9 @@ func run() error {
 }
 
 // prepareHome creates the data directory and, when absent, a config file with
-// an empty listen address so the fake peer never binds the default port.
+// an empty listen address so the fake peer never binds the default port. A
+// non-empty PEERS_TEST_STATIC_KEY is written as the static pairing key, which
+// only the file may set.
 func prepareHome() error {
 	home := os.Getenv("PEERS_TEST_HOME")
 	if home == "" {
@@ -548,7 +613,11 @@ func prepareHome() error {
 	path := filepath.Join(dir, "config.yaml")
 	switch _, err := os.Stat(path); {
 	case errors.Is(err, fs.ErrNotExist):
-		if err := os.WriteFile(path, []byte("broker:\n  listen: \"\"\n"), 0o600); err != nil {
+		body := "broker:\n  listen: \"\"\n"
+		if key := os.Getenv("PEERS_TEST_STATIC_KEY"); key != "" {
+			body += fmt.Sprintf("pairing:\n  static_key: %q\n", key)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			return fmt.Errorf("write config file: %w", err)
 		}
 	case err != nil:
@@ -557,14 +626,54 @@ func prepareHome() error {
 	return nil
 }
 
-func handleCommand(line []byte, p *pairing.Pairing, l *link.Link, set *recordSet, established *peerSet, topics *topicFrames, e *emitter) {
+func decodeCommand(line []byte) (command, error) {
 	var cmd command
 	if err := json.Unmarshal(line, &cmd); err != nil {
-		e.emit(errorEvent{Event: "error", Message: "decode command: " + err.Error()})
+		return command{}, fmt.Errorf("decode command: %w", err)
+	}
+	return cmd, nil
+}
+
+func handleCommand(line []byte, p *pairing.Pairing, l *link.Link, settings *advertisedSettings, set *recordSet, established *peerSet, topics *topicFrames, e *emitter) {
+	cmd, err := decodeCommand(line)
+	if err != nil {
+		e.emit(errorEvent{Event: "error", Message: err.Error()})
 		return
 	}
 
 	switch cmd.Cmd {
+	case "listen":
+		address := cmd.Address
+		if address == "" {
+			address = "127.0.0.1:0"
+		}
+		if err := l.Listen(address); err != nil {
+			e.emit(errorEvent{Event: "error", Message: "listen: " + err.Error()})
+			return
+		}
+		addr := l.Addr()
+		if addr == nil {
+			e.emit(errorEvent{Event: "error", Message: "listen: no address after a successful bind"})
+			return
+		}
+		e.emit(listeningEvent{Event: "listening", Address: addr.String()})
+	case "advertise":
+		if cmd.Count < 0 {
+			e.emit(errorEvent{Event: "error", Message: "advertise: count must not be negative"})
+			return
+		}
+		settings.setAdvertised(decodeAddresses(cmd.Addresses))
+		for i := 0; i < cmd.Count; i++ {
+			l.AnnounceAddresses()
+		}
+		e.emit(advertisedEvent{Event: "advertised", Addresses: cmd.Addresses, Count: cmd.Count})
+	case "drop":
+		dropped, err := dropPeers(l, established, cmd.Peer)
+		if err != nil {
+			e.emit(errorEvent{Event: "error", Message: "drop: " + err.Error()})
+			return
+		}
+		e.emit(droppedEvent{Event: "dropped", Peers: dropped})
 	case "pair":
 		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 		defer cancel()
@@ -580,6 +689,7 @@ func handleCommand(line []byte, p *pairing.Pairing, l *link.Link, set *recordSet
 			e.emit(errorEvent{Event: "error", Message: err.Error()})
 			return
 		}
+		set.setAnswerOnce(cmd.Once)
 		set.set(recs)
 		payload := marshal(set.list())
 		for _, peer := range established.snapshot() {
@@ -615,6 +725,43 @@ func handleCommand(line []byte, p *pairing.Pairing, l *link.Link, set *recordSet
 	default:
 		e.emit(errorEvent{Event: "error", Message: "unknown command"})
 	}
+}
+
+func decodeAddresses(wire []wireAddress) []config.AdvertisedAddr {
+	out := make([]config.AdvertisedAddr, 0, len(wire))
+	for _, a := range wire {
+		out = append(out, config.AdvertisedAddr{Kind: a.Kind, Addr: a.Addr})
+	}
+	return out
+}
+
+// dropPeers closes the link to peer without unpairing it; an empty peer drops
+// every established peer.
+func dropPeers(l *link.Link, established *peerSet, peer string) ([]string, error) {
+	peers := established.snapshot()
+	if peer != "" {
+		fp, err := parseFingerprint(peer)
+		if err != nil {
+			return nil, err
+		}
+		peers = []pairing.Fingerprint{fp}
+	}
+	names := make([]string, 0, len(peers))
+	for _, fp := range peers {
+		l.Drop(fp)
+		names = append(names, fp.String())
+	}
+	return names, nil
+}
+
+func parseFingerprint(s string) (pairing.Fingerprint, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != len(pairing.Fingerprint{}) {
+		return pairing.Fingerprint{}, errors.New("peer must be 64 hexadecimal characters")
+	}
+	var fp pairing.Fingerprint
+	copy(fp[:], b)
+	return fp, nil
 }
 
 func decodeRecords(wire []wireRecord) ([]*directorypb.Record, error) {

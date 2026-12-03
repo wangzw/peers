@@ -13,8 +13,26 @@ import (
 )
 
 type recordSet struct {
-	mu   sync.Mutex
-	recs []*directorypb.Record
+	mu     sync.Mutex
+	recs   []*directorypb.Record
+	once   bool
+	served map[string]bool
+}
+
+// servedRecord is one record version an answer returned.
+type servedRecord struct {
+	publisher []byte
+	kind      directorypb.RecordKind
+	object    string
+	version   uint64
+}
+
+// setAnswerOnce makes answer return each record version at most once while
+// once is true.
+func (s *recordSet) setAnswerOnce(once bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.once = once
 }
 
 func (s *recordSet) set(recs []*directorypb.Record) {
@@ -51,26 +69,82 @@ func (s *recordSet) list() *directorypb.RecordList {
 	return out
 }
 
-func (s *recordSet) answer(req *directorypb.RecordRequest) *directorypb.Records {
+// answer returns every requested record and the versions it returned. With
+// answer-once set it returns at most one unserved version per requested
+// identifier and marks the version served.
+func (s *recordSet) answer(req *directorypb.RecordRequest) (*directorypb.Records, []servedRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := &directorypb.Records{}
-	for _, rec := range s.recs {
-		body := new(directorypb.RecordBody)
-		if err := proto.Unmarshal(rec.GetRaw(), body); err != nil {
-			continue
-		}
-		for _, id := range req.GetRecords() {
-			if id.GetKind() != body.GetKind() || id.GetObject() != body.GetObject() {
+	served := []servedRecord{}
+	if !s.once {
+		for _, rec := range s.recs {
+			body := parseBody(rec)
+			if body == nil || !matchesAny(req, body) {
 				continue
 			}
-			if bytes.Equal(id.GetPublisher(), body.GetPublisher()) {
-				out.Records = append(out.Records, rec)
-				break
+			out.Records = append(out.Records, rec)
+			served = append(served, servedOf(body))
+		}
+		return out, served
+	}
+	for _, id := range req.GetRecords() {
+		for _, rec := range s.recs {
+			body := parseBody(rec)
+			if body == nil || !matches(id, body) {
+				continue
 			}
+			key := versionKey(body)
+			if s.served[key] {
+				continue
+			}
+			if s.served == nil {
+				s.served = make(map[string]bool)
+			}
+			s.served[key] = true
+			out.Records = append(out.Records, rec)
+			served = append(served, servedOf(body))
+			break
 		}
 	}
-	return out
+	return out, served
+}
+
+func parseBody(rec *directorypb.Record) *directorypb.RecordBody {
+	body := new(directorypb.RecordBody)
+	if err := proto.Unmarshal(rec.GetRaw(), body); err != nil {
+		return nil
+	}
+	return body
+}
+
+func matchesAny(req *directorypb.RecordRequest, body *directorypb.RecordBody) bool {
+	for _, id := range req.GetRecords() {
+		if matches(id, body) {
+			return true
+		}
+	}
+	return false
+}
+
+func matches(id *directorypb.RecordId, body *directorypb.RecordBody) bool {
+	if id.GetKind() != body.GetKind() || id.GetObject() != body.GetObject() {
+		return false
+	}
+	return bytes.Equal(id.GetPublisher(), body.GetPublisher())
+}
+
+func versionKey(body *directorypb.RecordBody) string {
+	return fmt.Sprintf("%x/%d/%s/%d", body.GetPublisher(), body.GetKind(), body.GetObject(), body.GetVersion())
+}
+
+func servedOf(body *directorypb.RecordBody) servedRecord {
+	return servedRecord{
+		publisher: append([]byte(nil), body.GetPublisher()...),
+		kind:      body.GetKind(),
+		object:    body.GetObject(),
+		version:   body.GetVersion(),
+	}
 }
 
 // marshal panics on an encoding failure, which is a programming mistake here.
