@@ -124,14 +124,32 @@ type BrokerOut struct {
 	Status    string `json:"status"`               // connected, connectable, not_directly_reachable
 	LocalRole string `json:"role,omitempty"`       // peers only: dialer or acceptor (this Broker's role)
 	LinkState string `json:"link_state,omitempty"` // dialing, waiting, handshaking, established, backoff, rejected
+	// LinkPath is direct or relayed, set only for an established peer link.
+	LinkPath string `json:"link_path,omitempty"`
+	// RelayAddress is the relay's host:port, set only when LinkPath is relayed.
+	RelayAddress string `json:"relay_address,omitempty"`
 	// StatusDetail explains a failed peer link and is empty for other reasons.
 	StatusDetail string `json:"status_detail,omitempty"`
+}
+
+// RelayOut describes one configured relay and its relay state.
+type RelayOut struct {
+	// Name is the relay's entry name in the configuration.
+	Name string `json:"name"`
+	// Address is the relay's host:port.
+	Address string `json:"address"`
+	// State is registered, registering, registration failed or registration off.
+	State string `json:"state"`
+	// Detail is the detail the relay client reports with the state, empty when registered.
+	Detail string `json:"detail"`
 }
 
 // ListBrokersOut is the result of list_brokers.
 type ListBrokersOut struct {
 	// Brokers lists the known Brokers.
 	Brokers []BrokerOut `json:"brokers"`
+	// Relays lists every configured relay in configuration order, empty when none is configured.
+	Relays []RelayOut `json:"relays"`
 	// Local is the state of the Broker that answered. It is set even when the
 	// Broker is online and not degraded.
 	Local *LocalBrokerOut `json:"local,omitempty"`

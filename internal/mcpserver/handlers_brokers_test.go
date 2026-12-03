@@ -132,6 +132,165 @@ func TestListBrokers(t *testing.T) {
 	}
 }
 
+// TestListBrokersLinkPath checks that link_path and relay_address appear only
+// for an established peer link, relay_address only for a relayed one.
+func TestListBrokersLinkPath(t *testing.T) {
+	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
+				{
+					Alias:     "direct",
+					IsPeer:    true,
+					LinkState: localpb.LinkState_LINK_STATE_ESTABLISHED,
+					LinkPath:  localpb.LinkPath_LINK_PATH_DIRECT,
+				},
+				{
+					Alias:        "relayed",
+					IsPeer:       true,
+					LinkState:    localpb.LinkState_LINK_STATE_ESTABLISHED,
+					LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+					RelayAddress: "relay.example.net:17444",
+				},
+				{
+					Alias:        "backoff",
+					IsPeer:       true,
+					LinkState:    localpb.LinkState_LINK_STATE_BACKOFF,
+					RelayAddress: "relay.example.net:17444",
+				},
+				{
+					Alias:        "far",
+					IsPeer:       false,
+					LinkPath:     localpb.LinkPath_LINK_PATH_DIRECT,
+					RelayAddress: "relay.example.net:17444",
+				},
+			}}, nil
+		},
+	})
+
+	out, err := h.ListBrokers(context.Background(), NoArgs{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(out.Brokers) != 4 {
+		t.Fatalf("got %d brokers, want 4", len(out.Brokers))
+	}
+
+	marshalled := func(b BrokerOut) map[string]any {
+		t.Helper()
+		encoded, err := json.Marshal(b)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return fields
+	}
+	direct := marshalled(out.Brokers[0])
+	if direct["link_path"] != "direct" {
+		t.Errorf("direct peer link_path = %v, want direct", direct["link_path"])
+	}
+	if _, ok := direct["relay_address"]; ok {
+		t.Errorf("direct peer JSON contains relay_address: %v", direct)
+	}
+	relayed := marshalled(out.Brokers[1])
+	if relayed["link_path"] != "relayed" || relayed["relay_address"] != "relay.example.net:17444" {
+		t.Errorf("relayed peer = %v, want link_path relayed and the relay address", relayed)
+	}
+	for _, i := range []int{2, 3} {
+		fields := marshalled(out.Brokers[i])
+		if _, ok := fields["link_path"]; ok {
+			t.Errorf("%s JSON contains link_path: %v", out.Brokers[i].Alias, fields)
+		}
+		if _, ok := fields["relay_address"]; ok {
+			t.Errorf("%s JSON contains relay_address: %v", out.Brokers[i].Alias, fields)
+		}
+	}
+}
+
+// TestListBrokersRelays checks that relays are returned in reply order with
+// their state names and details, and every entry carries all four fields.
+func TestListBrokersRelays(t *testing.T) {
+	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{
+				Local: &localpb.LocalBrokerState{},
+				Relays: []*localpb.RelayInfo{
+					{Name: "main", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED},
+					{Name: "backup", Address: "backup.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERING, Detail: "relay unreachable: connection refused"},
+					{Name: "old", Address: "old.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: "relay rejected the API key"},
+					{Name: "outbound", Address: "out.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_OFF, Detail: "the latest dial through this relay failed: timeout"},
+				},
+			}, nil
+		},
+	})
+
+	out, err := h.ListBrokers(context.Background(), NoArgs{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	want := []RelayOut{
+		{Name: "main", Address: "relay.example.net:17444", State: "registered"},
+		{Name: "backup", Address: "backup.example.net:17444", State: "registering", Detail: "relay unreachable: connection refused"},
+		{Name: "old", Address: "old.example.net:17444", State: "registration failed", Detail: "relay rejected the API key"},
+		{Name: "outbound", Address: "out.example.net:17444", State: "registration off", Detail: "the latest dial through this relay failed: timeout"},
+	}
+	if len(out.Relays) != len(want) {
+		t.Fatalf("got %d relays, want %d", len(out.Relays), len(want))
+	}
+	for i := range want {
+		if out.Relays[i] != want[i] {
+			t.Errorf("relay %d = %+v, want %+v", i, out.Relays[i], want[i])
+		}
+	}
+
+	encoded, err := json.Marshal(out.Relays[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !equalStrings(keys(fields), []string{"name", "address", "state", "detail"}) {
+		t.Errorf("registered relay JSON properties = %v", keys(fields))
+	}
+	if detail, ok := fields["detail"]; !ok || detail != "" {
+		t.Errorf("registered relay detail = %v (present %v), want an empty detail", detail, ok)
+	}
+}
+
+// TestListBrokersNoRelays checks that a reply without relays marshals relays as
+// an empty array, not null.
+func TestListBrokersNoRelays(t *testing.T) {
+	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}}, nil
+		},
+	})
+
+	out, err := h.ListBrokers(context.Background(), NoArgs{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	relays, ok := fields["relays"].([]any)
+	if !ok {
+		t.Fatalf("relays = %T (%s), want an empty array", fields["relays"], encoded)
+	}
+	if len(relays) != 0 {
+		t.Errorf("relays = %v, want empty", relays)
+	}
+}
+
 // TestListBrokersLocalState checks the local field: the answering Broker's own
 // offline and degraded state, and an error when a response omits it.
 func TestListBrokersLocalState(t *testing.T) {

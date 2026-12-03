@@ -305,7 +305,7 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Writing deliveries into the session with the token rule | Implemented | `internal/mcpserver/sessionwrite.go` `sessionWriter.write`; `internal/mcpserver/registration.go` `registrationHandler.Deliver`; `internal/inbox/deliver.go` `Deliver` |
 | Default topics and calls without a name | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`; `internal/mcpserver/registration.go` `onComplete`; `internal/mcpserver/sessiontopics.go` `sessionTopicList`; `internal/mcpserver/handlers_topics.go` `joinDefaultTopics`, `leaveDefaultTopics` |
 | Tool call forwarding and error text | Implemented | `internal/mcpserver/handlers_messaging.go`, `handlers_topics.go`, `handlers_brokers.go`, `handlers_config.go`; `internal/mcpserver/errtext.go` `rpcError`, `codeName` |
-| Relay fields of `list_brokers` | Not implemented | — |
+| Relay fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `ListBrokers`, `brokerOut`; `internal/mcpserver/tools.go` `BrokerOut`, `ListBrokersOut`, `RelayOut` |
 | Update hint | Partially implemented | `internal/mcpserver/updatehint.go` `updateHint`, `middleware`, `hintText`; `internal/mcpserver/update_status.go` `queryUpdateStatus`, `brokerUpdateStatus`; `internal/mcpserver/loop.go` `loopOnce` |
 | Tool call timeouts | Partially implemented | `internal/mcpserver/state.go` `withRPCTimeout`, `handlerRPCTimeout`; `internal/mcpserver/handlers_messaging.go` `sendMessageRPCTimeout`; `internal/mcpserver/handlers_brokers.go` `connectBrokerRPCTimeout` |
 | `set_broker_online` | Implemented | `internal/mcpserver/handlers_config.go` `SetBrokerOnline`; `internal/mcpserver/tools.go` `SetBrokerOnlineIn`, `SetBrokerOnlineOut` |

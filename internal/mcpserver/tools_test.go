@@ -283,6 +283,16 @@ func TestToolsList(t *testing.T) {
 		t.Errorf("list_agents agent item properties = %v", keys(got))
 	}
 
+	brokersSchema, ok := tools["list_brokers"].OutputSchema.(map[string]any)
+	if !ok {
+		t.Fatalf("list_brokers output schema is %T, want map[string]any", tools["list_brokers"].OutputSchema)
+	}
+	if got := schemaItemProps(t, brokersSchema, "relays"); !equalStrings(keys(got), []string{
+		"name", "address", "state", "detail",
+	}) {
+		t.Errorf("list_brokers relay item properties = %v", keys(got))
+	}
+
 	props, required = schemaProps(t, tools["send_message"])
 	if !equalStrings(keys(props), []string{"to", "message"}) {
 		t.Errorf("send_message properties = %v", keys(props))

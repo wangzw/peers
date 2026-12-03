@@ -44,10 +44,19 @@ func (h *handlers) ListBrokers(ctx context.Context, in NoArgs) (ListBrokersOut, 
 	}
 	out := ListBrokersOut{
 		Brokers: make([]BrokerOut, 0, len(resp.GetBrokers())),
+		Relays:  make([]RelayOut, 0, len(resp.GetRelays())),
 		Local:   local,
 	}
 	for _, b := range resp.GetBrokers() {
 		out.Brokers = append(out.Brokers, brokerOut(b))
+	}
+	for _, r := range resp.GetRelays() {
+		out.Relays = append(out.Relays, RelayOut{
+			Name:    r.GetName(),
+			Address: r.GetAddress(),
+			State:   localpb.RelayStateName(r.GetState()),
+			Detail:  r.GetDetail(),
+		})
 	}
 	return out, nil
 }
@@ -83,6 +92,10 @@ func brokerOut(b *localpb.BrokerInfo) BrokerOut {
 	if b.GetIsPeer() {
 		out.LocalRole = peerRoleName(b.GetRole())
 		out.LinkState = linkStateName(b.GetLinkState())
+		out.LinkPath = localpb.LinkPathName(b.GetLinkPath())
+		if b.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
+			out.RelayAddress = b.GetRelayAddress()
+		}
 	}
 	return out
 }
