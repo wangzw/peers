@@ -241,6 +241,65 @@ func TestReplaceNotifiesDownThenUpOnce(t *testing.T) {
 	}
 }
 
+// TestInstallRoleSwitchPostsDownBeforeUp checks that an install of the other
+// role, which replaces the record while the old connection's teardown has not
+// run yet, still posts the old connection's down event exactly once before its
+// up event.
+func TestInstallRoleSwitchPostsDownBeforeUp(t *testing.T) {
+	h := newRecordHarness(t)
+	peer := Fingerprint{3}
+	gen := h.l.dropGeneration(peer)
+
+	c1 := newRecordConn(t, peer, pairing.RoleAcceptor)
+	delivered1, ok := h.l.install(peer, pairing.RoleAcceptor, c1, []byte("one"), gen)
+	if !ok {
+		t.Fatal("install c1 returned false")
+	}
+	<-delivered1
+
+	// End c1 without running its teardown, so the install that follows finds the
+	// established connection still on the record and replaces the record itself.
+	c1.closeAsync(FailConnectionLost)
+	c1.markStateDone()
+
+	c2 := newRecordConn(t, peer, pairing.RoleDialer)
+	delivered2, ok := h.l.install(peer, pairing.RoleDialer, c2, []byte("two"), gen)
+	if !ok {
+		t.Fatal("install c2 returned false")
+	}
+	<-delivered2
+
+	// The teardown of the replaced connection now sees the new record and does
+	// nothing; the down event must already have been posted by the install.
+	h.l.teardown(c1)
+
+	evs := h.snapshot()
+	if len(evs) != 3 {
+		t.Fatalf("got %d events, want 3: %+v", len(evs), evs)
+	}
+	if !evs[0].up || string(evs[0].salt) != "one" {
+		t.Fatalf("first event = %+v, want the first up", evs[0])
+	}
+	if evs[1].up {
+		t.Fatalf("second event is not down: %+v", evs[1])
+	}
+	if !evs[2].up || string(evs[2].salt) != "two" {
+		t.Fatalf("third event = %+v, want the second up", evs[2])
+	}
+	downs := 0
+	for _, ev := range evs {
+		if !ev.up {
+			downs++
+		}
+	}
+	if downs != 1 {
+		t.Fatalf("%d down events, want exactly one", downs)
+	}
+	if st := h.l.State(peer); st.Role != pairing.RoleDialer || st.Phase != PhaseEstablished {
+		t.Fatalf("state after the role switch = %+v, want an established dialer", st)
+	}
+}
+
 // TestTeardownSetsWaitingOrBackoff checks that teardown leaves an acceptor
 // waiting and a dialer in backoff and records the failure.
 func TestTeardownSetsWaitingOrBackoff(t *testing.T) {

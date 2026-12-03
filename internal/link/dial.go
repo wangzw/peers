@@ -314,6 +314,23 @@ func (l *Link) waitBackoff(ctx context.Context, rec *record, failures int) bool 
 	delay := backoffDelay(failures, l.settings.ReconnectMin(), l.settings.ReconnectMax())
 
 	l.mu.Lock()
+	// A probe replacing the connection decided the outcome of this loop: on
+	// success the new connection makes the loop stale, and on failure clearing
+	// the mark lets the loop back off below.
+	for rec.replacing {
+		if l.staleLocked(rec) {
+			l.mu.Unlock()
+			return false
+		}
+		done := rec.replaceDone
+		l.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
+		l.mu.Lock()
+	}
 	if l.staleLocked(rec) {
 		// A new connection took over while this loop was finishing; it must not
 		// overwrite the state of an established link with a backoff.

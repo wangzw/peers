@@ -28,6 +28,22 @@ type record struct {
 	// Kick from blocking.
 	kick       chan struct{}
 	cancelLoop context.CancelFunc
+
+	// direct probe state: whether a probe runs, the connection it is
+	// authenticating, whether it may replace the connection, and the marks that
+	// hold a dial loop back meanwhile.
+	probing     bool
+	probeConn   *conn
+	probeCancel context.CancelFunc
+	probeStop   func() bool
+	replacing   bool
+	// replacedFailure is why the relayed connection ended while a probe replaces
+	// it; it reaches lastFailure only if the replacement fails. replacedEnded
+	// reports that the connection ended and its down event waits for the
+	// replacement's outcome.
+	replacedFailure FailReason
+	replacedEnded   bool
+	replaceDone     chan struct{}
 }
 
 // Subscribe registers a pair of link up and down callbacks that run in
@@ -84,6 +100,16 @@ func (l *Link) Drop(peer Fingerprint) {
 	if rec.cancelLoop != nil {
 		rec.cancelLoop()
 	}
+	if rec.probeStop != nil {
+		rec.probeStop()
+		rec.probeStop = nil
+	}
+	if rec.probeCancel != nil {
+		rec.probeCancel()
+	}
+	if pc := rec.probeConn; pc != nil {
+		pc.closeAsync(FailConnectionLost)
+	}
 	c := rec.conn
 	if c == nil {
 		l.mu.Unlock()
@@ -137,6 +163,7 @@ func (l *Link) dropGeneration(peer Fingerprint) uint64 {
 // back state frames until subscribers know the link is up.
 func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte, gen uint64) (<-chan struct{}, bool) {
 	var old *conn
+	var replacingByProbe bool
 	for {
 		l.mu.Lock()
 		if l.closed || l.dropGen[peer] != gen {
@@ -152,26 +179,47 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec := l.records[peer]
 		if rec != nil && rec.conn != nil && rec.conn != c && rec.conn != old {
 			old = rec.conn
+			replacingByProbe = rec.replacing
 			l.mu.Unlock()
 			old.closeAsync(FailConnectionLost)
 			<-old.stateDone
 			continue
 		}
 
-		// The replaced connection is closed, but its teardown may not have run
-		// yet. Post the down event here in that case; otherwise teardown
-		// already posted it.
-		replaced := old != nil && rec != nil && rec.conn == old
+		// A probe that replaces the relayed connection reports its teardown as
+		// moved_to_direct once the direct connection is installed, whichever side
+		// closed it first. The relayed end is either held back by teardown, which
+		// ran during the install's wait, or still the record's connection here,
+		// when the install won the race against teardown. Judge it on the record
+		// that holds it, before a role switch replaces that record: the new record
+		// starts with no connection, so judging it afterwards would lose the down.
+		var replacedDown FailReason
+		replaced := false
+		switch {
+		case rec != nil && rec.replacedEnded:
+			rec.replacedEnded = false
+			replacedDown = failMovedToDirect
+			replaced = true
+		case old != nil && rec != nil && rec.conn == old:
+			replacedDown = old.reason()
+			if replacingByProbe {
+				replacedDown = failMovedToDirect
+			}
+			replaced = true
+		}
 
 		if rec == nil || rec.role != role {
-			if rec != nil && rec.cancelLoop != nil {
-				rec.cancelLoop()
+			if rec != nil {
+				if rec.cancelLoop != nil {
+					rec.cancelLoop()
+				}
+				clearReplacingLocked(rec)
 			}
 			rec = &record{fp: peer, role: role, kick: make(chan struct{}, 1)}
 			l.records[peer] = rec
 		}
 		if replaced {
-			l.notifier.post(event{peer: peer, reason: old.reason()})
+			l.notifier.post(event{peer: peer, reason: replacedDown})
 		}
 
 		rec.conn = c
@@ -179,16 +227,26 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.relay = connectionRelay(c.id.remote)
 		rec.phase = PhaseEstablished
 		rec.lastFailure = FailNone
+		rec.replacedFailure = FailNone
 		rec.lastRelayFailure = RelayFailure{}
 		rec.peerVersion = 0
 		// A next dial left over from an earlier backoff would outlive the timer
 		// that was armed for it. Only waitBackoff publishes a non-zero NextDial,
 		// and it does so together with the timer.
 		rec.nextDial = time.Time{}
+		if rec.probeStop != nil {
+			rec.probeStop()
+			rec.probeStop = nil
+		}
+		clearReplacingLocked(rec)
 
 		delivered := make(chan struct{})
 		l.notifier.post(event{up: true, peer: peer, salt: append([]byte(nil), salt...), delivered: delivered})
+		relayed := role == pairing.RoleDialer && rec.relay != ""
 		l.mu.Unlock()
+		if relayed {
+			l.armDirectProbe(rec, c)
+		}
 		return delivered, true
 	}
 }
@@ -200,6 +258,21 @@ func (l *Link) teardown(c *conn) {
 	defer l.mu.Unlock()
 	rec := l.records[c.id.fp]
 	if rec == nil || rec.conn != c {
+		return
+	}
+	if rec.probeStop != nil {
+		rec.probeStop()
+		rec.probeStop = nil
+	}
+	if rec.replacing {
+		// A probe is replacing this connection: keep the record reporting the
+		// relayed link, keep its end from entering backoff or starting a dial
+		// round, and hold the down event until the install that succeeds or the
+		// clear that fails knows whether to report moved_to_direct.
+		rec.conn = nil
+		rec.salt = nil
+		rec.replacedFailure = c.reason()
+		rec.replacedEnded = true
 		return
 	}
 	rec.conn = nil

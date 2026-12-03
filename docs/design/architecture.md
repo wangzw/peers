@@ -415,7 +415,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [inbox](modules/design-inbox.md) | Implemented |
 | [chat](modules/design-chat.md) | Implemented |
 | [topic](modules/design-topic.md) | Partially implemented |
-| [link](modules/design-link.md) | Partially implemented |
+| [link](modules/design-link.md) | Implemented |
 | [pairing](modules/design-pairing.md) | Implemented |
 | [directory](modules/design-directory.md) | Implemented |
 | [config](modules/design-config.md) | Partially implemented |

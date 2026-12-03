@@ -44,6 +44,8 @@ func (r FailReason) String() string {
 		return "protocol"
 	case FailInboundLimit:
 		return "inbound_limit"
+	case failMovedToDirect:
+		return "moved_to_direct"
 	default:
 		return "unknown"
 	}
