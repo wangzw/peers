@@ -41,7 +41,7 @@ A signature proves only that a record came from the publisher it names, not that
 
 ## External Interface Contract
 
-Except for the two package-level constructors `NewIdentity` and `NewLinkTransport`, the functions below are methods of the main type `*Directory`, and the signatures are stable. `Fingerprint` is a type alias of `pairing.Fingerprint`.
+Except for the two package-level constructors `NewIdentity` and `NewLinkTransport` and the package-level function `RecognizeRelay`, the functions below are methods of the main type `*Directory`, and the signatures are stable. `Fingerprint` is a type alias of `pairing.Fingerprint`.
 
 ```go
 type Deps struct {
@@ -69,6 +69,8 @@ func (d *Directory) Brokers() []KnownBroker
 func (d *Directory) PublicTopics() []PublicTopic
 func (d *Directory) CardsByAddress(address string) []pairing.CardRef // satisfies pairing.CardIndex
 func (d *Directory) OnCard(f func(fp Fingerprint, addresses []config.AdvertisedAddr))
+func RecognizeRelay(address string) (canonical, relay string, ok bool) // reports whether address is a relay address and, when it is, its canonical spelling and relay
+func (d *Directory) UsableAddress(a config.AdvertisedAddr) bool
 ```
 
 `Deps`'s four collaborating interfaces each carry one external dependency: `Identity` provides the local fingerprint, the 32-byte raw Ed25519 public key and signing; `PeerTable` provides peer determination, the peer list and the alias each peer last reported; `Links` sends and receives reconciliation frames, subscribes to link establishment and teardown, and queries link state; `Settings` provides whether public, the alias, the advertised address list, the data directory, the various limits, whether a relay API key is configured for a relay (`HasRelayKey(relay string) bool`, taking the relay's canonical `host:port`) and the audit writer (`Audit(e config.Event)`). `NewIdentity` takes the local public key from `(*pairing.Pairing).PublicKey()` and checks that it matches `Fingerprint()`. `Start` is called by `broker`'s directory assembler during the components' `Start` phase, before `link` begins listening and dialing; `Close` is called during shutdown and is callable repeatedly.
@@ -103,7 +105,7 @@ The description limits above constrain only local declarations, and an empty des
 | connectable | The link is not established, and at least one usable advertised address of it is known |
 | unreachable | The link is not established, and no usable advertised address of it is known |
 
-A usable advertised address is a recognized, legally spelled direct item, or a recognized, legally spelled relay item whose relay `Settings.HasRelayKey` reports a relay API key for (`REQ-broker-discovery-021`). Whether this Broker has stopped using that relay does not change usability; the relay's state is shown with the relay, not with the Brokers reached through it.
+A usable advertised address is a recognized, legally spelled direct item, or a recognized, legally spelled relay item whose relay `Settings.HasRelayKey` reports a relay API key for (`REQ-broker-discovery-021`). Whether this Broker has stopped using that relay does not change usability; the relay's state is shown with the relay, not with the Brokers reached through it. `broker` asks `UsableAddress` for each advertised address of a peer when it derives the peer's status.
 
 ## Dependencies
 

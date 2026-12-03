@@ -8,10 +8,11 @@ import (
 )
 
 type configSettings struct {
-	get        func(string) (config.Value, error)
-	advertised func() []config.AdvertisedAddr
-	paths      func() config.PathSet
-	audit      func(config.Event)
+	get         func(string) (config.Value, error)
+	advertised  func() []config.AdvertisedAddr
+	paths       func() config.PathSet
+	audit       func(config.Event)
+	hasRelayKey func(string) bool
 }
 
 var _ Settings = configSettings{}
@@ -93,6 +94,13 @@ func (s configSettings) MaxTopicsPerPublisher() int {
 		return 16
 	}
 	return int(v.Int)
+}
+
+func (s configSettings) HasRelayKey(relay string) bool {
+	if s.hasRelayKey != nil {
+		return s.hasRelayKey(relay)
+	}
+	return false
 }
 
 func (s configSettings) Audit(e config.Event) {

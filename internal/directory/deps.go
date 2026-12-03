@@ -64,9 +64,13 @@ type Settings interface {
 	Public() bool
 	// Alias returns the broker.alias setting.
 	Alias() string
-	// Advertised returns at most eight advertised addresses; empty when the
-	// Broker is not listening.
+	// Advertised returns at most eight direct items followed by at most four
+	// relay items; empty when the Broker neither listens nor is set to register
+	// at a relay.
 	Advertised() []config.AdvertisedAddr
+	// HasRelayKey reports whether the Broker holds a relay API key for relay,
+	// taking the relay's canonical host:port.
+	HasRelayKey(relay string) bool
 	// DataDir returns the directory that holds directory.json.
 	DataDir() (string, error)
 	// ReconcileInterval returns directory.reconcile_interval.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 // TestValidPublicTopicName checks the byte length, UTF-8 and control-character
@@ -63,6 +64,41 @@ func TestValidDirectAddr(t *testing.T) {
 	for _, tc := range cases {
 		if got := validDirectAddr(tc.in); got != tc.want {
 			t.Errorf("%s: validDirectAddr(%q) = %v, want %v", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestRecognizeRelay checks which strings recognizeRelay accepts and the
+// canonical spelling and relay it returns.
+func TestRecognizeRelay(t *testing.T) {
+	relay := "relay.example:17443"
+	id, err := relayaddr.ID(relay, [32]byte{1})
+	if err != nil {
+		t.Fatalf("relayaddr.ID: %v", err)
+	}
+	canonical := relayaddr.Format(relay, id)
+
+	accepted := []struct {
+		name      string
+		in        string
+		wantCanon string
+		wantRelay string
+	}{
+		{"canonical address", canonical, canonical, relay},
+		{"upper-case host and id", relayaddr.Format("RELAY.Example:17443", strings.ToUpper(id)), canonical, relay},
+	}
+	for _, tc := range accepted {
+		gotCanon, gotRelay, ok := recognizeRelay(tc.in)
+		if !ok || gotCanon != tc.wantCanon || gotRelay != tc.wantRelay {
+			t.Errorf("%s: recognizeRelay(%q) = %q, %q, %v; want %q, %q, true",
+				tc.name, tc.in, gotCanon, gotRelay, ok, tc.wantCanon, tc.wantRelay)
+		}
+	}
+
+	for _, in := range []string{relay, "relay://relay.example:17443/short", ""} {
+		gotCanon, gotRelay, ok := recognizeRelay(in)
+		if ok || gotCanon != "" || gotRelay != "" {
+			t.Errorf("recognizeRelay(%q) = %q, %q, %v; want empty, empty, false", in, gotCanon, gotRelay, ok)
 		}
 	}
 }

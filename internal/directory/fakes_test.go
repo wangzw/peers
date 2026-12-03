@@ -710,6 +710,8 @@ type fakeSettings struct {
 	maxRecords int
 	maxPerLink int
 	maxTopics  int
+	relayKeys  map[string]bool
+	relayAsked []string
 	events     []config.Event
 }
 
@@ -777,6 +779,20 @@ func (s *fakeSettings) MaxTopicsPerPublisher() int {
 	return s.maxTopics
 }
 
+func (s *fakeSettings) HasRelayKey(relay string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.relayAsked = append(s.relayAsked, relay)
+	return s.relayKeys[relay]
+}
+
+// RelayKeyQueries returns the relay arguments HasRelayKey has been called with.
+func (s *fakeSettings) RelayKeyQueries() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.relayAsked...)
+}
+
 func (s *fakeSettings) Audit(e config.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -836,6 +852,17 @@ func (s *fakeSettings) SetMaxTopicsPerPublisher(v int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.maxTopics = v
+}
+
+// SetRelayKey makes HasRelayKey report a key for the given canonical relay
+// host:port.
+func (s *fakeSettings) SetRelayKey(relay string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.relayKeys == nil {
+		s.relayKeys = make(map[string]bool)
+	}
+	s.relayKeys[relay] = true
 }
 
 // testIdentity is an Identity backed by an Ed25519 key generated from a seed.

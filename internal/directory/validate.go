@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 // maxPublicTopicNameLen is the largest accepted public topic name in bytes. It
@@ -27,6 +29,17 @@ func validPublicTopicName(name string) bool {
 		}
 	}
 	return true
+}
+
+// recognizeRelay reports whether address is a relay address. When it is, it
+// returns the address in canonical spelling and the relay's canonical
+// host:port; otherwise both strings are empty.
+func recognizeRelay(address string) (canonical, relay string, ok bool) {
+	relay, id, err := relayaddr.Parse(address)
+	if err != nil {
+		return "", "", false
+	}
+	return relayaddr.Format(relay, id), relay, true
 }
 
 func validDirectAddr(addr string) bool {

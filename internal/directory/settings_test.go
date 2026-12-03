@@ -35,6 +35,29 @@ func TestConfigSettingsDefaultsWhenNotLoaded(t *testing.T) {
 	if got := s.MaxTopicsPerPublisher(); got != 16 {
 		t.Errorf("MaxTopicsPerPublisher() = %d, want 16", got)
 	}
+	if s.HasRelayKey("relay.example:17443") {
+		t.Error("HasRelayKey() = true, want false before Load")
+	}
+}
+
+// TestConfigSettingsHasRelayKeyReachesHook checks that HasRelayKey forwards the
+// relay to its hook.
+func TestConfigSettingsHasRelayKeyReachesHook(t *testing.T) {
+	var asked string
+	s := configSettings{hasRelayKey: func(relay string) bool {
+		asked = relay
+		return true
+	}}
+
+	if !s.HasRelayKey("relay.example:17443") {
+		t.Error("HasRelayKey() = false, want the hook's true")
+	}
+	if asked != "relay.example:17443" {
+		t.Errorf("HasRelayKey() asked for %q, want relay.example:17443", asked)
+	}
+	if (configSettings{}).HasRelayKey("relay.example:17443") {
+		t.Error("HasRelayKey() without a hook = true, want false")
+	}
 }
 
 // TestConfigSettingsAuditForwards checks that Audit passes the event through to
