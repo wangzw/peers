@@ -801,7 +801,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Permission decision hookup and the user Broker's always-allow | Implemented | `internal/broker/access.go` (`methodAccess`, `accessUnaryInterceptor`, `accessStreamInterceptor`, `allowAllAccess`), `internal/broker/configassemble.go` (`configWiring`) |
 | System permission-check process | Implemented | `internal/broker/helper/access.go` (`AccessChecker`, `RunAccessCheck`), `internal/broker/helper/access_darwin.go`, `internal/broker/system_wiring.go` (`systemChecker`) |
 | Registration through `RegisterAgent`: statement, identity forms, ownership, compliance, attach and removal | Implemented | `internal/broker/registeragent.go` (`RegisterAgent`), `internal/broker/statement.go` (`checkStatement`) |
-| Agent limit per account as `broker.max_agents_per_account` | Partially implemented | `internal/broker/agentlimit.go` (`agentLimitLocked`), `internal/broker/register.go` (`completeLocked`) |
+| Agent limit per account as `broker.max_agents_per_account` | Implemented | `internal/broker/agentlimit.go` (`agentLimitLocked`), `internal/broker/register.go` (`completeLocked`), `internal/broker/registeragent.go` (`startAdapterRegistration`) |
 | Name and status reports from adapters | Implemented | `internal/broker/registeragent.go`, `internal/broker/tracking.go` |
 | Refusing `Register` from clients of an earlier release | Not implemented | — |
 | Delivery to adapters and outcome mapping | Implemented | `internal/broker/adapterdelivery.go` (`adapterHandoff`, `deliveryQueue`), `internal/broker/inboxwrite.go` (`writeInbox`) |

@@ -193,6 +193,10 @@ func (b *Broker) startAdapterRegistration(c *adapterReg, statement *localpb.Regi
 		return nil
 	}
 
+	if refusal := b.agentLimitLocked(c.caller, c.accountKey); refusal != nil {
+		return refusal
+	}
+
 	a := &agent{
 		kind:       agentKindAdapter,
 		id:         c.id,
