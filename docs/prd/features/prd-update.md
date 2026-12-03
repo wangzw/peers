@@ -101,7 +101,7 @@ When any step after the replacement of the binary fails, `peers update` MUST res
 
 - **Acceptance**: With the Broker service and the relay service running, update in each of these cases: the new version provides a post-update step and that step fails; that step exceeds its time limit; the service manager does not load a rewritten service definition; a service does not start; a service starts on another version; the wait of `REQ-update-035` runs out, its time limit shortened by a means available to tests. Each update fails and its output contains the reason, `peers --version` prints the old version, and the service definitions the service manager has loaded are those from before the update. Verify on Linux and macOS.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate011_FailedPostUpdateRollsBack`, `TestREQUpdate011_PostUpdateTimeoutRollsBack`, `TestREQUpdate011_UnloadedDefinitionRollsBack`, `TestREQUpdate011_AnotherVersionRollsBack`, `TestREQUpdate036_BrokerThatDoesNotStartRollsBack`
 
 ### REQ-update-012
 
@@ -205,7 +205,7 @@ The user MUST be able to change the interval of the relay service's version chec
 
 - **Acceptance**: At user level, and at system level run as root, with the Broker service and the relay service running, update to a new version under which both services come up on the new version within the time limit: the command reports success, and at the moment it does, both services report the new version. With the time limit shortened by a means available to tests, update to a new version under which the relay service keeps reporting the old version after its restart: the command does not report success, fails when the shortened time limit runs out with output stating the reason, and is rolled back (`REQ-update-011`, `REQ-update-036`).
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate035_WaitTimeoutRollsBack`
 
 ### REQ-update-036
 
@@ -213,7 +213,7 @@ After a failure that `REQ-update-011` covers, every peers service of the level t
 
 - **Acceptance**: At user level, and at system level run as root, with the Broker service and the relay service running, update to a new version under which the Broker service restarts on the new version and the relay service fails to start: when the command exits, both services run the old version. Update to a new version whose post-update step fails before any service is restarted: when the command exits, both services run the old version. With the relay service stopped when the update starts, update to a new version on which the Broker service fails to start: when the command exits, the Broker service runs the old version and the relay service is still stopped (`REQ-update-030`).
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate036_BrokerThatDoesNotStartRollsBack`
 
 ### REQ-update-037
 
@@ -221,7 +221,7 @@ When the rollback of `REQ-update-011` itself fails, `peers update` MUST report b
 
 - **Acceptance**: With the Broker service and the relay service running, induce a failed restart of a service on the new version and then a failed restore, for example the old binary cannot be put back: the command's output contains the reasons of both failures, the version of the binary on disk and each peers service of the level that is not running.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`
 
 ### REQ-update-038
 
@@ -237,7 +237,7 @@ When the downloaded release package's checksum does not match, extraction fails,
 
 - **Acceptance**: Induce the three cases of `REQ-update-005` at user level with the Broker service and the relay service running: in each case `peers update` reports an error and the relay service keeps running the original version with the same process id. Induce them at system level, run as root, with both services running: in each case `peers update` reports an error, `peers --version` still prints the original version, and both services keep running the original version with the same process ids.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate039_SystemStagingFailuresChangeNothing`
 
 ### REQ-update-040
 
@@ -245,7 +245,7 @@ When the rollback of `REQ-update-011` itself fails, `peers update` MUST NOT repo
 
 - **Acceptance**: In the setup of `REQ-update-037`, the command exits with a nonzero exit code and its output contains no statement that the update succeeded.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`
 
 ### REQ-update-041
 
@@ -253,7 +253,7 @@ When the rollback of `REQ-update-011` itself fails, `peers update` MUST NOT retr
 
 - **Acceptance**: In the setup of `REQ-update-037`, with the restore failing on every attempt, the command exits and reports the failure instead of repeating the restore until it succeeds.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`
 
 ## Assumptions and Dependencies
 

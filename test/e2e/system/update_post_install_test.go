@@ -28,14 +28,9 @@ const (
 	// postUpdateNoStepVersion is a next release whose binary dropped the post-update
 	// command and answers it with the reserved exit code 2, which means "no step".
 	postUpdateNoStepVersion = "0.4.2"
-	// postUpdateFailVersion is a next release whose post-update step rewrites the
-	// service definition and then fails.
-	postUpdateFailVersion = "0.4.3"
 
 	postUpdateNoStepReleaseArtifact   = "update-post-nostep-" + postUpdateNoStepVersion + ".tar.gz"
 	postUpdateNoStepChecksumsArtifact = "update-post-nostep-checksums-" + postUpdateNoStepVersion + ".txt"
-	postUpdateFailReleaseArtifact     = "update-post-fail-" + postUpdateFailVersion + ".tar.gz"
-	postUpdateFailChecksumsArtifact   = "update-post-fail-checksums-" + postUpdateFailVersion + ".txt"
 
 	postUpdateUnitPath = "/etc/systemd/system/peers.service"
 	// postUpdateDropInPath is the drop-in selfUpdateSetSystemUnitEnv writes; the
@@ -139,29 +134,6 @@ const postUpdateNoStepInternalCmd = "\t\t&cobra.Command{\n" +
 	"\t\t\t},\n" +
 	"\t\t},\n"
 
-// postUpdateFailSystemUnit is the system unit header the next release rewrites,
-// adding an environment assignment that makes the new definition observable.
-const postUpdateFailSystemUnit = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
-
-// postUpdateFailUnitMarker is the environment assignment only the failing next
-// release's unit carries; after the rollback it must be gone.
-const postUpdateFailUnitMarker = "PEERS_E2E_POST_UPDATE_FAIL=next-format"
-
-// The next release keeps the rewrite and the daemon-reload but returns
-// postUpdateFailRewriteError instead of success; postUpdateFailAfterRewrite and
-// its edited form are the tail of service.PostUpdate the overlay replaces.
-const (
-	postUpdateFailAfterRewrite = "\t\tif err := runSystemctlCommand(opts, &res, \"daemon-reload\"); err != nil {\n" +
-		"\t\t\treturn restoreAfterFailure(opts, path, saved, err)\n" +
-		"\t\t}\n" +
-		"\t\treturn nil"
-	postUpdateFailRewriteError       = "the next release rewrote the service definition and then failed: e2e"
-	postUpdateFailAfterRewriteEdited = "\t\tif err := runSystemctlCommand(opts, &res, \"daemon-reload\"); err != nil {\n" +
-		"\t\t\treturn restoreAfterFailure(opts, path, saved, err)\n" +
-		"\t\t}\n" +
-		"\t\treturn fmt.Errorf(\"" + postUpdateFailRewriteError + "\")"
-)
-
 // TestREQUpdate010_UpdateWithoutPostUpdateStep checks that a next release
 // without the post-update command is taken as needing no step, leaving the unit
 // as installed and the Broker on the new version.
@@ -219,81 +191,6 @@ func TestREQUpdate010_UpdateWithoutPostUpdateStep(t *testing.T) {
 	if step.ExitCode != 2 {
 		t.Fatalf("the next binary's internal post-update exited %d, want the reserved 2\nstdout:\n%s\nstderr:\n%s",
 			step.ExitCode, step.Stdout, step.Stderr)
-	}
-}
-
-// TestREQUpdate011_FailedPostUpdateRollsBack checks that a post-update step that
-// rewrites the unit and then fails rolls back the binary and unit and keeps the
-// Broker running with its old pid.
-func TestREQUpdate011_FailedPostUpdateRollsBack(t *testing.T) {
-	if !syscontainer.InContainer() {
-		postUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, postUpdateFailVersion,
-			postUpdateSourceEdit{
-				path:        "internal/service/units.go",
-				original:    postUpdateFailSystemUnit,
-				replacement: "[Service]\nEnvironment=\"" + postUpdateFailUnitMarker + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022",
-			},
-			postUpdateSourceEdit{
-				path:        "internal/service/postupdate.go",
-				original:    postUpdateFailAfterRewrite,
-				replacement: postUpdateFailAfterRewriteEdited,
-			},
-		)
-		postUpdateStageNext(t, postUpdateFailVersion, postUpdateFailReleaseArtifact,
-			postUpdateFailChecksumsArtifact, next)
-		syscontainer.Run(t, syscontainer.Systemd)
-		return
-	}
-	updateRequireFeature(t)
-
-	fake := harness.StartFakeGitHub(t, harness.Release{
-		Version:     postUpdateFailVersion,
-		ArchiveName: harness.ReleaseAssetName(postUpdateFailVersion, "linux", runtime.GOARCH),
-		Archive:     updateReadStaged(t, postUpdateFailReleaseArtifact),
-		Checksums:   updateReadStaged(t, postUpdateFailChecksumsArtifact),
-	})
-	selfUpdateInstallSystemServiceFrom(t, fake, postUpdateOldArtifact, postUpdateOldVersion)
-
-	beforeUnit := postUpdateReadFile(t, postUpdateUnitPath)
-	if strings.Contains(beforeUnit, postUpdateFailUnitMarker) {
-		t.Fatalf("the installed unit already carries the failing next release's marker:\n%s", beforeUnit)
-	}
-	beforeHash := updateFileHash(t, selfUpdateBinary)
-	beforePID, ok := systemServiceMainPID(t)
-	if !ok {
-		t.Fatal("systemctl did not report the system Broker's MainPID before the update")
-	}
-
-	res := syscontainer.RunAs(t, installAccount, selfUpdateAPIEnv(fake), "update", "--yes")
-	combined := res.Stdout + res.Stderr
-	if res.ExitCode == 0 {
-		t.Fatalf("the update succeeded although the next post-update step failed\nstdout:\n%s\nstderr:\n%s",
-			res.Stdout, res.Stderr)
-	}
-	if !strings.Contains(combined, "post-update") {
-		t.Fatalf("the failure output does not name the post-update step:\n%s", combined)
-	}
-	if !strings.Contains(combined, postUpdateFailRewriteError) {
-		t.Fatalf("the failure output does not carry the step's reason:\n%s", combined)
-	}
-
-	if got := updateFileHash(t, selfUpdateBinary); got != beforeHash {
-		t.Fatalf("the binary at %s changed after the failed update", selfUpdateBinary)
-	}
-	if got := updateBinaryVersion(t, selfUpdateBinary); got != "peers "+postUpdateOldVersion {
-		t.Fatalf("the installed binary reports %q, want %q", got, "peers "+postUpdateOldVersion)
-	}
-	if got := postUpdateReadFile(t, postUpdateUnitPath); got != beforeUnit {
-		t.Fatalf("the service definition was not restored after the failed post-update step\nbefore:\n%s\nafter:\n%s",
-			beforeUnit, got)
-	}
-	if pid, ok := systemServiceMainPID(t); !ok || pid != beforePID {
-		t.Fatalf("the system Broker MainPID changed from %d to %d after the failed update; it restarted", beforePID, pid)
-	}
-	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, postUpdateOldVersion)
-	if state := selfUpdateUnitState(t, "root", nil, "peers.service"); state != "active" {
-		t.Fatalf("peers.service is %q after the failed update, want active", state)
 	}
 }
 
