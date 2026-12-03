@@ -26,7 +26,7 @@ A and B are each other's peers and are connected.
 ## Alternate Paths
 
 - The pairing key is used only after 10 minutes: B's user sees the key expired error at step 5, and neither side stores the other's identity. A's user starts again from step 1.
-- A's alias is the same as that of a peer B already has: B's user sees a result asking for a local alias at step 5, and after specifying one the pairing completes.
+- A's alias is the same as that of a peer B already has: the pairing completes at step 5 with no further input, and B lists both peers under that alias, each with its own fingerprint.
 - B cannot reach the address shown at step 2, for example because A is behind port forwarding: A's user hands an address B can reach to B's user at step 3, and B's user uses it at step 4.
 - The network between the two hosts goes down and comes back after pairing: without any action by either side, the two users list Brokers again and both see the other's status as connected.
 
@@ -36,7 +36,7 @@ A and B are each other's peers and are connected.
 - `REQ-broker-pairing-006`
 - `REQ-broker-pairing-010`
 - `REQ-broker-pairing-011`
-- `REQ-broker-pairing-004`
+- `REQ-broker-pairing-054`
 - `REQ-broker-pairing-018`
 - `REQ-broker-pairing-028`
 - `REQ-broker-discovery-012`
@@ -49,4 +49,4 @@ A and B are each other's peers and are connected.
 
 `test/e2e/journey_pair_test.go` `TestJourneyPairBrokers`
 
-Among the alternate paths above, "The pairing key is used only after 10 minutes" is not covered by this journey's end-to-end test and is covered by the unit tests of `internal/pairing`. Verification that depends on a real Claude Code session awaits user approval.
+Among the alternate paths above, "The pairing key is used only after 10 minutes" is not covered by this journey's end-to-end test and is covered by the unit tests of `internal/pairing`. The alternate path "A's alias is the same as that of a peer B already has" is not covered by this journey's end-to-end test. Verification that depends on a real Claude Code session awaits user approval.

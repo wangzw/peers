@@ -52,11 +52,11 @@ The name of an agent of the Claude Code agent type MUST be the result of normali
 
 ### REQ-agent-messaging-004
 
-An agent address MUST be made up in order of these parts: the agent's name; the disambiguator when the name is not enough to uniquely identify the agent on its Broker, when the name belongs to another account, or when the name cannot appear verbatim in a signature or does not fit; `@`; and the alias the Broker of the party seeing the address uses for the Broker hosting the agent.
+An agent's [display address](../../glossary.md) MUST be made up in order of these parts: the agent's name; the disambiguator when the name is not enough to uniquely identify the agent on its Broker, when the name belongs to another account, or when the name cannot appear verbatim in a [sender field](../../glossary.md) or does not fit; `@`; and the alias the Broker hosting the agent reports for itself. Every Broker MUST show the same display address for one agent.
 
-- **Acceptance**: Host A calls host B's Broker by the alias `hostB`. When there is only one agent named `api-worker` on B, the address seen on A is `api-worker@hostB`; when there are two agents of the same name and the same account on B, the two addresses seen on A both start with `api-worker` and end with `@hostB`, each carrying a different disambiguator in between; when two same-named agents belong to different accounts, the one belonging to the account that owns the name carries no disambiguator, and the other account's carries the 12-character disambiguator (`REQ-agent-messaging-047`).
-- **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-004 remote refs`
+- **Acceptance**: B's Broker has the alias `hostB`, and A and C are each paired with B. When there is only one agent named `api-worker` on B, the display address listed on A, on C and on B is `api-worker@hostB`; when there are two agents of the same name and the same account on B, their two display addresses both start with `api-worker` and end with `@hostB`, each carrying a different disambiguator in between; when two same-named agents belong to different accounts, the one belonging to the account that owns the name carries no disambiguator, and the other account's carries the 12-character disambiguator (`REQ-agent-messaging-047`). C has a second peer whose alias is also `hostB`: the display addresses of B's agents listed on C are unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-005
 
@@ -70,17 +70,17 @@ After a session is renamed, the system MUST use the new name as the agent's name
 
 The disambiguator of an agent of the Claude Code agent type MUST use the same algorithm Claude Code uses to display the identifier for the same session in its session list, computed from the session's inbox socket path; when the candidate set is the same the two values are equal, and when the candidate set differs this Broker's value is a prefix of that identifier. It MUST stay the same after the session is renamed and its conversation is cleared. On a system Broker, a same-named agent whose name belongs to another account takes a 12-character disambiguator.
 
-- **Acceptance**: Under Claude Code's default configuration, start a session with the tools enabled named `a<b`; in the list its address carries a disambiguator, and this disambiguator is a prefix of the identifier in square brackets for that session in Claude Code's session list; rename the session to `c<d` and then clear the conversation, and its disambiguator is unchanged.
+- **Acceptance**: Under Claude Code's default configuration, start a session with the tools enabled named `a<b`; in the list its display address carries a disambiguator, and this disambiguator is a prefix of the identifier in square brackets for that session in Claude Code's session list; rename the session to `c<d` and then clear the conversation, and its disambiguator is unchanged.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-006 ref algorithm`
 
 ### REQ-agent-messaging-007
 
-When the send target's name corresponds to several agents on the target Broker and carries no disambiguator, the send MUST fail and state that it is ambiguous.
+When the name part of a send target corresponds to several visible agents on the Broker the target names and carries no disambiguator, the send MUST fail, state that it is ambiguous and list the [unique address](../../glossary.md) of each of those agents.
 
-- **Acceptance**: Sending to two same-named agents by name alone returns an error that indicates the ambiguity; sending with one of their disambiguators succeeds, and only that agent receives it.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-007 ambiguous`
+- **Acceptance**: Two same-named agents of one account run on B. Sending to them by name and B's alias returns an error that states the ambiguity and lists both agents' unique addresses, and neither receives the message; sending to one of the listed unique addresses succeeds, and only that agent receives it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-008
 
@@ -92,11 +92,11 @@ An agent MUST be able to list all online agents visible to it, including those o
 
 ### REQ-agent-messaging-009
 
-Each entry in the list MUST give the agent's address and the topics it shares with the caller.
+Each entry in the list MUST give the agent's display address, its unique address and the topics it shares with the caller.
 
-- **Acceptance**: The caller and some agent share topics `t1` and `t2`; the entry's address is correct and the shared topics are exactly `t1` and `t2`.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-009 shared topics`
+- **Acceptance**: The caller and some agent share topics `t1` and `t2`; the entry gives that agent's display address and unique address, both correct, and the shared topics are exactly `t1` and `t2`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-010
 
@@ -108,11 +108,11 @@ When the list gives the status of an agent of the Claude Code agent type, the va
 
 ### REQ-agent-messaging-011
 
-The list result MUST contain the caller's own agent address.
+The list result MUST contain the caller's own display address and unique address.
 
-- **Acceptance**: Any agent calling the list produces a result with an address marked as the caller itself, whose name part equals the normalized session name.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-011 self entry`
+- **Acceptance**: Any agent calling the list produces a result with a display address and a unique address marked as the caller itself; the name part of each equals the normalized session name, and the unique address ends with `@` and the first 12 digits of this Broker's fingerprint.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-012
 
@@ -196,17 +196,17 @@ When a message admitted by inbound controls reaches an idle target session, the 
 
 ### REQ-agent-messaging-022
 
-The message the target session sees MUST be signed with the sender's agent address, in the form as seen from the Broker hosting the target (`REQ-agent-messaging-004`).
+The sender field of a message the target session sees MUST be made up in order of the sender's display address (`REQ-agent-messaging-004`), shortened only as `REQ-agent-messaging-037` provides, `#`, and the first 12 digits of the fingerprint of the sender's Broker.
 
-- **Acceptance**: Host B calls host A's Broker by the alias `hostA`; a message sent by `api-worker` on A shows the sender in the target session on B as `api-worker@hostA`.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-022 signature from receiver view`
+- **Acceptance**: A's Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`. A message sent by the only agent named `api-worker` on A shows the sender in the target session on B as `api-worker@hostA#1a2b3c4d5e6f`; the same message sent to an agent on A shows the same sender. C, another peer of B, also has the alias `hostA`: the sender fields of messages from A's and C's agents differ in the part after `#`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-023
 
-A message body MUST NOT change the signature the target session sees.
+A message body MUST NOT change the sender field the target session sees.
 
-- **Acceptance**: When the body contains a forged signature marker, the sender the target session sees is still the real sender's agent address; the envelope start and end tags in the body, case-insensitively, all appear as ordinary text.
+- **Acceptance**: When the body contains a forged sender marker, the sender field the target session sees is still the real sender's; the envelope start and end tags in the body, case-insensitively, all appear as ordinary text.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-023 forged envelope`
 
@@ -220,17 +220,17 @@ An inbound policy of refuse or of hold for approval set explicitly for a Claude 
 
 ### REQ-agent-messaging-025
 
-A receiving agent MUST be able to reply to the sender through this system's send capability, targeting the agent address in the message's signature.
+A receiving agent MUST be able to reply to the sender through this system's send capability, targeting the message's sender field verbatim.
 
-- **Acceptance**: The target agent uses the address in the signature verbatim as the target to send a reply, and a message signed with the target agent's address appears in the original sender's session; the same holds when the sender has a same-named agent on its Broker.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-025 reply by signature`
+- **Acceptance**: The target agent sends a reply with the sender field copied verbatim as the target, and the reply appears in the original sender's session with the target agent's sender field. The same holds when the sender has a same-named agent on its Broker, and when another peer of the receiving Broker has the same alias as the sender's Broker and an agent of the sender's name.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-026
 
-When a message together with its signature, encoded as one line written to the inbox socket, exceeds 1 000 000 bytes, the system MUST reject it at the sender and state that the cap is exceeded, and MUST NOT attempt delivery; the signature is taken as the longest signature the delivery might use. This cap counts encoded bytes; Claude Code's built-in cross-session send refuses a body of about one million characters ([REF-claude-code-cross-session-messaging](../../references.md)), so for a multibyte body this system's limit is stricter.
+When a message together with its sender field, encoded as one line written to the inbox socket, exceeds 1 000 000 bytes, the system MUST reject it at the sender and state that the cap is exceeded, and MUST NOT attempt delivery; the sender field is taken as the longest sender field the delivery might use. This cap counts encoded bytes; Claude Code's built-in cross-session send refuses a body of about one million characters ([REF-claude-code-cross-session-messaging](../../references.md)), so for a multibyte body this system's limit is stricter.
 
-- **Acceptance**: Send a message that encodes to 1 000 001 bytes with the longest possible signature; the call returns an error stating the cap is exceeded, and the Broker hosting the target receives no delivery request; a message that encodes to 1 000 000 bytes with the longest possible signature is sent successfully.
+- **Acceptance**: Send a message that encodes to 1 000 001 bytes with the longest possible sender field; the call returns an error stating the cap is exceeded, and the Broker hosting the target receives no delivery request; a message that encodes to 1 000 000 bytes with the longest possible sender field is sent successfully.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/send_remote_test.go` `TestRemoteSendFaults/REQ-agent-messaging-026 size limit`
 
@@ -246,21 +246,21 @@ When the system cannot determine whether the message has been written to the tar
 
 Between two agents on the same host that can see each other, the send behavior MUST be the same as across hosts.
 
-- **Acceptance**: Two agents in the same topic on the same host exchange messages through this system, and the meaning of signatures, success and errors is the same as across hosts.
+- **Acceptance**: Two agents in the same topic on the same host exchange messages through this system, and the meaning of sender fields, success and errors is the same as across hosts.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-028 same as remote`
 
 ### REQ-agent-messaging-029
 
-When an agent's name differs from the original after the receiving session cleans the signature, both that agent's address and its signature MUST carry the disambiguator.
+When an agent's name differs from the original after the receiving session cleans the sender field, both that agent's display address and the sender field of its messages MUST carry the disambiguator.
 
-- **Acceptance**: An agent started with the session name `a<b` sends a message to an agent on another host; the target session sees a signature carrying the disambiguator, and the target agent replies verbatim to the signature and the reply reaches the `a<b` session; when there is another agent named `ab` on the same host, the reply does not reach it.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-029 cleaned name gets ref`
+- **Acceptance**: An agent started with the session name `a<b` sends a message to an agent on another host; the target session sees a sender field carrying the disambiguator, and the target agent replies verbatim to the sender field and the reply reaches the `a<b` session; when there is another agent named `ab` on the same host, the reply does not reach it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-030
 
-A session whose session name is unusable MUST NOT register as an agent, the system MUST NOT substitute another name, and it MUST state the reason to that session. A session name is unusable when it is empty after normalization, empty after signature cleaning, or contains `@` or `*`. The part of a session name beyond 128 bytes after normalization is truncated. When a registered session is renamed to an unusable name, its registration is revoked.
+A session whose session name is unusable MUST NOT register as an agent, the system MUST NOT substitute another name, and it MUST state the reason to that session. A session name is unusable when it is empty after normalization, empty after the cleaning a receiving session applies to a sender field, or contains `@` or `*`. The part of a session name beyond 128 bytes after normalization is truncated. When a registered session is renamed to an unusable name, its registration is revoked.
 
 - **Acceptance**: Start a session with the tools enabled named `a@b`: other agents' lists show no entry for it; when it calls list agents it gets an error stating that the session name contains `@` and so cannot register. After renaming the session to `ab`, an entry named `ab` appears in other agents' lists. Start a session with the tools enabled whose name exceeds 128 bytes: an entry for it appears in other agents' lists, its name is no more than 128 bytes, and the truncation falls on a UTF-8 character boundary; the same truncated name appears in the agent list on the paired peer Broker.
 - **Status**: Implemented
@@ -302,7 +302,7 @@ After the user disables this system's MCP service in a session, that session's a
 
 A call a subagent initiates through this system's tools MUST be made under the agent identity of its main session, and a subagent MUST NOT become an independent agent.
 
-- **Acceptance**: A subagent in a session calls send, and the sender the target session sees is the main session's agent address; while the subagent runs, other agents' lists have only one entry for that session. The same holds when a subagent's definition declares this system's MCP service itself.
+- **Acceptance**: A subagent in a session calls send, and the sender field the target session sees is that of the main session's agent; while the subagent runs, other agents' lists have only one entry for that session. The same holds when a subagent's definition declares this system's MCP service itself.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-035 second MCP process`
 
@@ -316,11 +316,11 @@ A session running headless or in a host such as an IDE, after enabling this syst
 
 ### REQ-agent-messaging-037
 
-A system-generated signature MUST be recognizable by the receiving session as the sender. When the agent address exceeds the length that can be signed, the system MUST shorten the name part and append the full 12-character disambiguator, so that the signature still points uniquely to the sender. When parsing an address with a disambiguator, the name part matches if it equals the shortened name the agent renders under some valid alias length (1 to 24 bytes), and is not required to equal the result the receiver renders under its own alias: when the two hosts set different alias lengths for each other, the truncation points differ, and a reply to the signature verbatim MUST still be delivered.
+A sender field MUST be at most 64 code points and at most 200 bytes, and the receiving session's cleaning MUST leave it unchanged. When the sender's display address, `#` and the [fingerprint prefix](../../glossary.md) exceed either limit, the system MUST shorten the name and attach the full 12-character disambiguator, keeping the alias and the fingerprint prefix complete. A reply that targets such a sender field verbatim MUST be delivered to the sender, also after the sender's Broker has changed its alias to one of a different length.
 
-- **Acceptance**: An agent started with a 70-character session name sends a message to an agent on another host; the target session shows the sender with a signature carrying the 12-character disambiguator, whose name part is the start of the session name; the target agent replies verbatim to the signature and the reply reaches the original sender.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-037 truncated signature`
+- **Acceptance**: An agent started with a 70-character session name sends a message to an agent on another host; the sender field the target session shows is at most 64 code points, carries the 12-character disambiguator, its name part is the start of the session name, and it ends with `@`, the sender Broker's complete alias, `#` and the 12-digit fingerprint prefix. The target agent replies verbatim to the sender field and the reply reaches the original sender. Repeat with the sender's Broker alias changed from `ab` to a 24-character alias between the message and the reply: the reply still reaches the original sender.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-agent-messaging-038
 
@@ -396,9 +396,9 @@ The receiver's Broker MUST limit messages from the same peer to the same session
 
 ### REQ-agent-messaging-047
 
-On a system Broker, when a name belongs to an account, the address and signature of this account's uniquely named agent MUST carry no disambiguator, and a same-named agent of another account MUST always carry the 12-character disambiguator.
+On a system Broker, when a name belongs to an account, the display address and the sender field of this account's uniquely named agent MUST carry no disambiguator, and those of a same-named agent of another account MUST always carry the 12-character disambiguator.
 
-- **Acceptance**: Two accounts each register an agent named `worker`; the one that registered first keeps `worker@<alias>`, the other account's address carries a 12-hex-character disambiguator; after the first account leaves, the other account's address still has 12 characters; the two accounts' names are correct in a peer Broker's list.
+- **Acceptance**: Two accounts each register an agent named `worker`; the one that registered first keeps the display address `worker@<alias>`, the other account's display address carries a 12-hex-character disambiguator; after the first account leaves, the other account's display address still carries 12 characters; the two accounts' names are correct in a peer Broker's list.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/cross_account_names_test.go` `TestREQAgentMessaging047_CrossAccountImpersonation`
 
@@ -428,10 +428,10 @@ Each entry of `list_agents` MUST give the account name that registered the agent
 
 ### REQ-agent-messaging-051
 
-The MCP service's instructions MUST tell the model that an address with the same name but a different disambiguator is another agent, and not to forward messages to it as if it were the original agent.
+The MCP service's instructions MUST tell the model that an address with the same name but a different disambiguator, or with a different fingerprint prefix, is another agent, and not to forward messages to it as if it were the original agent.
 
-- **Acceptance**: The instructions contain a sentence stating that an address with the same name but a different disambiguator points to another agent and, even if the name is the same as the one the user wants to contact, it must not be forwarded to as if it were the original one.
-- **Status**: Implemented
+- **Acceptance**: The instructions contain a sentence stating that an address with the same name but a different disambiguator, or a different Broker after `#` or after `@`, points to another agent and, even if the name and alias are the same as those of the agent the user wants to contact, it must not be forwarded to as if it were the original one.
+- **Status**: Not implemented
 - **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
 ### REQ-agent-messaging-052
@@ -444,10 +444,10 @@ When this session starts a conversation with an agent that Claude Code's built-i
 
 ### REQ-agent-messaging-053
 
-A reply to a message whose sender is an agent address MUST go through this system's send tool, to that address verbatim, even when a session with the same name appears in Claude Code's built-in session list.
+A reply to a message whose sender field contains `@` MUST go through this system's send tool, to that sender field verbatim, even when a session with the same name appears in Claude Code's built-in session list.
 
-- **Acceptance**: The instructions state that a reply to a message whose sender contains `@` goes through this system's send tool to the sender's address verbatim, even when a session with the same name appears in Claude Code's built-in session list, and that the address is the message's `from-name` attribute and a message without a `from` attribute is answered that way.
-- **Status**: Implemented
+- **Acceptance**: The instructions state that a reply to a message whose sender contains `@` goes through this system's send tool to the sender verbatim, even when a session with the same name appears in Claude Code's built-in session list; that the sender is the message's `from-name` attribute; that the part after `#` identifies the sender's Broker and the whole `from-name`, that part included, is copied; and that such a message has no `from` attribute, which is expected.
+- **Status**: Not implemented
 - **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
 ### REQ-agent-messaging-054
@@ -462,7 +462,7 @@ An adapter MUST be able to register an agent on the Broker's local interface.
 
 An agent MUST take the name its adapter states when it registers the agent.
 
-- **Acceptance**: On the Broker that another host calls `hostA`, a test adapter registers an agent under the name `bot` and joins a topic shared with an agent on that host; the other agent lists `bot@hostA`.
+- **Acceptance**: On a Broker whose alias is `hostA`, a test adapter registers an agent under the name `bot` and joins a topic shared with an agent on that host; the other agent lists the display address `bot@hostA`.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -500,9 +500,9 @@ The account and permission rules (`REQ-broker-config-019`, `REQ-broker-config-02
 
 ### REQ-agent-messaging-060
 
-What other agents see of an agent, including its `list_agents` entry, its agent address and its signature, MUST NOT show its agent type or whether it is a person.
+What other agents see of an agent, including its `list_agents` entry, its display address, its unique address and its sender field, MUST NOT show its agent type or whether it is a person.
 
-- **Acceptance**: A Claude Code session's agent and a test adapter's agent share a topic with a third agent. In the third agent's `list_agents`, the two entries have the same fields and their addresses the same form; the signatures on messages from each have the same form; none of these carries an agent type or a mark of a person.
+- **Acceptance**: A Claude Code session's agent and a test adapter's agent share a topic with a third agent. In the third agent's `list_agents`, the two entries have the same fields and their addresses the same form; the sender fields on messages from each have the same form; none of these carries an agent type or a mark of a person.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -582,7 +582,7 @@ A Broker MUST refuse, with the reason stated, a registration whose stated name i
 
 When an adapter registers an agent again under the same account and with the same stable identifier string as before, the agent MUST keep the same disambiguator.
 
-- **Acceptance**: While an agent named `bot` of the same account is registered, a test adapter registers `bot` with the stable identifier string S, and another agent in a shared topic lists its address with a disambiguator. End the test adapter, start it again and register `bot` with S: the other agent lists the same address.
+- **Acceptance**: While an agent named `bot` of the same account is registered, a test adapter registers `bot` with the stable identifier string S, and another agent in a shared topic lists its display address with a disambiguator. End the test adapter, start it again and register `bot` with S: the other agent lists the same display address and the same unique address.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -590,7 +590,7 @@ When an adapter registers an agent again under the same account and with the sam
 
 The disambiguator of an agent registered by any adapter MUST have the same format as the disambiguator of an agent of the Claude Code agent type, and the length that the same candidate set would give an agent of that type.
 
-- **Acceptance**: On one Broker, a test adapter registers `worker` under the account of a Claude Code session named `worker`: both addresses carry a disambiguator, and the two disambiguators use the same character set and have the same length. On a system Broker where another account holds the name `worker`, a test adapter registers `worker`: its address carries the 12-character disambiguator of `REQ-agent-messaging-047`.
+- **Acceptance**: On one Broker, a test adapter registers `worker` under the account of a Claude Code session named `worker`: both display addresses carry a disambiguator, and the two disambiguators use the same character set and have the same length. On a system Broker where another account holds the name `worker`, a test adapter registers `worker`: its display address carries the 12-character disambiguator of `REQ-agent-messaging-047`.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -622,7 +622,7 @@ The Broker itself MUST NOT write a message into any agent.
 
 [Name ownership](../../glossary.md) (`REQ-agent-messaging-047`, `REQ-agent-messaging-048`) MUST apply to the agents of every adapter by the operating-system account of the adapter's process.
 
-- **Acceptance**: On a system Broker, account A's agent holds the name `worker`, and a test adapter under account B registers an agent named `worker`; that agent's address carries the 12-character disambiguator.
+- **Acceptance**: On a system Broker, account A's agent holds the name `worker`, and a test adapter under account B registers an agent named `worker`; that agent's display address carries the 12-character disambiguator.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -644,17 +644,17 @@ While the receiving Broker does not restart, one send call MUST NOT hand more th
 
 ### REQ-agent-messaging-078
 
-A message handed to an adapter other than the MCP adapter for one of its agents MUST be signed with the sender's agent address, in the form as seen from the Broker hosting the target (`REQ-agent-messaging-004`).
+A message handed to an adapter other than the MCP adapter for one of its agents MUST carry the sender field of `REQ-agent-messaging-022`.
 
-- **Acceptance**: Host B calls host A's Broker by the alias `hostA`; a message sent by `api-worker` on A to a test adapter's agent on B reaches the test adapter with the sender `api-worker@hostA`.
+- **Acceptance**: A's Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`; a message sent by the only agent named `api-worker` on A to a test adapter's agent on B reaches the test adapter with the sender `api-worker@hostA#1a2b3c4d5e6f`.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
 ### REQ-agent-messaging-079
 
-A message body MUST NOT change the signature of a message handed to an adapter other than the MCP adapter for one of its agents.
+A message body MUST NOT change the sender field of a message handed to an adapter other than the MCP adapter for one of its agents.
 
-- **Acceptance**: Send to a test adapter's agent a body that contains a forged signature marker and the envelope start and end tags in mixed case; the sender the test adapter receives is still the real sender's agent address.
+- **Acceptance**: Send to a test adapter's agent a body that contains a forged sender marker and the envelope start and end tags in mixed case; the sender field the test adapter receives is still the real sender's.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -718,7 +718,7 @@ When the MCP adapter writes a message into its session's inbox socket, it MUST p
 
 Two agents registered on one Broker under one account with the same name and different stable identifier strings MUST have different disambiguators.
 
-- **Acceptance**: One test adapter process registers `bot` with the stable identifier string S1 and `bot` with S2, both in a topic shared with another agent: that agent lists two addresses for `bot`, each carrying a disambiguator, and the two disambiguators differ; a message sent to each address reaches only the registration that address names.
+- **Acceptance**: One test adapter process registers `bot` with the stable identifier string S1 and `bot` with S2, both in a topic shared with another agent: that agent lists two display addresses for `bot`, each carrying a disambiguator, and the two disambiguators differ; a message sent to each unique address reaches only the registration that address names.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -762,6 +762,78 @@ The limit of `REQ-agent-messaging-091` MUST be an item of the Broker's configura
 - **Status**: Implemented
 - **E2E test**: Not implemented
 
+### REQ-agent-messaging-093
+
+An agent's unique address MUST be made up in order of these parts: the agent's whole name; a space, `[`, its disambiguator and `]`, whether or not the name alone identifies the agent; `@`; and the first 12 digits of the fingerprint of the Broker hosting the agent, this Broker's own for a local agent. Every Broker MUST show the same unique address for one agent.
+
+- **Acceptance**: B's fingerprint begins `6e604bee53a1`, and the only agent named `api-worker` on B has the disambiguator `d4e5f6`: the unique address A, C and B list for it is `api-worker [d4e5f6]@6e604bee53a1`, and its last 12 digits equal the start of the fingerprint A's `list_brokers` shows for B. An agent on A is listed on A with A's own fingerprint prefix. An agent with a 70-character name is listed with all 70 characters in its unique address. A send to each of these unique addresses reaches that agent.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-094
+
+When the part of a target address after its last `@` is 8 to 64 lowercase hexadecimal digits that begin the fingerprint of this Broker or of one of its peers, the system MUST take it as naming that Broker, except as `REQ-agent-messaging-095` and `REQ-agent-messaging-101` provide. A Broker that is not this Broker or one of its peers MUST NOT be named this way.
+
+- **Acceptance**: A is paired with B, whose fingerprint begins `6e604bee53a1`. From A, sends to `api-worker@6e604bee`, `api-worker@6e604bee53a1` and `api-worker@` followed by all 64 digits of B's fingerprint each reach B's only `api-worker`. A send to `api-worker@6e604be` (7 digits) fails as not found unless a Broker has that alias. A holds the card of D, which is not its peer: a send naming D's fingerprint prefix fails as not found. A send naming A's own prefix reaches A's local agent of that name.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-095
+
+When the Broker part of a target address is a fingerprint prefix that begins the fingerprints of more than one of this Broker and its peers, the send MUST fail, state that the prefix is ambiguous and list the alias and fingerprint of each Broker it begins, delivering to none.
+
+- **Acceptance**: A is paired with B and C, whose fingerprints share their first 8 digits `6e604bee` and differ in the ninth. A send from A to `api-worker@6e604bee` fails with an error that states the ambiguity and lists B's and C's aliases and fingerprints, and neither B's nor C's `api-worker` receives it; a send with B's 12-digit prefix reaches B's agent. The same holds for `api-worker@hostB#6e604bee`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-096
+
+When the Broker part of a target address contains no `#` and is the alias of one or more of this Broker and its peers and the fingerprint prefix of none of the others, the system MUST deliver when exactly one agent visible to the sender on those Brokers matches the name part, and when several match it MUST fail, state that the address is ambiguous and list the unique address of each match, delivering to none.
+
+- **Acceptance**: A is paired with B and C, both with the alias `hostB`. Only B has an `api-worker` visible to A's sender: a send to `api-worker@hostB` reaches it. C then gets a visible `api-worker`: the same send fails with an error listing `api-worker [<ref>]@<B's prefix>` and `api-worker [<ref>]@<C's prefix>`, and neither receives it; a send to either listed unique address reaches that agent only.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-097
+
+When the part of a target address after its last `@` contains `#`, the system MUST take the Broker only from the part after `#`, as a fingerprint prefix (`REQ-agent-messaging-094`, `REQ-agent-messaging-095`), and the part between `@` and `#` MUST NOT affect which agent receives the message.
+
+- **Acceptance**: B's fingerprint begins `6e604bee53a1` and C's alias is `hostB`. From A, a send to `api-worker@hostB#6e604bee53a1` reaches B's `api-worker`, and so does `api-worker@anything#6e604bee53a1`; C's `api-worker` receives neither. A send to `api-worker@hostB#hostB` fails as not found and no agent receives it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-098
+
+A message the system delivers to an agent of the Claude Code agent type MUST carry its sender field in the envelope's `from-name` attribute and leave the envelope's `from` attribute empty.
+
+- **Acceptance**: Real-session probe: a message from an agent on a peer and one from an agent on the same Broker each reach the session with `from-name` equal to the sender field of `REQ-agent-messaging-022` and with `from` empty; Claude Code's built-in cross-session messages to the same session are unaffected.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-099
+
+Filtering `list_agents` by Broker MUST accept the alias of this Broker or a peer, returning the agents of every Broker with that alias, and a fingerprint prefix as `REQ-agent-messaging-094` accepts it, returning the agents of the Broker it names; a value that is both returns the agents of all those Brokers; a prefix that begins more than one fingerprint MUST fail as `REQ-agent-messaging-095` states.
+
+- **Acceptance**: A is paired with B and C, both with the alias `hostB`. On A, the filter `hostB` returns the visible agents of B and of C; the filter with B's 12-digit prefix returns only B's; the filter with A's own prefix returns only A's local agents; a prefix that begins both B's and C's fingerprints returns an error listing both. D, another peer of A, reports the alias that is B's 12-digit prefix: the filter with that value returns the agents of B and D.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-100
+
+A Broker MUST exchange messages in both directions with a peer that speaks the same link protocol but shows agents under the aliases it assigned to their Brokers in place of the aliases those Brokers report and puts no fingerprint prefix in sender fields, and on each side a reply that targets the sender the receiving agent sees, copied verbatim, MUST reach the original sender.
+
+- **Acceptance**: B runs the release tagged `v0.6.3`, which has these properties, and A the Broker under test; pair them once with A initiating and once with B initiating. An agent on A sends to an agent on B by its display address and by its unique address: both reach it, and the receiving session's verbatim reply reaches A's agent. An agent on B sends to an agent on A: it reaches it with a sender field ending in `#` and B's 12-digit fingerprint prefix, and the verbatim reply reaches B's agent.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-101
+
+When the Broker part of a target address contains no `#` and is the alias of one of this Broker and its peers and the fingerprint prefix of another, the send MUST fail, state that the Broker part is ambiguous and list the alias and fingerprint of each such Broker, delivering to none, whether or not their agents match the name part.
+
+- **Acceptance**: A is paired with B, whose alias is `cafe1234ab56`, and C, whose fingerprint begins `cafe1234ab56`; only C has an agent `api-worker`. A send from A to `api-worker@cafe1234ab56` fails with an error listing B's and C's aliases and fingerprints, and C's agent does not receive it; a send to `api-worker@x#cafe1234ab56` and one with C's first 13 digits each reach C's agent.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released.
@@ -785,5 +857,5 @@ A message body exists in a Broker's memory only during delivery; neither the Bro
 - A peer can learn that this Broker is offline only through `broker_offline`; link status, the directory and the result of `list_brokers` do not reflect going offline.
 - Send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn ends as `remove` when the turn ends and does not become a user record, so the queue cap can only be observed by queue depth. There are these consequences:
   - All messages written into the same session by its MCP adapter, regardless of which agent they come from, belong to the same sender on the receiving side and share one budget.
-  - When the same agent sends two identical messages in a row to the same session within 30 seconds, the latter is dropped by the receiver while the send has already returned success. Different signatures make different content, so different agents do not cause each other's messages to be dropped this way.
+  - When the same agent sends two identical messages in a row to the same session within 30 seconds, the latter is dropped by the receiver while the send has already returned success. Different sender fields make different content, so different agents do not cause each other's messages to be dropped this way.
   - Claude Code's built-in message loop detection does not apply to this system's messages, and only the rate limiting above constrains messages that go back and forth between agents.

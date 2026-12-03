@@ -40,7 +40,7 @@ The command-line client MUST be provided as the command tree `peers chat` of the
 
 While `peers chat` runs a chat session, it MUST register that session as one agent, under the session's name, with the Broker on the user's own host.
 
-- **Acceptance**: Create a chat session named `alice` with `peers chat new alice` and, in the running program, join `t1`: an agent in `t1` lists exactly one new agent, `alice@<alias>`, where `<alias>` is the [alias](../../glossary.md) that agent's Broker uses for the Broker on the client's host.
+- **Acceptance**: Create a chat session named `alice` with `peers chat new alice` and, in the running program, join `t1`: an agent in `t1` lists exactly one new agent, with the [display address](../../glossary.md) `alice@<alias>`, where `<alias>` is the [alias](../../glossary.md) the Broker on the client's host reports for itself, and a [unique address](../../glossary.md) ending in that Broker's [fingerprint prefix](../../glossary.md).
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -64,15 +64,15 @@ The command-line client MUST let the user list the agents visible to the client'
 
 The command-line client MUST let the user send a message to an agent address, with the same results as a send by any agent.
 
-- **Acceptance**: A send to a visible agent reports success, and the target receives the message signed with the client's agent address. A send to an agent that shares no topic with the client's agent fails and the message is not delivered (`REQ-agent-messaging-014`).
+- **Acceptance**: A send to a visible agent by its display address, and another by its unique address, each report success, and the target receives each message with the client's [sender field](../../glossary.md) (`REQ-agent-messaging-022`). A send to an agent that shares no topic with the client's agent fails and the message is not delivered (`REQ-agent-messaging-014`).
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
 ### REQ-human-channel-006
 
-While `peers chat` runs a chat session, it MUST show each message that arrives for the session's agent, together with the sender's agent address.
+While `peers chat` runs a chat session, it MUST show each message that arrives for the session's agent, together with its sender field.
 
-- **Acceptance**: An agent on a peer sends to the agent of a running chat session: the running `peers chat` shows the message and the sender's agent address, and the sender's call returns success. A send from the running program to the shown address reaches the sender.
+- **Acceptance**: An agent on a peer sends to the agent of a running chat session: the running `peers chat` shows the message and its sender field, and the sender's call returns success. A send from the running program to the shown sender field reaches the sender.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -126,9 +126,9 @@ The command-line client MUST reach other Brokers only through the local interfac
 
 ### REQ-human-channel-016
 
-A resumed chat session MUST register the same agent as before: the same name, disambiguator and agent address.
+A resumed chat session MUST register the same agent as before: the same name, disambiguator, display address and unique address.
 
-- **Acceptance**: Another agent named `alice` of the same account runs on the client's host throughout, so that the agent address of the chat session `alice` carries a disambiguator. An agent on a peer that shares a topic with the chat session lists its agent address. End `peers chat` and resume `alice`: the agent on the peer lists the same agent address, disambiguator included, and a send from it to that address is shown by the resumed program.
+- **Acceptance**: Another agent named `alice` of the same account runs on the client's host throughout, so that the display address of the chat session `alice` carries a disambiguator. An agent on a peer that shares a topic with the chat session lists its display address and unique address. End `peers chat` and resume `alice`: the agent on the peer lists the same display address, disambiguator included, and the same unique address, and a send from it to that unique address is shown by the resumed program.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -240,7 +240,7 @@ Creating a chat session under, or renaming one to, a name that another chat sess
 
 Chat sessions of different accounts on one host MUST be able to have the same name; their agents are told apart by [name ownership](../../glossary.md) (`REQ-agent-messaging-075`).
 
-- **Acceptance**: On a host whose Broker is a system Broker, account U and then account V each create a chat session named `alice` and, in the running program, join `t1`: both succeed. An agent in `t1` lists two addresses for the name `alice`, and the one of V's chat session carries the 12-character disambiguator.
+- **Acceptance**: On a host whose Broker is a system Broker, account U and then account V each create a chat session named `alice` and, in the running program, join `t1`: both succeed. An agent in `t1` lists two agents named `alice`, and the display address of V's chat session carries the 12-character disambiguator.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 

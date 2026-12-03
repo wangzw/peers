@@ -6,7 +6,7 @@ The user on host A and the user on host B, each working in the same project repo
 
 ## Precondition
 
-- Host A's [Broker](../../glossary.md) and host B's Broker are paired and connected. Both Brokers run as system Brokers with the default configuration, have no alias configured and no local alias set; the system hostnames of the two hosts are `hostA` and `hostB`, so A calls B's Broker by the alias `hostB` and B calls A's Broker by the alias `hostA`.
+- Host A's [Broker](../../glossary.md) and host B's Broker are paired and connected. Both Brokers run as system Brokers with the default configuration and have no alias configured; the system hostnames of the two hosts are `hostA` and `hostB`, so each Broker shows the other under the other's own alias, `hostA` and `hostB`.
 - Both hosts have a workspace containing the project repository, and the `origin` remotes of the two workspaces point to the same repository, possibly spelled differently.
 - The project configuration file declares no topic and does not turn off auto-join.
 
@@ -14,16 +14,16 @@ The user on host A and the user on host B, each working in the same project repo
 
 1. A's user starts a session with this system's tools enabled in the workspace, named `api-worker`.
 2. B's user starts a session with this system's tools enabled in the workspace, named `frontend`.
-3. A's user asks the agent to list the visible agents, and sees `frontend@hostB` and the shared topic, named after the repository address.
+3. A's user asks the agent to list the visible agents, and sees `frontend@hostB`, its unique address and the shared topic, named after the repository address.
 4. A's user asks the agent to send a message to `frontend@hostB` saying that an interface has changed.
 5. A's user sees the successful send result.
-6. B's user sees their idle session start processing a message signed by `api-worker@hostA` on its own.
-7. After B's session finishes processing, it sends a reply to `api-worker@hostA`.
-8. A's user sees their session receive a message signed by `frontend@hostB`.
+6. B's user sees their idle session start processing a message whose sender is `api-worker@hostA#<A's fingerprint prefix>` on its own.
+7. After B's session finishes processing, it replies to the sender of that message.
+8. A's user sees their session receive a message whose sender is `frontend@hostB#<B's fingerprint prefix>`.
 
 ## Outcome
 
-The sessions on the two hosts see each other without any topic operation, and a message and its reply each entered the other's session, every message carrying the sender's agent address.
+The sessions on the two hosts see each other without any topic operation, and a message and its reply each entered the other's session, every message carrying the sender's sender field.
 
 ## Alternate Paths
 
@@ -45,6 +45,8 @@ The sessions on the two hosts see each other without any topic operation, and a 
 - `REQ-agent-messaging-022`
 - `REQ-agent-messaging-024`
 - `REQ-agent-messaging-025`
+- `REQ-agent-messaging-093`
+- `REQ-agent-messaging-097`
 - `REQ-topics-001`
 - `REQ-topics-005`
 - `REQ-topics-007`
@@ -56,4 +58,4 @@ The sessions on the two hosts see each other without any topic operation, and a 
 
 `test/e2e/journey_collaborate_test.go` `TestJourneyCollaborateInTopic`
 
-Among the alternate paths above, "B's session's inbound policy is to wait for user approval" is not covered by this journey's end-to-end test; it depends on a real Claude Code session, and the related verification awaits user approval.
+Among the alternate paths above, "B's session's inbound policy is to wait for user approval" is not covered by this journey's end-to-end test; it depends on a real Claude Code session, and the related verification awaits user approval. The unique address in step 3 and the sender field in steps 6 and 8 are not covered by this journey's end-to-end test.
