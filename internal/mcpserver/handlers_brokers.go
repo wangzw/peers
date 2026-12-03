@@ -18,9 +18,10 @@ const (
 	textNoPeerBroker     = "list_brokers shows the paired Brokers."
 )
 
-// connectBrokerRPCTimeout must exceed the Broker's dial, pairing handshake and
-// Hello deadlines together, so the Broker reaches its own deadline first.
-const connectBrokerRPCTimeout = 30 * time.Second
+// connectBrokerRPCTimeout must exceed the Broker's relay wait and its dial,
+// pairing handshake and Hello deadlines together, so the Broker reaches its own
+// deadline first.
+const connectBrokerRPCTimeout = 50 * time.Second
 
 // ListBrokers lists the Brokers this Broker knows and works before the session
 // is registered.

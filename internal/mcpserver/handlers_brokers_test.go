@@ -312,6 +312,40 @@ func TestConnectBrokerErrors(t *testing.T) {
 	}
 }
 
+// TestConnectBrokerDeadline checks that connect_broker bounds its Broker call by
+// 50 seconds when no timeout seam is set.
+func TestConnectBrokerDeadline(t *testing.T) {
+	type observation struct {
+		left time.Duration
+		set  bool
+	}
+	seen := make(chan observation, 1)
+	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		Connect: func(ctx context.Context, _ *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			deadline, set := ctx.Deadline()
+			seen <- observation{left: time.Until(deadline), set: set}
+			return &localpb.ConnectResponse{}, nil
+		},
+	})
+
+	if _, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Address: "host:17443", Key: "k"}); err != nil {
+		t.Fatalf("ConnectBroker: %v", err)
+	}
+
+	var got observation
+	select {
+	case got = <-seen:
+	case <-time.After(eventTimeout):
+		t.Fatal("the Connect call did not reach the Broker")
+	}
+	if !got.set {
+		t.Fatal("the Connect call carries no deadline")
+	}
+	if got.left > 50*time.Second || got.left < 49*time.Second {
+		t.Errorf("the Connect deadline is %s away when the Broker receives the call, want between 49s and 50s", got.left)
+	}
+}
+
 // TestConnectBrokerManagementAgentID checks that the management calls carry the
 // registered agent id for the audit log.
 func TestConnectBrokerManagementAgentID(t *testing.T) {

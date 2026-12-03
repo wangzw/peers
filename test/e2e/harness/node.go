@@ -44,7 +44,7 @@ const sessionCallBound = 60 * time.Second
 const (
 	handlerRPCTimeoutMirror       = 10 * time.Second
 	sendMessageRPCTimeoutMirror   = 30 * time.Second
-	connectBrokerRPCTimeoutMirror = 30 * time.Second
+	connectBrokerRPCTimeoutMirror = 50 * time.Second
 	topicRPCTimeoutMirror         = 10 * time.Second
 	updateHintTimeoutMirror       = 3 * time.Second
 )

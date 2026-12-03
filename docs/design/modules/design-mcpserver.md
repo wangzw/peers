@@ -307,5 +307,5 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Tool call forwarding and error text | Implemented | `internal/mcpserver/handlers_messaging.go`, `handlers_topics.go`, `handlers_brokers.go`, `handlers_config.go`; `internal/mcpserver/errtext.go` `rpcError`, `codeName` |
 | Relay fields of `list_brokers` | Not implemented | — |
 | Update hint | Partially implemented | `internal/mcpserver/updatehint.go` `updateHint`, `middleware`, `hintText`; `internal/mcpserver/update_status.go` `queryUpdateStatus`, `brokerUpdateStatus`; `internal/mcpserver/loop.go` `loopOnce` |
-| Tool call timeouts | Partially implemented | `internal/mcpserver/state.go` `withRPCTimeout`, `handlerRPCTimeout`; `internal/mcpserver/handlers_messaging.go` `sendMessageRPCTimeout` |
+| Tool call timeouts | Partially implemented | `internal/mcpserver/state.go` `withRPCTimeout`, `handlerRPCTimeout`; `internal/mcpserver/handlers_messaging.go` `sendMessageRPCTimeout`; `internal/mcpserver/handlers_brokers.go` `connectBrokerRPCTimeout` |
 | `set_broker_online` | Implemented | `internal/mcpserver/handlers_config.go` `SetBrokerOnline`; `internal/mcpserver/tools.go` `SetBrokerOnlineIn`, `SetBrokerOnlineOut` |
