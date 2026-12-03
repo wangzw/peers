@@ -92,8 +92,8 @@ For a user-level installation, when the account running `peers update` has no wr
 When the new binary does not provide a post-update step, `peers update` MUST treat it as needing no post-update step and complete the update.
 
 - **Acceptance**: With the Broker service and the relay service running, update to a new version that implements no post-update step: the update succeeds and both services run the new version.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate010_UpdateWithoutPostUpdateStep`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/update_post_install_test.go` `TestREQUpdate010_UpdateWithoutPostUpdateStep`, `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateWithoutPostUpdateStep`
 
 ### REQ-update-011
 
@@ -124,15 +124,15 @@ When a new version is available, a user viewing the relay service's status in th
 `peers update` MUST restart with the new version the relay service of the level it updates and, at system level, the Broker service, each if it is running when the update starts.
 
 - **Acceptance**: At user level, with the Broker service and the relay service running, run `peers update` and confirm: when the command finishes, the relay service runs the new version under a new process id. At system level, run as root, with the Broker service and the relay service running, run `peers update` and confirm: when the command finishes, `peers --version` prints the new version and both services run the new version under new process ids. At a level with only the relay service installed and running, the update leaves the relay service running the new version.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate014_SystemUpdateRestartsBrokerService`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate014_SystemUpdateRestartsBrokerService`, `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateRestartsRunningServices`
 
 ### REQ-update-019
 
 `peers service status` MUST show the version of peers that the selected peers service is running.
 
 - **Acceptance**: On a host with both the Broker service and the relay service installed and no newer official release, run `peers service status` without and with the parameter that selects the relay service: each output contains the version `peers --version` prints. With a newer official release available, both outputs still contain that version. In the setup of `REQ-update-031`, after root updates the system level, `peers service status` run by account U, which acts on U's user Broker (`REQ-broker-config-099`), shows the old version while `peers --version` prints the new one.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-update-019` (the Broker half, no newer release: the version line holds `peers --version`), `test/e2e/system/update_test.go` `TestREQUpdate002_StatusShowsAvailableVersion` (the version line with a newer release available), `test/e2e/system/relay_service_control_test.go` `TestRelayServiceStatus/REQ-update-019` (the relay half), `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateOtherLevelUntouched` (the `REQ-update-031` setup)
 
 ### REQ-update-026
@@ -148,32 +148,32 @@ An update through `peers update` MUST NOT change the MCP server registration of 
 `peers update` MUST update a system-level installation only when run as root; run as any other account, it MUST fail before sending any download request and state that it must be run as root (with sudo).
 
 - **Acceptance**: On a host with only a system-level installation and its Broker service and relay service running, an account that is not root but belongs to the Broker's admin group and has write permission on the Broker's configuration file runs `peers update`: the command fails, the test release server receives no download request, the output states that root (sudo) is needed, and the binary with its owner and permissions, each service's version and each service's process id are unchanged. Run with sudo, the update succeeds and both services run the new version.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate028_NonRootRefusedOnSystemInstallation`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate028_NonRootRefusedOnSystemInstallation`, `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateRootRequired`
 
 ### REQ-update-029
 
 The download, verification and replacement of the binary in an update MUST be performed by the process that runs `peers update`, not by a peers service.
 
 - **Acceptance**: At user level, and at system level run as root, with the Broker service and the relay service running, the test release server receives the release package and checksum requests only from the process running `peers update`, and neither service process sends it any request other than the version check (`REQ-update-001`, `REQ-update-012`). With every peers service of the level stopped, `peers update` replaces the binary the same way and `peers --version` then prints the new version.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate029_CommandDownloadsNotTheService`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate029_CommandDownloadsNotTheService`, `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateCommandDownloads`
 
 ### REQ-update-030
 
 `peers update` MUST NOT start a peers service of the level it updates that is stopped when the update starts.
 
 - **Acceptance**: At user level and at system level, with the Broker service running and the relay service stopped, after the update the Broker service runs the new version and the relay service is still stopped: the service manager reports it stopped and no relay process runs. The same with the Broker service stopped and the relay service running. With both stopped, the binary is replaced and neither service runs afterwards.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted`, `TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted` (macOS)
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted`, `TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted` (macOS), `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateRewritesDefinitionsUserLevel`, `TestRelayUpdateRewritesDefinitionsSystemLevel`
 
 ### REQ-update-031
 
 `peers update` MUST NOT stop, restart or modify any peers service at the level it does not update, also when that service runs the binary file that the update replaces.
 
 - **Acceptance**: On a host with a system-level Broker service and relay service running, account U has a user-level Broker service running whose service definition runs the system installation's binary file. Root runs `peers update` and confirms: U's user-level Broker service keeps its process id, its service definition is unchanged, and `peers service status` run by U shows the old version (`REQ-update-019`); after U restarts that service, it shows the new version. Separately, U updates a user-level installation of its own while both system-level services run: each system-level service keeps its process id, its service definition and the version it runs.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate031_OtherLevelUntouched`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate031_OtherLevelUntouched`, `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateOtherLevelUntouched`
 
 ### REQ-update-032
 
@@ -228,8 +228,8 @@ When the rollback of `REQ-update-011` itself fails, `peers update` MUST report b
 `peers update` run as root MUST update the system-level installation.
 
 - **Acceptance**: On a host with a system-level installation whose Broker service and relay service are running, an ordinary account A has a user-level installation whose Broker service is running. A runs `sudo peers update` and confirms: the system installation's binary prints the new version with `--version` and both system-level services run the new version; A's user-level binary still prints the old version and A's user-level Broker service keeps its process id (`REQ-update-031`).
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate031_OtherLevelUntouched`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate031_OtherLevelUntouched`, `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateOtherLevelUntouched`
 
 ### REQ-update-039
 
