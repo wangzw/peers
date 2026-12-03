@@ -40,6 +40,21 @@ func TestConfigSettingsDefaultsWhenNotLoaded(t *testing.T) {
 	}
 }
 
+// TestConfigSettingsHasRelayKeyDefaultsToConfig checks that without a hook
+// HasRelayKey answers config.HasRelayKey, which is false in this test binary
+// because the config is not loaded.
+func TestConfigSettingsHasRelayKeyDefaultsToConfig(t *testing.T) {
+	const relay = "relay.example:17443"
+	s := configSettings{}
+
+	if got, want := s.HasRelayKey(relay), config.HasRelayKey(relay); got != want {
+		t.Errorf("HasRelayKey(%q) without a hook = %v, want config.HasRelayKey = %v", relay, got, want)
+	}
+	if s.HasRelayKey(relay) {
+		t.Error("HasRelayKey() without a hook = true, want false before Load")
+	}
+}
+
 // TestConfigSettingsHasRelayKeyReachesHook checks that HasRelayKey forwards the
 // relay to its hook.
 func TestConfigSettingsHasRelayKeyReachesHook(t *testing.T) {

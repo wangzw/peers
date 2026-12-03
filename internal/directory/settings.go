@@ -100,7 +100,7 @@ func (s configSettings) HasRelayKey(relay string) bool {
 	if s.hasRelayKey != nil {
 		return s.hasRelayKey(relay)
 	}
-	return false
+	return config.HasRelayKey(relay)
 }
 
 func (s configSettings) Audit(e config.Event) {
