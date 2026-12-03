@@ -19,6 +19,7 @@ RUN apt-get update \
         libnss-extrausers \
         acl \
         sudo \
+        strace \
         curl \
  && rm -rf /var/lib/apt/lists/*
 

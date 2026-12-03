@@ -727,8 +727,8 @@ Two agents registered on one Broker under one account with the same name and dif
 A Broker MUST NOT read the session registry of any account.
 
 - **Acceptance**: On a system Broker serving two accounts and on a user Broker, trace every file the Broker process opens while Claude Code sessions of those accounts register, are renamed, turn busy and idle, and end. Each session's agent is listed under its session name, shows each status change and is removed after the session ends, and the trace contains no file under any account's session registry.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/session_registry_test.go` `TestREQAgentMessaging088_BrokerReadsNoSessionRegistry/system broker`; `test/e2e/system/session_registry_test.go` `TestREQAgentMessaging088_BrokerReadsNoSessionRegistry/user broker`
 
 ### REQ-agent-messaging-089
 
