@@ -318,9 +318,9 @@ Each record set to register has one goroutine running its registration loop, wit
 
 | Capability | Status | Code |
 |---|---|---|
-| Registration, keepalive and relay certificate verification | Not implemented | — |
-| Waits between registration attempts | Not implemented | — |
-| Stopping and resuming | Not implemented | — |
-| Relay states and details | Not implemented | — |
+| Registration, keepalive and relay certificate verification | Implemented | `internal/relayclient/leg.go`, `internal/relayclient/register.go` `Start`, `Reconfigure` |
+| Waits between registration attempts | Implemented | `internal/relayclient/wait.go` |
+| Stopping and resuming | Implemented | `internal/relayclient/client.go` `Reconfigure` |
+| Relay states and details | Implemented | `internal/relayclient/client.go` `States`, `AnyRegistered` |
 | Dialing through a relay | Not implemented | — |
 | Answering join offers | Not implemented | — |

@@ -157,6 +157,7 @@ func New(opts Options) (*Client, error) {
 		cancel:     cancel,
 		nextGen:    1,
 	}
+	c.startLoop = c.runRegistration
 	for _, e := range opts.Settings.Relays() {
 		c.records = append(c.records, c.newRecord(e))
 	}
