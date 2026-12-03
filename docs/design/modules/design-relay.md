@@ -155,7 +155,7 @@ func Run(ctx context.Context, opts Options) error
 type Options struct {
     Paths   Paths
     Version string       // the version of peers this binary is
-    Logger  *slog.Logger // the run log, as the Broker's
+    Logger  *slog.Logger // the run log, as the Broker's; nil: the run log on standard error through internal/runlog
 }
 
 // PathsFor returns the files of the relay service at the level the effective
@@ -524,7 +524,7 @@ A changed configuration file is validated whole. An invalid one is not adopted a
 
 ### Starting and Stopping
 
-`Run` loads and validates the configuration file, loads the certificate and key, takes an exclusive `flock` on the lock file (a second relay at the same level fails, naming the file), loads the users and keys file, binds the listen address, writes the status record, and then starts the watchers, the version check and accepting. Any failure before accepting returns an error and leaves no listener (`REQ-relay-060`); before returning, `Run` writes one Error run log record `startup_failed` whose `error` field names the cause, the same record the Broker writes, which the installation and start commands read when the relay does not become ready ([service](design-service.md)). When the context ends, the relay stops accepting, closes every leg and relayed connection with `close_reason=relay_stopping`, removes the status record and returns. `Run` returns nil once every leg is closed and every goroutine it started has ended; a nil `Logger` writes the run log to standard error, gated by `log.level`. Every relay registration and relayed connection on the relay ends with it; Brokers register again and re-establish their links on their own.
+`Run` loads and validates the configuration file, loads the certificate and key, takes an exclusive `flock` on the lock file (a second relay at the same level fails, naming the file), loads the users and keys file, binds the listen address, writes the status record, and then starts the watchers, the version check and accepting. Any failure before accepting returns an error and leaves no listener (`REQ-relay-060`); before returning, `Run` writes one Error run log record `startup_failed` whose `error` field names the cause, the same record the Broker writes, which the installation and start commands read when the relay does not become ready ([service](design-service.md)). When the context ends, the relay stops accepting, closes every leg and relayed connection with `close_reason=relay_stopping`, removes the status record and returns. `Run` returns nil once every leg is closed and every goroutine it started has ended; a nil `Logger` writes the run log to standard error through `internal/runlog`, gated by `log.level`. Every relay registration and relayed connection on the relay ends with it; Brokers register again and re-establish their links on their own.
 
 The version check runs `internal/update`'s `Checker` with `update.check` and `update.check_interval`. Its result fills `available_version` in the status record; a failed check is logged and changes nothing else (`REQ-update-032`).
 

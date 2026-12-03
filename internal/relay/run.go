@@ -20,8 +20,8 @@ type Options struct {
 	Paths Paths
 	// Version is the version of peers this binary is.
 	Version string
-	// Logger is the run log. A nil Logger writes the run log to standard error,
-	// gated by the configuration's log.level.
+	// Logger is the run log, as the Broker's. A nil Logger writes the run log
+	// to standard error through runlog, gated by the configuration's log.level.
 	Logger *slog.Logger
 
 	// onListen and onServer, when set by a package test, receive the bound
