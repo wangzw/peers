@@ -1,6 +1,23 @@
 package directory
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/wangzw/peers/internal/config"
+)
+
+// cardOverCapError reports a validly signed card whose advertised address list
+// holds more than config.MaxDirectAdvertised direct items. It carries the
+// publisher so the audit event can name the publisher rather than the link peer
+// that passed the card on.
+type cardOverCapError struct {
+	publisher Fingerprint
+}
+
+func (e *cardOverCapError) Error() string {
+	return fmt.Sprintf("card advertised address list exceeds %d direct items", config.MaxDirectAdvertised)
+}
 
 // Sentinel errors. Callers match them with errors.Is.
 var (

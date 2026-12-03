@@ -359,7 +359,7 @@ func TestParseKeepsUnknownFields(t *testing.T) {
 }
 
 // TestKnownAddrsSkipsUnknownKinds checks that knownAddrs skips address items of
-// an unknown kind and honors the limit.
+// an unknown kind.
 func TestKnownAddrsSkipsUnknownKinds(t *testing.T) {
 	card := &directorypb.BrokerCard{Addresses: []*directorypb.AdvertisedAddress{
 		{Kind: "relay", Addr: "relay.example:17443"},
@@ -367,7 +367,7 @@ func TestKnownAddrsSkipsUnknownKinds(t *testing.T) {
 		{Kind: "direct", Addr: "198.51.100.5:17443"},
 	}}
 
-	got := knownAddrs(card, 8)
+	got := knownAddrs(card)
 	want := []config.AdvertisedAddr{
 		{Kind: "direct", Addr: "198.51.100.4:17443"},
 		{Kind: "direct", Addr: "198.51.100.5:17443"},
@@ -376,11 +376,7 @@ func TestKnownAddrsSkipsUnknownKinds(t *testing.T) {
 		t.Fatalf("knownAddrs = %v, want %v", got, want)
 	}
 
-	if got := knownAddrs(card, 1); !reflect.DeepEqual(got, want[:1]) {
-		t.Errorf("knownAddrs with max 1 = %v, want %v", got, want[:1])
-	}
-
-	if got := knownAddrs(nil, 8); got != nil {
+	if got := knownAddrs(nil); got != nil {
 		t.Errorf("knownAddrs(nil) = %v, want nil", got)
 	}
 }

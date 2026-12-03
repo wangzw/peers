@@ -17,7 +17,7 @@ import (
 // from a link. Callbacks run in registration order outside the directory lock,
 // and different links may call concurrently, so a callback must be safe for
 // concurrent use and must not block for long. The addresses are the recognized
-// direct entries, at most eight, in card order.
+// direct entries in card order.
 func (d *Directory) OnCard(f func(fp Fingerprint, addresses []config.AdvertisedAddr)) {
 	if f == nil {
 		return
@@ -199,6 +199,24 @@ type cardEvent struct {
 	addrs []config.AdvertisedAddr
 }
 
+const cardInvalidDetail = "card advertised address list exceeds 8 direct or 4 relay items"
+
+func (d *Directory) auditInvalidCards(publishers []Fingerprint) {
+	if len(publishers) == 0 {
+		return
+	}
+	now := d.now()
+	for _, publisher := range publishers {
+		d.settings.Audit(config.Event{
+			Time:     now,
+			Event:    config.EventCardInvalid,
+			Peer:     &config.PeerRef{Fingerprint: [32]byte(publisher)},
+			Detail:   cardInvalidDetail,
+			MergeKey: "publisher:" + publisher.String(),
+		})
+	}
+}
+
 // acceptBatch parses the records outside d.mu, then accepts and accounts for
 // them under one write lock.
 func (d *Directory) acceptBatch(peer Fingerprint, recs []*directorypb.Record) {
@@ -207,10 +225,15 @@ func (d *Directory) acceptBatch(peer Fingerprint, recs []*directorypb.Record) {
 	}
 
 	parsed := make([]*storedRecord, 0, len(recs))
+	var invalidCards []Fingerprint
 	for _, wire := range recs {
 		r, err := parseRecord(wire)
 		if err != nil {
+			var capErr *cardOverCapError
 			switch {
+			case errors.As(err, &capErr):
+				invalidCards = append(invalidCards, capErr.publisher)
+				d.log.Warn("dropped a card over the address cap", "publisher", capErr.publisher.String())
 			case errors.Is(err, errRecordTooLarge):
 				d.log.Warn("dropped an oversized record", "peer", peer.String(),
 					"reason", "record_too_large", "limit", maxRecordRaw)
@@ -224,6 +247,7 @@ func (d *Directory) acceptBatch(peer Fingerprint, recs []*directorypb.Record) {
 		r.source = peer
 		parsed = append(parsed, r)
 	}
+	d.auditInvalidCards(invalidCards)
 	if len(parsed) == 0 {
 		return
 	}
@@ -259,7 +283,7 @@ func (d *Directory) acceptBatch(peer Fingerprint, recs []*directorypb.Record) {
 			if r.id.publisher == d.st.self {
 				ownIDs = append(ownIDs, r.id)
 			} else if card := r.body.GetBrokerCard(); card != nil {
-				cards = append(cards, cardEvent{fp: r.id.publisher, addrs: knownAddrs(card, 8)})
+				cards = append(cards, cardEvent{fp: r.id.publisher, addrs: knownAddrs(card)})
 			}
 		case outcomeQuotaTotal:
 			dropped++

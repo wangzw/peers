@@ -68,8 +68,8 @@ func TestValidDirectAddr(t *testing.T) {
 }
 
 // TestKnownAddrsSkipsMalformedDirectAddresses checks that knownAddrs skips
-// malformed direct addresses and counts only entries that pass the syntax check
-// against the limit.
+// malformed direct addresses and keeps every entry that passes the syntax
+// check.
 func TestKnownAddrsSkipsMalformedDirectAddresses(t *testing.T) {
 	card := &directorypb.BrokerCard{Addresses: []*directorypb.AdvertisedAddress{
 		{Kind: "direct", Addr: "\x1b198.51.100.5:17443"},
@@ -83,11 +83,7 @@ func TestKnownAddrsSkipsMalformedDirectAddresses(t *testing.T) {
 		{Kind: "direct", Addr: "198.51.100.4:17443"},
 		{Kind: "direct", Addr: "198.51.100.6:17443"},
 	}
-	if got := knownAddrs(card, 8); !reflect.DeepEqual(got, want) {
+	if got := knownAddrs(card); !reflect.DeepEqual(got, want) {
 		t.Fatalf("knownAddrs = %v, want %v", got, want)
-	}
-
-	if got := knownAddrs(card, 1); !reflect.DeepEqual(got, want[:1]) {
-		t.Errorf("knownAddrs with max 1 = %v, want %v", got, want[:1])
 	}
 }

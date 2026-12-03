@@ -73,6 +73,12 @@ func parseRecord(r *directorypb.Record) (*storedRecord, error) {
 		return nil, errBadSignature
 	}
 
+	if card, ok := body.Payload.(*directorypb.RecordBody_BrokerCard); ok {
+		if countDirectAddrs(card.BrokerCard) > config.MaxDirectAdvertised {
+			return nil, &cardOverCapError{publisher: fp}
+		}
+	}
+
 	kind := body.GetKind()
 	if kind == directorypb.RecordKind_RECORD_KIND_UNSPECIFIED {
 		return nil, errMalformed
@@ -134,19 +140,26 @@ func validCardAlias(s string) bool {
 	return true
 }
 
-func knownAddrs(card *directorypb.BrokerCard, max int) []config.AdvertisedAddr {
-	if card == nil || max <= 0 {
+func countDirectAddrs(card *directorypb.BrokerCard) int {
+	n := 0
+	for _, a := range card.GetAddresses() {
+		if a.GetKind() == config.AdvertisedKindDirect {
+			n++
+		}
+	}
+	return n
+}
+
+func knownAddrs(card *directorypb.BrokerCard) []config.AdvertisedAddr {
+	if card == nil {
 		return nil
 	}
 	var addrs []config.AdvertisedAddr
 	for _, a := range card.GetAddresses() {
-		if a.GetKind() != "direct" || !validDirectAddr(a.GetAddr()) {
+		if a.GetKind() != config.AdvertisedKindDirect || !validDirectAddr(a.GetAddr()) {
 			continue
 		}
 		addrs = append(addrs, config.AdvertisedAddr{Kind: a.GetKind(), Addr: a.GetAddr()})
-		if len(addrs) == max {
-			break
-		}
 	}
 	return addrs
 }

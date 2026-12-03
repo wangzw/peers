@@ -9,10 +9,6 @@ import (
 	"github.com/wangzw/peers/internal/pairing"
 )
 
-// viewCardAddressMax is the advertised-address count a card contributes to the
-// views; extra entries are still accepted and forwarded but not listed.
-const viewCardAddressMax = 8
-
 type viewCardRecord struct {
 	publisher Fingerprint
 	alias     string
@@ -241,7 +237,7 @@ func (d *Directory) viewCards(now time.Time) []viewCardRecord {
 		out = append(out, viewCardRecord{
 			publisher: r.id.publisher,
 			alias:     card.GetAlias(),
-			addresses: knownAddrs(card, viewCardAddressMax),
+			addresses: knownAddrs(card),
 		})
 	}
 	return out
