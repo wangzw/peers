@@ -159,7 +159,7 @@ func TestJourneyPairBrokers(t *testing.T) {
 	pairCheckOraclePeer(t, hostA, "hostB.peer", localpb.PeerRole_PEER_ROLE_ACCEPTOR)
 	pairCheckOraclePeer(t, hostB, "hostA.peer", localpb.PeerRole_PEER_ROLE_DIALER)
 
-	t.Run("alias conflict needs local alias", func(t *testing.T) {
+	t.Run("repeated alias pairs without further input", func(t *testing.T) {
 		flat := harness.Up(t, harness.TopoFlat(3))
 		hostA := flat.Node("hostA")
 		hostB := flat.Node("hostB")
@@ -183,20 +183,25 @@ func TestJourneyPairBrokers(t *testing.T) {
 		pairWaitOraclePeer(t, hostA, "macbook", localpb.PeerRole_PEER_ROLE_ACCEPTOR, harness.EventTimeout)
 
 		keyC := pairCreateKey(t, opC)
-		r := opA.Call(t, "connect_broker", map[string]any{"address": keyC.Addresses[0], "key": keyC.Key})
-		r.MustCode(t, "needs_local_alias")
-		if !r.HasPrefix("Not connected") {
-			t.Fatalf("the alias-conflict error %q does not start with Not connected", r.Text)
+		out := pairConnect(t, opA, keyC.Addresses[0], keyC.Key)
+		if out.Alias != "macbook" {
+			t.Fatalf("connect_broker alias = %q, want the peer's own alias macbook", out.Alias)
 		}
-		if got := pairOracleBrokerCount(t, hostA); got != 1 {
-			t.Fatalf("hostA knows %d Brokers after the failed attempt, want only hostB", got)
-		}
-		if got := pairOracleBrokerCount(t, hostC); got != 0 {
-			t.Fatalf("hostC knows %d Brokers after the failed attempt, want none", got)
-		}
-
-		pairConnectWithAlias(t, opA, keyC.Addresses[0], keyC.Key, "macbook-2", "macbook-2")
-		pairWaitOraclePeer(t, hostA, "macbook-2", localpb.PeerRole_PEER_ROLE_DIALER, harness.EventTimeout)
+		harness.Eventually(t, harness.EventTimeout, "hostA lists both peers as macbook", func() (bool, string) {
+			if got := pairOracleBrokerCount(t, hostA); got != 2 {
+				return false, fmt.Sprintf("hostA knows %d Brokers", got)
+			}
+			resp, detail := hostA.Oracle().ListBrokers(t)
+			if detail != nil {
+				return false, detail.GetMessage()
+			}
+			for _, broker := range resp.GetBrokers() {
+				if broker.GetAlias() != "macbook" || broker.GetStatus() != localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
+					return false, fmt.Sprintf("broker %x is %s", broker.GetFingerprint(), broker.GetAlias())
+				}
+			}
+			return true, ""
+		})
 
 		sa := pairSession(t, hostA, "a1", wsA)
 		defer sa.End(t)
@@ -208,9 +213,8 @@ func TestJourneyPairBrokers(t *testing.T) {
 		pairJoin(t, sb, "t")
 		pairJoin(t, sc, "t")
 
-		// Both peers report macbook, so C is displayed under the alias it
-		// reports even though A paired with it under the local alias
-		// macbook-2; the unique addresses tell the two agents apart.
+		// Both peers report macbook, so their agents share the display
+		// alias; the unique addresses tell the two agents apart.
 		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "a1 sees b1 and c1 under the shared alias macbook", func(deadline time.Time) (bool, string) {
 			out, state := pairListAgentsPoll(t, deadline, sa)
 			if state != "" {
@@ -366,23 +370,11 @@ func pairCreateKey(t *testing.T, session *harness.Session) mcpserver.CreatePairi
 
 func pairConnect(t *testing.T, session *harness.Session, address, key string) mcpserver.ConnectBrokerOut {
 	t.Helper()
-	return pairConnectWithAlias(t, session, address, key, "", "")
-}
-
-func pairConnectWithAlias(t *testing.T, session *harness.Session, address, key, localAlias, wantAlias string) mcpserver.ConnectBrokerOut {
-	t.Helper()
-	args := map[string]any{"address": address, "key": key}
-	if localAlias != "" {
-		args["local_alias"] = localAlias
-	}
-	r := session.Call(t, "connect_broker", args)
+	r := session.Call(t, "connect_broker", map[string]any{"address": address, "key": key})
 	r.MustOK(t)
 	out, err := harness.Decode[mcpserver.ConnectBrokerOut](string(r.Structured))
 	if err != nil {
 		t.Fatalf("decoding connect_broker: %v", err)
-	}
-	if wantAlias != "" && out.Alias != wantAlias {
-		t.Fatalf("connect_broker alias = %q, want %q", out.Alias, wantAlias)
 	}
 	return out
 }

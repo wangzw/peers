@@ -199,7 +199,7 @@ func TestUserServiceRestoresLinkAfterRelogin(t *testing.T) {
 	})
 
 	key := createSystemPairingKey(t)
-	alias := connectUserBroker(t, userSocket, "127.0.0.1:"+reloginPeerPort, key, "system")
+	alias := connectUserBroker(t, userSocket, "127.0.0.1:"+reloginPeerPort, key)
 	waitForLink(t, userSocket, alias, reloginRecoveryBound)
 
 	domain := userDomain(t)
@@ -397,7 +397,7 @@ func createSystemPairingKey(t *testing.T) string {
 	return key
 }
 
-func connectUserBroker(t *testing.T, socket, address, key, localAlias string) string {
+func connectUserBroker(t *testing.T, socket, address, key string) string {
 	t.Helper()
 	oracle, err := node.DialOracle(socket)
 	if err != nil {
@@ -407,7 +407,7 @@ func connectUserBroker(t *testing.T, socket, address, key, localAlias string) st
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	resp, err := oracle.Connect(ctx, address, key, localAlias)
+	resp, err := oracle.Connect(ctx, address, key)
 	if err != nil {
 		t.Fatalf("pairing with %s: %v", address, err)
 	}

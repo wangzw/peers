@@ -677,7 +677,7 @@ func handleCommand(line []byte, p *pairing.Pairing, l *link.Link, settings *adve
 	case "pair":
 		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 		defer cancel()
-		peer, _, err := p.Connect(ctx, cmd.Address, cmd.Key, "")
+		peer, _, err := p.Connect(ctx, cmd.Address, cmd.Key)
 		if err != nil {
 			e.emit(errorEvent{Event: "error", Message: err.Error()})
 			return

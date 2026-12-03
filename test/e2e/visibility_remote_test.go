@@ -57,7 +57,7 @@ func TestRemoteVisibility(t *testing.T) {
 	opA, opB := vrOperator(t, aNode), vrOperator(t, bNode)
 
 	key := vrCreateKey(t, opA)
-	vrConnect(t, opB, vrShownAddress(t, c, "hostA", key.Addresses), key.Key, "").MustOK(t)
+	vrConnect(t, opB, vrShownAddress(t, c, "hostA", key.Addresses), key.Key).MustOK(t)
 	vrWaitConnected(t, bNode, "hostA.peer", vrRelinkBound)
 	vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 
@@ -285,30 +285,6 @@ func TestRemoteVisibility(t *testing.T) {
 		frame := b1.WaitFrame(t, vrWaitBound)
 		if !senderFieldHas(t, frame.FromName, "a1@hostA.peer") {
 			t.Fatalf("the message is signed %q, want a1@hostA.peer and a fingerprint", frame.FromName)
-		}
-
-		c2 := harness.Up(t, harness.TopoNAT)
-		aNode2, bNode2 := c2.Node("hostA"), c2.Node("hostB")
-		vrStartBroker(t, aNode2, vrConfig())
-		vrStartBroker(t, bNode2, vrConfig())
-		opA2, opB2 := vrOperator(t, aNode2), vrOperator(t, bNode2)
-		a3 := vrStartSession(t, aNode2, "a1", vrTopic)
-		b3 := vrStartSession(t, bNode2, "b1", vrTopic)
-		defer a3.End(t)
-		defer b3.End(t)
-
-		key2 := vrCreateKey(t, opA2)
-		vrConnect(t, opB2, vrShownAddress(t, c2, "hostA", key2.Addresses), key2.Key, "alpha").MustOK(t)
-		vrWaitConnected(t, bNode2, "alpha", vrRelinkBound)
-		vrWaitConnected(t, aNode2, "hostB.peer", vrRelinkBound)
-		harness.Eventually(t, vrWaitBound, "a1 sees b1 in the second subproject", func() (bool, string) {
-			return vrSees(t, a3, "b1"), "a1 does not list b1"
-		})
-
-		a3.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer", "message": marker}).MustOK(t)
-		frame = b3.WaitFrame(t, vrWaitBound)
-		if !senderFieldHas(t, frame.FromName, "a1@hostA.peer") {
-			t.Fatalf("the message is signed %q, want the alias the peer reports", frame.FromName)
 		}
 	})
 
@@ -641,13 +617,9 @@ func vrCreateKey(t *testing.T, op *harness.Session) mcpserver.CreatePairingKeyOu
 	return out
 }
 
-func vrConnect(t *testing.T, op *harness.Session, address, key, localAlias string) harness.Result {
+func vrConnect(t *testing.T, op *harness.Session, address, key string) harness.Result {
 	t.Helper()
-	args := map[string]any{"address": address, "key": key}
-	if localAlias != "" {
-		args["local_alias"] = localAlias
-	}
-	return op.Call(t, "connect_broker", args)
+	return op.Call(t, "connect_broker", map[string]any{"address": address, "key": key})
 }
 
 func vrShownAddress(t *testing.T, c *harness.Cluster, node string, shown []string) string {

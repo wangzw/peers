@@ -64,8 +64,8 @@ func TestConfigToolsCluster(t *testing.T) {
 		address := pkShownAddress(t, c, "hostB", key.Addresses)
 
 		rejectedAt := time.Now().Add(-time.Second)
-		pkRejectReason(t, pkConnect(t, a1, address, "not-the-right-key", ""), bNode, aNode, rejectedAt, "key invalid")
-		pkConnect(t, a1, address, key.Key, "").MustOK(t)
+		pkRejectReason(t, pkConnect(t, a1, address, "not-the-right-key"), bNode, aNode, rejectedAt, "key invalid")
+		pkConnect(t, a1, address, key.Key).MustOK(t)
 		pkWaitConnected(t, aNode, "hostB.peer", ctcReconnectBound)
 		pkWaitConnected(t, bNode, "hostA.peer", ctcReconnectBound)
 
@@ -175,7 +175,7 @@ func TestConfigToolsCluster(t *testing.T) {
 
 		key := pkCreateKey(t, opB)
 		address := pkShownAddress(t, c, "hostB", key.Addresses)
-		pkConnect(t, a1, address, key.Key, "").MustOK(t)
+		pkConnect(t, a1, address, key.Key).MustOK(t)
 		pkWaitConnected(t, bNode, "hostA.peer", ctcReconnectBound)
 		pkWaitConnected(t, aNode, "hostB.peer", ctcReconnectBound)
 		srWaitRoster(t, a1, "a1", b1, "b1")
@@ -261,7 +261,7 @@ func TestConfigToolsCluster(t *testing.T) {
 		defer cOp.End(t)
 
 		addrA := pkAddr(c, "hostA")
-		pkConnect(t, bOp, addrA, ctcStaticKeyOne, "").MustOK(t)
+		pkConnect(t, bOp, addrA, ctcStaticKeyOne).MustOK(t)
 		pkWaitConnected(t, aNode, "hostB.peer", ctcReconnectBound)
 		pkWaitConnected(t, bNode, "hostA.peer", ctcReconnectBound)
 
@@ -302,7 +302,7 @@ func TestConfigToolsCluster(t *testing.T) {
 		})
 
 		rejectedAt := time.Now().Add(-time.Second)
-		pkRejectReason(t, pkConnect(t, cOp, addrA, ctcStaticKeyOne, ""), aNode, cNode, rejectedAt, "key invalid")
+		pkRejectReason(t, pkConnect(t, cOp, addrA, ctcStaticKeyOne), aNode, cNode, rejectedAt, "key invalid")
 		if bytes.Contains(pkPeersJSON(t, aNode), []byte(cFingerprint)) {
 			t.Fatalf("A's peers.json still contains C's fingerprint %s", cFingerprint)
 		}
@@ -330,34 +330,6 @@ func TestConfigToolsCluster(t *testing.T) {
 		}
 	})
 
-	t.Run("LocalAliasTooLong", func(t *testing.T) {
-		t.Parallel()
-		c := harness.Up(t, harness.TopoFlat(2))
-		aNode, bNode := c.Node("hostA"), c.Node("hostB")
-		pkStartBroker(t, aNode, pkConfig())
-		pkStartBroker(t, bNode, pkConfig())
-
-		aOp := pkOperator(t, aNode)
-		defer aOp.End(t)
-		bOp := pkOperator(t, bNode)
-		defer bOp.End(t)
-
-		key := pkCreateKey(t, bOp)
-		address := pkShownAddress(t, c, "hostB", key.Addresses)
-
-		r := pkConnect(t, aOp, address, key.Key, strings.Repeat("a", 25))
-		r.MustCode(t, "invalid_argument")
-		if !strings.Contains(r.Text, "longer than 24 characters") {
-			t.Fatalf("the refusal %q does not say the local alias is longer than 24 characters", r.Text)
-		}
-		if peers := pkPeers(t, aNode); len(peers) != 0 {
-			t.Fatalf("the rejected attempt left A with peers %v", pkAliases(peers))
-		}
-		if peers := pkPeers(t, bNode); len(peers) != 0 {
-			t.Fatalf("the rejected attempt left B with peers %v", pkAliases(peers))
-		}
-	})
-
 	t.Run("StaticKeyReadHasNoSecret", func(t *testing.T) {
 		t.Parallel()
 		c := harness.Up(t, harness.TopoFlat(2))
@@ -380,7 +352,7 @@ func TestConfigToolsCluster(t *testing.T) {
 		since := time.Now().Add(-time.Second)
 		bNode.WriteConfig(t, pkConfig(pkStaticKeyYAML(ctcStaticKeyTwo)))
 		pkWaitAuditConfigChange(t, bNode, "pairing.static_key", since)
-		pkConnect(t, aOp, pkAddr(c, "hostB"), ctcStaticKeyTwo, "").MustOK(t)
+		pkConnect(t, aOp, pkAddr(c, "hostB"), ctcStaticKeyTwo).MustOK(t)
 		pkWaitConnected(t, bNode, "hostA.peer", ctcReconnectBound)
 
 		if got := ctcGetConfigTool(t, bOp, "pairing.static_key"); got != "(set)" {
@@ -444,10 +416,10 @@ func TestConfigToolsCluster(t *testing.T) {
 		}
 
 		addrB := pkAddr(c, "hostB")
-		pkConnect(t, aOp, addrB, ctcStaticKeyOne, "").MustOK(t)
+		pkConnect(t, aOp, addrB, ctcStaticKeyOne).MustOK(t)
 		pkWaitConnected(t, bNode, "hostA.peer", ctcReconnectBound)
 		rejectedAt := time.Now().Add(-time.Second)
-		pkRejectReason(t, pkConnect(t, cOp, addrB, ctcStaticKeyTwo, ""), bNode, cNode, rejectedAt, "key invalid")
+		pkRejectReason(t, pkConnect(t, cOp, addrB, ctcStaticKeyTwo), bNode, cNode, rejectedAt, "key invalid")
 	})
 }
 

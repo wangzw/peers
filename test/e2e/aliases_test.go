@@ -26,14 +26,15 @@ const alRelinkBound = harness.FastReconnectMax + harness.FastDialTimeout + harne
 
 const alTopic = "t"
 
-// TestAliases covers fingerprint stability, the default and configured alias,
-// initiator and acceptor alias conflicts, and peer renames on a flat network.
+// TestAliases covers fingerprint stability, the default and configured alias, a
+// Broker whose own alias equals a peer's, and unpairing by alias or prefix on a
+// flat network.
 func TestAliases(t *testing.T) {
 	// The default alias takes the first dot-separated label, so the injected
 	// hostname carries a domain.
 	t.Setenv("HOSTA_NAME", "hostA.example.com")
 
-	c := harness.Up(t, harness.TopoFlat(3))
+	c := harness.Up(t, harness.TopoFlat(2))
 
 	// Rename the image's peer account to alice before any Broker starts; the
 	// host test process keeps its uid and home directory.
@@ -43,24 +44,22 @@ func TestAliases(t *testing.T) {
 	}
 
 	nodes := map[string]*harness.Node{}
-	for _, name := range []string{"hostA", "hostB", "hostC"} {
+	for _, name := range []string{"hostA", "hostB"} {
 		nodes[name] = c.Node(name)
 		alStartBroker(t, nodes[name], alConfig())
 	}
 	ops := map[string]*harness.Session{}
-	for _, name := range []string{"hostA", "hostB", "hostC"} {
+	for _, name := range []string{"hostA", "hostB"} {
 		ops[name] = alOperator(t, nodes[name])
 	}
-	xNode, yNode, zNode := nodes["hostA"], nodes["hostB"], nodes["hostC"]
-	opX, opY, opZ := ops["hostA"], ops["hostB"], ops["hostC"]
+	xNode, yNode := nodes["hostA"], nodes["hostB"]
+	opX, opY := ops["hostA"], ops["hostB"]
 
 	x1 := alSession(t, xNode, "x1")
 	y1 := alSession(t, yNode, "y1")
-	z1 := alSession(t, zNode, "z1")
 	defer func() {
 		x1.End(t)
 		y1.End(t)
-		z1.End(t)
 	}()
 
 	// X is the dialer: it pairs with Y, so changing X's own listener keeps X
@@ -136,293 +135,94 @@ func TestAliases(t *testing.T) {
 		}
 	})
 
-	t.Run("REQ-broker-pairing-004 initiator conflict", func(t *testing.T) {
-		alRestart(t, c, "hostA", alConfig(), opX, x1)
-		opX = alOperator(t, xNode)
-		x1 = alSession(t, xNode, "x1")
+	t.Run("REQ-broker-pairing-056 own alias equal to a peer", func(t *testing.T) {
+		alSetConfig(t, opX, "broker.alias", "hostB.peer")
+		if got := alConfigValue(t, opX, "broker.alias"); got != "hostB.peer" {
+			t.Fatalf("broker.alias = %q after set_config, want hostB.peer", got)
+		}
+		alWaitSelfSuffix(t, x1, "@hostB.peer", harness.ListAgentsWaitBound)
+		alWaitAgentSuffix(t, x1, "y1", "@hostB.peer", harness.ListAgentsWaitBound)
 
-		alRestart(t, c, "hostB", alConfig("broker:\n  alias: macbook\n"), opY, y1)
-		opY = alOperator(t, yNode)
-		y1 = alSession(t, yNode, "y1")
-		alRestart(t, c, "hostC", alConfig("broker:\n  alias: macbook\n"), opZ, z1)
-		opZ = alOperator(t, zNode)
-		z1 = alSession(t, zNode, "z1")
-
-		keyY := alCreateKey(t, opY)
-		alConnect(t, opX, alShownAddress(t, c, "hostB", keyY.Addresses), keyY.Key).MustOK(t)
-		alWaitConnected(t, xNode, "macbook", alRelinkBound)
-
-		keyZ := alCreateKey(t, opZ)
-		addrZ := alShownAddress(t, c, "hostC", keyZ.Addresses)
-		alConnect(t, opX, addrZ, keyZ.Key).MustCode(t, "needs_local_alias")
-		out := alDecodeConnect(t, alConnect(t, opX, addrZ, keyZ.Key, "macbook-2"))
-		if out.Alias != "macbook-2" {
-			t.Fatalf("alias = %q, want macbook-2", out.Alias)
-		}
-		alWaitConnected(t, xNode, "macbook-2", alRelinkBound)
-
-		// The local alias macbook-2 stays in the peer table, but both peers
-		// report macbook, so their agents share the display alias; each unique
-		// address locates one of them.
-		yAgent, zAgent := alWaitRemoteAgents(t, x1, "y1", "z1")
-		if !strings.HasSuffix(yAgent.Address, "@macbook") {
-			t.Fatalf("Y's session is %q, want it to end with @macbook", yAgent.Address)
-		}
-		if !strings.HasSuffix(zAgent.Address, "@macbook") {
-			t.Fatalf("Z's session is %q, want it to end with @macbook", zAgent.Address)
-		}
-		if !strings.HasSuffix(yAgent.UniqueAddress, "@"+alFingerprintPrefix(t, yNode)) {
-			t.Fatalf("Y's unique address is %q, want hostB's prefix", yAgent.UniqueAddress)
-		}
-		if !strings.HasSuffix(zAgent.UniqueAddress, "@"+alFingerprintPrefix(t, zNode)) {
-			t.Fatalf("Z's unique address is %q, want hostC's prefix", zAgent.UniqueAddress)
-		}
-		if yAgent.UniqueAddress == zAgent.UniqueAddress {
-			t.Fatalf("Y and Z share the unique address %q", yAgent.UniqueAddress)
-		}
-
-		x1.Call(t, "send_message", map[string]any{"to": yAgent.UniqueAddress, "message": "to-y"}).MustOK(t)
-		frame := y1.WaitFrame(t, alWaitBound)
-		if !strings.Contains(frame.Content, "to-y") {
-			t.Fatalf("Y received %q, want a message containing to-y", frame.Content)
-		}
-		if frames := z1.Fake().Frames(); len(frames) != 0 {
-			t.Fatalf("Z received %d frames addressed to Y", len(frames))
-		}
-
-		x1.Call(t, "send_message", map[string]any{"to": zAgent.UniqueAddress, "message": "to-z"}).MustOK(t)
-		frame = z1.WaitFrame(t, alWaitBound)
-		if !strings.Contains(frame.Content, "to-z") {
-			t.Fatalf("Z received %q, want a message containing to-z", frame.Content)
-		}
-		if frames := y1.Fake().Frames(); len(frames) != 1 {
-			t.Fatalf("Y has %d frames, want the single to-y message", len(frames))
+		// Set it back, then adopt the same value again by editing the file: no
+		// restart is needed.
+		alSetConfig(t, opX, "broker.alias", "x2")
+		xNode.WriteConfig(t, alConfig("broker:\n  alias: hostB.peer\n  listen: \":17444\"\n"))
+		alWaitSelfSuffix(t, x1, "@hostB.peer", harness.ListAgentsWaitBound)
+		alWaitAgentSuffix(t, x1, "y1", "@hostB.peer", harness.ListAgentsWaitBound)
+		if got := alConfigValue(t, opX, "broker.alias"); got != "hostB.peer" {
+			t.Fatalf("broker.alias = %q after the file edit, want hostB.peer", got)
 		}
 	})
 
-	t.Run("REQ-broker-pairing-024 acceptor conflict", func(t *testing.T) {
-		conflict := harness.Up(t, harness.TopoFlat(3))
-		aNode, yNode, zNode := conflict.Node("hostA"), conflict.Node("hostB"), conflict.Node("hostC")
-		alStartBroker(t, aNode, alConfig())
-		alStartBroker(t, yNode, alConfig("broker:\n  alias: macbook\n"))
-		alStartBroker(t, zNode, alConfig("broker:\n  alias: macbook\n"))
-		aOp, yOp, zOp := alOperator(t, aNode), alOperator(t, yNode), alOperator(t, zNode)
-
-		keyY := alCreateKey(t, yOp)
-		alConnect(t, aOp, alShownAddress(t, conflict, "hostB", keyY.Addresses), keyY.Key).MustOK(t)
-		alWaitConnected(t, aNode, "macbook", alRelinkBound)
-
-		keyZ := alCreateKey(t, aOp)
-		alConnect(t, zOp, alShownAddress(t, conflict, "hostA", keyZ.Addresses), keyZ.Key).MustOK(t)
-
-		harness.Eventually(t, alWaitBound, "A lists two peers under different aliases", func() (bool, string) {
-			peers := alPeers(t, aNode)
-			if len(peers) != 2 {
-				return false, fmt.Sprintf("A has %d peers", len(peers))
-			}
-			aliases := alPeerAliases(peers)
-			if aliases[0] == aliases[1] {
-				return false, fmt.Sprintf("both peers use the alias %q", aliases[0])
-			}
-			return true, ""
-		})
-		peers := alPeers(t, aNode)
-		byFingerprint := make(map[string]string, len(peers))
-		for _, peer := range peers {
-			byFingerprint[hex.EncodeToString(peer.GetFingerprint())] = peer.GetAlias()
-		}
-
-		yAlias, yOK := byFingerprint[alIdentityFingerprint(t, yNode)]
-		zAlias, zOK := byFingerprint[alIdentityFingerprint(t, zNode)]
-		if !yOK || !zOK {
-			t.Fatalf("A does not list both Y and Z: %v", byFingerprint)
-		}
-		if yAlias != "macbook" {
-			t.Fatalf("Y's alias is %q, want macbook", yAlias)
-		}
-		if !strings.HasPrefix(zAlias, "macbook-") || len(zAlias) < len("macbook-")+4 || !alHexSuffix(zAlias[len("macbook-"):]) {
-			t.Fatalf("Z's alias %q is not macbook-<4+ hex digits>", zAlias)
-		}
-	})
-
-	t.Run("REQ-broker-pairing-026 peer renames into conflict", func(t *testing.T) {
-		conflict := harness.Up(t, harness.TopoFlat(3))
-		aNode, bNode, cNode := conflict.Node("hostA"), conflict.Node("hostB"), conflict.Node("hostC")
+	t.Run("REQ-broker-pairing-057 unpair by alias or prefix", func(t *testing.T) {
+		pair := harness.Up(t, harness.TopoFlat(3))
+		aNode, bNode, cNode := pair.Node("hostA"), pair.Node("hostB"), pair.Node("hostC")
 		alStartBroker(t, aNode, alConfig())
 		alStartBroker(t, bNode, alConfig("broker:\n  alias: hostB\n"))
-		alStartBroker(t, cNode, alConfig("broker:\n  alias: hostC\n"))
+		alStartBroker(t, cNode, alConfig("broker:\n  alias: hostB\n"))
 		aOp, bOp, cOp := alOperator(t, aNode), alOperator(t, bNode), alOperator(t, cNode)
-
-		a1 := alSession(t, aNode, "a1")
-		b1 := alSession(t, bNode, "b1")
-		c1 := alSession(t, cNode, "c1")
 		defer func() {
-			a1.End(t)
-			b1.End(t)
-			c1.End(t)
+			aOp.End(t)
+			bOp.End(t)
+			cOp.End(t)
 		}()
 
-		for _, pair := range []struct {
-			op   *harness.Session
-			node string
-		}{{bOp, "hostB"}, {cOp, "hostC"}} {
-			key := alCreateKey(t, aOp)
-			alConnect(t, pair.op, alShownAddress(t, conflict, "hostA", key.Addresses), key.Key).MustOK(t)
-			alWaitConnected(t, aNode, pair.node, alRelinkBound)
+		pairWith := func(op *harness.Session, nodeName string) {
+			t.Helper()
+			key := alCreateKey(t, op)
+			alConnect(t, aOp, alShownAddress(t, pair, nodeName, key.Addresses), key.Key).MustOK(t)
 		}
+		pairWith(bOp, "hostB")
+		pairWith(cOp, "hostC")
+		alWaitPeerCount(t, aNode, 2, alRelinkBound)
 
-		// B is the dialer, so it reconnects to A on its own after the restart.
-		alRestart(t, conflict, "hostB", alConfig("broker:\n  alias: hostC\n"), bOp, b1)
-		b1 = alSession(t, bNode, "b1")
-
-		// Both B and C report hostC, so their agents share the display alias;
-		// each unique address carries its own Broker's fingerprint prefix.
-		var bAddr, bUnique, cUnique string
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A lists B and C under the shared alias hostC", func(deadline time.Time) (bool, string) {
-			out, state := alListAgentsPoll(t, deadline, a1)
-			if state != "" {
-				return false, state
-			}
-			var cAddr string
-			bAddr, bUnique, cUnique = "", "", ""
-			for _, agent := range out.Agents {
-				switch alAgentName(agent.Address) {
-				case "c1":
-					cAddr, cUnique = agent.Address, agent.UniqueAddress
-				case "b1":
-					bAddr, bUnique = agent.Address, agent.UniqueAddress
-				}
-			}
-			if cAddr == "" || bAddr == "" {
-				return false, fmt.Sprintf("addresses: c1=%q b1=%q", cAddr, bAddr)
-			}
-			if !strings.HasSuffix(bAddr, "@hostC") || !strings.HasSuffix(cAddr, "@hostC") {
-				return false, fmt.Sprintf("addresses: c1=%q b1=%q, want both ending in @hostC", cAddr, bAddr)
-			}
-			if bUnique == "" || cUnique == "" || bUnique == cUnique {
-				return false, fmt.Sprintf("unique addresses: c1=%q b1=%q", cUnique, bUnique)
-			}
-			return true, ""
-		})
-
-		// Pairing still assigns a local alias when a peer renames into a
-		// conflict; it stays in the peer table until local aliases go away.
-		bFP := alIdentityFingerprint(t, bNode)
-		harness.Eventually(t, alRelinkBound, "A gives B a local alias instead of hostC", func() (bool, string) {
-			for _, peer := range alPeers(t, aNode) {
-				if hex.EncodeToString(peer.GetFingerprint()) != bFP {
-					continue
-				}
-				alias := peer.GetAlias()
-				if alias == "hostC" {
-					return false, "B still holds hostC"
-				}
-				if !strings.HasPrefix(alias, "hostC-") || len(alias) < len("hostC-")+4 || !alHexSuffix(alias[len("hostC-"):]) {
-					return false, fmt.Sprintf("B's alias is %q, want hostC-<4+ hex digits>", alias)
-				}
-				return true, ""
-			}
-			return false, "B is not listed"
-		})
-
-		// Each unique address ends in its own Broker's fingerprint prefix, and
-		// the sender field names B's Broker after "#": B and C share hostC, so
-		// only that part tells the two senders apart.
-		if !strings.HasSuffix(bUnique, "@"+alFingerprintPrefix(t, bNode)) {
-			t.Fatalf("B's unique address is %q, want hostB's prefix", bUnique)
-		}
-		if !strings.HasSuffix(cUnique, "@"+alFingerprintPrefix(t, cNode)) {
-			t.Fatalf("C's unique address is %q, want hostC's prefix", cUnique)
-		}
-
-		alWaitAgent(t, b1, "a1")
-		selfA := alSelfAddress(t, a1, "a1")
-		b1.Call(t, "send_message", map[string]any{"to": selfA, "message": "renamed"}).MustOK(t)
-		frame := a1.WaitFrame(t, alWaitBound)
-		if !senderFieldHas(t, frame.FromName, bAddr) {
-			t.Fatalf("the message is signed %q, want %q and a fingerprint", frame.FromName, bAddr)
-		}
-		if got := senderFingerprint(t, frame.FromName); got != bFP[:12] {
-			t.Fatalf("the message is signed %q, want B's fingerprint %q", frame.FromName, bFP[:12])
-		}
-	})
-
-	t.Run("REQ-broker-pairing-040 released alias stays with its peer", func(t *testing.T) {
-		tomb := harness.Up(t, harness.TopoFlat(3))
-		aNode, bNode, cNode := tomb.Node("hostA"), tomb.Node("hostB"), tomb.Node("hostC")
-		alStartBroker(t, aNode, alConfig())
-		alStartBroker(t, bNode, alConfig("broker:\n  alias: hostB\n"))
-		alStartBroker(t, cNode, alConfig("broker:\n  alias: hostC\n"))
-		aOp, bOp, cOp := alOperator(t, aNode), alOperator(t, bNode), alOperator(t, cNode)
-
-		a1 := alSession(t, aNode, "a1")
-		b1 := alSession(t, bNode, "b1")
-		c1 := alSession(t, cNode, "c1")
-		defer func() {
-			a1.End(t)
-			b1.End(t)
-			c1.End(t)
-		}()
-
-		for _, pair := range []struct {
-			op   *harness.Session
-			node string
-		}{{bOp, "hostB"}, {cOp, "hostC"}} {
-			key := alCreateKey(t, aOp)
-			alConnect(t, pair.op, alShownAddress(t, tomb, "hostA", key.Addresses), key.Key).MustOK(t)
-			alWaitConnected(t, aNode, pair.node, alRelinkBound)
-		}
 		bFP := alIdentityFingerprint(t, bNode)
 		cFP := alIdentityFingerprint(t, cNode)
 
-		alSetConfig(t, bOp, "broker.alias", "hostB2")
-		alWaitPeerAlias(t, aNode, bFP, "hostB2", alRelinkBound)
-
-		alSetConfig(t, cOp, "broker.alias", "hostB")
-		var cAlias string
-		harness.Eventually(t, alRelinkBound, "A gives C a local alias instead of hostB", func() (bool, string) {
-			for _, peer := range alPeers(t, aNode) {
-				if hex.EncodeToString(peer.GetFingerprint()) != cFP {
-					continue
-				}
-				alias := peer.GetAlias()
-				if alias == "hostB" {
-					return false, "C still holds hostB"
-				}
-				if !strings.HasPrefix(alias, "hostB-") || !alHexSuffix(alias[len("hostB-"):]) {
-					return false, fmt.Sprintf("C's alias is %q, want hostB-<hex digits>", alias)
-				}
-				cAlias = alias
-				return true, ""
+		r := aOp.Call(t, "disconnect_broker", map[string]any{"broker": "hostB"})
+		r.MustCode(t, "ambiguous")
+		for _, want := range []string{"hostB (" + bFP + ")", "hostB (" + cFP + ")"} {
+			if !strings.Contains(r.Text, want) {
+				t.Fatalf("the ambiguous refusal %q does not name %q", r.Text, want)
 			}
-			return false, "C is not listed"
-		})
-		if cAlias == "hostB" {
-			t.Fatalf("C's alias is hostB, want a local alias")
+		}
+		alWaitPeerCount(t, aNode, 2, harness.EventTimeout)
+
+		aOp.Call(t, "disconnect_broker", map[string]any{"broker": strings.ToUpper(bFP[:8])}).MustOK(t)
+		alWaitPeerCount(t, aNode, 1, alRelinkBound)
+		if got := alOnlyPeerFingerprint(t, aNode); got != cFP {
+			t.Fatalf("after disconnecting B by prefix the remaining peer is %s, want C %s", got, cFP)
 		}
 
-		// C reports hostB, so c1@hostB is C's display address and names one
-		// agent; the local alias A reserved against the released hostB stays
-		// in the peer table without changing what C is displayed under.
-		a1.Call(t, "send_message", map[string]any{"to": "c1@hostB", "message": "reaches-c"}).MustOK(t)
-		cf := c1.WaitFrame(t, alWaitBound)
-		if !strings.Contains(cf.Content, "reaches-c") {
-			t.Fatalf("C received %q, want a message containing reaches-c", cf.Content)
-		}
-		if frames := b1.Fake().Frames(); len(frames) != 0 {
-			t.Fatalf("B received %d frames addressed to hostB, want none", len(frames))
+		// The full 64-digit fingerprint unpairs exactly the peer it names.
+		pairWith(bOp, "hostB")
+		alWaitPeerCount(t, aNode, 2, alRelinkBound)
+		aOp.Call(t, "disconnect_broker", map[string]any{"broker": bFP}).MustOK(t)
+		alWaitPeerCount(t, aNode, 1, alRelinkBound)
+		if got := alOnlyPeerFingerprint(t, aNode); got != cFP {
+			t.Fatalf("after disconnecting B by fingerprint the remaining peer is %s, want C %s", got, cFP)
 		}
 
-		alWaitAgent(t, c1, "a1")
-		selfA := alSelfAddress(t, a1, "a1")
-		c1.Call(t, "send_message", map[string]any{"to": selfA, "message": "from-c"}).MustOK(t)
-		frame := a1.WaitFrame(t, alWaitBound)
-		if !senderFieldHas(t, frame.FromName, "c1@hostB") {
-			t.Fatalf("the message from C is signed %q, want c1@hostB and a fingerprint", frame.FromName)
+		aOp.Call(t, "disconnect_broker", map[string]any{"broker": "hostB"}).MustOK(t)
+		alWaitPeerCount(t, aNode, 0, alRelinkBound)
+
+		// The terminal command behaves the same way.
+		pairWith(bOp, "hostB")
+		pairWith(cOp, "hostC")
+		alWaitPeerCount(t, aNode, 2, alRelinkBound)
+		res := aNode.Exec(t, []string{"peers", "broker", "disconnect", "hostB"}, nil)
+		if res.ExitCode != 1 || !strings.Contains(res.Stderr, "hostB ("+bFP+")") || !strings.Contains(res.Stderr, "hostB ("+cFP+")") {
+			t.Fatalf("ambiguous disconnect exited %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
-		if got := senderFingerprint(t, frame.FromName); got != cFP[:12] {
-			t.Fatalf("the message from C is signed %q, want C's fingerprint %q", frame.FromName, cFP[:12])
+		alWaitPeerCount(t, aNode, 2, harness.EventTimeout)
+		if res := aNode.Exec(t, []string{"peers", "broker", "disconnect", strings.ToUpper(bFP[:8])}, nil); res.ExitCode != 0 {
+			t.Fatalf("disconnect by prefix exited %d\nstderr:\n%s", res.ExitCode, res.Stderr)
 		}
+		alWaitPeerCount(t, aNode, 1, alRelinkBound)
+		if res := aNode.Exec(t, []string{"peers", "broker", "disconnect", "hostB"}, nil); res.ExitCode != 0 {
+			t.Fatalf("disconnect by alias exited %d\nstderr:\n%s", res.ExitCode, res.Stderr)
+		}
+		alWaitPeerCount(t, aNode, 0, alRelinkBound)
 	})
 }
 
@@ -502,22 +302,43 @@ func alCreateKey(t *testing.T, op *harness.Session) mcpserver.CreatePairingKeyOu
 	return out
 }
 
-func alConnect(t *testing.T, op *harness.Session, address, key string, localAlias ...string) harness.Result {
+func alConnect(t *testing.T, op *harness.Session, address, key string) harness.Result {
 	t.Helper()
-	args := map[string]any{"address": address, "key": key}
-	if len(localAlias) > 0 && localAlias[0] != "" {
-		args["local_alias"] = localAlias[0]
-	}
-	return op.Call(t, "connect_broker", args)
+	return op.Call(t, "connect_broker", map[string]any{"address": address, "key": key})
 }
 
-func alDecodeConnect(t *testing.T, r harness.Result) mcpserver.ConnectBrokerOut {
+func alConfigValue(t *testing.T, s *harness.Session, key string) string {
 	t.Helper()
-	out, err := harness.Decode[mcpserver.ConnectBrokerOut](string(r.Structured))
+	r := s.Call(t, "get_config", map[string]any{"key": key})
+	r.MustOK(t)
+	out, err := harness.Decode[mcpserver.GetConfigOut](string(r.Structured))
 	if err != nil {
-		t.Fatalf("decoding connect_broker: %v", err)
+		t.Fatalf("decoding get_config: %v", err)
 	}
-	return out
+	for _, entry := range out.Entries {
+		if entry.Key == key {
+			return entry.Value
+		}
+	}
+	t.Fatalf("get_config returned no entry for %q", key)
+	return ""
+}
+
+// alWaitPeerCount waits until node lists exactly n peers, all connected.
+func alWaitPeerCount(t *testing.T, node *harness.Node, n int, bound time.Duration) {
+	t.Helper()
+	harness.Eventually(t, bound, fmt.Sprintf("the node lists %d connected peers", n), func() (bool, string) {
+		peers := alPeers(t, node)
+		if len(peers) != n {
+			return false, fmt.Sprintf("it lists %d peers", len(peers))
+		}
+		for _, peer := range peers {
+			if peer.GetStatus() != localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
+				return false, fmt.Sprintf("peer %x is not connected", peer.GetFingerprint())
+			}
+		}
+		return true, ""
+	})
 }
 
 func alSetConfig(t *testing.T, s *harness.Session, key, value string) {
@@ -549,14 +370,6 @@ func alPeers(t *testing.T, node *harness.Node) []*localpb.BrokerInfo {
 	return resp.GetBrokers()
 }
 
-func alPeerAliases(peers []*localpb.BrokerInfo) []string {
-	out := make([]string, 0, len(peers))
-	for _, peer := range peers {
-		out = append(out, peer.GetAlias())
-	}
-	return out
-}
-
 func alWaitConnected(t *testing.T, node *harness.Node, alias string, bound time.Duration) {
 	t.Helper()
 	harness.Eventually(t, bound, "the link to "+alias+" is connected", func() (bool, string) {
@@ -572,22 +385,6 @@ func alWaitConnected(t *testing.T, node *harness.Node, alias string, bound time.
 				return false, fmt.Sprintf("status is %s", peer.GetStatus())
 			}
 			return true, ""
-		}
-		return false, "the peer is not listed"
-	})
-}
-
-func alWaitPeerAlias(t *testing.T, node *harness.Node, fingerprint, alias string, bound time.Duration) {
-	t.Helper()
-	harness.Eventually(t, bound, "the peer "+fingerprint+" is listed as "+alias, func() (bool, string) {
-		for _, peer := range alPeers(t, node) {
-			if hex.EncodeToString(peer.GetFingerprint()) != fingerprint {
-				continue
-			}
-			if peer.GetAlias() == alias {
-				return true, ""
-			}
-			return false, fmt.Sprintf("its alias is %q", peer.GetAlias())
 		}
 		return false, "the peer is not listed"
 	})
@@ -618,11 +415,6 @@ func alIdentityFingerprint(t *testing.T, node *harness.Node) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func alListAgentsPoll(t *testing.T, deadline time.Time, s *harness.Session) (mcpserver.ListAgentsOut, string) {
-	t.Helper()
-	return pollDecode[mcpserver.ListAgentsOut](t, deadline, s, "list_agents", map[string]any{})
-}
-
 func alWaitAgentSuffix(t *testing.T, s *harness.Session, name, suffix string, bound time.Duration) {
 	t.Helper()
 	harness.EventuallyPoll(t, bound, "the address of "+name+" ends with "+suffix, func(deadline time.Time) (bool, string) {
@@ -650,67 +442,25 @@ func alWaitAgentSuffix(t *testing.T, s *harness.Session, name, suffix string, bo
 	})
 }
 
-// alWaitAgent waits until s lists an agent with the given name: a link
-// reports itself established before the peer's roster arrives, and a send in
-// that window resolves against an empty roster and returns not_found.
-func alWaitAgent(t *testing.T, s *harness.Session, name string) {
+// alWaitSelfSuffix waits until the session's own registered address ends with
+// suffix.
+func alWaitSelfSuffix(t *testing.T, s *harness.Session, suffix string, bound time.Duration) {
 	t.Helper()
-	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the session lists "+name, func(deadline time.Time) (bool, string) {
-		out, state := alListAgentsPoll(t, deadline, s)
+	harness.EventuallyPoll(t, bound, "self_address ends with "+suffix, func(deadline time.Time) (bool, string) {
+		out, state := registrationListAgentsInWait(t, s, deadline, nil)
 		if state != "" {
 			return false, state
 		}
-		for _, agent := range out.Agents {
-			if alAgentName(agent.Address) == name {
-				return true, ""
-			}
+		if strings.HasSuffix(out.Self, suffix) {
+			return true, ""
 		}
-		return false, name + " is not listed"
+		return false, fmt.Sprintf("self_address is %q", out.Self)
 	})
 }
 
 func alSelfAddress(t *testing.T, s *harness.Session, name string) string {
 	t.Helper()
 	return registrationWaitRegistered(t, s, name).Self
-}
-
-func alWaitRemoteAgents(t *testing.T, s *harness.Session, firstName, secondName string) (mcpserver.AgentOut, mcpserver.AgentOut) {
-	t.Helper()
-	var first, second mcpserver.AgentOut
-	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "both remote agents are listed", func(deadline time.Time) (bool, string) {
-		r, err := s.PollCall(t, deadline, "list_agents", map[string]any{})
-		if err != nil {
-			return false, err.Error()
-		}
-		if r.IsError {
-			return false, r.Text
-		}
-		out, err := harness.Decode[mcpserver.ListAgentsOut](string(r.Structured))
-		if err != nil {
-			return false, err.Error()
-		}
-		first, second = mcpserver.AgentOut{}, mcpserver.AgentOut{}
-		for _, agent := range out.Agents {
-			switch alAgentName(agent.Address) {
-			case firstName:
-				first = agent
-			case secondName:
-				second = agent
-			}
-		}
-		if first.Address == "" || second.Address == "" {
-			return false, fmt.Sprintf("%s=%q %s=%q", firstName, first.Address, secondName, second.Address)
-		}
-		return true, ""
-	})
-	return first, second
-}
-
-// alFingerprintPrefix returns the 12-digit fingerprint prefix that addresses
-// agents on node.
-func alFingerprintPrefix(t *testing.T, node *harness.Node) string {
-	t.Helper()
-	return alIdentityFingerprint(t, node)[:12]
 }
 
 // An address is "<name> [ref]@<alias>"; the ref exists only while two agents
@@ -721,16 +471,4 @@ func alAgentName(address string) string {
 		before = before[:i]
 	}
 	return strings.TrimSpace(before)
-}
-
-func alHexSuffix(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
 }

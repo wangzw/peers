@@ -32,7 +32,7 @@ func TestAgentAddresses(t *testing.T) {
 	opA, opB := vrOperator(t, aNode), vrOperator(t, bNode)
 
 	key := vrCreateKey(t, opA)
-	vrConnect(t, opB, aaShownAddress(t, c, "hostA", key.Addresses), key.Key, "").MustOK(t)
+	vrConnect(t, opB, aaShownAddress(t, c, "hostA", key.Addresses), key.Key).MustOK(t)
 	vrWaitConnected(t, bNode, "hostA.peer", vrRelinkBound)
 	vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 
@@ -149,11 +149,11 @@ func TestAgentAddresses(t *testing.T) {
 		vrStartBroker(t, cn, vrConfig())
 		cOpA, cOpB, cOpC := vrOperator(t, ca), vrOperator(t, cb), vrOperator(t, cn)
 		keyB := vrCreateKey(t, cOpB)
-		vrConnect(t, cOpA, aaShownAddress(t, cc, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		vrConnect(t, cOpA, aaShownAddress(t, cc, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
 		keyCA := vrCreateKey(t, cOpC)
-		vrConnect(t, cOpA, aaShownAddress(t, cc, "hostC", keyCA.Addresses), keyCA.Key, "").MustOK(t)
+		vrConnect(t, cOpA, aaShownAddress(t, cc, "hostC", keyCA.Addresses), keyCA.Key).MustOK(t)
 		keyCB := vrCreateKey(t, cOpC)
-		vrConnect(t, cOpB, aaShownAddress(t, cc, "hostC", keyCB.Addresses), keyCB.Key, "").MustOK(t)
+		vrConnect(t, cOpB, aaShownAddress(t, cc, "hostC", keyCB.Addresses), keyCB.Key).MustOK(t)
 		vrWaitConnected(t, ca, "hostB.peer", vrRelinkBound)
 		vrWaitConnected(t, ca, "hostC.peer", vrRelinkBound)
 		vrWaitConnected(t, cb, "hostC.peer", vrRelinkBound)
@@ -235,9 +235,9 @@ func TestAgentAddresses(t *testing.T) {
 		}
 		dOpA, dOpB, dOpD := vrOperator(t, da), vrOperator(t, db), vrOperator(t, dd)
 		keyA := vrCreateKey(t, dOpA)
-		vrConnect(t, dOpB, aaShownAddress(t, dc, "hostA", keyA.Addresses), keyA.Key, "").MustOK(t)
+		vrConnect(t, dOpB, aaShownAddress(t, dc, "hostA", keyA.Addresses), keyA.Key).MustOK(t)
 		keyB := vrCreateKey(t, dOpB)
-		vrConnect(t, dOpD, aaShownAddress(t, dc, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		vrConnect(t, dOpD, aaShownAddress(t, dc, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
 		vrWaitConnected(t, da, "hostB.peer", vrRelinkBound)
 		vrWaitConnected(t, dd, "hostB.peer", vrRelinkBound)
 
@@ -274,9 +274,9 @@ func TestAgentAddresses(t *testing.T) {
 		opA, opB, opC := vrOperator(t, aNode), vrOperator(t, bNode), vrOperator(t, cNode)
 
 		keyB := vrCreateKey(t, opB)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
 		keyC := vrCreateKey(t, opC)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key).MustOK(t)
 		vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 		vrWaitConnected(t, aNode, "c-side", vrRelinkBound)
 
@@ -359,12 +359,12 @@ func TestAgentAddresses(t *testing.T) {
 		vrStartBroker(t, zNode, vrConfig("broker:\n  alias: hostA.peer"))
 		opX, opY, opZ := vrOperator(t, xNode), vrOperator(t, yNode), vrOperator(t, zNode)
 
-		// Both peers dial B, so B accepts them and assigns the second peer a
-		// local alias on its own instead of asking the dialer for one.
+		// Both peers dial B and report hostA.peer, so only the part after "#"
+		// tells the two Brokers' messages apart.
 		keyX := vrCreateKey(t, opY)
-		vrConnect(t, opX, aaShownAddress(t, shared, "hostB", keyX.Addresses), keyX.Key, "").MustOK(t)
+		vrConnect(t, opX, aaShownAddress(t, shared, "hostB", keyX.Addresses), keyX.Key).MustOK(t)
 		keyZ := vrCreateKey(t, opY)
-		vrConnect(t, opZ, aaShownAddress(t, shared, "hostB", keyZ.Addresses), keyZ.Key, "").MustOK(t)
+		vrConnect(t, opZ, aaShownAddress(t, shared, "hostB", keyZ.Addresses), keyZ.Key).MustOK(t)
 
 		x1 := vrStartSession(t, xNode, "x1", vrTopic)
 		z1 := vrStartSession(t, zNode, "z1", vrTopic)
@@ -466,11 +466,11 @@ func TestAgentAddresses(t *testing.T) {
 		opA, opB, opC, opD := vrOperator(t, aNode), vrOperator(t, bNode), vrOperator(t, cNode), vrOperator(t, dNode)
 
 		keyB := vrCreateKey(t, opB)
-		vrConnect(t, opA, aaShownAddress(t, cc, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, cc, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
 		keyC := vrCreateKey(t, opC)
-		vrConnect(t, opA, aaShownAddress(t, cc, "hostC", keyC.Addresses), keyC.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, cc, "hostC", keyC.Addresses), keyC.Key).MustOK(t)
 		keyD := vrCreateKey(t, opD)
-		vrConnect(t, opA, aaShownAddress(t, cc, "hostD", keyD.Addresses), keyD.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, cc, "hostD", keyD.Addresses), keyD.Key).MustOK(t)
 
 		// B and C take the same alias after the pairings.
 		opB.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "shared"}).MustOK(t)
@@ -580,9 +580,9 @@ func TestAgentAddresses(t *testing.T) {
 		opA, opB, opC := vrOperator(t, aNode), vrOperator(t, bNode), vrOperator(t, cNode)
 
 		keyB := vrCreateKey(t, opB)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
 		keyC := vrCreateKey(t, opC)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key).MustOK(t)
 		vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 		vrWaitConnected(t, aNode, "hostC.peer", vrRelinkBound)
 
@@ -648,9 +648,9 @@ func TestAgentAddresses(t *testing.T) {
 		opA, opB, opC := vrOperator(t, aNode), vrOperator(t, bNode), vrOperator(t, cNode)
 
 		keyB := vrCreateKey(t, opB)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
 		keyC := vrCreateKey(t, opC)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key).MustOK(t)
 		vrWaitConnected(t, aNode, "b-side", vrRelinkBound)
 		vrWaitConnected(t, aNode, "c-side", vrRelinkBound)
 
@@ -758,7 +758,7 @@ func TestAgentAddresses(t *testing.T) {
 		opA, opB := vrOperator(t, aNode), vrOperator(t, bNode)
 
 		keyB := vrCreateKey(t, opB)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
 		vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 
 		var peer mcpserver.BrokerOut
@@ -779,7 +779,7 @@ func TestAgentAddresses(t *testing.T) {
 		vrStartBroker(t, cNode, vrConfig("broker:\n  alias: "+prefix))
 		opC := vrOperator(t, cNode)
 		keyC := vrCreateKey(t, opC)
-		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key, "").MustOK(t)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key).MustOK(t)
 		vrWaitConnected(t, aNode, prefix, vrRelinkBound)
 
 		var cFP string
@@ -839,7 +839,7 @@ func TestAgentAddresses(t *testing.T) {
 			opA, opB := vrOperator(t, aNode), vrOperator(t, bNode)
 
 			key := vrCreateKey(t, opB)
-			vrConnect(t, opA, aaShownAddress(t, c, "hostB", key.Addresses), key.Key, "").MustOK(t)
+			vrConnect(t, opA, aaShownAddress(t, c, "hostB", key.Addresses), key.Key).MustOK(t)
 			vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 			vrWaitConnected(t, bNode, "hostA.peer", vrRelinkBound)
 
@@ -876,7 +876,7 @@ func TestAgentAddresses(t *testing.T) {
 			opA, opB := vrOperator(t, aNode), vrOperator(t, bNode)
 
 			key := vrCreateKey(t, opA)
-			vrConnect(t, opB, aaShownAddress(t, c, "hostA", key.Addresses), key.Key, "").MustOK(t)
+			vrConnect(t, opB, aaShownAddress(t, c, "hostA", key.Addresses), key.Key).MustOK(t)
 			vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 			vrWaitConnected(t, bNode, "hostA.peer", vrRelinkBound)
 

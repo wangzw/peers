@@ -67,7 +67,7 @@ func TestPairingKeys(t *testing.T) {
 		}
 
 		address := pkShownAddress(t, c, "hostA", key.Addresses)
-		r := pkConnect(t, opB, address, key.Key, "")
+		r := pkConnect(t, opB, address, key.Key)
 		r.MustOK(t)
 		out := pkDecodeConnect(t, r)
 		if out.Alias != "hostA.peer" {
@@ -152,11 +152,11 @@ func TestPairingKeys(t *testing.T) {
 		key := pkCreateKey(t, opA)
 		address := pkShownAddress(t, c, "hostA", key.Addresses)
 
-		pkConnect(t, opB, address, key.Key, "").MustOK(t)
+		pkConnect(t, opB, address, key.Key).MustOK(t)
 		pkWaitConnected(t, b, "hostA.peer", pkRelinkBound)
 
 		since := time.Now().Add(-time.Second)
-		r := pkConnect(t, opC, address, key.Key, "")
+		r := pkConnect(t, opC, address, key.Key)
 		pkRejectReason(t, r, a, nodeC, since, "key invalid")
 		if !r.HasPrefix("Not connected") {
 			t.Fatalf("the reuse error is %q, want it to start with Not connected", r.Text)
@@ -172,7 +172,7 @@ func TestPairingKeys(t *testing.T) {
 		// A runs the default configuration here and therefore has no static key.
 		for _, key := range []string{"hello-world-key-123", "wrong-key-one", "wrong-key-two", "wrong-key-three"} {
 			since := time.Now().Add(-time.Second)
-			r := pkConnect(t, opD, addrA, key, "")
+			r := pkConnect(t, opD, addrA, key)
 			pkRejectReason(t, r, a, d, since, "key invalid")
 			if !r.HasPrefix("Not connected") {
 				t.Fatalf("a wrong key returned %q, want it to start with Not connected", r.Text)
@@ -191,7 +191,7 @@ func TestPairingKeys(t *testing.T) {
 
 	t.Run("REQ-broker-pairing-011 wrong key stores nothing", func(t *testing.T) {
 		since := time.Now().Add(-time.Second)
-		r := pkConnect(t, opD, addrA, "definitely-not-the-key", "")
+		r := pkConnect(t, opD, addrA, "definitely-not-the-key")
 		pkRejectReason(t, r, a, d, since, "key invalid")
 
 		aData := pkPeersJSON(t, a)
@@ -214,7 +214,7 @@ func TestPairingKeys(t *testing.T) {
 		pkRestart(t, a, pkConfig(pkStaticKeyYAML(pkStatic16)), opA)
 		opA = pkOperator(t, a)
 
-		r := pkConnect(t, opB, addrA, pkStatic16, "")
+		r := pkConnect(t, opB, addrA, pkStatic16)
 		r.MustOK(t)
 		out := pkDecodeConnect(t, r)
 		if out.Alias != "hostA.peer" {
@@ -230,7 +230,7 @@ func TestPairingKeys(t *testing.T) {
 		for name, op := range map[string]*harness.Session{
 			"hostB": opB, "hostC": opC, "hostD": opD,
 		} {
-			r := pkConnect(t, op, addrA, pkStatic16, "")
+			r := pkConnect(t, op, addrA, pkStatic16)
 			r.MustOK(t)
 			if out := pkDecodeConnect(t, r); out.Fingerprint != aFingerprint {
 				t.Fatalf("%s saw fingerprint %q, want A's identity %q", name, out.Fingerprint, aFingerprint)
@@ -258,7 +258,7 @@ func TestPairingKeys(t *testing.T) {
 
 		pkRestart(t, a, pkConfig(pkStaticKeyYAML(pkStaticB)), opA)
 		opA = pkOperator(t, a)
-		pkConnect(t, opD, addrA, pkStaticB, "").MustOK(t)
+		pkConnect(t, opD, addrA, pkStaticB).MustOK(t)
 	})
 
 	t.Run("REQ-broker-pairing-029 static key length", func(t *testing.T) {
@@ -277,11 +277,11 @@ func TestPairingKeys(t *testing.T) {
 
 		pkStartBroker(t, a, pkConfig(pkStaticKeyYAML(pkStatic16)))
 		opA = pkOperator(t, a)
-		pkConnect(t, opD, addrA, pkStatic16, "").MustOK(t)
+		pkConnect(t, opD, addrA, pkStatic16).MustOK(t)
 
 		pkRestart(t, a, pkConfig(pkStaticKeyYAML(pkStatic128)), opA)
 		opA = pkOperator(t, a)
-		pkConnect(t, opD, addrA, pkStatic128, "").MustOK(t)
+		pkConnect(t, opD, addrA, pkStatic128).MustOK(t)
 
 		a.WriteConfig(t, pkConfig(pkStaticKeyYAML(pkStaticRuntimeBad)))
 		harness.Eventually(t, pkWaitBound, "the Broker keeps the current invalid static key", func() (bool, string) {
@@ -293,8 +293,8 @@ func TestPairingKeys(t *testing.T) {
 			}
 			return false, fmt.Sprintf("broker log has keeping=%v key=%v", kept, named)
 		})
-		pkConnect(t, opC, addrA, pkStatic128, "").MustOK(t)
-		pkConnect(t, opD, addrA, pkStaticRuntimeBad, "").MustCode(t, "pairing_rejected")
+		pkConnect(t, opC, addrA, pkStatic128).MustOK(t)
+		pkConnect(t, opD, addrA, pkStaticRuntimeBad).MustCode(t, "pairing_rejected")
 	})
 
 	t.Run("REQ-broker-pairing-033 replace static key", func(t *testing.T) {
@@ -305,8 +305,8 @@ func TestPairingKeys(t *testing.T) {
 		pkWaitAuditConfigChange(t, a, "pairing.static_key", since)
 
 		rejectedAt := time.Now().Add(-time.Second)
-		pkRejectReason(t, pkConnect(t, opC, addrA, pkStatic128, ""), a, nodeC, rejectedAt, "key invalid")
-		pkConnect(t, opD, addrA, pkStaticReplace, "").MustOK(t)
+		pkRejectReason(t, pkConnect(t, opC, addrA, pkStatic128), a, nodeC, rejectedAt, "key invalid")
+		pkConnect(t, opD, addrA, pkStaticReplace).MustOK(t)
 		pkWaitConnected(t, b, "hostA.peer", pkRelinkBound)
 	})
 
@@ -401,13 +401,9 @@ func pkPairedOutput(t *testing.T, stdout string) (alias, fingerprint string) {
 	return strings.TrimSpace(rest[:open]), rest[open+2 : len(rest)-2]
 }
 
-func pkConnect(t *testing.T, op *harness.Session, address, key, localAlias string) harness.Result {
+func pkConnect(t *testing.T, op *harness.Session, address, key string) harness.Result {
 	t.Helper()
-	args := map[string]any{"address": address, "key": key}
-	if localAlias != "" {
-		args["local_alias"] = localAlias
-	}
-	return op.Call(t, "connect_broker", args)
+	return op.Call(t, "connect_broker", map[string]any{"address": address, "key": key})
 }
 
 // The acceptor audits the failure by the initiator's fingerprint, whose alias

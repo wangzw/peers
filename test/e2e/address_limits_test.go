@@ -35,15 +35,11 @@ func limNode(t *testing.T, name string) *discNode {
 	return discNewNodeEnv(t, name, "directory:\n  reconcile_interval: 1h", false, nil)
 }
 
-func limConnect(t *testing.T, d *discNode, address, key, localAlias string) mcpserver.ConnectBrokerOut {
+func limConnect(t *testing.T, d *discNode, address, key string) mcpserver.ConnectBrokerOut {
 	t.Helper()
 	op := discOperator(t, d)
 	defer op.End(t)
-	args := map[string]any{"address": address, "key": key}
-	if localAlias != "" {
-		args["local_alias"] = localAlias
-	}
-	r := discCallOK(t, op, "connect_broker", args, harness.EventTimeout)
+	r := discCallOK(t, op, "connect_broker", map[string]any{"address": address, "key": key}, harness.EventTimeout)
 	out, err := harness.Decode[mcpserver.ConnectBrokerOut](string(r.Structured))
 	if err != nil {
 		t.Fatalf("decoding connect_broker on %s: %v", d.name, err)
@@ -366,7 +362,7 @@ func TestREQBrokerPairing048_OverLimitListRefusedWhole(t *testing.T) {
 	pairingRoute := limStartForwarder(t, aAddr)
 
 	a.SetAdvertised(t, limDocDirect(9, 10), 0)
-	out := limConnect(t, b, pairingRoute.Addr(), limStaticKeyOne, "")
+	out := limConnect(t, b, pairingRoute.Addr(), limStaticKeyOne)
 	fpA := out.Fingerprint
 	peerB := a.WaitLinked(t, harness.EventTimeout)
 
@@ -486,7 +482,7 @@ func TestREQBrokerPairing050_RefusedListsMergeByPeer(t *testing.T) {
 
 	a1 := startFakePeerWithKey(t, limStaticKeyOne)
 	a1Addr := a1.Listen(t)
-	out1 := limConnect(t, b, a1Addr, limStaticKeyOne, "")
+	out1 := limConnect(t, b, a1Addr, limStaticKeyOne)
 	a1.WaitLinked(t, harness.EventTimeout)
 	fpA1 := out1.Fingerprint
 
@@ -515,7 +511,7 @@ func TestREQBrokerPairing050_RefusedListsMergeByPeer(t *testing.T) {
 	a2 := startFakePeerWithKey(t, limStaticKeyTwo)
 	a2Addr := a2.Listen(t)
 	a2.SetAdvertised(t, limDocDirect(9, 30), 0)
-	out2 := limConnect(t, b, a2Addr, limStaticKeyTwo, "limits-peer-two")
+	out2 := limConnect(t, b, a2Addr, limStaticKeyTwo)
 	fpA2 := out2.Fingerprint
 
 	limWait(t, harness.EventTimeout, "B records A2's single refusal separately", func() (bool, string) {

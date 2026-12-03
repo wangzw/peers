@@ -50,13 +50,11 @@ func (o *Oracle) CreatePairingKey(ctx context.Context) (*localpb.CreatePairingKe
 	return o.client.CreatePairingKey(ctx, &localpb.CreatePairingKeyRequest{})
 }
 
-// Connect pairs this Broker with the Broker at address using key. localAlias
-// may be empty.
-func (o *Oracle) Connect(ctx context.Context, address, key, localAlias string) (*localpb.ConnectResponse, error) {
+// Connect pairs this Broker with the Broker at address using key.
+func (o *Oracle) Connect(ctx context.Context, address, key string) (*localpb.ConnectResponse, error) {
 	return o.client.Connect(ctx, &localpb.ConnectRequest{
-		Address:    address,
-		Key:        key,
-		LocalAlias: localAlias,
+		Address: address,
+		Key:     key,
 	})
 }
 
