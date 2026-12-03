@@ -59,6 +59,9 @@ type Settings interface {
 	KeepaliveInterval() time.Duration
 	// KeepaliveTimeout returns link.keepalive_timeout.
 	KeepaliveTimeout() time.Duration
+	// DirectProbeInterval returns link.direct_probe_interval; 0 turns the direct
+	// probe off.
+	DirectProbeInterval() time.Duration
 	// Audit writes one configuration audit event.
 	Audit(e config.Event)
 }

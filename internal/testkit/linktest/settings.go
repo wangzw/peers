@@ -16,6 +16,7 @@ const (
 	defaultReconnectMax      = 60 * time.Second
 	defaultKeepaliveInterval = 15 * time.Second
 	defaultKeepaliveTimeout  = 10 * time.Second
+	defaultDirectProbe       = 5 * time.Minute
 )
 
 // FakeSettings is a mutable configuration view that implements the method set
@@ -29,6 +30,7 @@ type FakeSettings struct {
 	reconnectMax      time.Duration
 	keepaliveInterval time.Duration
 	keepaliveTimeout  time.Duration
+	directProbe       time.Duration
 	events            []config.Event
 	changed           chan struct{}
 }
@@ -43,6 +45,7 @@ func NewFakeSettings(alias string) *FakeSettings {
 		reconnectMax:      defaultReconnectMax,
 		keepaliveInterval: defaultKeepaliveInterval,
 		keepaliveTimeout:  defaultKeepaliveTimeout,
+		directProbe:       defaultDirectProbe,
 		changed:           make(chan struct{}),
 	}
 }
@@ -86,6 +89,15 @@ func (s *FakeSettings) SetKeepalive(interval, timeout time.Duration) {
 	defer s.mu.Unlock()
 	s.keepaliveInterval = interval
 	s.keepaliveTimeout = timeout
+	s.notifyLocked()
+}
+
+// SetDirectProbeInterval replaces the direct probe interval; 0 turns the direct
+// probe off.
+func (s *FakeSettings) SetDirectProbeInterval(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.directProbe = d
 	s.notifyLocked()
 }
 
@@ -136,6 +148,13 @@ func (s *FakeSettings) KeepaliveTimeout() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.keepaliveTimeout
+}
+
+// DirectProbeInterval implements Settings.
+func (s *FakeSettings) DirectProbeInterval() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.directProbe
 }
 
 // Audit records e.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/testkit/linktest"
 )
 
 type durationCase struct {
@@ -24,6 +25,7 @@ func defaultDurationCases() []durationCase {
 		{"link.reconnect_max", "ReconnectMax", func(s configSettings) time.Duration { return s.ReconnectMax() }, 60 * time.Second},
 		{"link.keepalive_interval", "KeepaliveInterval", func(s configSettings) time.Duration { return s.KeepaliveInterval() }, 15 * time.Second},
 		{"link.keepalive_timeout", "KeepaliveTimeout", func(s configSettings) time.Duration { return s.KeepaliveTimeout() }, 10 * time.Second},
+		{"link.direct_probe_interval", "DirectProbeInterval", func(s configSettings) time.Duration { return s.DirectProbeInterval() }, 5 * time.Minute},
 	}
 }
 
@@ -51,12 +53,13 @@ func newTestConfigSettings(values map[string]config.Value, logBuf *bytes.Buffer)
 // and that Advertised returns a copy.
 func TestConfigSettingsReadsKeys(t *testing.T) {
 	values := map[string]config.Value{
-		"broker.alias":            {Kind: config.KindString, String: "alice"},
-		"link.dial_timeout":       {Kind: config.KindDuration, Duration: 3 * time.Second},
-		"link.reconnect_min":      {Kind: config.KindDuration, Duration: 750 * time.Millisecond},
-		"link.reconnect_max":      {Kind: config.KindDuration, Duration: 45 * time.Second},
-		"link.keepalive_interval": {Kind: config.KindDuration, Duration: 20 * time.Second},
-		"link.keepalive_timeout":  {Kind: config.KindDuration, Duration: 8 * time.Second},
+		"broker.alias":               {Kind: config.KindString, String: "alice"},
+		"link.dial_timeout":          {Kind: config.KindDuration, Duration: 3 * time.Second},
+		"link.reconnect_min":         {Kind: config.KindDuration, Duration: 750 * time.Millisecond},
+		"link.reconnect_max":         {Kind: config.KindDuration, Duration: 45 * time.Second},
+		"link.keepalive_interval":    {Kind: config.KindDuration, Duration: 20 * time.Second},
+		"link.keepalive_timeout":     {Kind: config.KindDuration, Duration: 8 * time.Second},
+		"link.direct_probe_interval": {Kind: config.KindDuration, Duration: 90 * time.Second},
 	}
 	var buf bytes.Buffer
 	var audited []config.Event
@@ -72,10 +75,18 @@ func TestConfigSettingsReadsKeys(t *testing.T) {
 		{"link.reconnect_max", "ReconnectMax", func(s configSettings) time.Duration { return s.ReconnectMax() }, 45 * time.Second},
 		{"link.keepalive_interval", "KeepaliveInterval", func(s configSettings) time.Duration { return s.KeepaliveInterval() }, 20 * time.Second},
 		{"link.keepalive_timeout", "KeepaliveTimeout", func(s configSettings) time.Duration { return s.KeepaliveTimeout() }, 8 * time.Second},
+		{"link.direct_probe_interval", "DirectProbeInterval", func(s configSettings) time.Duration { return s.DirectProbeInterval() }, 90 * time.Second},
 	} {
 		if got := d.got(s); got != d.want {
 			t.Errorf("%s() = %v, want %v", d.name, got, d.want)
 		}
+	}
+
+	zero := newTestConfigSettings(map[string]config.Value{
+		"link.direct_probe_interval": {Kind: config.KindDuration, Duration: 0},
+	}, &buf)
+	if got := zero.DirectProbeInterval(); got != 0 {
+		t.Errorf("DirectProbeInterval() for 0 = %v, want 0", got)
 	}
 
 	addrs := s.Advertised()
@@ -98,7 +109,8 @@ func TestConfigSettingsReadsKeys(t *testing.T) {
 }
 
 // TestConfigSettingsFallsBackOnError checks that defaults replace values that
-// are unavailable or of the wrong kind, and that each fallback is logged.
+// are unavailable, negative or of the wrong kind, and that each fallback is
+// logged.
 func TestConfigSettingsFallsBackOnError(t *testing.T) {
 	keys := []string{"broker.alias"}
 	for _, d := range defaultDurationCases() {
@@ -143,4 +155,33 @@ func TestConfigSettingsFallsBackOnError(t *testing.T) {
 		}
 		check(t, s, &buf)
 	})
+
+	t.Run("negative duration", func(t *testing.T) {
+		var buf bytes.Buffer
+		s := configSettings{
+			get: func(string) (config.Value, error) {
+				return config.Value{Kind: config.KindDuration, Duration: -time.Second}, nil
+			},
+			hostname: func() string { return "fallback-host" },
+			logger:   slog.New(slog.NewJSONHandler(&buf, nil)),
+		}
+		check(t, s, &buf)
+	})
+}
+
+// TestFakeSettingsDirectProbeInterval checks the fake's default and its setter,
+// 0 included.
+func TestFakeSettingsDirectProbeInterval(t *testing.T) {
+	s := linktest.NewFakeSettings("self")
+	if got := s.DirectProbeInterval(); got != 5*time.Minute {
+		t.Errorf("DirectProbeInterval() default = %v, want 5m", got)
+	}
+	s.SetDirectProbeInterval(time.Minute)
+	if got := s.DirectProbeInterval(); got != time.Minute {
+		t.Errorf("DirectProbeInterval() after set = %v, want 1m", got)
+	}
+	s.SetDirectProbeInterval(0)
+	if got := s.DirectProbeInterval(); got != 0 {
+		t.Errorf("DirectProbeInterval() after set to 0 = %v, want 0", got)
+	}
 }

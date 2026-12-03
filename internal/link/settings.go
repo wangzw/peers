@@ -84,6 +84,19 @@ func (s configSettings) duration(key string, fallback time.Duration) time.Durati
 	return v.Duration
 }
 
+func (s configSettings) nonNegativeDuration(key string, fallback time.Duration) time.Duration {
+	v, err := s.value(key)
+	if err != nil {
+		s.log().Error("link: cannot read "+key, "key", key, "error", err)
+		return fallback
+	}
+	if v.Kind != config.KindDuration || v.Duration < 0 {
+		s.log().Error("link: invalid "+key, "key", key, "kind", v.Kind)
+		return fallback
+	}
+	return v.Duration
+}
+
 // DialTimeout returns link.dial_timeout, or 5s.
 func (s configSettings) DialTimeout() time.Duration {
 	return s.duration("link.dial_timeout", 5*time.Second)
@@ -107,6 +120,12 @@ func (s configSettings) KeepaliveInterval() time.Duration {
 // KeepaliveTimeout returns link.keepalive_timeout, or 10s.
 func (s configSettings) KeepaliveTimeout() time.Duration {
 	return s.duration("link.keepalive_timeout", 10*time.Second)
+}
+
+// DirectProbeInterval returns link.direct_probe_interval, or 5m; 0 is valid and
+// turns the direct probe off.
+func (s configSettings) DirectProbeInterval() time.Duration {
+	return s.nonNegativeDuration("link.direct_probe_interval", 5*time.Minute)
 }
 
 // Audit forwards an audit event to the configuration's audit log.
