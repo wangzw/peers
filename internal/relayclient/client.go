@@ -158,6 +158,7 @@ func New(opts Options) (*Client, error) {
 		nextGen:    1,
 	}
 	c.startLoop = c.runRegistration
+	c.joinOffer = c.answerJoinOffer
 	for _, e := range opts.Settings.Relays() {
 		c.records = append(c.records, c.newRecord(e))
 	}

@@ -323,4 +323,4 @@ Each record set to register has one goroutine running its registration loop, wit
 | Stopping and resuming | Implemented | `internal/relayclient/client.go` `Reconfigure` |
 | Relay states and details | Implemented | `internal/relayclient/client.go` `States`, `AnyRegistered` |
 | Dialing through a relay | Implemented | `internal/relayclient/dial.go` `Dial`, `internal/relayclient/client.go` `Usable` |
-| Answering join offers | Not implemented | — |
+| Answering join offers | Implemented | `internal/relayclient/join.go` |
