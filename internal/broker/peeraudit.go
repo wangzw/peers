@@ -8,6 +8,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 func (b *Broker) auditActor(ctx context.Context, agentID string) (config.Actor, error) {
@@ -45,6 +46,23 @@ func connectEvent(actor config.Actor, address string, peer pairing.Peer, err err
 			Account: actor.Account,
 			Peer:    &config.PeerRef{Fingerprint: peer.Fingerprint, Alias: displayPeerAlias(peer)},
 		}, true
+	}
+
+	// A stopped relay and a missing key were refused before contacting the
+	// relay, so they leave no record.
+	if !errors.Is(err, context.Canceled) {
+		var re *relayclient.Error
+		if errors.As(err, &re) {
+			if re.Stopped != relayclient.NotStopped || re.Reason == relayclient.NoKey {
+				return config.Event{}, false
+			}
+			return pairingFailedEvent(actor, address, "relay failed: "+relayReasonName(relayFailureReason(re))), true
+		}
+		var mismatch *pairing.EndpointMismatchError
+		if errors.As(err, &mismatch) && mismatch.Relay != "" {
+			return pairingFailedEvent(actor, address,
+				"relay failed: "+relayReasonName(localpb.RelayFailureReason_RELAY_FAILURE_REASON_WRONG_ENDPOINT)), true
+		}
 	}
 
 	// A *PairingError unwraps to ErrPairingRejected, so check it first to keep

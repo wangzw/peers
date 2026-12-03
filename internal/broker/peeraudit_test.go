@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 func auditCallerContext(uid uint32, username string) context.Context {
@@ -126,9 +127,10 @@ func TestConnectEventFailures(t *testing.T) {
 	actor := config.Actor{Account: "alice", Agent: "api-worker@hostA"}
 
 	tests := []struct {
-		name       string
-		err        error
-		wantDetail string
+		name        string
+		err         error
+		wantDetail  string
+		wantNoEvent bool
 	}{
 		{
 			name:       "key invalid",
@@ -185,11 +187,69 @@ func TestConnectEventFailures(t *testing.T) {
 			err:        pairing.ErrProtocol,
 			wantDetail: "protocol error; address " + address,
 		},
+		{
+			name: "relay unreachable",
+			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+				&relayclient.Error{Reason: relayclient.Unreachable, Name: "lab", Relay: "relay.example:17444"}),
+			wantDetail: "relay failed: unreachable; address " + address,
+		},
+		{
+			name: "relay certificate unverified",
+			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+				&relayclient.Error{Reason: relayclient.CertificateUnverified, Name: "lab", Relay: "relay.example:17444"}),
+			wantDetail: "relay failed: certificate_unverified; address " + address,
+		},
+		{
+			name: "relay key rejected",
+			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+				&relayclient.Error{Reason: relayclient.KeyRejected, Name: "lab", Relay: "relay.example:17444"}),
+			wantDetail: "relay failed: key_rejected; address " + address,
+		},
+		{
+			name: "relay target not registered",
+			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+				&relayclient.Error{Reason: relayclient.TargetNotRegistered, Name: "lab", Relay: "relay.example:17444"}),
+			wantDetail: "relay failed: target_not_registered; address " + address,
+		},
+		{
+			name: "relay user limit",
+			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+				&relayclient.Error{Reason: relayclient.UserLimit, Name: "lab", Relay: "relay.example:17444"}),
+			wantDetail: "relay failed: user_limit; address " + address,
+		},
+		{
+			name: "relay cannot join",
+			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+				&relayclient.Error{Reason: relayclient.CannotJoin, Name: "lab", Relay: "relay.example:17444"}),
+			wantDetail: "relay failed: cannot_join; address " + address,
+		},
+		{
+			name: "relay reason none is unspecified",
+			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+				&relayclient.Error{Reason: relayclient.ReasonNone, Name: "lab", Relay: "relay.example:17444"}),
+			wantDetail: "relay failed: unspecified; address " + address,
+		},
+		{
+			name:       "relay wrong endpoint",
+			err:        &pairing.EndpointMismatchError{Presented: fp(0x5a), Relay: "relay.example:17444"},
+			wantDetail: "relay failed: wrong_endpoint; address " + address,
+		},
+		{
+			name:        "endpoint mismatch without a relay",
+			err:         &pairing.EndpointMismatchError{Presented: fp(0x5a)},
+			wantNoEvent: true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e, ok := connectEvent(actor, address, pairing.Peer{}, tt.err)
+			if tt.wantNoEvent {
+				if ok {
+					t.Fatalf("connectEvent(%v) = %+v, want no record", tt.err, e)
+				}
+				return
+			}
 			if !ok {
 				t.Fatalf("connectEvent(%v) = not auditable, want auditable", tt.err)
 			}
@@ -225,6 +285,50 @@ func TestConnectEventArgumentErrorsNotAudited(t *testing.T) {
 	}
 }
 
+// TestConnectEventRelayRefusedWithoutConnectionNotAudited checks that a stopped
+// relay and a missing key, refused before contacting the relay, leave no record.
+func TestConnectEventRelayRefusedWithoutConnectionNotAudited(t *testing.T) {
+	actor := config.Actor{Account: "alice"}
+	tests := []error{
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+			&relayclient.Error{Stopped: relayclient.StoppedKeyRejected, Name: "lab", Relay: "relay.example:17444"}),
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+			&relayclient.Error{Stopped: relayclient.StoppedSuperseded, Name: "lab", Relay: "relay.example:17444"}),
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+			&relayclient.Error{Reason: relayclient.NoKey, Relay: "relay.example:17444"}),
+	}
+	for _, err := range tests {
+		if _, ok := connectEvent(actor, "198.51.100.4:17443", pairing.Peer{}, err); ok {
+			t.Errorf("connectEvent(%v) = auditable, want not auditable", err)
+		}
+	}
+}
+
+// TestConnectEventRelayCanceled checks that a canceled chain carrying a relay
+// error is recorded as the same chain without the relay error is today.
+func TestConnectEventRelayCanceled(t *testing.T) {
+	const address = "relay://relay.example:17444/abcdef"
+	actor := config.Actor{Account: "alice"}
+	relayErr := &relayclient.Error{Reason: relayclient.Unreachable, Name: "lab", Relay: "relay.example:17444"}
+
+	withRelay, ok := connectEvent(actor, address, pairing.Peer{},
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable, fmt.Errorf("%w: %w", context.Canceled, relayErr)))
+	if !ok {
+		t.Fatal("connectEvent(canceled + relay) = not auditable, want the canceled chain's record")
+	}
+	withoutRelay, ok := connectEvent(actor, address, pairing.Peer{},
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable, context.Canceled))
+	if !ok {
+		t.Fatal("connectEvent(canceled) = not auditable, want a record")
+	}
+	if withRelay.Detail != withoutRelay.Detail {
+		t.Fatalf("Detail = %q, want the canceled chain's %q", withRelay.Detail, withoutRelay.Detail)
+	}
+	if strings.Contains(withRelay.Detail, "relay failed") {
+		t.Fatalf("Detail = %q, want no relay audit", withRelay.Detail)
+	}
+}
+
 // TestAuditEventsNeverCarryKey checks that neither a success nor a failure
 // record carries the pairing key.
 func TestAuditEventsNeverCarryKey(t *testing.T) {
@@ -241,8 +345,14 @@ func TestAuditEventsNeverCarryKey(t *testing.T) {
 	if !ok {
 		t.Fatal("connectEvent(failure) = not auditable, want auditable")
 	}
+	relayFailure, ok := connectEvent(actor, address, pairing.Peer{},
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+			&relayclient.Error{Reason: relayclient.Unreachable, Name: "lab", Relay: "relay.example:17444", Cause: errors.New("key " + key)}))
+	if !ok {
+		t.Fatal("connectEvent(relay failure) = not auditable, want auditable")
+	}
 
-	for _, e := range []config.Event{success, failure} {
+	for _, e := range []config.Event{success, failure, relayFailure} {
 		fields := []string{e.Detail, e.Actor, e.Account}
 		if e.Peer != nil {
 			fields = append(fields, e.Peer.Alias)

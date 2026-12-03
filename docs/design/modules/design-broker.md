@@ -833,7 +833,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Directory assembly: public switch, public topic adapter and non-peer listing | Implemented | `internal/broker/diradapter.go` (`directoryAdapter`), `internal/broker/dirassemble.go` (`directoryAssembler`, `directoryComponent`), `internal/broker/discoveryrelay.go` (`publicChanged`) |
 | Relay client assembly | Not implemented | — |
 | Pairing and peer management local calls | Partially implemented | `internal/broker/connect_rpc.go` (`Connect`), `internal/broker/disconnect_rpc.go`, `internal/broker/pairkey_rpc.go`, `internal/broker/listbrokers.go` (`ListBrokers`), `internal/broker/peerinfo.go` (`peerStatusDetail`, `sortBrokerInfos`) |
-| Relay failure reasons in `Connect` | Not implemented | — |
+| Relay failure reasons in `Connect` | Implemented | `internal/broker/peererrors.go` (`connectError`), `internal/broker/peeraudit.go` (`connectEvent`), `internal/broker/errors.go` (`toStatus`, `grpcCode`), `internal/broker/localpb/local.proto` (`RelayFailureReason`) |
 | The address-list status detail in `ListBrokers` | Implemented | `internal/broker/peerinfo.go` (`peerStatusDetail`) |
 | `ListBrokers` link path, relay, relays and the relay status details | Not implemented | — |
 | `Status` describing this Broker only: header fields and relays, no peers | Partially implemented | `internal/broker/status.go` (`Status`), `internal/broker/degradedsvc.go` (`Status`) |

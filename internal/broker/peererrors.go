@@ -3,9 +3,11 @@ package broker
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 // connectError maps the error a pairing attempt returns to the local interface
@@ -16,6 +18,19 @@ func connectError(address string, err error) *Error {
 	case errors.Is(err, pairing.ErrInvalidAddress):
 		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 			"invalid address %q: write it as address:port, a relay address relay://<host:port>/<rendezvous id>, or either inside hostname(...); an IPv6 address needs brackets", address)
+	}
+
+	// A relay error is wrapped in ErrPeerUnreachable, so this branch must come
+	// before the generic unreachable one.
+	if !errors.Is(err, context.Canceled) {
+		var re *relayclient.Error
+		if errors.As(err, &re) {
+			return relayFailedError(relayFailureReason(re), re.Error())
+		}
+		var mismatch *pairing.EndpointMismatchError
+		if errors.As(err, &mismatch) && mismatch.Relay != "" {
+			return relayFailedError(localpb.RelayFailureReason_RELAY_FAILURE_REASON_WRONG_ENDPOINT, mismatch.Error())
+		}
 	}
 
 	// A *PairingError unwraps to ErrPairingRejected, so it has to be checked
@@ -44,6 +59,47 @@ func connectError(address string, err error) *Error {
 	default:
 		return Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "pairing failed inside this Broker: %v", err)
 	}
+}
+
+func relayFailedError(reason localpb.RelayFailureReason, description string) *Error {
+	return &Error{
+		Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+		Message:     description,
+		RelayReason: reason,
+	}
+}
+
+// relayFailureReason maps a relay client failure to the wire reason. A stopped
+// relay decides before the reason, as its text does.
+func relayFailureReason(e *relayclient.Error) localpb.RelayFailureReason {
+	switch e.Stopped {
+	case relayclient.StoppedKeyRejected:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED
+	case relayclient.StoppedSuperseded:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED
+	}
+	switch e.Reason {
+	case relayclient.Unreachable:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNREACHABLE
+	case relayclient.CertificateUnverified:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_CERTIFICATE_UNVERIFIED
+	case relayclient.KeyRejected:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED
+	case relayclient.NoKey:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_NO_KEY
+	case relayclient.TargetNotRegistered:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_TARGET_NOT_REGISTERED
+	case relayclient.UserLimit:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_USER_LIMIT
+	case relayclient.CannotJoin:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_CANNOT_JOIN
+	default:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED
+	}
+}
+
+func relayReasonName(r localpb.RelayFailureReason) string {
+	return strings.ToLower(strings.TrimPrefix(r.String(), "RELAY_FAILURE_REASON_"))
 }
 
 func pairingKeyError(err error) *Error {

@@ -7,8 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 // TestConnectErrorMapping checks that each pairing error maps to the expected local error code and message.
@@ -143,6 +147,182 @@ func TestConnectErrorCanceledIsNil(t *testing.T) {
 		if got := connectError("h:1", err); got != nil {
 			t.Errorf("connectError(%v) = %v, want nil", err, got)
 		}
+	}
+}
+
+// TestConnectErrorRelayReasons checks that every relay client reason maps to
+// relay_failed with the matching wire reason and the relay client's own text,
+// whether the error is wrapped in ErrPeerUnreachable or returned bare.
+func TestConnectErrorRelayReasons(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason relayclient.Reason
+		want   localpb.RelayFailureReason
+	}{
+		{"unreachable", relayclient.Unreachable, localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNREACHABLE},
+		{"certificate unverified", relayclient.CertificateUnverified, localpb.RelayFailureReason_RELAY_FAILURE_REASON_CERTIFICATE_UNVERIFIED},
+		{"key rejected", relayclient.KeyRejected, localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED},
+		{"no key", relayclient.NoKey, localpb.RelayFailureReason_RELAY_FAILURE_REASON_NO_KEY},
+		{"target not registered", relayclient.TargetNotRegistered, localpb.RelayFailureReason_RELAY_FAILURE_REASON_TARGET_NOT_REGISTERED},
+		{"user limit", relayclient.UserLimit, localpb.RelayFailureReason_RELAY_FAILURE_REASON_USER_LIMIT},
+		{"cannot join", relayclient.CannotJoin, localpb.RelayFailureReason_RELAY_FAILURE_REASON_CANNOT_JOIN},
+		{"reason none is unspecified", relayclient.ReasonNone, localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			relayErr := &relayclient.Error{Reason: tt.reason, Name: "lab", Relay: "relay.example:17444"}
+			for _, err := range []error{
+				fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable, relayErr),
+				error(relayErr),
+			} {
+				got := connectError("relay://relay.example:17444/abcdef", err)
+				if got == nil {
+					t.Fatalf("connectError(%v) = nil", err)
+				}
+				if got.Code != localpb.ErrorCode_ERROR_CODE_RELAY_FAILED {
+					t.Errorf("Code = %v, want relay_failed", got.Code)
+				}
+				if got.RelayReason != tt.want {
+					t.Errorf("RelayReason = %v, want %v", got.RelayReason, tt.want)
+				}
+				if got.Message != relayErr.Error() {
+					t.Errorf("Message = %q, want the relay client text %q", got.Message, relayErr.Error())
+				}
+				if want := "relay_failed: " + relayErr.Error(); got.Error() != want {
+					t.Errorf("Error() = %q, want %q", got.Error(), want)
+				}
+				st, ok := status.FromError(toStatus(got))
+				if !ok || st.Code() != codes.Unavailable {
+					t.Errorf("gRPC code = %v, want Unavailable", st.Code())
+				}
+				var detail *localpb.ErrorDetail
+				for _, d := range st.Details() {
+					if ed, ok := d.(*localpb.ErrorDetail); ok {
+						detail = ed
+					}
+				}
+				if detail == nil {
+					t.Fatalf("status %v carries no ErrorDetail", st)
+				}
+				if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_RELAY_FAILED || detail.GetRelayReason() != tt.want {
+					t.Errorf("detail = (%v, %v), want (relay_failed, %v)", detail.GetCode(), detail.GetRelayReason(), tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestConnectErrorRelayStopped checks the two stop causes, whose texts name the
+// entry and address, REQ-relay-058's remedy, and decide the reason before
+// Reason.
+func TestConnectErrorRelayStopped(t *testing.T) {
+	tests := []struct {
+		name       string
+		stopped    relayclient.StopCause
+		wantReason localpb.RelayFailureReason
+		contains   []string
+	}{
+		{
+			name:       "key rejected",
+			stopped:    relayclient.StoppedKeyRejected,
+			wantReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED,
+			contains:   []string{"relay rejected the API key", "lab", "relay.example:17444", "configuration file", "restarts"},
+		},
+		{
+			name:       "superseded",
+			stopped:    relayclient.StoppedSuperseded,
+			wantReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED,
+			contains:   []string{"superseded", "lab", "relay.example:17444", "configuration file", "restarts"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			relayErr := &relayclient.Error{
+				Reason:  relayclient.Unreachable,
+				Stopped: tt.stopped,
+				Name:    "lab",
+				Relay:   "relay.example:17444",
+			}
+			got := connectError("relay://relay.example:17444/abcdef",
+				fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable, relayErr))
+			if got == nil {
+				t.Fatal("connectError = nil, want relay_failed")
+			}
+			if got.Code != localpb.ErrorCode_ERROR_CODE_RELAY_FAILED {
+				t.Errorf("Code = %v, want relay_failed", got.Code)
+			}
+			if got.RelayReason != tt.wantReason {
+				t.Errorf("RelayReason = %v, want %v", got.RelayReason, tt.wantReason)
+			}
+			if got.Message != relayErr.Error() {
+				t.Errorf("Message = %q, want the relay client text %q", got.Message, relayErr.Error())
+			}
+			for _, want := range tt.contains {
+				if !strings.Contains(got.Message, want) {
+					t.Errorf("Message = %q, want it to contain %q", got.Message, want)
+				}
+			}
+		})
+	}
+}
+
+// TestConnectErrorRelayWrongEndpoint checks that an EndpointMismatchError with
+// a relay maps to wrong_endpoint, and one without a relay does not.
+func TestConnectErrorRelayWrongEndpoint(t *testing.T) {
+	relayErr := &pairing.EndpointMismatchError{Presented: fp(0x5a), Relay: "relay.example:17444"}
+	got := connectError("relay://relay.example:17444/abcdef", relayErr)
+	if got == nil {
+		t.Fatal("connectError = nil, want relay_failed")
+	}
+	if got.Code != localpb.ErrorCode_ERROR_CODE_RELAY_FAILED {
+		t.Errorf("Code = %v, want relay_failed", got.Code)
+	}
+	if got.RelayReason != localpb.RelayFailureReason_RELAY_FAILURE_REASON_WRONG_ENDPOINT {
+		t.Errorf("RelayReason = %v, want wrong_endpoint", got.RelayReason)
+	}
+	if got.Message != relayErr.Error() {
+		t.Errorf("Message = %q, want %q", got.Message, relayErr.Error())
+	}
+
+	direct := &pairing.EndpointMismatchError{Presented: fp(0x5a)}
+	if got := connectError("198.51.100.4:17443", direct); got.Code == localpb.ErrorCode_ERROR_CODE_RELAY_FAILED {
+		t.Errorf("an EndpointMismatchError without a relay = %v, want not relay_failed", got.Code)
+	}
+}
+
+// TestConnectErrorRelayCanceled checks that a canceled chain carrying a relay
+// error maps as the same chain without the relay error does today.
+func TestConnectErrorRelayCanceled(t *testing.T) {
+	relayErr := &relayclient.Error{Reason: relayclient.Unreachable, Name: "lab", Relay: "relay.example:17444"}
+	withRelay := fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
+		fmt.Errorf("%w: %w", context.Canceled, relayErr))
+	withoutRelay := fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable, context.Canceled)
+
+	got := connectError("relay://relay.example:17444/abcdef", withRelay)
+	want := connectError("relay://relay.example:17444/abcdef", withoutRelay)
+	if got == nil || want == nil {
+		t.Fatalf("connectError = %v, want the canceled chain's mapping %v", got, want)
+	}
+	if got.Code != want.Code || got.Message != want.Message {
+		t.Fatalf("connectError(canceled + relay) = (%v, %q), want (%v, %q)", got.Code, got.Message, want.Code, want.Message)
+	}
+	if got.Code == localpb.ErrorCode_ERROR_CODE_RELAY_FAILED {
+		t.Errorf("Code = relay_failed, want the canceled chain's mapping")
+	}
+}
+
+// TestConnectErrorPairingReasonWinsWithoutRelayError checks that a pairing
+// reason stays pairing_rejected even for a relay address.
+func TestConnectErrorPairingReasonWinsWithoutRelayError(t *testing.T) {
+	got := connectError("relay://relay.example:17444/abcdef",
+		&pairing.PairingError{Reason: pairing.ReasonKeyInvalid, Detail: "the pairing key is invalid"})
+	if got == nil {
+		t.Fatal("connectError = nil")
+	}
+	if got.Code != localpb.ErrorCode_ERROR_CODE_PAIRING_REJECTED {
+		t.Errorf("Code = %v, want pairing_rejected", got.Code)
 	}
 }
 

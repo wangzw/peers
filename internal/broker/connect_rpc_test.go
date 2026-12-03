@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 // connectHandlerDone signals once the Connect handler has returned; a client
@@ -226,6 +227,97 @@ func TestConnectUnreachable(t *testing.T) {
 	}
 	if !strings.HasPrefix(failed[0].Detail, "peer unreachable") {
 		t.Fatalf("Detail = %q, want a peer unreachable prefix", failed[0].Detail)
+	}
+}
+
+// TestConnectRelayFailure checks that a pairing through a relay that fails at
+// the relay returns relay_failed with the reason and one pairing_failed record.
+func TestConnectRelayFailure(t *testing.T) {
+	const address = "relay://relay.example:17444/abcdef"
+	relayErr := &relayclient.Error{Reason: relayclient.KeyRejected, Name: "lab", Relay: "relay.example:17444"}
+	p := &fakePairing{connectFn: connectFunc(pairing.Peer{}, "",
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable, relayErr))}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: address, Key: "K"})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("gRPC code = %v, want Unavailable", status.Code(err))
+	}
+	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_RELAY_FAILED)
+	if detail.GetRelayReason() != localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED {
+		t.Errorf("relay reason = %v, want key_rejected", detail.GetRelayReason())
+	}
+	if detail.GetMessage() != relayErr.Error() {
+		t.Errorf("message = %q, want %q", detail.GetMessage(), relayErr.Error())
+	}
+
+	failed := auditsOf(tb.cfg, config.EventPairingFailed)
+	if len(failed) != 1 {
+		t.Fatalf("pairing_failed records = %d, want 1", len(failed))
+	}
+	if want := "relay failed: key_rejected; address " + address; failed[0].Detail != want {
+		t.Fatalf("Detail = %q, want %q", failed[0].Detail, want)
+	}
+
+	var failedLogs []map[string]any
+	for _, rec := range tb.logLines(t) {
+		if rec["event"] == EvPairingFailed {
+			failedLogs = append(failedLogs, rec)
+		}
+	}
+	if len(failedLogs) != 1 {
+		t.Fatalf("pairing_failed log lines = %d, want 1", len(failedLogs))
+	}
+	if got := failedLogs[0]["code"]; got != "relay_failed" {
+		t.Fatalf("pairing_failed log code = %v, want relay_failed", got)
+	}
+}
+
+// TestConnectRelayWrongEndpoint checks that an endpoint mismatch behind a relay
+// returns wrong_endpoint and one pairing_failed record.
+func TestConnectRelayWrongEndpoint(t *testing.T) {
+	const address = "relay://relay.example:17444/abcdef"
+	p := &fakePairing{connectFn: connectFunc(pairing.Peer{}, "",
+		&pairing.EndpointMismatchError{Presented: fp(0x5a), Relay: "relay.example:17444"})}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: address, Key: "K"})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("gRPC code = %v, want Unavailable", status.Code(err))
+	}
+	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_RELAY_FAILED)
+	if detail.GetRelayReason() != localpb.RelayFailureReason_RELAY_FAILURE_REASON_WRONG_ENDPOINT {
+		t.Errorf("relay reason = %v, want wrong_endpoint", detail.GetRelayReason())
+	}
+
+	failed := auditsOf(tb.cfg, config.EventPairingFailed)
+	if len(failed) != 1 {
+		t.Fatalf("pairing_failed records = %d, want 1", len(failed))
+	}
+	if want := "relay failed: wrong_endpoint; address " + address; failed[0].Detail != want {
+		t.Fatalf("Detail = %q, want %q", failed[0].Detail, want)
+	}
+}
+
+// TestConnectRelayStoppedNoAudit checks that a stopped relay returns its reason
+// and writes no pairing_failed record.
+func TestConnectRelayStoppedNoAudit(t *testing.T) {
+	relayErr := &relayclient.Error{
+		Stopped: relayclient.StoppedKeyRejected,
+		Name:    "lab",
+		Relay:   "relay.example:17444",
+	}
+	p := &fakePairing{connectFn: connectFunc(pairing.Peer{}, "",
+		fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable, relayErr))}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: "relay://relay.example:17444/abcdef", Key: "K"})
+	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_RELAY_FAILED)
+	if detail.GetRelayReason() != localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED {
+		t.Errorf("relay reason = %v, want key_rejected", detail.GetRelayReason())
+	}
+	if events := connectAuditEvents(tb); len(events) != 0 {
+		t.Fatalf("audit events = %v, want none", events)
 	}
 }
 
