@@ -1,12 +1,12 @@
 ---
 title: Overview
 weight: 1
-description: "peers connects Claude Code sessions on two paired hosts directly, so agents that share a topic can discover each other and exchange plain-text messages."
+description: "peers connects Claude Code sessions on two paired hosts, directly or through a relay that cannot read the messages, so agents that share a topic can discover each other and exchange plain-text messages."
 ---
 
 ## What it solves
 
-Claude Code's built-in [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) reaches the other sessions on the same host directly. While a session is connected to Remote Control, it also reaches the same user's sessions on other machines and in the cloud through Anthropic's servers; Remote Control requires a claude.ai sign-in. `peers` connects two paired hosts directly: the hosts can belong to different people, and messages pass between their two Brokers without going through a third-party server. Sessions on different hosts discover each other and exchange plain-text messages.
+Claude Code's built-in [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) reaches the other sessions on the same host directly. While a session is connected to Remote Control, it also reaches the same user's sessions on other machines and in the cloud through Anthropic's servers; Remote Control requires a claude.ai sign-in. `peers` connects two paired hosts, directly or through a relay that cannot read the messages: the hosts can belong to different people, and messages pass between their two Brokers, not through Anthropic's servers. Sessions on different hosts discover each other and exchange plain-text messages.
 
 ## How it works
 

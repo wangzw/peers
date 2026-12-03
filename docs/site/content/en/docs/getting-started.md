@@ -41,7 +41,7 @@ A message that arrives through `peers` carries the sender field in the envelope'
 
 ## Send a message between two hosts
 
-At least one host must be able to reach port 17443 on the other. Before pairing, make sure the Broker is running on both hosts, each with its default configuration.
+One host must be able to reach port 17443 on the other, unless both hosts can reach the same relay. Before pairing, make sure the Broker is running on both hosts; a direct connection uses each host's default configuration.
 
 1. On the host that can be reached, say “Create a pairing key.” and approve the call (the model calls `create_pairing_key`), or run `peers key create` in a terminal.
 2. The result gives a one-time key, its expiry time, this Broker's addresses and a paste-ready connect prompt that names the key and those addresses. The key and the addresses are shown separately; the addresses are not part of the key. Pass the prompt to the other host's user through a channel outside `peers`, and do not let an agent forward the key or the prompt; [the security model]({{< relref "security.md" >}}#pairing-and-fingerprints) explains why.

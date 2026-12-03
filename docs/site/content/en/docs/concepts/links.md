@@ -10,9 +10,9 @@ The dialer is the side that initiated pairing. It opens the link and reopens it 
 
 The two Brokers in a pair must speak the same link protocol version. When they do not, the pairing stays saved, but the link does not come up and agents on the two hosts cannot see each other. This is the one exception to rebuilding a link without user action: bring the older Broker to the same version as the newer one, and the dialer re-establishes the link without pairing again. The reason appears in `peers broker list` and in the `list_brokers` result.
 
-## Direct connections
+## Direct and relayed connections
 
-Brokers connect directly. They do not relay messages through a third Broker, and there is no central registry. When neither of two hosts can reach the other, for example when both are behind NAT, the two Brokers cannot communicate.
+Brokers connect directly or through a relay that both use. They do not relay messages through a third Broker, and there is no central registry. When neither of two hosts can reach the other, for example when both are behind NAT, the two Brokers pair and link through a relay; the relay carries the encrypted bytes and cannot read them. The dialer tries direct addresses first and returns to a direct connection when one becomes available. [Pair two hosts through a relay]({{< relref "/docs/guides/pair-through-relay" >}}) gives the steps.
 
 All traffic on a link is encrypted.
 

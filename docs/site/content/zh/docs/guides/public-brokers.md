@@ -52,4 +52,4 @@ peers config set broker.public true
 
 ## 公开 Broker 不监听时
 
-公开 Broker 的 `broker.listen` 为空时，它不监听，对外地址列表也为空，`list_brokers` 或 `peers broker list` 会把它显示为 `not_directly_reachable`。这时配对必须由另一方发起：在你的 Broker 上说“生成一个配对密钥。”（模型会调用 `create_pairing_key`）或运行 `peers key create` 生成配对密钥，把连接提示词，或密钥与你的 Broker 地址，交给对方主机的用户，由对方在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的 `peers broker connect` 命令。不要让 Agent 转发密钥或提示词。不监听的 Broker 自己无法生成配对密钥。
+公开 Broker 的 `broker.listen` 为空、又没有设为 `register: true` 的中继（relay）条目时，它不监听，对外地址列表也为空，`list_brokers` 或 `peers broker list` 会把它显示为 `not_directly_reachable`。不监听但有设为 `register: true` 的中继条目的 Broker 会对外公布该中继地址，并在持有中继注册后能自己生成配对密钥。没有中继注册时，配对必须由另一方发起：在你的 Broker 上说“生成一个配对密钥。”（模型会调用 `create_pairing_key`）或运行 `peers key create` 生成配对密钥，把连接提示词，或密钥与你的 Broker 地址，交给对方主机的用户，由对方在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的 `peers broker connect` 命令。不要让 Agent 转发密钥或提示词。不监听且没有持有中继注册的 Broker 自己无法生成配对密钥。

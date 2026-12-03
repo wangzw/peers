@@ -35,7 +35,7 @@ Claude Code v2.1.224 or later. See [known limitations]({{< relref "limitations.m
 
 ## Is there a central server?
 
-No. Brokers connect directly, messages are not relayed, and there is no central registry. One of the two hosts must be able to reach the other. See [Links]({{< relref "concepts/links.md" >}}).
+No. Brokers connect directly, or through an optional relay that both users choose and that cannot read the messages, and there is no central registry. One of the two hosts must be able to reach the other, or both must be able to reach a relay that both use. See [Links]({{< relref "concepts/links.md" >}}).
 
 ## Do I have to start a Broker by hand?
 
@@ -75,7 +75,7 @@ Yes. Run `peers config set update.check false`; the `Update` line and the sessio
 
 ## How do two hosts start trusting each other?
 
-One host must be able to reach the other. On the host that can be reached, say “Create a pairing key.” and approve the call (the model calls `create_pairing_key`) or run `peers key create`. The result gives a one-time key, the displayed addresses and a paste-ready connect prompt that names the key and this Broker's addresses. Give the prompt to the other host's user through a channel outside the system, and do not let an agent forward the key or the prompt; [the security model]({{< relref "security.md" >}}#pairing-and-fingerprints) explains why. The other host pairs by pasting the prompt into a session and approving the call (the model calls `connect_broker`), or by running the command the prompt gives; it can also say “Connect to the Broker at `<address>` with the key `<key>`.” with an address and the key. The pairing uses that one-time key or a pre-provisioned static key configured on the accepting host. From then on each side recognizes the other by fingerprint. See [Pairing]({{< relref "concepts/pairing.md" >}}) and [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}).
+One host must be able to reach the other directly, or both hosts must be able to reach a relay that both use. On the host that can be reached, say “Create a pairing key.” and approve the call (the model calls `create_pairing_key`) or run `peers key create`. The result gives a one-time key, the displayed addresses and a paste-ready connect prompt that names the key and this Broker's addresses. Give the prompt to the other host's user through a channel outside the system, and do not let an agent forward the key or the prompt; [the security model]({{< relref "security.md" >}}#pairing-and-fingerprints) explains why. The other host pairs by pasting the prompt into a session and approving the call (the model calls `connect_broker`), or by running the command the prompt gives; it can also say “Connect to the Broker at `<address>` with the key `<key>`.” with an address and the key. The pairing uses that one-time key or a pre-provisioned static key configured on the accepting host. From then on each side recognizes the other by fingerprint. See [Pairing]({{< relref "concepts/pairing.md" >}}), [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}) and [Pair two hosts through a relay]({{< relref "guides/pair-through-relay.md" >}}).
 
 ## Pairing says the key is invalid, but I copied it correctly
 

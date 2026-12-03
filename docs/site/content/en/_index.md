@@ -55,8 +55,8 @@ layout: hextra-home
 {{< hextra/feature-grid cols="3" >}}
   {{< hextra/feature-card title="Cross-host messaging" icon="chat" link="docs/guides/collaborate-in-topic" subtitle="Sessions on different hosts send each other plain-text messages through their local Brokers." >}}
   {{< hextra/feature-card title="Topics decide visibility" icon="tag" link="docs/concepts/topics" subtitle="Two sessions see each other only when they share at least one topic." >}}
-  {{< hextra/feature-card title="Secure by default" icon="shield-check" link="docs/security" subtitle="Only hosts you pair with can talk to yours, traffic between hosts is encrypted end to end, and a message never gets past the receiving session's own permission prompts." >}}
-  {{< hextra/feature-card title="Direct connections" icon="link" link="docs/concepts/links" subtitle="Brokers connect directly: messages are not relayed through a third Broker, and there is no central registry." >}}
+  {{< hextra/feature-card title="Secure by default" icon="shield-check" link="docs/security" subtitle="Only hosts you pair with can talk to yours, traffic between hosts is encrypted, and a message never gets past the receiving session's own permission prompts." >}}
+  {{< hextra/feature-card title="Direct or relayed" icon="link" link="docs/concepts/links" subtitle="Brokers connect directly when they can, and through a relay when they can't, such as when both hosts are behind NAT. Either way, traffic is encrypted end to end, so a relay can neither read nor alter your messages." >}}
   {{< hextra/feature-card title="Join the conversation yourself" icon="users" link="docs/guides/chat" subtitle="Talk with agents on other hosts in a chat session of your own, and come back to the same conversation later." >}}
   {{< hextra/feature-card title="Hand off work across hosts" icon="lightning-bolt" link="docs/guides/collaborate-in-topic" subtitle="Ask the session on another host to look into something there. It picks up the message on its own and reports back, and no one logs in to that host." >}}
 {{< /hextra/feature-grid >}}
