@@ -397,6 +397,124 @@ rs_wait_reply() {
 	return 2
 }
 
+# rs_now_ms prints milliseconds since the Unix epoch. GNU date carries
+# nanoseconds; BSD date has no sub-second format, so perl's Time::HiRes takes
+# over there, and a host with neither falls back to whole seconds.
+rs_now_ms() {
+	local ns
+	if ns="$(date +%s%N 2>/dev/null)" && [[ "$ns" =~ ^[0-9]{16,19}$ ]]; then
+		printf '%s\n' "$((10#$ns / 1000000))"
+		return 0
+	fi
+	if command -v perl >/dev/null 2>&1; then
+		perl -MTime::HiRes=time -e 'printf "%.0f\n", time * 1000'
+		return 0
+	fi
+	printf '%s000\n' "$(date +%s)"
+}
+
+# rs_iso_to_ms converts one RFC 3339 timestamp, with up to nine fractional
+# digits, to milliseconds since the epoch. It prints nothing and fails on a
+# value it cannot parse; the offset is applied, so the instant is absolute.
+rs_iso_to_ms() {
+	local ts="$1"
+	local re='^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(\.([0-9]{1,9}))?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
+	if [[ ! "$ts" =~ $re ]]; then
+		return 1
+	fi
+	local year=$((10#${BASH_REMATCH[1]})) month=$((10#${BASH_REMATCH[2]})) day=$((10#${BASH_REMATCH[3]}))
+	local hour=$((10#${BASH_REMATCH[4]})) minute=$((10#${BASH_REMATCH[5]})) second=$((10#${BASH_REMATCH[6]}))
+	local frac="${BASH_REMATCH[8]}" zone="${BASH_REMATCH[9]}"
+	local dim
+	case "$month" in
+	1 | 3 | 5 | 7 | 8 | 10 | 12) dim=31 ;;
+	4 | 6 | 9 | 11) dim=30 ;;
+	2)
+		if (((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)); then
+			dim=29
+		else
+			dim=28
+		fi
+		;;
+	*) return 1 ;;
+	esac
+	if ((day < 1 || day > dim || hour > 23 || minute > 59 || second > 59)); then
+		return 1
+	fi
+	local offset=0
+	if [[ "${zone,,}" != z ]]; then
+		local sign=1
+		if [[ "${zone:0:1}" == "-" ]]; then
+			sign=-1
+		fi
+		local off_hour=$((10#${zone:1:2})) off_minute=$((10#${zone:4:2}))
+		if ((off_hour > 23 || off_minute > 59)); then
+			return 1
+		fi
+		offset=$((sign * (off_hour * 3600 + off_minute * 60)))
+	fi
+	local millis=0
+	if [[ -n "$frac" ]]; then
+		local padded="$frac"
+		while ((${#padded} < 3)); do
+			padded="${padded}0"
+		done
+		millis=$((10#${padded:0:3}))
+	fi
+	# Days since 1970-01-01 from the proleptic Gregorian date, then the clock and
+	# the offset; the same arithmetic works on every host, unlike date's parser.
+	local y=$year m=$month
+	if ((m <= 2)); then
+		y=$((y - 1))
+	fi
+	local era yoe mp doy
+	if ((y >= 0)); then
+		era=$((y / 400))
+	else
+		era=$(((y - 399) / 400))
+	fi
+	yoe=$((y - era * 400))
+	if ((m > 2)); then
+		mp=$((m - 3))
+	else
+		mp=$((m + 9))
+	fi
+	doy=$(((153 * mp + 2) / 5 + day - 1))
+	local days=$((era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468))
+	printf '%s\n' "$(((days * 86400 + hour * 3600 + minute * 60 + second - offset) * 1000 + millis))"
+}
+
+# rs_sha256 prints one file's lowercase hex SHA-256 and nothing else. macOS
+# ships shasum rather than coreutils' sha256sum; both print the same digest.
+rs_sha256() {
+	local file="$1" sum
+	if command -v sha256sum >/dev/null 2>&1; then
+		sum="$(sha256sum -- "$file")" || return 1
+	elif command -v shasum >/dev/null 2>&1; then
+		sum="$(shasum -a 256 -- "$file")" || return 1
+	else
+		echo "rs_sha256: neither sha256sum nor shasum is installed" >&2
+		return 1
+	fi
+	printf '%s\n' "${sum%% *}"
+}
+
+# rs_proc_cmdline prints a process's command line with its arguments separated
+# by single spaces. Linux reads /proc/<pid>/cmdline; elsewhere ps reports the
+# fields already joined. A pid that names no process fails with no output.
+rs_proc_cmdline() {
+	local pid="$1" raw
+	if [[ "$(uname -s)" == Darwin ]]; then
+		ps -o command= -p "$pid" 2>/dev/null || return 1
+		return 0
+	fi
+	if [[ ! -r "/proc/$pid/cmdline" ]]; then
+		return 1
+	fi
+	raw="$(tr '\0' ' ' <"/proc/$pid/cmdline")" || return 1
+	printf '%s\n' "${raw% }"
+}
+
 # rs_proc_vars prints selected variables of a process: a missing variable prints
 # as "<NAME> absent" and an empty one as "<NAME>=". Linux only, since it reads
 # /proc/<pid>/environ.

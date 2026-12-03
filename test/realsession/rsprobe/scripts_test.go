@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -11,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -1766,6 +1769,165 @@ printf '\n' >>"$OUT/settings.before.json"
 	}
 	if !strings.Contains(string(obs), "differs after restore") {
 		t.Errorf("observations.txt does not report the restore mismatch: %q", obs)
+	}
+}
+
+// TestRsNowMsMatchesTheHostClock checks that rs_now_ms reports milliseconds
+// within a second of the test's own clock.
+func TestRsNowMsMatchesTheHostClock(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	before := time.Now().UnixMilli()
+	cmd := exec.Command("bash", "-c", `source "$1"; rs_now_ms`, "bash", lib)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	after := time.Now().UnixMilli()
+	if err != nil {
+		t.Fatalf("calling rs_now_ms: %v\n%s", err, out)
+	}
+	got, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		t.Fatalf("rs_now_ms output %q is not an integer: %v", out, err)
+	}
+	if got < before-1000 || got > after+1000 {
+		t.Errorf("rs_now_ms = %d, outside the test's clock [%d, %d]", got, before-1000, after+1000)
+	}
+}
+
+// TestRsIsoToMsConvertsAndRefusesGarbage checks a fixed nanosecond timestamp, a
+// numeric offset, and the failure on unparsable values.
+func TestRsIsoToMsConvertsAndRefusesGarbage(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+
+	cases := []struct {
+		name   string
+		in     string
+		status int
+		want   string
+	}{
+		{"nanoseconds", "2024-01-02T03:04:05.123456789Z", 0, "1704164645123"},
+		{"offset", "2024-01-02T11:04:05.5+08:00", 0, "1704164645500"},
+		{"whole seconds", "2024-01-02T03:04:05Z", 0, "1704164645000"},
+		{"garbage", "not-a-timestamp", 1, ""},
+		{"month out of range", "2024-13-02T03:04:05Z", 1, ""},
+		{"day out of range", "2024-02-30T03:04:05Z", 1, ""},
+	}
+	const script = `source "$1"; rc=0; out="$(rs_iso_to_ms "$2")" || rc=$?; printf '%s|%s\n' "$rc" "$out"`
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("bash", "-c", script, "bash", lib, tc.in)
+			cmd.Dir = root
+			cmd.Env = []string{
+				"R=" + root,
+				"PROBE=selftest",
+				"PATH=" + os.Getenv("PATH"),
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("calling rs_iso_to_ms %q: %v\n%s", tc.in, err, out)
+			}
+			want := strconv.Itoa(tc.status) + "|" + tc.want + "\n"
+			if string(out) != want {
+				t.Errorf("rs_iso_to_ms %q = %q, want %q", tc.in, out, want)
+			}
+		})
+	}
+}
+
+// TestRsSha256MatchesGo checks that rs_sha256 prints the same digest as Go.
+func TestRsSha256MatchesGo(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	data := []byte("portable helper fixture\n")
+	file := filepath.Join(root, "fixture.bin")
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatalf("writing the fixture: %v", err)
+	}
+	sum := sha256.Sum256(data)
+	want := hex.EncodeToString(sum[:])
+
+	cmd := exec.Command("bash", "-c", `source "$1"; rs_sha256 "$2"`, "bash", lib, file)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("calling rs_sha256: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Errorf("rs_sha256 = %q, want %q", got, want)
+	}
+}
+
+// TestRsProcCmdlineReadsAChildAndFailsForAGonePid checks that a live child's
+// arguments are joined with single spaces and a gone pid fails with no output.
+func TestRsProcCmdlineReadsAChildAndFailsForAGonePid(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	sleepPath, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatalf("finding sleep: %v", err)
+	}
+	child := exec.Command(sleepPath, "60")
+	if err := child.Start(); err != nil {
+		t.Fatalf("starting the child: %v", err)
+	}
+	pid := child.Process.Pid
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_, _ = child.Process.Wait()
+	})
+
+	root := t.TempDir()
+	const script = `source "$1"; rc=0; out="$(rs_proc_cmdline "$2")" || rc=$?; printf '%s|%s\n' "$rc" "$out"`
+	call := func() string {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", script, "bash", lib, strconv.Itoa(pid))
+		cmd.Dir = root
+		cmd.Env = []string{
+			"R=" + root,
+			"PROBE=selftest",
+			"PATH=" + os.Getenv("PATH"),
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("calling rs_proc_cmdline %d: %v\n%s", pid, err, out)
+		}
+		return string(out)
+	}
+
+	if got, want := call(), "0|"+sleepPath+" 60\n"; got != want {
+		t.Errorf("rs_proc_cmdline of a live child = %q, want %q", got, want)
+	}
+
+	if err := child.Process.Kill(); err != nil {
+		t.Fatalf("killing the child: %v", err)
+	}
+	if _, err := child.Process.Wait(); err != nil {
+		t.Fatalf("waiting for the child: %v", err)
+	}
+	if got, want := call(), "1|\n"; got != want {
+		t.Errorf("rs_proc_cmdline of a gone pid = %q, want %q", got, want)
 	}
 }
 
