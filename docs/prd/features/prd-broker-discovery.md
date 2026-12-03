@@ -238,7 +238,7 @@ When this Broker has refused a peer's advertised address list (`REQ-broker-pairi
 A Broker MUST treat a card whose advertised address list holds more than 8 direct items or more than 4 relay items as it treats a card that fails signature verification, neither storing, forwarding nor listing it.
 
 - **Acceptance**: B is connected to C; B's peer A passes a validly signed card whose advertised address list holds 9 direct items, and another validly signed card from a different publisher whose list holds 5 relay items. Neither B's nor C's result of listing known Brokers contains the publisher of either card. A validly signed card whose list holds 8 direct items and 4 relay items is listed by B and by C with all 12 items.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerDiscovery027_OverLimitCardInvalid`
 
 ### REQ-broker-discovery-028

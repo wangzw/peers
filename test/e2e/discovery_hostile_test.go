@@ -520,7 +520,7 @@ func TestDirectoryUnknownAddressKind(t *testing.T) {
 		Kind:  "card",
 		Alias: "card-kind",
 		Addresses: []fakerec.Addr{
-			{Kind: "relay", Addr: "relay.example:1"},
+			{Kind: "future", Addr: "future.example:1"},
 			{Kind: "direct", Addr: "198.51.100.4:17443"},
 		},
 	})

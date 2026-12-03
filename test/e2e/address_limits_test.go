@@ -77,6 +77,17 @@ func limDirectAddrs(n int, address string) []fakePeerWireAddress {
 	return out
 }
 
+// limRelayAddr spells the relay address of the publisher derived from seed at
+// hostport, in canonical form.
+func limRelayAddr(t *testing.T, seed, hostport string) string {
+	t.Helper()
+	id, err := relayaddr.ID(hostport, fakerec.PublisherOf(seed))
+	if err != nil {
+		t.Fatalf("deriving the rendezvous id at %s for %q: %v", hostport, seed, err)
+	}
+	return relayaddr.Format(hostport, id)
+}
+
 func limCard(t *testing.T, seed, alias string, addresses []fakerec.Addr, version uint64) *directorypb.Record {
 	t.Helper()
 	rec, err := fakerec.Build(fakerec.Spec{
@@ -624,8 +635,8 @@ func TestREQBrokerPairing050_RefusedListsMergeByPeer(t *testing.T) {
 }
 
 // TestREQBrokerDiscovery027_OverLimitCardInvalid checks that a card over the
-// direct cap is neither stored nor forwarded nor listed on either Broker, while
-// an in-cap card with relay items reaches both.
+// direct cap or the relay cap is neither stored nor forwarded nor listed on
+// either Broker, while an in-cap card with direct and relay items reaches both.
 func TestREQBrokerDiscovery027_OverLimitCardInvalid(t *testing.T) {
 	t.Parallel()
 
@@ -637,6 +648,12 @@ func TestREQBrokerDiscovery027_OverLimitCardInvalid(t *testing.T) {
 	a.Pair(t, b.addr, hostilePairKey(t, b))
 	a.WaitLinked(t, harness.EventTimeout)
 
+	const (
+		p1Seed = "limits-card-over"
+		p2Seed = "limits-card-relay"
+		p3Seed = "limits-card-five-relays"
+	)
+
 	p1Addrs := make([]fakerec.Addr, 0, 9)
 	for i := 0; i < 9; i++ {
 		p1Addrs = append(p1Addrs, fakerec.Addr{Kind: "direct", Addr: fmt.Sprintf("198.51.100.%d:17443", 40+i)})
@@ -646,16 +663,17 @@ func TestREQBrokerDiscovery027_OverLimitCardInvalid(t *testing.T) {
 		p2Addrs = append(p2Addrs, fakerec.Addr{Kind: "direct", Addr: fmt.Sprintf("198.51.100.%d:17443", 60+i)})
 	}
 	for i := 0; i < 4; i++ {
-		p2Addrs = append(p2Addrs, fakerec.Addr{Kind: "relay", Addr: fmt.Sprintf("relay%d.example:17443", i)})
+		p2Addrs = append(p2Addrs, fakerec.Addr{Kind: "relay", Addr: limRelayAddr(t, p2Seed, fmt.Sprintf("relay%d.example:17443", i))})
+	}
+	p3Addrs := make([]fakerec.Addr, 0, 5)
+	for i := 0; i < 5; i++ {
+		p3Addrs = append(p3Addrs, fakerec.Addr{Kind: "relay", Addr: limRelayAddr(t, p3Seed, fmt.Sprintf("relay%d.example:17443", 10+i))})
 	}
 
-	const (
-		p1Seed = "limits-card-over"
-		p2Seed = "limits-card-relay"
-	)
 	a.Records(t,
 		limCard(t, p1Seed, "card-over", p1Addrs, 1),
 		limCard(t, p2Seed, "card-relay", p2Addrs, 1),
+		limCard(t, p3Seed, "card-five-relays", p3Addrs, 1),
 	)
 
 	fpP2 := limFingerprintHex(fakerec.PublisherOf(p2Seed))
@@ -664,17 +682,35 @@ func TestREQBrokerDiscovery027_OverLimitCardInvalid(t *testing.T) {
 			if info.GetIsPeer() {
 				return "the card is listed as a peer"
 			}
-			if addrs := info.GetAdvertisedAddresses(); len(addrs) != 8 {
-				return fmt.Sprintf("advertised addresses are %v, want the card's 8 direct items", addrs)
+			addrs := info.GetAdvertisedAddresses()
+			if len(addrs) != len(p2Addrs) {
+				return fmt.Sprintf("advertised addresses are %v, want the card's 12 items", addrs)
+			}
+			for i, a := range addrs {
+				if a.GetKind() != p2Addrs[i].Kind || a.GetAddr() != p2Addrs[i].Addr {
+					return fmt.Sprintf("address %d is %s %q, want %s %q", i, a.GetKind(), a.GetAddr(), p2Addrs[i].Kind, p2Addrs[i].Addr)
+				}
 			}
 			return ""
 		})
 	}
 
 	fpP1 := limFingerprintHex(fakerec.PublisherOf(p1Seed))
+	fpP3 := limFingerprintHex(fakerec.PublisherOf(p3Seed))
 	for _, node := range []*discNode{b, c} {
-		limHoldAbsent(t, node, discQuietBound(1), node.name+" keeps the over-cap card unlisted", fpP1)
+		limHoldAbsent(t, node, discQuietBound(1), node.name+" keeps the over-cap cards unlisted", fpP1, fpP3)
 	}
+
+	limWait(t, harness.EventTimeout, "B audits the five-relay card as invalid", func() (bool, string) {
+		event := limEventOf(limOfKind(limAudit(t, b, time.Time{}), localpb.AuditEventKind_AUDIT_EVENT_KIND_CARD_INVALID), fpP3)
+		if event == nil {
+			return false, "no card_invalid record names the five-relay publisher"
+		}
+		if event.GetDetail() != limCardDetail {
+			return false, fmt.Sprintf("detail is %q, want %q", event.GetDetail(), limCardDetail)
+		}
+		return true, ""
+	})
 }
 
 // TestREQBrokerDiscovery029_InvalidCardsMergeByPublisher checks that 100 invalid
