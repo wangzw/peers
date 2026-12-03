@@ -104,14 +104,14 @@ Output lines:
 - A send: `Sent to <address>`, or the error text beginning with `Not sent` or `Delivery unknown`.
 - A join or leave: `Topics: <topic>, <topic>, ...` after the change.
 - A listing of agents: the caller's own address first, then one line per agent with its address, status and shared topics.
-- A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`.
+- A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`, where `<reason>` is the last connection text of `localclient`, the Broker's refusal message, or, for a Broker running with diagnostics only, the detail of its `not_registered` event or `the Broker runs with diagnostics only` when it carries none. The first state of a run carries no reason yet and is not shown.
 - On resumption, before anything else: every record line in order, each as `[YYYY-MM-DD HH:MM:SS] <peer>: <text>` for a received message and `[YYYY-MM-DD HH:MM:SS] to <peer>: <text> (<result>)` for a send, then `-- resumed chat session <name> (<id>) --`.
 
 `/to` and `/msg` accept the sender field as shown.
 
 Every sender address, message text, topic name, description and Broker text is shown with control and format characters escaped (`\xNN`, `\uNNNN`, `\UNNNNNNNN`), as the terminal commands show Broker-supplied text; a line break inside a message text starts an indented continuation line instead. A message from another agent therefore cannot move the cursor, change the terminal's state or forge a line of the interface.
 
-An error from the Broker is shown as `<leading phrase>: <explanation> (code: <code name>)`. The leading phrase is `Not sent` for a send, `Delivery unknown` whenever the code is `delivery_unknown`, and `<operation> failed` otherwise; an explanation that already begins with the leading phrase does not repeat it.
+An error from the Broker is shown as `<leading phrase>: <explanation> (code: <code name>)`. The leading phrase is `Not sent` for a send, `Delivery unknown` whenever the code is `delivery_unknown`, and `Join failed`, `Leave failed`, `List agents failed` or `List topics failed` for the other operations; an explanation that already begins with the leading phrase does not repeat it.
 
 ### Line Mode
 
@@ -136,11 +136,11 @@ Output records, each an object with `type`:
 |---|---|---|
 | `session` | `format` (1), `name`, `id`, `created` (bool) | The first line |
 | `record` | The fields of a message record line (Core Data Structures) | On resumption, one per stored record line, in order, before the first `state` |
-| `state` | `registered` (bool); `address` when registered; `reason` when not | At start and at every change of registration state |
+| `state` | `registered` (bool); `address` when registered; `reason` when not | At start and at every change of registration state. `reason` is the text the interactive interface shows for the same state; the first state of a run, which has no reason yet, carries `connecting to the Broker` |
 | `result` | `id` (when given), `op`, `ok` (bool), and `data` when `ok` is true or `error` (`code`, `message`) when false | Once per input line, in input order |
 | `message` | `from`, `text`, `at` (UTC, RFC 3339) | Per arriving message |
 
-`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration; `error.message` is the text the interactive interface would show. Within one `format` value, fields are only added, never removed or renamed.
+`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration, or `broker_degraded` while the Broker runs with diagnostics only; `error.message` is the text the interactive interface would show. Within one `format` value, fields are only added, never removed or renamed.
 
 ## Dependencies
 
@@ -405,8 +405,8 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Session store: layout, permissions check, session file and atomic rewrite | Implemented | `internal/chat/dir.go` (`checkDir`, `prepareChatDir`), `internal/chat/session.go` (`writeSessionFile`, `readSessionFile`) |
 | `index.lock` and `run.lock` | Implemented | `internal/chat/lock.go` (`lockIndex`, `tryLockRun`) |
 | Creating, resolving, renaming, deleting and listing sessions | Partially implemented | `internal/chat/store.go` (`Store`) |
-| Running a session as one agent through the adapter runtime | Not implemented | — |
+| Running a session as one agent through the adapter runtime | Implemented | `internal/chat/runner.go` (`session.start`, `session.State`, `session.Deliver`, `session.onComplete`, `session.onMembership`, `session.reopen`) and `internal/chat/operations.go` (`session.runOperation`) |
 | Default topic at creation, membership storage and restoration | Not implemented | — |
-| Message record | Partially implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`) and `internal/chat/running.go` (`Running.Append`, `Running.Records`) |
+| Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
 | Interactive interface | Not implemented | — |
 | Line mode | Not implemented | — |
