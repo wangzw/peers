@@ -161,15 +161,27 @@ func TestAliases(t *testing.T) {
 		}
 		alWaitConnected(t, xNode, "macbook-2", alRelinkBound)
 
-		yAddr, zAddr := alWaitRemoteAgents(t, x1, "y1", "z1")
-		if !strings.HasSuffix(yAddr, "@macbook") {
-			t.Fatalf("Y's session is %q, want it to end with @macbook", yAddr)
+		// The local alias macbook-2 stays in the peer table, but both peers
+		// report macbook, so their agents share the display alias; each unique
+		// address locates one of them.
+		yAgent, zAgent := alWaitRemoteAgents(t, x1, "y1", "z1")
+		if !strings.HasSuffix(yAgent.Address, "@macbook") {
+			t.Fatalf("Y's session is %q, want it to end with @macbook", yAgent.Address)
 		}
-		if !strings.HasSuffix(zAddr, "@macbook-2") {
-			t.Fatalf("Z's session is %q, want it to end with @macbook-2", zAddr)
+		if !strings.HasSuffix(zAgent.Address, "@macbook") {
+			t.Fatalf("Z's session is %q, want it to end with @macbook", zAgent.Address)
+		}
+		if !strings.HasSuffix(yAgent.UniqueAddress, "@"+alFingerprintPrefix(t, yNode)) {
+			t.Fatalf("Y's unique address is %q, want hostB's prefix", yAgent.UniqueAddress)
+		}
+		if !strings.HasSuffix(zAgent.UniqueAddress, "@"+alFingerprintPrefix(t, zNode)) {
+			t.Fatalf("Z's unique address is %q, want hostC's prefix", zAgent.UniqueAddress)
+		}
+		if yAgent.UniqueAddress == zAgent.UniqueAddress {
+			t.Fatalf("Y and Z share the unique address %q", yAgent.UniqueAddress)
 		}
 
-		x1.Call(t, "send_message", map[string]any{"to": yAddr, "message": "to-y"}).MustOK(t)
+		x1.Call(t, "send_message", map[string]any{"to": yAgent.UniqueAddress, "message": "to-y"}).MustOK(t)
 		frame := y1.WaitFrame(t, alWaitBound)
 		if !strings.Contains(frame.Content, "to-y") {
 			t.Fatalf("Y received %q, want a message containing to-y", frame.Content)
@@ -178,7 +190,7 @@ func TestAliases(t *testing.T) {
 			t.Fatalf("Z received %d frames addressed to Y", len(frames))
 		}
 
-		x1.Call(t, "send_message", map[string]any{"to": zAddr, "message": "to-z"}).MustOK(t)
+		x1.Call(t, "send_message", map[string]any{"to": zAgent.UniqueAddress, "message": "to-z"}).MustOK(t)
 		frame = z1.WaitFrame(t, alWaitBound)
 		if !strings.Contains(frame.Content, "to-z") {
 			t.Fatalf("Z received %q, want a message containing to-z", frame.Content)
@@ -263,54 +275,62 @@ func TestAliases(t *testing.T) {
 		alRestart(t, conflict, "hostB", alConfig("broker:\n  alias: hostC\n"), bOp, b1)
 		b1 = alSession(t, bNode, "b1")
 
+		// Both B and C report hostC, so their agents share the display alias;
+		// the unique addresses tell them apart.
 		var bAddr string
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A keeps C under @hostC and gives B a local alias", func(deadline time.Time) (bool, string) {
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A lists B and C under the shared alias hostC", func(deadline time.Time) (bool, string) {
 			out, state := alListAgentsPoll(t, deadline, a1)
 			if state != "" {
 				return false, state
 			}
-			var cAddr string
+			var cAddr, bUnique, cUnique string
 			bAddr = ""
 			for _, agent := range out.Agents {
 				switch alAgentName(agent.Address) {
 				case "c1":
-					cAddr = agent.Address
+					cAddr, cUnique = agent.Address, agent.UniqueAddress
 				case "b1":
-					bAddr = agent.Address
+					bAddr, bUnique = agent.Address, agent.UniqueAddress
 				}
 			}
 			if cAddr == "" || bAddr == "" {
 				return false, fmt.Sprintf("addresses: c1=%q b1=%q", cAddr, bAddr)
 			}
-			hostC := 0
-			for _, agent := range out.Agents {
-				if strings.HasSuffix(agent.Address, "@hostC") {
-					hostC++
-				}
+			if !strings.HasSuffix(bAddr, "@hostC") || !strings.HasSuffix(cAddr, "@hostC") {
+				return false, fmt.Sprintf("addresses: c1=%q b1=%q, want both ending in @hostC", cAddr, bAddr)
 			}
-			if hostC != 1 || !strings.HasSuffix(cAddr, "@hostC") {
-				return false, fmt.Sprintf("%d addresses end with @hostC; c1 is %q", hostC, cAddr)
-			}
-			if strings.HasSuffix(bAddr, "@hostC") {
-				return false, fmt.Sprintf("B's session still ends with @hostC: %q", bAddr)
-			}
-			at := strings.LastIndexByte(bAddr, '@')
-			if at < 0 {
-				return false, fmt.Sprintf("B's address %q has no alias", bAddr)
-			}
-			bAlias := bAddr[at+1:]
-			if !strings.HasPrefix(bAlias, "hostC-") || len(bAlias) < len("hostC-")+4 || !alHexSuffix(bAlias[len("hostC-"):]) {
-				return false, fmt.Sprintf("B's alias is %q, want hostC-<4+ hex digits>", bAlias)
+			if bUnique == "" || cUnique == "" || bUnique == cUnique {
+				return false, fmt.Sprintf("unique addresses: c1=%q b1=%q", cUnique, bUnique)
 			}
 			return true, ""
+		})
+
+		// Pairing still assigns a local alias when a peer renames into a
+		// conflict; it stays in the peer table until local aliases go away.
+		bFP := alIdentityFingerprint(t, bNode)
+		harness.Eventually(t, alRelinkBound, "A gives B a local alias instead of hostC", func() (bool, string) {
+			for _, peer := range alPeers(t, aNode) {
+				if hex.EncodeToString(peer.GetFingerprint()) != bFP {
+					continue
+				}
+				alias := peer.GetAlias()
+				if alias == "hostC" {
+					return false, "B still holds hostC"
+				}
+				if !strings.HasPrefix(alias, "hostC-") || len(alias) < len("hostC-")+4 || !alHexSuffix(alias[len("hostC-"):]) {
+					return false, fmt.Sprintf("B's alias is %q, want hostC-<4+ hex digits>", alias)
+				}
+				return true, ""
+			}
+			return false, "B is not listed"
 		})
 
 		alWaitAgent(t, b1, "a1")
 		selfA := alSelfAddress(t, a1, "a1")
 		b1.Call(t, "send_message", map[string]any{"to": selfA, "message": "renamed"}).MustOK(t)
 		frame := a1.WaitFrame(t, alWaitBound)
-		if frame.FromName != bAddr {
-			t.Fatalf("the message is signed %q, want B's address %q", frame.FromName, bAddr)
+		if !senderFieldHas(t, frame.FromName, bAddr) {
+			t.Fatalf("the message is signed %q, want %q and a fingerprint", frame.FromName, bAddr)
 		}
 	})
 
@@ -368,21 +388,27 @@ func TestAliases(t *testing.T) {
 			t.Fatalf("C's alias is hostB, want a local alias")
 		}
 
-		r := a1.Call(t, "send_message", map[string]any{"to": "c1@hostB", "message": "was-for-b"})
-		r.MustCode(t, "not_found")
-		if frames := c1.Fake().Frames(); len(frames) != 0 {
-			t.Fatalf("C received %d frames addressed to hostB, want none", len(frames))
+		// C reports hostB, so c1@hostB is C's display address and names one
+		// agent; the local alias A reserved against the released hostB stays
+		// in the peer table without changing what C is displayed under.
+		a1.Call(t, "send_message", map[string]any{"to": "c1@hostB", "message": "reaches-c"}).MustOK(t)
+		cf := c1.WaitFrame(t, alWaitBound)
+		if !strings.Contains(cf.Content, "reaches-c") {
+			t.Fatalf("C received %q, want a message containing reaches-c", cf.Content)
+		}
+		if frames := b1.Fake().Frames(); len(frames) != 0 {
+			t.Fatalf("B received %d frames addressed to hostB, want none", len(frames))
 		}
 
 		alWaitAgent(t, c1, "a1")
 		selfA := alSelfAddress(t, a1, "a1")
 		c1.Call(t, "send_message", map[string]any{"to": selfA, "message": "from-c"}).MustOK(t)
 		frame := a1.WaitFrame(t, alWaitBound)
-		if strings.HasSuffix(frame.FromName, "@hostB") {
-			t.Fatalf("the message from C is signed %q, which still ends with @hostB", frame.FromName)
+		if !senderFieldHas(t, frame.FromName, "c1@hostB") {
+			t.Fatalf("the message from C is signed %q, want c1@hostB and a fingerprint", frame.FromName)
 		}
-		if want := "c1@" + cAlias; frame.FromName != want {
-			t.Fatalf("the message is signed %q, want C's address %q", frame.FromName, want)
+		if got := senderFingerprint(t, frame.FromName); got != cFP[:12] {
+			t.Fatalf("the message from C is signed %q, want C's fingerprint %q", frame.FromName, cFP[:12])
 		}
 	})
 }
@@ -635,9 +661,9 @@ func alSelfAddress(t *testing.T, s *harness.Session, name string) string {
 	return registrationWaitRegistered(t, s, name).Self
 }
 
-func alWaitRemoteAgents(t *testing.T, s *harness.Session, firstName, secondName string) (string, string) {
+func alWaitRemoteAgents(t *testing.T, s *harness.Session, firstName, secondName string) (mcpserver.AgentOut, mcpserver.AgentOut) {
 	t.Helper()
-	var first, second string
+	var first, second mcpserver.AgentOut
 	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "both remote agents are listed", func(deadline time.Time) (bool, string) {
 		r, err := s.PollCall(t, deadline, "list_agents", map[string]any{})
 		if err != nil {
@@ -650,21 +676,28 @@ func alWaitRemoteAgents(t *testing.T, s *harness.Session, firstName, secondName 
 		if err != nil {
 			return false, err.Error()
 		}
-		first, second = "", ""
+		first, second = mcpserver.AgentOut{}, mcpserver.AgentOut{}
 		for _, agent := range out.Agents {
 			switch alAgentName(agent.Address) {
 			case firstName:
-				first = agent.Address
+				first = agent
 			case secondName:
-				second = agent.Address
+				second = agent
 			}
 		}
-		if first == "" || second == "" {
-			return false, fmt.Sprintf("%s=%q %s=%q", firstName, first, secondName, second)
+		if first.Address == "" || second.Address == "" {
+			return false, fmt.Sprintf("%s=%q %s=%q", firstName, first.Address, secondName, second.Address)
 		}
 		return true, ""
 	})
 	return first, second
+}
+
+// alFingerprintPrefix returns the 12-digit fingerprint prefix that addresses
+// agents on node.
+func alFingerprintPrefix(t *testing.T, node *harness.Node) string {
+	t.Helper()
+	return alIdentityFingerprint(t, node)[:12]
 }
 
 // An address is "<name> [ref]@<alias>"; the ref exists only while two agents

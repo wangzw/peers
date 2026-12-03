@@ -77,8 +77,8 @@ func TestREQBrokerPairing002_DefaultAliasHostAndAccount(t *testing.T) {
 	if !ok {
 		t.Fatalf("root's session did not receive the message within %s", aliasSysRelinkWait)
 	}
-	if ping.FromName != aliceSelf {
-		t.Fatalf("the message is signed %q, want alice's address %q", ping.FromName, aliceSelf)
+	if !aliasSenderFieldHas(ping.FromName, aliceSelf) {
+		t.Fatalf("the message is signed %q, want %q and a fingerprint", ping.FromName, aliceSelf)
 	}
 	if !strings.Contains(ping.Content, "alias-ping") {
 		t.Fatalf("the delivered content %q does not contain alias-ping", ping.Content)
@@ -90,8 +90,8 @@ func TestREQBrokerPairing002_DefaultAliasHostAndAccount(t *testing.T) {
 	if !ok {
 		t.Fatalf("alice's session did not receive the reply within %s", aliasSysRelinkWait)
 	}
-	if pong.FromName != rootSelf {
-		t.Fatalf("the reply is signed %q, want root's address %q", pong.FromName, rootSelf)
+	if !aliasSenderFieldHas(pong.FromName, rootSelf) {
+		t.Fatalf("the reply is signed %q, want %q and a fingerprint", pong.FromName, rootSelf)
 	}
 	if !strings.Contains(pong.Content, "alias-pong") {
 		t.Fatalf("the delivered content %q does not contain alias-pong", pong.Content)
@@ -157,4 +157,20 @@ func aliasSysRequireSelf(t *testing.T, session *syscontainer.Session, name, suff
 	if !strings.HasPrefix(self, name+"@") || !strings.HasSuffix(self, suffix) {
 		t.Fatalf("%s's self address = %q, want %s...%s", name, self, name+"@", suffix)
 	}
+}
+
+// aliasSenderFieldHas reports whether sig is display, "#" and 12 lowercase hex
+// digits of the sending Broker's fingerprint.
+func aliasSenderFieldHas(sig, display string) bool {
+	prefix := display + "#"
+	if !strings.HasPrefix(sig, prefix) || len(sig)-len(prefix) != 12 {
+		return false
+	}
+	for i := len(prefix); i < len(sig); i++ {
+		c := sig[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

@@ -230,8 +230,8 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		const request = "can you look at the deploy?"
 		journeyCallOK(t, scout, "send_message", map[string]any{"to": target, "message": request}, harness.EventTimeout)
 		frame := infra.WaitFrame(t, harness.EventTimeout)
-		if frame.FromName != "scout@hostC.peer" {
-			t.Fatalf("the message is signed %q, want scout@hostC.peer", frame.FromName)
+		if !senderFieldHas(t, frame.FromName, "scout@hostC.peer") {
+			t.Fatalf("the message is signed %q, want scout@hostC.peer and a fingerprint", frame.FromName)
 		}
 		if body := collabEnvelopeBody(t, frame.Content); body != request {
 			t.Fatalf("the delivered body is %q, want %q", body, request)
@@ -272,8 +272,8 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		const reply = "yes, I am on it"
 		journeyCallOK(t, infra, "send_message", map[string]any{"to": scoutAddr, "message": reply}, harness.EventTimeout)
 		frame = scout.WaitFrame(t, harness.EventTimeout)
-		if frame.FromName != "infra-agent@hostA.peer" {
-			t.Fatalf("the reply is signed %q, want infra-agent@hostA.peer", frame.FromName)
+		if !senderFieldHas(t, frame.FromName, "infra-agent@hostA.peer") {
+			t.Fatalf("the reply is signed %q, want infra-agent@hostA.peer and a fingerprint", frame.FromName)
 		}
 		if body := collabEnvelopeBody(t, frame.Content); body != reply {
 			t.Fatalf("the reply body is %q, want %q", body, reply)

@@ -329,8 +329,8 @@ func TestLocalRegistration(t *testing.T) {
 		r := main.Call(t, "send_message", map[string]any{"to": observerAddr, "message": "from the main session"})
 		r.MustOK(t)
 		frame := observer.WaitFrame(t, harness.EventTimeout)
-		if frame.FromName != mainAddr {
-			t.Fatalf("the message is signed %q, want %q", frame.FromName, mainAddr)
+		if !senderFieldHas(t, frame.FromName, mainAddr) {
+			t.Fatalf("the message is signed %q, want %q and a fingerprint", frame.FromName, mainAddr)
 		}
 	})
 
@@ -363,8 +363,8 @@ func TestLocalRegistration(t *testing.T) {
 		if got := slEnvelopeBody(t, frame.Content); got != body {
 			t.Fatalf("the session received %q, want %q", got, body)
 		}
-		if frame.FromName != observerAddr {
-			t.Fatalf("the message is signed %q, want %q", frame.FromName, observerAddr)
+		if !senderFieldHas(t, frame.FromName, observerAddr) {
+			t.Fatalf("the message is signed %q, want %q and a fingerprint", frame.FromName, observerAddr)
 		}
 
 		reply := "hello back"

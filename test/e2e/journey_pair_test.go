@@ -208,21 +208,29 @@ func TestJourneyPairBrokers(t *testing.T) {
 		pairJoin(t, sb, "t")
 		pairJoin(t, sc, "t")
 
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "a1 sees b1@macbook and c1@macbook-2", func(deadline time.Time) (bool, string) {
+		// Both peers report macbook, so C is displayed under the alias it
+		// reports even though A paired with it under the local alias
+		// macbook-2; the unique addresses tell the two agents apart.
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "a1 sees b1 and c1 under the shared alias macbook", func(deadline time.Time) (bool, string) {
 			out, state := pairListAgentsPoll(t, deadline, sa)
 			if state != "" {
 				return false, state
 			}
-			found := map[string]string{}
+			aliases := map[string]string{}
+			unique := map[string]string{}
 			for _, agent := range out.Agents {
 				name, alias := pairSplitAddress(agent.Address)
-				found[name] = alias
+				aliases[name] = alias
+				unique[name] = agent.UniqueAddress
 			}
-			if found["b1"] != "macbook" {
+			if aliases["b1"] != "macbook" {
 				return false, fmt.Sprintf("b1's address is %q, want the alias macbook", out.Agents)
 			}
-			if found["c1"] != "macbook-2" {
-				return false, fmt.Sprintf("c1's address is %q, want the alias macbook-2", out.Agents)
+			if aliases["c1"] != "macbook" {
+				return false, fmt.Sprintf("c1's address is %q, want the alias macbook", out.Agents)
+			}
+			if unique["b1"] == "" || unique["c1"] == "" || unique["b1"] == unique["c1"] {
+				return false, fmt.Sprintf("unique addresses are b1=%q c1=%q", unique["b1"], unique["c1"])
 			}
 			return true, ""
 		})

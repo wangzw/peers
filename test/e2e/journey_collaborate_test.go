@@ -69,8 +69,8 @@ func TestJourneyCollaborateInTopic(t *testing.T) {
 	r := api.Call(t, "send_message", map[string]any{"to": "frontend@hostB.peer", "message": request})
 	r.MustOK(t)
 	frame := frontend.WaitFrame(t, harness.EventTimeout)
-	if frame.FromName != "api-worker@hostA.peer" {
-		t.Fatalf("the message is signed %q, want api-worker@hostA.peer", frame.FromName)
+	if !senderFieldHas(t, frame.FromName, "api-worker@hostA.peer") {
+		t.Fatalf("the message is signed %q, want api-worker@hostA.peer and a fingerprint", frame.FromName)
 	}
 	if frame.Auth {
 		t.Fatal("the delivered frame carries an authentication line")
@@ -83,8 +83,8 @@ func TestJourneyCollaborateInTopic(t *testing.T) {
 	r = frontend.Call(t, "send_message", map[string]any{"to": frame.FromName, "message": replyText})
 	r.MustOK(t)
 	reply := api.WaitFrame(t, harness.EventTimeout)
-	if reply.FromName != "frontend@hostB.peer" {
-		t.Fatalf("the reply is signed %q, want frontend@hostB.peer", reply.FromName)
+	if !senderFieldHas(t, reply.FromName, "frontend@hostB.peer") {
+		t.Fatalf("the reply is signed %q, want frontend@hostB.peer and a fingerprint", reply.FromName)
 	}
 	if body := collabEnvelopeBody(t, reply.Content); body != replyText {
 		t.Fatalf("the reply body is %q, want %q", body, replyText)
@@ -99,8 +99,8 @@ func TestJourneyCollaborateInTopic(t *testing.T) {
 			t.Fatalf("the send returned after %s, want the one-second busy delay to elapse first", r.Elapsed)
 		}
 		frame := frontend.WaitFrame(t, harness.EventTimeout)
-		if frame.FromName != "api-worker@hostA.peer" {
-			t.Fatalf("the busy-target message is signed %q", frame.FromName)
+		if !senderFieldHas(t, frame.FromName, "api-worker@hostA.peer") {
+			t.Fatalf("the busy-target message is signed %q, want api-worker@hostA.peer and a fingerprint", frame.FromName)
 		}
 		if body := collabEnvelopeBody(t, frame.Content); body != "while busy" {
 			t.Fatalf("the busy-target body is %q", body)
@@ -147,8 +147,8 @@ func TestJourneyCollaborateInTopic(t *testing.T) {
 		r := api.Call(t, "send_message", map[string]any{"to": "frontend2@hostB.peer", "message": joined})
 		r.MustOK(t)
 		frame := frontend2.WaitFrame(t, harness.EventTimeout)
-		if frame.FromName != "api-worker@hostA.peer" {
-			t.Fatalf("the joined-topic message is signed %q", frame.FromName)
+		if !senderFieldHas(t, frame.FromName, "api-worker@hostA.peer") {
+			t.Fatalf("the joined-topic message is signed %q, want api-worker@hostA.peer and a fingerprint", frame.FromName)
 		}
 		if body := collabEnvelopeBody(t, frame.Content); body != joined {
 			t.Fatalf("the joined-topic body is %q, want %q", body, joined)

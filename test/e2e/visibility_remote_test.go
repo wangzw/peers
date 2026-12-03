@@ -283,8 +283,8 @@ func TestRemoteVisibility(t *testing.T) {
 		marker := vrMark("signed-")
 		a1.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer", "message": marker}).MustOK(t)
 		frame := b1.WaitFrame(t, vrWaitBound)
-		if frame.FromName != "a1@hostA.peer" {
-			t.Fatalf("the message is signed %q, want a1@hostA.peer", frame.FromName)
+		if !senderFieldHas(t, frame.FromName, "a1@hostA.peer") {
+			t.Fatalf("the message is signed %q, want a1@hostA.peer and a fingerprint", frame.FromName)
 		}
 
 		c2 := harness.Up(t, harness.TopoNAT)
@@ -307,8 +307,8 @@ func TestRemoteVisibility(t *testing.T) {
 
 		a3.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer", "message": marker}).MustOK(t)
 		frame = b3.WaitFrame(t, vrWaitBound)
-		if frame.FromName != "a1@alpha" {
-			t.Fatalf("the message is signed %q, want a1@alpha after the local alias", frame.FromName)
+		if !senderFieldHas(t, frame.FromName, "a1@hostA.peer") {
+			t.Fatalf("the message is signed %q, want the alias the peer reports", frame.FromName)
 		}
 	})
 
@@ -320,8 +320,8 @@ func TestRemoteVisibility(t *testing.T) {
 		a1.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer", "message": marker}).MustOK(t)
 		frame := b1.WaitFrame(t, vrWaitBound)
 		signature := frame.FromName
-		if signature != "a1@hostA.peer" {
-			t.Fatalf("the message is signed %q, want a1@hostA.peer", signature)
+		if !senderFieldHas(t, signature, "a1@hostA.peer") {
+			t.Fatalf("the message is signed %q, want a1@hostA.peer and a fingerprint", signature)
 		}
 
 		reply := vrMark("reply-body-")
@@ -345,8 +345,8 @@ func TestRemoteVisibility(t *testing.T) {
 		cleaned.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer", "message": marker}).MustOK(t)
 		frame := b1.WaitFrame(t, vrWaitBound)
 		signature := frame.FromName
-		if !strings.HasPrefix(signature, "ab [") || !strings.HasSuffix(signature, "]@hostA.peer") {
-			t.Fatalf("the cleaned name is signed %q, want ab [<ref>]@hostA.peer", signature)
+		if !strings.HasPrefix(signature, "ab [") || !strings.Contains(signature, "]@hostA.peer#") {
+			t.Fatalf("the cleaned name is signed %q, want ab [<ref>]@hostA.peer and a fingerprint", signature)
 		}
 		if envelope.CleanSignature(signature) != signature {
 			t.Fatalf("the receiver would rewrite the signature %q", signature)
@@ -375,8 +375,8 @@ func TestRemoteVisibility(t *testing.T) {
 		if got := utf8.RuneCountInString(signature); got > 64 {
 			t.Fatalf("the signature is %d runes, want at most 64: %q", got, signature)
 		}
-		if !strings.Contains(signature, " [") || !strings.HasSuffix(signature, "]@hostA.peer") {
-			t.Fatalf("the long name is signed %q, want a truncated name with a ref", signature)
+		if !strings.Contains(signature, " [") || !strings.Contains(signature, "]@hostA.peer#") {
+			t.Fatalf("the long name is signed %q, want a truncated name with a ref and a fingerprint", signature)
 		}
 		namePart := signature[:strings.Index(signature, " [")]
 		if namePart == "" || !strings.HasPrefix(longName, namePart) {
