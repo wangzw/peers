@@ -11,7 +11,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,31 +33,7 @@ const (
 // delivers the queued byte within the window and fails the check.
 const relayPathsStallWindow = 3 * time.Second
 
-// relayPathConn is one established TCP connection as ss lists it on a node.
-type relayPathConn struct {
-	localHost, localPort string
-	peerHost, peerPort   string
-	recvQ, sendQ         int64
-}
-
-func (conn relayPathConn) local() string { return net.JoinHostPort(conn.localHost, conn.localPort) }
-func (conn relayPathConn) peer() string  { return net.JoinHostPort(conn.peerHost, conn.peerPort) }
-
-// reversed returns the connection as the peer node lists it.
-func (conn relayPathConn) reversed() relayPathConn {
-	return relayPathConn{
-		localHost: conn.peerHost, localPort: conn.peerPort,
-		peerHost: conn.localHost, peerPort: conn.localPort,
-		recvQ: conn.recvQ, sendQ: conn.sendQ,
-	}
-}
-
-func (conn relayPathConn) sameEndpoints(other relayPathConn) bool {
-	return conn.localHost == other.localHost && conn.localPort == other.localPort &&
-		conn.peerHost == other.peerHost && conn.peerPort == other.peerPort
-}
-
-// TestInfraRelayPathsSeparateDirectPath checks that rejecting every packet
+// TestInfraRelayPathsSeparateDirectPath checks that blocking every packet
 // between hostA and hostB on both nodes leaves both paths to hostC, and an
 // established hostA-hostC connection, working.
 func TestInfraRelayPathsSeparateDirectPath(t *testing.T) {
@@ -72,22 +47,13 @@ func TestInfraRelayPathsSeparateDirectPath(t *testing.T) {
 	aToB := net.JoinHostPort(hostBIP, strconv.Itoa(relayPathsPort))
 	bToA := net.JoinHostPort(hostAIP, strconv.Itoa(relayPathsPort))
 	aToC := net.JoinHostPort(c.Addr("hostC", "net"), strconv.Itoa(relayPathsPort))
-	bToC := aToC
 
-	pairID, pairConn := relayPathOpen(t, c, "hostA", aToB)
+	_, pairConn := relayPathOpen(t, c, "hostA", aToB)
 	relayID, relayConn := relayPathOpen(t, c, "hostA", aToC)
-	_ = pairID
-	relayPathFindEventual(t, c, "hostB", pairConn.reversed())
-	relayPathFindEventual(t, c, "hostC", relayConn.reversed())
+	relayPathFindEventual(t, c, "hostB", relayPathReverse(pairConn))
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(relayConn))
 
-	relayPathRejectPair(t, c, "hostA", hostAIP, "hostB", hostBIP)
-	for _, node := range []struct{ name, peer string }{{"hostA", hostBIP}, {"hostB", hostAIP}} {
-		for _, selector := range []string{"dst", "src"} {
-			if _, err := c.RootOK(t, node.name, "ss", "-K", selector, node.peer); err != nil {
-				t.Logf("node %s: ss -K %s %s: %v", node.name, selector, node.peer, err)
-			}
-		}
-	}
+	c.BlockPair(t, "hostA", "hostB")
 
 	if c.TCPReachable(t, "hostA", aToB, relayPathsFailBound) {
 		t.Fatalf("hostA still reaches hostB at %s after the pair was separated", aToB)
@@ -96,23 +62,25 @@ func TestInfraRelayPathsSeparateDirectPath(t *testing.T) {
 		t.Fatalf("hostB still reaches hostA at %s after the pair was separated", bToA)
 	}
 	harness.Eventually(t, relayPathsDialBound, "the established hostA-hostB connection to be gone on both nodes", func() (bool, string) {
-		onA := relayPathConnsTo(t, c, "hostA", fmt.Sprintf("%s:%d", hostBIP, relayPathsPort))
-		onB := relayPathConnsTo(t, c, "hostB", fmt.Sprintf("%s:%d", hostAIP, relayPathsPort))
+		onA := c.Conns(t, "hostA", aToB)
+		// hostB sees the connection's far end as hostA's ephemeral port, the
+		// reverse of the four-tuple hostA lists.
+		onB := c.Conns(t, "hostB", pairConn.Local)
 		return len(onA) == 0 && len(onB) == 0, fmt.Sprintf("hostA lists %d, hostB lists %d", len(onA), len(onB))
 	})
 
 	if !c.TCPReachable(t, "hostA", aToC, relayPathsDialBound) {
 		t.Fatalf("hostA cannot reach hostC at %s; separating hostA from hostB broke its relay path", aToC)
 	}
-	if !c.TCPReachable(t, "hostB", bToC, relayPathsDialBound) {
-		t.Fatalf("hostB cannot reach hostC at %s; separating hostA from hostB broke its relay path", bToC)
+	if !c.TCPReachable(t, "hostB", aToC, relayPathsDialBound) {
+		t.Fatalf("hostB cannot reach hostC at %s; separating hostA from hostB broke its relay path", aToC)
 	}
 	relayPathCarriesData(t, c, "hostA", "hostC", relayID, relayConn)
 }
 
 // TestInfraRelayPathsReadFourTuple checks that ss reports the two connections
-// from hostA to hostC with their local ports, so a later command can name one
-// of them exactly.
+// from hostA to hostC with their local endpoints, so a later command can name
+// one of them exactly.
 func TestInfraRelayPathsReadFourTuple(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
@@ -120,14 +88,14 @@ func TestInfraRelayPathsReadFourTuple(t *testing.T) {
 	aToC := net.JoinHostPort(c.Addr("hostC", "net"), strconv.Itoa(relayPathsPort))
 
 	_, first := relayPathOpen(t, c, "hostA", aToC)
-	relayPathFindEventual(t, c, "hostC", first.reversed())
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(first))
 	_, second := relayPathOpen(t, c, "hostA", aToC)
-	relayPathFindEventual(t, c, "hostC", second.reversed())
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(second))
 
-	if first.localPort == second.localPort {
-		t.Fatalf("both connections have local port %s; ss cannot tell them apart", first.localPort)
+	if first.Local == second.Local {
+		t.Fatalf("both connections have local endpoint %s; ss cannot tell them apart", first.Local)
 	}
-	conns := relayPathConnsTo(t, c, "hostA", aToC)
+	conns := c.Conns(t, "hostA", aToC)
 	if len(conns) != 2 {
 		t.Fatalf("hostA lists %d connections to %s, want 2: %v", len(conns), aToC, conns)
 	}
@@ -136,9 +104,8 @@ func TestInfraRelayPathsReadFourTuple(t *testing.T) {
 	}
 }
 
-// TestInfraRelayPathsEndOneConnection checks that an ss -K filtered by one
-// four-tuple ends exactly that connection and leaves the other one and a later
-// one working.
+// TestInfraRelayPathsEndOneConnection checks that ResetConn ends exactly one
+// connection and leaves the other one and a later one working.
 func TestInfraRelayPathsEndOneConnection(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
@@ -147,24 +114,24 @@ func TestInfraRelayPathsEndOneConnection(t *testing.T) {
 
 	_, first := relayPathOpen(t, c, "hostA", aToC)
 	secondID, second := relayPathOpen(t, c, "hostA", aToC)
-	relayPathFindEventual(t, c, "hostC", first.reversed())
-	relayPathFindEventual(t, c, "hostC", second.reversed())
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(first))
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(second))
 
-	c.Root(t, "hostA", "ss", "-K", relayPathResetFilter(first))
+	c.ResetConn(t, "hostA", first)
 	harness.Eventually(t, relayPathsDialBound, "the ended connection to disappear from both nodes", func() (bool, string) {
 		_, onA := relayPathFind(t, c, "hostA", first)
-		_, onC := relayPathFind(t, c, "hostC", first.reversed())
+		_, onC := relayPathFind(t, c, "hostC", relayPathReverse(first))
 		return !onA && !onC, fmt.Sprintf("hostA lists it: %t, hostC lists it: %t", onA, onC)
 	})
 
 	relayPathCarriesData(t, c, "hostA", "hostC", secondID, second)
 	_, third := relayPathOpen(t, c, "hostA", aToC)
-	relayPathFindEventual(t, c, "hostC", third.reversed())
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(third))
 }
 
-// TestInfraRelayPathsStallOneConnection checks that four-tuple DROP rules stop
-// one connection carrying data without ending it, while the other connection
-// and a later one work, and that removing the rules delivers the queued byte.
+// TestInfraRelayPathsStallOneConnection checks that StallConn stops one
+// connection carrying data without ending it, while the other connection and a
+// later one work, and that removing the rules delivers the queued byte.
 func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
@@ -173,28 +140,27 @@ func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 
 	firstID, first := relayPathOpen(t, c, "hostA", aToC)
 	secondID, second := relayPathOpen(t, c, "hostA", aToC)
-	relayPathFindEventual(t, c, "hostC", first.reversed())
-	relayPathFindEventual(t, c, "hostC", second.reversed())
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(first))
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(second))
 
-	undo := relayPathDropConn(t, c, "hostA", first)
-	t.Cleanup(undo)
+	undo := c.StallConn(t, "hostA", first)
 
-	before, ok := relayPathFind(t, c, "hostC", first.reversed())
+	before, _, ok := relayPathQueues(t, c, "hostC", relayPathReverse(first))
 	if !ok {
 		t.Fatalf("hostC does not list the connection to stall: %v", first)
 	}
 	c.ConnAlive(t, "hostA", firstID) // the write queues the byte; the result is ignored because a HoldPort listener never echoes
 	harness.Consistently(t, relayPathsStallWindow, "the stalled connection to stay stalled", func() (bool, string) {
-		recv, onC := relayPathFind(t, c, "hostC", first.reversed())
-		send, onA := relayPathFind(t, c, "hostA", first)
+		recv, _, onC := relayPathQueues(t, c, "hostC", relayPathReverse(first))
+		_, send, onA := relayPathQueues(t, c, "hostA", first)
 		switch {
 		case !onC:
 			return false, "hostC no longer lists the connection; a reset reached it"
 		case !onA:
 			return false, "hostA no longer lists the connection; it was reset locally"
-		case recv.recvQ != before.recvQ:
-			return false, fmt.Sprintf("hostC's Recv-Q grew from %d to %d; the byte was delivered", before.recvQ, recv.recvQ)
-		case send.sendQ == 0:
+		case recv != before:
+			return false, fmt.Sprintf("hostC's Recv-Q grew from %d to %d; the byte was delivered", before, recv)
+		case send == 0:
 			return false, "hostA's Send-Q is 0; the byte left the node"
 		}
 		return true, ""
@@ -202,134 +168,240 @@ func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 
 	relayPathCarriesData(t, c, "hostA", "hostC", secondID, second)
 	_, third := relayPathOpen(t, c, "hostA", aToC)
-	relayPathFindEventual(t, c, "hostC", third.reversed())
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(third))
 
 	undo()
 	harness.Eventually(t, harness.EventTimeout, "the stalled connection to deliver its queued byte", func() (bool, string) {
-		recv, ok := relayPathFind(t, c, "hostC", first.reversed())
+		recv, _, ok := relayPathQueues(t, c, "hostC", relayPathReverse(first))
 		if !ok {
 			return false, "hostC no longer lists the connection"
 		}
-		return recv.recvQ == before.recvQ+1, fmt.Sprintf("hostC's Recv-Q is %d, want %d", recv.recvQ, before.recvQ+1)
+		return recv == before+1, fmt.Sprintf("hostC's Recv-Q is %d, want %d", recv, before+1)
+	})
+
+	// The reverse direction: hostC dials a port hostA holds, so a byte hostC
+	// writes travels over the rule StallConn inserts for the peer's sends.
+	c.HoldPort(t, "hostA", fmt.Sprintf(":%d", relayPathsPort))
+	cToA := net.JoinHostPort(c.Addr("hostA", "net"), strconv.Itoa(relayPathsPort))
+	remoteID, remote := relayPathOpen(t, c, "hostC", cToA)
+	onA := relayPathReverse(remote)
+	relayPathFindEventual(t, c, "hostA", onA)
+
+	undoReverse := c.StallConn(t, "hostA", onA)
+	beforeReverse, _, ok := relayPathQueues(t, c, "hostA", onA)
+	if !ok {
+		t.Fatalf("hostA does not list the connection whose peer sends are to be stalled: %v", onA)
+	}
+	c.ConnAlive(t, "hostC", remoteID) // the write queues the byte on hostC; the result is ignored because hostA's held port never echoes
+	harness.Consistently(t, relayPathsStallWindow, "the stalled connection to stay stalled in the reverse direction", func() (bool, string) {
+		recv, _, onLocal := relayPathQueues(t, c, "hostA", onA)
+		_, send, onRemote := relayPathQueues(t, c, "hostC", remote)
+		switch {
+		case !onLocal:
+			return false, "hostA no longer lists the connection; it was reset locally"
+		case !onRemote:
+			return false, "hostC no longer lists the connection; a reset reached it"
+		case recv != beforeReverse:
+			return false, fmt.Sprintf("hostA's Recv-Q grew from %d to %d; the peer's byte was delivered", beforeReverse, recv)
+		case send == 0:
+			return false, "hostC's Send-Q is 0; the peer's byte left the node"
+		}
+		return true, ""
+	})
+
+	undoReverse()
+	harness.Eventually(t, harness.EventTimeout, "the peer's queued byte to arrive at hostA once the rules are removed", func() (bool, string) {
+		recv, _, ok := relayPathQueues(t, c, "hostA", onA)
+		if !ok {
+			return false, "hostA no longer lists the connection"
+		}
+		return recv == beforeReverse+1, fmt.Sprintf("hostA's Recv-Q is %d, want %d", recv, beforeReverse+1)
 	})
 }
 
-// relayPathConns lists the established TCP connections on node.
-func relayPathConns(t testing.TB, c *harness.Cluster, node string) []relayPathConn {
-	t.Helper()
-	out := c.Root(t, node, "ss", "-Htn", "state", "established")
-	var conns []relayPathConn
-	for _, line := range strings.Split(out, "\n") {
-		if conn, ok := relayPathParseSS(line); ok {
-			conns = append(conns, conn)
-		}
+// TestInfraRelayPathsBlockTwoPairs checks that two pairs can be blocked at
+// once, that a path between one node of each pair still works, and that undoing
+// one block leaves the other in place.
+func TestInfraRelayPathsBlockTwoPairs(t *testing.T) {
+	t.Parallel()
+	c := harness.Up(t, harness.TopoFlat(4))
+	for _, node := range []string{"hostA", "hostB", "hostC", "hostD"} {
+		c.HoldPort(t, node, fmt.Sprintf(":%d", relayPathsPort))
 	}
-	return conns
-}
+	at := func(node string) string {
+		return net.JoinHostPort(c.Addr(node, "net"), strconv.Itoa(relayPathsPort))
+	}
 
-// relayPathParseSS parses one line of ss -Htn. The address columns begin at the
-// first field holding a host:port; the queue columns are the numeric fields
-// before it, and a state column appears only when no state filter is given.
-func relayPathParseSS(line string) (relayPathConn, bool) {
-	fields := strings.Fields(line)
-	if len(fields) < 4 {
-		return relayPathConn{}, false
-	}
-	at := -1
-	for i, field := range fields {
-		if strings.Contains(field, ":") {
-			at = i
-			break
-		}
-	}
-	if at < 0 || at+1 >= len(fields) {
-		return relayPathConn{}, false
-	}
-	localHost, localPort, err := net.SplitHostPort(fields[at])
-	if err != nil {
-		return relayPathConn{}, false
-	}
-	peerHost, peerPort, err := net.SplitHostPort(fields[at+1])
-	if err != nil {
-		return relayPathConn{}, false
-	}
-	var queues []int64
-	for _, field := range fields[:at] {
-		if value, err := strconv.ParseInt(field, 10, 64); err == nil {
-			queues = append(queues, value)
-		}
-	}
-	if len(queues) < 2 {
-		return relayPathConn{}, false
-	}
-	return relayPathConn{
-		localHost: relayPathNormalizeHost(localHost), localPort: localPort,
-		peerHost: relayPathNormalizeHost(peerHost), peerPort: peerPort,
-		recvQ: queues[len(queues)-2], sendQ: queues[len(queues)-1],
-	}, true
-}
+	undoAB := c.BlockPair(t, "hostA", "hostB")
+	c.BlockPair(t, "hostC", "hostD")
 
-// relayPathNormalizeHost spells an IPv4-mapped IPv6 address as plain IPv4. A
-// dual-stack listener reports its side of the connection as [::ffff:a.b.c.d]
-// while the dialing side reports a.b.c.d, and the two must compare equal.
-func relayPathNormalizeHost(host string) string {
-	if ip := net.ParseIP(host); ip != nil {
-		if v4 := ip.To4(); v4 != nil {
-			return v4.String()
-		}
-		return ip.String()
-	}
-	return host
-}
-
-// relayPathConnsTo lists node's established connections whose peer is addr.
-func relayPathConnsTo(t testing.TB, c *harness.Cluster, node, addr string) []relayPathConn {
-	t.Helper()
-	peerHost, peerPort, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatalf("harness: bad peer address %q: %v", addr, err)
-	}
-	var out []relayPathConn
-	for _, conn := range relayPathConns(t, c, node) {
-		if conn.peerHost == peerHost && conn.peerPort == peerPort {
-			out = append(out, conn)
+	for _, probe := range []struct{ from, to string }{
+		{"hostA", "hostB"}, {"hostB", "hostA"}, {"hostC", "hostD"}, {"hostD", "hostC"},
+	} {
+		if c.TCPReachable(t, probe.from, at(probe.to), relayPathsFailBound) {
+			t.Fatalf("%s still reaches %s at %s; the pair was not blocked", probe.from, probe.to, at(probe.to))
 		}
 	}
-	return out
-}
-
-// relayPathFind returns the established connection matching want's endpoints.
-func relayPathFind(t testing.TB, c *harness.Cluster, node string, want relayPathConn) (relayPathConn, bool) {
-	t.Helper()
-	for _, conn := range relayPathConns(t, c, node) {
-		if conn.sameEndpoints(want) {
-			return conn, true
-		}
+	if !c.TCPReachable(t, "hostA", at("hostC"), relayPathsDialBound) {
+		t.Fatalf("hostA cannot reach hostC at %s; blocking the two pairs cut another path", at("hostC"))
 	}
-	return relayPathConn{}, false
-}
 
-// relayPathFindEventual waits until node lists the connection.
-func relayPathFindEventual(t *testing.T, c *harness.Cluster, node string, want relayPathConn) {
-	t.Helper()
-	harness.Eventually(t, relayPathsDialBound, fmt.Sprintf("%s to list the connection %s -> %s", node, want.local(), want.peer()), func() (bool, string) {
-		if _, ok := relayPathFind(t, c, node, want); ok {
+	undoAB()
+	harness.Eventually(t, relayPathsDialBound, "hostA to reach hostB after one block was undone", func() (bool, string) {
+		if c.TCPReachable(t, "hostA", at("hostB"), relayPathsFailBound) &&
+			c.TCPReachable(t, "hostB", at("hostA"), relayPathsFailBound) {
 			return true, ""
 		}
-		return false, "not listed"
+		return false, "still unreachable"
+	})
+	if c.TCPReachable(t, "hostC", at("hostD"), relayPathsFailBound) {
+		t.Fatalf("hostC reaches hostD; undoing the other pair removed its rules")
+	}
+	if !c.TCPReachable(t, "hostA", at("hostC"), relayPathsDialBound) {
+		t.Fatalf("hostA cannot reach hostC at %s after one block was undone", at("hostC"))
+	}
+}
+
+// TestInfraRelayPathsBlockPairWithCut checks that BlockPair and Cut can be
+// active together and that restoring one does not restore the other.
+func TestInfraRelayPathsBlockPairWithCut(t *testing.T) {
+	t.Parallel()
+	c := harness.Up(t, harness.TopoFlat(3))
+	for _, node := range []string{"hostA", "hostB", "hostC"} {
+		c.HoldPort(t, node, fmt.Sprintf(":%d", relayPathsPort))
+	}
+	at := func(node string) string {
+		return net.JoinHostPort(c.Addr(node, "net"), strconv.Itoa(relayPathsPort))
+	}
+
+	undoAB := c.BlockPair(t, "hostA", "hostB")
+	c.Cut(t, "hostA", "hostC")
+
+	if c.TCPReachable(t, "hostA", at("hostB"), relayPathsFailBound) {
+		t.Fatalf("hostA still reaches hostB at %s", at("hostB"))
+	}
+	if c.TCPReachable(t, "hostA", at("hostC"), relayPathsFailBound) {
+		t.Fatalf("hostA still reaches hostC at %s", at("hostC"))
+	}
+	if !c.TCPReachable(t, "hostB", at("hostC"), relayPathsDialBound) {
+		t.Fatalf("hostB cannot reach hostC at %s; neither cut names it", at("hostC"))
+	}
+
+	c.Restore(t)
+	harness.Eventually(t, relayPathsDialBound, "hostA to reach hostC after Restore", func() (bool, string) {
+		if c.TCPReachable(t, "hostA", at("hostC"), relayPathsFailBound) {
+			return true, ""
+		}
+		return false, "still unreachable"
+	})
+	if c.TCPReachable(t, "hostA", at("hostB"), relayPathsFailBound) {
+		t.Fatalf("restoring Cut also unblocked hostA from hostB")
+	}
+
+	undoAB()
+	harness.Eventually(t, relayPathsDialBound, "hostA to reach hostB after the pair was unblocked", func() (bool, string) {
+		if c.TCPReachable(t, "hostA", at("hostB"), relayPathsFailBound) {
+			return true, ""
+		}
+		return false, "still unreachable"
+	})
+}
+
+// TestInfraRelayPathsStallAndReset checks that a stalled and a reset connection
+// can be held in those states in one test without affecting each other or a
+// third connection.
+func TestInfraRelayPathsStallAndReset(t *testing.T) {
+	t.Parallel()
+	c := harness.Up(t, harness.TopoFlat(3))
+	c.HoldPort(t, "hostC", fmt.Sprintf(":%d", relayPathsPort))
+	aToC := net.JoinHostPort(c.Addr("hostC", "net"), strconv.Itoa(relayPathsPort))
+
+	firstID, first := relayPathOpen(t, c, "hostA", aToC)
+	_, second := relayPathOpen(t, c, "hostA", aToC)
+	thirdID, third := relayPathOpen(t, c, "hostA", aToC)
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(first))
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(second))
+	relayPathFindEventual(t, c, "hostC", relayPathReverse(third))
+
+	undo := c.StallConn(t, "hostA", first)
+	c.ResetConn(t, "hostA", second)
+	harness.Eventually(t, relayPathsDialBound, "the reset connection to disappear from both nodes", func() (bool, string) {
+		_, onA := relayPathFind(t, c, "hostA", second)
+		_, onC := relayPathFind(t, c, "hostC", relayPathReverse(second))
+		return !onA && !onC, fmt.Sprintf("hostA lists it: %t, hostC lists it: %t", onA, onC)
+	})
+
+	before, _, ok := relayPathQueues(t, c, "hostC", relayPathReverse(first))
+	if !ok {
+		t.Fatalf("hostC does not list the connection to stall: %v", first)
+	}
+	c.ConnAlive(t, "hostA", firstID) // the write queues the byte; the result is ignored because a HoldPort listener never echoes
+	harness.Consistently(t, relayPathsStallWindow, "the stalled connection to stay stalled beside the reset one", func() (bool, string) {
+		recv, _, onC := relayPathQueues(t, c, "hostC", relayPathReverse(first))
+		_, send, onA := relayPathQueues(t, c, "hostA", first)
+		switch {
+		case !onC:
+			return false, "hostC no longer lists the stalled connection; a reset reached it"
+		case !onA:
+			return false, "hostA no longer lists the stalled connection; it was reset locally"
+		case recv != before:
+			return false, fmt.Sprintf("hostC's Recv-Q grew from %d to %d; the byte was delivered", before, recv)
+		case send == 0:
+			return false, "hostA's Send-Q is 0; the byte left the node"
+		}
+		return true, ""
+	})
+
+	relayPathCarriesData(t, c, "hostA", "hostC", thirdID, third)
+
+	undo()
+	harness.Eventually(t, harness.EventTimeout, "the stalled connection to deliver its queued byte", func() (bool, string) {
+		recv, _, ok := relayPathQueues(t, c, "hostC", relayPathReverse(first))
+		if !ok {
+			return false, "hostC no longer lists the connection"
+		}
+		return recv == before+1, fmt.Sprintf("hostC's Recv-Q is %d, want %d", recv, before+1)
+	})
+}
+
+// TestInfraRelayPathsBlockPairCleanup checks that BlockPair's cleanup removes
+// its rules when the test does not call undo.
+func TestInfraRelayPathsBlockPairCleanup(t *testing.T) {
+	t.Parallel()
+	c := harness.Up(t, harness.TopoFlat(2))
+	c.HoldPort(t, "hostA", fmt.Sprintf(":%d", relayPathsPort))
+	c.HoldPort(t, "hostB", fmt.Sprintf(":%d", relayPathsPort))
+	aToB := net.JoinHostPort(c.Addr("hostB", "net"), strconv.Itoa(relayPathsPort))
+
+	if !c.TCPReachable(t, "hostA", aToB, relayPathsDialBound) {
+		t.Fatalf("hostA cannot reach hostB at %s before the block", aToB)
+	}
+
+	t.Run("the subtest's cleanup removes the block", func(t *testing.T) {
+		c.BlockPair(t, "hostA", "hostB")
+		if c.TCPReachable(t, "hostA", aToB, relayPathsFailBound) {
+			t.Fatalf("hostA still reaches hostB at %s inside the subtest", aToB)
+		}
+	})
+
+	harness.Eventually(t, relayPathsDialBound, "hostA to reach hostB after the subtest cleanup", func() (bool, string) {
+		if c.TCPReachable(t, "hostA", aToB, relayPathsFailBound) {
+			return true, ""
+		}
+		return false, "still unreachable"
 	})
 }
 
 // relayPathOpen opens a connection from fromNode to addr and returns its
-// identifier and the four-tuple ss lists on fromNode, identifying the new
+// identifier and the four-tuple Conns lists on fromNode, identifying the new
 // connection as the entry that was not listed before it opened.
-func relayPathOpen(t *testing.T, c *harness.Cluster, fromNode, addr string) (string, relayPathConn) {
+func relayPathOpen(t *testing.T, c *harness.Cluster, fromNode, addr string) (string, harness.TCPConn) {
 	t.Helper()
-	before := relayPathConnsTo(t, c, fromNode, addr)
+	before := c.Conns(t, fromNode, addr)
 	id := c.OpenConn(t, fromNode, addr)
-	var found relayPathConn
+	var found harness.TCPConn
 	harness.Eventually(t, relayPathsDialBound, fmt.Sprintf("%s to list a new connection to %s", fromNode, addr), func() (bool, string) {
-		now := relayPathConnsTo(t, c, fromNode, addr)
+		now := c.Conns(t, fromNode, addr)
 		for _, conn := range now {
 			if !relayPathContains(before, conn) {
 				found = conn
@@ -341,9 +413,36 @@ func relayPathOpen(t *testing.T, c *harness.Cluster, fromNode, addr string) (str
 	return id, found
 }
 
-func relayPathContains(conns []relayPathConn, want relayPathConn) bool {
+// relayPathFind returns the established connection matching want's endpoints.
+func relayPathFind(t testing.TB, c *harness.Cluster, node string, want harness.TCPConn) (harness.TCPConn, bool) {
+	t.Helper()
+	for _, conn := range c.Conns(t, node, want.Remote) {
+		if conn.Local == want.Local {
+			return conn, true
+		}
+	}
+	return harness.TCPConn{}, false
+}
+
+// relayPathFindEventual waits until node lists the connection.
+func relayPathFindEventual(t *testing.T, c *harness.Cluster, node string, want harness.TCPConn) {
+	t.Helper()
+	harness.Eventually(t, relayPathsDialBound, fmt.Sprintf("%s to list the connection %s -> %s", node, want.Local, want.Remote), func() (bool, string) {
+		if _, ok := relayPathFind(t, c, node, want); ok {
+			return true, ""
+		}
+		return false, "not listed"
+	})
+}
+
+// relayPathReverse returns conn as the far node lists it.
+func relayPathReverse(conn harness.TCPConn) harness.TCPConn {
+	return harness.TCPConn{Local: conn.Remote, Remote: conn.Local}
+}
+
+func relayPathContains(conns []harness.TCPConn, want harness.TCPConn) bool {
 	for _, conn := range conns {
-		if conn.sameEndpoints(want) {
+		if conn == want {
 			return true
 		}
 	}
@@ -354,68 +453,70 @@ func relayPathContains(conns []relayPathConn, want relayPathConn) bool {
 // and waits for it in the receiver's receive queue with the sender's send queue
 // empty. The write's result is ignored: a HoldPort listener never echoes, so
 // ConnAlive always reports false against it.
-func relayPathCarriesData(t *testing.T, c *harness.Cluster, fromNode, toNode, id string, conn relayPathConn) {
+func relayPathCarriesData(t *testing.T, c *harness.Cluster, fromNode, toNode, id string, conn harness.TCPConn) {
 	t.Helper()
-	before, ok := relayPathFind(t, c, toNode, conn.reversed())
+	before, _, ok := relayPathQueues(t, c, toNode, relayPathReverse(conn))
 	if !ok {
-		t.Fatalf("%s does not list the connection %s -> %s", toNode, conn.local(), conn.peer())
+		t.Fatalf("%s does not list the connection %s -> %s", toNode, conn.Local, conn.Remote)
 	}
 	c.ConnAlive(t, fromNode, id) // the result is ignored: a HoldPort listener never echoes
-	harness.Eventually(t, harness.EventTimeout, fmt.Sprintf("the connection %s -> %s to carry a byte", conn.local(), conn.peer()), func() (bool, string) {
-		recv, onTo := relayPathFind(t, c, toNode, conn.reversed())
+	harness.Eventually(t, harness.EventTimeout, fmt.Sprintf("the connection %s -> %s to carry a byte", conn.Local, conn.Remote), func() (bool, string) {
+		recv, _, onTo := relayPathQueues(t, c, toNode, relayPathReverse(conn))
 		if !onTo {
 			return false, "the receiver no longer lists the connection"
 		}
-		send, onFrom := relayPathFind(t, c, fromNode, conn)
+		_, send, onFrom := relayPathQueues(t, c, fromNode, conn)
 		if !onFrom {
 			return false, "the sender no longer lists the connection"
 		}
-		return recv.recvQ == before.recvQ+1 && send.sendQ == 0,
-			fmt.Sprintf("receiver Recv-Q %d (want %d), sender Send-Q %d", recv.recvQ, before.recvQ+1, send.sendQ)
+		return recv == before+1 && send == 0,
+			fmt.Sprintf("receiver Recv-Q %d (want %d), sender Send-Q %d", recv, before+1, send)
 	})
 }
 
-// relayPathResetFilter builds the ss -K filter that matches only conn.
-func relayPathResetFilter(conn relayPathConn) string {
-	return fmt.Sprintf("src %s sport = :%s dst %s dport = :%s", conn.localHost, conn.localPort, conn.peerHost, conn.peerPort)
-}
-
-// relayPathRejectPair rejects every packet between the two endpoints in both
-// directions on both nodes: TCP with a reset and the rest with ICMP host
-// unreachable.
-func relayPathRejectPair(t *testing.T, c *harness.Cluster, a, aIP, b, bIP string) {
+// relayPathQueues returns the Recv-Q and Send-Q ss lists for conn on node. The
+// two endpoint ports identify the connection among those the test opens.
+func relayPathQueues(t testing.TB, c *harness.Cluster, node string, conn harness.TCPConn) (recv, send int64, ok bool) {
 	t.Helper()
-	for _, node := range []struct{ name, peer string }{{a, bIP}, {b, aIP}} {
-		c.Root(t, node.name, "iptables", "-I", "INPUT", "1", "-s", node.peer, "-j", "REJECT", "--reject-with", "icmp-host-unreachable")
-		c.Root(t, node.name, "iptables", "-I", "INPUT", "1", "-s", node.peer, "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset")
-		c.Root(t, node.name, "iptables", "-I", "OUTPUT", "1", "-d", node.peer, "-j", "REJECT", "--reject-with", "icmp-host-unreachable")
-		c.Root(t, node.name, "iptables", "-I", "OUTPUT", "1", "-d", node.peer, "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset")
+	_, localPort, err := net.SplitHostPort(conn.Local)
+	if err != nil {
+		t.Fatalf("bad local address %q: %v", conn.Local, err)
 	}
-}
-
-// relayPathDropConn inserts DROP rules on node for conn's four-tuple in both
-// directions and returns a function that removes them. The function is
-// idempotent and also runs from the test cleanup.
-func relayPathDropConn(t *testing.T, c *harness.Cluster, node string, conn relayPathConn) (undo func()) {
-	t.Helper()
-	rules := []struct {
-		chain string
-		spec  []string
-	}{
-		{"OUTPUT", []string{"-p", "tcp", "-s", conn.localHost, "--sport", conn.localPort, "-d", conn.peerHost, "--dport", conn.peerPort, "-j", "DROP"}},
-		{"INPUT", []string{"-p", "tcp", "-s", conn.peerHost, "--sport", conn.peerPort, "-d", conn.localHost, "--dport", conn.localPort, "-j", "DROP"}},
+	_, remotePort, err := net.SplitHostPort(conn.Remote)
+	if err != nil {
+		t.Fatalf("bad remote address %q: %v", conn.Remote, err)
 	}
-	for _, rule := range rules {
-		c.Root(t, node, append([]string{"iptables", "-I", rule.chain, "1"}, rule.spec...)...)
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			for i := len(rules) - 1; i >= 0; i-- {
-				if _, err := c.RootOK(t, node, append([]string{"iptables", "-D", rules[i].chain}, rules[i].spec...)...); err != nil {
-					t.Logf("node %s: removing the DROP rule from %s: %v", node, rules[i].chain, err)
-				}
+	out := c.Root(t, node, "ss", "-Htn", "state", "established")
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		at := -1
+		for i, field := range fields {
+			if strings.Contains(field, ":") {
+				at = i
+				break
 			}
-		})
+		}
+		if at < 1 || at+1 >= len(fields) {
+			continue
+		}
+		_, lineLocalPort, err := net.SplitHostPort(fields[at])
+		if err != nil || lineLocalPort != localPort {
+			continue
+		}
+		_, lineRemotePort, err := net.SplitHostPort(fields[at+1])
+		if err != nil || lineRemotePort != remotePort {
+			continue
+		}
+		var queues []int64
+		for _, field := range fields[:at] {
+			if value, err := strconv.ParseInt(field, 10, 64); err == nil {
+				queues = append(queues, value)
+			}
+		}
+		if len(queues) < 2 {
+			continue
+		}
+		return queues[len(queues)-2], queues[len(queues)-1], true
 	}
+	return 0, 0, false
 }

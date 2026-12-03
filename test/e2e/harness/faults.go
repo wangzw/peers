@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -200,6 +201,310 @@ func (c *Cluster) Unblock(t testing.TB, from, toAddr string) {
 	for i := len(specs) - 1; i >= 0; i-- {
 		c.iptables(t, from, append([]string{"-D", "OUTPUT"}, specs[i]...)...)
 	}
+}
+
+// TCPConn is one established TCP connection: its local and remote endpoints, as
+// host:port, on the node that lists it.
+type TCPConn struct {
+	Local  string
+	Remote string
+}
+
+// faultSeq numbers the rules of one BlockPair or StallConn call, so undo
+// removes exactly the rules of that call.
+var faultSeq atomic.Uint64
+
+// BlockPair makes nodes a and b unreachable from each other on every network
+// they share: it rejects the peer address in both directions on both nodes and
+// ends the TCP connections already established between them. The returned
+// function removes exactly the rules this call inserted, is idempotent and also
+// runs from the test cleanup. Several pairs may be blocked at once, and an
+// active Cut is unaffected.
+func (c *Cluster) BlockPair(t testing.TB, a, b string) (undo func()) {
+	t.Helper()
+	shared := sharedNetworks(c.Networks(a), c.Networks(b))
+	if err := sharedNetworkError(a, b, shared); err != nil {
+		t.Fatalf("%v", err)
+		return func() {}
+	}
+	comment := fmt.Sprintf("ape2e-blockpair-%d-%d", os.Getpid(), faultSeq.Add(1))
+	type rule struct {
+		node, chain string
+		spec        []string
+	}
+	var rules []rule
+	var once sync.Once
+	undo = func() {
+		once.Do(func() {
+			for i := len(rules) - 1; i >= 0; i-- {
+				rule := rules[i]
+				if _, err := c.RootOK(t, rule.node, append([]string{"iptables", "-D", rule.chain}, rule.spec...)...); err != nil {
+					t.Logf("harness: node %s: removing a BlockPair rule from %s: %v", rule.node, rule.chain, err)
+				}
+			}
+		})
+	}
+	// Register the teardown before inserting rules, so a failure midway leaves
+	// none behind.
+	t.Cleanup(undo)
+
+	insert := func(node, chain string, match []string, rejectWith string) {
+		spec := append(append([]string(nil), match...),
+			"-m", "comment", "--comment", comment,
+			"-j", "REJECT", "--reject-with", rejectWith)
+		c.iptables(t, node, append([]string{"-I", chain, "1"}, spec...)...)
+		rules = append(rules, rule{node: node, chain: chain, spec: spec})
+	}
+	// The TCP reject goes in last so it sits above the ICMP rule, as Cut
+	// orders them.
+	for _, network := range shared {
+		aAddr := c.Addr(a, network)
+		bAddr := c.Addr(b, network)
+		for _, pair := range []struct {
+			node, peer string
+		}{{a, bAddr}, {b, aAddr}} {
+			insert(pair.node, "INPUT", []string{"-s", pair.peer}, "icmp-host-unreachable")
+			insert(pair.node, "INPUT", []string{"-s", pair.peer, "-p", "tcp"}, "tcp-reset")
+			insert(pair.node, "OUTPUT", []string{"-d", pair.peer}, "icmp-host-unreachable")
+			insert(pair.node, "OUTPUT", []string{"-d", pair.peer, "-p", "tcp"}, "tcp-reset")
+		}
+	}
+	for _, network := range shared {
+		c.endConnsTo(t, a, c.Addr(b, network))
+		c.endConnsTo(t, b, c.Addr(a, network))
+	}
+	return undo
+}
+
+// sharedNetworkError reports two nodes with no network in common, which
+// BlockPair would otherwise silently do nothing about.
+func sharedNetworkError(a, b string, shared []string) error {
+	if len(shared) == 0 {
+		return fmt.Errorf("harness: nodes %s and %s share no network; BlockPair cannot separate them", a, b)
+	}
+	return nil
+}
+
+// Conns returns the established TCP connections on node whose remote end is
+// remote, each as host:port with an IPv4-mapped IPv6 address written as plain
+// IPv4. remote's host must be an IP literal; it returns no connections when
+// there are none.
+func (c *Cluster) Conns(t testing.TB, node, remote string) []TCPConn {
+	t.Helper()
+	if err := connsRemoteError(node, remote); err != nil {
+		t.Fatalf("%v", err)
+	}
+	want, ok := normalizeHostPort(remote)
+	if !ok {
+		t.Fatalf("harness: node %s: bad remote address %q", node, remote)
+	}
+	var conns []TCPConn
+	for _, line := range strings.Split(c.Root(t, node, "ss", "-Htn", "state", "established"), "\n") {
+		conn, ok := parseSSConn(line)
+		if ok && conn.Remote == want {
+			conns = append(conns, conn)
+		}
+	}
+	return conns
+}
+
+// connsRemoteError validates the remote end Conns may query: ss lists IP
+// endpoints, so a host name would silently match nothing.
+func connsRemoteError(node, remote string) error {
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		return fmt.Errorf("harness: node %s: bad remote address %q: %v", node, remote, err)
+	}
+	// An IPv6 zone is part of an IP literal but not of net.ParseIP's input.
+	ip := host
+	if i := strings.IndexByte(ip, '%'); i >= 0 {
+		ip = ip[:i]
+	}
+	if net.ParseIP(ip) == nil {
+		return fmt.Errorf("harness: node %s: remote %q is not an IP literal; ss lists IP endpoints only", node, remote)
+	}
+	return nil
+}
+
+// ResetConn ends the established connection conn on node with a reset, which
+// the far end sees; other connections are unaffected. It fails the test when
+// conn is not established on node.
+func (c *Cluster) ResetConn(t testing.TB, node string, conn TCPConn) {
+	t.Helper()
+	conn = normalizeTCPConn(t, node, conn)
+	if _, ok := findConn(c.Conns(t, node, conn.Remote), conn.Local); !ok {
+		t.Fatalf("harness: node %s: connection %s -> %s is not established", node, conn.Local, conn.Remote)
+	}
+	localHost, localPort := splitHostPort(t, node, conn.Local)
+	remoteHost, remotePort := splitHostPort(t, node, conn.Remote)
+	c.Root(t, node, "ss", "-K", fmt.Sprintf("src %s sport = :%s dst %s dport = :%s",
+		localHost, localPort, remoteHost, remotePort))
+	// ss -K can report success without removing the socket; recheck the
+	// four-tuple rather than trust it.
+	deadline := time.Now().Add(EventTimeout)
+	for {
+		if _, ok := findConn(c.Conns(t, node, conn.Remote), conn.Local); !ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("harness: node %s: connection %s -> %s is still established after ss -K", node, conn.Local, conn.Remote)
+		}
+		time.Sleep(PollInterval)
+	}
+}
+
+// StallConn drops silently every packet of conn in both directions on node, so
+// the connection stops carrying data without either end receiving a reset;
+// other connections are unaffected. The returned function removes the rules,
+// is idempotent and also runs from the test cleanup.
+func (c *Cluster) StallConn(t testing.TB, node string, conn TCPConn) (undo func()) {
+	t.Helper()
+	conn = normalizeTCPConn(t, node, conn)
+	localHost, localPort := splitHostPort(t, node, conn.Local)
+	remoteHost, remotePort := splitHostPort(t, node, conn.Remote)
+	comment := fmt.Sprintf("ape2e-stallconn-%d-%d", os.Getpid(), faultSeq.Add(1))
+	rules := stallConnRules(localHost, localPort, remoteHost, remotePort, comment)
+	var inserted []stallRule
+	var once sync.Once
+	undo = func() {
+		once.Do(func() {
+			for i := len(inserted) - 1; i >= 0; i-- {
+				rule := inserted[i]
+				if _, err := c.RootOK(t, node, append([]string{"iptables", "-D", rule.chain}, rule.spec...)...); err != nil {
+					t.Logf("harness: node %s: removing a StallConn rule from %s: %v", node, rule.chain, err)
+				}
+			}
+		})
+	}
+	// Register the teardown before inserting rules, so a failure midway leaves
+	// none behind.
+	t.Cleanup(undo)
+	for _, rule := range rules {
+		c.iptables(t, node, append([]string{"-I", rule.chain, "1"}, rule.spec...)...)
+		inserted = append(inserted, rule)
+	}
+	return undo
+}
+
+// stallRule is one DROP rule StallConn inserts.
+type stallRule struct {
+	chain string
+	spec  []string
+}
+
+// stallConnRules returns the two DROP rules that stop a connection in both
+// directions: one in OUTPUT for the node's own sends and one in INPUT for the
+// peer's.
+func stallConnRules(localHost, localPort, remoteHost, remotePort, comment string) []stallRule {
+	return []stallRule{
+		{"OUTPUT", []string{"-p", "tcp", "-s", localHost, "--sport", localPort,
+			"-d", remoteHost, "--dport", remotePort,
+			"-m", "comment", "--comment", comment, "-j", "DROP"}},
+		{"INPUT", []string{"-p", "tcp", "-s", remoteHost, "--sport", remotePort,
+			"-d", localHost, "--dport", localPort,
+			"-m", "comment", "--comment", comment, "-j", "DROP"}},
+	}
+}
+
+func (c *Cluster) endConnsTo(t testing.TB, node, peer string) {
+	t.Helper()
+	for _, selector := range []string{"dst", "src"} {
+		if _, err := c.RootOK(t, node, "ss", "-K", selector, peer); err != nil {
+			t.Logf("harness: node %s: ss -K %s %s: %v", node, selector, peer, err)
+		}
+	}
+}
+
+// sharedNetworks returns the names common to a and b, in b's order.
+func sharedNetworks(a, b []string) []string {
+	inA := make(map[string]bool, len(a))
+	for _, network := range a {
+		inA[network] = true
+	}
+	var shared []string
+	for _, network := range b {
+		if inA[network] {
+			shared = append(shared, network)
+		}
+	}
+	return shared
+}
+
+func findConn(conns []TCPConn, local string) (TCPConn, bool) {
+	for _, conn := range conns {
+		if conn.Local == local {
+			return conn, true
+		}
+	}
+	return TCPConn{}, false
+}
+
+func normalizeTCPConn(t testing.TB, node string, conn TCPConn) TCPConn {
+	t.Helper()
+	local, ok := normalizeHostPort(conn.Local)
+	if !ok {
+		t.Fatalf("harness: node %s: bad local address %q", node, conn.Local)
+	}
+	remote, ok := normalizeHostPort(conn.Remote)
+	if !ok {
+		t.Fatalf("harness: node %s: bad remote address %q", node, conn.Remote)
+	}
+	return TCPConn{Local: local, Remote: remote}
+}
+
+func splitHostPort(t testing.TB, node, addr string) (host, port string) {
+	t.Helper()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("harness: node %s: bad address %q: %v", node, addr, err)
+	}
+	return host, port
+}
+
+// parseSSConn parses one line of ss -Htn without a state column: the first
+// field holding host:port is the local endpoint and the next the remote one.
+func parseSSConn(line string) (TCPConn, bool) {
+	fields := strings.Fields(line)
+	at := -1
+	for i, field := range fields {
+		if strings.Contains(field, ":") {
+			at = i
+			break
+		}
+	}
+	if at < 0 || at+1 >= len(fields) {
+		return TCPConn{}, false
+	}
+	local, ok := normalizeHostPort(fields[at])
+	if !ok {
+		return TCPConn{}, false
+	}
+	remote, ok := normalizeHostPort(fields[at+1])
+	if !ok {
+		return TCPConn{}, false
+	}
+	return TCPConn{Local: local, Remote: remote}, true
+}
+
+func normalizeHostPort(addr string) (string, bool) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", false
+	}
+	return net.JoinHostPort(normalizeHost(host), port), true
+}
+
+// normalizeHost writes an IPv4-mapped IPv6 address as plain IPv4: a dual-stack
+// listener reports its end that way while the dialing side reports plain IPv4.
+func normalizeHost(host string) string {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return host
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ip.String()
 }
 
 // SYNCounter inserts a counting rule for TCP SYNs on node and returns a
