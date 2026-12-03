@@ -17,7 +17,6 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
-	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 // regStream is one open Register stream with a pump that is the only Recv caller,
@@ -142,40 +141,6 @@ func (rs *regStream) closeErr(d time.Duration) error {
 	return nil
 }
 
-func waitForReg(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	return socktest.Dir(t)
-}
-
-func mustAgentID(t *testing.T, socketPath string) AgentID {
-	t.Helper()
-	id, _, err := AgentIDFor(socketPath)
-	if err != nil {
-		t.Fatalf("AgentIDFor(%q): %v", socketPath, err)
-	}
-	return id
-}
-
-func errorCode(err error) localpb.ErrorCode {
-	var e *Error
-	if errors.As(err, &e) {
-		return e.Code
-	}
-	return localpb.ErrorCode_ERROR_CODE_UNSPECIFIED
-}
-
 func (tb *testBroker) lockedWaitingCount() int {
 	tb.b.mu.Lock()
 	defer tb.b.mu.Unlock()
@@ -186,32 +151,6 @@ func (tb *testBroker) lockedWatchCount() int {
 	tb.b.mu.Lock()
 	defer tb.b.mu.Unlock()
 	return len(tb.b.watches)
-}
-
-func (tb *testBroker) lockedAgentCount() int {
-	tb.b.mu.Lock()
-	defer tb.b.mu.Unlock()
-	return len(tb.b.agents)
-}
-
-func (tb *testBroker) lockedConnCount(id AgentID) int {
-	tb.b.mu.Lock()
-	defer tb.b.mu.Unlock()
-	a, ok := tb.b.agents[id]
-	if !ok {
-		return 0
-	}
-	return len(a.conns)
-}
-
-func drainNotify(ch chan struct{}) {
-	for {
-		select {
-		case <-ch:
-		default:
-			return
-		}
-	}
 }
 
 // TestRegisterCompletes checks that a registration completes with the agent's ID,

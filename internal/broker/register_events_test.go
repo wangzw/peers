@@ -231,28 +231,6 @@ func fillRegistrationBacklog(r *stalledRegistration) {
 	r.conn.out.push(problemResponse())
 }
 
-func assertOverflowLog(t *testing.T, tb *testBroker, id AgentID) {
-	t.Helper()
-	var overflow map[string]any
-	for _, rec := range tb.logLines(t) {
-		if rec["event"] == overflowEventName {
-			overflow = rec
-		}
-	}
-	if overflow == nil {
-		t.Fatalf("no %s record in the runtime log", overflowEventName)
-	}
-	if got := overflow["uid"]; got != float64(os.Geteuid()) {
-		t.Fatalf("log uid = %v, want %d", got, os.Geteuid())
-	}
-	if got := overflow["agent"]; got != shortID(id) {
-		t.Fatalf("log agent = %v, want %q", got, shortID(id))
-	}
-	if got := overflow["level"]; got != "WARN" {
-		t.Fatalf("log level = %v, want WARN", got)
-	}
-}
-
 // TestRegisterEndsStreamWhenEventBacklogExceedsLimit checks that an unread
 // stream ends with quota_exceeded and one warning once its backlog passes the
 // limit, without waiting for the blocked sender.

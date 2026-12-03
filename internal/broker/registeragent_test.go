@@ -312,7 +312,7 @@ func TestRegisterAgentRefusesUnownedInboxSocket(t *testing.T) {
 	})
 
 	t.Run("socket owned by another uid", func(t *testing.T) {
-		fake := fakesession.New(t, fakesession.Options{Name: "other"})
+		socket := testInboxSocket(t)
 		tb := newTestBroker(t, func(d *Deps) {
 			d.AllowCaller = allowEveryCaller
 			d.ReadPeerCred = func(net.Conn) (Caller, error) {
@@ -320,7 +320,7 @@ func TestRegisterAgentRefusesUnownedInboxSocket(t *testing.T) {
 			}
 		})
 		as := startAgentRegistration(t, tb.client, &localpb.Registration{
-			Name: "bot", StableId: fake.SocketPath(), InboxSocketPath: fake.SocketPath(),
+			Name: "bot", StableId: socket, InboxSocketPath: socket,
 		})
 		assertAgentRefusal(t, as.closeErr(eventTimeout),
 			localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "the inbox socket does not belong to this account")
@@ -339,8 +339,8 @@ func TestRegisterAgentRefusesAnotherAccountsID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tb := newTestBroker(t)
-			fake := fakesession.New(t, fakesession.Options{Name: "owned-elsewhere"})
-			id := mustAgentID(t, fake.SocketPath())
+			socket := testInboxSocket(t)
+			id := mustAgentID(t, socket)
 
 			tb.b.mu.Lock()
 			tb.b.agents[id] = &agent{
@@ -354,7 +354,7 @@ func TestRegisterAgentRefusesAnotherAccountsID(t *testing.T) {
 			tb.b.mu.Unlock()
 
 			as := startAgentRegistration(t, tb.client, &localpb.Registration{
-				Name: "bot", StableId: fake.SocketPath(), InboxSocketPath: fake.SocketPath(),
+				Name: "bot", StableId: socket, InboxSocketPath: socket,
 			})
 			assertAgentRefusal(t, as.closeErr(eventTimeout),
 				localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "the inbox socket does not belong to this account")
