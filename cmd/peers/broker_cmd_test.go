@@ -5,8 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/service"
 )
 
 func newBrokerCmdApp(stub *stubDeps) (*app, *bytes.Buffer, *bytes.Buffer) {
@@ -65,6 +69,9 @@ func TestBrokerWithoutListenLeavesConfigInCharge(t *testing.T) {
 	}
 	if got := stub.brokerCalls[0].Listen; got != "" {
 		t.Errorf("Listen = %q, want empty", got)
+	}
+	if len(stub.relayCalls) != 0 {
+		t.Errorf("runRelay called %d times without --relay, want 0", len(stub.relayCalls))
 	}
 }
 
@@ -212,22 +219,119 @@ func TestBrokerHelpGoesToStdout(t *testing.T) {
 }
 
 // TestBrokerRejectsLevelFlags checks that --system and --user are unknown flags
-// on service run.
+// on service run, with and without --relay.
 func TestBrokerRejectsLevelFlags(t *testing.T) {
 	for _, flag := range []string{"--system", "--user"} {
-		t.Run(flag, func(t *testing.T) {
-			stub := &stubDeps{}
-			a, _, stderr := newBrokerCmdApp(stub)
+		for _, extra := range [][]string{nil, {"--relay"}} {
+			t.Run(flag+"_"+fmt.Sprint(extra), func(t *testing.T) {
+				stub := &stubDeps{}
+				a, _, stderr := newBrokerCmdApp(stub)
 
-			if code := runServiceRun(a, flag); code != exitUsage {
-				t.Fatalf("service run %s returned %d, want %d", flag, code, exitUsage)
-			}
-			if !strings.Contains(stderr.String(), "unknown flag: "+flag) {
-				t.Errorf("stderr = %q, want it to name the unknown flag", stderr.String())
-			}
-			if len(stub.brokerCalls) != 0 {
-				t.Errorf("runBroker called %d times, want 0", len(stub.brokerCalls))
-			}
-		})
+				args := append(append([]string{}, extra...), flag)
+				if code := runServiceRun(a, args...); code != exitUsage {
+					t.Fatalf("service run %q returned %d, want %d", args, code, exitUsage)
+				}
+				if !strings.Contains(stderr.String(), "unknown flag: "+flag) {
+					t.Errorf("stderr = %q, want it to name the unknown flag", stderr.String())
+				}
+				if len(stub.brokerCalls) != 0 || len(stub.relayCalls) != 0 {
+					t.Errorf("runBroker called %d times and runRelay %d, want 0", len(stub.brokerCalls), len(stub.relayCalls))
+				}
+			})
+		}
+	}
+}
+
+// TestRelayRunsInsteadOfBroker checks that --relay calls runRelay and never
+// runBroker, with the command's version.
+func TestRelayRunsInsteadOfBroker(t *testing.T) {
+	stub := &stubDeps{}
+	a, _, stderr := newBrokerCmdApp(stub)
+
+	if code := runServiceRun(a, "--relay"); code != exitOK {
+		t.Fatalf("service run --relay returned %d, want %d (stderr %q)", code, exitOK, stderr.String())
+	}
+	if len(stub.relayCalls) != 1 {
+		t.Fatalf("runRelay called %d times, want 1", len(stub.relayCalls))
+	}
+	if got := stub.relayCalls[0]; got != a.version {
+		t.Errorf("runRelay version = %q, want %q", got, a.version)
+	}
+	if len(stub.brokerCalls) != 0 {
+		t.Errorf("runBroker called %d times, want 0", len(stub.brokerCalls))
+	}
+}
+
+// TestRelayRejectsBrokerFlags checks that --listen and --allow-degraded are
+// usage errors with --relay and call neither entry point.
+func TestRelayRejectsBrokerFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"--relay", "--listen", "127.0.0.1:17444"},
+		{"--relay", "--allow-degraded"},
+	} {
+		stub := &stubDeps{}
+		a, _, stderr := newBrokerCmdApp(stub)
+
+		if code := runServiceRun(a, args...); code != exitUsage {
+			t.Fatalf("service run %q returned %d, want %d", args, code, exitUsage)
+		}
+		if !strings.Contains(stderr.String(), args[1]) {
+			t.Errorf("stderr = %q, want it to name %q", stderr.String(), args[1])
+		}
+		if len(stub.brokerCalls) != 0 || len(stub.relayCalls) != 0 {
+			t.Errorf("runBroker called %d times and runRelay %d, want 0", len(stub.brokerCalls), len(stub.relayCalls))
+		}
+	}
+}
+
+// TestRelayExitCodes checks that a runRelay error exits 1 with its message and
+// nil exits 0.
+func TestRelayExitCodes(t *testing.T) {
+	stub := &stubDeps{relayErr: errors.New("relay.tls_cert_file is not set")}
+	a, _, stderr := newBrokerCmdApp(stub)
+	if code := runServiceRun(a, "--relay"); code != exitFailure {
+		t.Fatalf("service run --relay returned %d, want %d", code, exitFailure)
+	}
+	if !strings.Contains(stderr.String(), "relay.tls_cert_file is not set") {
+		t.Errorf("stderr = %q, want the relay error", stderr.String())
+	}
+
+	stub = &stubDeps{}
+	a, _, stderr = newBrokerCmdApp(stub)
+	if code := runServiceRun(a, "--relay"); code != exitOK {
+		t.Fatalf("service run --relay returned %d, want %d (stderr %q)", code, exitOK, stderr.String())
+	}
+}
+
+// TestRelayRunPaths checks the paths the relay service runs with: under the
+// account's home and runtime directory, and without a home lookup for root.
+func TestRelayRunPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	const euid = 1000
+	paths, err := relayRunPaths(euid)
+	if err != nil {
+		t.Fatalf("relayRunPaths(%d): %v", euid, err)
+	}
+	if paths.ConfigFile != filepath.Join(home, ".peers", "relay.yaml") {
+		t.Errorf("ConfigFile = %q, want under %q", paths.ConfigFile, home)
+	}
+	runtimeDir := service.RuntimeDir(euid)
+	if paths.LockFile != filepath.Join(runtimeDir, "relay.lock") {
+		t.Errorf("LockFile = %q, want under %q", paths.LockFile, runtimeDir)
+	}
+	if paths.StatusFile != filepath.Join(runtimeDir, "relay-status.json") {
+		t.Errorf("StatusFile = %q, want under %q", paths.StatusFile, runtimeDir)
+	}
+
+	// Root ignores the home directory entirely.
+	t.Setenv("HOME", "not-an-absolute-path")
+	root, err := relayRunPaths(0)
+	if err != nil {
+		t.Fatalf("relayRunPaths(0) with an unusable HOME: %v", err)
+	}
+	if want := relay.PathsFor(0, "", service.RuntimeDir(0)); root != want {
+		t.Errorf("relayRunPaths(0) = %+v, want %+v", root, want)
 	}
 }

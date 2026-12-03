@@ -21,6 +21,7 @@ type stubAuditCall struct {
 type stubDeps struct {
 	euid              func() int
 	runBroker         func(ctx context.Context, o brokerOptions) error
+	runRelay          func(ctx context.Context, version string) error
 	classifyBrokerErr func(err error) startFailure
 	runMCP            func(ctx context.Context) error
 	runStatus         func(ctx context.Context, stdout io.Writer) error
@@ -31,6 +32,7 @@ type stubDeps struct {
 	updateRun     func(ctx context.Context, o update.RunOptions) (update.Outcome, error)
 
 	brokerErr      error
+	relayErr       error
 	classifyResult startFailure
 	mcpErr         error
 	statusErr      error
@@ -40,6 +42,7 @@ type stubDeps struct {
 	runErr     error
 
 	brokerCalls []brokerOptions
+	relayCalls  []string
 	mcpCalls    int
 	statusCalls []stubStatusCall
 	auditCalls  []stubAuditCall
@@ -62,6 +65,13 @@ func (s *stubDeps) deps() deps {
 				return s.runBroker(ctx, o)
 			}
 			return s.brokerErr
+		},
+		runRelay: func(ctx context.Context, version string) error {
+			s.relayCalls = append(s.relayCalls, version)
+			if s.runRelay != nil {
+				return s.runRelay(ctx, version)
+			}
+			return s.relayErr
 		},
 		classifyBrokerErr: func(err error) startFailure {
 			if s.classifyBrokerErr != nil {

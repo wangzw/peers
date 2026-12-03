@@ -548,7 +548,7 @@ What each refusal means, and what the Broker makes of it ([relayclient](design-r
 | `PROTOCOL_VERSION`, `BAD_REQUEST` | any | unsupported version, malformed or unexpected request | relay unreachable |
 | `JOIN_EXPIRED` | accept | the join was dropped before the accept leg arrived | none shown; the dialer gets `UNAVAILABLE` |
 
-A relay that refuses to start exits with a nonzero status and an error that names the configuration item or file at fault: an invalid configuration file (with the key and the reason), a certificate key or file not set, a file that cannot be read, a key that does not match the certificate, an invalid users and keys file, the lock held by another relay, or a listen address that cannot be bound. A running relay never exits because of a bad file change, a failed version check or a misbehaving client.
+A relay that refuses to start exits with status 1 and an error that names the configuration item or file at fault: an invalid configuration file (with the key and the reason), a certificate key or file not set, a file that cannot be read, a key that does not match the certificate, an invalid users and keys file, the lock held by another relay, or a listen address that cannot be bound. A running relay never exits because of a bad file change, a failed version check or a misbehaving client.
 
 A restart of the relay service, including the one `peers update` performs, drops every relay registration and relayed connection on the relay. Brokers recover as [relayclient](design-relayclient.md) and [link](design-link.md) describe; no Broker is told why.
 

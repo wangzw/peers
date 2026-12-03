@@ -227,7 +227,7 @@ func TestUsageNamesBrokerFlags(t *testing.T) {
 	if got := a.run(context.Background(), []string{"service", "run", "--help"}); got != exitOK {
 		t.Fatalf("run(service run --help) = %d, want %d", got, exitOK)
 	}
-	for _, want := range []string{"peers service run", "--listen string", "--allow-degraded"} {
+	for _, want := range []string{"peers service run", "--listen string", "--allow-degraded", "--relay"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("usage does not contain %q:\n%s", want, stdout.String())
 		}

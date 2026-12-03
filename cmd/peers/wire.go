@@ -71,6 +71,16 @@ func realDeps(version string) deps {
 			return brokerRun(ctx, opts)
 		},
 		classifyBrokerErr: classifyBrokerErr,
+		runRelay: func(ctx context.Context, version string) error {
+			if err := service.CheckRuntimeDir(); err != nil {
+				return err
+			}
+			paths, err := relayRunPaths(os.Geteuid())
+			if err != nil {
+				return err
+			}
+			return relay.Run(ctx, relay.Options{Paths: paths, Version: version})
+		},
 		runMCP: func(ctx context.Context) error {
 			local, _ := protocolOverrides()
 			return mcpserver.Run(ctx, mcpserver.Options{
@@ -188,19 +198,38 @@ func chatCommandError(err error) error {
 	return err
 }
 
+// relayHome returns the home directory of the level euid selects: empty for
+// root, otherwise os.UserHomeDir, which must be absolute.
+func relayHome(euid int) (string, error) {
+	if euid == 0 {
+		return "", nil
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("cannot determine the home directory: %w", err)
+	}
+	if !filepath.IsAbs(h) {
+		return "", fmt.Errorf("cannot determine the home directory: %q is not an absolute path", h)
+	}
+	return h, nil
+}
+
+// relayRunPaths returns the files of the relay service for euid, with the
+// runtime files under the account's runtime directory.
+func relayRunPaths(euid int) (relay.Paths, error) {
+	home, err := relayHome(euid)
+	if err != nil {
+		return relay.Paths{}, err
+	}
+	return relay.PathsFor(euid, home, service.RuntimeDir(euid)), nil
+}
+
 // relayUsersFileForLevel resolves the users and keys file of the level euid
 // selects.
 func relayUsersFileForLevel(euid int) (relay.Level, string, error) {
-	home := ""
-	if euid != 0 {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return relay.LevelUser, "", fmt.Errorf("cannot determine the home directory: %w", err)
-		}
-		if !filepath.IsAbs(h) {
-			return relay.LevelUser, "", fmt.Errorf("cannot determine the home directory: %q is not an absolute path", h)
-		}
-		home = h
+	home, err := relayHome(euid)
+	if err != nil {
+		return relay.LevelUser, "", err
 	}
 	paths := relay.PathsFor(euid, home, "")
 	return paths.Level, paths.UsersFile, nil

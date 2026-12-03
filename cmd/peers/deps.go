@@ -70,6 +70,7 @@ type deps struct {
 	euid func() int
 
 	runBroker         func(ctx context.Context, o brokerOptions) error
+	runRelay          func(ctx context.Context, version string) error
 	classifyBrokerErr func(err error) startFailure
 	runMCP            func(ctx context.Context) error
 
