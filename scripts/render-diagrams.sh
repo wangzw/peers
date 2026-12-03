@@ -15,7 +15,7 @@ set -euo pipefail
 root="$(dirname "${BASH_SOURCE[0]}")/.."
 
 if ! command -v mmdc >/dev/null 2>&1; then
-  echo "docs-check: mmdc not found on PATH; install @mermaid-js/mermaid-cli to render diagrams" >&2
+  echo "docs-check: mmdc not found; install the pinned renderer with 'npm ci --prefix scripts/docs-tools' or put mmdc on PATH" >&2
   exit 1
 fi
 

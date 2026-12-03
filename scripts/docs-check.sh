@@ -5,11 +5,22 @@
 # A missing checker is tolerated only when CI is exactly "true"; a missing
 # renderer dependency is always an error. Both halves run even when the first
 # one fails, so the caller sees every problem in one pass.
+#
+# The renderer is mermaid-cli, pinned in scripts/docs-tools/package.json.
+# Install it with `npm ci --prefix scripts/docs-tools`; the check uses that
+# directory's node_modules/.bin/mmdc when present and otherwise falls back to
+# an mmdc on PATH.
 set -uo pipefail
 
-root="$(dirname "${BASH_SOURCE[0]}")/.."
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 checker="${HOME:-}/.claude/skills/document-standards/scripts/check_documents.py"
 status=0
+
+local_bin="$root/scripts/docs-tools/node_modules/.bin"
+if [ -x "$local_bin/mmdc" ]; then
+  PATH="$local_bin:$PATH"
+  export PATH
+fi
 
 if [ -f "$checker" ]; then
   if ! python3 "$checker" --root "$root"; then

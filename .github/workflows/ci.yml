@@ -120,8 +120,12 @@ jobs:
   docs-check:
     name: documentation
     runs-on: ubuntu-24.04
+    # The renderer is pinned in scripts/docs-tools/package.json and installed
+    # from the lock file beside it. To update it, change the version there, run
+    # `npm install --prefix scripts/docs-tools`, and commit both files.
+    #
     # The slowest of the last 30 main runs took 186 s, 148 s of it downloading
-    # an action, and the npm install and the checker clone are cold every run.
+    # an action, and the npm ci and the checker clone are cold every run.
     # The old limit left only 114 s of headroom, so the worst case plus a fixed
     # three-minute margin rounds up to 10 minutes.
     timeout-minutes: 10
@@ -177,8 +181,9 @@ jobs:
       # and the render needs --no-sandbox from this configuration.
       - name: Install Mermaid CLI
         run: |
-          npm install -g @mermaid-js/mermaid-cli@12.2.0
-          mmdc --version
+          npm ci --prefix scripts/docs-tools
+          echo "$GITHUB_WORKSPACE/scripts/docs-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          scripts/docs-tools/node_modules/.bin/mmdc --version
           printf '{"args":["--no-sandbox"]}\n' > "$RUNNER_TEMP/puppeteer.json"
       # CI renders every documentation file instead of the ones that differ
       # from origin/main. On a push to main, checkout leaves origin/main at the

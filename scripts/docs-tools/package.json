@@ -1,0 +1,8 @@
+{
+  "name": "peers-docs-tools",
+  "private": true,
+  "description": "Pinned tools for the documentation gate",
+  "dependencies": {
+    "@mermaid-js/mermaid-cli": "12.2.0"
+  }
+}
