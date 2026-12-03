@@ -358,6 +358,9 @@ func TestUpdateHintRechecksAfterTheInterval(t *testing.T) {
 	}
 }
 
+// errNoBrokerConnection stands in for a query that had no Broker connection.
+var errNoBrokerConnection = errors.New("the Broker connection is not ready")
+
 // TestUpdateHintRetriesAfterConnectionNotReady checks that a failed first query
 // leaves the process unchecked and the next call retries.
 func TestUpdateHintRetriesAfterConnectionNotReady(t *testing.T) {

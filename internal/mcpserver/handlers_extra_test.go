@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -102,52 +101,10 @@ func TestHandlerPreflightErrors(t *testing.T) {
 	}
 }
 
-type lockErrRecorder struct {
-	*topicRecorderStub
-	err error
-}
-
-func (r *lockErrRecorder) lockTopic(context.Context) error { return r.err }
-
-// TestTopicHandlersReportLockErrors reports a failed topic lock with the tool's
-// opening phrase.
-func TestTopicHandlersReportLockErrors(t *testing.T) {
-	errLock := errors.New("the topic lock is busy")
-
-	t.Run("named join", func(t *testing.T) {
-		h, _, _ := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
-		h.topics = &lockErrRecorder{topicRecorderStub: &topicRecorderStub{}, err: errLock}
-		_, err := h.JoinTopic(t.Context(), JoinTopicIn{Name: "x"})
-		if err == nil || !strings.Contains(err.Error(), "join_topic failed") || !strings.Contains(err.Error(), errLock.Error()) {
-			t.Fatalf("JoinTopic error = %v, want the lock failure", err)
-		}
-	})
-
-	t.Run("default join", func(t *testing.T) {
-		h, _, _ := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
-		h.sessionTopics = func(context.Context) []string { return []string{"x"} }
-		h.topics = &lockErrRecorder{topicRecorderStub: &topicRecorderStub{}, err: errLock}
-		_, err := h.JoinTopic(t.Context(), JoinTopicIn{})
-		if err == nil || !strings.Contains(err.Error(), "join_topic failed") || !strings.Contains(err.Error(), errLock.Error()) {
-			t.Fatalf("JoinTopic(default) error = %v, want the lock failure", err)
-		}
-	})
-
-	t.Run("default leave", func(t *testing.T) {
-		h, _, _ := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
-		h.sessionTopics = func(context.Context) []string { return []string{"x"} }
-		h.topics = &lockErrRecorder{topicRecorderStub: &topicRecorderStub{}, err: errLock}
-		_, err := h.LeaveTopic(t.Context(), LeaveTopicIn{})
-		if err == nil || !strings.Contains(err.Error(), "leave_topic failed") || !strings.Contains(err.Error(), errLock.Error()) {
-			t.Fatalf("LeaveTopic(default) error = %v, want the lock failure", err)
-		}
-	})
-}
-
 // TestLeaveDefaultTopicsReportsListError reports a failed ListTopics during a
 // nameless leave with the leave_topic opening phrase.
 func TestLeaveDefaultTopicsReportsListError(t *testing.T) {
-	h, _, _ := newTopicsHandlers(t, fakelocal.Handlers{
+	h, _ := newTopicsHandlers(t, fakelocal.Handlers{
 		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 			return nil, status.Error(codes.Unavailable, "list unavailable")
 		},

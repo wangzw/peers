@@ -1,0 +1,1122 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
+)
+
+func waitConnDone(t *testing.T, conn *fakelocal.AgentConn, what string) {
+	t.Helper()
+	select {
+	case <-conn.Done():
+	case <-time.After(eventTimeout):
+		t.Fatalf("%s: the RegisterAgent stream stayed open (%s)", what, eventTimeout)
+	}
+}
+
+// connRecvUntil returns the first frame from conn that matches want.
+func connRecvUntil(t *testing.T, conn *fakelocal.AgentConn, what string, want func(*localpb.AgentUp) bool) *localpb.AgentUp {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	for {
+		ev, err := conn.Recv(ctx)
+		if err != nil {
+			t.Fatalf("%s: Recv: %v", what, err)
+		}
+		if want(ev) {
+			return ev
+		}
+	}
+}
+
+// recvUntilFrames returns every frame conn sent up to and including the first
+// one that matches want, so a caller checking all frames does not lose the ones
+// it did not expect.
+func recvUntilFrames(t *testing.T, conn *fakelocal.AgentConn, what string, want func(*localpb.AgentUp) bool) []*localpb.AgentUp {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	var frames []*localpb.AgentUp
+	for {
+		up, err := conn.Recv(ctx)
+		if err != nil {
+			t.Fatalf("%s: Recv: %v", what, err)
+		}
+		frames = append(frames, up)
+		if want(up) {
+			return frames
+		}
+	}
+}
+
+// bufferedFrames returns every frame conn received that no Recv has taken yet.
+func bufferedFrames(conn *fakelocal.AgentConn) []*localpb.AgentUp {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var frames []*localpb.AgentUp
+	for {
+		up, err := conn.Recv(ctx)
+		if err != nil {
+			return frames
+		}
+		frames = append(frames, up)
+	}
+}
+
+func registrationOf(up *localpb.AgentUp) *localpb.Registration { return up.GetRegistration() }
+
+func waitJoinWithAgent(t *testing.T, srv *fakelocal.Server, name, agentID string) *localpb.JoinTopicRequest {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		for _, req := range topicsJoinRequests(srv) {
+			if req.GetName() == name && req.GetAgentId() == agentID {
+				return req
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no JoinTopic for %q as %q", name, agentID)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func joinNamesAfter(srv *fakelocal.Server, skip int) []string {
+	reqs := topicsJoinRequests(srv)
+	if skip > len(reqs) {
+		skip = len(reqs)
+	}
+	var out []string
+	for _, req := range reqs[skip:] {
+		out = append(out, req.GetName())
+	}
+	return out
+}
+
+// TestRegistrationStatement checks the first frame: the normalized name, the
+// cleaned socket path as both the stable identifier string and the inbox socket
+// path, and the mapped status.
+func TestRegistrationStatement(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+		want   localpb.AgentStatus
+	}{
+		{"API Worker", "idle", localpb.AgentStatus_AGENT_STATUS_IDLE},
+		{"API Worker", "busy", localpb.AgentStatus_AGENT_STATUS_BUSY},
+		{"API Worker", "compacting", localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED},
+	}
+	for _, tt := range tests {
+		t.Run(tt.status, func(t *testing.T) {
+			sock := fakelocal.SocketPath(t)
+			f := fakesession.New(t, fakesession.Options{Name: tt.name, Status: tt.status})
+			env := map[string]string{
+				"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+				"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+			}
+			opts := runTestOptions(t, env)
+			opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+			srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+			startRunClient(t, opts)
+			conn := runNextAgent(t, srv)
+
+			reg := registrationOf(conn.First)
+			if reg.GetName() != "api-worker" {
+				t.Errorf("name = %q, want api-worker", reg.GetName())
+			}
+			if got, want := reg.GetStableId(), filepath.Clean(f.SocketPath()); got != want {
+				t.Errorf("stable_id = %q, want the cleaned socket path %q", got, want)
+			}
+			if got, want := reg.GetInboxSocketPath(), filepath.Clean(f.SocketPath()); got != want {
+				t.Errorf("inbox_socket_path = %q, want %q", got, want)
+			}
+			if got := reg.GetStatus(); got != tt.want {
+				t.Errorf("status = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRegistrationWorkedExample follows the design's worked example: status
+// report, delivery written into the fake session, name report on rename, and
+// the stream closed when the record is deleted.
+func TestRegistrationWorkedExample(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+		},
+	})
+	h := startRunClient(t, opts)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	f.SetStatus("busy")
+	connRecvUntil(t, conn, "status report", func(up *localpb.AgentUp) bool {
+		return up.GetStatusReport().GetStatus() == localpb.AgentStatus_AGENT_STATUS_BUSY
+	})
+
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId:  1,
+		MessageId:   "11111111-1111-1111-1111-111111111111",
+		Sender:      "bob@hostB",
+		Text:        "ping",
+		TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	frame, ok := f.WaitFrame(eventTimeout)
+	if !ok {
+		t.Fatal("the message frame never reached the fake session")
+	}
+	if !strings.Contains(frame.Content, "ping") {
+		t.Errorf("frame content = %q, want the message body", frame.Content)
+	}
+	report := connRecvUntil(t, conn, "delivery report", func(up *localpb.AgentUp) bool {
+		return up.GetDeliveryReport().GetDeliveryId() == 1
+	}).GetDeliveryReport()
+	if report.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+		t.Errorf("delivery outcome = %v, want ACCEPTED", report.GetOutcome())
+	}
+
+	f.Rename("api-v2")
+	nameReport := connRecvUntil(t, conn, "name report", func(up *localpb.AgentUp) bool {
+		return up.GetNameReport() != nil
+	}).GetNameReport()
+	if nameReport.GetName() != "api-v2" {
+		t.Errorf("name report = %q, want api-v2", nameReport.GetName())
+	}
+
+	f.RemoveRecord()
+	waitConnDone(t, conn, "record deletion")
+	res := callTool(t, h.cs, "list_agents", nil)
+	if !res.IsError || !strings.Contains(textContent(t, res), textSessionEnded) {
+		t.Fatalf("list_agents after the session ended = %q, want %q", textContent(t, res), textSessionEnded)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := srv.NextAgent(ctx); err == nil {
+		t.Fatal("a new RegisterAgent stream opened after the session ended")
+	}
+}
+
+// TestRegistrationTokenAndAuthLine checks that a delivery carries exactly the
+// child token on the auth line, that no frame or Broker request carries it, and
+// that without the variable no auth line is written.
+func TestRegistrationTokenAndAuthLine(t *testing.T) {
+	const token = "tok-5f1c2a7e-delivery"
+
+	t.Run("with the token", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+			"CLAUDE_CODE_MESSAGING_TOKEN":  token,
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		logs := &recordHandler{}
+		opts.Logger = slog.New(logs)
+
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+		startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if err := conn.Deliver(&localpb.Delivery{
+			DeliveryId: 1, MessageId: "11111111-1111-1111-1111-111111111111",
+			Sender: "bob@hostB", Text: "ping", TimeLimitMs: 5000,
+		}); err != nil {
+			t.Fatalf("Deliver: %v", err)
+		}
+		frame, ok := f.WaitFrame(eventTimeout)
+		if !ok {
+			t.Fatal("no frame reached the fake session")
+		}
+		if !frame.Auth {
+			t.Fatal("the frame carried no auth line")
+		}
+		var auth struct {
+			Type  string `json:"type"`
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(frame.AuthRaw, &auth); err != nil {
+			t.Fatalf("auth line %q is not JSON: %v", frame.AuthRaw, err)
+		}
+		if auth.Type != "auth" || auth.Token != token {
+			t.Fatalf("auth line = %+v, want type auth with the token", auth)
+		}
+		frames := append([]*localpb.AgentUp{conn.First}, recvUntilFrames(t, conn, "delivery report", func(up *localpb.AgentUp) bool {
+			return up.GetDeliveryReport().GetDeliveryId() == 1
+		})...)
+		frames = append(frames, bufferedFrames(conn)...)
+		assertNoToken(t, token, frames, srv, logs)
+	})
+
+	t.Run("without the token", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+		startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if err := conn.Deliver(&localpb.Delivery{
+			DeliveryId: 1, MessageId: "11111111-1111-1111-1111-111111111111",
+			Sender: "bob@hostB", Text: "ping", TimeLimitMs: 5000,
+		}); err != nil {
+			t.Fatalf("Deliver: %v", err)
+		}
+		frame, ok := f.WaitFrame(eventTimeout)
+		if !ok {
+			t.Fatal("no frame reached the fake session")
+		}
+		if frame.Auth {
+			t.Fatalf("the frame carried an auth line %q without a token", frame.AuthRaw)
+		}
+	})
+}
+
+// assertNoToken checks that every frame the adapter sent, every unary request
+// the fake Broker recorded and every log record are free of token.
+func assertNoToken(t *testing.T, token string, frames []*localpb.AgentUp, srv *fakelocal.Server, logs *recordHandler) {
+	t.Helper()
+	for _, up := range frames {
+		if up == nil {
+			continue
+		}
+		raw, err := proto.Marshal(up)
+		if err != nil {
+			t.Fatalf("marshal a RegisterAgent frame: %v", err)
+		}
+		if strings.Contains(string(raw), token) {
+			t.Fatal("the token appears in a RegisterAgent frame")
+		}
+	}
+	for _, call := range srv.Calls() {
+		raw, err := proto.Marshal(call.Request)
+		if err != nil {
+			t.Fatalf("marshal a %s request: %v", call.Method, err)
+		}
+		if strings.Contains(string(raw), token) {
+			t.Fatalf("the token appears in a %s request", call.Method)
+		}
+	}
+	for _, message := range logs.messages() {
+		if strings.Contains(message, token) {
+			t.Fatalf("the token appears in a log record %q", message)
+		}
+	}
+}
+
+// TestRegistrationTokenNotInherited checks that the default-topic lookup's git
+// command does not see the child token.
+func TestRegistrationTokenNotInherited(t *testing.T) {
+	const token = "tok-9b2d4f-inherit"
+	sock := fakelocal.SocketPath(t)
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	dir := t.TempDir()
+	envOut := filepath.Join(t.TempDir(), "git-env.txt")
+
+	gitDir := t.TempDir()
+	script := "#!/bin/sh\nenv > " + envOut + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(gitDir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatalf("writing the fake git: %v", err)
+	}
+
+	t.Setenv("PATH", gitDir+":"+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", f.SocketPath())
+	t.Setenv("CLAUDE_CONFIG_DIR", f.ConfigDir())
+	t.Setenv("CLAUDE_CODE_MESSAGING_TOKEN", token)
+
+	opts := runTestOptions(t, nil)
+	opts.getenv = nil
+	opts.defaultTopics = nil
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	startRunClient(t, opts)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		raw, err := os.ReadFile(envOut)
+		if err == nil {
+			if strings.Contains(string(raw), token) {
+				t.Fatalf("the git child saw the token in its environment")
+			}
+			if strings.Contains(string(raw), "CLAUDE_CODE_MESSAGING_TOKEN") {
+				t.Fatalf("the git child saw CLAUDE_CODE_MESSAGING_TOKEN in its environment")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the fake git never ran: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestRegistrationDeliveryToRemovedSocket reports NOT_ACCEPTED when the
+// session's socket is gone.
+func TestRegistrationDeliveryToRemovedSocket(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	startRunClient(t, opts)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	f.RemoveSocket()
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId: 2, MessageId: "22222222-2222-2222-2222-222222222222",
+		Sender: "bob@hostB", Text: "ping", TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	report := connRecvUntil(t, conn, "delivery report", func(up *localpb.AgentUp) bool {
+		return up.GetDeliveryReport().GetDeliveryId() == 2
+	}).GetDeliveryReport()
+	if report.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED {
+		t.Errorf("delivery outcome = %v, want NOT_ACCEPTED", report.GetOutcome())
+	}
+}
+
+// TestRegistrationUnusableNameAndRenameBack checks that an unusable name ends
+// the registration, the tool error names the rule, and a later usable name
+// registers again with the same statement and rejoins the remembered topics.
+func TestRegistrationUnusableNameAndRenameBack(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	dir := t.TempDir()
+	writeProjectFile(t, dir, "topics: [team]\n")
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.getwd = func() (string, error) { return dir, nil }
+	opts.defaultTopics = nil
+
+	handlers := fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+		},
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	}
+	srv := fakelocal.Start(t, sock, handlers)
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	waitJoinWithAgent(t, srv, "team", "agent-1")
+	runWaitRegistered(t, h.cs)
+
+	res := callTool(t, h.cs, "join_topic", map[string]any{"name": "x"})
+	if res.IsError {
+		t.Fatalf("join_topic x failed: %s", textContent(t, res))
+	}
+	runWaitJoinTopic(t, srv, "x")
+	res = callTool(t, h.cs, "leave_topic", map[string]any{"name": "x"})
+	if res.IsError {
+		t.Fatalf("leave_topic x failed: %s", textContent(t, res))
+	}
+
+	f.Rename("a@b")
+	waitConnDone(t, conn, "unusable name")
+	res = callTool(t, h.cs, "list_agents", nil)
+	if !res.IsError {
+		t.Fatal("list_agents succeeded with an unusable name")
+	}
+	text := textContent(t, res)
+	if !strings.Contains(text, `this session cannot register because the session name contains "@"`) {
+		t.Errorf("list_agents error = %q, want the name rule", text)
+	}
+	if !strings.Contains(text, "(code: not_registered)") {
+		t.Errorf("list_agents error = %q, want code not_registered", text)
+	}
+
+	skip := len(topicsJoinRequests(srv))
+	f.Rename("API Worker")
+	conn2 := runNextAgent(t, srv)
+	reg := registrationOf(conn2.First)
+	if reg.GetName() != "api-worker" {
+		t.Errorf("re-registration name = %q, want api-worker", reg.GetName())
+	}
+	if got, want := reg.GetStableId(), filepath.Clean(f.SocketPath()); got != want {
+		t.Errorf("re-registration stable_id = %q, want %q", got, want)
+	}
+	if err := conn2.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitJoinTopic(t, srv, "team")
+	time.Sleep(150 * time.Millisecond)
+	for _, name := range joinNamesAfter(srv, skip) {
+		if name == "x" {
+			t.Fatal("the left topic x was rejoined")
+		}
+	}
+}
+
+// TestRegistrationRecordNamesAnotherSocket ends the registration when the
+// record names a different socket.
+func TestRegistrationRecordNamesAnotherSocket(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+		},
+	})
+	h := startRunClient(t, opts)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	fakesession.New(t, fakesession.Options{
+		ConfigDir: f.ConfigDir(), PID: f.PID(), Name: "API Worker",
+		NoBind: true, SocketPath: filepath.Join(t.TempDir(), "other.sock"),
+	})
+	waitConnDone(t, conn, "another socket path")
+	res := callTool(t, h.cs, "list_agents", nil)
+	if !res.IsError || !strings.Contains(textContent(t, res), textSessionEnded) {
+		t.Fatalf("list_agents after the record named another socket = %q, want %q", textContent(t, res), textSessionEnded)
+	}
+}
+
+// TestRegistrationDefaultTopicQuotaAndPending checks that a quota refusal is
+// retried within the completion and that a join cut off without a refusal is
+// joined at the next completion.
+func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
+	t.Run("quota refusal is retried in the same completion", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		dir := t.TempDir()
+		writeProjectFile(t, dir, "topics: [team]\n")
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		opts.getwd = func() (string, error) { return dir, nil }
+		opts.defaultTopics = nil
+
+		var attempts atomic.Int32
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				if attempts.Add(1) <= 2 {
+					return nil, fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
+						Code:    localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
+						Message: "topic rate limit",
+					})
+				}
+				return &localpb.JoinTopicResponse{}, nil
+			},
+		})
+		startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		deadline := time.Now().Add(eventTimeout)
+		for attempts.Load() < 3 && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+		if got := attempts.Load(); got < 3 {
+			t.Fatalf("JoinTopic was attempted %d times, want the quota retried after two refusals", got)
+		}
+		waitJoinWithAgent(t, srv, "team", "agent-1")
+	})
+
+	t.Run("a join cut off without a refusal is joined at the next completion", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		dir := t.TempDir()
+		writeProjectFile(t, dir, "topics: [team]\n")
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		opts.getwd = func() (string, error) { return dir, nil }
+		opts.defaultTopics = nil
+
+		var attempts atomic.Int32
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				if attempts.Add(1) == 1 {
+					return nil, status.Error(codes.Unavailable, "the stream was lost")
+				}
+				return &localpb.JoinTopicResponse{}, nil
+			},
+		})
+		startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		deadline := time.Now().Add(eventTimeout)
+		for attempts.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+			t.Fatalf("second Complete: %v", err)
+		}
+		waitJoinWithAgent(t, srv, "team", "agent-1")
+	})
+
+	t.Run("a topic left is not rejoined after a restart", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		dir := t.TempDir()
+		writeProjectFile(t, dir, "topics: [team]\n")
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		opts.getwd = func() (string, error) { return dir, nil }
+		opts.defaultTopics = nil
+
+		handlers := fakelocal.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+			},
+			JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+			},
+			LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+				return &localpb.LeaveTopicResponse{}, nil
+			},
+		}
+		srv := fakelocal.Start(t, sock, handlers)
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		waitJoinWithAgent(t, srv, "team", "agent-1")
+		runWaitRegistered(t, h.cs)
+
+		res := callTool(t, h.cs, "leave_topic", map[string]any{"name": "team"})
+		if res.IsError {
+			t.Fatalf("leave_topic team failed: %s", textContent(t, res))
+		}
+		waitCall(t, srv, "LeaveTopic")
+
+		srv.Stop()
+		srv = fakelocal.Start(t, sock, handlers)
+		conn2 := runNextAgent(t, srv)
+		skip := len(topicsJoinRequests(srv))
+		if err := conn2.Complete("agent-1", "api-worker@hostA", true); err != nil {
+			t.Fatalf("Complete after restart: %v", err)
+		}
+		time.Sleep(150 * time.Millisecond)
+		for _, name := range joinNamesAfter(srv, skip) {
+			if name == "team" {
+				t.Fatal("the left topic team was rejoined after the restart")
+			}
+		}
+	})
+}
+
+// TestRegistrationTwoProcessesStateTheSameStatement checks that two MCP server
+// processes of one session state the same registration.
+func TestRegistrationTwoProcessesStateTheSameStatement(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	startRunClient(t, opts)
+	startRunClient(t, opts)
+
+	first := registrationOf(runNextAgent(t, srv).First)
+	second := registrationOf(runNextAgent(t, srv).First)
+	if !proto.Equal(first, second) {
+		t.Fatalf("the two statements differ: %v and %v", first, second)
+	}
+}
+
+// TestRegistrationUpdateHintQueriesBroker checks the update hint reaches the
+// Broker with a registered session and with no inbox socket.
+func TestRegistrationUpdateHintQueriesBroker(t *testing.T) {
+	t.Run("registered", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
+			},
+			UpdateStatus: fakelocal.UpdateStatusAnswer("0.1.0"),
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		runWaitRegistered(t, h.cs)
+		waitCall(t, srv, "UpdateStatus")
+	})
+
+	t.Run("no inbox socket", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		opts := runTestOptions(t, nil)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			UpdateStatus: fakelocal.UpdateStatusAnswer("0.1.0"),
+		})
+		h := startRunClient(t, opts)
+		res := callTool(t, h.cs, "list_agents", nil)
+		if !res.IsError || !strings.Contains(textContent(t, res), textNoInboxSocket) {
+			t.Fatalf("list_agents = %q, want the no-inbox-socket text", textContent(t, res))
+		}
+		waitCall(t, srv, "UpdateStatus")
+	})
+}
+
+func waitCall(t *testing.T, srv *fakelocal.Server, method string) {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for time.Now().Before(deadline) {
+		for _, call := range srv.Calls() {
+			if call.Method == method {
+				return
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("the fake Broker never received %s", method)
+}
+
+// TestRegistrationGetConfigReachesTheBrokerInEveryState checks that a tool that
+// needs no agent identity reaches the Broker in the adapter states.
+func TestRegistrationGetConfigReachesTheBrokerInEveryState(t *testing.T) {
+	t.Run("no inbox socket", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		opts := runTestOptions(t, nil)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			GetConfig: emptyGetConfig,
+		})
+		h := startRunClient(t, opts)
+		res := callTool(t, h.cs, "get_config", nil)
+		if res.IsError {
+			t.Fatalf("get_config failed without an inbox socket: %s", textContent(t, res))
+		}
+		waitCall(t, srv, "GetConfig")
+	})
+
+	t.Run("no record", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		env := map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": filepath.Join(t.TempDir(), "s.sock"),
+			"CLAUDE_CONFIG_DIR":            t.TempDir(),
+		}
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			GetConfig: emptyGetConfig,
+		})
+		h := startRunClient(t, opts)
+		res := callTool(t, h.cs, "get_config", nil)
+		if res.IsError {
+			t.Fatalf("get_config failed with no record: %s", textContent(t, res))
+		}
+		waitCall(t, srv, "GetConfig")
+	})
+
+	t.Run("waiting", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		opts := runTestOptions(t, map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		})
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{}, nil
+			},
+			GetConfig: emptyGetConfig,
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		if err := conn.NotRegistered(localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED, "config parse failed"); err != nil {
+			t.Fatalf("NotRegistered: %v", err)
+		}
+		waitToolError(t, h.cs, "list_agents", "(code: broker_degraded)")
+		res := callTool(t, h.cs, "get_config", nil)
+		if res.IsError {
+			t.Fatalf("get_config failed while waiting: %s", textContent(t, res))
+		}
+		waitCall(t, srv, "GetConfig")
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		opts := runTestOptions(t, map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		})
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{}, nil
+			},
+			GetConfig: emptyGetConfig,
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		conn.Refuse(codes.PermissionDenied, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+			Message: "the inbox socket does not belong to this account",
+		})
+		waitToolError(t, h.cs, "list_agents", "(code: permission_denied)")
+		res := callTool(t, h.cs, "get_config", nil)
+		if res.IsError {
+			t.Fatalf("get_config failed while refused: %s", textContent(t, res))
+		}
+		waitCall(t, srv, "GetConfig")
+	})
+
+	t.Run("connecting after an unimplemented registration", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		opts := runTestOptions(t, map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		})
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{}, nil
+			},
+			GetConfig: emptyGetConfig,
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		conn.Refuse(codes.Unimplemented, nil)
+		waitToolError(t, h.cs, "list_agents", "(code: version_mismatch)")
+		res := callTool(t, h.cs, "get_config", nil)
+		if res.IsError {
+			t.Fatalf("get_config failed while connecting: %s", textContent(t, res))
+		}
+		waitCall(t, srv, "GetConfig")
+	})
+
+	t.Run("connecting after a quota refusal", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+		opts := runTestOptions(t, map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+		})
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+				return &localpb.ListAgentsResponse{}, nil
+			},
+			GetConfig: emptyGetConfig,
+		})
+		h := startRunClient(t, opts)
+		conn := runNextAgent(t, srv)
+		conn.Refuse(codes.ResourceExhausted, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
+			Message: "cannot register: account u already holds 256 agents",
+		})
+		waitToolError(t, h.cs, "list_agents", "(code: quota_exceeded)")
+		res := callTool(t, h.cs, "get_config", nil)
+		if res.IsError {
+			t.Fatalf("get_config failed after a quota refusal: %s", textContent(t, res))
+		}
+		waitCall(t, srv, "GetConfig")
+	})
+}
+
+func emptyGetConfig(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+	return &localpb.GetConfigResponse{}, nil
+}
+
+func waitToolError(t *testing.T, cs *mcp.ClientSession, tool, want string) {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for time.Now().Before(deadline) {
+		res := callTool(t, cs, tool, nil)
+		if res.IsError && strings.Contains(textContent(t, res), want) {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("%s never reported %q", tool, want)
+}
+
+// TestRegistrationStateReplayOrder checks that attaching a handle never
+// publishes a state older than the last one State recorded: 10,000 concurrent
+// attachments race 10,000 state deliveries, and the final store state is the
+// state State delivered.
+func TestRegistrationStateReplayOrder(t *testing.T) {
+	old := adapter.State{Phase: adapter.Connecting}
+	last := adapter.State{Phase: adapter.Connecting, Unavailable: &localclient.Unavailable{Phase: localclient.PhaseNoBroker}}
+
+	st := &statusStore{}
+	ctrl := &registrationController{st: st}
+	reg := &adapter.Registration{}
+	ctrl.reg = reg
+	h := &registrationHandler{ctrl: ctrl, state: old, haveState: true}
+
+	const rounds = 10000
+	for i := 0; i < rounds; i++ {
+		h.mu.Lock()
+		h.state = old
+		h.haveState = true
+		h.mu.Unlock()
+
+		// Hold the store so both publishes wait on it: the attachment has read
+		// the old state by then, and the order the two wake in is up to the
+		// scheduler, which is the order the bug turns on.
+		st.mu.Lock()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			h.setRegistration(reg)
+		}()
+		runtime.Gosched()
+		go func() {
+			defer wg.Done()
+			h.State(last)
+		}()
+		runtime.Gosched()
+		st.mu.Unlock()
+		wg.Wait()
+
+		if got := st.Get().Phase; got != PhaseNoBroker {
+			t.Fatalf("round %d: final phase = %v, want %v, the state State delivered", i, got, PhaseNoBroker)
+		}
+	}
+}
+
+// TestRegistrationOnCompleteBeforeHandle checks that a completion that arrives
+// before the handle is attached still joins the automatic default topics once
+// the handle is attached, instead of losing them until a reconnect.
+func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	// Complete the registration while Open has not returned, so the completion
+	// arrives before openRegistration attaches the handle.
+	ctrl.mu.Lock()
+	ctrl.opening = true
+	ctrl.mu.Unlock()
+	ctrl.onComplete(context.Background(), &adapter.Registration{}, true, true)
+
+	ctrl.openRegistration(sessionRecord{Name: "API Worker", Status: localpb.AgentStatus_AGENT_STATUS_IDLE})
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	waitJoinWithAgent(t, srv, "team", "agent-1")
+}
+
+// TestOnDemandConnectionSurvivesInFlightRequest checks that releasing the
+// on-demand connection does not cancel a Broker request already in flight; it
+// closes once that request finishes.
+func TestOnDemandConnectionSurvivesInFlightRequest(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	entered := make(chan struct{})
+	answer := make(chan struct{})
+	fakelocal.Start(t, sock, fakelocal.Handlers{
+		GetConfig: func(ctx context.Context, _ *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			close(entered)
+			select {
+			case <-answer:
+				return &localpb.GetConfigResponse{}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	o := &onDemandConn{connector: connector}
+	defer o.close()
+	client, err := o.client(context.Background())
+	if err != nil {
+		t.Fatalf("opening the on-demand connection: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.GetConfig(context.Background(), &localpb.GetConfigRequest{})
+		done <- err
+	}()
+	<-entered
+
+	o.release()
+	close(answer)
+
+	if err := <-done; err != nil {
+		t.Fatalf("the in-flight request failed after release: %v", err)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.conn != nil {
+		t.Fatal("the on-demand connection is still open after its last request finished")
+	}
+}
+
+// TestOnDemandBorrowWithoutCallCloses checks that a client borrowed from the
+// on-demand connection and never called does not hold the connection open: a
+// release after the borrow closes it.
+func TestOnDemandBorrowWithoutCallCloses(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	fakelocal.Start(t, sock, fakelocal.Handlers{})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	o := &onDemandConn{connector: connector}
+	defer o.close()
+
+	if _, err := o.client(context.Background()); err != nil {
+		t.Fatalf("opening the on-demand connection: %v", err)
+	}
+	o.release()
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.conn != nil {
+		t.Fatal("the on-demand connection is still open after a release with no call")
+	}
+}
+
+func TestRegistrationTransportEndClosesStream(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
+	env := map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	_ = h.cs.Close()
+	if err := h.wait(t, eventTimeout); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+	waitConnDone(t, conn, "transport end")
+}

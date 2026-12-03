@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func TestQueryUpdateStatus(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	got, err := queryUpdateStatus(ctx, cc)
+	got, err := queryUpdateStatus(ctx, localpb.NewLocalClient(cc))
 	if err != nil {
 		t.Fatalf("queryUpdateStatus: %v", err)
 	}
@@ -91,7 +92,7 @@ func TestQueryUpdateStatusNoAvailableVersion(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	got, err := queryUpdateStatus(ctx, cc)
+	got, err := queryUpdateStatus(ctx, localpb.NewLocalClient(cc))
 	if err != nil {
 		t.Fatalf("queryUpdateStatus: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestQueryUpdateStatusUnimplemented(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	_, err := queryUpdateStatus(ctx, cc)
+	_, err := queryUpdateStatus(ctx, localpb.NewLocalClient(cc))
 	if status.Code(err) != codes.Unimplemented {
 		t.Fatalf("error = %v, want Unimplemented", err)
 	}
@@ -125,41 +126,52 @@ func TestQueryUpdateStatusDeadline(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	_, err := queryUpdateStatus(ctx, cc)
+	_, err := queryUpdateStatus(ctx, localpb.NewLocalClient(cc))
 	if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("error = %v, want DeadlineExceeded", err)
 	}
 }
 
-// TestBrokerUpdateStatusCarriesTheSelectedKind checks that a query against the
-// system Broker reaches the hint as the system form.
+// TestBrokerUpdateStatusCarriesTheSelectedKind checks that the system form
+// reaches the hint only for a connection to the system Broker.
 func TestBrokerUpdateStatusCarriesTheSelectedKind(t *testing.T) {
-	lis := startUpdateStatusServer(t, &updateStatusServer{respond: func(context.Context) (*localpb.UpdateStatusResponse, error) {
-		return &localpb.UpdateStatusResponse{CurrentVersion: "0.1.0", AvailableVersion: "0.1.1"}, nil
-	}})
-	cc := dialUpdateStatusServer(t, lis)
-	st := &statusStore{}
-	st.Update(func(s *Status) {
-		s.Phase = PhaseConnected
-		s.Conn = cc
-		s.System = true
-	})
+	for _, tc := range []struct {
+		name   string
+		system bool
+	}{
+		{"system", true},
+		{"user", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lis := startUpdateStatusServer(t, &updateStatusServer{respond: func(context.Context) (*localpb.UpdateStatusResponse, error) {
+				return &localpb.UpdateStatusResponse{CurrentVersion: "0.1.0", AvailableVersion: "0.1.1"}, nil
+			}})
+			cc := dialUpdateStatusServer(t, lis)
+			source := brokerUpdateStatus(
+				func(context.Context) (localpb.LocalClient, error) { return localpb.NewLocalClient(cc), nil },
+				func() bool { return tc.system },
+			)
 
-	got, err := brokerUpdateStatus(st)(context.Background())
-	if err != nil {
-		t.Fatalf("brokerUpdateStatus: %v", err)
-	}
-	if !got.System || got.AvailableVersion != "0.1.1" {
-		t.Errorf("updateStatus = %+v, want the system flag and 0.1.1", got)
+			got, err := source(context.Background())
+			if err != nil {
+				t.Fatalf("brokerUpdateStatus: %v", err)
+			}
+			if got.System != tc.system || got.AvailableVersion != "0.1.1" {
+				t.Errorf("updateStatus = %+v, want System=%t and 0.1.1", got, tc.system)
+			}
+		})
 	}
 }
 
-// TestBrokerUpdateStatusWithoutConnection checks that the source fails before
-// the loop has a connection.
+// TestBrokerUpdateStatusWithoutConnection checks that the source fails when no
+// connection can be opened.
 func TestBrokerUpdateStatusWithoutConnection(t *testing.T) {
-	source := brokerUpdateStatus(&statusStore{})
+	want := errors.New("no connection")
+	source := brokerUpdateStatus(func(context.Context) (localpb.LocalClient, error) {
+		return nil, want
+	}, func() bool { return false })
 	_, err := source(context.Background())
-	if err == nil {
-		t.Fatal("query without a connection returned no error")
+	if !errors.Is(err, want) {
+		t.Fatalf("query without a connection returned %v, want %v", err, want)
 	}
 }

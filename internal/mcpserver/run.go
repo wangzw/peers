@@ -9,7 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/localclient"
 )
 
@@ -29,19 +29,19 @@ type Options struct {
 	getwd         func() (string, error)
 	target        *localclient.Target
 	defaultTopics func(ctx context.Context, dir string) adapter.DefaultTopicsResult
-	after         func(time.Duration) <-chan time.Time
+	topicWait     func(ctx context.Context, d time.Duration) error
 	updateStatus  updateStatusSource
 }
 
 // Run serves the MCP server "peer" until ctx is done or the client closes the
-// transport. The MCP handshake completes immediately; the Broker connection is
-// made in the background, and a Broker failure never makes Run return. When ctx
-// is cancelled, Run cancels the loop, closes the registration stream's send
-// side, and waits for both before returning. Run installs no signal handler:
-// cmd cancels ctx on SIGINT and SIGTERM. Run always returns nil: a closed
-// transport or a cancelled ctx is a normal shutdown; an error from the MCP
-// server itself is only logged, and Broker connection failures show up in the
-// status phase.
+// transport. The MCP handshake completes immediately; the registration is made
+// in the background, and a Broker failure never makes Run return. When ctx is
+// cancelled, Run stops the record watch, closes the registration stream and the
+// on-demand connection, and waits for both before returning. Run installs no
+// signal handler: cmd cancels ctx on SIGINT and SIGTERM. Run always returns nil:
+// a closed transport or a cancelled ctx is a normal shutdown; an error from the
+// MCP server itself is only logged, and Broker failures show up in the adapter
+// state.
 func Run(ctx context.Context, opts Options) error {
 	log := opts.Logger
 	if log == nil {
@@ -62,19 +62,18 @@ func Run(ctx context.Context, opts Options) error {
 		getwd = os.Getwd
 	}
 
+	// The environment is read once, and the child token is removed before
+	// anything starts a child process; its value lives only in the writer.
+	socketPath := getenv("CLAUDE_CODE_MESSAGING_SOCKET")
+	configDir := getenv("CLAUDE_CONFIG_DIR")
+	token := getenv("CLAUDE_CODE_MESSAGING_TOKEN")
+	_ = os.Unsetenv("CLAUDE_CODE_MESSAGING_TOKEN")
+
 	dir, err := getwd()
 	haveDir := err == nil
 	if err != nil {
 		log.Error("cannot determine the working directory; no default topic will be joined", "error", err)
 	}
-
-	first := &localpb.RegisterRequest{
-		InboxSocketPath: getenv("CLAUDE_CODE_MESSAGING_SOCKET"),
-		ClaudeConfigDir: getenv("CLAUDE_CONFIG_DIR"),
-	}
-
-	st := &statusStore{}
-	mem := &topicMemory{}
 
 	defaultTopics := opts.defaultTopics
 	if defaultTopics == nil {
@@ -82,26 +81,39 @@ func Run(ctx context.Context, opts Options) error {
 			return adapter.DefaultTopics(ctx, dir, log)
 		}
 	}
-	session := &sessionTopicList{compute: func(ctx context.Context) adapter.DefaultTopicsResult {
+	sessionTopics := &sessionTopicList{compute: func(ctx context.Context) adapter.DefaultTopicsResult {
 		if !haveDir {
 			return adapter.DefaultTopicsResult{Settled: true}
 		}
 		return defaultTopics(ctx, dir)
 	}}
-	defaults := func(ctx context.Context, autoJoin bool) defaultLookup {
-		res := session.lookup(ctx)
-		return defaultLookup{topics: res.Automatic(autoJoin), settled: res.Settled}
-	}
-	restore := &restorer{mem: mem, defaults: defaults, log: log}
 
-	h := &handlers{st: st, topics: mem, log: log, sessionTopics: session.get}
+	st := &statusStore{}
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target:          opts.target,
+		ProtocolVersion: opts.LocalProtocolVersion,
+	})
+	ctrl := &registrationController{
+		log:        log,
+		client:     adapter.NewClient(connector, log),
+		st:         st,
+		topics:     sessionTopics,
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: socketPath,
+		wait:       opts.topicWait,
+	}
+
+	h := &handlers{st: st, access: ctrl, log: log, sessionTopics: sessionTopics.get}
 	server := newMCPServer(version, h, log)
 
 	// The update hint appends the available version to a tool result and never
 	// changes the result otherwise; a failed query only costs the hint.
 	updateStatus := opts.updateStatus
 	if updateStatus == nil {
-		updateStatus = brokerUpdateStatus(st)
+		updateStatus = brokerUpdateStatus(ctrl.Client, func() bool {
+			t, ok := connector.Target()
+			return ok && t.Kind == localclient.KindSystem
+		})
 	}
 	server.AddReceivingMiddleware((&updateHint{
 		source:          updateStatus,
@@ -110,29 +122,13 @@ func Run(ctx context.Context, opts Options) error {
 		fallbackCurrent: version,
 	}).middleware)
 
-	after := opts.after
-	if after == nil {
-		after = time.After
+	if socketPath == "" {
+		st.Update(func(s *Status) { *s = Status{Phase: PhaseNoSocket} })
+	} else {
+		ctrl.writer = newSessionWriter(socketPath, token, inbox.Deliver, log)
+		st.Update(func(s *Status) { *s = Status{Phase: PhaseNoRecord} })
+		ctrl.start(configDir, socketPath)
 	}
-	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
-		Target:          opts.target,
-		ProtocolVersion: opts.LocalProtocolVersion,
-	})
-
-	loopCtx, stopLoop := context.WithCancel(ctx)
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		runLoop(loopCtx, loopDeps{
-			connector:  connector,
-			register:   runRegistration,
-			first:      first,
-			st:         st,
-			onComplete: restore.onComplete,
-			after:      after,
-			log:        log,
-		})
-	}()
 
 	transport := opts.Transport
 	if transport == nil {
@@ -143,9 +139,8 @@ func Run(ctx context.Context, opts Options) error {
 		log.Debug("the MCP server stopped", "error", err)
 	}
 
-	// Wait for the connection loop so the Register stream is closed before Run
-	// returns.
-	stopLoop()
-	<-loopDone
+	// Stop the watch and close the registration stream before Run returns, so no
+	// Broker call outlives the process.
+	ctrl.stop()
 	return nil
 }

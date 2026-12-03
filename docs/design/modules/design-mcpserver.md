@@ -177,7 +177,7 @@ A Claude Code session named `API Worker` starts in a clone of `github.com/org/re
 4. Find the session's record with `inbox.Lookup(configDir, socketPath)` and start `inbox.Watch` on the configuration directory. Without a complete record, stay in "no record" and look again on each registry event.
 5. Normalize the record's session name with `envelope.NormalizeName` and check it with `envelope.CheckName`; an unusable name stays in "name not usable".
 6. Open the registration through the [adapter](design-adapter.md) runtime with the name, the cleaned socket path as both the stable identifier string and the inbox socket path, and the mapped status.
-7. On the first `registration_complete`, determine the default topics and, when the Broker's `auto_join` and the project file allow, write them to the topic memory and join them one by one, so an interruption during joining is recovered at the next completion.
+7. On the first `registration_complete`, determine the default topics and, when the Broker's `auto_join` and the project file allow, join them one by one through the runtime's `Join`, which adds each to the topic memory once joined. A join refused with `quota_exceeded` is retried with the waits of the adapter's restoring round while the completion lasts; a default topic whose join failed without a refusal, was refused with `not_registered` or was cut off by the end of the completion is joined at the next completion, so an interruption during joining is recovered then; a refusal with any other code drops it and is logged.
 
 A headless session and a session running in a host such as an IDE register the same way as an interactive one (`REQ-agent-messaging-036`).
 
@@ -298,12 +298,12 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Usage instructions | Partially implemented | `internal/mcpserver/instructions.go` `instructions` |
 | Pairing connection prompt | Implemented | `internal/mcpserver/pairingprompt` `ConnectPrompt`; `internal/mcpserver/handlers_brokers.go` `CreatePairingKey` |
 | MCP handshake before any Broker | Implemented | `internal/mcpserver/run.go` `Run` |
-| Reading and watching the session's own record | Not implemented | — |
-| Registration through the adapter runtime with name and status reports | Not implemented | — |
-| Ending the registration on record deletion | Not implemented | — |
+| Reading and watching the session's own record | Implemented | `internal/mcpserver/sessionrecord.go` `watchSession`, `Refresh`; `internal/inbox` `Lookup`, `Reread`, `Watch` |
+| Registration through the adapter runtime with name and status reports | Implemented | `internal/mcpserver/registration.go` `registrationController`, `openRegistration`, `handleRecord`; `internal/adapter` `Client.Open`, `Registration` |
+| Ending the registration on record deletion | Implemented | `internal/mcpserver/registration.go` `endSession`; `internal/mcpserver/sessionrecord.go` `watchSession` |
 | Ending the registration on SIGINT, SIGTERM and transport end | Implemented | `internal/mcpserver/run.go` `Run`; `cmd/peers/app.go` `newSignalContext` |
-| Writing deliveries into the session with the token rule | Not implemented | — |
-| Default topics and calls without a name | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`; `internal/mcpserver/sessiontopics.go` `sessionTopicList`; `internal/mcpserver/handlers_topics.go` `joinDefaultTopics`, `leaveDefaultTopics` |
+| Writing deliveries into the session with the token rule | Implemented | `internal/mcpserver/sessionwrite.go` `sessionWriter.write`; `internal/mcpserver/registration.go` `registrationHandler.Deliver`; `internal/inbox/deliver.go` `Deliver` |
+| Default topics and calls without a name | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`; `internal/mcpserver/registration.go` `onComplete`; `internal/mcpserver/sessiontopics.go` `sessionTopicList`; `internal/mcpserver/handlers_topics.go` `joinDefaultTopics`, `leaveDefaultTopics` |
 | Tool call forwarding and error text | Implemented | `internal/mcpserver/handlers_messaging.go`, `handlers_topics.go`, `handlers_brokers.go`, `handlers_config.go`; `internal/mcpserver/errtext.go` `rpcError`, `codeName` |
 | Relay fields of `list_brokers` | Not implemented | — |
 | Update hint | Partially implemented | `internal/mcpserver/updatehint.go` `updateHint`, `middleware`, `hintText`; `internal/mcpserver/update_status.go` `queryUpdateStatus`, `brokerUpdateStatus`; `internal/mcpserver/loop.go` `loopOnce` |

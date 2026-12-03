@@ -112,6 +112,17 @@ func NewConnectorWith(o ConnectorOptions) *Connector {
 	return c
 }
 
+// Target returns the target the Connector selected, or false before it selects
+// one.
+func (c *Connector) Target() (Target, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.target == nil {
+		return Target{}, false
+	}
+	return *c.target, true
+}
+
 // Connect returns a connection whose Hello succeeded and was compatible, or an
 // *Unavailable describing why there is none. It returns ctx.Err() when ctx
 // ends. When a connection from a version mismatch is still kept, Connect first

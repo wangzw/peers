@@ -33,7 +33,7 @@ func agentStatusName(s localpb.AgentStatus) string {
 // ListAgents forwards list_agents to the Broker verbatim; the Broker decides
 // which agents are visible.
 func (h *handlers) ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsOut, error) {
-	st, err := h.preflight("list_agents", callGeneric, true)
+	st, err := h.preflight(ctx, "list_agents", callGeneric, true)
 	if err != nil {
 		return ListAgentsOut{}, err
 	}
@@ -72,7 +72,7 @@ const sendMessageResult = "Delivered to the recipient's session (not necessarily
 // SendMessage forwards send_message to the Broker without trimming or
 // rewriting To or Message.
 func (h *handlers) SendMessage(ctx context.Context, in SendMessageIn) (SendMessageOut, error) {
-	st, err := h.preflight("send_message", callSend, true)
+	st, err := h.preflight(ctx, "send_message", callSend, true)
 	if err != nil {
 		return SendMessageOut{}, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -27,6 +28,42 @@ func TestHintTextNamesOnlyTheCommand(t *testing.T) {
 			t.Errorf("hintText(system=%v) = %q names a tool", tc.system, got)
 		}
 	}
+}
+
+// recordHandler captures the messages and attributes logged through it.
+type recordHandler struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (h *recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *recordHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lines = append(h.lines, r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		h.lines = append(h.lines, a.String())
+		return true
+	})
+	return nil
+}
+
+func (h *recordHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, a := range attrs {
+		h.lines = append(h.lines, a.String())
+	}
+	return h
+}
+
+func (h *recordHandler) WithGroup(string) slog.Handler { return h }
+
+func (h *recordHandler) messages() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.lines...)
 }
 
 // TestUpdateHintUsesFallbackCurrentVersion describes a Broker with no current

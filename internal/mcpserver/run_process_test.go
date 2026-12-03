@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
@@ -56,13 +57,15 @@ func startRunProcess(t *testing.T, env []string) (*mcp.ClientSession, *exec.Cmd)
 }
 
 // TestRunProcessServesMCP checks that the process registers at startup from the
-// environment alone and declares every tool.
+// environment and its session record alone, and declares every tool.
 func TestRunProcessServesMCP(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := runProcessEnv(t,
 		"PEERS_TEST_SOCKET="+sock,
-		"CLAUDE_CODE_MESSAGING_SOCKET=/s",
+		"CLAUDE_CODE_MESSAGING_SOCKET="+f.SocketPath(),
+		"CLAUDE_CONFIG_DIR="+f.ConfigDir(),
 	)
 	cs, _ := startRunProcess(t, env)
 
@@ -72,12 +75,16 @@ func TestRunProcessServesMCP(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	conn, err := srv.NextRegister(ctx)
+	conn, err := srv.NextAgent(ctx)
 	if err != nil {
 		t.Fatalf("the child did not register: %v", err)
 	}
-	if got := conn.First.GetInboxSocketPath(); got != "/s" {
-		t.Fatalf("Register inbox_socket_path = %q, want /s", got)
+	first := conn.First.GetRegistration()
+	if got := first.GetInboxSocketPath(); got != f.SocketPath() {
+		t.Fatalf("registration inbox_socket_path = %q, want %q", got, f.SocketPath())
+	}
+	if got := first.GetName(); got != "api-worker" {
+		t.Fatalf("registration name = %q, want api-worker", got)
 	}
 }
 
@@ -85,9 +92,11 @@ func TestRunProcessServesMCP(t *testing.T) {
 // calls fail without ending the process.
 func TestRunProcessSurvivesMissingBroker(t *testing.T) {
 	missing := socktest.Path(t, "missing.sock")
+	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := runProcessEnv(t,
 		"PEERS_TEST_SOCKET="+missing,
-		"CLAUDE_CODE_MESSAGING_SOCKET=/s",
+		"CLAUDE_CODE_MESSAGING_SOCKET="+f.SocketPath(),
+		"CLAUDE_CONFIG_DIR="+f.ConfigDir(),
 	)
 	cs, cmd := startRunProcess(t, env)
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,17 +15,41 @@ import (
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
 
-type topicRecorderStub struct {
-	remembered []rememberedTopic
-	forgotten  []string
+// directAccess is a registrationAccess that forwards topic calls to a Local
+// client directly, as the runtime does with its registration's agent ID.
+type directAccess struct {
+	client  localpb.LocalClient
+	agentID string
 }
 
-func (r *topicRecorderStub) Remember(t rememberedTopic)      { r.remembered = append(r.remembered, t) }
-func (r *topicRecorderStub) Forget(name string)              { r.forgotten = append(r.forgotten, name) }
-func (r *topicRecorderStub) lockTopic(context.Context) error { return nil }
-func (r *topicRecorderStub) unlockTopic()                    {}
+func (a *directAccess) Refresh() {}
 
-func newTopicsHandlers(t *testing.T, h fakelocal.Handlers, agentID string) (*handlers, *fakelocal.Server, *topicRecorderStub) {
+func (a *directAccess) Client(context.Context) (localpb.LocalClient, error) {
+	return a.client, nil
+}
+
+func (a *directAccess) Join(ctx context.Context, name string, public bool, description string) ([]string, error) {
+	resp, err := a.client.JoinTopic(ctx, &localpb.JoinTopicRequest{
+		AgentId:     a.agentID,
+		Name:        name,
+		IsPublic:    public,
+		Description: description,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetTopics(), nil
+}
+
+func (a *directAccess) Leave(ctx context.Context, name string) ([]string, error) {
+	resp, err := a.client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{AgentId: a.agentID, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetTopics(), nil
+}
+
+func newTopicsHandlers(t *testing.T, h fakelocal.Handlers, agentID string) (*handlers, *fakelocal.Server) {
 	t.Helper()
 	path := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, path, h)
@@ -37,15 +60,15 @@ func newTopicsHandlers(t *testing.T, h fakelocal.Handlers, agentID string) (*han
 	}
 	t.Cleanup(func() { _ = cc.Close() })
 
-	rec := &topicRecorderStub{}
+	client := localpb.NewLocalClient(cc)
 	st := &statusStore{}
 	st.Update(func(s *Status) {
 		s.Phase = PhaseConnected
-		s.Client = localpb.NewLocalClient(cc)
+		s.Client = client
 		s.AgentID = agentID
 		s.Address = "peer@hostA"
 	})
-	return &handlers{st: st, topics: rec}, srv, rec
+	return &handlers{st: st, access: &directAccess{client: client, agentID: agentID}}, srv
 }
 
 func lastTopicCall(t *testing.T, srv *fakelocal.Server) fakelocal.Call {
@@ -57,11 +80,20 @@ func lastTopicCall(t *testing.T, srv *fakelocal.Server) fakelocal.Call {
 	return calls[0]
 }
 
-// TestJoinTopic checks that join_topic forwards the request and remembers the
-// joined topic.
+func topicsJoinRequests(srv *fakelocal.Server) []*localpb.JoinTopicRequest {
+	var out []*localpb.JoinTopicRequest
+	for _, call := range srv.Calls() {
+		if call.Method == "JoinTopic" {
+			out = append(out, call.Request.(*localpb.JoinTopicRequest))
+		}
+	}
+	return out
+}
+
+// TestJoinTopic checks that join_topic forwards the request.
 func TestJoinTopic(t *testing.T) {
-	t.Run("forwards the request and remembers the topic", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("forwards the request", func(t *testing.T) {
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return &localpb.JoinTopicResponse{Topics: []string{"t", "u"}}, nil
 			},
@@ -95,15 +127,10 @@ func TestJoinTopic(t *testing.T) {
 		if req.GetDescription() != "d" {
 			t.Errorf("description = %q, want d", req.GetDescription())
 		}
-
-		want := []rememberedTopic{{Name: "t", Public: true, Description: "d"}}
-		if !reflect.DeepEqual(rec.remembered, want) {
-			t.Errorf("remembered = %+v, want %+v", rec.remembered, want)
-		}
 	})
 
-	t.Run("a failed public join is not remembered", func(t *testing.T) {
-		h, _, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("a failed public join reports the Broker's message", func(t *testing.T) {
+		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
@@ -122,13 +149,10 @@ func TestJoinTopic(t *testing.T) {
 		if !strings.Contains(err.Error(), "this Broker is not public; make it public first") {
 			t.Errorf("error = %q, want the Broker's message verbatim", err)
 		}
-		if len(rec.remembered) != 0 {
-			t.Errorf("remembered = %+v, want nothing", rec.remembered)
-		}
 	})
 
 	t.Run("not registered", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
 
 		_, err := h.JoinTopic(context.Background(), JoinTopicIn{Name: "t"})
 		if err == nil {
@@ -140,17 +164,13 @@ func TestJoinTopic(t *testing.T) {
 		if calls := srv.Calls(); len(calls) != 0 {
 			t.Errorf("fake server received %d calls, want none: %v", len(calls), calls)
 		}
-		if len(rec.remembered) != 0 {
-			t.Errorf("remembered = %+v, want nothing", rec.remembered)
-		}
 	})
 }
 
-// TestLeaveTopic checks that leave_topic forwards the request and forgets the
-// left topic.
+// TestLeaveTopic checks that leave_topic forwards the request.
 func TestLeaveTopic(t *testing.T) {
-	t.Run("forwards the request and forgets the topic", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("forwards the request", func(t *testing.T) {
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
 				return &localpb.LeaveTopicResponse{Topics: []string{"u"}}, nil
 			},
@@ -178,14 +198,10 @@ func TestLeaveTopic(t *testing.T) {
 		if req.GetName() != "t" {
 			t.Errorf("name = %q, want t", req.GetName())
 		}
-
-		if want := []string{"t"}; !reflect.DeepEqual(rec.forgotten, want) {
-			t.Errorf("forgotten = %v, want %v", rec.forgotten, want)
-		}
 	})
 
-	t.Run("a failed leave is not forgotten", func(t *testing.T) {
-		h, _, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("a failed leave reports the Broker's message", func(t *testing.T) {
+		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
 			LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
 				return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
@@ -201,13 +217,10 @@ func TestLeaveTopic(t *testing.T) {
 		if !strings.HasPrefix(err.Error(), "leave_topic failed:") {
 			t.Errorf("error = %q, want the prefix %q", err, "leave_topic failed:")
 		}
-		if len(rec.forgotten) != 0 {
-			t.Errorf("forgotten = %v, want nothing", rec.forgotten)
-		}
 	})
 
 	t.Run("not registered", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
 
 		_, err := h.LeaveTopic(context.Background(), LeaveTopicIn{Name: "t"})
 		if err == nil {
@@ -219,93 +232,7 @@ func TestLeaveTopic(t *testing.T) {
 		if calls := srv.Calls(); len(calls) != 0 {
 			t.Errorf("fake server received %d calls, want none: %v", len(calls), calls)
 		}
-		if len(rec.forgotten) != 0 {
-			t.Errorf("forgotten = %v, want nothing", rec.forgotten)
-		}
 	})
-}
-
-// TestLeaveTopicStopsWaitingForTheTopicLock checks that a topic call and a
-// registration restore stop waiting when their context ends.
-func TestLeaveTopicStopsWaitingForTheTopicLock(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-
-	joinEntered := make(chan struct{})
-	var enteredOnce sync.Once
-	releaseJoin := make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseJoin) }) }
-	t.Cleanup(release)
-
-	fakelocal.Start(t, sock, fakelocal.Handlers{
-		JoinTopic: func(ctx context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-			if req.GetName() == "x" {
-				enteredOnce.Do(func() { close(joinEntered) })
-				<-releaseJoin
-			}
-			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
-		},
-	})
-	client := topicsTestClient(t, sock)
-
-	mem := &topicMemory{}
-	r := &restorer{
-		mem:      mem,
-		defaults: func(context.Context, bool) defaultLookup { return defaultLookup{settled: true} },
-		log:      topicsLogger(),
-	}
-	r.onComplete(context.Background(), client, "agent-1", true)
-	mem.Remember(rememberedTopic{Name: "a"})
-	h := topicsRaceHandlers(client, mem)
-
-	joinDone := make(chan error, 1)
-	go func() {
-		_, err := h.JoinTopic(context.Background(), JoinTopicIn{Name: "x"})
-		joinDone <- err
-	}()
-	<-joinEntered
-
-	ctx, cancel := context.WithCancel(context.Background())
-	leaveDone := make(chan error, 1)
-	go func() {
-		_, err := h.LeaveTopic(ctx, LeaveTopicIn{Name: "a"})
-		leaveDone <- err
-	}()
-	cancel()
-	select {
-	case err := <-leaveDone:
-		if err == nil {
-			t.Fatal("leave_topic returned no error after its context ended")
-		}
-	case <-time.After(eventTimeout):
-		t.Fatalf("leave_topic kept waiting for the topic lock after its context ended (%s)", eventTimeout)
-	}
-	select {
-	case err := <-joinDone:
-		t.Fatalf("leave_topic took the topic lock while the join was still running (join_topic returned %v)", err)
-	default:
-	}
-
-	streamCtx, cancelStream := context.WithCancel(context.Background())
-	defer cancelStream()
-	restoreDone := make(chan struct{})
-	go func() {
-		defer close(restoreDone)
-		r.onComplete(streamCtx, client, "agent-1", true)
-	}()
-	cancelStream()
-	waitClosed(t, restoreDone, "the restore whose registration ended")
-
-	release()
-	if err := waitErr(t, joinDone, "join_topic"); err != nil {
-		t.Fatalf("join_topic: %v", err)
-	}
-	reconnectDone := make(chan struct{})
-	go func() {
-		defer close(reconnectDone)
-		r.onComplete(context.Background(), client, "agent-1", true)
-	}()
-	waitClosed(t, reconnectDone, "the restore after the Broker recovered")
 }
 
 func defaultTopicSession(names ...string) func(context.Context) []string {
@@ -315,8 +242,8 @@ func defaultTopicSession(names ...string) func(context.Context) []string {
 // TestJoinDefaultTopics checks that a nameless join_topic joins its default
 // topics with the declaration.
 func TestJoinDefaultTopics(t *testing.T) {
-	t.Run("joins every default topic with the declaration and remembers each", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("joins every default topic with the declaration", func(t *testing.T) {
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 			},
@@ -351,17 +278,10 @@ func TestJoinDefaultTopics(t *testing.T) {
 				t.Errorf("call %d agent_id = %q, want agent-1", i, req.GetAgentId())
 			}
 		}
-		want := []rememberedTopic{
-			{Name: "a", Public: true, Description: "d"},
-			{Name: "b", Public: true, Description: "d"},
-		}
-		if !reflect.DeepEqual(rec.remembered, want) {
-			t.Errorf("remembered = %+v, want %+v", rec.remembered, want)
-		}
 	})
 
-	t.Run("stops at the first failure and keeps what was joined", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("stops at the first failure and reports what was joined", func(t *testing.T) {
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				if req.GetName() == "b" {
 					return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
@@ -390,13 +310,10 @@ func TestJoinDefaultTopics(t *testing.T) {
 		if calls := srv.Calls(); len(calls) != 2 {
 			t.Errorf("fake server received %d calls, want 2 (stop at b)", len(calls))
 		}
-		if want := []rememberedTopic{{Name: "a"}}; !reflect.DeepEqual(rec.remembered, want) {
-			t.Errorf("remembered = %+v, want %+v", rec.remembered, want)
-		}
 	})
 
 	t.Run("no default topic", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
 		h.sessionTopics = defaultTopicSession()
 
 		_, err := h.JoinTopic(context.Background(), JoinTopicIn{})
@@ -412,13 +329,10 @@ func TestJoinDefaultTopics(t *testing.T) {
 		if calls := srv.Calls(); len(calls) != 0 {
 			t.Errorf("fake server received %d calls, want none: %v", len(calls), calls)
 		}
-		if len(rec.remembered) != 0 {
-			t.Errorf("remembered = %+v, want nothing", rec.remembered)
-		}
 	})
 
 	t.Run("preflight runs before the default-topic check", func(t *testing.T) {
-		h, srv, _ := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
 		h.sessionTopics = defaultTopicSession()
 
 		_, err := h.JoinTopic(context.Background(), JoinTopicIn{})
@@ -434,7 +348,7 @@ func TestJoinDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("a whitespace-only name is passed to the Broker", func(t *testing.T) {
-		h, srv, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return &localpb.JoinTopicResponse{Topics: []string{"x"}}, nil
 			},
@@ -456,10 +370,10 @@ func TestJoinDefaultTopics(t *testing.T) {
 }
 
 // TestLeaveDefaultTopics checks that a nameless leave_topic leaves the joined
-// defaults and forgets every default topic.
+// defaults and skips the rest.
 func TestLeaveDefaultTopics(t *testing.T) {
-	t.Run("leaves the joined defaults and forgets every default", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("leaves the joined defaults", func(t *testing.T) {
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{JoinedTopics: []string{"a", "x"}}, nil
 			},
@@ -488,13 +402,10 @@ func TestLeaveDefaultTopics(t *testing.T) {
 		if req.GetName() != "a" {
 			t.Errorf("left name = %q, want a", req.GetName())
 		}
-		if want := []string{"a", "b"}; !reflect.DeepEqual(rec.forgotten, want) {
-			t.Errorf("forgotten = %v, want %v", rec.forgotten, want)
-		}
 	})
 
-	t.Run("a default topic the session has not joined is only forgotten", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("a default topic the session has not joined is skipped", func(t *testing.T) {
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{JoinedTopics: []string{"x"}}, nil
 			},
@@ -511,13 +422,10 @@ func TestLeaveDefaultTopics(t *testing.T) {
 		if calls := srv.Calls(); len(calls) != 1 || calls[0].Method != "ListTopics" {
 			t.Errorf("calls = %v, want only ListTopics", calls)
 		}
-		if want := []string{"a", "b"}; !reflect.DeepEqual(rec.forgotten, want) {
-			t.Errorf("forgotten = %v, want %v", rec.forgotten, want)
-		}
 	})
 
-	t.Run("a failed leave stops and forgets only what was left", func(t *testing.T) {
-		h, _, rec := newTopicsHandlers(t, fakelocal.Handlers{
+	t.Run("a failed leave stops and reports what was left", func(t *testing.T) {
+		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{JoinedTopics: []string{"a", "b"}}, nil
 			},
@@ -546,13 +454,10 @@ func TestLeaveDefaultTopics(t *testing.T) {
 		if !strings.Contains(err.Error(), `leaving "b" failed`) {
 			t.Errorf("error = %q, want the failing topic b", err)
 		}
-		if want := []string{"a"}; !reflect.DeepEqual(rec.forgotten, want) {
-			t.Errorf("forgotten = %v, want %v", rec.forgotten, want)
-		}
 	})
 
 	t.Run("no default topic", func(t *testing.T) {
-		h, srv, rec := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
 		h.sessionTopics = defaultTopicSession()
 
 		_, err := h.LeaveTopic(context.Background(), LeaveTopicIn{})
@@ -565,54 +470,14 @@ func TestLeaveDefaultTopics(t *testing.T) {
 		if calls := srv.Calls(); len(calls) != 0 {
 			t.Errorf("fake server received %d calls, want none: %v", len(calls), calls)
 		}
-		if len(rec.forgotten) != 0 {
-			t.Errorf("forgotten = %v, want nothing", rec.forgotten)
-		}
 	})
-}
-
-// TestNamelessLeaveThenJoin checks that a topic left by a nameless call is
-// joined again by a later nameless join.
-func TestNamelessLeaveThenJoin(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
-		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
-		},
-		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
-			return &localpb.LeaveTopicResponse{}, nil
-		},
-		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
-			return &localpb.ListTopicsResponse{JoinedTopics: []string{"a"}}, nil
-		},
-	})
-	mem := &topicMemory{}
-	h := topicsRaceHandlers(topicsTestClient(t, sock), mem)
-	h.sessionTopics = defaultTopicSession("a")
-
-	if _, err := h.LeaveTopic(context.Background(), LeaveTopicIn{}); err != nil {
-		t.Fatalf("LeaveTopic: %v", err)
-	}
-	if got := mem.List(); len(got) != 0 {
-		t.Fatalf("memory after the nameless leave = %+v, want empty", got)
-	}
-
-	if _, err := h.JoinTopic(context.Background(), JoinTopicIn{}); err != nil {
-		t.Fatalf("JoinTopic after the leave: %v", err)
-	}
-	if got := mem.List(); len(got) != 1 || got[0].Name != "a" {
-		t.Fatalf("memory after the nameless join = %+v, want [a]", got)
-	}
-	if names := topicNames(topicsJoinRequests(srv)); len(names) != 1 || names[0] != "a" {
-		t.Fatalf("JoinTopic requests = %v, want [a]", names)
-	}
 }
 
 // TestListTopics checks that list_topics returns its joined and public groups or
 // reports why it cannot.
 func TestListTopics(t *testing.T) {
 	t.Run("forwards both groups", func(t *testing.T) {
-		h, srv, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{
 					JoinedTopics: []string{"a", "b"},
@@ -650,7 +515,7 @@ func TestListTopics(t *testing.T) {
 	})
 
 	t.Run("nil groups become empty arrays", func(t *testing.T) {
-		h, _, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{}, nil
 			},
@@ -669,7 +534,7 @@ func TestListTopics(t *testing.T) {
 	})
 
 	t.Run("not registered", func(t *testing.T) {
-		h, srv, _ := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
 
 		_, err := h.ListTopics(context.Background(), NoArgs{})
 		if err == nil {
@@ -684,7 +549,7 @@ func TestListTopics(t *testing.T) {
 	})
 
 	t.Run("a Broker that does not answer does not hold the call open", func(t *testing.T) {
-		h, _, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
 			ListTopics: func(ctx context.Context, _ *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				<-ctx.Done()
 				return nil, fakelocal.ErrorStatus(codes.DeadlineExceeded, &localpb.ErrorDetail{

@@ -31,13 +31,15 @@ const (
 // are used verbatim.
 const (
 	textStarting = "the connection to the Broker is still being set up; retry shortly"
-	// textUnavailable is the whole sentence for a failed attempt at a user or
-	// test-named Broker, with the original error substituted; register.go
-	// builds its copy of it when a registration stream ends.
-	textUnavailable         = "the Broker is unavailable: %s; retrying in the background."
+	// textUnavailableNoReason is the whole sentence when no reason is known.
 	textUnavailableNoReason = "the Broker is unavailable; retrying in the background."
 	textVersionMismatch     = "%s. To fix it, %s"
 	textNotRegistered       = "this session is not registered as an agent: %s"
+
+	textNoInboxSocket = "the session had no inbox socket when this MCP server started; reconnect the MCP server with /mcp"
+	textNoRecord      = "no Claude Code session record matches this session's inbox socket"
+	textNameUnusable  = "this session cannot register because the session name %s"
+	textSessionEnded  = "this session has ended"
 
 	textSendLost    = "lost contact with the Broker before it answered; the message may have been delivered, and sending it again may deliver it twice"
 	textConnectLost = "lost contact with the Broker before it answered. The pairing may still have completed; call list_brokers to check."
@@ -49,14 +51,6 @@ const (
 
 	textNoDefaultTopic = "this session has no default topic; pass a topic in `name` to choose one"
 )
-
-// loopLostText is the status register.go publishes when a registration stream
-// ends; the connection loop takes the same sentence from localclient.
-const loopLostText = "the connection to the Broker was lost; reconnecting"
-
-func unavailableText(reason string) string {
-	return fmt.Sprintf(textUnavailable, reason)
-}
 
 func openingPhrase(tool string, kind callKind) string {
 	switch kind {

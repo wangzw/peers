@@ -1,0 +1,775 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/internal/localclient"
+)
+
+const (
+	// defaultTopicBackoffInitial is the first wait before retrying a default
+	// topic the Broker refused for quota; the Broker's topic rate limiter
+	// refills one token every 250ms.
+	defaultTopicBackoffInitial = 250 * time.Millisecond
+	// defaultTopicBackoffMax caps the wait between retries.
+	defaultTopicBackoffMax = 30 * time.Second
+
+	registrationNotRegisteredMessage = "the agent is not registered with the Broker"
+)
+
+// registrationController holds the session's one registration and keeps it in
+// step with the session's own registry record. Every watch event's runtime call
+// is made before the next event is handled, because the watch serializes
+// onEvent.
+type registrationController struct {
+	log        *slog.Logger
+	client     *adapter.Client
+	st         *statusStore
+	topics     *sessionTopicList
+	onDemand   *onDemandConn
+	writer     *sessionWriter
+	socketPath string
+	// wait pauses between retries of a default topic refused for quota; nil
+	// sleeps on a real timer.
+	wait func(ctx context.Context, d time.Duration) error
+
+	mu              sync.Mutex
+	watch           *sessionWatch
+	reg             *adapter.Registration
+	opening         bool
+	regName         string
+	regStatus       localpb.AgentStatus
+	membership      []adapter.Topic
+	pending         []string
+	defaultsSettled bool
+	ended           bool
+	stopped         bool
+	// stopCtx ends the Broker calls the controller owns, such as joining a
+	// default topic recorded before its handle was attached.
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	// pendingWG tracks the goroutines joining defaults recorded before their
+	// handle was attached, so a Broker call does not outlive stop.
+	pendingWG sync.WaitGroup
+}
+
+// start begins watching the session record; the initial lookup runs before it
+// returns and may open the registration.
+func (c *registrationController) start(configDir, socketPath string) {
+	c.mu.Lock()
+	c.stopCtx, c.stopCancel = context.WithCancel(context.Background())
+	c.mu.Unlock()
+	c.watch = watchSession(configDir, socketPath, c.log, c.onSessionEvent)
+}
+
+// stop ends the watch, closes the registration and shuts the on-demand
+// connection, so no Broker call outlives Run.
+func (c *registrationController) stop() {
+	c.mu.Lock()
+	c.stopped = true
+	cancel := c.stopCancel
+	c.stopCancel = nil
+	watch := c.watch
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if watch != nil {
+		watch.Stop()
+	}
+
+	c.mu.Lock()
+	reg := c.reg
+	c.reg = nil
+	c.mu.Unlock()
+	if reg != nil {
+		reg.Close()
+	}
+	c.onDemand.close()
+	c.pendingWG.Wait()
+}
+
+func (c *registrationController) onSessionEvent(ev sessionEvent) {
+	switch ev.Kind {
+	case sessionEnded:
+		c.endSession()
+	default:
+		c.handleRecord(ev.Record)
+	}
+}
+
+// handleRecord brings the registration in line with a usable record: it opens
+// the first registration, then reports a rename or a status change. A record
+// whose name is unusable ends the registration and enters "name not usable".
+func (c *registrationController) handleRecord(rec sessionRecord) {
+	c.mu.Lock()
+	ended := c.ended || c.stopped
+	c.mu.Unlock()
+	if ended {
+		return
+	}
+	if rec.NameErr != nil {
+		c.setUnusable(rec.NameErr)
+		return
+	}
+
+	c.mu.Lock()
+	reg := c.reg
+	regName := c.regName
+	regStatus := c.regStatus
+	c.mu.Unlock()
+	if reg == nil {
+		c.openRegistration(rec)
+		return
+	}
+
+	if rec.Name != regName {
+		if err := reg.ReportName(rec.Name); err != nil {
+			var nameErr *envelope.NameError
+			if errors.As(err, &nameErr) {
+				c.setUnusable(nameErr)
+				return
+			}
+		}
+		c.mu.Lock()
+		c.regName = rec.Name
+		c.mu.Unlock()
+	}
+	if rec.Status != regStatus {
+		_ = reg.ReportStatus(rec.Status)
+		c.mu.Lock()
+		c.regStatus = rec.Status
+		c.mu.Unlock()
+	}
+}
+
+// openRegistration states the session's identity through the runtime with the
+// name, the cleaned socket path as both the stable identifier string and the
+// inbox socket path, and the mapped status.
+func (c *registrationController) openRegistration(rec sessionRecord) {
+	c.mu.Lock()
+	if c.ended || c.stopped || c.reg != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.opening = true
+	c.regName = rec.Name
+	c.regStatus = rec.Status
+	topics := append([]adapter.Topic(nil), c.membership...)
+	c.mu.Unlock()
+
+	c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
+
+	cleaned := filepath.Clean(c.socketPath)
+	status := rec.Status
+	statement := adapter.Statement{
+		Name:            rec.Name,
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+		Status:          &status,
+	}
+	h := &registrationHandler{writer: c.writer, ctrl: c}
+	reg := c.client.Open(statement, h, adapter.Options{
+		Topics:       topics,
+		OnComplete:   c.onComplete,
+		OnMembership: c.setMembership,
+	})
+	c.mu.Lock()
+	cancelled := c.ended || c.stopped || !c.opening
+	c.opening = false
+	if cancelled {
+		c.mu.Unlock()
+		reg.Close()
+		return
+	}
+	c.reg = reg
+	// A completion may have arrived before this handle was attached; join the
+	// defaults it recorded now.
+	pending := c.pending
+	c.pending = nil
+	stopCtx := c.stopCtx
+	c.mu.Unlock()
+
+	h.setRegistration(reg)
+	if len(pending) > 0 && stopCtx != nil {
+		c.pendingWG.Add(1)
+		go func() {
+			defer c.pendingWG.Done()
+			c.joinPending(stopCtx, reg, pending)
+		}()
+	}
+}
+
+func (c *registrationController) setUnusable(nameErr *envelope.NameError) {
+	c.closeRegistration()
+	c.st.Update(func(st *Status) {
+		*st = Status{Phase: PhaseNameUnusable, Detail: nameErr.Rule}
+	})
+}
+
+func (c *registrationController) endSession() {
+	c.mu.Lock()
+	if c.ended {
+		c.mu.Unlock()
+		return
+	}
+	c.ended = true
+	c.mu.Unlock()
+	c.closeRegistration()
+	c.st.Update(func(st *Status) {
+		*st = Status{Phase: PhaseSessionEnded}
+	})
+}
+
+// closeRegistration closes the open registration, if any, and forgets it so the
+// next usable name opens a new one.
+func (c *registrationController) closeRegistration() {
+	c.mu.Lock()
+	reg := c.reg
+	c.reg = nil
+	c.opening = false
+	c.mu.Unlock()
+	if reg != nil {
+		reg.Close()
+	}
+}
+
+// setMembership keeps the latest topic membership the runtime reports, so a
+// later registration in this process restores it.
+func (c *registrationController) setMembership(topics []adapter.Topic) {
+	copied := append([]adapter.Topic(nil), topics...)
+	c.mu.Lock()
+	c.membership = copied
+	c.mu.Unlock()
+}
+
+// setState publishes one runtime state, ignoring a callback from a registration
+// this controller no longer holds.
+func (c *registrationController) setState(reg *adapter.Registration, s adapter.State) {
+	c.mu.Lock()
+	current := c.reg
+	c.mu.Unlock()
+	if reg == nil {
+		// A state before the handle was assigned: only the first Connecting can
+		// be shown, and setRegistration replays the rest.
+		if s.Phase != adapter.Connecting {
+			return
+		}
+	} else if current != reg {
+		return
+	}
+	c.publishState(reg, s)
+}
+
+func (c *registrationController) publishState(reg *adapter.Registration, s adapter.State) {
+	if reg == nil {
+		c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
+		return
+	}
+	switch s.Phase {
+	case adapter.Connecting:
+		switch {
+		case s.Unavailable != nil:
+			c.publishUnavailable(s.Unavailable)
+		case s.Refusal != nil:
+			c.publishRefusal(s.Refusal)
+		default:
+			c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
+		}
+	case adapter.Waiting:
+		c.publishWaiting(reg, s.Problem)
+	case adapter.Registered:
+		local := reg.Local()
+		c.st.Update(func(st *Status) {
+			*st = Status{
+				Phase:   PhaseConnected,
+				Client:  local,
+				AgentID: s.AgentID,
+				Address: s.Address,
+			}
+		})
+		if local != nil {
+			c.onDemand.release()
+		}
+	case adapter.Refused:
+		c.publishRefusal(s.Refusal)
+	}
+}
+
+func (c *registrationController) publishUnavailable(u *localclient.Unavailable) {
+	phase := PhaseUnavailable
+	switch u.Phase {
+	case localclient.PhaseNoBroker:
+		phase = PhaseNoBroker
+	case localclient.PhaseVersionMismatch:
+		phase = PhaseVersionMismatch
+	case localclient.PhaseRejected:
+		phase = PhaseBrokerRejected
+	}
+	c.st.Update(func(st *Status) {
+		*st = Status{Phase: phase, Detail: u.Detail, Remedy: u.Remedy}
+		if phase == PhaseBrokerRejected {
+			st.RejectCode = localpb.ErrorCode_ERROR_CODE_INTERNAL
+		}
+	})
+}
+
+func (c *registrationController) publishRefusal(d *localpb.ErrorDetail) {
+	code := localpb.ErrorCode_ERROR_CODE_INTERNAL
+	detail := ""
+	if d != nil {
+		code = d.GetCode()
+		detail = d.GetMessage()
+	}
+	c.st.Update(func(st *Status) {
+		*st = Status{Phase: PhaseBrokerRejected, Detail: detail, RejectCode: code}
+	})
+}
+
+func (c *registrationController) publishWaiting(reg *adapter.Registration, problem *localpb.RegistrationProblem) {
+	reason := localpb.NotRegisteredReason_NOT_REGISTERED_REASON_UNSPECIFIED
+	detail := ""
+	if problem != nil {
+		reason = problem.GetReason()
+		detail = problem.GetDetail()
+	}
+	local := reg.Local()
+	c.st.Update(func(st *Status) {
+		*st = Status{
+			Phase:               PhaseConnected,
+			Client:              local,
+			NotRegistered:       reason,
+			NotRegisteredDetail: detail,
+		}
+	})
+	if local != nil {
+		c.onDemand.release()
+	}
+}
+
+// onComplete joins the process's default topics once the Broker's auto-join
+// setting and the project file allow it, retrying a quota refusal while the
+// completion lasts. A default topic left pending is joined at the next
+// completion.
+func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Registration, first bool, autoJoin bool) {
+	c.mu.Lock()
+	ended := c.ended || c.stopped
+	current := c.reg
+	opening := c.opening
+	settled := c.defaultsSettled
+	pending := append([]string(nil), c.pending...)
+	c.mu.Unlock()
+	if ended || (current != nil && current != reg) || (current == nil && !opening) {
+		return
+	}
+
+	if !settled {
+		res := c.topics.lookup(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		pending = appendUnique(pending, res.Automatic(autoJoin)...)
+		c.mu.Lock()
+		if c.ended || c.stopped || (c.reg != nil && c.reg != reg) {
+			c.mu.Unlock()
+			return
+		}
+		if res.Settled {
+			c.defaultsSettled = true
+		}
+		if c.reg == reg {
+			c.pending = nil
+		}
+		c.mu.Unlock()
+	}
+
+	c.mu.Lock()
+	if c.ended || c.stopped {
+		c.mu.Unlock()
+		return
+	}
+	if c.reg != reg {
+		// The handle is not attached yet. Record the joins so openRegistration
+		// makes them as soon as it attaches the handle.
+		if c.reg == nil && c.opening {
+			c.pending = appendUnique(c.pending, pending...)
+		}
+		c.mu.Unlock()
+		return
+	}
+	c.pending = nil
+	c.mu.Unlock()
+
+	c.joinPending(ctx, reg, pending)
+}
+
+// joinPending joins pending default topics through reg, keeping the rest for
+// the next completion when ctx ends or the registration ends.
+func (c *registrationController) joinPending(ctx context.Context, reg *adapter.Registration, pending []string) {
+	for i, name := range pending {
+		if ctx.Err() != nil {
+			c.keepPending(pending[i:]...)
+			return
+		}
+		if c.joinDefault(ctx, reg, name) == defaultEnded {
+			c.keepPending(pending[i:]...)
+			return
+		}
+	}
+}
+
+type defaultJoinOutcome int
+
+const (
+	defaultJoined defaultJoinOutcome = iota
+	defaultDropped
+	defaultEnded
+)
+
+func (c *registrationController) joinDefault(ctx context.Context, reg *adapter.Registration, name string) defaultJoinOutcome {
+	backoff := defaultTopicBackoffInitial
+	for {
+		_, err := reg.Join(ctx, name, false, "")
+		if err == nil {
+			return defaultJoined
+		}
+		if ctx.Err() != nil {
+			return defaultEnded
+		}
+		d := errorDetail(err)
+		switch {
+		case d == nil:
+			return defaultEnded
+		case d.GetCode() == localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED:
+			if err := c.waitFor(ctx, defaultTopicJitter(backoff)); err != nil {
+				return defaultEnded
+			}
+			backoff = nextDefaultTopicBackoff(backoff)
+		case d.GetCode() == localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED:
+			return defaultEnded
+		default:
+			if c.log != nil {
+				c.log.Warn("mcpserver: dropping a default topic the Broker refused", "topic", name, "error", err)
+			}
+			return defaultDropped
+		}
+	}
+}
+
+func (c *registrationController) keepPending(names ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending = appendUnique(c.pending, names...)
+}
+
+func appendUnique(have []string, add ...string) []string {
+	for _, name := range add {
+		found := false
+		for _, existing := range have {
+			if existing == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			have = append(have, name)
+		}
+	}
+	return have
+}
+
+func nextDefaultTopicBackoff(d time.Duration) time.Duration {
+	d *= 2
+	if d > defaultTopicBackoffMax {
+		d = defaultTopicBackoffMax
+	}
+	return d
+}
+
+// defaultTopicJitter scales d by a random factor in [0.5, 1.5) and clamps the
+// result to the restore bounds, so sessions refused together do not retry in
+// lockstep.
+func defaultTopicJitter(d time.Duration) time.Duration {
+	jittered := time.Duration(float64(d) * (0.5 + rand.Float64()))
+	if jittered > defaultTopicBackoffMax {
+		return defaultTopicBackoffMax
+	}
+	if jittered < defaultTopicBackoffInitial {
+		return defaultTopicBackoffInitial
+	}
+	return jittered
+}
+
+func (c *registrationController) waitFor(ctx context.Context, d time.Duration) error {
+	if c.wait != nil {
+		return c.wait(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *registrationController) Refresh() {
+	if c.watch != nil {
+		c.watch.Refresh()
+	}
+}
+
+func (c *registrationController) Client(ctx context.Context) (localpb.LocalClient, error) {
+	c.mu.Lock()
+	reg := c.reg
+	c.mu.Unlock()
+	if reg != nil {
+		if local := reg.Local(); local != nil {
+			return local, nil
+		}
+	}
+	// While the adapter waits for a mismatched connection to end, the Connector
+	// holds its lock and a further Connect would block until the process stops.
+	// Report the mismatch instead of dialing.
+	if st := c.st.Get(); st.Phase == PhaseVersionMismatch {
+		return nil, &localclient.Unavailable{
+			Phase:  localclient.PhaseVersionMismatch,
+			Detail: st.Detail,
+			Remedy: st.Remedy,
+		}
+	}
+	return c.onDemand.client(ctx)
+}
+
+func (c *registrationController) Join(ctx context.Context, name string, public bool, description string) ([]string, error) {
+	c.mu.Lock()
+	reg := c.reg
+	c.mu.Unlock()
+	if reg == nil {
+		return nil, registrationNotRegisteredError()
+	}
+	return reg.Join(ctx, name, public, description)
+}
+
+func (c *registrationController) Leave(ctx context.Context, name string) ([]string, error) {
+	c.mu.Lock()
+	reg := c.reg
+	c.mu.Unlock()
+	if reg == nil {
+		return nil, registrationNotRegisteredError()
+	}
+	return reg.Leave(ctx, name)
+}
+
+// registrationHandler is one registration's handler: the writer answers
+// deliveries and the controller records state.
+type registrationHandler struct {
+	writer *sessionWriter
+	ctrl   *registrationController
+
+	mu        sync.Mutex
+	reg       *adapter.Registration
+	state     adapter.State
+	haveState bool
+}
+
+var _ adapter.Handler = (*registrationHandler)(nil)
+
+func (h *registrationHandler) Deliver(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+	return h.writer.write(ctx, d)
+}
+
+func (h *registrationHandler) State(s adapter.State) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.state = s
+	h.haveState = true
+	h.ctrl.setState(h.reg, s)
+}
+
+// setRegistration attaches the handle and replays the last state, so a state
+// delivered before Open returned is not lost. The state is recorded and
+// published under the same lock, so the replay cannot publish a state older
+// than one State already delivered.
+func (h *registrationHandler) setRegistration(reg *adapter.Registration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.reg = reg
+	if h.haveState {
+		h.ctrl.setState(reg, h.state)
+	}
+}
+
+// onDemandConn is the Broker connection a tool that needs no agent identity
+// uses while no registration stream is open. It is kept until a registration
+// stream opens or the process stops.
+type onDemandConn struct {
+	connector *localclient.Connector
+
+	mu       sync.Mutex
+	conn     *localclient.Conn
+	inflight int
+	closing  bool
+	shutdown bool
+}
+
+// errOnDemandClosed reports a request that outlived the connection it was
+// given: the connection was released after the borrow and before the call.
+var errOnDemandClosed = status.Error(codes.Unavailable, "the on-demand Broker connection was closed")
+
+// client returns the connection. A call takes its borrow in begin, so a
+// connection borrowed and never called does not keep release from closing it.
+func (o *onDemandConn) client(ctx context.Context) (localpb.LocalClient, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.shutdown {
+		return nil, errors.New("the MCP server is stopping")
+	}
+	if o.conn == nil {
+		conn, err := o.connector.Connect(ctx)
+		if err != nil {
+			return nil, err
+		}
+		o.conn = conn
+		o.closing = false
+	}
+	return &onDemandClient{LocalClient: o.conn.Client, o: o, conn: o.conn}, nil
+}
+
+// release closes the on-demand connection but allows opening it again later.
+// A request in flight keeps it open until that request finishes.
+func (o *onDemandConn) release() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.closing = true
+	o.closeIfIdleLocked()
+}
+
+func (o *onDemandConn) close() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.shutdown = true
+	if o.conn != nil {
+		_ = o.conn.CC.Close()
+		o.conn = nil
+	}
+}
+
+func (o *onDemandConn) closeIfIdleLocked() {
+	if o.conn == nil || o.inflight > 0 {
+		return
+	}
+	if o.closing {
+		_ = o.conn.CC.Close()
+		o.conn = nil
+		o.closing = false
+	}
+}
+
+// onDemandClient is one request's view of the on-demand connection. A call
+// holds a borrow from begin until end, so a release cannot close the
+// connection under the call.
+type onDemandClient struct {
+	localpb.LocalClient
+	o    *onDemandConn
+	conn *localclient.Conn
+}
+
+func (c *onDemandClient) begin() bool {
+	c.o.mu.Lock()
+	defer c.o.mu.Unlock()
+	if c.o.conn != c.conn {
+		return false
+	}
+	c.o.inflight++
+	return true
+}
+
+func (c *onDemandClient) end() {
+	c.o.mu.Lock()
+	defer c.o.mu.Unlock()
+	c.o.inflight--
+	c.o.closeIfIdleLocked()
+}
+
+func (c *onDemandClient) GetConfig(ctx context.Context, in *localpb.GetConfigRequest, opts ...grpc.CallOption) (*localpb.GetConfigResponse, error) {
+	if !c.begin() {
+		return nil, errOnDemandClosed
+	}
+	defer c.end()
+	return c.LocalClient.GetConfig(ctx, in, opts...)
+}
+
+func (c *onDemandClient) SetConfig(ctx context.Context, in *localpb.SetConfigRequest, opts ...grpc.CallOption) (*localpb.SetConfigResponse, error) {
+	if !c.begin() {
+		return nil, errOnDemandClosed
+	}
+	defer c.end()
+	return c.LocalClient.SetConfig(ctx, in, opts...)
+}
+
+func (c *onDemandClient) ListBrokers(ctx context.Context, in *localpb.ListBrokersRequest, opts ...grpc.CallOption) (*localpb.ListBrokersResponse, error) {
+	if !c.begin() {
+		return nil, errOnDemandClosed
+	}
+	defer c.end()
+	return c.LocalClient.ListBrokers(ctx, in, opts...)
+}
+
+func (c *onDemandClient) Connect(ctx context.Context, in *localpb.ConnectRequest, opts ...grpc.CallOption) (*localpb.ConnectResponse, error) {
+	if !c.begin() {
+		return nil, errOnDemandClosed
+	}
+	defer c.end()
+	return c.LocalClient.Connect(ctx, in, opts...)
+}
+
+func (c *onDemandClient) Disconnect(ctx context.Context, in *localpb.DisconnectRequest, opts ...grpc.CallOption) (*localpb.DisconnectResponse, error) {
+	if !c.begin() {
+		return nil, errOnDemandClosed
+	}
+	defer c.end()
+	return c.LocalClient.Disconnect(ctx, in, opts...)
+}
+
+func (c *onDemandClient) CreatePairingKey(ctx context.Context, in *localpb.CreatePairingKeyRequest, opts ...grpc.CallOption) (*localpb.CreatePairingKeyResponse, error) {
+	if !c.begin() {
+		return nil, errOnDemandClosed
+	}
+	defer c.end()
+	return c.LocalClient.CreatePairingKey(ctx, in, opts...)
+}
+
+func (c *onDemandClient) UpdateStatus(ctx context.Context, in *localpb.UpdateStatusRequest, opts ...grpc.CallOption) (*localpb.UpdateStatusResponse, error) {
+	if !c.begin() {
+		return nil, errOnDemandClosed
+	}
+	defer c.end()
+	return c.LocalClient.UpdateStatus(ctx, in, opts...)
+}
+
+func registrationNotRegisteredError() error {
+	st := status.New(codes.FailedPrecondition, registrationNotRegisteredMessage)
+	detailed, err := st.WithDetails(&localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED,
+		Message: registrationNotRegisteredMessage,
+	})
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
+}

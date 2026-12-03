@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 // lineWriter is a concurrency-safe child stderr sink delivering complete lines.
@@ -515,8 +516,17 @@ func TestMCPSignalClosesRegistration(t *testing.T) {
 			sb := newSandbox(t)
 			sock := filepath.Join(sb.root, "x.sock")
 			fake := fakelocal.Start(t, sock, fakelocal.Handlers{})
+			// The registration opens on the first usable session record, so
+			// write the record whose socket the environment names.
+			session := fakesession.New(t, fakesession.Options{
+				NoBind:     true,
+				SocketPath: "/s",
+				Name:       "API Worker",
+				Status:     "idle",
+			})
 			sb.extraEnv = append(sb.extraEnv,
 				"PEERS_TEST_SOCKET="+sock,
+				"CLAUDE_CONFIG_DIR="+session.ConfigDir(),
 				"CLAUDE_CODE_MESSAGING_SOCKET=/s",
 			)
 
@@ -525,12 +535,12 @@ func TestMCPSignalClosesRegistration(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), processTimeout)
 			defer cancel()
-			conn, err := fake.NextRegister(ctx)
+			conn, err := fake.NextAgent(ctx)
 			if err != nil {
-				t.Fatalf("NextRegister: %v (stderr: %s)", err, p.stderr.String())
+				t.Fatalf("NextAgent: %v (stderr: %s)", err, p.stderr.String())
 			}
-			if got := conn.First.GetInboxSocketPath(); got != "/s" {
-				t.Fatalf("first Register frame inbox socket = %q, want %q", got, "/s")
+			if got := conn.First.GetRegistration().GetInboxSocketPath(); got != "/s" {
+				t.Fatalf("first RegisterAgent frame inbox socket = %q, want %q", got, "/s")
 			}
 			if err := conn.Complete("id1", "me@h", false); err != nil {
 				t.Fatalf("complete registration: %v", err)

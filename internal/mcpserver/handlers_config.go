@@ -13,7 +13,7 @@ import (
 // GetConfig forwards get_config to the Broker and renders every value as text;
 // it needs read permission but no agent identity.
 func (h *handlers) GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut, error) {
-	st, err := h.preflight("get_config", callGeneric, false)
+	st, err := h.preflight(ctx, "get_config", callGeneric, false)
 	if err != nil {
 		return GetConfigOut{}, err
 	}
@@ -33,7 +33,7 @@ func (h *handlers) GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut,
 // SetConfig forwards set_config to the Broker; Value is the raw text the model
 // gave, which the Broker parses according to the key's type.
 func (h *handlers) SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut, error) {
-	st, err := h.preflight("set_config", callGeneric, false)
+	st, err := h.preflight(ctx, "set_config", callGeneric, false)
 	if err != nil {
 		return SetConfigOut{}, err
 	}
@@ -58,7 +58,7 @@ func (h *handlers) SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut,
 // broker.offline; Changed compares the values the Broker reports before and
 // after the write.
 func (h *handlers) SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (SetBrokerOnlineOut, error) {
-	st, err := h.preflight("set_broker_online", callGeneric, false)
+	st, err := h.preflight(ctx, "set_broker_online", callGeneric, false)
 	if err != nil {
 		return SetBrokerOnlineOut{}, err
 	}

@@ -34,7 +34,7 @@ const testkitNode = "testkit"
 // import. A package absent from this map may import no project package at all.
 var allowed = map[string][]string{
 	"cmd":         {"broker", "mcpserver", "localclient", "chat", "config", "service", "update"},
-	"mcpserver":   {"localpb", "localclient", "adapter"},
+	"mcpserver":   {"localpb", "localclient", "adapter", "inbox", "envelope"},
 	"adapter":     {"localclient", "localpb", "envelope"},
 	"broker":      {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "update", "runlog"},
 	"deliverpb":   {"localpb"},

@@ -26,7 +26,7 @@ const connectBrokerRPCTimeout = 30 * time.Second
 // ListBrokers lists the Brokers this Broker knows and works before the session
 // is registered.
 func (h *handlers) ListBrokers(ctx context.Context, in NoArgs) (ListBrokersOut, error) {
-	st, err := h.preflight("list_brokers", callGeneric, false)
+	st, err := h.preflight(ctx, "list_brokers", callGeneric, false)
 	if err != nil {
 		return ListBrokersOut{}, err
 	}
@@ -133,7 +133,7 @@ func linkStateName(s localpb.LinkState) string {
 // ConnectBroker pairs this Broker with another one; registration is not
 // required, and the agent id is sent only for the audit record.
 func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (ConnectBrokerOut, error) {
-	st, err := h.preflight("connect_broker", callConnect, false)
+	st, err := h.preflight(ctx, "connect_broker", callConnect, false)
 	if err != nil {
 		return ConnectBrokerOut{}, err
 	}
@@ -163,7 +163,7 @@ func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (Conne
 }
 
 func (h *handlers) DisconnectBroker(ctx context.Context, in DisconnectBrokerIn) (DisconnectBrokerOut, error) {
-	st, err := h.preflight("disconnect_broker", callGeneric, false)
+	st, err := h.preflight(ctx, "disconnect_broker", callGeneric, false)
 	if err != nil {
 		return DisconnectBrokerOut{}, err
 	}
@@ -186,7 +186,7 @@ func (h *handlers) DisconnectBroker(ctx context.Context, in DisconnectBrokerIn) 
 }
 
 func (h *handlers) CreatePairingKey(ctx context.Context, in NoArgs) (CreatePairingKeyOut, error) {
-	st, err := h.preflight("create_pairing_key", callGeneric, false)
+	st, err := h.preflight(ctx, "create_pairing_key", callGeneric, false)
 	if err != nil {
 		return CreatePairingKeyOut{}, err
 	}

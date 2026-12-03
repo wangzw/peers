@@ -2,61 +2,68 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
-	"google.golang.org/grpc"
-
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
 )
 
-// Phase is the state of the background connection to the Broker.
+// Phase is the adapter state a tool call sees. The first four are the states the
+// adapter has before a registration exists; the rest mirror the registration
+// runtime's phase and the Broker's answers on the stream.
 type Phase int
 
 const (
-	// PhaseStarting means nothing has been tried yet.
-	PhaseStarting Phase = iota
-	// PhaseUnavailable means Broker selection or connection failed; Detail is
+	// PhaseNoSocket means the environment named no inbox socket; the process
+	// registers nothing for its life.
+	PhaseNoSocket Phase = iota
+	// PhaseNoRecord means the registry holds no complete record for the socket.
+	PhaseNoRecord
+	// PhaseNameUnusable means the record's normalized name fails the name rule;
+	// Detail is the rule.
+	PhaseNameUnusable
+	// PhaseSessionEnded means the record was deleted or now names another socket.
+	PhaseSessionEnded
+	// PhaseStarting means a registration was opened and no attempt has an
+	// outcome yet.
+	PhaseStarting
+	// PhaseUnavailable means the adapter could not reach the Broker; Detail is
 	// the whole text shown to the model.
 	PhaseUnavailable
-	// PhaseNoBroker means no Broker is available for this account; Detail holds
-	// the no-Broker text for the selected kind.
+	// PhaseNoBroker means no Broker is available for this account.
 	PhaseNoBroker
 	// PhaseVersionMismatch means Hello found an incompatible local protocol
 	// version; Detail names both versions and Remedy says how to fix it.
 	PhaseVersionMismatch
-	// PhaseBrokerRejected means the Broker answered but refused this connection
-	// or registration; Detail is its explanation or the local refusal text, and
-	// RejectCode is its code (internal when none).
+	// PhaseBrokerRejected means the Broker refused the connection or the
+	// registration; Detail is its explanation and RejectCode its code.
 	PhaseBrokerRejected
-	// PhaseConnected means Hello succeeded; registration may still be pending.
+	// PhaseConnected means a registration stream is open. With an empty AgentID
+	// the Broker runs degraded; with one the session is registered.
 	PhaseConnected
 )
 
-// Status is a snapshot of the background connection state.
+// Status is a snapshot of the adapter state a tool call reads.
 type Status struct {
-	Phase  Phase               // the state of the background connection to the Broker
-	Detail string              // the phase's explanation text; see the Phase constants
-	Remedy string              // PhaseVersionMismatch only: the "To fix it, ..." clause for the selected kind
-	Client localpb.LocalClient // non-nil only in PhaseConnected
-	// Conn is the gRPC connection behind Client, used by the update hint to
-	// call UpdateStatus. It is non-nil only in PhaseConnected.
-	Conn          *grpc.ClientConn
-	AgentID       string                      // non-empty only after registration_complete
-	Address       string                      // the agent address; empty until registration_complete
-	NotRegistered localpb.NotRegisteredReason // last reason the Broker sent; UNSPECIFIED if none yet
-	// NotRegisteredDetail is the Broker's specific explanation of
-	// NotRegistered; empty when the Broker sent none.
+	Phase  Phase  // the adapter's state
+	Detail string // the phase's explanation text; see the Phase constants
+	Remedy string // PhaseVersionMismatch only: the "To fix it, ..." clause
+	// Client is the local interface client of the registration's open stream, or
+	// the connection opened on demand; nil while neither is available.
+	Client        localpb.LocalClient
+	AgentID       string                      // non-empty only while registered
+	Address       string                      // the agent address; empty until registered
+	NotRegistered localpb.NotRegisteredReason // the Broker's not_registered reason, if any
+	// NotRegisteredDetail is the Broker's explanation of NotRegistered; empty
+	// when the Broker sent none.
 	NotRegisteredDetail string
-	// RejectCode is the error code the Broker gave for a rejection, read only
-	// in PhaseBrokerRejected; internal when the refusal carried no ErrorDetail.
+	// RejectCode is the code the Broker gave for a rejection, read only in
+	// PhaseBrokerRejected.
 	RejectCode localpb.ErrorCode
-	// System reports whether the selected Broker is the system Broker, whose
-	// update is run as root.
-	System bool
 }
 
 type statusStore struct {
@@ -78,20 +85,20 @@ func (s *statusStore) Update(f func(*Status)) {
 	f(&s.st)
 }
 
-type rememberedTopic struct {
-	Name        string
-	Public      bool
-	Description string
-}
-
-// lockTopic and unlockTopic serialize a Broker membership change and its memory
-// write with the restore of the same topic after a registration; lockTopic
-// waits for the lock or returns the context's error.
-type topicRecorder interface {
-	Remember(t rememberedTopic)
-	Forget(name string)
-	lockTopic(ctx context.Context) error
-	unlockTopic()
+// registrationAccess is what a tool call needs from the registration: the
+// session record reread, the Broker connection, and the topic calls the runtime
+// owns.
+type registrationAccess interface {
+	// Refresh rereads the session record now, as a registry event would.
+	Refresh()
+	// Client returns the connection a tool call that does not need the agent
+	// identity uses: the registration's open stream, or a connection opened on
+	// demand.
+	Client(ctx context.Context) (localpb.LocalClient, error)
+	// Join joins a topic through the registration.
+	Join(ctx context.Context, name string, public bool, description string) ([]string, error)
+	// Leave leaves a topic through the registration.
+	Leave(ctx context.Context, name string) ([]string, error)
 }
 
 // handlerRPCTimeout bounds one Broker RPC of a tool whose Broker side does no
@@ -108,7 +115,7 @@ func withRPCTimeout(ctx context.Context, timeout, fallback time.Duration) (conte
 
 type handlers struct {
 	st                *statusStore
-	topics            topicRecorder
+	access            registrationAccess
 	log               *slog.Logger
 	sessionTopics     func(context.Context) []string
 	rpcTimeout        time.Duration
@@ -118,11 +125,40 @@ type handlers struct {
 }
 
 // preflight returns the Status a tool call may use, or the error whose text is
-// shown to the model when the call must not reach the Broker.
-func (h *handlers) preflight(tool string, kind callKind, needAgent bool) (Status, error) {
+// shown to the model when the call must not reach the Broker. A call that needs
+// the agent identity rereads the session record first and fails at once in any
+// state without a registered agent; the other calls use the registration's
+// connection, or one opened on demand, in every state.
+func (h *handlers) preflight(ctx context.Context, tool string, kind callKind, needAgent bool) (Status, error) {
+	if needAgent && h.access != nil {
+		h.access.Refresh()
+	}
 	st := h.st.Get()
 	phrase := openingPhrase(tool, kind)
+	if !needAgent {
+		if st.Client != nil {
+			return st, nil
+		}
+		if h.access == nil {
+			return st, toolError(phrase, textStarting, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+		}
+		client, err := h.access.Client(ctx)
+		if err != nil {
+			return st, clientError(phrase, err)
+		}
+		st.Client = client
+		return st, nil
+	}
+
 	switch st.Phase {
+	case PhaseNoSocket:
+		return st, toolError(phrase, textNoInboxSocket, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	case PhaseNoRecord:
+		return st, toolError(phrase, textNoRecord, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	case PhaseNameUnusable:
+		return st, toolError(phrase, fmt.Sprintf(textNameUnusable, st.Detail), localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	case PhaseSessionEnded:
+		return st, toolError(phrase, textSessionEnded, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	case PhaseStarting:
 		return st, toolError(phrase, textStarting, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 	case PhaseUnavailable:
@@ -142,12 +178,36 @@ func (h *handlers) preflight(tool string, kind callKind, needAgent bool) (Status
 	case PhaseBrokerRejected:
 		return st, toolError(phrase, st.Detail, st.RejectCode)
 	case PhaseConnected:
-		if needAgent && st.AgentID == "" {
+		if st.AgentID == "" {
 			if st.NotRegistered == localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED {
 				return st, toolError(phrase, notRegisteredReason(st.NotRegistered, st.NotRegisteredDetail), localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED)
 			}
 			return st, toolError(phrase, fmt.Sprintf(textNotRegistered, notRegisteredReason(st.NotRegistered, st.NotRegisteredDetail)), localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 		}
+		if st.Client == nil {
+			return st, toolError(phrase, textStarting, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+		}
 	}
 	return st, nil
+}
+
+// clientError renders a failure to obtain a Broker connection for a tool that
+// needs no agent identity.
+func clientError(phrase string, err error) error {
+	var u *localclient.Unavailable
+	if errors.As(err, &u) {
+		switch u.Phase {
+		case localclient.PhaseVersionMismatch:
+			return toolError(phrase, fmt.Sprintf(textVersionMismatch, u.Detail, u.Remedy), localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)
+		case localclient.PhaseNoBroker:
+			return toolError(phrase, u.Detail, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+		default:
+			body := u.Detail
+			if body == "" {
+				body = textUnavailableNoReason
+			}
+			return toolError(phrase, body, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+		}
+	}
+	return toolError(phrase, err.Error(), localpb.ErrorCode_ERROR_CODE_INTERNAL)
 }

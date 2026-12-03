@@ -2,32 +2,31 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
-
-	"google.golang.org/grpc"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 )
 
-var errNoBrokerConnection = errors.New("the Broker connection is not ready")
-
-func brokerUpdateStatus(st *statusStore) updateStatusSource {
+// brokerUpdateStatus builds the update hint's source on the connection rule of a
+// tool that needs no agent identity: the registration's open stream, or one
+// opened on demand. system reports whether that connection's Broker is the
+// system one, whose update is run as root.
+func brokerUpdateStatus(client func(ctx context.Context) (localpb.LocalClient, error), system func() bool) updateStatusSource {
 	return func(ctx context.Context) (updateStatus, error) {
-		s := st.Get()
-		if s.Conn == nil {
-			return updateStatus{}, errNoBrokerConnection
-		}
-		result, err := queryUpdateStatus(ctx, s.Conn)
+		c, err := client(ctx)
 		if err != nil {
 			return updateStatus{}, err
 		}
-		result.System = s.System
+		result, err := queryUpdateStatus(ctx, c)
+		if err != nil {
+			return updateStatus{}, err
+		}
+		result.System = system()
 		return result, nil
 	}
 }
 
-func queryUpdateStatus(ctx context.Context, conn *grpc.ClientConn) (updateStatus, error) {
-	resp, err := localpb.NewLocalClient(conn).UpdateStatus(ctx, &localpb.UpdateStatusRequest{})
+func queryUpdateStatus(ctx context.Context, c localpb.LocalClient) (updateStatus, error) {
+	resp, err := c.UpdateStatus(ctx, &localpb.UpdateStatusRequest{})
 	if err != nil {
 		return updateStatus{}, err
 	}

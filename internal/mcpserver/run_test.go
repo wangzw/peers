@@ -5,6 +5,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
@@ -103,18 +106,33 @@ func (h *runHandle) errValue() error {
 	return h.err
 }
 
-func runTestOptions(t *testing.T, clock *loopClock, env map[string]string) Options {
+func runTestLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// runSession starts a fake Claude Code session and returns the environment that
+// points the MCP server at its record and inbox socket.
+func runSession(t *testing.T, name, status string) (*fakesession.Fake, map[string]string) {
+	t.Helper()
+	f := fakesession.New(t, fakesession.Options{Name: name, Status: status})
+	return f, map[string]string{
+		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
+		"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
+	}
+}
+
+func runTestOptions(t *testing.T, env map[string]string) Options {
 	t.Helper()
 	dir := t.TempDir()
 	return Options{
-		Logger: loopTestLogger(),
+		Logger: runTestLogger(),
 		getenv: func(name string) string { return env[name] },
 		getwd:  func() (string, error) { return dir, nil },
 		target: &localclient.Target{Path: socktest.Path(t, "user.sock"), Kind: localclient.KindUser},
 		defaultTopics: func(context.Context, string) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Settled: true}
 		},
-		after: clock.after,
+		topicWait: func(ctx context.Context, _ time.Duration) error { return nil },
 	}
 }
 
@@ -132,22 +150,20 @@ func writeProjectFile(t *testing.T, dir, content string) string {
 	return path
 }
 
-func runNextRegister(t *testing.T, srv *fakelocal.Server, clock *loopClock) *fakelocal.RegisterConn {
+func runNextAgent(t *testing.T, srv *fakelocal.Server) *fakelocal.AgentConn {
 	t.Helper()
 	deadline := time.Now().Add(eventTimeout)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		conn, err := srv.NextRegister(ctx)
+		conn, err := srv.NextAgent(ctx)
 		cancel()
 		if err == nil {
 			return conn
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no Register stream arrived: %v", err)
+			t.Fatalf("no RegisterAgent stream arrived: %v", err)
 		}
-		if clock != nil {
-			clock.advance()
-		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -159,17 +175,18 @@ func runWaitJoinTopic(t *testing.T, srv *fakelocal.Server, name string) *localpb
 func runWaitJoinTopicAfter(t *testing.T, srv *fakelocal.Server, name string, skip int) *localpb.JoinTopicRequest {
 	t.Helper()
 	deadline := time.Now().Add(eventTimeout)
-	for time.Now().Before(deadline) {
+	for {
 		reqs := topicsJoinRequests(srv)
 		for _, req := range reqs[min(skip, len(reqs)):] {
 			if req.GetName() == name {
 				return req
 			}
 		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no JoinTopic for %q arrived after %d earlier ones", name, skip)
+		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	t.Fatalf("no JoinTopic for %q arrived after %d earlier ones", name, skip)
-	return nil
 }
 
 func runJoinTopicNames(srv *fakelocal.Server, skip int) []string {
@@ -199,10 +216,8 @@ func runWaitRegistered(t *testing.T, cs *mcp.ClientSession) {
 // TestRunHandshakeWithoutBroker checks that the MCP handshake completes and
 // every tool is declared with no Broker.
 func TestRunHandshakeWithoutBroker(t *testing.T) {
-	clock := newLoopClock()
-	missing := socktest.Path(t, "missing.sock")
-	opts := runTestOptions(t, clock, nil)
-	opts.target = &localclient.Target{Path: missing, Kind: localclient.KindUser}
+	opts := runTestOptions(t, nil)
+	opts.target = &localclient.Target{Path: socktest.Path(t, "missing.sock"), Kind: localclient.KindUser}
 
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	opts.Transport = serverTransport
@@ -249,13 +264,11 @@ func runWaitUnavailableError(t *testing.T, cs *mcp.ClientSession) *mcp.CallToolR
 }
 
 // TestRunToolErrorsWhenBrokerIsUnavailable checks the no-Broker tool error and
-// that the loop recovers when a Broker appears.
+// that the adapter recovers when a Broker appears.
 func TestRunToolErrorsWhenBrokerIsUnavailable(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	h := startRunClient(t, opts)
 
@@ -284,7 +297,11 @@ func TestRunToolErrorsWhenBrokerIsUnavailable(t *testing.T) {
 			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
 		},
 	})
-	conn := runNextRegister(t, srv, clock)
+	conn := runNextAgent(t, srv)
+	first := conn.First.GetRegistration()
+	if first.GetName() != "api-worker" {
+		t.Errorf("registration name = %q, want api-worker", first.GetName())
+	}
 	if err := conn.Complete("agent-1", "me@b", false); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -302,14 +319,12 @@ func TestRunToolErrorsWhenBrokerIsUnavailable(t *testing.T) {
 // TestRunJoinsDefaultTopicFromProjectConfig checks that the project
 // configuration's topic is joined non-publicly at registration.
 func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 	opts.defaultTopics = nil
@@ -321,7 +336,7 @@ func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {
 	})
 	startRunClient(t, opts)
 
-	conn := runNextRegister(t, srv, clock)
+	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "me@b", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -338,14 +353,12 @@ func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {
 // leave uses the topics joined at registration after the project configuration
 // changed.
 func TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistration(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 	opts.defaultTopics = nil
@@ -366,7 +379,7 @@ func TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistration(t *testing.T) {
 	})
 	h := startRunClient(t, opts)
 
-	conn := runNextRegister(t, srv, clock)
+	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "me@b", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -393,14 +406,12 @@ func TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistration(t *testing.T) {
 // TestRunDoesNotJoinWhenAutoJoinIsOff checks that auto_join off joins no default
 // topic even across a Broker restart.
 func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 	opts.defaultTopics = nil
@@ -416,14 +427,12 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 	srv := fakelocal.Start(t, sock, handlers)
 	h := startRunClient(t, opts)
 
-	conn := runNextRegister(t, srv, clock)
+	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "me@b", false); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	runWaitRegistered(t, h.cs)
 
-	// The restore replays the memory in insertion order, so waiting for the
-	// marker orders this assertion.
 	res := callTool(t, h.cs, "join_topic", map[string]any{"name": "marker"})
 	if res.IsError {
 		t.Fatalf("join_topic marker failed: %s", textContent(t, res))
@@ -432,7 +441,7 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 
 	srv.Stop()
 	srv = fakelocal.Start(t, sock, handlers)
-	conn2 := runNextRegister(t, srv, clock)
+	conn2 := runNextAgent(t, srv)
 	if err := conn2.Complete("agent-1", "me@b", true); err != nil {
 		t.Fatalf("Complete after restart: %v", err)
 	}
@@ -447,14 +456,12 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 // TestRunRestoresTopicsAfterBrokerRestart checks that topics joined before a
 // Broker restart are restored with their public declaration and description.
 func TestRunRestoresTopicsAfterBrokerRestart(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 	opts.defaultTopics = nil
@@ -467,7 +474,7 @@ func TestRunRestoresTopicsAfterBrokerRestart(t *testing.T) {
 	srv := fakelocal.Start(t, sock, handlers)
 	h := startRunClient(t, opts)
 
-	conn := runNextRegister(t, srv, clock)
+	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "me@b", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -483,7 +490,7 @@ func TestRunRestoresTopicsAfterBrokerRestart(t *testing.T) {
 	srv.Stop()
 	srv = fakelocal.Start(t, sock, handlers)
 
-	conn2 := runNextRegister(t, srv, clock)
+	conn2 := runNextAgent(t, srv)
 	if err := conn2.Complete("agent-1", "me@b", true); err != nil {
 		t.Fatalf("Complete after restart: %v", err)
 	}
@@ -497,14 +504,12 @@ func TestRunRestoresTopicsAfterBrokerRestart(t *testing.T) {
 // TestRunForgetsManualTopicsAcrossProcesses checks that a new process restores
 // only the default topic and not one joined by hand.
 func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 	opts.defaultTopics = nil
@@ -517,7 +522,7 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 	srv := fakelocal.Start(t, sock, handlers)
 
 	first := startRunClient(t, opts)
-	conn := runNextRegister(t, srv, clock)
+	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "me@b", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -533,10 +538,7 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 		t.Fatalf("Run returned %v, want nil", err)
 	}
 	second := startRunClient(t, opts)
-	conn2 := runNextRegister(t, srv, clock)
-	// The fake Broker keeps the first process's calls, so wait for the second
-	// process's own restore, which runs only after the new agent ID is in the
-	// status store; this also orders the join_topic below.
+	conn2 := runNextAgent(t, srv)
 	skip := len(topicsJoinRequests(srv))
 	if err := conn2.Complete("agent-2", "me2@b", true); err != nil {
 		t.Fatalf("Complete: %v", err)
@@ -554,7 +556,7 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 
 	srv.Stop()
 	srv = fakelocal.Start(t, sock, handlers)
-	conn3 := runNextRegister(t, srv, clock)
+	conn3 := runNextAgent(t, srv)
 	if err := conn3.Complete("agent-2", "me2@b", true); err != nil {
 		t.Fatalf("Complete after restart: %v", err)
 	}
@@ -567,18 +569,16 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 }
 
 // TestRunCancelClosesRegisterStream checks that cancelling ctx closes the
-// Register stream before Run returns.
+// registration stream before Run returns.
 func TestRunCancelClosesRegisterStream(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
 	h := startRunClient(t, opts)
 
-	conn := runNextRegister(t, srv, clock)
+	conn := runNextAgent(t, srv)
 	h.cancel()
 	if err := h.wait(t, eventTimeout); err != nil {
 		t.Fatalf("Run returned %v, want nil", err)
@@ -586,18 +586,16 @@ func TestRunCancelClosesRegisterStream(t *testing.T) {
 	select {
 	case <-conn.Done():
 	case <-time.After(eventTimeout):
-		t.Fatalf("the Register stream was still open after Run returned (%s)", eventTimeout)
+		t.Fatalf("the RegisterAgent stream was still open after Run returned (%s)", eventTimeout)
 	}
 }
 
 // TestRunInstallsNoSignalHandler checks that Run installs no signal handler,
 // leaving that to cmd.
 func TestRunInstallsNoSignalHandler(t *testing.T) {
-	clock := newLoopClock()
 	sock := socktest.Path(t, "missing.sock")
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	startRunClient(t, opts)
 
@@ -642,11 +640,9 @@ func TestRunInstallsNoSignalHandler(t *testing.T) {
 // TestRunSendsInjectedProtocolVersion checks that the injected local protocol
 // version reaches Hello and a mismatch is reported.
 func TestRunSendsInjectedProtocolVersion(t *testing.T) {
-	clock := newLoopClock()
 	sock := fakelocal.SocketPath(t)
-	opts := runTestOptions(t, clock, map[string]string{
-		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
-	})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.LocalProtocolVersion = 7
 
@@ -691,8 +687,8 @@ func TestRunSendsInjectedProtocolVersion(t *testing.T) {
 // TestRunReportsNoBroker checks that the no-Broker tool error lists the startup
 // methods and the process keeps running.
 func TestRunReportsNoBroker(t *testing.T) {
-	clock := newLoopClock()
-	opts := runTestOptions(t, clock, map[string]string{"CLAUDE_CODE_MESSAGING_SOCKET": "/s"})
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
 	h := startRunClient(t, opts)
 
 	deadline := time.Now().Add(eventTimeout)

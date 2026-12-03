@@ -7,14 +7,6 @@ import (
 	"github.com/wangzw/peers/internal/adapter"
 )
 
-type defaultLookup struct {
-	topics []string
-	// settled is false when the lookup failed for a reason that does not decide
-	// the answer, such as a git command that timed out; such a result must not
-	// be cached.
-	settled bool
-}
-
 // sessionTopicList caches a settled result for the process's life; leaving a
 // topic does not remove it from the list.
 type sessionTopicList struct {

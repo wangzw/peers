@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc/codes"
 
-	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
@@ -20,43 +18,12 @@ import (
 
 const versionRejectText = "local protocol version 1 is not supported by this Broker (version 2); restart the Broker"
 
-// versionAfter records every requested wait and resolves it at once, so a loop
-// that polls after a version mismatch turns the polling into Hello calls the
-// test can count.
-type versionAfter struct {
-	mu    sync.Mutex
-	waits []time.Duration
-}
-
-func (a *versionAfter) after(d time.Duration) <-chan time.Time {
-	a.mu.Lock()
-	a.waits = append(a.waits, d)
-	a.mu.Unlock()
-	ch := make(chan time.Time, 1)
-	ch <- time.Now()
-	return ch
-}
-
-func (a *versionAfter) recorded() []time.Duration {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]time.Duration(nil), a.waits...)
-}
-
-func versionOptions(t *testing.T, userSocket string) (Options, *versionAfter) {
+func versionOptions(t *testing.T, userSocket string) Options {
 	t.Helper()
-	after := &versionAfter{}
-	dir := t.TempDir()
-	return Options{
-		Logger: loopTestLogger(),
-		getenv: func(string) string { return "" },
-		getwd:  func() (string, error) { return dir, nil },
-		target: &localclient.Target{Path: userSocket, Kind: localclient.KindUser},
-		defaultTopics: func(context.Context, string) adapter.DefaultTopicsResult {
-			return adapter.DefaultTopicsResult{Settled: true}
-		},
-		after: after.after,
-	}, after
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = &localclient.Target{Path: userSocket, Kind: localclient.KindUser}
+	return opts
 }
 
 func versionMismatchRejecter(hellos *atomic.Int64) fakelocal.Handlers {
@@ -90,9 +57,9 @@ func versionAssertNoRegister(t *testing.T, srv *fakelocal.Server, what string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if conn, err := srv.NextRegister(ctx); err == nil {
+	if conn, err := srv.NextAgent(ctx); err == nil {
 		_ = conn
-		t.Fatalf("%s received a Register stream after a version mismatch", what)
+		t.Fatalf("%s received a RegisterAgent stream after a version mismatch", what)
 	}
 }
 
@@ -103,7 +70,7 @@ func TestMismatchDoesNotRegister(t *testing.T) {
 	var userHellos atomic.Int64
 	userSrv := fakelocal.Start(t, userSock, versionMismatchRejecter(&userHellos))
 
-	opts, _ := versionOptions(t, userSock)
+	opts := versionOptions(t, userSock)
 	h := startRunClient(t, opts)
 	versionWaitMismatch(t, h.cs)
 
@@ -133,7 +100,7 @@ func TestMismatchBrokerOlder(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
 
-	opts, _ := versionOptions(t, sock)
+	opts := versionOptions(t, sock)
 	opts.LocalProtocolVersion = 2
 	h := startRunClient(t, opts)
 
@@ -150,32 +117,20 @@ func TestMismatchBrokerOlder(t *testing.T) {
 	versionAssertNoRegister(t, srv, "the user Broker")
 }
 
-// TestMismatchNoHelloPolling checks that the loop sends no further Hello and
-// does not back off while the mismatched connection is up.
+// TestMismatchNoHelloPolling checks that the adapter sends no further Hello and
+// does not reconnect while the mismatched connection is up.
 func TestMismatchNoHelloPolling(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	var hellos atomic.Int64
 	fakelocal.Start(t, sock, versionMismatchRejecter(&hellos))
 
-	opts, after := versionOptions(t, sock)
+	opts := versionOptions(t, sock)
 	h := startRunClient(t, opts)
 	versionWaitMismatch(t, h.cs)
 
-	for i := 0; i < 20; i++ {
-		res := callTool(t, h.cs, "list_agents", nil)
-		if !res.IsError {
-			t.Fatalf("list_agents %d succeeded against a mismatched Broker", i+1)
-		}
-		if text := textContent(t, res); !strings.HasSuffix(text, " (code: version_mismatch)") {
-			t.Fatalf("list_agents %d error = %q, want the version_mismatch code suffix", i+1, text)
-		}
-	}
-
+	time.Sleep(300 * time.Millisecond)
 	if got := hellos.Load(); got != 1 {
-		t.Errorf("the Broker received %d Hello calls after the mismatch; the loop must not poll", got)
-	}
-	if waits := after.recorded(); len(waits) != 0 {
-		t.Errorf("the loop backed off %v while the mismatched connection was still up; it must wait for READY to change", waits)
+		t.Errorf("the Broker received %d Hello calls after the mismatch; the adapter must not poll", got)
 	}
 }
 
@@ -190,7 +145,7 @@ func TestMismatchRejectionNamesNoBrokerVersion(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	startMismatchBroker(t, sock)
 
-	opts, _ := versionOptions(t, sock)
+	opts := versionOptions(t, sock)
 	h := startRunClient(t, opts)
 
 	text := versionWaitMismatch(t, h.cs)
@@ -232,7 +187,7 @@ func TestMismatchRecoversAfterBrokerRestart(t *testing.T) {
 		},
 	})
 
-	opts, _ := versionOptions(t, sock)
+	opts := versionOptions(t, sock)
 	h := startRunClient(t, opts)
 	versionWaitMismatch(t, h.cs)
 
@@ -241,7 +196,7 @@ func TestMismatchRecoversAfterBrokerRestart(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	conn, err := srv.NextRegister(ctx)
+	conn, err := srv.NextAgent(ctx)
 	if err != nil {
 		t.Fatalf("the MCP server did not register after the Broker restarted: %v", err)
 	}

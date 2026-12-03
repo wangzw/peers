@@ -5,13 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 )
 
-func topicLockError(tool string, err error) error {
-	return toolError(tool+" failed", "another topic change was still in progress: "+err.Error(), localpb.ErrorCode_ERROR_CODE_INTERNAL)
-}
+// topicRPCTimeout bounds every Broker call a topic tool call makes, including
+// the calls a nameless call makes for its default topics, which share one
+// deadline.
+const topicRPCTimeout = 10 * time.Second
 
 func topicPartialError(tool, handledVerb, failedVerb, failed string, handled []string, err error) error {
 	phrase := openingPhrase(tool, callGeneric) + ": "
@@ -28,7 +30,7 @@ func topicPartialError(tool, handledVerb, failedVerb, failed string, handled []s
 }
 
 func (h *handlers) ListTopics(ctx context.Context, _ NoArgs) (ListTopicsOut, error) {
-	st, err := h.preflight("list_topics", callGeneric, true)
+	st, err := h.preflight(ctx, "list_topics", callGeneric, true)
 	if err != nil {
 		return ListTopicsOut{}, err
 	}
@@ -53,103 +55,67 @@ func (h *handlers) ListTopics(ctx context.Context, _ NoArgs) (ListTopicsOut, err
 }
 
 func (h *handlers) JoinTopic(ctx context.Context, in JoinTopicIn) (TopicsOut, error) {
-	st, err := h.preflight("join_topic", callGeneric, true)
-	if err != nil {
+	if _, err := h.preflight(ctx, "join_topic", callGeneric, true); err != nil {
 		return TopicsOut{}, err
 	}
 	if in.Name == "" {
-		return h.joinDefaultTopics(ctx, st, in.Public, in.Description)
+		return h.joinDefaultTopics(ctx, in.Public, in.Description)
 	}
-	// The Broker call and the memory write are one critical section, so a
-	// registration restore of the same topic cannot run between them.
-	if err := h.topics.lockTopic(ctx); err != nil {
-		return TopicsOut{}, topicLockError("join_topic", err)
-	}
-	defer h.topics.unlockTopic()
 	ctx, cancel := context.WithTimeout(ctx, topicRPCTimeout)
 	defer cancel()
-	resp, err := st.Client.JoinTopic(ctx, &localpb.JoinTopicRequest{
-		AgentId:     st.AgentID,
-		Name:        in.Name,
-		IsPublic:    in.Public,
-		Description: in.Description,
-	})
+	topics, err := h.access.Join(ctx, in.Name, in.Public, in.Description)
 	if err != nil {
 		return TopicsOut{}, rpcError("join_topic", callGeneric, permNone, err)
 	}
-	h.topics.Remember(rememberedTopic(in))
-	return TopicsOut{Topics: resp.GetTopics()}, nil
+	return TopicsOut{Topics: topics}, nil
 }
 
-// joinDefaultTopics joins every default topic in one critical section, stopping
-// at the first failure while the topics already joined stay in the memory.
-func (h *handlers) joinDefaultTopics(ctx context.Context, st Status, public bool, description string) (TopicsOut, error) {
+// joinDefaultTopics joins every default topic in one deadline, stopping at the
+// first failure; the topics already joined stay joined.
+func (h *handlers) joinDefaultTopics(ctx context.Context, public bool, description string) (TopicsOut, error) {
 	names, err := h.defaultTopicNames(ctx, "join_topic")
 	if err != nil {
 		return TopicsOut{}, err
 	}
-	if err := h.topics.lockTopic(ctx); err != nil {
-		return TopicsOut{}, topicLockError("join_topic", err)
-	}
-	defer h.topics.unlockTopic()
 	ctx, cancel := context.WithTimeout(ctx, topicRPCTimeout)
 	defer cancel()
 	var topics, joined []string
 	for _, name := range names {
-		resp, err := st.Client.JoinTopic(ctx, &localpb.JoinTopicRequest{
-			AgentId:     st.AgentID,
-			Name:        name,
-			IsPublic:    public,
-			Description: description,
-		})
+		next, err := h.access.Join(ctx, name, public, description)
 		if err != nil {
 			return TopicsOut{}, topicPartialError("join_topic", "joined", "joining", name, joined,
 				rpcError("join_topic", callGeneric, permNone, err))
 		}
-		h.topics.Remember(rememberedTopic{Name: name, Public: public, Description: description})
+		topics = next
 		joined = append(joined, name)
-		topics = resp.GetTopics()
 	}
 	return TopicsOut{Topics: topics}, nil
 }
 
 func (h *handlers) LeaveTopic(ctx context.Context, in LeaveTopicIn) (TopicsOut, error) {
-	st, err := h.preflight("leave_topic", callGeneric, true)
+	st, err := h.preflight(ctx, "leave_topic", callGeneric, true)
 	if err != nil {
 		return TopicsOut{}, err
 	}
 	if in.Name == "" {
 		return h.leaveDefaultTopics(ctx, st)
 	}
-	if err := h.topics.lockTopic(ctx); err != nil {
-		return TopicsOut{}, topicLockError("leave_topic", err)
-	}
-	defer h.topics.unlockTopic()
 	ctx, cancel := context.WithTimeout(ctx, topicRPCTimeout)
 	defer cancel()
-	resp, err := st.Client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{
-		AgentId: st.AgentID,
-		Name:    in.Name,
-	})
+	topics, err := h.access.Leave(ctx, in.Name)
 	if err != nil {
 		return TopicsOut{}, rpcError("leave_topic", callGeneric, permNone, err)
 	}
-	h.topics.Forget(in.Name)
-	return TopicsOut{Topics: resp.GetTopics()}, nil
+	return TopicsOut{Topics: topics}, nil
 }
 
-// leaveDefaultTopics leaves the joined default topics and forgets every default
-// topic from the memory, joined or not; it stops at the first failure, so only
-// the topics left before it are forgotten.
+// leaveDefaultTopics leaves the joined default topics and skips the rest; it
+// stops at the first failure, so only the topics left before it are left.
 func (h *handlers) leaveDefaultTopics(ctx context.Context, st Status) (TopicsOut, error) {
 	names, err := h.defaultTopicNames(ctx, "leave_topic")
 	if err != nil {
 		return TopicsOut{}, err
 	}
-	if err := h.topics.lockTopic(ctx); err != nil {
-		return TopicsOut{}, topicLockError("leave_topic", err)
-	}
-	defer h.topics.unlockTopic()
 	ctx, cancel := context.WithTimeout(ctx, topicRPCTimeout)
 	defer cancel()
 	list, err := st.Client.ListTopics(ctx, &localpb.ListTopicsRequest{AgentId: st.AgentID})
@@ -163,19 +129,16 @@ func (h *handlers) leaveDefaultTopics(ctx context.Context, st Status) (TopicsOut
 	}
 	var left []string
 	for _, name := range names {
-		if joined[name] {
-			resp, err := st.Client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{
-				AgentId: st.AgentID,
-				Name:    name,
-			})
-			if err != nil {
-				return TopicsOut{}, topicPartialError("leave_topic", "left", "leaving", name, left,
-					rpcError("leave_topic", callGeneric, permNone, err))
-			}
-			topics = resp.GetTopics()
-			left = append(left, name)
+		if !joined[name] {
+			continue
 		}
-		h.topics.Forget(name)
+		next, err := h.access.Leave(ctx, name)
+		if err != nil {
+			return TopicsOut{}, topicPartialError("leave_topic", "left", "leaving", name, left,
+				rpcError("leave_topic", callGeneric, permNone, err))
+		}
+		topics = next
+		left = append(left, name)
 	}
 	return TopicsOut{Topics: topics}, nil
 }
