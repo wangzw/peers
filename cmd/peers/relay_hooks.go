@@ -1,0 +1,87 @@
+package main
+
+import (
+	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/internal/service"
+)
+
+// bindRelayHooks completes base with the relay module's binding, keeping the
+// Paths and ReadStatus hooks base already sets. The command line passes an
+// empty base; the options seam of a test can replace those two hooks.
+func bindRelayHooks(base service.RelayHooks, home string) service.RelayHooks {
+	hooks := relayServiceHooks(home)
+	if base.Paths != nil {
+		hooks.Paths = base.Paths
+	}
+	if base.ReadStatus != nil {
+		hooks.ReadStatus = base.ReadStatus
+	}
+	return hooks
+}
+
+// relayServiceHooks binds the relay module to the hooks the service package
+// needs. home is the account home the paths function resolved; the system
+// level ignores it.
+func relayServiceHooks(home string) service.RelayHooks {
+	return service.RelayHooks{
+		Paths: func(euid int) service.RelayPaths {
+			return relayPathsForService(relay.PathsFor(euid, home, service.RuntimeDir(euid)))
+		},
+		ConfigTemplate: relay.ConfigTemplate,
+		UsersTemplate:  relayusers.Template,
+		CertificateNamed: func(configFile string) (bool, error) {
+			config, err := relay.LoadConfig(configFile)
+			if err != nil {
+				return false, err
+			}
+			return config.CertificateNamed(), nil
+		},
+		Listen: func(configFile string) (string, error) {
+			config, err := relay.LoadConfig(configFile)
+			if err != nil {
+				return "", err
+			}
+			return config.Listen(), nil
+		},
+		ReadStatus: func(statusFile string) (service.RelayStatus, error) {
+			status, err := relay.ReadStatus(statusFile)
+			if err != nil {
+				return service.RelayStatus{}, err
+			}
+			return relayStatusForService(status), nil
+		},
+	}
+}
+
+// relayPathsForService copies the relay module's paths into the service
+// package's own type.
+func relayPathsForService(paths relay.Paths) service.RelayPaths {
+	return service.RelayPaths{
+		ConfigFile: paths.ConfigFile,
+		UsersFile:  paths.UsersFile,
+		DataDir:    paths.DataDir,
+		LockFile:   paths.LockFile,
+		StatusFile: paths.StatusFile,
+	}
+}
+
+// relayStatusForService copies the fields of a relay status record into the
+// service package's own type.
+func relayStatusForService(status relay.Status) service.RelayStatus {
+	return service.RelayStatus{
+		PID:                    status.PID,
+		Version:                status.Version,
+		AvailableVersion:       status.AvailableVersion,
+		Listen:                 status.Listen,
+		StartedAt:              status.StartedAt,
+		UpdatedAt:              status.UpdatedAt,
+		CertificateNotAfter:    status.CertificateNotAfter,
+		CertificateFingerprint: status.CertificateFingerprint,
+		Users:                  status.Users,
+		Keys:                   status.Keys,
+		Registrations:          status.Registrations,
+		RelayedConnections:     status.RelayedConnections,
+		ThrottledConnections:   status.ThrottledConnections,
+	}
+}

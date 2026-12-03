@@ -33,14 +33,19 @@ func brokerServiceOptions(level service.Level) (service.Options, error) {
 	return opts, nil
 }
 
-// relayServiceOptions builds the relay's options at level, leaving the relay
-// hooks unset.
+// relayServiceOptions builds the relay's options at level with the relay
+// module bound.
 func relayServiceOptions(level service.Level) (service.Options, error) {
 	opts, err := defaultOptionsFn(level)
 	if err != nil {
 		return service.Options{}, err
 	}
+	home, err := relayHome(opts.EUID)
+	if err != nil {
+		return service.Options{}, err
+	}
 	opts.Kind = service.KindRelay
+	opts.Relay = bindRelayHooks(opts.Relay, home)
 	opts.Ready = service.RelayReady(opts)
 	return opts, nil
 }

@@ -919,6 +919,66 @@ func TestServiceInstallRelaySelectsTheKindAndLevel(t *testing.T) {
 	}
 }
 
+// TestRelayServiceOptionsFailWithoutAHomeDirectory checks that the relay
+// options report a home directory they cannot resolve instead of building the
+// user-level paths from an empty or relative one.
+func TestRelayServiceOptionsFailWithoutAHomeDirectory(t *testing.T) {
+	cases := []struct {
+		name string
+		home string
+	}{
+		{"empty", ""},
+		{"relative", "relative/home"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", tc.home)
+			setServiceSeams(t,
+				func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level, EUID: 1000}, nil
+				},
+				nil,
+				nil,
+			)
+
+			_, err := relayServiceOptions(service.LevelUser)
+			if err == nil || !strings.Contains(err.Error(), "cannot determine the home directory") {
+				t.Fatalf("relayServiceOptions = %v, want an error naming the home directory", err)
+			}
+		})
+	}
+}
+
+// TestServiceInstallRelayFailsWithoutAHomeDirectory checks that install --relay
+// exits 1 without calling the installation when the relay options cannot
+// resolve the home directory.
+func TestServiceInstallRelayFailsWithoutAHomeDirectory(t *testing.T) {
+	t.Setenv("HOME", "")
+	installCalls := 0
+	setServiceSeams(t,
+		func(level service.Level) (service.Options, error) {
+			return service.Options{Level: level, EUID: 1000}, nil
+		},
+		func(service.Options) (service.Result, error) {
+			installCalls++
+			return service.Result{}, nil
+		},
+		nil,
+	)
+
+	a, _, stderr, stub := newDispatchApp("dev")
+	stub.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"service", "install", "--relay"}); got != exitFailure {
+		t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitFailure, stderr.String())
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times, want 0", installCalls)
+	}
+	if !strings.Contains(stderr.String(), "cannot determine the home directory") {
+		t.Errorf("stderr = %q, want it to name the home directory", stderr.String())
+	}
+}
+
 // TestServiceInstallRelayPrintsTheSummary checks the relay summary for each
 // installation form.
 func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
