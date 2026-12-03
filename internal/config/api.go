@@ -85,8 +85,32 @@ type AdvertisedAddr struct {
 	Addr string
 }
 
-// AdvertisedKindDirect is the only address kind this version produces.
-const AdvertisedKindDirect = "direct"
+// The advertised address kinds, and the cap on the relay items of an
+// advertised address list.
+const (
+	// AdvertisedKindDirect is the direct address kind.
+	AdvertisedKindDirect = "direct"
+	// AdvertisedKindRelay is the relay address kind.
+	AdvertisedKindRelay = "relay"
+	// MaxRelayAdvertised is the cap on the relay items of any advertised address
+	// list.
+	MaxRelayAdvertised = 4
+)
+
+// RelayEntry is one configured relay; Address is canonical and Fingerprint is
+// lowercase or empty.
+type RelayEntry struct {
+	// Name is the entry's name in the configuration file.
+	Name string
+	// Address is the relay's canonical host:port.
+	Address string
+	// APIKey is the relay API key.
+	APIKey string
+	// Fingerprint is the relay's certificate fingerprint, empty when unset.
+	Fingerprint string
+	// Register reports whether this Broker advertises the relay.
+	Register bool
+}
 
 // PeerRef identifies a peer Broker.
 type PeerRef struct {
