@@ -32,3 +32,13 @@ func init() {
 		homeDirSource = func() (string, error) { return home, nil }
 	}
 }
+
+// SetHomeDirSourceForTest replaces the home directory source for a test and
+// returns a function that restores the previous source. It exists only under
+// the peers_testenv tag, so tests outside this package can state the account
+// database's answer while a release build keeps reading it.
+func SetHomeDirSourceForTest(src func() (string, error)) (restore func()) {
+	old := homeDirSource
+	homeDirSource = src
+	return func() { homeDirSource = old }
+}

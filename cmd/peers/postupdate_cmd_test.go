@@ -116,15 +116,19 @@ func TestPostUpdateCmdSystemNeedsNoHome(t *testing.T) {
 	}
 }
 
-// TestPostUpdateCmdUserNeedsHome checks that the user installation without a
+// TestPostUpdateCmdUserNeedsHome checks that a user options build without a
 // home reports the failure instead of rewriting.
 func TestPostUpdateCmdUserNeedsHome(t *testing.T) {
-	t.Setenv("HOME", "")
 	var called bool
-	setPostUpdateSeams(t, nil, func(service.Options) error {
-		called = true
-		return nil
-	})
+	setPostUpdateSeams(t,
+		func(bool) (service.Options, error) {
+			return service.Options{}, errors.New("cannot locate the home directory: no home directory")
+		},
+		func(service.Options) error {
+			called = true
+			return nil
+		},
+	)
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	if code := a.run(context.Background(), []string{"internal", "post-update", "--level", "user"}); code != exitFailure {

@@ -106,6 +106,13 @@ func accountHomeDir() (string, error) {
 // homeDirSource is the seam the peers_testenv build replaces; production code never replaces it.
 var homeDirSource = accountHomeDir
 
+// HomeDir returns the calling process's account's home directory as the user
+// form of the configuration finds it: the account database entry of the real
+// uid, else $HOME; it does not depend on Load.
+func HomeDir() (string, error) {
+	return homeDirSource()
+}
+
 func runningAccountName() (string, error) {
 	u, err := lookupAccount(uint32(os.Geteuid()))
 	if err != nil {

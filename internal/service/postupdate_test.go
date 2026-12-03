@@ -722,7 +722,7 @@ func TestPostUpdateLinuxReportsAReloadFailure(t *testing.T) {
 }
 
 // TestPostUpdateOptionsSystemNeedsNoHome checks that the system installation
-// reads no home directory while the user installation requires one.
+// reads no home directory.
 func TestPostUpdateOptionsSystemNeedsNoHome(t *testing.T) {
 	t.Setenv("HOME", "")
 	opts, err := PostUpdateOptions(true)
@@ -740,10 +740,6 @@ func TestPostUpdateOptionsSystemNeedsNoHome(t *testing.T) {
 	}
 	if opts.Run == nil {
 		t.Error("Run is nil, so the rewrite could not reload the unit database")
-	}
-
-	if _, err := PostUpdateOptions(false); err == nil {
-		t.Fatal("PostUpdateOptions(false) succeeded without a home directory")
 	}
 }
 

@@ -22,10 +22,13 @@ import (
 // fields and callbacks Install needs from the running process: the executable
 // path, the account directories, and the command, owner, and socket helpers.
 func TestDefaultOptionsFromTheRunningProcess(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "/xdg-default-options")
 
+	home, err := config.HomeDir()
+	if err != nil {
+		t.Fatalf("config.HomeDir: %v", err)
+	}
 	opts, err := DefaultOptions(LevelUser)
 	if err != nil {
 		t.Fatalf("DefaultOptions: %v", err)
@@ -101,15 +104,6 @@ func TestDefaultOptionsFromTheRunningProcess(t *testing.T) {
 	}
 	if pid, answering := opts.Probe(socktest.Path(t, "absent.sock")); answering || pid != 0 {
 		t.Errorf("Probe(absent socket) = %d, %v, want 0, false", pid, answering)
-	}
-}
-
-// TestDefaultOptionsWithoutHome checks that an account whose home cannot be
-// located is reported instead of installing with an empty home directory.
-func TestDefaultOptionsWithoutHome(t *testing.T) {
-	t.Setenv("HOME", "")
-	if _, err := DefaultOptions(LevelUser); err == nil || !strings.Contains(err.Error(), "cannot locate the home directory") {
-		t.Fatalf("DefaultOptions error = %v, want the home directory failure", err)
 	}
 }
 

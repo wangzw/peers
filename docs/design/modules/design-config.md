@@ -46,9 +46,14 @@ func Paths() PathSet                     // runtime directory, configuration fil
 func AccountLock() string                // the account lock path; does not depend on Load
 
 // ChatDir returns the calling process's account's chat session directory,
-// <home>/.peers/chat, with the home directory found as for the user form. It does
+// <home>/.peers/chat, with the home directory found as HomeDir gives it. It does
 // not depend on Load or on whether the account has a user-level installation.
 func ChatDir() (string, error)
+
+// HomeDir returns the calling process's account's home directory, the account
+// database entry of the real uid with $HOME as the fallback, found as for the
+// user form; it does not depend on Load.
+func HomeDir() (string, error)
 
 // Template generates the configuration file template by mode: a key with a fixed
 // default is written with its value, a key without one is written as a comment.

@@ -121,7 +121,7 @@ type Result struct {
 
 // DefaultOptions fills Options from the running process.
 func DefaultOptions(level Level) (Options, error) {
-	home, err := os.UserHomeDir()
+	home, err := config.HomeDir()
 	if err != nil {
 		return Options{}, fmt.Errorf("cannot locate the home directory: %w", err)
 	}
@@ -136,7 +136,7 @@ func PostUpdateOptions(system bool) (Options, error) {
 	home := ""
 	if level != LevelSystem {
 		var err error
-		home, err = os.UserHomeDir()
+		home, err = config.HomeDir()
 		if err != nil {
 			return Options{}, fmt.Errorf("cannot locate the home directory: %w", err)
 		}
