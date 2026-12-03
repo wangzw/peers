@@ -1,0 +1,573 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"net"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/test/e2e/harness"
+	"github.com/wangzw/peers/test/e2e/node"
+)
+
+const (
+	rdcRelayName = "readrelay"
+	rdcTopic     = "relay-read-topic"
+	rdcMessage   = "relay-read-body-marker"
+	// rdcRelinkBound covers the dialer's longest reconnect wait, one dial and
+	// handshake through the relay, and the project-wide three-second margin.
+	rdcRelinkBound = harness.FastReconnectMax + harness.FastDialTimeout + 3*time.Second
+	// rdcTamperedWindow spans several reconnect attempts while every one of them
+	// is corrupted.
+	rdcTamperedWindow = 3 * time.Second
+)
+
+// TestRelayCannotRead checks that a relay carrying a pairing and a message
+// exchange cannot read the message body, the agent names, the topic name or the
+// pairing key, while the capture is shown to hold the relayed traffic itself.
+func TestRelayCannotRead(t *testing.T) {
+	t.Parallel()
+
+	c := harness.Up(t, harness.TopoRelay(2, 1))
+	ca := c.CA(t)
+	for _, name := range []string{"hostA", "hostB"} {
+		c.TrustCA(t, name, ca.CertPEM())
+	}
+	relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+	relay.AddUser(t, "ralice")
+	keyA, _ := relay.IssueKey(t, "ralice")
+	relay.AddUser(t, "rbob")
+	keyB, _ := relay.IssueKey(t, "rbob")
+	rdcWaitKeys(t, relay, 2)
+
+	hostA, hostB := c.Node("hostA"), c.Node("hostB")
+	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rdcRelayName, Address: relay.Address(), APIKey: keyA, Register: true},
+	)))
+	rdcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rdcRelayName, Address: relay.Address(), APIKey: keyB, Register: false},
+	)))
+	rdcWaitRegistered(t, relay, 1)
+
+	opA := rdcOperator(t, hostA)
+	defer opA.End(t)
+	opB := rdcOperator(t, hostB)
+	defer opB.End(t)
+
+	capture := c.Capture(t, "relay1", 17444)
+	relayBytes := c.ByteCounter(t, "relay1", "", 17444)
+
+	// Neither Broker may reach the other directly, so the whole exchange is
+	// relayed.
+	undo := c.BlockPair(t, "hostA", "hostB")
+	defer undo()
+	key := rdcCreateKey(t, opA)
+	address := rdcAddressAt(t, key, relay.Address())
+	r := opB.Call(t, "connect_broker", map[string]any{"address": address, "key": key.Key})
+	r.MustOK(t)
+	rdcWaitConnected(t, hostA, "hostB.peer")
+	rdcWaitConnected(t, hostB, "hostA.peer")
+
+	alpha := rdcSession(t, hostA, "rdalpha")
+	defer alpha.End(t)
+	bravo := rdcSession(t, hostB, "rdbravo")
+	defer bravo.End(t)
+	rdcWaitRegisteredSession(t, alpha, "rdalpha")
+	rdcWaitRegisteredSession(t, bravo, "rdbravo")
+	rdcJoinTopic(t, alpha, rdcTopic)
+	rdcJoinTopic(t, bravo, rdcTopic)
+	rdcWaitSharedTopic(t, alpha, "rdbravo", rdcTopic)
+
+	r = alpha.Call(t, "send_message", map[string]any{"to": "rdbravo@hostB.peer", "message": rdcMessage})
+	r.MustOK(t)
+	frame := bravo.WaitFrame(t, harness.EventTimeout)
+	if !strings.Contains(frame.Content, rdcMessage) {
+		t.Fatalf("the delivered content %q does not carry %q", frame.Content, rdcMessage)
+	}
+	if !senderFieldHas(t, frame.FromName, "rdalpha@hostA.peer") {
+		t.Fatalf("the message is signed %q, want rdalpha@hostA.peer and a fingerprint", frame.FromName)
+	}
+
+	if got := relayBytes(); got == 0 {
+		t.Fatal("no bytes reached the relay's port during the pairing and the exchange; the capture proves nothing")
+	}
+	// tcpdump hands packets to the file when its capture block retires, which
+	// happens on its own timer rather than with each packet. Stop only after the
+	// file has grown past the global header, or the last unretired block is lost
+	// when tcpdump exits.
+	harness.Eventually(t, harness.EventTimeout, "the capture to write its packets", func() (bool, string) {
+		text := strings.TrimSpace(c.Root(t, "relay1", "wc", "-c", "/tmp/e2e-capture-17444.pcap"))
+		fields := strings.Fields(text)
+		if len(fields) == 0 {
+			return false, "wc printed nothing"
+		}
+		size, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return false, "wc printed " + text
+		}
+		return size > 24, fmt.Sprintf("%d bytes", size)
+	})
+	pcap := capture()
+	if packets := rdcPcapPackets(t, pcap); packets == 0 {
+		t.Logf("tcpdump log: %q", c.Root(t, "relay1", "cat", "/tmp/e2e-capture-17444.log"))
+		t.Fatalf("the capture holds no packet (%d bytes after decoding stopped at the global header)", len(pcap))
+	}
+	logData := relay.Log(t)
+
+	for _, marker := range []struct{ name, value string }{
+		{"the message body", rdcMessage},
+		{"an agent name", "rdalpha"},
+		{"the other agent name", "rdbravo"},
+		{"the topic name", rdcTopic},
+		{"the pairing key", key.Key},
+	} {
+		if bytes.Contains(pcap, []byte(marker.value)) {
+			t.Fatalf("the relay's capture holds %s %q", marker.name, marker.value)
+		}
+		if bytes.Contains(logData, []byte(marker.value)) {
+			t.Fatalf("the relay's log holds %s %q", marker.name, marker.value)
+		}
+	}
+}
+
+// TestRelayCannotAlter checks that a relay that flips a byte of the stream
+// after joining two Brokers cannot deliver altered content: the tampered
+// re-establishment of an established link never connects, and a pairing through
+// the tampered relay fails with neither side storing the other.
+func TestRelayCannotAlter(t *testing.T) {
+	t.Parallel()
+
+	c := harness.Up(t, harness.TopoRelay(3, 1))
+	ca := c.CA(t)
+	for _, name := range []string{"hostA", "hostB", "hostC"} {
+		c.TrustCA(t, name, ca.CertPEM())
+	}
+	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{c.Addr("relay1", "net"), "relay1"}})
+	if err != nil {
+		t.Fatalf("issuing the faulty relay certificate: %v", err)
+	}
+	faulty := c.StartFaultyRelay(t, "relay1", harness.FaultyRelaySpec{
+		Listen:  ":17444",
+		CertPEM: leaf.CertPEM,
+		KeyPEM:  leaf.KeyPEM,
+	})
+	faultyAddr := net.JoinHostPort(c.Addr("relay1", "net"), "17444")
+	if faulty.Addr() != faultyAddr && faulty.Addr() != "0.0.0.0:17444" && faulty.Addr() != "[::]:17444" {
+		t.Fatalf("the faulty relay listens at %q, want %q", faulty.Addr(), faultyAddr)
+	}
+
+	hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
+	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: "relay-key-a", Register: true},
+	)))
+	rdcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: "relay-key-b", Register: false},
+	)))
+	rdcStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: "relay-key-c", Register: false},
+	)))
+	aFingerprint := rdcIdentityFingerprint(t, hostA)
+	var fp [32]byte
+	copy(fp[:], rdcDecodeFingerprint(t, aFingerprint))
+	aID, err := relayaddr.ID(faultyAddr, fp)
+	if err != nil {
+		t.Fatalf("deriving A's rendezvous id at the faulty relay: %v", err)
+	}
+	rdcWaitFaultyRegistered(t, faulty, aID)
+
+	opA := rdcOperator(t, hostA)
+	defer opA.End(t)
+	opB := rdcOperator(t, hostB)
+	defer opB.End(t)
+	opC := rdcOperator(t, hostC)
+	defer opC.End(t)
+
+	undo := c.BlockPair(t, "hostA", "hostB")
+	defer undo()
+	key := rdcCreateKey(t, opA)
+	address := rdcAddressAt(t, key, faultyAddr)
+	r := opB.Call(t, "connect_broker", map[string]any{"address": address, "key": key.Key})
+	r.MustOK(t)
+	rdcWaitConnected(t, hostA, "hostB.peer")
+	rdcWaitConnected(t, hostB, "hostA.peer")
+
+	alpha := rdcSession(t, hostA, "rdalpha")
+	defer alpha.End(t)
+	bravo := rdcSession(t, hostB, "rdbravo")
+	defer bravo.End(t)
+	rdcWaitRegisteredSession(t, alpha, "rdalpha")
+	rdcWaitRegisteredSession(t, bravo, "rdbravo")
+	// Remote agents are visible only through a shared topic, and the roster
+	// crosses the relayed link, so both sides must share one before the link is
+	// disturbed.
+	rdcJoinTopic(t, alpha, rdcTopic)
+	rdcJoinTopic(t, bravo, rdcTopic)
+	rdcWaitSharedTopic(t, alpha, "rdbravo", rdcTopic)
+
+	t.Run("REQ-relay-002 an established link under a tampered relay", func(t *testing.T) {
+		defer faulty.Tamper(t, -1)
+		faulty.Tamper(t, 10)
+
+		dials := rdcDialLegs(t, faulty)
+		conn := rdcOneRelayConn(t, c, "hostB", faultyAddr)
+		c.ResetConn(t, "hostB", conn)
+		harness.Eventually(t, rdcRelinkBound, "the dialer to reach the tampered relay again", func() (bool, string) {
+			return rdcDialLegs(t, faulty) > dials, fmt.Sprintf("%d dial legs", rdcDialLegs(t, faulty))
+		})
+
+		// The corrupted handshake never completes, so the link stays down and no
+		// message can reach either side while the relay alters its bytes.
+		harness.Consistently(t, rdcTamperedWindow, "the tampered re-establishment stays unconnected", func() (bool, string) {
+			if state, ok := rdcPeerConnected(t, hostA, "hostB.peer"); ok {
+				return false, "hostA reports the link connected: " + state
+			}
+			if state, ok := rdcPeerConnected(t, hostB, "hostA.peer"); ok {
+				return false, "hostB reports the link connected: " + state
+			}
+			return true, ""
+		})
+
+		faulty.Tamper(t, -1)
+		harness.Eventually(t, rdcRelinkBound, "the link re-establishes once the relay stops altering bytes", func() (bool, string) {
+			if state, ok := rdcPeerConnected(t, hostA, "hostB.peer"); !ok {
+				return false, "hostA: " + state
+			}
+			if state, ok := rdcPeerConnected(t, hostB, "hostA.peer"); !ok {
+				return false, "hostB: " + state
+			}
+			return true, ""
+		})
+		rdcWaitAgent(t, alpha, "rdbravo", "hostB.peer")
+
+		const intact = "relay-alter-intact-marker"
+		r := alpha.Call(t, "send_message", map[string]any{"to": "rdbravo@hostB.peer", "message": intact})
+		r.MustOK(t)
+		frame := bravo.WaitFrame(t, harness.EventTimeout)
+		if !strings.Contains(frame.Content, intact) {
+			t.Fatalf("the delivered content %q does not carry the intact marker %q", frame.Content, intact)
+		}
+	})
+
+	t.Run("REQ-relay-002 a pairing under a tampered relay", func(t *testing.T) {
+		defer faulty.Tamper(t, -1)
+		faulty.Tamper(t, 10)
+
+		key := rdcCreateKey(t, opA)
+		address := rdcAddressAt(t, key, faultyAddr)
+		r := opC.Call(t, "connect_broker", map[string]any{"address": address, "key": key.Key})
+		if !r.IsError {
+			t.Fatalf("the pairing through the tampered relay succeeded: %s", r.Text)
+		}
+
+		cFingerprint := rdcIdentityFingerprint(t, hostC)
+		if rdcLists(t, hostA, cFingerprint) {
+			t.Fatalf("A lists C after a pairing the relay altered")
+		}
+		if rdcLists(t, hostC, aFingerprint) {
+			t.Fatalf("C lists A after a pairing the relay altered")
+		}
+	})
+}
+
+func rdcStartBroker(t *testing.T, host *harness.Node, config string) {
+	t.Helper()
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	if !start.Running {
+		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
+	}
+}
+
+func rdcOperator(t *testing.T, host *harness.Node) *harness.Session {
+	t.Helper()
+	s := host.StartSession(t, harness.SessionSpec{Name: "operator", StartMCP: true, NoSocketEnv: true})
+	harness.WaitConnected(t, s, harness.EventTimeout)
+	return s
+}
+
+func rdcSession(t *testing.T, host *harness.Node, name string) *harness.Session {
+	t.Helper()
+	return host.StartSession(t, harness.SessionSpec{Name: name, StartMCP: true})
+}
+
+func rdcCreateKey(t *testing.T, session *harness.Session) mcpserver.CreatePairingKeyOut {
+	t.Helper()
+	r := session.Call(t, "create_pairing_key", nil)
+	r.MustOK(t)
+	out, err := harness.Decode[mcpserver.CreatePairingKeyOut](string(r.Structured))
+	if err != nil {
+		t.Fatalf("decoding create_pairing_key: %v", err)
+	}
+	return out
+}
+
+func rdcAddressAt(t *testing.T, key mcpserver.CreatePairingKeyOut, relayAddr string) string {
+	t.Helper()
+	want := "relay://" + relayAddr + "/"
+	for _, address := range key.Addresses {
+		if strings.Contains(address, want) {
+			return address
+		}
+	}
+	t.Fatalf("the pairing key shows no address at %s: %v", relayAddr, key.Addresses)
+	return ""
+}
+
+func rdcWaitKeys(t *testing.T, relay *harness.RelayNode, want int) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the relay adopts its issued keys", func() (bool, string) {
+		status, ok := relay.Status(t)
+		if !ok {
+			return false, "no status record"
+		}
+		return status.Keys >= want, fmt.Sprintf("%d keys", status.Keys)
+	})
+}
+
+func rdcWaitRegistered(t *testing.T, relay *harness.RelayNode, want int) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the Broker registers at the relay", func() (bool, string) {
+		status, ok := relay.Status(t)
+		if !ok {
+			return false, "no status record"
+		}
+		return status.Registrations >= want, fmt.Sprintf("%d registrations", status.Registrations)
+	})
+}
+
+func rdcWaitFaultyRegistered(t *testing.T, faulty *harness.FaultyRelay, id string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the Broker registers at the faulty relay", func() (bool, string) {
+		return faulty.Registered(t, id), "not registered"
+	})
+}
+
+func rdcWaitConnected(t *testing.T, host *harness.Node, alias string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the link to "+alias+" is connected", func() (bool, string) {
+		state, ok := rdcPeerConnected(t, host, alias)
+		return ok, state
+	})
+}
+
+func rdcPeerConnected(t *testing.T, host *harness.Node, alias string) (string, bool) {
+	t.Helper()
+	resp, detail := host.Oracle().ListBrokers(t)
+	if detail != nil {
+		return detail.GetMessage(), false
+	}
+	for _, broker := range resp.GetBrokers() {
+		if broker.GetAlias() != alias {
+			continue
+		}
+		if broker.GetStatus() != localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
+			return "status is not CONNECTED", false
+		}
+		return "", true
+	}
+	return "the peer is not listed", false
+}
+
+func rdcWaitRegisteredSession(t *testing.T, session *harness.Session, name string) {
+	t.Helper()
+	harness.WaitRegistered(t, session, harness.ListAgentsWaitBound)
+	out := rdcListAgents(t, session)
+	if !strings.HasPrefix(out.Self, name+"@") {
+		t.Fatalf("the session's own address is %q, want %s@…", out.Self, name)
+	}
+}
+
+func rdcJoinTopic(t *testing.T, session *harness.Session, topic string) {
+	t.Helper()
+	harness.EventuallyPoll(t, harness.TopicCallWaitBound, "joining the topic "+topic, func(deadline time.Time) (bool, string) {
+		r, err := session.PollCallWithin(t, deadline, harness.TopicCallPollBound, "join_topic", map[string]any{"name": topic})
+		if err != nil {
+			return false, err.Error()
+		}
+		if r.IsError {
+			return false, r.Text
+		}
+		return true, ""
+	})
+}
+
+// rdcWaitAgent waits until the session sees the agent at name@alias.
+func rdcWaitAgent(t *testing.T, session *harness.Session, name, alias string) {
+	t.Helper()
+	want := name + "@" + alias
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the agent "+want+" is listed", func(deadline time.Time) (bool, string) {
+		out, state := rdcListAgentsPoll(t, deadline, session)
+		if state != "" {
+			return false, state
+		}
+		for _, agent := range out.Agents {
+			if agent.Address == want {
+				return true, ""
+			}
+		}
+		return false, "the agent is not listed"
+	})
+}
+
+func rdcWaitSharedTopic(t *testing.T, session *harness.Session, peerName, topic string) {
+	t.Helper()
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the peer shares the topic "+topic, func(deadline time.Time) (bool, string) {
+		out, state := rdcListAgentsPoll(t, deadline, session)
+		if state != "" {
+			return false, state
+		}
+		for _, agent := range out.Agents {
+			name, _ := rdcSplitAddress(agent.Address)
+			if name != peerName {
+				continue
+			}
+			for _, shared := range agent.SharedTopics {
+				if shared == topic {
+					return true, ""
+				}
+			}
+			return false, fmt.Sprintf("shared topics are %v", agent.SharedTopics)
+		}
+		return false, "the peer is not listed"
+	})
+}
+
+func rdcListAgents(t *testing.T, session *harness.Session) mcpserver.ListAgentsOut {
+	t.Helper()
+	r := session.Call(t, "list_agents", nil)
+	r.MustOK(t)
+	out, err := harness.Decode[mcpserver.ListAgentsOut](string(r.Structured))
+	if err != nil {
+		t.Fatalf("decoding list_agents: %v", err)
+	}
+	return out
+}
+
+func rdcListAgentsPoll(t *testing.T, deadline time.Time, session *harness.Session) (mcpserver.ListAgentsOut, string) {
+	t.Helper()
+	r, err := session.PollCall(t, deadline, "list_agents", nil)
+	if err != nil {
+		return mcpserver.ListAgentsOut{}, err.Error()
+	}
+	if r.IsError {
+		return mcpserver.ListAgentsOut{}, r.Text
+	}
+	out, err := harness.Decode[mcpserver.ListAgentsOut](string(r.Structured))
+	if err != nil {
+		return mcpserver.ListAgentsOut{}, "decoding list_agents: " + err.Error()
+	}
+	return out, ""
+}
+
+func rdcSplitAddress(address string) (name, alias string) {
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		return address, ""
+	}
+	return address[:at], address[at+1:]
+}
+
+// rdcOneRelayConn returns the one established connection from host to addr.
+func rdcOneRelayConn(t *testing.T, c *harness.Cluster, host, addr string) harness.TCPConn {
+	t.Helper()
+	var conn harness.TCPConn
+	harness.Eventually(t, harness.EventTimeout, "exactly one connection from "+host+" to the relay", func() (bool, string) {
+		conns := c.Conns(t, host, addr)
+		if len(conns) != 1 {
+			return false, fmt.Sprintf("%d established connections", len(conns))
+		}
+		conn = conns[0]
+		return true, ""
+	})
+	return conn
+}
+
+func rdcDialLegs(t *testing.T, faulty *harness.FaultyRelay) int {
+	t.Helper()
+	count := 0
+	for _, leg := range faulty.Legs(t) {
+		if leg.Kind == "dial" {
+			count++
+		}
+	}
+	return count
+}
+
+// rdcPcapPackets counts the packet records in a pcap file.
+func rdcPcapPackets(t *testing.T, data []byte) int {
+	t.Helper()
+	if len(data) < 24 {
+		return 0
+	}
+	var order binary.ByteOrder
+	switch {
+	case bytes.Equal(data[:4], []byte{0xa1, 0xb2, 0xc3, 0xd4}), bytes.Equal(data[:4], []byte{0xa1, 0xb2, 0x3c, 0x4d}):
+		order = binary.BigEndian
+	case bytes.Equal(data[:4], []byte{0xd4, 0xc3, 0xb2, 0xa1}), bytes.Equal(data[:4], []byte{0x4d, 0x3c, 0xb2, 0xa1}):
+		order = binary.LittleEndian
+	default:
+		t.Fatalf("the capture starts with %x, not a pcap magic", data[:4])
+	}
+	offset, packets := 24, 0
+	for offset+16 <= len(data) {
+		length := int(order.Uint32(data[offset+8:]))
+		offset += 16 + length
+		if offset > len(data) {
+			break
+		}
+		packets++
+	}
+	return packets
+}
+
+func rdcIdentityFingerprint(t *testing.T, host *harness.Node) string {
+	t.Helper()
+	path := filepath.Join(host.AccountHome(), ".peers", "identity.crt")
+	data := host.ReadFile(t, path)
+	block, _ := pem.Decode(data)
+	if block == nil {
+		t.Fatalf("%s is not a PEM certificate", path)
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parsing %s: %v", path, err)
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
+}
+
+func rdcDecodeFingerprint(t *testing.T, text string) []byte {
+	t.Helper()
+	out, err := hex.DecodeString(text)
+	if err != nil || len(out) != 32 {
+		t.Fatalf("fingerprint %q is not 32 bytes of hex: %v", text, err)
+	}
+	return out
+}
+
+func rdcLists(t *testing.T, host *harness.Node, fingerprint string) bool {
+	t.Helper()
+	resp, detail := host.Oracle().ListBrokers(t)
+	if detail != nil {
+		t.Fatalf("listing Brokers: %s", detail.GetMessage())
+	}
+	for _, broker := range resp.GetBrokers() {
+		if hex.EncodeToString(broker.GetFingerprint()) == fingerprint {
+			return true
+		}
+	}
+	return false
+}

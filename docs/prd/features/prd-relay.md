@@ -41,16 +41,16 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 A relay MUST NOT be able to read the content of a relayed link.
 
 - **Acceptance**: Two Brokers pair through a relay, and agents on them exchange a message. Capture everything the relay receives and sends, and read the relay's log: no plaintext of the message body, agent names, topic names or the [pairing key](../../glossary.md) appears in either.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_confidentiality_test.go` `TestRelayCannotRead`
 
 ### REQ-relay-002
 
 A relay that alters the bytes of a relayed link MUST NOT cause either Broker to accept altered content.
 
 - **Acceptance**: A test relay changes bytes of the stream after it has joined two Brokers. No altered message is delivered to an agent on either side. A pairing attempted through the same test relay fails, and neither side stores the other's identity.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_confidentiality_test.go` `TestRelayCannotAlter`
 
 ### REQ-relay-003
 
