@@ -64,7 +64,7 @@ Give the key and address to the other side over a separate channel. The address 
 
 ## Administer a system Broker without root
 
-A system install creates the `peers` group and makes the group the owner of the configuration file. The install script asks whether to add the installing account to the group, or pass `--join-admin-group` to add it without asking; log in again or run `newgrp peers` afterwards. Members of the group can create pairing keys, change the configuration and pair with another Broker without `sudo` when their account runs no user Broker; an account that also runs a user Broker uses `sudo` so the command reaches the system Broker. Group members can do only what editing the configuration file by hand allows. Installing and uninstalling the service still need root; updating it does not, because the Broker installs the release itself.
+A system install creates the `peers` group and makes the group the owner of the configuration file. The install script asks whether to add the installing account to the group, or pass `--join-admin-group` to add it without asking; log in again or run `newgrp peers` afterwards. Members of the group can create pairing keys, change the configuration and pair with another Broker without `sudo` when their account runs no user Broker; an account that also runs a user Broker uses `sudo` so the command reaches the system Broker. Group members can do only what editing the configuration file by hand allows. Installing, uninstalling and updating the service all need root.
 
 For an existing installation, make the group the owner of the configuration file with `chgrp peers /etc/peers/config.yaml` and `chmod 0660 /etc/peers/config.yaml` as root. Do not change the file's group when `broker.listen` uses a port below 1024, because such a Broker refuses to start while another account can write the file.
 
@@ -74,13 +74,11 @@ For an existing installation, make the group the owner of the configuration file
 peers update
 ```
 
-The command asks for confirmation, then downloads, checks and installs the latest official release. When it replaces a user binary locally, it leaves the service alone, because the service may have been stopped on purpose, and prints that the new binary takes effect the next time the Broker starts. It checks write permission on the binary's directory first and suggests `sudo` when that permission is missing.
+The command asks for confirmation, then downloads, checks and replaces the binary in its own process. It starts or restarts no service, because the service may have been stopped on purpose, and prints that the new binary takes effect the next time the Broker starts. It checks write permission on the binary's directory first and suggests `sudo` when that permission is missing.
 
-For a system installation, run `peers update` as an account that administers the Broker, without `sudo`, when that account runs no user Broker; the command selects the system Broker. An account that also runs a user Broker uses `sudo peers update`, so root selects the system Broker. The Broker replaces its own binary and the service manager restarts it. The account needs write permission on the Broker's configuration file.
+The system installation is updated as root: run `sudo peers update`. A caller other than root whose binary is the one the system-level service definition starts is refused with `the system-level installation is updated as root; run sudo peers update`, before the question and before anything is downloaded.
 
-A session can also start the upgrade with the `update_broker` tool. Claude Code asks for confirmation before the call runs, and that confirmation is the last manual check before the upgrade.
-
-When the update runs through the Broker, the Broker restarts and open sessions reconnect to it automatically. The MCP server inside an already open session keeps running the old binary until you reconnect it with `/mcp` or restart the session. A local replacement does not start or restart anything; the new binary takes effect the next time the Broker starts.
+A running Broker keeps the old version until it restarts. The MCP server inside an already open session keeps running the old binary until you reconnect it with `/mcp` or restart the session. A local replacement starts no service; the new binary takes effect the next time the Broker starts.
 
 ## Uninstall
 

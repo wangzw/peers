@@ -102,7 +102,7 @@ Or run this on the other host:
 
 ## Broker 管理命令
 
-`config` 与 `broker` 两组命令以及 `key create` 连接正在运行的 Broker，不会启动 Broker。它们按执行命令的操作系统账户选择 Broker，没有按级别指定 Broker 的命令行选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。本账户运行着自己的用户级 Broker、又要管理系统级 Broker 时，必须以 `sudo` 执行命令。`peers update` 遵循同一账户选择规则。与正在运行的 Broker 通信的 `service` 命令，即 `status`、`audit`、`online` 与 `offline`，同样按账户选择，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
+`config` 与 `broker` 两组命令以及 `key create` 连接正在运行的 Broker，不会启动 Broker。它们按执行命令的操作系统账户选择 Broker，没有按级别指定 Broker 的命令行选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。本账户运行着自己的用户级 Broker、又要管理系统级 Broker 时，必须以 `sudo` 执行命令。与正在运行的 Broker 通信的 `service` 命令，即 `status`、`audit`、`online` 与 `offline`，同样按账户选择，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
 
 改变 Broker 状态的命令，即 `config set`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在输出行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。
 
@@ -320,30 +320,14 @@ peers service audit [flags]
 peers update [flags]
 ```
 
-安装最新的正式发布版本：要么请选中的 Broker 自己更新，要么在本地替换二进制。
+在本进程内替换二进制来安装最新的正式发布版本，没有 Broker 或会话参与更新。
 
 命令只安装比当前版本更新的正式发布版本：草稿与预发布一律忽略，不能指定版本，也不会降级。要安装指定版本，可以给安装脚本加上 `--version`；见[用一条命令安装]({{< relref "install.md" >}}#用一条命令安装)。
 
 - `--yes`（`-y`）跳过确认问题。不给时，命令询问 `peers <installed> is installed. Update to the latest release? [y/N]`（`<installed>` 是已安装版本），输入 `y` 或 `yes`（不区分大小写）即确认。标准输入不是终端时，没有 `--yes` 命令就失败，以退出码 1 结束。用户回答 `n` 时，命令输出 `Update canceled; nothing was changed.`，以退出码 0 结束。
 - 用法错误以退出码 2 结束，其余失败以退出码 1 结束。更新成功、已是最新与取消更新都以退出码 0 结束。
 
-命令先检查本二进制是不是正式发布版本，未给 `--yes` 时再请求确认，之后才选择 Broker。只有没有 Broker 在运行，或者选中的用户级 Broker 不在服务管理器下运行时，命令才在本地替换二进制；系统级 Broker 不在服务管理器下运行时，命令报错。
-
-### 由 Broker 执行
-
-命令选中正在运行的 Broker 时，由它自己安装更新。系统级 Broker 管理组的成员不用 `sudo` 就能更新它；本账户运行着自己的用户级 Broker 时，用 `sudo peers update` 作用于系统级 Broker。
-
-1. 把请求发给选中的 Broker。Broker 按对配置文件的写权限判定权限，命令不先行检查。权限被拒时，Broker 的错误写到标准错误，命令以退出码 1 结束，没有发出任何下载请求。
-2. 已经是最新版本时，命令输出 `peers <installed> is up to date`，以退出码 0 结束。
-3. Broker 下载本平台与架构的发布包和 `checksums.txt`，核对发布包的 SHA-256，取出其中名为 `peers` 的普通文件，并运行新二进制的 `--version`，确认它报告的版本符合预期。然后它替换自己的二进制；符号链接仍指向更新后的文件。
-4. Broker 先应答再重启。命令输出 `The Broker is restarting with version <latest>.`，并等到重启后的 Broker 报告该版本，因为只有新进程在运行，更新才算完成。成功时输出 `The Broker is running peers <latest>.`，随后输出会话提示。重启后的 Broker 未及时报告新版本时，命令失败，并给出该级别服务日志的位置。
-5. 会话提示为 `Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.`
-
-在终端里启动、而不是由服务管理器启动的用户级 Broker 不能替换并重启自己，会把命令交给下面的本地替换。
-
-### 本地替换二进制
-
-没有正在运行的 Broker，或上面的用户级 Broker 无法自我更新时，命令在本地替换二进制：
+命令先检查本二进制是不是正式发布版本。随后，调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行；未给 `--yes` 时再请求确认。这些都通过之后才查询最新发布版本。
 
 1. 定位正在运行的可执行文件，并解析符号链接。只替换它们指向的文件。
 2. 检查能否写入目标所在的目录，这一步先于任何下载。没有写权限时输出 `cannot write to <dir>: ...`，随后输出 `run "sudo peers update" to update a system installation`，以退出码 1 结束。
@@ -352,18 +336,7 @@ peers update [flags]
 5. 在目标所在的目录写入新二进制，把属主与权限改成与原文件相同，再改名到目标路径。旧版本不保留。
 6. 不启动也不重启任何服务，因为服务可能是有意停掉的。它输出 `The new binary takes effect the next time the Broker starts.`。
 
-更新成功的输出是下面两种之一。只有发布填了地址时才出现 `Release:` 一行。
-
-由 Broker 执行：
-
-```text
-peers <installed> is installed. Update to the latest release? [y/N] y
-The Broker is restarting with version <latest>.
-The Broker is running peers <latest>.
-Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.
-```
-
-本地替换：
+更新成功的输出如下。只有发布填了地址时才出现 `Release:` 一行。
 
 ```text
 peers <installed> is installed. Update to the latest release? [y/N] y
@@ -375,15 +348,11 @@ The new binary takes effect the next time the Broker starts.
 失败信息写到标准错误，前缀为 `peers update: `，包括：
 
 - `version "dev" is not a release build; only release builds can update themselves`
+- `the system-level installation is updated as root; run sudo peers update`
 - `cannot write to <dir>: ...`，随后是 `run "sudo peers update" to update a system installation`
 - `standard input is not a terminal; pass --yes to proceed without asking`
 - `checksum mismatch for <archive>`
 - `downloaded binary reported "<x>", want "peers <latest>"`
-- `the Broker did not report version <latest> within <duration>; check the service log: <command or path>`；最后一次查询出错时，原因放在括号里跟在时长后面：`within <duration> (last error: <error>)`
-- `the Broker is not running under a service manager, so it cannot restart itself with the new binary; install it as a service and run the update against that service (for example, "peers service install" or "sudo peers service install --system")`
-- `another update is already in progress`
-
-经 Broker 更新时，校验和不符、版本不符这类报错出现在 `installing <latest> failed: ` 之后，查询最新发布版本失败出现在 `looking up the latest release failed: ` 之后。
 
 ## peers uninstall
 

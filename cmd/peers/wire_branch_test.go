@@ -2,27 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
-
-// TestRealDepsApplyUpdateWithoutABroker checks that applyUpdateViaBroker
-// returns errNoRunningBroker when no Broker can be selected.
-func TestRealDepsApplyUpdateWithoutABroker(t *testing.T) {
-	previous := findBroker
-	findBroker = func(context.Context) (string, termcmd.Dialer, error) {
-		return "", nil, errors.New("no Broker is running")
-	}
-	t.Cleanup(func() { findBroker = previous })
-
-	d := realDeps("v")
-	if _, err := d.applyUpdateViaBroker(context.Background()); !errors.Is(err, errNoRunningBroker) {
-		t.Fatalf("applyUpdateViaBroker = %v, want errNoRunningBroker", err)
-	}
-}
 
 // TestRealDepsPeerNames checks that the completion dep returns the paired
 // Broker's alias through PeerNames.

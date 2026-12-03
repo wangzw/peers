@@ -64,12 +64,6 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.updateApply == nil {
 		t.Error("updateApply is nil")
 	}
-	if d.applyUpdateViaBroker == nil {
-		t.Error("applyUpdateViaBroker is nil")
-	}
-	if d.brokerUpdateStatus == nil {
-		t.Error("brokerUpdateStatus is nil")
-	}
 }
 
 // TestClassifyBrokerErr checks that each Broker sentinel maps to its startup

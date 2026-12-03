@@ -86,28 +86,12 @@ type deps struct {
 	runPeerDisconnect   func(ctx context.Context, broker string, stdout io.Writer) error
 	peerNames           func(ctx context.Context) ([]string, error)
 
-	updateAPIBase        func() string
-	updateLatest         func(ctx context.Context, client *http.Client, api string) (update.Release, error)
-	updateNewer          func(current, candidate string) bool
-	updateApply          func(ctx context.Context, o update.ApplyOptions) error
-	applyUpdateViaBroker func(ctx context.Context) (brokerUpdateResult, error)
-	brokerUpdateStatus   func(ctx context.Context) (brokerUpdateStatus, error)
-	// restartService is never called: the delegated route leaves restarting to the
-	// service manager, and a local replacement must not touch an installed
-	// service that may have been stopped on purpose. It exists so a test records
-	// an attempt.
+	updateAPIBase func() string
+	updateLatest  func(ctx context.Context, client *http.Client, api string) (update.Release, error)
+	updateNewer   func(current, candidate string) bool
+	updateApply   func(ctx context.Context, o update.ApplyOptions) error
+	// restartService is never called: a local replacement must not touch an
+	// installed service that may have been stopped on purpose. It exists so a
+	// test records an attempt.
 	restartService func(ctx context.Context) error
-}
-
-type brokerUpdateResult struct {
-	FromVersion string
-	ToVersion   string
-	Restarting  bool
-	// UserLevel reports whether the answering Broker is this account's user
-	// Broker; a timeout names that Broker's log.
-	UserLevel bool
-}
-
-type brokerUpdateStatus struct {
-	CurrentVersion string
 }

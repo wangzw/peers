@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/wangzw/peers/internal/update"
 )
@@ -16,9 +15,8 @@ import (
 func TestUpdateLocalReportsUpToDate(t *testing.T) {
 	newUpdateTestEnv(t)
 	stub := &stubDeps{
-		brokerUpdateErr: userLevelRefusal,
-		latestRelease:   update.Release{Version: "0.1.1"},
-		newerResult:     false,
+		latestRelease: update.Release{Version: "0.1.1"},
+		newerResult:   false,
 	}
 	a, stdout, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
@@ -42,7 +40,7 @@ func TestUpdateLocalReportsUpToDate(t *testing.T) {
 func TestUpdateLocalExecutableFailure(t *testing.T) {
 	newUpdateTestEnv(t)
 	updateExecutable = func() (string, error) { return "", errors.New("no executable") }
-	stub := &stubDeps{brokerUpdateErr: userLevelRefusal}
+	stub := &stubDeps{}
 	a, _, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
 
@@ -63,7 +61,7 @@ func TestUpdateLocalExecutableFailure(t *testing.T) {
 func TestUpdateLocalResolveFailure(t *testing.T) {
 	newUpdateTestEnv(t)
 	updateEvalSymlinks = func(string) (string, error) { return "", errors.New("broken link") }
-	stub := &stubDeps{brokerUpdateErr: userLevelRefusal}
+	stub := &stubDeps{}
 	a, _, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
 
@@ -83,8 +81,7 @@ func TestUpdateLocalResolveFailure(t *testing.T) {
 func TestUpdateLocalLatestFailure(t *testing.T) {
 	newUpdateTestEnv(t)
 	stub := &stubDeps{
-		brokerUpdateErr: userLevelRefusal,
-		latestErr:       errors.New("the release endpoint is unavailable"),
+		latestErr: errors.New("the release endpoint is unavailable"),
 	}
 	a, _, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
@@ -97,51 +94,6 @@ func TestUpdateLocalLatestFailure(t *testing.T) {
 	}
 	if len(stub.applyCalls) != 0 {
 		t.Errorf("apply calls = %d, want none after a failed lookup", len(stub.applyCalls))
-	}
-}
-
-// TestUpdateRestartTimeoutReportsTheLastError reports the timeout with the last
-// polling error.
-func TestUpdateRestartTimeoutReportsTheLastError(t *testing.T) {
-	newUpdateTestEnv(t)
-	updateRestartWait = 0
-	stub := &stubDeps{
-		brokerUpdate:    brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2", Restarting: true},
-		brokerStatusErr: errors.New("connection refused"),
-	}
-	a, _, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
-		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
-	}
-	errOut := stderr.String()
-	if !strings.Contains(errOut, "did not report version 0.1.2") {
-		t.Errorf("stderr = %q, want the timeout version", errOut)
-	}
-	if want := "(last error: connection refused)"; !strings.Contains(errOut, want) {
-		t.Errorf("stderr = %q, want the last poll error %q", errOut, want)
-	}
-}
-
-// TestUpdateRestartStopsWhenTheContextIsCancelled returns the cancellation after
-// one status poll.
-func TestUpdateRestartStopsWhenTheContextIsCancelled(t *testing.T) {
-	newUpdateTestEnv(t)
-	updateRestartWait = time.Hour
-	updateStatusPollDelay = time.Hour
-	stub := &stubDeps{brokerStatus: brokerUpdateStatus{CurrentVersion: "0.1.1"}}
-	a, _, _, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := a.reportBrokerUpdate(ctx, brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2", Restarting: true})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("reportBrokerUpdate = %v, want context.Canceled", err)
-	}
-	if stub.brokerStatusCalls != 1 {
-		t.Errorf("UpdateStatus calls = %d, want 1 before the cancellation", stub.brokerStatusCalls)
 	}
 }
 

@@ -102,14 +102,10 @@ func realDeps(version string) deps {
 			return termcmd.PeerNames(ctx, findBroker)
 		},
 
-		updateAPIBase:      update.APIBase,
-		updateLatest:       update.Latest,
-		updateNewer:        update.Newer,
-		updateApply:        update.Apply,
-		brokerUpdateStatus: fetchBrokerUpdateStatus,
-	}
-	d.applyUpdateViaBroker = func(ctx context.Context) (brokerUpdateResult, error) {
-		return applyUpdateThroughBroker(ctx, d.euid)
+		updateAPIBase: update.APIBase,
+		updateLatest:  update.Latest,
+		updateNewer:   update.Newer,
+		updateApply:   update.Apply,
 	}
 	return d
 }

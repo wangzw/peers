@@ -55,7 +55,7 @@ Without `broker.alias` set, a system Broker reports the first segment of the hos
 
 ## How do I update `peers`?
 
-Run `peers update` in a terminal, or say “Update the Broker.” in a session and approve the call (the model calls `update_broker`). The system installation is updated without `sudo` by a member of the admin group; an account outside the group uses `sudo peers update`, or joins the group first. When the same account also runs a user Broker, `sudo peers update` reaches the system Broker. The update verifies the download and replaces the binary. A Broker that runs as a service is restarted with the new version. A Broker that is not running, or a user Broker that does not run under a service manager, picks up the new version at its next start. Sessions that are already open must reconnect with `/mcp` or be restarted. See [Update `peers`]({{< relref "guides/update.md" >}}).
+Run `peers update` in a terminal. The system installation is updated as root with `sudo peers update`; a caller other than root whose binary is the one the system-level service definition starts is refused. The command verifies the download and replaces the binary in its own process, rewrites the level's service definitions and restarts the services that were running; a stopped service stays stopped and runs the new version at its next start. A failure after the replacement restores the old binary and the saved definitions. Sessions that are already open must reconnect with `/mcp` or be restarted. See [Update `peers`]({{< relref "guides/update.md" >}}).
 
 ## Two paired hosts stopped seeing each other after an update
 

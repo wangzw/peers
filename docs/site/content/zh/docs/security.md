@@ -94,9 +94,9 @@ Broker 还会把所报告每个 Agent 的登记账户名一并交给对端，系
 
 ## 更新检查会访问 GitHub
 
-每个 Broker 在启动后不久检查一次 GitHub 上有没有更新的正式发布版本，此后默认每 24 小时检查一次。`peers update` 选中在服务管理器下运行的 Broker 时，由该 Broker 执行更新，系统级与用户级都是如此。没有正在运行的 Broker，或选中的用户级 Broker 不在服务管理器下运行时，由命令自己执行更新。
+每个 Broker 在启动后不久检查一次 GitHub 上有没有更新的正式发布版本，此后默认每 24 小时检查一次。`peers update` 在自己的进程里替换二进制；Broker 与会话都不执行更新，也不发起更新的任何一步。
 
-检查与下载全程只走 HTTPS。检查只访问 GitHub；下载可能被 GitHub 重定向到它的存储主机，按主机名放行的环境要把两者都放行。检查是向 `https://api.github.com/repos/wangzw/peers/releases/latest` 发出的一个普通 GET 请求，不带额外请求头；仓库名 `wangzw/peers` 写死在二进制里。经 Broker 执行的更新，由 Broker 按自己选定的 tag 取该版本；由命令执行的更新，下载它在确认之后查到的最新发布版本。两种情形都从该版本的发布附件下载地址取得发布包与 `checksums.txt`。这些请求都不携带主机名、账户名、Agent 身份、配对信息或配置内容。
+检查与下载全程只走 HTTPS。检查只访问 GitHub；下载可能被 GitHub 重定向到它的存储主机，按主机名放行的环境要把两者都放行。检查是向 `https://api.github.com/repos/wangzw/peers/releases/latest` 发出的一个普通 GET 请求，不带额外请求头；仓库名 `wangzw/peers` 写死在二进制里。命令下载它在确认之后查到的最新发布版本，从该版本的发布附件下载地址取得发布包与 `checksums.txt`。这些请求都不携带主机名、账户名、Agent 身份、配对信息或配置内容。
 
 检查失败只写一条 Debug 级日志，不影响其他功能；检查结果只保存在内存里，Broker 重启后不再保留。要停止检查，执行：
 
@@ -104,8 +104,8 @@ Broker 还会把所报告每个 Agent 的登记账户名一并交给对端，系
 peers config set update.check false
 ```
 
-设置生效后，`peers service status` 里的 `Update` 一行和会话里的提示会立刻消失。没有外网的主机关掉检查即可；`peers update` 只在你手动执行时才访问网络。下载使用执行下载的进程的代理环境变量；服务要用的变量怎么设置，见[更新 peers]({{< relref "guides/update.md" >}})。
+设置生效后，`peers service status` 里的 `Update` 一行和会话里的提示会立刻消失。没有外网的主机关掉检查即可；`peers update` 只在你手动执行时才访问网络。下载使用命令所在进程的代理环境变量。
 
-更新只在确认之后进行。`peers update` 会先征求确认，你输入 y 或 yes，或者加上 `--yes` 之后才安装。会话可以用 `update_broker` 工具发起同样的升级，Claude Code 默认会在执行前请你确认；不要把 `update_broker` 加入自动批准名单，因为这条确认是升级前的最后一道人工检查。替换之前，发布包会先用 SHA-256 与 `checksums.txt` 比对，解压时只取名为 `peers` 的普通文件，新二进制的 `--version` 必须报告预期的版本。替换之前的任何一步失败，原有的二进制与服务都保持原样。由 Broker 执行更新时，命令不会自己重启服务：它最多等 60 秒，看 Broker 是否报告新版本；超时就给出服务日志的位置。系统级更新需要对 Broker 配置文件的写权限：没有写权限的账户在下载任何内容之前就会被拒绝。没有系统级 Broker 在运行时，命令改为在本地替换二进制，检查的是二进制所在目录的写权限，不是配置文件的写权限。更新过程见[更新 peers]({{< relref "guides/update.md" >}})。
+更新只在确认之后进行。`peers update` 会先征求确认，你输入 y 或 yes，或者加上 `--yes` 之后才安装。替换之前，发布包会先用 SHA-256 与 `checksums.txt` 比对，解压时只取名为 `peers` 的普通文件，新二进制的 `--version` 必须报告预期的版本。替换之前的任何一步失败，原有的二进制保持原样。系统级安装以 root 更新：调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令在提问之前、在任何下载之前就拒绝执行。替换之前，命令会检查二进制所在目录能否接纳新文件。更新过程见[更新 peers]({{< relref "guides/update.md" >}})。
 
-管理组成员可以让以 root 运行的 Broker 安装本项目最新的正式发布版本，可信程度与 root 自己执行更新相同。调用方不能指定来源或版本，也不能降级。发布没有签名，所以更新的安全性依赖到 GitHub 的 HTTPS 与 `checksums.txt`。
+只有 root 更新系统级安装，方式是运行 `sudo peers update`。调用方不能指定来源或版本，也不能降级。发布没有签名，所以更新的安全性依赖到 GitHub 的 HTTPS 与 `checksums.txt`。

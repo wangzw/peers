@@ -55,7 +55,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 怎样更新 peers？
 
-在终端运行 `peers update`，或在会话里说“更新 Broker。”并批准这次调用（模型会调用 `update_broker`）。系统级安装由管理组成员更新，不用 `sudo`；不在组内的账户用 `sudo peers update`，或先加入管理组。同一账户还运行着用户级 Broker 时，用 `sudo peers update` 到达系统级 Broker。更新会校验下载内容，替换二进制。作为服务运行的 Broker 会用新版本重启。没有在运行的 Broker，或者不在服务管理器下运行的用户级 Broker，下次启动时才用上新版本。已经打开的会话要用 `/mcp` 重连或重开。见[更新 peers]({{< relref "guides/update.md" >}})。
+在终端运行 `peers update`。系统级安装以 root 更新，用 `sudo peers update`；调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行。命令校验下载内容，在自己的进程里替换二进制，重写该层级的服务定义，并重启原本在运行的服务；已停止的服务保持停止，下次启动时用上新版本。替换之后的步骤失败时，更新回滚到旧版本。已经打开的会话要用 `/mcp` 重连或重开。见[更新 peers]({{< relref "guides/update.md" >}})。
 
 ## 更新之后两台已配对的主机为什么互相看不见？
 

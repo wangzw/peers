@@ -26,13 +26,11 @@ type stubDeps struct {
 	runStatus         func(ctx context.Context, stdout io.Writer) error
 	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32) error
 
-	updateAPIBase        func() string
-	updateLatest         func(ctx context.Context, client *http.Client, api string) (update.Release, error)
-	updateNewer          func(current, candidate string) bool
-	updateApply          func(ctx context.Context, o update.ApplyOptions) error
-	applyUpdateViaBroker func(ctx context.Context) (brokerUpdateResult, error)
-	brokerUpdateStatus   func(ctx context.Context) (brokerUpdateStatus, error)
-	restartService       func(ctx context.Context) error
+	updateAPIBase  func() string
+	updateLatest   func(ctx context.Context, client *http.Client, api string) (update.Release, error)
+	updateNewer    func(current, candidate string) bool
+	updateApply    func(ctx context.Context, o update.ApplyOptions) error
+	restartService func(ctx context.Context) error
 
 	brokerErr      error
 	classifyResult startFailure
@@ -40,14 +38,10 @@ type stubDeps struct {
 	statusErr      error
 	auditErr       error
 
-	latestRelease   update.Release
-	latestErr       error
-	newerResult     bool
-	applyErr        error
-	brokerUpdate    brokerUpdateResult
-	brokerUpdateErr error
-	brokerStatus    brokerUpdateStatus
-	brokerStatusErr error
+	latestRelease update.Release
+	latestErr     error
+	newerResult   bool
+	applyErr      error
 
 	brokerCalls         []brokerOptions
 	mcpCalls            int
@@ -58,8 +52,6 @@ type stubDeps struct {
 	latestClient        *http.Client
 	newerCalls          [][2]string
 	applyCalls          []update.ApplyOptions
-	brokerApplyCalls    int
-	brokerStatusCalls   int
 	restartServiceCalls int
 }
 
@@ -136,20 +128,6 @@ func (s *stubDeps) deps() deps {
 				return s.updateApply(ctx, o)
 			}
 			return s.applyErr
-		},
-		applyUpdateViaBroker: func(ctx context.Context) (brokerUpdateResult, error) {
-			s.brokerApplyCalls++
-			if s.applyUpdateViaBroker != nil {
-				return s.applyUpdateViaBroker(ctx)
-			}
-			return s.brokerUpdate, s.brokerUpdateErr
-		},
-		brokerUpdateStatus: func(ctx context.Context) (brokerUpdateStatus, error) {
-			s.brokerStatusCalls++
-			if s.brokerUpdateStatus != nil {
-				return s.brokerUpdateStatus(ctx)
-			}
-			return s.brokerStatus, s.brokerStatusErr
 		},
 		restartService: func(ctx context.Context) error {
 			s.restartServiceCalls++

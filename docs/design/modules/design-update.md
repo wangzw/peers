@@ -285,7 +285,7 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/updatehint.go` `hintText` |
 | Question and `--yes` | Implemented | `cmd/peers/update_cmd.go` `updateCmd` |
 | Write permission check before any download | Implemented | `cmd/peers/update_cmd.go` `checkTargetDirWritable` |
-| Root required for the system level | Not implemented | — |
+| Root required for the system level | Partially implemented | `cmd/peers/update_cmd.go` `refuseNonRootSystemInstallation` |
 | Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Not implemented | — |
 | Rollback of binary and definitions after any later failure | Partially implemented | `internal/update/postupdate.go` `rollBackInstall` |
 | Rollback failure report, signals, update lock | Not implemented | — |

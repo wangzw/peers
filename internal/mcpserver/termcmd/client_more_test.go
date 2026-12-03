@@ -25,8 +25,6 @@ type stubLocalClient struct {
 	auditErr  error
 	list      *localpb.ListBrokersResponse
 	listErr   error
-	update    *localpb.UpdateStatusResponse
-	updateErr error
 }
 
 func (c *stubLocalClient) Hello(context.Context, *localpb.HelloRequest, ...grpc.CallOption) (*localpb.HelloResponse, error) {
@@ -43,10 +41,6 @@ func (c *stubLocalClient) Audit(context.Context, *localpb.AuditRequest, ...grpc.
 
 func (c *stubLocalClient) ListBrokers(context.Context, *localpb.ListBrokersRequest, ...grpc.CallOption) (*localpb.ListBrokersResponse, error) {
 	return c.list, c.listErr
-}
-
-func (c *stubLocalClient) UpdateStatus(context.Context, *localpb.UpdateStatusRequest, ...grpc.CallOption) (*localpb.UpdateStatusResponse, error) {
-	return c.update, c.updateErr
 }
 
 func stubSelector(t *testing.T, client localpb.LocalClient) Selector {
@@ -89,14 +83,6 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		{"RunPeerDisconnect", func(w *bytes.Buffer) error { return RunPeerDisconnect(t.Context(), sel, "b", w) }},
 		{"PeerNames", func(*bytes.Buffer) error {
 			_, err := PeerNames(t.Context(), sel)
-			return err
-		}},
-		{"RunApplyUpdate", func(*bytes.Buffer) error {
-			_, err := RunApplyUpdate(t.Context(), sel)
-			return err
-		}},
-		{"RunUpdateStatus", func(*bytes.Buffer) error {
-			_, _, err := RunUpdateStatus(t.Context(), sel)
 			return err
 		}},
 	}
@@ -172,19 +158,6 @@ func TestPeerNamesReturnsListError(t *testing.T) {
 	}
 	if names != nil {
 		t.Fatalf("PeerNames = %v, want nil on error", names)
-	}
-}
-
-// TestRunUpdateStatusReturnsBrokerError returns the Broker's failure and empty
-// versions.
-func TestRunUpdateStatusReturnsBrokerError(t *testing.T) {
-	client := &stubLocalClient{updateErr: status.Error(codes.PermissionDenied, "not allowed")}
-	current, available, err := RunUpdateStatus(t.Context(), stubSelector(t, client))
-	if err == nil || !strings.Contains(err.Error(), "not allowed") {
-		t.Fatalf("RunUpdateStatus error = %v, want the Broker's message", err)
-	}
-	if current != "" || available != "" {
-		t.Fatalf("RunUpdateStatus = (%q, %q), want empty strings on error", current, available)
 	}
 }
 

@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
 
@@ -27,8 +27,9 @@ func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 type updateTestEnv struct {
-	target    string
-	transport *countingTransport
+	target     string
+	systemRoot string
+	transport  *countingTransport
 }
 
 func newUpdateTestEnv(t *testing.T) *updateTestEnv {
@@ -38,36 +39,49 @@ func newUpdateTestEnv(t *testing.T) *updateTestEnv {
 	if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := &updateTestEnv{target: target, transport: &countingTransport{t: t}}
+	env := &updateTestEnv{target: target, systemRoot: t.TempDir(), transport: &countingTransport{t: t}}
 
 	previous := struct {
 		executable   func() (string, error)
 		evalSymlinks func(string) (string, error)
 		newClient    func() *http.Client
 		goos, goarch string
-		restartBound time.Duration
-		pollDelay    time.Duration
+		systemOpts   func() (service.Options, error)
 	}{
 		updateExecutable, updateEvalSymlinks, updateNewClient,
-		updateGOOS, updateGOARCH, updateRestartWait, updateStatusPollDelay,
+		updateGOOS, updateGOARCH, updateSystemOptions,
 	}
 	updateExecutable = func() (string, error) { return target, nil }
 	updateEvalSymlinks = func(path string) (string, error) { return path, nil }
 	updateNewClient = func() *http.Client { return &http.Client{Transport: env.transport} }
 	updateGOOS = "linux"
 	updateGOARCH = "amd64"
-	updateRestartWait = time.Second
-	updateStatusPollDelay = time.Millisecond
+	updateSystemOptions = func() (service.Options, error) {
+		return service.Options{Level: service.LevelSystem, GOOS: "linux", Root: env.systemRoot}, nil
+	}
 	t.Cleanup(func() {
 		updateExecutable = previous.executable
 		updateEvalSymlinks = previous.evalSymlinks
 		updateNewClient = previous.newClient
 		updateGOOS = previous.goos
 		updateGOARCH = previous.goarch
-		updateRestartWait = previous.restartBound
-		updateStatusPollDelay = previous.pollDelay
+		updateSystemOptions = previous.systemOpts
 	})
 	return env
+}
+
+// setSystemDefinition writes the system-level systemd definition under the
+// environment's filesystem root, naming binary as the program it starts.
+func setSystemDefinition(t *testing.T, env *updateTestEnv, binary string) {
+	t.Helper()
+	dir := filepath.Join(env.systemRoot, "etc", "systemd", "system")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "[Unit]\nDescription=peers\n\n[Service]\nExecStart=" + binary + "\n"
+	if err := os.WriteFile(filepath.Join(dir, service.UnitName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func assertBinaryUnchanged(t *testing.T, path string) {
@@ -80,12 +94,6 @@ func assertBinaryUnchanged(t *testing.T, path string) {
 		t.Fatalf("target content = %q, want the original binary", got)
 	}
 }
-
-var userLevelRefusal = errUserLevelUpdateUnsupported
-
-// designSessionHint spells out the hint independently, so a change to the
-// constant fails here.
-const designSessionHint = "Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically."
 
 // designLocalHint spells out the hint independently, so a change to the
 // constant fails here.
@@ -106,9 +114,9 @@ func TestUpdateRejectsNonReleaseBuilds(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Fatalf("stdout = %q, want empty", stdout.String())
 			}
-			if stub.latestCalls != 0 || len(stub.applyCalls) != 0 || stub.brokerApplyCalls != 0 {
-				t.Fatalf("latest calls = %d, apply calls = %d, broker apply calls = %d, want none",
-					stub.latestCalls, len(stub.applyCalls), stub.brokerApplyCalls)
+			if stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
+				t.Fatalf("latest calls = %d, apply calls = %d, want none",
+					stub.latestCalls, len(stub.applyCalls))
 			}
 		})
 	}
@@ -127,9 +135,9 @@ func TestUpdateRefusesNonTerminalInputWithoutYes(t *testing.T) {
 	if !strings.Contains(stderr.String(), "--yes") {
 		t.Fatalf("stderr = %q, want it to offer --yes", stderr.String())
 	}
-	if stub.brokerApplyCalls != 0 || stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
-		t.Fatalf("broker apply calls = %d, latest calls = %d, apply calls = %d, want none before confirmation",
-			stub.brokerApplyCalls, stub.latestCalls, len(stub.applyCalls))
+	if stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
+		t.Fatalf("latest calls = %d, apply calls = %d, want none before confirmation",
+			stub.latestCalls, len(stub.applyCalls))
 	}
 	if env.transport.calls != 0 {
 		t.Fatalf("network requests = %d, want none", env.transport.calls)
@@ -152,19 +160,19 @@ func TestUpdateUserDeclines(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Update canceled; nothing was changed.") {
 		t.Fatalf("stdout = %q, want the cancellation line", stdout.String())
 	}
-	if stub.brokerApplyCalls != 0 || stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
-		t.Fatalf("broker apply calls = %d, latest calls = %d, apply calls = %d, want none",
-			stub.brokerApplyCalls, stub.latestCalls, len(stub.applyCalls))
+	if stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
+		t.Fatalf("latest calls = %d, apply calls = %d, want none",
+			stub.latestCalls, len(stub.applyCalls))
 	}
 	assertBinaryUnchanged(t, env.target)
 }
 
-// TestUpdateReportsUpToDate checks that an up-to-date Broker reports the
-// current version and changes nothing.
+// TestUpdateReportsUpToDate checks that the command reports the current version
+// and changes nothing when the release is not newer.
 func TestUpdateReportsUpToDate(t *testing.T) {
 	env := newUpdateTestEnv(t)
 	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1"},
+		latestRelease: update.Release{Version: "0.1.1"},
 	}
 	a, stdout, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
@@ -205,14 +213,11 @@ func TestUpdateFailsBeforeAnyDownloadWithoutWritePermission(t *testing.T) {
 	updateExecutable = func() (string, error) { return target, nil }
 	updateEvalSymlinks = func(path string) (string, error) { return path, nil }
 
-	stub := &stubDeps{brokerUpdateErr: userLevelRefusal}
+	stub := &stubDeps{}
 	a, _, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
 	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
 		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
-	}
-	if stub.brokerApplyCalls != 1 {
-		t.Fatalf("broker apply calls = %d, want 1 before the fallback", stub.brokerApplyCalls)
 	}
 	if stub.latestCalls != 0 {
 		t.Fatalf("latest calls = %d, want none before the permission check passes", stub.latestCalls)
@@ -237,12 +242,13 @@ func TestUpdateFailsBeforeAnyDownloadWithoutWritePermission(t *testing.T) {
 	assertBinaryUnchanged(t, target)
 }
 
-// TestUpdateAnswersYesFromTheTerminal checks that answering y at the prompt asks
-// the Broker to update.
+// TestUpdateAnswersYesFromTheTerminal checks that answering y at the prompt
+// replaces the binary.
 func TestUpdateAnswersYesFromTheTerminal(t *testing.T) {
 	newUpdateTestEnv(t)
 	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2"},
+		latestRelease: update.Release{Version: "0.1.2"},
+		newerResult:   true,
 	}
 	a, stdout, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
@@ -251,8 +257,8 @@ func TestUpdateAnswersYesFromTheTerminal(t *testing.T) {
 	if got := a.run(context.Background(), []string{"update"}); got != exitOK {
 		t.Fatalf("run(update) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
-	if stub.brokerApplyCalls != 1 {
-		t.Fatalf("broker apply calls = %d, want 1 after answering y", stub.brokerApplyCalls)
+	if len(stub.applyCalls) != 1 {
+		t.Fatalf("apply calls = %d, want 1 after answering y", len(stub.applyCalls))
 	}
 	if !strings.Contains(stderr.String(), "[y/N]") {
 		t.Fatalf("stderr = %q, want the confirmation question", stderr.String())
@@ -262,23 +268,19 @@ func TestUpdateAnswersYesFromTheTerminal(t *testing.T) {
 	}
 }
 
-// TestUpdateFallsBackToLocalForAUserBroker checks that a declining user Broker
-// makes the command replace the binary locally.
-func TestUpdateFallsBackToLocalForAUserBroker(t *testing.T) {
+// TestUpdateReplacesTheBinaryLocally checks that a confirmed update replaces
+// the running binary through Apply and starts nothing.
+func TestUpdateReplacesTheBinaryLocally(t *testing.T) {
 	env := newUpdateTestEnv(t)
 	stub := &stubDeps{
-		brokerUpdateErr: userLevelRefusal,
-		latestRelease:   update.Release{Version: "0.1.2", URL: "https://example.test/release"},
-		newerResult:     true,
+		latestRelease: update.Release{Version: "0.1.2", URL: "https://example.test/release"},
+		newerResult:   true,
 	}
 	a, stdout, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
 
 	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
 		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-	}
-	if stub.brokerApplyCalls != 1 {
-		t.Fatalf("broker apply calls = %d, want 1 before the fallback", stub.brokerApplyCalls)
 	}
 	if len(stub.applyCalls) != 1 {
 		t.Fatalf("apply calls = %d, want 1", len(stub.applyCalls))
@@ -303,15 +305,17 @@ func TestUpdateFallsBackToLocalForAUserBroker(t *testing.T) {
 	if strings.Contains(out, "Restarted") || strings.Contains(out, "service") {
 		t.Fatalf("stdout = %q, want no service operation or message", out)
 	}
+	if stub.restartServiceCalls != 0 {
+		t.Fatalf("service operations = %d, want none on the local replacement", stub.restartServiceCalls)
+	}
 }
 
 // TestUpdateYesSkipsTheQuestion checks that --yes updates without asking.
 func TestUpdateYesSkipsTheQuestion(t *testing.T) {
 	newUpdateTestEnv(t)
 	stub := &stubDeps{
-		brokerUpdateErr: userLevelRefusal,
-		latestRelease:   update.Release{Version: "0.1.2"},
-		newerResult:     true,
+		latestRelease: update.Release{Version: "0.1.2"},
+		newerResult:   true,
 	}
 	a, _, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
@@ -328,63 +332,9 @@ func TestUpdateYesSkipsTheQuestion(t *testing.T) {
 	}
 }
 
-// TestUpdateRootUsesApplyUpdate checks that a Broker-applied update replaces no
-// local binary.
-func TestUpdateRootUsesApplyUpdate(t *testing.T) {
-	env := newUpdateTestEnv(t)
-	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2"},
-	}
-	a, stdout, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
-		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-	}
-	if stub.brokerApplyCalls != 1 {
-		t.Fatalf("broker apply calls = %d, want 1", stub.brokerApplyCalls)
-	}
-	if len(stub.applyCalls) != 0 {
-		t.Fatalf("local apply calls = %d, want none for a system update", len(stub.applyCalls))
-	}
-	if !strings.Contains(stdout.String(), "peers 0.1.2 is installed.") {
-		t.Fatalf("stdout = %q, want the installed version", stdout.String())
-	}
-	assertBinaryUnchanged(t, env.target)
-}
-
-// TestUpdateBrokerAppliesTheUpdate checks the output of an update the Broker
-// applied without restarting.
-func TestUpdateBrokerAppliesTheUpdate(t *testing.T) {
-	env := newUpdateTestEnv(t)
-	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2"},
-	}
-	a, stdout, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
-		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-	}
-	if stub.brokerApplyCalls != 1 {
-		t.Fatalf("broker apply calls = %d, want 1", stub.brokerApplyCalls)
-	}
-	if len(stub.applyCalls) != 0 || stub.latestCalls != 0 {
-		t.Fatalf("local apply calls = %d, latest calls = %d, want none", len(stub.applyCalls), stub.latestCalls)
-	}
-	out := stdout.String()
-	if !strings.Contains(out, "peers 0.1.2 is installed.") {
-		t.Fatalf("stdout = %q, want the installed version", out)
-	}
-	if !strings.Contains(out, designSessionHint+"\n") {
-		t.Fatalf("stdout = %q, want the design hint verbatim", out)
-	}
-	assertBinaryUnchanged(t, env.target)
-}
-
-// TestUpdateAsksBeforeTheBrokerCall checks that the confirmation comes before
-// the Broker call.
-func TestUpdateAsksBeforeTheBrokerCall(t *testing.T) {
+// TestUpdateAsksBeforeTheUpdate checks that the confirmation comes before any
+// download or replacement.
+func TestUpdateAsksBeforeTheUpdate(t *testing.T) {
 	t.Run("declined", func(t *testing.T) {
 		env := newUpdateTestEnv(t)
 		a, stdout, stderr, stub := newDispatchApp("0.1.1")
@@ -392,8 +342,8 @@ func TestUpdateAsksBeforeTheBrokerCall(t *testing.T) {
 		if got := a.run(context.Background(), []string{"update"}); got != exitOK {
 			t.Fatalf("run(update) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 		}
-		if stub.brokerApplyCalls != 0 {
-			t.Fatalf("broker apply calls = %d, want none after a refusal", stub.brokerApplyCalls)
+		if stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
+			t.Fatalf("latest calls = %d, apply calls = %d, want none after a refusal", stub.latestCalls, len(stub.applyCalls))
 		}
 		out := stdout.String()
 		if !strings.Contains(stderr.String(), "[y/N]") {
@@ -408,227 +358,22 @@ func TestUpdateAsksBeforeTheBrokerCall(t *testing.T) {
 	t.Run("accepted", func(t *testing.T) {
 		newUpdateTestEnv(t)
 		stub := &stubDeps{
-			brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2"},
+			latestRelease: update.Release{Version: "0.1.2"},
+			newerResult:   true,
 		}
 		a, _, stderr, _ := newDispatchApp("0.1.1")
 		a.deps = stub.deps()
-		if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
-			t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+		withTerminalAnswer(t, a, "yes\n")
+		if got := a.run(context.Background(), []string{"update"}); got != exitOK {
+			t.Fatalf("run(update) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 		}
-		if stub.brokerApplyCalls != 1 {
-			t.Fatalf("broker apply calls = %d, want 1", stub.brokerApplyCalls)
+		if len(stub.applyCalls) != 1 {
+			t.Fatalf("apply calls = %d, want 1", len(stub.applyCalls))
 		}
-		if strings.Contains(stderr.String(), "[y/N]") {
-			t.Fatalf("stderr = %q, want no question with --yes", stderr.String())
+		if !strings.Contains(stderr.String(), "[y/N]") {
+			t.Fatalf("stderr = %q, want the question", stderr.String())
 		}
 	})
-}
-
-// TestUpdateWaitsForTheRestartedBroker checks that the command polls until the
-// restarted Broker reports the new version.
-func TestUpdateWaitsForTheRestartedBroker(t *testing.T) {
-	newUpdateTestEnv(t)
-	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2", Restarting: true},
-	}
-	var statusCalls int
-	stub.brokerUpdateStatus = func(context.Context) (brokerUpdateStatus, error) {
-		statusCalls++
-		if statusCalls < 3 {
-			return brokerUpdateStatus{CurrentVersion: "0.1.1"}, nil
-		}
-		return brokerUpdateStatus{CurrentVersion: "0.1.2"}, nil
-	}
-	a, stdout, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
-		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-	}
-	if statusCalls != 3 {
-		t.Fatalf("UpdateStatus calls = %d, want 3 polls before the new version", statusCalls)
-	}
-	if !strings.Contains(stdout.String(), "The Broker is running peers 0.1.2.") {
-		t.Fatalf("stdout = %q, want the running version after the restart", stdout.String())
-	}
-	if !strings.Contains(stdout.String(), designSessionHint+"\n") {
-		t.Fatalf("stdout = %q, want the design hint verbatim", stdout.String())
-	}
-}
-
-// TestUpdateRestartTimeoutNamesTheLog checks that a restart timeout names the
-// system service log.
-func TestUpdateRestartTimeoutNamesTheLog(t *testing.T) {
-	newUpdateTestEnv(t)
-	updateRestartWait = 0
-	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2", Restarting: true},
-		brokerStatus: brokerUpdateStatus{CurrentVersion: "0.1.1"},
-	}
-	a, _, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
-		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
-	}
-	err := stderr.String()
-	if !strings.Contains(err, "did not report version 0.1.2") {
-		t.Fatalf("stderr = %q, want the timeout version", err)
-	}
-	if !strings.Contains(err, "within 0 seconds") {
-		t.Fatalf("stderr = %q, want the wait in a human-readable form", err)
-	}
-	if !strings.Contains(err, "check the service log: journalctl -u peers.service") {
-		t.Fatalf("stderr = %q, want the system service log location", err)
-	}
-}
-
-// TestHumanDuration checks the human-readable seconds used in the timeout
-// message.
-func TestHumanDuration(t *testing.T) {
-	for _, tc := range []struct {
-		d    time.Duration
-		want string
-	}{
-		{0, "0 seconds"},
-		{time.Second, "1 second"},
-		{60 * time.Second, "60 seconds"},
-		{90 * time.Second, "90 seconds"},
-	} {
-		if got := humanDuration(tc.d); got != tc.want {
-			t.Errorf("humanDuration(%v) = %q, want %q", tc.d, got, tc.want)
-		}
-	}
-}
-
-// TestUpdateRestartTimeoutNamesTheUserLevelLog checks that a restart timeout
-// names the user service log.
-func TestUpdateRestartTimeoutNamesTheUserLevelLog(t *testing.T) {
-	newUpdateTestEnv(t)
-	updateRestartWait = 0
-	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1", ToVersion: "0.1.2", Restarting: true, UserLevel: true},
-		brokerStatus: brokerUpdateStatus{CurrentVersion: "0.1.1"},
-	}
-	a, _, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
-		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
-	}
-	err := stderr.String()
-	if !strings.Contains(err, "check the service log: journalctl --user -u peers.service") {
-		t.Fatalf("stderr = %q, want the user service log location", err)
-	}
-}
-
-// TestUpdateLogHintPerPlatform checks the log location named for each platform
-// and level.
-func TestUpdateLogHintPerPlatform(t *testing.T) {
-	previous := updateGOOS
-	t.Cleanup(func() { updateGOOS = previous })
-
-	cases := []struct {
-		goos      string
-		userLevel bool
-		want      string
-	}{
-		{"linux", false, "journalctl -u peers.service"},
-		{"linux", true, "journalctl --user -u peers.service"},
-		{"darwin", false, "/var/log/peers/broker.log (post-update helper: /var/log/peers/post-update.log)"},
-		{"darwin", true, "~/Library/Logs/peers/broker.log (post-update helper: ~/Library/Logs/peers/post-update.log)"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.goos+"/user="+fmt.Sprint(tc.userLevel), func(t *testing.T) {
-			updateGOOS = tc.goos
-			if got := updateLogHint(tc.userLevel); got != tc.want {
-				t.Errorf("updateLogHint(%v) with GOOS %q = %q, want %q", tc.userLevel, tc.goos, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestUpdateBrokerPermissionDeniedMakesNoDownload checks that a Broker
-// permission failure makes no download and changes no binary.
-func TestUpdateBrokerPermissionDeniedMakesNoDownload(t *testing.T) {
-	env := newUpdateTestEnv(t)
-	stub := &stubDeps{
-		brokerUpdateErr: errors.New("permission denied: the account cannot write the Broker configuration"),
-	}
-	a, _, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
-		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
-	}
-	if !strings.Contains(stderr.String(), "permission denied") {
-		t.Fatalf("stderr = %q, want the Broker's permission error", stderr.String())
-	}
-	if len(stub.applyCalls) != 0 {
-		t.Fatalf("local apply calls = %d, want none after a permission failure", len(stub.applyCalls))
-	}
-	if stub.latestCalls != 0 {
-		t.Fatalf("latest calls = %d, want none after a permission failure", stub.latestCalls)
-	}
-	if env.transport.calls != 0 {
-		t.Fatalf("network requests = %d, want none", env.transport.calls)
-	}
-	assertBinaryUnchanged(t, env.target)
-}
-
-// TestUpdateBrokerUpToDate checks that an up-to-date Broker reports it and polls
-// no status.
-func TestUpdateBrokerUpToDate(t *testing.T) {
-	newUpdateTestEnv(t)
-	stub := &stubDeps{
-		brokerUpdate: brokerUpdateResult{FromVersion: "0.1.1"},
-	}
-	a, stdout, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
-		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-	}
-	if want := "peers 0.1.1 is up to date\n"; stdout.String() != want {
-		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-	}
-	if stub.brokerStatusCalls != 0 {
-		t.Fatalf("UpdateStatus calls = %d, want none when nothing changed", stub.brokerStatusCalls)
-	}
-}
-
-// TestUpdateWithoutARunningBrokerReplacesLocally checks that with no running
-// Broker the command replaces the binary locally and starts no service.
-func TestUpdateWithoutARunningBrokerReplacesLocally(t *testing.T) {
-	env := newUpdateTestEnv(t)
-	stub := &stubDeps{
-		brokerUpdateErr: errNoRunningBroker,
-		latestRelease:   update.Release{Version: "0.1.2"},
-		newerResult:     true,
-	}
-	a, stdout, stderr, _ := newDispatchApp("0.1.1")
-	a.deps = stub.deps()
-
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
-		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-	}
-	if stub.brokerApplyCalls != 1 {
-		t.Fatalf("broker apply calls = %d, want 1 before the fallback", stub.brokerApplyCalls)
-	}
-	if len(stub.applyCalls) != 1 {
-		t.Fatalf("apply calls = %d, want 1", len(stub.applyCalls))
-	}
-	out := stdout.String()
-	if !strings.Contains(out, designLocalHint+"\n") {
-		t.Fatalf("stdout = %q, want the design local hint verbatim", out)
-	}
-	if strings.Contains(out, "Restarted") || strings.Contains(out, "service") {
-		t.Fatalf("stdout = %q, want no service operation or message", out)
-	}
-	if stub.restartServiceCalls != 0 {
-		t.Fatalf("service operations = %d, want none on the local replacement route", stub.restartServiceCalls)
-	}
-	assertBinaryUnchanged(t, env.target)
 }
 
 // TestUpdateApplyFailureLeavesTheBinary checks that a failed apply leaves the
@@ -636,10 +381,9 @@ func TestUpdateWithoutARunningBrokerReplacesLocally(t *testing.T) {
 func TestUpdateApplyFailureLeavesTheBinary(t *testing.T) {
 	env := newUpdateTestEnv(t)
 	stub := &stubDeps{
-		brokerUpdateErr: userLevelRefusal,
-		latestRelease:   update.Release{Version: "0.1.2"},
-		newerResult:     true,
-		applyErr:        errors.New("checksum mismatch"),
+		latestRelease: update.Release{Version: "0.1.2"},
+		newerResult:   true,
+		applyErr:      errors.New("checksum mismatch"),
 	}
 	a, _, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
@@ -653,8 +397,8 @@ func TestUpdateApplyFailureLeavesTheBinary(t *testing.T) {
 	assertBinaryUnchanged(t, env.target)
 }
 
-// TestUpdateQueriesTheLatestReleaseEndpoint checks that the local path queries
-// the latest release endpoint and applies that version.
+// TestUpdateQueriesTheLatestReleaseEndpoint checks that the command queries the
+// latest release endpoint and applies that version.
 func TestUpdateQueriesTheLatestReleaseEndpoint(t *testing.T) {
 	env := newUpdateTestEnv(t)
 
@@ -667,10 +411,9 @@ func TestUpdateQueriesTheLatestReleaseEndpoint(t *testing.T) {
 	updateNewClient = func() *http.Client { return srv.Client() }
 
 	stub := &stubDeps{
-		brokerUpdateErr: userLevelRefusal,
-		updateAPIBase:   func() string { return srv.URL },
-		updateLatest:    update.Latest,
-		updateNewer:     update.Newer,
+		updateAPIBase: func() string { return srv.URL },
+		updateLatest:  update.Latest,
+		updateNewer:   update.Newer,
 	}
 	a, stdout, stderr, _ := newDispatchApp("0.1.1")
 	a.deps = stub.deps()
@@ -689,6 +432,206 @@ func TestUpdateQueriesTheLatestReleaseEndpoint(t *testing.T) {
 	}
 	if env.transport.calls != 0 {
 		t.Fatalf("the counting transport was used: %d requests", env.transport.calls)
+	}
+}
+
+// TestUpdateRefusesNonRootSystemInstallation checks that a non-root caller
+// whose binary the system-level definition starts is refused before the
+// question and any request, whether the definition names the file directly or
+// through a symbolic link on either side.
+func TestUpdateRefusesNonRootSystemInstallation(t *testing.T) {
+	cases := []struct {
+		name string
+		// prepare adjusts the executable and the definition to reach the same
+		// file; it returns the path the definition names.
+		prepare func(t *testing.T, env *updateTestEnv) string
+	}{
+		{
+			name: "direct",
+			prepare: func(_ *testing.T, env *updateTestEnv) string {
+				return env.target
+			},
+		},
+		{
+			name: "executable symlink",
+			prepare: func(t *testing.T, env *updateTestEnv) string {
+				link := filepath.Join(filepath.Dir(env.target), "peers-link")
+				if err := os.Symlink(env.target, link); err != nil {
+					t.Fatal(err)
+				}
+				updateExecutable = func() (string, error) { return link, nil }
+				updateEvalSymlinks = filepath.EvalSymlinks
+				return env.target
+			},
+		},
+		{
+			name: "definition symlink",
+			prepare: func(t *testing.T, env *updateTestEnv) string {
+				link := filepath.Join(filepath.Dir(env.target), "peers-link")
+				if err := os.Symlink(env.target, link); err != nil {
+					t.Fatal(err)
+				}
+				updateEvalSymlinks = filepath.EvalSymlinks
+				return link
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newUpdateTestEnv(t)
+			setSystemDefinition(t, env, tc.prepare(t, env))
+
+			a, stdout, stderr, stub := newDispatchApp("0.1.1")
+			if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
+				t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
+			}
+			want := "peers update: the system-level installation is updated as root; run sudo peers update\n"
+			if stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			if strings.Contains(stderr.String(), "[y/N]") {
+				t.Fatalf("stderr = %q, want no question", stderr.String())
+			}
+			if stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
+				t.Fatalf("latest calls = %d, apply calls = %d, want none", stub.latestCalls, len(stub.applyCalls))
+			}
+			if env.transport.calls != 0 {
+				t.Fatalf("network requests = %d, want none", env.transport.calls)
+			}
+			assertBinaryUnchanged(t, env.target)
+		})
+	}
+}
+
+// TestUpdateRootIsNotRefusedForTheSystemInstallation checks that root with the
+// same system-level definition proceeds to the question.
+func TestUpdateRootIsNotRefusedForTheSystemInstallation(t *testing.T) {
+	env := newUpdateTestEnv(t)
+	setSystemDefinition(t, env, env.target)
+
+	a, stdout, stderr, stub := newDispatchApp("0.1.1")
+	stub.euid = func() int { return 0 }
+	a.deps = stub.deps()
+	withTerminalAnswer(t, a, "\n")
+
+	if got := a.run(context.Background(), []string{"update"}); got != exitOK {
+		t.Fatalf("run(update) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "[y/N]") {
+		t.Fatalf("stderr = %q, want the question after the identity check", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Update canceled") {
+		t.Fatalf("stdout = %q, want the cancellation line", stdout.String())
+	}
+}
+
+// TestUpdateAllowsNonRootForAnotherBinary checks that a non-root caller whose
+// binary is not the one the system-level definition starts is not refused.
+func TestUpdateAllowsNonRootForAnotherBinary(t *testing.T) {
+	env := newUpdateTestEnv(t)
+	other := filepath.Join(t.TempDir(), "peers")
+	if err := os.WriteFile(other, []byte("other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setSystemDefinition(t, env, other)
+
+	stub := &stubDeps{latestRelease: update.Release{Version: "0.1.1"}}
+	a, stdout, stderr, _ := newDispatchApp("0.1.1")
+	a.deps = stub.deps()
+
+	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if want := "peers 0.1.1 is up to date\n"; stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if stub.latestCalls != 1 {
+		t.Fatalf("latest calls = %d, want the update to proceed", stub.latestCalls)
+	}
+}
+
+// TestUpdateAllowsNonRootWithoutSystemDefinition checks that a non-root caller
+// with no system-level definition is not refused.
+func TestUpdateAllowsNonRootWithoutSystemDefinition(t *testing.T) {
+	newUpdateTestEnv(t)
+	stub := &stubDeps{latestRelease: update.Release{Version: "0.1.1"}}
+	a, stdout, stderr, _ := newDispatchApp("0.1.1")
+	a.deps = stub.deps()
+
+	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if want := "peers 0.1.1 is up to date\n"; stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
+// TestUpdateFailsOnAMalformedSystemDefinition checks that a system-level
+// definition without a program fails the command before the question and any
+// request.
+func TestUpdateFailsOnAMalformedSystemDefinition(t *testing.T) {
+	env := newUpdateTestEnv(t)
+	dir := filepath.Join(env.systemRoot, "etc", "systemd", "system")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, service.UnitName), []byte("[Unit]\nDescription=peers\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, stdout, stderr, stub := newDispatchApp("0.1.1")
+	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
+		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
+	}
+	if !strings.HasPrefix(stderr.String(), "peers update: cannot read ") {
+		t.Fatalf("stderr = %q, want the definition error", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "[y/N]") {
+		t.Fatalf("stderr = %q, want no question", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
+		t.Fatalf("latest calls = %d, apply calls = %d, want none", stub.latestCalls, len(stub.applyCalls))
+	}
+	if env.transport.calls != 0 {
+		t.Fatalf("network requests = %d, want none", env.transport.calls)
+	}
+}
+
+// TestUpdateFailsOnAnUnreadableSystemDefinition checks that a system-level
+// definition that cannot be read fails the command before the question and any
+// request. The definition path is a directory, which even root cannot read as a
+// file, so the test does not depend on the account running it.
+func TestUpdateFailsOnAnUnreadableSystemDefinition(t *testing.T) {
+	env := newUpdateTestEnv(t)
+	defPath := filepath.Join(env.systemRoot, "etc", "systemd", "system", service.UnitName)
+	if err := os.MkdirAll(defPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a, stdout, stderr, stub := newDispatchApp("0.1.1")
+	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
+		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
+	}
+	if !strings.HasPrefix(stderr.String(), "peers update: cannot read ") {
+		t.Fatalf("stderr = %q, want the definition error", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "[y/N]") {
+		t.Fatalf("stderr = %q, want no question", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if stub.latestCalls != 0 || len(stub.applyCalls) != 0 {
+		t.Fatalf("latest calls = %d, apply calls = %d, want none", stub.latestCalls, len(stub.applyCalls))
+	}
+	if env.transport.calls != 0 {
+		t.Fatalf("network requests = %d, want none", env.transport.calls)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -24,27 +23,19 @@ import (
 // and a change must update the tests.
 const updateLocalTakesEffectHint = "The new binary takes effect the next time the Broker starts."
 
-// updateSessionHint follows a Broker-applied update; its wording is fixed and a
-// change must update the tests.
-const updateSessionHint = "Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically."
-
-// updateRestartWait bounds the wait for a restarted Broker to report the new
-// version; 60 seconds covers the service manager's restart interval and the
-// Broker's startup and readiness. It is a variable so a test can shorten it.
-var updateRestartWait = 60 * time.Second
-
-// updateStatusPollDelay separates UpdateStatus polls while the Broker restarts;
-// it is a variable so a test can shorten it.
-var updateStatusPollDelay = 250 * time.Millisecond
+// errSystemLevelNeedsRoot refuses a caller other than root whose binary is the
+// one the system-level service definition starts.
+var errSystemLevelNeedsRoot = errors.New("the system-level installation is updated as root; run sudo peers update")
 
 // These are test seams for the parts of the update command that reach the
 // operating system.
 var (
-	updateExecutable   = os.Executable
-	updateEvalSymlinks = filepath.EvalSymlinks
-	updateNewClient    = func() *http.Client { return &http.Client{Transport: http.DefaultTransport} }
-	updateGOOS         = runtime.GOOS
-	updateGOARCH       = runtime.GOARCH
+	updateExecutable    = os.Executable
+	updateEvalSymlinks  = filepath.EvalSymlinks
+	updateNewClient     = func() *http.Client { return &http.Client{Transport: http.DefaultTransport} }
+	updateGOOS          = runtime.GOOS
+	updateGOARCH        = runtime.GOARCH
+	updateSystemOptions = func() (service.Options, error) { return service.DefaultOptions(true) }
 )
 
 func newUpdateCommand(a *app) *cobra.Command {
@@ -66,6 +57,9 @@ func (a *app) updateCmd(ctx context.Context, yes bool) error {
 	if !update.IsReleaseVersion(current) {
 		return fmt.Errorf("version %q is not a release build; only release builds can update themselves", a.version)
 	}
+	if err := a.refuseNonRootSystemInstallation(); err != nil {
+		return err
+	}
 
 	if !yes {
 		confirmed, err := a.confirm(fmt.Sprintf("peers %s is installed. Update to the latest release? [y/N] ", current), false)
@@ -78,14 +72,41 @@ func (a *app) updateCmd(ctx context.Context, yes bool) error {
 		}
 	}
 
-	result, err := a.deps.applyUpdateViaBroker(ctx)
+	return a.updateLocal(ctx, current)
+}
+
+// refuseNonRootSystemInstallation refuses a caller other than root when its
+// binary is the one a system-level service definition starts, because that
+// installation is updated only as root. It asks no Broker anything.
+func (a *app) refuseNonRootSystemInstallation() error {
+	if a.deps.euid() == 0 {
+		return nil
+	}
+	opts, err := updateSystemOptions()
 	if err != nil {
-		if errors.Is(err, errUserLevelUpdateUnsupported) || errors.Is(err, errNoRunningBroker) {
-			return a.updateLocal(ctx, current)
-		}
 		return err
 	}
-	return a.reportBrokerUpdate(ctx, result)
+	binary, ok, err := service.ServiceBinary(opts)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	target, err := updateTarget()
+	if err != nil {
+		return err
+	}
+	// A definition whose binary cannot be resolved starts no file that is
+	// running, so it cannot be the running executable.
+	systemBinary, err := updateEvalSymlinks(binary)
+	if err != nil {
+		return nil
+	}
+	if systemBinary == target {
+		return errSystemLevelNeedsRoot
+	}
+	return nil
 }
 
 // updateLocal replaces this account's binary in place and starts or stops no
@@ -129,78 +150,6 @@ func (a *app) updateLocal(ctx context.Context, current string) error {
 	}
 	_, _ = fmt.Fprintln(a.stdout, updateLocalTakesEffectHint)
 	return nil
-}
-
-func (a *app) reportBrokerUpdate(ctx context.Context, result brokerUpdateResult) error {
-	from := strings.TrimPrefix(result.FromVersion, "v")
-	to := strings.TrimPrefix(result.ToVersion, "v")
-	if to == "" {
-		_, _ = fmt.Fprintf(a.stdout, "peers %s is up to date\n", from)
-		return nil
-	}
-	if !result.Restarting {
-		_, _ = fmt.Fprintf(a.stdout, "peers %s is installed.\n", to)
-		_, _ = fmt.Fprintln(a.stdout, updateSessionHint)
-		return nil
-	}
-
-	_, _ = fmt.Fprintf(a.stdout, "The Broker is restarting with version %s.\n", to)
-	if err := a.waitForBrokerVersion(ctx, to, result.UserLevel); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(a.stdout, "The Broker is running peers %s.\n", to)
-	_, _ = fmt.Fprintln(a.stdout, updateSessionHint)
-	return nil
-}
-
-func (a *app) waitForBrokerVersion(ctx context.Context, want string, userLevel bool) error {
-	want = strings.TrimPrefix(want, "v")
-	deadline := time.Now().Add(updateRestartWait)
-	var lastErr error
-	for {
-		status, err := a.deps.brokerUpdateStatus(ctx)
-		switch {
-		case err != nil:
-			lastErr = err
-		case strings.TrimPrefix(status.CurrentVersion, "v") == want:
-			return nil
-		default:
-			lastErr = nil
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(updateStatusPollDelay):
-		}
-	}
-	if lastErr != nil {
-		return fmt.Errorf("the Broker did not report version %s within %s (last error: %v); check the service log: %s", want, humanDuration(updateRestartWait), lastErr, updateLogHint(userLevel))
-	}
-	return fmt.Errorf("the Broker did not report version %s within %s; check the service log: %s", want, humanDuration(updateRestartWait), updateLogHint(userLevel))
-}
-
-func humanDuration(d time.Duration) string {
-	seconds := int64(d / time.Second)
-	if seconds == 1 {
-		return "1 second"
-	}
-	return fmt.Sprintf("%d seconds", seconds)
-}
-
-func updateLogHint(userLevel bool) string {
-	switch {
-	case updateGOOS == "darwin" && userLevel:
-		return "~/Library/Logs/peers/broker.log (post-update helper: ~/Library/Logs/peers/" + service.LaunchdHelperLogName + ")"
-	case updateGOOS == "darwin":
-		return "/var/log/peers/broker.log (post-update helper: /var/log/peers/" + service.LaunchdHelperLogName + ")"
-	case userLevel:
-		return "journalctl --user -u " + service.UnitName
-	default:
-		return "journalctl -u " + service.UnitName
-	}
 }
 
 func updateTarget() (string, error) {

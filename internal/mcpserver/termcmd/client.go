@@ -17,12 +17,9 @@ import (
 
 // UnaryTimeout bounds a unary call to the Local service that has no deadline of
 // its own, such as Hello, Status, config reads and writes, key creation, broker
-// listing and disconnect. RunPeerConnect, RunApplyUpdate and RunUpdateStatus do
-// not use it. The Audit stream has no overall deadline; it ends when the command
-// is interrupted.
+// listing and disconnect. RunPeerConnect does not use it. The Audit stream has
+// no overall deadline; it ends when the command is interrupted.
 const UnaryTimeout = 10 * time.Second
-
-const updateStatusTimeout = 2 * time.Second
 
 // ErrDiagnosticsOnly reports that the Broker runs degraded with diagnostics
 // only. Its status has already been written when RunStatus returns it; the
@@ -298,76 +295,6 @@ func PeerNames(ctx context.Context, sel Selector) ([]string, error) {
 		}
 	}
 	return names, nil
-}
-
-// ApplyUpdateResult is the outcome of the Broker's ApplyUpdate RPC.
-type ApplyUpdateResult struct {
-	// FromVersion is the version before the upgrade.
-	FromVersion string
-	// ToVersion is the version the Broker upgraded to; empty when already up to
-	// date.
-	ToVersion string
-	// Restarting reports whether the Broker is about to restart.
-	Restarting bool
-}
-
-// ApplyUpdateError is a failed ApplyUpdate with the gRPC code kept, so a caller
-// can tell the Broker's refusal from a transport or permission failure while
-// the text stays the described one.
-type ApplyUpdateError struct {
-	// Code is the gRPC code of the failure.
-	Code codes.Code
-	// Text is the described error text.
-	Text string
-}
-
-// Error returns the described text.
-func (e *ApplyUpdateError) Error() string { return e.Text }
-
-// IsFailedPrecondition reports whether err is an ApplyUpdate refusal, which is
-// how a Broker that cannot apply updates itself declines.
-func IsFailedPrecondition(err error) bool {
-	var e *ApplyUpdateError
-	return errors.As(err, &e) && e.Code == codes.FailedPrecondition
-}
-
-// RunApplyUpdate asks the selected Broker to install the newest release and
-// restart itself. The request carries no version and has no deadline of its own;
-// cancelling ctx cancels the download and verification.
-func RunApplyUpdate(ctx context.Context, sel Selector) (ApplyUpdateResult, error) {
-	client, _, closeConn, err := dial(ctx, sel)
-	if err != nil {
-		return ApplyUpdateResult{}, err
-	}
-	defer closeConn()
-
-	resp, err := client.ApplyUpdate(ctx, &localpb.ApplyUpdateRequest{})
-	if err != nil {
-		return ApplyUpdateResult{}, &ApplyUpdateError{Code: status.Code(err), Text: Describe(err)}
-	}
-	return ApplyUpdateResult{
-		FromVersion: resp.GetFromVersion(),
-		ToVersion:   resp.GetToVersion(),
-		Restarting:  resp.GetRestarting(),
-	}, nil
-}
-
-// RunUpdateStatus returns the version the selected Broker runs now and the
-// newer release it knows of. The call is bounded by updateStatusTimeout.
-func RunUpdateStatus(ctx context.Context, sel Selector) (current, available string, err error) {
-	client, _, closeConn, err := dial(ctx, sel)
-	if err != nil {
-		return "", "", err
-	}
-	defer closeConn()
-
-	callCtx, cancel := context.WithTimeout(ctx, updateStatusTimeout)
-	defer cancel()
-	resp, err := client.UpdateStatus(callCtx, &localpb.UpdateStatusRequest{})
-	if err != nil {
-		return "", "", describedError(err)
-	}
-	return resp.GetCurrentVersion(), resp.GetAvailableVersion(), nil
 }
 
 func listBrokers(ctx context.Context, client localpb.LocalClient) (*localpb.ListBrokersResponse, error) {

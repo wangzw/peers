@@ -102,7 +102,7 @@ The command takes no options apart from `-h`/`--help`. Requires write permission
 
 ## Broker administration commands
 
-The `config` and `broker` commands and `key create` connect to a running Broker, without starting one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. `peers update` uses the same account-based choice. The `service` commands that talk to a running Broker, namely `status`, `audit`, `online` and `offline`, use the same account-based choice; their sections describe it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings.
+The `config` and `broker` commands and `key create` connect to a running Broker, without starting one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. The `service` commands that talk to a running Broker, namely `status`, `audit`, `online` and `offline`, use the same account-based choice; their sections describe it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings.
 
 The commands that change the Broker's state, namely `config set`, `key create`, `broker connect` and `broker disconnect`, and also `service online` and `service offline`, name the level of the Broker they acted on, `user` or `system`, in the line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes.
 
@@ -320,30 +320,14 @@ Reading the audit log requires read permission on the Broker's configuration fil
 peers update [flags]
 ```
 
-Installs the latest formal release, either by asking the selected Broker to update itself or by replacing the binary in place.
+Installs the latest formal release by replacing the binary in its own process. No Broker or session takes part in an update.
 
 The command installs only a newer formal release: drafts and prereleases are ignored, there is no option to choose a version and it never downgrades. To install a particular version, run the install script with `--version`; see [Install with one command]({{< relref "install.md" >}}#install-with-one-command).
 
 - `--yes` (`-y`) skips the confirmation question. Without it the command asks `peers <installed> is installed. Update to the latest release? [y/N]`, where `<installed>` is the installed version, and accepts `y` or `yes`, in any case, as confirmation. When standard input is not a terminal, the command fails without `--yes` and exits with code 1. When the user answers `n`, it prints `Update canceled; nothing was changed.` and exits with code 0.
 - A usage error exits with code 2. Any other failure exits with code 1. A successful update, an up-to-date result and a canceled update all exit with code 0.
 
-The command first checks that this binary is a formal release build, then asks for confirmation unless `--yes` is given, and only then selects the Broker. It replaces the binary locally only when no Broker is running or when the selected user Broker does not run under a service manager; a system Broker that does not run under a service manager makes the command fail instead.
-
-### Through the Broker
-
-When the command selects a running Broker, that Broker installs the update itself. A member of the system Broker's admin group can update it without `sudo`; an account that runs its own user Broker reaches the system Broker with `sudo peers update`.
-
-1. Sends the request to the selected Broker. The Broker decides permission from write access to its configuration file; the command does not check it first. On a denial the Broker's error message is written to standard error and the command exits with code 1, with nothing downloaded.
-2. When the current version is already the latest, the command prints `peers <installed> is up to date` and exits with code 0.
-3. The Broker downloads the archive for this platform and `checksums.txt`, verifies the archive's SHA-256, extracts the regular file named `peers` and runs the new binary's `--version` to confirm that it reports the expected version. It then replaces its own binary. A symbolic link keeps pointing at the updated file.
-4. The Broker answers before it restarts. The command prints `The Broker is restarting with version <latest>.` and waits until the restarted Broker reports that version, because the update is complete only when that process runs. On success it prints `The Broker is running peers <latest>.` and then the session notice. When the restarted Broker does not report the new version in time, the command fails and names where that level's service log is.
-5. The session notice reads `Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.`
-
-A user Broker that was started from a terminal, rather than by a service manager, cannot replace and restart itself. The command then replaces the binary locally, as described below.
-
-### By replacing the binary
-
-With no running Broker, or after the user Broker above declines, the command replaces the binary in place:
+The command first checks that this binary is a formal release build. It then refuses a caller other than root whose binary is the one the system-level service definition starts, and asks for confirmation unless `--yes` is given. Only after that does it look up the latest release.
 
 1. Locates the running executable and resolves symbolic links. Only the file they point at is replaced.
 2. Checks that it can write in the target's directory, before any download. Without permission it prints `cannot write to <dir>: ...`, then `run "sudo peers update" to update a system installation` and exits with code 1.
@@ -352,18 +336,7 @@ With no running Broker, or after the user Broker above declines, the command rep
 5. Writes the new binary next to the target, gives it the same owner and mode as the old one and renames it into place. The old version is not kept.
 6. Starts no service and restarts none, because the service may have been stopped on purpose. It prints `The new binary takes effect the next time the Broker starts.`
 
-The output of a successful update looks like one of these. `Release:` appears only when the release has a URL.
-
-Through the Broker:
-
-```text
-peers <installed> is installed. Update to the latest release? [y/N] y
-The Broker is restarting with version <latest>.
-The Broker is running peers <latest>.
-Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.
-```
-
-By replacing the binary:
+The output of a successful update looks like this. `Release:` appears only when the release has a URL.
 
 ```text
 peers <installed> is installed. Update to the latest release? [y/N] y
@@ -375,15 +348,11 @@ The new binary takes effect the next time the Broker starts.
 Failures are written to standard error with the prefix `peers update: `. The messages include:
 
 - `version "dev" is not a release build; only release builds can update themselves`
+- `the system-level installation is updated as root; run sudo peers update`
 - `cannot write to <dir>: ...`, followed by `run "sudo peers update" to update a system installation`
 - `standard input is not a terminal; pass --yes to proceed without asking`
 - `checksum mismatch for <archive>`
 - `downloaded binary reported "<x>", want "peers <latest>"`
-- `the Broker did not report version <latest> within <duration>; check the service log: <command or path>`; when the last status query failed, its reason is in parentheses after the duration: `within <duration> (last error: <error>)`
-- `the Broker is not running under a service manager, so it cannot restart itself with the new binary; install it as a service and run the update against that service (for example, "peers service install" or "sudo peers service install --system")`
-- `another update is already in progress`
-
-When the update goes through a Broker, a checksum or version mismatch appears after `installing <latest> failed: `, and a failure to look up the latest release appears after `looking up the latest release failed: `.
 
 ## peers uninstall
 
