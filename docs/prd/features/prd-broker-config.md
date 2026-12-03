@@ -624,8 +624,8 @@ For unauthenticated connections from one source rejected within the merge window
 A Broker started from within a Claude Code session's process tree MUST start and serve agents as a Broker started outside it does.
 
 - **Acceptance**: From a command a Claude Code session runs, start `peers service run` with the default configuration: the Broker starts and keeps running, two sessions on the host register with it, and after joining the same topic they exchange a message successfully. Starting the same way with `--allow-degraded` gives the same result.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/session_command_test.go` `TestBrokerFromSessionCommand` (both subtests: the default command and `--allow-degraded`)
 
 ### REQ-broker-config-072
 
