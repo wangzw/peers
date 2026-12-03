@@ -563,12 +563,12 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Capability | Status | Code |
 |---|---|---|
 | Relay protocol messages | Implemented | `internal/relay/relaypb/relay.proto`, `internal/relay/relaypb/relay.pb.go`, `internal/relay/relaypb/protocol.go` `ReadFrame`, `WriteFrame`, `RegistrationStatement` |
-| Listener, TLS with the configured certificate and its reload | Partially implemented | `internal/relay/server.go`, `internal/relay/run.go` `Run` |
+| Listener, TLS with the configured certificate and its reload | Implemented | `internal/relay/server.go` `newServer`, `start`, `tlsConfig`; `internal/relay/run.go` `Run`, `loadCertificatePair`; `internal/relay/configwatch.go` `startConfigWatch`, `(*configWatcher).reloadCertificate` |
 | Authentication by relay API key | Implemented | `internal/relay/keyset.go`, `internal/relay/server.go`, `relayusers.File.KeySet` |
 | Registration, supersession and keepalive | Implemented | `internal/relay/register.go` |
 | Dialing, joining and splicing | Implemented | `internal/relay/dial.go`, `internal/relay/splice.go` |
 | Per-user, per-connection and relay-wide limits | Implemented | `internal/relay/limits.go` |
-| Configuration file and its reload | Partially implemented | `internal/relay/config.go` `LoadConfig`, `ConfigTemplate` |
+| Configuration file and its reload | Implemented | `internal/relay/config.go` `LoadConfig`; `internal/relay/configwatch.go` `startConfigWatch`, `(*configWatcher).applyConfig` |
 | Users and keys file and its reload | Partially implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet` |
 | Connection log | Implemented | `internal/relay/connlog.go` |
 | Status record file and version check | Not implemented | — |

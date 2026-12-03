@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"os"
@@ -20,7 +21,7 @@ type Options struct {
 	// Version is the version of peers this binary is.
 	Version string
 	// Logger is the run log. A nil Logger writes the run log to standard error,
-	// gated by the configuration's log.level at start.
+	// gated by the configuration's log.level.
 	Logger *slog.Logger
 
 	// onListen and onServer, when set by a package test, receive the bound
@@ -38,13 +39,7 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if cfg.tlsCertFile == "" {
-		return fmt.Errorf("%s: relay.tls_cert_file is not set", opts.Paths.ConfigFile)
-	}
-	if cfg.tlsKeyFile == "" {
-		return fmt.Errorf("%s: relay.tls_key_file is not set", opts.Paths.ConfigFile)
-	}
-	cert, err := loadCertificatePair(cfg.tlsCertFile, cfg.tlsKeyFile)
+	cert, err := loadCertificatePair(cfg, opts.Paths.ConfigFile)
 	if err != nil {
 		return err
 	}
@@ -53,18 +48,11 @@ func Run(ctx context.Context, opts Options) error {
 		return usersFileError(opts.Paths.UsersFile, err)
 	}
 
-	log := opts.Logger
-	if log == nil {
-		level := new(slog.LevelVar)
-		parsed, err := runlog.ParseLogLevel(cfg.logLevel)
-		if err != nil {
-			return fmt.Errorf("%s: log.level: %w", opts.Paths.ConfigFile, err)
-		}
-		level.Set(parsed)
-		log = runlog.NewLogger(os.Stderr, level)
-	}
+	level := new(slog.LevelVar)
+	level.Set(logLevelValue(cfg.logLevel))
+	log := runLogger(opts.Logger, level)
 
-	srv, err := startServer(ctx, cfg, cert, newKeyState(users.KeySet()), log)
+	srv, err := startServer(ctx, cfg, &cert, newKeyState(users.KeySet()), log)
 	if err != nil {
 		return fmt.Errorf("relay.listen %s: %w", cfg.listen, err)
 	}
@@ -74,39 +62,47 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.onListen != nil {
 		opts.onListen(srv.addr())
 	}
+	w := startConfigWatch(ctx, srv, opts.Paths, log, level)
 	<-ctx.Done()
 	srv.wait()
+	w.stop()
 	return nil
 }
 
-// loadCertificatePair reads and parses the certificate chain and its key,
-// naming the file at fault and the reason.
-func loadCertificatePair(certPath, keyPath string) (*tls.Certificate, error) {
-	certPEM, err := os.ReadFile(certPath)
-	if err != nil {
-		return nil, fmt.Errorf("relay.tls_cert_file %s: %v", certPath, err)
+// loadCertificatePair loads and checks the certificate pair the configuration
+// names, naming the file at fault and the reason.
+func loadCertificatePair(cfg Config, configPath string) (tls.Certificate, error) {
+	if cfg.tlsCertFile == "" {
+		return tls.Certificate{}, fmt.Errorf("%s: relay.tls_cert_file is not set", configPath)
 	}
-	keyPEM, err := os.ReadFile(keyPath)
+	if cfg.tlsKeyFile == "" {
+		return tls.Certificate{}, fmt.Errorf("%s: relay.tls_key_file is not set", configPath)
+	}
+	certPEM, err := os.ReadFile(cfg.tlsCertFile)
 	if err != nil {
-		return nil, fmt.Errorf("relay.tls_key_file %s: %v", keyPath, err)
+		return tls.Certificate{}, fmt.Errorf("relay.tls_cert_file %s: %w", cfg.tlsCertFile, err)
+	}
+	keyPEM, err := os.ReadFile(cfg.tlsKeyFile)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("relay.tls_key_file %s: %w", cfg.tlsKeyFile, err)
+	}
+	if block, _ := pem.Decode(certPEM); block == nil {
+		return tls.Certificate{}, fmt.Errorf("relay.tls_cert_file %s: no PEM certificate found", cfg.tlsCertFile)
+	}
+	if block, _ := pem.Decode(keyPEM); block == nil {
+		return tls.Certificate{}, fmt.Errorf("relay.tls_key_file %s: no PEM private key found", cfg.tlsKeyFile)
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "does not match"):
-			return nil, fmt.Errorf("relay.tls_key_file %s does not match the certificate in %s", keyPath, certPath)
-		case strings.Contains(err.Error(), "certificate"):
-			return nil, fmt.Errorf("relay.tls_cert_file %s: %v", certPath, err)
-		default:
-			return nil, fmt.Errorf("relay.tls_key_file %s: %v", keyPath, err)
-		}
+		return tls.Certificate{}, fmt.Errorf("relay.tls_key_file %s does not match the certificate in %s: %w",
+			cfg.tlsKeyFile, cfg.tlsCertFile, err)
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		return nil, fmt.Errorf("relay.tls_cert_file %s: %v", certPath, err)
+		return tls.Certificate{}, fmt.Errorf("relay.tls_cert_file %s: %w", cfg.tlsCertFile, err)
 	}
 	pair.Leaf = leaf
-	return &pair, nil
+	return pair, nil
 }
 
 // usersFileError prefixes err with the users file's path when the loader's
@@ -116,4 +112,52 @@ func usersFileError(path string, err error) error {
 		return err
 	}
 	return fmt.Errorf("%s: %w", path, err)
+}
+
+// logLevelValue converts a validated configuration log level name to its slog
+// level.
+func logLevelValue(name string) slog.Level {
+	switch name {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// runLogger returns the run log. A given logger's handler is wrapped in a gate
+// that reads level on every record, so a configuration change applies at once.
+// A nil logger writes the run log to standard error through runlog at the same
+// level.
+func runLogger(given *slog.Logger, level *slog.LevelVar) *slog.Logger {
+	if given == nil {
+		return runlog.NewLogger(os.Stderr, level)
+	}
+	return slog.New(levelGate{inner: given.Handler(), level: level})
+}
+
+// levelGate filters a handler's records by the level it reads at that moment.
+type levelGate struct {
+	inner slog.Handler
+	level *slog.LevelVar
+}
+
+func (g levelGate) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= g.level.Level() && g.inner.Enabled(ctx, level)
+}
+
+func (g levelGate) Handle(ctx context.Context, r slog.Record) error {
+	return g.inner.Handle(ctx, r)
+}
+
+func (g levelGate) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return levelGate{inner: g.inner.WithAttrs(attrs), level: g.level}
+}
+
+func (g levelGate) WithGroup(name string) slog.Handler {
+	return levelGate{inner: g.inner.WithGroup(name), level: g.level}
 }
