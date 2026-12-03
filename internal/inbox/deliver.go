@@ -8,6 +8,8 @@ import (
 	"time"
 
 	ccsock "github.com/PeterSR/claude-code-socket-transport"
+
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 // Deliver writes one signed message to the session's inbox socket. It returns
@@ -20,7 +22,7 @@ import (
 // the dial, the write and waiting for the receiver to close, and an earlier ctx
 // deadline wins.
 func Deliver(ctx context.Context, s Session, sig, text, msgID string, timeout time.Duration) error {
-	if sig == "" || CleanSignature(sig) != sig || len(sig) > maxFromNameBytes {
+	if !envelope.SignatureIntact(sig) {
 		return ErrBadSignature
 	}
 	if s.SocketPath == "" {
@@ -32,7 +34,7 @@ func Deliver(ctx context.Context, s Session, sig, text, msgID string, timeout ti
 		Timeout: timeout,
 	}
 	_, err := client.SendToSocket(ctx, s.SocketPath, ccsock.Message{
-		Text:      escapeBody(text),
+		Text:      envelope.EscapeBody(text),
 		Priority:  ccsock.PriorityNext,
 		FromName:  sig,
 		From:      "",

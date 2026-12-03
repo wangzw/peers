@@ -15,7 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -354,7 +354,7 @@ func TestRemoteVisibility(t *testing.T) {
 		if !strings.HasPrefix(signature, "ab [") || !strings.HasSuffix(signature, "]@hostA.peer") {
 			t.Fatalf("the cleaned name is signed %q, want ab [<ref>]@hostA.peer", signature)
 		}
-		if inbox.CleanSignature(signature) != signature {
+		if envelope.CleanSignature(signature) != signature {
 			t.Fatalf("the receiver would rewrite the signature %q", signature)
 		}
 
@@ -399,7 +399,7 @@ func TestRemoteVisibility(t *testing.T) {
 
 	t.Run("REQ-agent-messaging-030 long name is truncated for both sides", func(t *testing.T) {
 		longName := strings.Repeat("q", 300)
-		want := strings.Repeat("q", inbox.MaxNameBytes)
+		want := strings.Repeat("q", envelope.MaxNameBytes)
 		long := vrStartSession(t, aNode, longName, vrTopic)
 		defer long.End(t)
 
@@ -408,8 +408,8 @@ func TestRemoteVisibility(t *testing.T) {
 			if got == "" {
 				return false, "no agent_registered record for the long name yet"
 			}
-			if len(got) != inbox.MaxNameBytes || got != want {
-				return false, fmt.Sprintf("the registered name is %d bytes, want %d", len(got), inbox.MaxNameBytes)
+			if len(got) != envelope.MaxNameBytes || got != want {
+				return false, fmt.Sprintf("the registered name is %d bytes, want %d", len(got), envelope.MaxNameBytes)
 			}
 			return true, ""
 		})

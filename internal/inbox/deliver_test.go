@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -299,7 +300,7 @@ func TestREQAgentMessaging033_NoSessionID(t *testing.T) {
 // TestREQAgentMessaging037_ByteLimit checks that a signature over 200 bytes is rejected while one of exactly 200 bytes is delivered unchanged.
 func TestREQAgentMessaging037_ByteLimit(t *testing.T) {
 	tooLong := strings.Repeat("😀", 64)
-	if CleanSignature(tooLong) != tooLong {
+	if envelope.CleanSignature(tooLong) != tooLong {
 		t.Fatalf("fixture is changed by CleanSignature; it must only trip the byte limit")
 	}
 	if err := bDeliver(t, Session{SocketPath: "/nonexistent/inbox.sock"}, tooLong, "hello", "msg-037"); !errors.Is(err, ErrBadSignature) {
@@ -409,6 +410,8 @@ func TestDeliver_Classification(t *testing.T) {
 	}
 }
 
+const bEnvelopeTag = "cross-session-message"
+
 func bEnvelopeBody(t *testing.T, content string) string {
 	t.Helper()
 	openEnd := strings.Index(content, ">\n")
@@ -416,7 +419,7 @@ func bEnvelopeBody(t *testing.T, content string) string {
 		t.Fatalf("content has no envelope opening line: %q", content)
 	}
 	body := content[openEnd+2:]
-	closing := "\n</" + envelopeTag + ">"
+	closing := "\n</" + bEnvelopeTag + ">"
 	if !strings.HasSuffix(body, closing) {
 		t.Fatalf("content has no envelope closing tag: %q", content)
 	}
@@ -434,7 +437,7 @@ func bRoundTripEnvelope(t *testing.T, content string) string {
 	open := content[:openEnd+1]
 	body := bEnvelopeBody(t, content)
 
-	rebuilt := "<" + envelopeTag
+	rebuilt := "<" + bEnvelopeTag
 	if m := bFromNameAttr.FindStringSubmatch(open); m != nil {
 		name, err := strconv.Unquote(m[1])
 		if err != nil {
@@ -442,6 +445,6 @@ func bRoundTripEnvelope(t *testing.T, content string) string {
 		}
 		rebuilt += " from-name=" + strconv.Quote(name)
 	}
-	rebuilt += ">\n" + body + "\n</" + envelopeTag + ">"
+	rebuilt += ">\n" + body + "\n</" + bEnvelopeTag + ">"
 	return rebuilt
 }

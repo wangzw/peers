@@ -131,4 +131,4 @@ When a Claude Code version makes the frame or registry format incompatible, it s
 | Writing a message and classifying the result | Implemented | `internal/inbox/deliver.go` `Deliver`, `classifySendError` |
 | Presenting the child token when the caller gives one | Not implemented | — |
 | Writing to a socket path rather than a looked-up session | Not implemented | — |
-| Signature check and body escaping through `envelope` | Not implemented | — |
+| Signature check and body escaping through `envelope` | Implemented | `internal/inbox/deliver.go` `Deliver` (`envelope.SignatureIntact`, `envelope.EscapeBody`) |
