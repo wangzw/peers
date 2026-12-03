@@ -23,19 +23,17 @@ const (
 	proofLength     = sha256.Size
 )
 
-// Connect pairs with the Broker at address using key and commits the peer.
-// localAlias is the local alias to reserve, required when the peer's alias
-// conflicts or the call returns ErrNeedsLocalAlias. The handshake has a
-// ten-second deadline that starts after the dial and ends in a *PairingError
-// with ReasonTimeout. shownHost is the display-only host name from the
-// "host(addr:port)" form. It returns ErrNotOpen, ErrInvalidAddress,
-// ErrInvalidAlias, ErrPeerUnreachable, ErrProtocol, ErrStore, link's ErrClosed,
-// the ctx error or a *PairingError, and leaves the connection to link on success.
-// At a checked address the transport checks inside the TLS handshake that the
-// endpoint presents the fingerprint of a card held for it; a mismatch there is a
+// Connect pairs with the Broker at address using key and commits the peer. The
+// handshake has a ten-second deadline that starts after the dial and ends in a
+// *PairingError with ReasonTimeout. shownHost is the display-only host name from
+// the "host(addr:port)" form. It returns ErrNotOpen, ErrInvalidAddress,
+// ErrPeerUnreachable, ErrProtocol, ErrStore, link's ErrClosed, the ctx error or a
+// *PairingError, and leaves the connection to link on success. At a checked
+// address the transport checks inside the TLS handshake that the endpoint
+// presents the fingerprint of a card held for it; a mismatch there is a
 // *PairingError with ReasonCardMismatch. An *EndpointMismatchError from a relay
 // address is returned unchanged.
-func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) (Peer, string, error) {
+func (p *Pairing) Connect(ctx context.Context, address, key string) (Peer, string, error) {
 	if !p.handshakeReady() {
 		return Peer{}, "", ErrNotOpen
 	}
@@ -45,9 +43,6 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 	}
 	if host, _, splitErr := net.SplitHostPort(dialAddr); splitErr == nil && nonCanonicalNumericHost(host) {
 		return Peer{}, "", ErrInvalidAddress
-	}
-	if localAlias != "" && !validAlias(localAlias) {
-		return Peer{}, "", ErrInvalidAlias
 	}
 	// The cards held for a globally unique address are the expectation the
 	// endpoint must meet; the lookup happens before the dial and is skipped for
@@ -72,7 +67,7 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 		runCtx, cancel := withClockTimeout(ctx, p.clock, handshakeTimeout)
 		defer cancel()
 
-		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, localAlias, dialAddr)
+		peer, err := p.runInitiator(runCtx, ctx, conn, key, ni, hint, ownAlias, dialAddr)
 		if err != nil {
 			return err
 		}
@@ -111,9 +106,8 @@ func (p *Pairing) Connect(ctx context.Context, address, key, localAlias string) 
 }
 
 // runInitiator withholds the initiator's alias until the responder proof
-// verifies: the alias travels only in PairConfirm, sent after that check and
-// after the alias is reserved.
-func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias, localAlias, dialAddr string) (Peer, error) {
+// verifies: the alias travels only in PairConfirm, sent after that check.
+func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, key string, ni, hint []byte, ownAlias, dialAddr string) (Peer, error) {
 	acceptorFP := conn.PeerFingerprint()
 	acceptorPub := conn.PeerPublicKey()
 	if len(acceptorPub) != 32 || FingerprintOf(acceptorPub) != acceptorFP {
@@ -153,23 +147,6 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 		return closeAndFail(conn, &PairingError{Reason: ReasonVerificationFailed, Detail: "responder proof did not verify"})
 	}
 
-	// Reserve the effective alias before sending PairConfirm; commitHandshake
-	// re-checks it under the peer-table lock.
-	finalAlias, local := p.chooseInitiatorAlias(acceptorFP, challenge.GetResponderAlias(), ownAlias, localAlias)
-	token, reserved := uint64(0), false
-	if finalAlias != "" {
-		token, reserved = p.reserveAlias(acceptorFP, finalAlias, ownAlias)
-	}
-	if !reserved {
-		return closeAndFail(conn, ErrNeedsLocalAlias)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			p.releaseAlias(token)
-		}
-	}()
-
 	proof := initiatorProof([]byte(key), ni, nr, p.identity.fingerprint(), acceptorFP)
 	confirm := &pairingpb.PairConfirm{Proof: proof, InitiatorAlias: ownAlias}
 	if err := sendMessage(runCtx, conn, kindPairConfirm, confirm); err != nil {
@@ -188,27 +165,21 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 		return closeAndFail(conn, fmt.Errorf("%w: expected PairDone, got frame %d", ErrProtocol, kind))
 	}
 
-	// The reservation and own alias are re-checked under the peer-table lock in
-	// the same critical section that commits.
 	advertised := advertisedFromPB(challenge.GetAdvertisedAddresses())
-	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), local, dialAddr, advertised)
-	replaced, committedAlias, frozen, err := p.peers.commitHandshake(entry, token)
+	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), dialAddr, advertised)
+	replaced, err := p.peers.put(entry)
 	if err != nil {
 		return closeAndFail(conn, err)
 	}
-	committed = true
 	if replaced {
 		p.transport.Drop(acceptorFP)
 	}
-	// Audit the alias the table committed: re-pairing can freeze the current
-	// effective alias instead of adopting the reserved one.
-	if frozen {
-		auditLocalAliasAssigned(p.settings, p.clock.Now(), acceptorFP, committedAlias)
-	}
 	// A list refused in PairChallenge is marked and audited only once the pairing
-	// commits; a failed pairing leaves no mark and writes nothing.
+	// commits; a failed pairing leaves no mark and writes nothing. The record
+	// names the committed alias from the entry, not a later table lookup: an
+	// Unpair may remove the entry before this line.
 	if entry.refused {
-		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, committedAlias)
+		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, displayAliasFor(acceptorFP, entry.alias))
 	}
 	return p.peerView(acceptorFP), nil
 }
@@ -352,12 +323,12 @@ func (p *Pairing) Accept(conn PairConn) error {
 		Proof:               responderProof([]byte(match.key), ni, nr, p.identity.fingerprint(), initiatorFP),
 	}
 	if err := sendMessage(ctx, conn, kindPairChallenge, challenge); err != nil {
-		return p.acceptFrameError(conn, ctx, initiatorFP, initiatorAlias, err)
+		return p.acceptFrameError(conn, ctx, initiatorFP, "", err)
 	}
 
 	kind, payload, err = conn.Receive(ctx)
 	if err != nil {
-		return p.acceptFrameError(conn, ctx, initiatorFP, initiatorAlias, err)
+		return p.acceptFrameError(conn, ctx, initiatorFP, "", err)
 	}
 	if kind != kindPairConfirm {
 		return closeWithError(conn, fmt.Errorf("%w: expected PairConfirm, got frame %d", ErrProtocol, kind))
@@ -384,64 +355,44 @@ func (p *Pairing) Accept(conn PairConn) error {
 	}
 
 	initiatorAlias = confirm.GetInitiatorAlias()
-
-	ownAliasNow, err := p.alias()
-	if err != nil {
-		return closeWithError(conn, err)
-	}
-	finalAlias, localAlias, token, ok := p.reserveAcceptorAlias(initiatorFP, initiatorAlias, ownAliasNow)
-	if !ok {
-		return closeWithError(conn, ErrNeedsLocalAlias)
-	}
-	reserved := true
-	defer func() {
-		if reserved {
-			p.releaseAlias(token)
-		}
-	}()
+	// The frame errors after this point name the alias the peer will be shown
+	// under: its normalized alias, or the fingerprint prefix when it reports
+	// none.
+	peerAlias := displayAliasFor(initiatorFP, initiatorAlias)
 
 	pending := peerEntry{
 		fingerprint: initiatorFP,
 		publicKey:   append([]byte(nil), initiatorPub...),
 		alias:       initiatorAlias,
-		localAlias:  localAlias,
 		role:        RoleAcceptor,
 		pairedAt:    p.clock.Now(),
 	}
 
 	if err := sendMessage(ctx, conn, kindPairDone, &pairingpb.PairDone{}); err != nil {
-		return p.acceptFrameError(conn, ctx, initiatorFP, finalAlias, err)
+		return p.acceptFrameError(conn, ctx, initiatorFP, peerAlias, err)
 	}
 
 	// The peer commits only after the initiator's first link Hello arrives; the
 	// frame is put back for link to read.
 	kind, payload, err = conn.Receive(ctx)
 	if err != nil {
-		return p.acceptFrameError(conn, ctx, initiatorFP, finalAlias, err)
+		return p.acceptFrameError(conn, ctx, initiatorFP, peerAlias, err)
 	}
 	if kind != kindHello {
 		return closeWithError(conn, fmt.Errorf("%w: expected link Hello after PairDone, got frame %d", ErrProtocol, kind))
 	}
 	conn.Unread(kindHello, payload)
 
-	// Re-check the reservation and the own alias in the same lock that commits,
-	// so a competing handshake or rename cannot produce an inconsistent commit.
-	replaced, committedAlias, frozen, err := p.peers.commitHandshake(pending, token)
+	replaced, err := p.peers.put(pending)
 	if err != nil {
 		return closeWithError(conn, err)
 	}
-	reserved = false
 	if replaced {
 		p.transport.Drop(initiatorFP)
 	}
 
-	// Audit the alias the table committed, not the one reserved before PairDone:
-	// re-pairing can freeze the current effective alias.
 	committedAt := p.clock.Now()
-	auditPairingSucceeded(p.settings, committedAt, initiatorFP, committedAlias)
-	if localAlias != "" || frozen {
-		auditLocalAliasAssigned(p.settings, committedAt, initiatorFP, committedAlias)
-	}
+	auditPairingSucceeded(p.settings, committedAt, initiatorFP, peerAlias)
 	return nil
 }
 
@@ -515,66 +466,27 @@ func closeWithError(conn PairConn, err error) error {
 	return err
 }
 
-func (p *Pairing) chooseInitiatorAlias(fp Fingerprint, reported, ownAlias, provided string) (alias, localAlias string) {
-	if provided != "" {
-		return provided, provided
-	}
-	if entry, ok := p.peers.get(fp); ok && entry.localAlias != "" {
-		return entry.localAlias, entry.localAlias
-	}
-	if validAlias(reported) && reported != ownAlias {
-		return reported, ""
-	}
-	return "", ""
-}
-
-func (p *Pairing) reserveAcceptorAlias(fp Fingerprint, reported, ownAlias string) (alias, localAlias string, token uint64, ok bool) {
-	p.peers.mu.Lock()
-	defer p.peers.mu.Unlock()
-
-	if validAlias(reported) && reported != ownAlias {
-		if token, ok := p.peers.reserveAliasLocked(reported, fp); ok {
-			return reported, "", token, true
-		}
-	}
-	generated, token, generatedOK := p.peers.assignLocalAliasLocked(fp, reported, ownAlias)
-	if !generatedOK {
-		return "", "", 0, false
-	}
-	return generated, generated, token, true
-}
-
-func (p *Pairing) reserveAlias(fp Fingerprint, alias, ownAlias string) (uint64, bool) {
-	if alias == "" || alias == ownAlias {
-		return 0, false
-	}
-	p.peers.mu.Lock()
-	defer p.peers.mu.Unlock()
-	return p.peers.reserveAliasLocked(alias, fp)
-}
-
-func (p *Pairing) releaseAlias(token uint64) {
-	if token == 0 {
-		return
-	}
-	p.peers.mu.Lock()
-	p.peers.releaseTokenLocked(token)
-	p.peers.mu.Unlock()
-}
-
 func (p *Pairing) peerView(fp Fingerprint) Peer {
 	entry, _ := p.peers.get(fp)
 	return entry.toPeer()
 }
 
+// displayAliasFor returns the alias a peer is shown under: its normalized
+// reported alias, or the fingerprint prefix when that is empty.
+func displayAliasFor(fp Fingerprint, alias string) string {
+	if a := normalizeAlias(alias); a != "" {
+		return a
+	}
+	return fingerprintHex(fp)[:renderedPrefixLen]
+}
+
 // dialerEntry builds the committed entry for an initiator, refusing the acceptor's
 // list whole when it is over the direct cap.
-func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, localAlias, dialAddr string, advertised []config.AdvertisedAddr) peerEntry {
+func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string, advertised []config.AdvertisedAddr) peerEntry {
 	entry := peerEntry{
 		fingerprint:   fp,
 		publicKey:     append([]byte(nil), pub...),
 		alias:         alias,
-		localAlias:    localAlias,
 		role:          RoleDialer,
 		pairedAt:      p.clock.Now(),
 		lastConnected: dialAddr,

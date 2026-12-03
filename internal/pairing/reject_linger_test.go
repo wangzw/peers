@@ -202,7 +202,7 @@ func runBufferedReject(t *testing.T, accP, initP *Pairing, key string, linger bo
 
 	ctx, cancel := context.WithTimeout(context.Background(), testWaitBound)
 	defer cancel()
-	_, _, connectErr = initP.Connect(ctx, "127.0.0.1:17443", key, "")
+	_, _, connectErr = initP.Connect(ctx, "127.0.0.1:17443", key)
 	acceptErr = awaitAccept(acceptErrCh)
 	return connectErr, acceptErr
 }

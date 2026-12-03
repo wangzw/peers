@@ -15,21 +15,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func seedLocalPeer(t *testing.T, p *Pairing, alias string, clk *hsClock) Fingerprint {
-	t.Helper()
-	fp, pub := hsKey(t)
-	if _, err := p.peers.put(peerEntry{
-		fingerprint: fp,
-		publicKey:   pub,
-		alias:       alias,
-		role:        RoleDialer,
-		pairedAt:    clk.Now(),
-	}); err != nil {
-		t.Fatalf("seed peer %q: %v", alias, err)
-	}
-	return fp
-}
-
 func acceptManual(t *testing.T, p *Pairing, alias, key string) {
 	t.Helper()
 	fp, pub := hsKey(t)
@@ -72,68 +57,6 @@ func (c *dropFrameConn) Receive(ctx context.Context) (uint32, []byte, error) {
 		return 0, nil, io.EOF
 	}
 	return kind, payload, nil
-}
-
-// TestREQBrokerPairing004_ConnectNeedsLocalAlias checks that an alias conflict
-// with no local alias returns ErrNeedsLocalAlias and commits nothing.
-func TestREQBrokerPairing004_ConnectNeedsLocalAlias(t *testing.T) {
-	clk := newHSClock()
-	initS := newHSSettings(t)
-	initS.alias = "alpha"
-	accS := newHSSettings(t)
-	accS.alias = "beta"
-	accS.staticKey = "STATIC-KEY"
-	initTr := &hsTransport{}
-	initP := hsNewPairing(t, initS, initTr, clk)
-	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-
-	seedLocalPeer(t, initP, "beta", clk)
-
-	_, _, err, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", "", nil)
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("Connect error = %v, want ErrNeedsLocalAlias", err)
-	}
-	if acceptErr == nil {
-		t.Fatal("Accept reported success after the initiator abandoned the handshake")
-	}
-	if got := len(initP.Peers()); got != 1 {
-		t.Fatalf("initiator peers = %d, want only the seeded peer", got)
-	}
-	if got := len(initP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved after the failure", got)
-	}
-}
-
-// TestREQBrokerPairing004_ProvidedLocalAliasCompletes checks that a provided
-// local alias completes the handshake without renaming the conflicting peer.
-func TestREQBrokerPairing004_ProvidedLocalAliasCompletes(t *testing.T) {
-	clk := newHSClock()
-	initS := newHSSettings(t)
-	initS.alias = "alpha"
-	accS := newHSSettings(t)
-	accS.alias = "beta"
-	accS.staticKey = "STATIC-KEY"
-	initTr := &hsTransport{}
-	initP := hsNewPairing(t, initS, initTr, clk)
-	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-
-	conflicting := seedLocalPeer(t, initP, "beta", clk)
-
-	peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", "picked", func(ctx context.Context, raw PairConn) error {
-		return hsSendHello(raw)
-	})
-	if connectErr != nil {
-		t.Fatalf("Connect with a local alias: %v", connectErr)
-	}
-	if acceptErr != nil {
-		t.Fatalf("Accept with a local alias: %v", acceptErr)
-	}
-	if peer.LocalAlias != "picked" {
-		t.Fatalf("LocalAlias = %q, want picked", peer.LocalAlias)
-	}
-	if got := initP.EffectiveAlias(conflicting); got != "beta" {
-		t.Fatalf("the existing peer alias changed to %q", got)
-	}
 }
 
 func setHSAlias(s *hsSettings, alias string) {
@@ -222,7 +145,7 @@ func TestREQBrokerPairing010_ConnectReturnsPeerAliasAndFingerprint(t *testing.T)
 	initP := hsNewPairing(t, initS, initTr, clk)
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	peer, shown, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", "", func(ctx context.Context, raw PairConn) error {
+	peer, shown, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	if connectErr != nil {
@@ -274,7 +197,7 @@ func TestREQBrokerPairing010_ShownAddressFormDialsInnerAddress(t *testing.T) {
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(recB) }()
 
-	_, shown, err := initP.Connect(context.Background(), "shownName(127.0.0.1:17443)", "STATIC-KEY", "")
+	_, shown, err := initP.Connect(context.Background(), "shownName(127.0.0.1:17443)", "STATIC-KEY")
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -306,7 +229,7 @@ func TestREQBrokerPairing010_InvalidAddressRejected(t *testing.T) {
 		"host:70000",
 		"host(abc",
 	} {
-		if _, _, err := p.Connect(context.Background(), address, "K", ""); !errors.Is(err, ErrInvalidAddress) {
+		if _, _, err := p.Connect(context.Background(), address, "K"); !errors.Is(err, ErrInvalidAddress) {
 			t.Errorf("Connect(%q) error = %v, want ErrInvalidAddress", address, err)
 		}
 	}
@@ -325,7 +248,7 @@ func TestREQBrokerPairing011_WrongKeyLeavesBothTablesEmpty(t *testing.T) {
 	accS.staticKey = "RIGHT-KEY"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, "WRONG-KEY", "", nil)
+	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, "WRONG-KEY", nil)
 	assertRejectedReason(t, connectErr, ReasonKeyInvalid)
 	if acceptErr == nil {
 		t.Fatal("Accept reported success for a wrong key")
@@ -354,7 +277,7 @@ func TestREQBrokerPairing011_ExpiredAndUsedKeysRejected(t *testing.T) {
 		}
 		clk.Advance(11 * time.Minute)
 
-		_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, "", nil)
+		_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, nil)
 		assertRejectedReason(t, connectErr, ReasonKeyExpired)
 		if acceptErr == nil {
 			t.Fatal("Accept succeeded with an expired key")
@@ -382,7 +305,7 @@ func TestREQBrokerPairing011_ExpiredAndUsedKeysRejected(t *testing.T) {
 		second, secondTr := newInitiatorPairing(t, clk)
 		// Send the link Hello so a wrongly accepted reuse fails an assertion
 		// instead of blocking Accept until the test timeout.
-		_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, key, "", func(ctx context.Context, raw PairConn) error {
+		_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, key, func(ctx context.Context, raw PairConn) error {
 			return hsSendHello(raw)
 		})
 		assertRejectedReason(t, connectErr, ReasonKeyInvalid)
@@ -417,7 +340,7 @@ func TestREQBrokerPairing012_MismatchedFingerprintViewsFailLookup(t *testing.T) 
 
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(bConn) }()
-	_, _, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", "")
+	_, _, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY")
 	assertRejectedReason(t, connectErr, ReasonKeyInvalid)
 	if err := awaitAccept(acceptErr); err == nil {
 		t.Fatal("Accept succeeded despite different fingerprint views")
@@ -459,7 +382,7 @@ func TestREQBrokerPairing014_OnlyConnectCallsPairDial(t *testing.T) {
 	recB := &hsRecordingConn{PairConn: bConn}
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(recB) }()
-	if _, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", ""); err != nil {
+	if _, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	if err := awaitAccept(acceptErr); err != nil {
@@ -513,7 +436,7 @@ func TestAcceptDiscardsPendingWhenConnectionCloses(t *testing.T) {
 
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(bConn) }()
-	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", ""); err != nil {
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	if err := awaitAccept(acceptErr); err == nil {
@@ -521,9 +444,6 @@ func TestAcceptDiscardsPendingWhenConnectionCloses(t *testing.T) {
 	}
 	if got := len(accP.Peers()); got != 0 {
 		t.Fatalf("acceptor committed a pending entry: %+v", accP.Peers())
-	}
-	if got := len(accP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved", got)
 	}
 	if len(accTr.drops) != 0 {
 		t.Fatalf("the acceptor dropped %v, want no Drop on a discarded pending entry", accTr.drops)
@@ -553,7 +473,7 @@ func TestPairDoneLostLeavesBothUnpaired(t *testing.T) {
 
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(bConn) }()
-	if _, _, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", key, ""); connectErr == nil {
+	if _, _, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", key); connectErr == nil {
 		t.Fatal("Connect succeeded although PairDone was lost")
 	}
 	if err := awaitAccept(acceptErr); err == nil {
@@ -562,15 +482,12 @@ func TestPairDoneLostLeavesBothUnpaired(t *testing.T) {
 	if len(initP.Peers()) != 0 || len(accP.Peers()) != 0 {
 		t.Fatalf("peer tables changed after losing PairDone: initiator=%+v acceptor=%+v", initP.Peers(), accP.Peers())
 	}
-	if got := len(accP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved", got)
-	}
 	if got := len(accP.keys.keys); got != 0 {
 		t.Fatalf("the one-time key was not consumed: %d entries", got)
 	}
 
 	retry, retryTr := newInitiatorPairing(t, clk)
-	_, _, retryErr, _ := hsPair(t, retry, accP, retryTr, key, "", nil)
+	_, _, retryErr, _ := hsPair(t, retry, accP, retryTr, key, nil)
 	assertRejectedReason(t, retryErr, ReasonKeyInvalid)
 }
 
@@ -581,7 +498,6 @@ func TestConcurrentHandshakesSameKeyOnlyOneSucceeds(t *testing.T) {
 	accS := newHSSettings(t)
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-	accP.SetOwnAlias("beta")
 
 	key, _, _, err := accP.CreateOneTimeKey()
 	if err != nil {
@@ -639,16 +555,15 @@ func TestConcurrentHandshakesSameKeyOnlyOneSucceeds(t *testing.T) {
 	}
 }
 
-// TestSameFingerprintHandshakesKeepIndependentReservations checks that
-// abandoning one handshake does not release another handshake's reservation for
-// the same alias.
-func TestSameFingerprintHandshakesKeepIndependentReservations(t *testing.T) {
+// TestSameFingerprintHandshakesCommitIndependently checks that abandoning one
+// handshake does not keep another handshake for the same fingerprint from
+// committing.
+func TestSameFingerprintHandshakesCommitIndependently(t *testing.T) {
 	clk := newHSClock()
 	accS := newHSSettings(t)
 	accS.alias = "beta"
 	accS.staticKey = "STATIC-KEY"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-	accP.SetOwnAlias("beta")
 
 	initiatorFP, initiatorPub := hsKey(t)
 	const key = "STATIC-KEY"
@@ -690,23 +605,17 @@ func TestSameFingerprintHandshakesKeepIndependentReservations(t *testing.T) {
 	if !accP.IsPeer(initiatorFP) {
 		t.Fatal("the second handshake did not commit")
 	}
-	accP.peers.mu.Lock()
-	left := len(accP.peers.reserved)
-	accP.peers.mu.Unlock()
-	if left != 0 {
-		t.Fatalf("%d reservations left behind", left)
-	}
 }
 
-// TestInitiatorReReservesAfterEffectiveAliasChanges checks that a commit moves
-// the reservation to a new effective alias rather than failing.
-func TestInitiatorReReservesAfterEffectiveAliasChanges(t *testing.T) {
+// TestInitiatorCommitsResponderAliasAfterObservedRename checks that a commit
+// still adopts the responder's reported alias when an observation changed the
+// entry's alias during the handshake.
+func TestInitiatorCommitsResponderAliasAfterObservedRename(t *testing.T) {
 	clk := newHSClock()
 	initS := newHSSettings(t)
 	initS.alias = "alpha"
 	initTr := &hsTransport{}
 	initP := hsNewPairing(t, initS, initTr, clk)
-	initP.SetOwnAlias("alpha")
 	accS := newHSSettings(t)
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
@@ -773,7 +682,7 @@ func TestInitiatorReReservesAfterEffectiveAliasChanges(t *testing.T) {
 		responder <- bConn.Send(ctx, kindPairDone, payload)
 	}()
 
-	peer, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", key, "")
+	peer, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", key)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -781,12 +690,8 @@ func TestInitiatorReReservesAfterEffectiveAliasChanges(t *testing.T) {
 		t.Fatalf("responder: %v", err)
 	}
 
-	generated := initP.EffectiveAlias(accFP)
-	if generated == "" || generated == "beta" || generated == "old" {
-		t.Fatalf("effective alias after re-reserving = %q", generated)
-	}
-	if peer.LocalAlias != generated {
-		t.Fatalf("peer local alias = %q, want %q", peer.LocalAlias, generated)
+	if got := initP.EffectiveAlias(accFP); got != "beta" {
+		t.Fatalf("effective alias after the commit = %q, want beta", got)
 	}
 	if peer.Alias != "beta" {
 		t.Fatalf("peer self-reported alias = %q, want beta", peer.Alias)
@@ -806,7 +711,6 @@ func TestRejectAuditUsesVerificationTime(t *testing.T) {
 		accS := newHSSettings(t)
 		accS.alias = "beta"
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-		accP.SetOwnAlias("beta")
 
 		pairingKey, _, _, err := accP.CreateOneTimeKey()
 		if err != nil {
@@ -1033,7 +937,7 @@ func TestAcceptTimeoutClosesWithoutPairRejectFrame(t *testing.T) {
 	recB := &hsRecordingConn{PairConn: bConn}
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(recB) }()
-	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", ""); err != nil {
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	clk.Advance(11 * time.Second)
@@ -1050,9 +954,6 @@ func TestAcceptTimeoutClosesWithoutPairRejectFrame(t *testing.T) {
 	}
 	if got := len(accP.Peers()); got != 0 {
 		t.Fatalf("acceptor committed despite the timeout: %+v", accP.Peers())
-	}
-	if got := len(accP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved after timeout", got)
 	}
 	bConn.mu.Lock()
 	closed := bConn.closed
@@ -1143,7 +1044,7 @@ func TestHandshakeTimeoutStartsAfterDial(t *testing.T) {
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(recB) }()
 
-	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", ""); err != nil {
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err != nil {
 		t.Fatalf("Connect after a thirty-second dial: %v", err)
 	}
 	if err := awaitAccept(acceptErr); err != nil {
@@ -1171,7 +1072,7 @@ func TestConnectRejectsInvalidHostAddress(t *testing.T) {
 		"host/name:17443",
 	}
 	for _, address := range invalid {
-		if _, _, err := p.Connect(context.Background(), address, "K", ""); !errors.Is(err, ErrInvalidAddress) {
+		if _, _, err := p.Connect(context.Background(), address, "K"); !errors.Is(err, ErrInvalidAddress) {
 			t.Errorf("Connect(%q) error = %v, want ErrInvalidAddress", address, err)
 		}
 	}
@@ -1185,7 +1086,7 @@ func TestConnectRejectsInvalidHostAddress(t *testing.T) {
 		"[2001:db8::1]:17443",
 	}
 	for _, address := range valid {
-		if _, _, err := p.Connect(context.Background(), address, "K", ""); !errors.Is(err, ErrPeerUnreachable) {
+		if _, _, err := p.Connect(context.Background(), address, "K"); !errors.Is(err, ErrPeerUnreachable) {
 			t.Errorf("Connect(%q) error = %v, want the dial to be attempted", address, err)
 		}
 	}

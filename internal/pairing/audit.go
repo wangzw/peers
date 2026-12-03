@@ -30,10 +30,6 @@ func auditPairingFailed(s settings, now time.Time, fp Fingerprint, alias, reason
 	s.Audit(newPairingAuditEvent(config.EventPairingFailed, now, fp, alias, reason, mergeKey))
 }
 
-func auditLocalAliasAssigned(s settings, now time.Time, fp Fingerprint, alias string) {
-	s.Audit(newPairingAuditEvent(config.EventLocalAliasAssigned, now, fp, alias, "", ""))
-}
-
 // auditAddressListRefused records a list refused whole; the merge key groups every
 // refusal from one peer within config's window.
 func auditAddressListRefused(s settings, now time.Time, fp Fingerprint, alias string) {

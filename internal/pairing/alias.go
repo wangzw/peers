@@ -1,7 +1,6 @@
 package pairing
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -52,54 +51,6 @@ func sanitizeAliasPart(s string) string {
 		b.WriteByte('-')
 	}
 	return b.String()
-}
-
-// assignLocalAlias builds a local alias from the sanitized self-reported alias
-// and a suffix: increasing counts of the fingerprint's hex digits, then a
-// two-digit sequence, then "-xx". A candidate is skipped when it is taken or
-// equals ownAlias, and the result is "" when every candidate is taken. taken
-// must already hold the Broker's own alias and every other peer's effective alias.
-func assignLocalAlias(reported string, fp Fingerprint, ownAlias string, taken map[string]struct{}) string {
-	base := sanitizeAliasPart(reported)
-	if base == "" {
-		base = "peer"
-	}
-
-	hex := fingerprintHex(fp)
-
-	// The suffix '-' plus 23 hex digits already fills the whole alias, so the
-	// loop stops there.
-	for digits := 4; digits <= len(hex) && digits+1 <= config.AliasMaxLen; digits++ {
-		suffix := "-" + hex[:digits]
-		candidate := truncatePart(base, config.AliasMaxLen-len(suffix)) + suffix
-		if aliasAvailable(candidate, ownAlias, taken) {
-			return candidate
-		}
-	}
-
-	// All fingerprint-based names collided; fall back to a two-digit sequence.
-	for seq := 0; seq <= 99; seq++ {
-		suffix := fmt.Sprintf("-%02d", seq)
-		candidate := truncatePart(base, config.AliasMaxLen-len(suffix)) + suffix
-		if aliasAvailable(candidate, ownAlias, taken) {
-			return candidate
-		}
-	}
-
-	// Fall back to '-xx' rather than loop forever after a hundred collisions.
-	candidate := truncatePart(base, config.AliasMaxLen-3) + "-xx"
-	if aliasAvailable(candidate, ownAlias, taken) {
-		return candidate
-	}
-	return ""
-}
-
-func aliasAvailable(candidate, ownAlias string, taken map[string]struct{}) bool {
-	if !validAlias(candidate) || candidate == ownAlias {
-		return false
-	}
-	_, used := taken[candidate]
-	return !used
 }
 
 // truncatePart shortens s to at most n bytes without splitting a rune.

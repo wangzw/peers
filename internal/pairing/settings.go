@@ -9,8 +9,8 @@ import (
 
 var errNoDataDir = errors.New("the configuration has no data directory")
 
-// Alias is read when a handshake starts, never while the peer table lock is
-// held; the commit recheck and ResolveAlias read the SetOwnAlias cache instead.
+// Alias is read when a handshake starts and is never read while the peer table
+// lock is held.
 type settings interface {
 	DataDir() (string, error)
 	Alias() (string, error)

@@ -160,8 +160,9 @@ func mustPut(t *testing.T, table *peerTable, e peerEntry) bool {
 	return replaced
 }
 
-// TestREQBrokerPairing017_PeersSurviveReopen checks that role, effective alias,
-// every candidate source and the last connected address survive a restart.
+// TestREQBrokerPairing017_PeersSurviveReopen checks that role, reported alias,
+// the dormant local alias, every candidate source and the last connected address
+// survive a restart.
 func TestREQBrokerPairing017_PeersSurviveReopen(t *testing.T) {
 	t.Parallel()
 	table, path, ops := newPeerTestTable(t)
@@ -190,8 +191,11 @@ func TestREQBrokerPairing017_PeersSurviveReopen(t *testing.T) {
 	if got.role != RoleDialer {
 		t.Errorf("role = %v, want dialer", got.role)
 	}
-	if got.effectiveAlias() != "hostA-0123" {
-		t.Errorf("effective alias = %q, want hostA-0123", got.effectiveAlias())
+	if got.alias != "hostA" {
+		t.Errorf("reported alias = %q, want hostA", got.alias)
+	}
+	if got.localAlias != "hostA-0123" {
+		t.Errorf("dormant local alias = %q, want hostA-0123", got.localAlias)
 	}
 	if got.pairingAddr != "192.0.2.10:17443" {
 		t.Errorf("pairing address = %q", got.pairingAddr)
@@ -230,9 +234,9 @@ func TestREQBrokerPairing016_IsPeerAfterReopenWithoutKey(t *testing.T) {
 	}
 }
 
-// TestLoadChecksLocalAlias checks that loading a stored local alias enforces the
-// validAlias rule while a value equal to the Broker's own alias still loads.
-func TestLoadChecksLocalAlias(t *testing.T) {
+// TestLoadKeepsDormantLocalAlias checks that loading no longer validates the
+// dormant local_alias field and that the reported alias is the effective one.
+func TestLoadKeepsDormantLocalAlias(t *testing.T) {
 	t.Parallel()
 	fp, pub := peerTestKey(t)
 	base := peerRecord{
@@ -245,11 +249,10 @@ func TestLoadChecksLocalAlias(t *testing.T) {
 	cases := []struct {
 		name       string
 		localAlias string
-		wantErr    string
 	}{
-		{"invalid alias", "bad alias", `local alias "bad alias" is not a valid alias`},
-		{"the Broker's own alias", "hostA", ""},
-		{"valid alias", "hostB-0123", ""},
+		{"malformed value", "bad alias"},
+		{"the Broker's own alias", "hostA"},
+		{"valid alias", "hostB-0123"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -268,27 +271,18 @@ func TestLoadChecksLocalAlias(t *testing.T) {
 			}
 
 			p, err := newPairing(s, &hsTransport{}, newHSClock(), realFileOps{}, rand.Read)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("open with local alias %q: %v", tc.localAlias, err)
-				}
-				if p == nil {
-					t.Fatalf("open with local alias %q returned a nil Pairing", tc.localAlias)
-				}
-				if got := p.EffectiveAlias(fp); got != tc.localAlias {
-					t.Fatalf("effective alias = %q, want %q", got, tc.localAlias)
-				}
-				return
+			if err != nil {
+				t.Fatalf("open with local alias %q: %v", tc.localAlias, err)
 			}
-			if !errors.Is(err, ErrStore) {
-				t.Fatalf("open with a local alias that is %s = %v (pairing %v), want ErrStore", tc.name, err, p)
+			if got := p.EffectiveAlias(fp); got != "hostB" {
+				t.Fatalf("effective alias = %q, want the reported hostB", got)
 			}
-			want := fmt.Sprintf("%s: %s record 0: %s", ErrStore, path, tc.wantErr)
-			if got := err.Error(); got != want {
-				t.Fatalf("open error = %q, want %q", got, want)
+			entry, ok := p.peers.get(fp)
+			if !ok {
+				t.Fatal("the peer was not loaded")
 			}
-			if p != nil {
-				t.Fatalf("open with a local alias that is %s returned %+v, want nil", tc.name, p)
+			if entry.localAlias != tc.localAlias {
+				t.Fatalf("dormant local alias = %q, want %q", entry.localAlias, tc.localAlias)
 			}
 		})
 	}
@@ -444,10 +438,10 @@ func TestUnpairSkipsDropWhenRepairReplacesEntry(t *testing.T) {
 	}
 }
 
-// TestInitiateRepairKeepsCardAndLocalAlias checks that re-pairing as the dialer
-// keeps the card source and the old local alias while other sources take the
-// new values.
-func TestInitiateRepairKeepsCardAndLocalAlias(t *testing.T) {
+// TestInitiateRepairKeepsCardAndDropsDormantFields checks that re-pairing as the
+// dialer keeps the card source, drops the dormant local alias, and takes the new
+// reported alias and other sources.
+func TestInitiateRepairKeepsCardAndDropsDormantFields(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
@@ -470,11 +464,8 @@ func TestInitiateRepairKeepsCardAndLocalAlias(t *testing.T) {
 	}
 
 	got, _ := table.get(fp)
-	if got.localAlias != "kept-1234" {
-		t.Errorf("local alias = %q, want kept-1234", got.localAlias)
-	}
-	if got.effectiveAlias() != "kept-1234" {
-		t.Errorf("effective alias = %q, want kept-1234", got.effectiveAlias())
+	if got.localAlias != "" {
+		t.Errorf("dormant local alias = %q, want it dropped", got.localAlias)
 	}
 	if got.alias != "reported-two" {
 		t.Errorf("self-reported alias = %q, want reported-two", got.alias)
@@ -663,9 +654,9 @@ func TestPeersJSONDuplicateFingerprintFailsOpen(t *testing.T) {
 	assertPeersDocFails(t, doc)
 }
 
-// TestPeersJSONDuplicateEffectiveAliasFailsOpen checks that two records claiming
-// one effective alias reject the file as ErrStore.
-func TestPeersJSONDuplicateEffectiveAliasFailsOpen(t *testing.T) {
+// TestPeersJSONRepeatedAliasLoads checks that two records reporting one alias
+// load: aliases need no longer be unique.
+func TestPeersJSONRepeatedAliasLoads(t *testing.T) {
 	t.Parallel()
 	fpA, pubA := peerTestKey(t)
 	fpB, pubB := peerTestKey(t)
@@ -673,7 +664,17 @@ func TestPeersJSONDuplicateEffectiveAliasFailsOpen(t *testing.T) {
 	  {"fingerprint":%q,"public_key":%q,"alias":"same","local_alias":"","role":"acceptor","paired_at":"2026-11-18T12:00:00Z"},
 	  {"fingerprint":%q,"public_key":%q,"alias":"other","local_alias":"same","role":"acceptor","paired_at":"2026-11-18T12:00:00Z"}
 	]}`, fingerprintHex(fpA), base64Std(pubA), fingerprintHex(fpB), base64Std(pubB))
-	assertPeersDocFails(t, doc)
+	path := filepath.Join(t.TempDir(), peersFileName)
+	if err := os.WriteFile(path, []byte(doc), peersFileMode); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	table, err := loadPeerTable(path, realFileOps{})
+	if err != nil {
+		t.Fatalf("loadPeerTable = %v, want nil", err)
+	}
+	if got := len(table.snapshot()); got != 2 {
+		t.Fatalf("loaded peers = %d, want 2", got)
+	}
 }
 
 // TestPeersJSONUnknownVersionFailsOpen checks that an unknown file version
@@ -814,7 +815,7 @@ func TestUnpairSnapshotsAliasBeforeRemoval(t *testing.T) {
 
 // TestPairingAddressLookups checks Alias, PeersWithAlias and PeersWithPrefix over
 // committed peers only, including a peer whose self-reported alias is empty and
-// an in-flight reservation.
+// a dormant local alias that must be ignored.
 func TestPairingAddressLookups(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
@@ -830,10 +831,7 @@ func TestPairingAddressLookups(t *testing.T) {
 	entryC.localAlias = "local-c"
 	mustPut(t, table, entryC)
 
-	fpInFlight, _ := peerTestKey(t)
-	if _, ok := table.reserveAlias("hostD", fpInFlight); !ok {
-		t.Fatal("reserveAlias failed")
-	}
+	fpUnknown, _ := peerTestKey(t)
 	p := &Pairing{peers: table}
 
 	cases := []struct {
@@ -841,10 +839,10 @@ func TestPairingAddressLookups(t *testing.T) {
 		want  string
 		found bool
 	}{
-		{fpA, "hostA", true}, // self-reported, not the local alias
+		{fpA, "hostA", true}, // the reported alias, not the dormant local alias
 		{fpB, "hostB", true},
 		{fpC, fingerprintHex(fpC)[:renderedPrefixLen], true}, // empty alias shown under the prefix
-		{fpInFlight, "", false},
+		{fpUnknown, "", false},
 	}
 	for _, c := range cases {
 		got, ok := p.Alias(c.fp)
@@ -860,7 +858,6 @@ func TestPairingAddressLookups(t *testing.T) {
 		{"hostA", []Fingerprint{fpA}},
 		{"local-a", []Fingerprint{}},
 		{fingerprintHex(fpC)[:renderedPrefixLen], []Fingerprint{fpC}},
-		{"hostD", []Fingerprint{}}, // only reserved by an in-flight handshake
 		{"nobody", []Fingerprint{}},
 	}
 	for _, c := range aliasCases {
@@ -875,7 +872,7 @@ func TestPairingAddressLookups(t *testing.T) {
 	}{
 		{fingerprintHex(fpA)[:renderedPrefixLen], []Fingerprint{fpA}},
 		{strings.ToUpper(fingerprintHex(fpB)[:renderedPrefixLen]), []Fingerprint{fpB}},
-		{fingerprintHex(fpInFlight), []Fingerprint{}},
+		{fingerprintHex(fpUnknown), []Fingerprint{}},
 	}
 	for _, c := range prefixCases {
 		if got := p.PeersWithPrefix(c.prefix); !fingerprintsEqual(got, c.want) {

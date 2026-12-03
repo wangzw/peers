@@ -60,7 +60,8 @@ func readPeersFile(t *testing.T, path string) peersFile {
 }
 
 // TestOversizedSelfReportedAliasStoredNormalized checks that an oversized
-// self-reported alias is stored normalized and gets a generated local alias.
+// self-reported alias is stored normalized, gets no local alias, and writes no
+// audit record.
 func TestOversizedSelfReportedAliasStoredNormalized(t *testing.T) {
 	t.Parallel()
 	table, path, _ := newPeerTestTable(t)
@@ -75,8 +76,8 @@ func TestOversizedSelfReportedAliasStoredNormalized(t *testing.T) {
 	if !ok {
 		t.Fatal("the observed peer disappeared from the table")
 	}
-	if got.localAlias == "" {
-		t.Fatal("no local alias generated for an oversized self-reported alias")
+	if got.localAlias != "" {
+		t.Fatalf("a local alias was stored: %q", got.localAlias)
 	}
 	file := readPeersFile(t, path)
 	if len(file.Peers) != 1 {
@@ -85,9 +86,8 @@ func TestOversizedSelfReportedAliasStoredNormalized(t *testing.T) {
 	if n := len(file.Peers[0].Alias); n > config.AliasMaxLen {
 		t.Fatalf("persisted alias length = %d, want at most %d", n, config.AliasMaxLen)
 	}
-	events := settings.recordedEvents()
-	if len(events) != 1 || events[0].Event != config.EventLocalAliasAssigned {
-		t.Fatalf("audit events = %+v, want one local_alias_assigned", events)
+	if events := settings.recordedEvents(); len(events) != 0 {
+		t.Fatalf("audit events = %+v, want none", events)
 	}
 }
 

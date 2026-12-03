@@ -66,12 +66,8 @@ func TestAliasValidationKeepsTheConfigPairingLockOrder(t *testing.T) {
 	s.alias = "self"
 	s.aliasFunc = cfg.get // reading the own alias takes config's lock
 	p := hsNewPairing(t, s, &hsTransport{}, newHSClock())
-	p.SetOwnAlias("self")
 
 	cfg.validator = func(newAlias string) error {
-		if p.AliasConflict(newAlias) {
-			return fmt.Errorf("alias %q conflicts with a peer", newAlias)
-		}
 		if _, ok := p.ResolveAlias(newAlias); ok {
 			return fmt.Errorf("alias %q resolves to a peer", newAlias)
 		}
@@ -104,15 +100,8 @@ func TestAliasValidationKeepsTheConfigPairingLockOrder(t *testing.T) {
 	pairingRound := meanRoundDuration(roundSamples, func() {
 		k := measureKeys[next]
 		next++
-		token, ok := p.peers.reserveAlias(k.alias, k.fp)
-		if !ok {
-			if measureErr == nil {
-				measureErr = fmt.Errorf("reserve %q failed", k.alias)
-			}
-			return
-		}
 		entry := peerTestEntry(k.fp, k.pub, k.alias, RoleAcceptor)
-		if _, err := commitHandshakeForTest(p, entry, token); err != nil && measureErr == nil {
+		if _, err := p.peers.put(entry); err != nil && measureErr == nil {
 			measureErr = fmt.Errorf("commit %q: %w", k.alias, err)
 		}
 	})
@@ -159,13 +148,8 @@ func TestAliasValidationKeepsTheConfigPairingLockOrder(t *testing.T) {
 	go func() {
 		<-start
 		for i := 0; i < lockOrderRounds; i++ {
-			token, ok := p.peers.reserveAlias(keys[i].alias, keys[i].fp)
-			if !ok {
-				errs <- fmt.Errorf("reserve %q failed", keys[i].alias)
-				return
-			}
 			entry := peerTestEntry(keys[i].fp, keys[i].pub, keys[i].alias, RoleAcceptor)
-			if _, err := commitHandshakeForTest(p, entry, token); err != nil {
+			if _, err := p.peers.put(entry); err != nil {
 				errs <- fmt.Errorf("commit %q: %w", keys[i].alias, err)
 				return
 			}

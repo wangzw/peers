@@ -113,30 +113,6 @@ func TestAuditPairingFailedWithoutMergeKey(t *testing.T) {
 	}
 }
 
-// TestAuditLocalAliasAssigned covers the event written when pairing resolves an
-// alias collision by generating a local alias.
-func TestAuditLocalAliasAssigned(t *testing.T) {
-	now := time.Date(2026, 11, 18, 12, 2, 0, 0, time.UTC)
-	s := &auditTestSettings{}
-	fp := auditTestFingerprint(0x03)
-
-	auditLocalAliasAssigned(s, now, fp, "hostB-03ab")
-
-	if len(s.events) != 1 {
-		t.Fatalf("recorded %d events, want 1", len(s.events))
-	}
-	e := s.events[0]
-	if e.Event != config.EventLocalAliasAssigned {
-		t.Errorf("Event = %q, want %q", e.Event, config.EventLocalAliasAssigned)
-	}
-	if e.Peer == nil || e.Peer.Alias != "hostB-03ab" {
-		t.Errorf("Peer = %+v, want alias hostB-03ab", e.Peer)
-	}
-	if e.Actor != "" || e.Account != "" {
-		t.Errorf("Actor/Account = %q/%q, want empty", e.Actor, e.Account)
-	}
-}
-
 // TestAuditEventZeroFingerprintOmitsPeer keeps a zero fingerprint out of the
 // record rather than emitting an all-zero peer.
 func TestAuditEventZeroFingerprintOmitsPeer(t *testing.T) {

@@ -63,8 +63,7 @@ func TestSetCardIndexLeavesConnectUnchanged(t *testing.T) {
 
 			fake := tt.install(initP)
 
-			peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", "",
-				func(_ context.Context, raw PairConn) error { return hsSendHello(raw) })
+			peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(_ context.Context, raw PairConn) error { return hsSendHello(raw) })
 			if connectErr != nil {
 				t.Fatalf("Connect: %v", connectErr)
 			}

@@ -71,7 +71,6 @@ type Peer struct {
 	Fingerprint   Fingerprint // identifies the peer
 	PublicKey     []byte      // raw 32-byte Ed25519 public key
 	Alias         string      // self-reported alias
-	LocalAlias    string      // empty when none was assigned
 	Role          Role        // this Broker's role in the pair
 	PairedAt      time.Time   // when this side's handshake succeeded
 	Candidates    []Candidate // dialer peers only
@@ -83,8 +82,7 @@ type Peer struct {
 
 // Sentinel errors. Callers match them with errors.Is.
 //
-// ErrNeedsLocalAlias is returned when a handshake needs a local alias the caller
-// must supply, ErrNotListening when no listen address is configured, ErrIdentity
+// ErrNotListening is returned when no listen address is configured, ErrIdentity
 // when the identity file is rejected, ErrStore when the peer table or
 // configuration cannot be read or written, and ErrProtocol when a handshake frame
 // is malformed.
@@ -92,8 +90,6 @@ var (
 	ErrNotOpen         = errors.New("the pairing is not open")
 	ErrNoTransport     = errors.New("the transport is nil")
 	ErrInvalidAddress  = errors.New("invalid address")
-	ErrInvalidAlias    = errors.New("invalid alias")
-	ErrNeedsLocalAlias = errors.New("a local alias is required")
 	ErrPeerUnreachable = errors.New("the peer is unreachable")
 	ErrNotListening    = errors.New("not listening")
 	ErrIdentity        = errors.New("identity error")

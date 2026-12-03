@@ -116,9 +116,9 @@ func TestRealClockNowAndTimer(t *testing.T) {
 	}
 }
 
-// TestNewPairingSurfacesIdentityAndAliasErrors checks that newPairing returns
-// ErrIdentity for an unreadable data directory and ErrNotOpen for an alias error.
-func TestNewPairingSurfacesIdentityAndAliasErrors(t *testing.T) {
+// TestNewPairingSurfacesIdentityErrors checks that newPairing returns ErrIdentity
+// for an unreadable data directory.
+func TestNewPairingSurfacesIdentityErrors(t *testing.T) {
 	t.Parallel()
 
 	base := t.TempDir()
@@ -130,16 +130,6 @@ func TestNewPairingSurfacesIdentityAndAliasErrors(t *testing.T) {
 	s.dataDir = notDir
 	if _, err := newPairing(s, &hsTransport{}, realClock{}, realFileOps{}, nil); !errors.Is(err, ErrIdentity) {
 		t.Fatalf("newPairing with a file data directory = %v, want ErrIdentity", err)
-	}
-
-	aliasS := newHSSettings(t)
-	aliasS.aliasFunc = func() (string, error) { return "", errors.New("alias unavailable") }
-	_, err := newPairing(aliasS, &hsTransport{}, realClock{}, realFileOps{}, nil)
-	if !errors.Is(err, ErrNotOpen) {
-		t.Fatalf("newPairing with an alias error = %v, want ErrNotOpen", err)
-	}
-	if !strings.Contains(err.Error(), "alias unavailable") {
-		t.Fatalf("newPairing error = %v, want the configuration error in the message", err)
 	}
 }
 
@@ -202,8 +192,8 @@ func TestRealFileOpsAndReadErrors(t *testing.T) {
 	}
 }
 
-// TestPeerTableNilAndZeroGuards checks that AliasConflict reports no conflict on a
-// nil or zero Pairing and a conflict on an open table.
+// TestPeerTableNilAndZeroGuards checks that Alias and ResolveAlias answer on a
+// nil or zero Pairing as if the table were empty.
 func TestPeerTableNilAndZeroGuards(t *testing.T) {
 	t.Parallel()
 
@@ -211,124 +201,94 @@ func TestPeerTableNilAndZeroGuards(t *testing.T) {
 	fp, pub := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fp, pub, "taken", RoleAcceptor))
 	open := &Pairing{peers: table}
-	if !open.AliasConflict("taken") {
-		t.Fatal("AliasConflict on an open table = false for a committed alias, want true")
+	if alias, ok := open.Alias(fp); !ok || alias != "taken" {
+		t.Fatalf("Alias on an open table = (%q, %v), want (taken, true)", alias, ok)
 	}
 
 	var nilP *Pairing
-	nilP.SetOwnAlias("x")
-	if nilP.AliasConflict("x") {
-		t.Fatal("AliasConflict on a nil Pairing = true, want false")
+	if _, ok := nilP.Alias(fp); ok {
+		t.Fatal("Alias on a nil Pairing resolved")
+	}
+	if _, ok := nilP.ResolveAlias("taken"); ok {
+		t.Fatal("ResolveAlias on a nil Pairing resolved")
 	}
 	zero := &Pairing{}
-	zero.SetOwnAlias("x")
-	if zero.AliasConflict("x") {
-		t.Fatal("AliasConflict on a zero Pairing = true, want false")
+	if _, ok := zero.Alias(fp); ok {
+		t.Fatal("Alias on a zero Pairing resolved")
+	}
+	if _, ok := zero.ResolveAlias("taken"); ok {
+		t.Fatal("ResolveAlias on a zero Pairing resolved")
 	}
 }
 
-// TestPeerTablePutRejectsCommittedAlias covers the alias-free check: an alias
-// another committed peer already answers to cannot be used.
-func TestPeerTablePutRejectsCommittedAlias(t *testing.T) {
+// TestPeerTablePutAcceptsRepeatedAlias checks that two peers may report one
+// alias and are both stored.
+func TestPeerTablePutAcceptsRepeatedAlias(t *testing.T) {
 	t.Parallel()
 
 	table, _, _ := newPeerTestTable(t)
 	fpA, pubA := peerTestKey(t)
 	fpB, pubB := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fpA, pubA, "taken", RoleAcceptor))
+	mustPut(t, table, peerTestEntry(fpB, pubB, "taken", RoleAcceptor))
 
-	_, err := table.put(peerTestEntry(fpB, pubB, "taken", RoleAcceptor))
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("put with a committed alias = %v, want ErrNeedsLocalAlias", err)
+	if _, ok := table.get(fpB); !ok {
+		t.Fatal("the second peer reporting the alias was not stored")
 	}
-	if !strings.Contains(err.Error(), "belongs to") {
-		t.Fatalf("put error = %v, want it to name the current owner", err)
-	}
-	if _, ok := table.get(fpB); ok {
-		t.Fatal("the rejected entry was stored")
+	if got := len(table.snapshot()); got != 2 {
+		t.Fatalf("table holds %d peers, want 2", got)
 	}
 }
 
-// TestPeerTablePutRejectsEmptyEffectiveAlias checks that an entry with neither
-// an alias nor a local alias is refused and leaves the table empty.
-func TestPeerTablePutRejectsEmptyEffectiveAlias(t *testing.T) {
+// TestPeerTablePutAcceptsEmptyAlias checks that a peer reporting no alias is
+// stored and shown under its fingerprint prefix.
+func TestPeerTablePutAcceptsEmptyAlias(t *testing.T) {
 	t.Parallel()
 
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 
-	_, err := table.put(peerTestEntry(fp, pub, "", RoleAcceptor))
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("put with an empty effective alias = %v, want ErrNeedsLocalAlias", err)
+	mustPut(t, table, peerTestEntry(fp, pub, "", RoleAcceptor))
+	if got := len(table.snapshot()); got != 1 {
+		t.Fatalf("table holds %d peers, want 1", got)
 	}
-	if got := len(table.snapshot()); got != 0 {
-		t.Fatalf("table holds %d peers after the refusal, want 0", got)
+	want := fingerprintHex(fp)[:renderedPrefixLen]
+	if alias, ok := table.alias(fp); !ok || alias != want {
+		t.Fatalf("alias = (%q, %v), want (%q, true)", alias, ok, want)
 	}
 }
 
-// TestPeerTableResolveAliasRejectsOwnAlias covers the rule that the Broker's own
-// alias never resolves to a peer, even when a committed entry uses it.
-func TestPeerTableResolveAliasRejectsOwnAlias(t *testing.T) {
+// TestPeerTableResolveAliasNeedsExactlyOneMatch covers an alias that no peer
+// reports and one that two peers report.
+func TestPeerTableResolveAliasNeedsExactlyOneMatch(t *testing.T) {
 	t.Parallel()
 
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
-	mustPut(t, table, peerTestEntry(fp, pub, "self", RoleAcceptor))
+	mustPut(t, table, peerTestEntry(fp, pub, "shared", RoleAcceptor))
 	fpOther, pubOther := peerTestKey(t)
-	mustPut(t, table, peerTestEntry(fpOther, pubOther, "other", RoleAcceptor))
-	table.setOwnAlias("self")
+	mustPut(t, table, peerTestEntry(fpOther, pubOther, "shared", RoleAcceptor))
 
 	if got, ok := table.resolveAlias(""); ok {
 		t.Fatalf("resolveAlias(\"\") = %s, want no match", got)
 	}
-	if got, ok := table.resolveAlias("self"); ok {
-		t.Fatalf("resolveAlias(own alias) = %s, want no match", got)
+	if got, ok := table.resolveAlias("shared"); ok {
+		t.Fatalf("resolveAlias(shared) = %s, want no match for two peers", got)
 	}
-	if got, ok := table.resolveAlias("other"); !ok || got != fpOther {
-		t.Fatalf("resolveAlias(other) = (%s, %v), want (%s, true)", got, ok, fingerprintHex(fpOther))
-	}
-}
-
-// TestPeerTableReservationHelpers checks that the reservation bookkeeping refuses
-// an empty alias and ignores unknown tokens.
-func TestPeerTableReservationHelpers(t *testing.T) {
-	t.Parallel()
-
-	table, _, _ := newPeerTestTable(t)
-	fp, _ := peerTestKey(t)
-
-	if token, ok := table.reserveAlias("", fp); ok || token != 0 {
-		t.Fatalf("reserveAlias(\"\") = (%d, %v), want (0, false)", token, ok)
-	}
-	table.releaseToken(0)
-
-	token, ok := table.reserveAlias("held", fp)
-	if !ok || token == 0 {
-		t.Fatalf("reserveAlias(held) = (%d, %v), want a token", token, ok)
-	}
-	table.releaseToken(token + 1000)
-	if !table.aliasConflict("held") {
-		t.Fatal("releasing an unknown token dropped the live reservation")
-	}
-	if alias, ok := table.tokenAliasLocked(token + 1000); ok || alias != "" {
-		t.Fatalf("tokenAliasLocked(unknown) = (%q, %v), want (\"\", false)", alias, ok)
-	}
-	table.releaseToken(token)
-	if table.aliasConflict("held") {
-		t.Fatal("the reservation survived its own release")
+	if got, ok := table.resolveAlias("missing"); ok {
+		t.Fatalf("resolveAlias(missing) = %s, want no match", got)
 	}
 }
 
 // TestPeerTableObserveAliasUnknownPeer checks that observeAlias leaves an unknown
-// peer untouched and assigns a local alias to a known peer whose name is taken.
+// peer untouched and lets a known peer take a name another peer reports.
 func TestPeerTableObserveAliasUnknownPeer(t *testing.T) {
 	t.Parallel()
 
 	table, _, _ := newPeerTestTable(t)
 	unknown, _ := peerTestKey(t)
-	local, assigned, err := table.observeAlias(unknown, "namesake")
-	if err != nil || local != "" || assigned {
-		t.Fatalf("observeAlias(unknown) = (%q, %v, %v), want (\"\", false, nil)", local, assigned, err)
+	if err := table.observeAlias(unknown, "namesake"); err != nil {
+		t.Fatalf("observeAlias(unknown) = %v", err)
 	}
 	if got := len(table.snapshot()); got != 0 {
 		t.Fatalf("table holds %d peers, want 0", got)
@@ -336,17 +296,15 @@ func TestPeerTableObserveAliasUnknownPeer(t *testing.T) {
 
 	fp, pub := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fp, pub, "existing", RoleAcceptor))
-	table.setOwnAlias("self")
-	local, assigned, err = table.observeAlias(fp, "self")
-	if err != nil || !assigned || local == "" {
-		t.Fatalf("observeAlias(known, taken name) = (%q, %v, %v), want a generated local alias", local, assigned, err)
+	if err := table.observeAlias(fp, "existing"); err != nil {
+		t.Fatalf("observeAlias(known) = %v", err)
 	}
 	got, ok := table.get(fp)
 	if !ok {
 		t.Fatal("the observed peer is missing from the table")
 	}
-	if got.localAlias != local {
-		t.Fatalf("stored peer local alias = %q, want %q", got.localAlias, local)
+	if got.alias != "existing" || got.localAlias != "" {
+		t.Fatalf("entry = %+v, want the reported alias with no local alias", got)
 	}
 }
 
@@ -779,19 +737,8 @@ func TestVerifyRejectsMalformedSubjectPublicKeyInfo(t *testing.T) {
 func TestConnectBeforeOpen(t *testing.T) {
 	t.Parallel()
 
-	if _, _, err := (&Pairing{}).Connect(context.Background(), "127.0.0.1:17443", "key", ""); !errors.Is(err, ErrNotOpen) {
+	if _, _, err := (&Pairing{}).Connect(context.Background(), "127.0.0.1:17443", "key"); !errors.Is(err, ErrNotOpen) {
 		t.Fatalf("Connect on a zero Pairing = %v, want ErrNotOpen", err)
-	}
-}
-
-// TestConnectRejectsInvalidLocalAlias checks that an invalid local alias makes
-// Connect return ErrInvalidAlias.
-func TestConnectRejectsInvalidLocalAlias(t *testing.T) {
-	t.Parallel()
-
-	p := hsNewPairing(t, newHSSettings(t), &hsTransport{}, newHSClock())
-	if _, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "key", "bad alias!"); !errors.Is(err, ErrInvalidAlias) {
-		t.Fatalf("Connect with an invalid local alias = %v, want ErrInvalidAlias", err)
 	}
 }
 
@@ -806,14 +753,14 @@ func TestConnectSurfacesAliasAndRandomErrors(t *testing.T) {
 
 	aliasP := hsNewPairing(t, base, tr, clk)
 	aliasP.settings = &stubSettings{hsSettings: base, aliasErr: errors.New("alias unavailable")}
-	if _, _, err := aliasP.Connect(context.Background(), "127.0.0.1:17443", "key", ""); !errors.Is(err, ErrStore) {
+	if _, _, err := aliasP.Connect(context.Background(), "127.0.0.1:17443", "key"); !errors.Is(err, ErrStore) {
 		t.Fatalf("Connect with an alias error = %v, want ErrStore", err)
 	}
 
 	randomP := hsNewPairing(t, newHSSettings(t), tr, clk)
 	injected := errors.New("random source failed")
 	randomP.randRead = func([]byte) (int, error) { return 0, injected }
-	if _, _, err := randomP.Connect(context.Background(), "127.0.0.1:17443", "key", ""); !errors.Is(err, injected) {
+	if _, _, err := randomP.Connect(context.Background(), "127.0.0.1:17443", "key"); !errors.Is(err, injected) {
 		t.Fatalf("Connect with a failing random source = %v, want the injected error", err)
 	}
 	if len(tr.drops) != 0 {
@@ -886,32 +833,6 @@ func TestAcceptBeforeOpenAndNilConn(t *testing.T) {
 	p := hsNewPairing(t, newHSSettings(t), &hsTransport{}, newHSClock())
 	if err := p.Accept(nil); !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "nil connection") {
 		t.Fatalf("Accept(nil) = %v, want ErrProtocol naming the nil connection", err)
-	}
-}
-
-// TestReserveAndReleaseAliasHelpers covers the empty and own-alias refusals and
-// a zero-token release.
-func TestReserveAndReleaseAliasHelpers(t *testing.T) {
-	t.Parallel()
-
-	p := hsNewPairing(t, newHSSettings(t), &hsTransport{}, newHSClock())
-	fp, _ := hsKey(t)
-
-	if token, ok := p.reserveAlias(fp, "", "self"); ok || token != 0 {
-		t.Fatalf("reserveAlias(\"\") = (%d, %v), want (0, false)", token, ok)
-	}
-	if token, ok := p.reserveAlias(fp, "self", "self"); ok || token != 0 {
-		t.Fatalf("reserveAlias(own alias) = (%d, %v), want (0, false)", token, ok)
-	}
-	p.releaseAlias(0)
-
-	token, ok := p.reserveAlias(fp, "chosen", "self")
-	if !ok || token == 0 {
-		t.Fatalf("reserveAlias(chosen) = (%d, %v), want a token", token, ok)
-	}
-	p.releaseAlias(token)
-	if p.AliasConflict("chosen") {
-		t.Fatal("the reserved alias survived its release")
 	}
 }
 

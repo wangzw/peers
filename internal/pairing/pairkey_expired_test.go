@@ -40,7 +40,7 @@ func TestREQBrokerPairing006_NineMinutesSucceedsElevenMinutesExpired(t *testing.
 	}
 	clk.Advance(11 * time.Minute)
 	second, secondTr := newInitiatorPairing(t, clk)
-	_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, secondKey, "", func(ctx context.Context, raw PairConn) error {
+	_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, secondKey, func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	assertRejectedReason(t, connectErr, ReasonKeyExpired)

@@ -307,21 +307,6 @@ func (r *hsRecordingConn) Send(ctx context.Context, kind uint32, payload []byte)
 	return r.PairConn.Send(ctx, kind, payload)
 }
 
-type hsOnSendConn struct {
-	PairConn
-	kind uint32
-	f    func()
-	once sync.Once
-}
-
-func (c *hsOnSendConn) Send(ctx context.Context, kind uint32, payload []byte) error {
-	err := c.PairConn.Send(ctx, kind, payload)
-	if err == nil && kind == c.kind {
-		c.once.Do(c.f)
-	}
-	return err
-}
-
 func (r *hsRecordingConn) sentKinds() []uint32 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -386,6 +371,27 @@ func (t *hsTransport) Drop(fp Fingerprint) {
 	t.mu.Unlock()
 }
 
+// unpairOnDropTransport unpairs fp on the first Drop, interleaving an Unpair
+// between a pairing's commit and the audit record written after it.
+type unpairOnDropTransport struct {
+	*hsTransport
+	p    *Pairing
+	fp   Fingerprint
+	mu   sync.Mutex
+	done bool
+}
+
+func (t *unpairOnDropTransport) Drop(fp Fingerprint) {
+	t.mu.Lock()
+	first := !t.done
+	t.done = true
+	t.mu.Unlock()
+	if first && fp == t.fp {
+		_ = t.p.Unpair(fp)
+	}
+	t.hsTransport.Drop(fp)
+}
+
 func hsSendHello(raw PairConn) error {
 	return raw.Send(context.Background(), kindHello, nil)
 }
@@ -400,10 +406,6 @@ func hsNewPairing(t *testing.T, s *hsSettings, tr Transport, clk *hsClock) *Pair
 	if err != nil {
 		t.Fatalf("loadPeerTable: %v", err)
 	}
-	s.mu.Lock()
-	ownAlias := s.alias
-	s.mu.Unlock()
-	table.setOwnAlias(ownAlias)
 	return &Pairing{
 		settings:  s,
 		transport: tr,
@@ -425,12 +427,12 @@ func hsKey(t *testing.T) (Fingerprint, []byte) {
 	return FingerprintOf(pub), append([]byte(nil), pub...)
 }
 
-func hsPair(t *testing.T, initP, accP *Pairing, initTr *hsTransport, key, localAlias string, afterRun func(context.Context, PairConn) error) (Peer, string, error, error) {
+func hsPair(t *testing.T, initP, accP *Pairing, initTr *hsTransport, key string, afterRun func(context.Context, PairConn) error) (Peer, string, error, error) {
 	t.Helper()
-	return hsPairFrom(t, initP, accP, initTr, key, localAlias, "192.0.2.2:40002", afterRun)
+	return hsPairFrom(t, initP, accP, initTr, key, "192.0.2.2:40002", afterRun)
 }
 
-func hsPairFrom(t *testing.T, initP, accP *Pairing, initTr *hsTransport, key, localAlias, acceptorRemote string, afterRun func(context.Context, PairConn) error) (Peer, string, error, error) {
+func hsPairFrom(t *testing.T, initP, accP *Pairing, initTr *hsTransport, key, acceptorRemote string, afterRun func(context.Context, PairConn) error) (Peer, string, error, error) {
 	t.Helper()
 	aConn, bConn := hsConnPairFor(initP.identity.fingerprint(), initP.identity.publicKey(), accP.identity.fingerprint(), accP.identity.publicKey())
 	bConn.remote = acceptorRemote
@@ -443,7 +445,7 @@ func hsPairFrom(t *testing.T, initP, accP *Pairing, initTr *hsTransport, key, lo
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(recB) }()
 
-	peer, shown, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", key, localAlias)
+	peer, shown, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", key)
 	return peer, shown, connectErr, awaitAccept(acceptErr)
 }
 
@@ -505,7 +507,7 @@ func TestPairingFrameOrderAndKinds(t *testing.T) {
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(recB) }()
 
-	peer, shown, err := initP.Connect(context.Background(), "hostA(127.0.0.1:17443)", "STATIC-KEY", "")
+	peer, shown, err := initP.Connect(context.Background(), "hostA(127.0.0.1:17443)", "STATIC-KEY")
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -559,7 +561,7 @@ func TestAcceptCommitsOnlyAfterHandoffFrame(t *testing.T) {
 	go func() { acceptErr <- accP.Accept(bConn) }()
 	connectErr := make(chan error, 1)
 	go func() {
-		_, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", "")
+		_, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY")
 		connectErr <- err
 	}()
 
@@ -604,7 +606,7 @@ func TestAcceptRequiresHelloKind(t *testing.T) {
 
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(bConn) }()
-	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", ""); err != nil {
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	err := awaitAccept(acceptErr)
@@ -613,9 +615,6 @@ func TestAcceptRequiresHelloKind(t *testing.T) {
 	}
 	if got := accP.Peers(); len(got) != 0 {
 		t.Fatalf("acceptor committed on a bad handoff frame: %+v", got)
-	}
-	if got := len(accP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved", got)
 	}
 }
 
@@ -635,7 +634,7 @@ func TestHandshakeTimeoutInitiator(t *testing.T) {
 		clk.Advance(11 * time.Second)
 	}()
 
-	_, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "K", "")
+	_, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "K")
 	var pairErr *PairingError
 	if !errors.As(err, &pairErr) || pairErr.Reason != ReasonTimeout {
 		t.Fatalf("Connect error = %v, want a timeout PairingError", err)
@@ -660,7 +659,7 @@ func TestHandshakeTimeoutAcceptor(t *testing.T) {
 
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(bConn) }()
-	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", ""); err != nil {
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	clk.Advance(11 * time.Second)
@@ -671,9 +670,6 @@ func TestHandshakeTimeoutAcceptor(t *testing.T) {
 	}
 	if got := accP.Peers(); len(got) != 0 {
 		t.Fatalf("acceptor committed despite the timeout: %+v", got)
-	}
-	if got := len(accP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved after timeout", got)
 	}
 }
 
@@ -708,9 +704,9 @@ func TestFailureLimitInvalidatesKey(t *testing.T) {
 	}
 }
 
-// TestConcurrentAcceptorHandshakesReserveDistinctAliases checks that concurrent
-// handshakes reporting the same alias get distinct effective aliases.
-func TestConcurrentAcceptorHandshakesReserveDistinctAliases(t *testing.T) {
+// TestConcurrentAcceptorHandshakesShareAlias checks that concurrent handshakes
+// reporting one alias each complete and both keep it.
+func TestConcurrentAcceptorHandshakesShareAlias(t *testing.T) {
 	clk := newHSClock()
 	accS := newHSSettings(t)
 	accS.alias = "beta"
@@ -734,63 +730,110 @@ func TestConcurrentAcceptorHandshakesReserveDistinctAliases(t *testing.T) {
 	}
 	close(start)
 
-	seen := make(map[string]bool)
 	for i := 0; i < peers; i++ {
 		res := <-results
 		if res.err != nil {
 			t.Fatalf("handshake %d: %v", i, res.err)
 		}
-		alias := accP.EffectiveAlias(res.fp)
-		if alias == "" {
-			t.Fatalf("handshake %d has no effective alias", i)
+		if alias := accP.EffectiveAlias(res.fp); alias != "dup" {
+			t.Fatalf("handshake %d effective alias = %q, want dup", i, alias)
 		}
-		if seen[alias] {
-			t.Fatalf("two concurrent peers got the same effective alias %q", alias)
-		}
-		seen[alias] = true
 	}
 }
 
-// TestConnectNeedsLocalAliasThenProvidedAliasCompletes checks that an alias
-// conflict needs a local alias and that a provided alias completes without
-// renaming the existing peer.
-func TestConnectNeedsLocalAliasThenProvidedAliasCompletes(t *testing.T) {
+// TestAcceptAuditNamesAliasAfterConcurrentUnpair checks that the success record
+// names the committed alias even when an Unpair removes the entry between the
+// commit and the audit write.
+func TestAcceptAuditNamesAliasAfterConcurrentUnpair(t *testing.T) {
 	clk := newHSClock()
-	initS := newHSSettings(t)
-	initS.alias = "alpha"
 	accS := newHSSettings(t)
 	accS.alias = "beta"
 	accS.staticKey = "STATIC-KEY"
-	initTr := &hsTransport{}
-	initP := hsNewPairing(t, initS, initTr, clk)
-	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+	tr := &unpairOnDropTransport{hsTransport: &hsTransport{}}
+	accP := hsNewPairing(t, accS, tr, clk)
+	tr.p = accP
 
-	dupFP, dupPub := hsKey(t)
-	if _, err := initP.peers.put(peerEntry{
-		fingerprint: dupFP, publicKey: dupPub, alias: "beta", role: RoleDialer, pairedAt: clk.Now(),
+	initP, initTr := newInitiatorPairing(t, clk)
+	initFP := initP.identity.fingerprint()
+	if _, err := accP.peers.put(peerEntry{
+		fingerprint: initFP,
+		publicKey:   initP.identity.publicKey(),
+		alias:       "alpha",
+		role:        RoleAcceptor,
+		pairedAt:    clk.Now(),
 	}); err != nil {
-		t.Fatalf("seed peer table: %v", err)
+		t.Fatalf("seed the existing entry: %v", err)
 	}
+	tr.fp = initFP
 
-	_, _, err, _ := hsPair(t, initP, accP, initTr, "STATIC-KEY", "", nil)
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("Connect without a local alias = %v, want ErrNeedsLocalAlias", err)
-	}
-
-	peer, _, err, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", "picked", func(ctx context.Context, raw PairConn) error {
+	if _, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
-	})
-	if err != nil {
-		t.Fatalf("Connect with a local alias: %v", err)
+	}); connectErr != nil || acceptErr != nil {
+		t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
 	}
-	if acceptErr != nil {
-		t.Fatalf("Accept with a local alias: %v", acceptErr)
+	if accP.IsPeer(initFP) {
+		t.Fatal("the peer was not unpaired")
 	}
-	if peer.LocalAlias != "picked" {
-		t.Fatalf("LocalAlias = %q, want picked", peer.LocalAlias)
+
+	events := accS.recorded()
+	var got *config.Event
+	for i := range events {
+		if events[i].Event == config.EventPairingSucceeded {
+			got = &events[i]
+		}
 	}
-	if got := initP.EffectiveAlias(dupFP); got != "beta" {
-		t.Fatalf("existing peer alias changed to %q", got)
+	if got == nil {
+		t.Fatal("no pairing_succeeded event was written")
+	}
+	if got.Peer == nil || got.Peer.Alias != "alpha" {
+		t.Fatalf("pairing_succeeded Peer = %+v, want the alias alpha", got.Peer)
+	}
+}
+
+// TestInitiatorRefusalAuditNamesAliasAfterConcurrentUnpair checks that the
+// address_list_refused record names the acceptor's alias even when an Unpair
+// removes the entry between the commit and the audit write.
+func TestInitiatorRefusalAuditNamesAliasAfterConcurrentUnpair(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	tr := &unpairOnDropTransport{hsTransport: &hsTransport{}}
+	initP := hsNewPairing(t, initS, tr, clk)
+	tr.p = initP
+	initFP := initP.identity.fingerprint()
+
+	responderFP, responderPub := hsKey(t)
+	if _, err := initP.peers.put(peerEntry{
+		fingerprint: responderFP,
+		publicKey:   responderPub,
+		alias:       "beta",
+		role:        RoleDialer,
+		pairedAt:    clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed the existing entry: %v", err)
+	}
+	tr.fp = responderFP
+
+	aConn, bConn := hsConnPairFor(initFP, initP.identity.publicKey(), responderFP, responderPub)
+	tr.raw = aConn
+	tr.afterRun = func(ctx context.Context, raw PairConn) error { return hsSendHello(raw) }
+	responder := scriptedAcceptor(bConn, responderFP, initFP, "beta", directItems(9, "adv"), "STATIC-KEY", true)
+
+	if _, _, err := connectBounded(t, initP); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if initP.IsPeer(responderFP) {
+		t.Fatal("the peer was not unpaired")
+	}
+	if err := awaitError(responder); err != nil {
+		t.Fatalf("scripted responder: %v", err)
+	}
+	events := addressListRefusedEvents(initS.recorded())
+	if len(events) != 1 {
+		t.Fatalf("recorded %d address_list_refused events, want 1", len(events))
+	}
+	if events[0].Peer == nil || events[0].Peer.Alias != "beta" {
+		t.Fatalf("address_list_refused Peer = %+v, want the alias beta", events[0].Peer)
 	}
 }
 
@@ -817,7 +860,7 @@ func TestConnectDialErrorMapping(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tr.dialErr = tc.dial
-			_, _, err := p.Connect(ctx, "127.0.0.1:17443", "K", "")
+			_, _, err := p.Connect(ctx, "127.0.0.1:17443", "K")
 			if tc.time {
 				var pairErr *PairingError
 				if !errors.As(err, &pairErr) || pairErr.Reason != ReasonTimeout {
@@ -843,7 +886,7 @@ func TestConnectCanceledDialIsCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err := p.Connect(ctx, "127.0.0.1:17443", "K", "")
+	_, _, err := p.Connect(ctx, "127.0.0.1:17443", "K")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -874,7 +917,7 @@ func TestMismatchedFingerprintViewsFailLookup(t *testing.T) {
 
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(bConn) }()
-	_, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", "")
+	_, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY")
 	var pairErr *PairingError
 	if !errors.As(err, &pairErr) || pairErr.Reason != ReasonKeyInvalid {
 		t.Fatalf("Connect error = %v, want a key-invalid rejection", err)
@@ -946,7 +989,7 @@ func TestLookupTagReplayDoesNotConsumeOneTimeKey(t *testing.T) {
 		_ = awaitAccept(acceptErr)
 	}
 
-	peer, _, connectErr, acceptErr := hsPairFrom(t, initP, accP, tr, key, "", "198.51.100.9:9999", func(ctx context.Context, raw PairConn) error {
+	peer, _, connectErr, acceptErr := hsPairFrom(t, initP, accP, tr, key, "198.51.100.9:9999", func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	if connectErr != nil {
@@ -1076,7 +1119,7 @@ func TestAttemptLimitIsPerSource(t *testing.T) {
 	}
 
 	initP, tr := newInitiatorPairing(t, clk)
-	peer, _, connectErr, acceptErr := hsPairFrom(t, initP, accP, tr, "STATIC-KEY", "", "198.51.100.2:2000", func(ctx context.Context, raw PairConn) error {
+	peer, _, connectErr, acceptErr := hsPairFrom(t, initP, accP, tr, "STATIC-KEY", "198.51.100.2:2000", func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	if connectErr != nil {
@@ -1309,47 +1352,9 @@ func TestUnknownRejectReasonIsProtocolError(t *testing.T) {
 		_ = bConn.Send(context.Background(), kindPairReject, payload)
 	}()
 
-	_, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "K", "")
+	_, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "K")
 	if !errors.Is(err, ErrProtocol) {
 		t.Fatalf("Connect error = %v, want ErrProtocol", err)
-	}
-}
-
-// TestAliasChangedAtCommitLeavesNoPeer checks that a rename between reservation
-// and commit refuses the peer and leaves no reservation.
-func TestAliasChangedAtCommitLeavesNoPeer(t *testing.T) {
-	clk := newHSClock()
-	initS := newHSSettings(t)
-	initS.alias = "alpha"
-	accS := newHSSettings(t)
-	accS.alias = "beta"
-	accS.staticKey = "STATIC-KEY"
-	initTr := &hsTransport{}
-	initP := hsNewPairing(t, initS, initTr, clk)
-	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-
-	aConn, bConn := hsConnPairFor(initP.identity.fingerprint(), initP.identity.publicKey(), accP.identity.fingerprint(), accP.identity.publicKey())
-	initTr.raw = aConn
-	initTr.runConn = &hsOnSendConn{
-		PairConn: aConn,
-		kind:     kindPairConfirm,
-		f:        func() { initP.SetOwnAlias("beta") },
-	}
-	acceptErr := make(chan error, 1)
-	go func() { acceptErr <- accP.Accept(&hsRecordingConn{PairConn: bConn}) }()
-
-	_, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", "")
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("Connect error = %v, want ErrNeedsLocalAlias", err)
-	}
-	if got := initP.Peers(); len(got) != 0 {
-		t.Fatalf("initiator committed with a conflicting own alias: %+v", got)
-	}
-	if got := len(initP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved", got)
-	}
-	if acceptErrVal := awaitAccept(acceptErr); acceptErrVal == nil {
-		t.Fatal("acceptor completed a handshake the initiator refused to commit")
 	}
 }
 
@@ -1434,9 +1439,6 @@ func TestStaticKeyReReadAtConfirm(t *testing.T) {
 			if got := accP.Peers(); len(got) != 0 {
 				t.Fatalf("acceptor committed after the key changed: %+v", got)
 			}
-			if got := len(accP.peers.reserved); got != 0 {
-				t.Fatalf("%d aliases left reserved after the key changed", got)
-			}
 		})
 	}
 }
@@ -1456,7 +1458,7 @@ func TestInitiatorWithholdsAliasUntilResponderVerified(t *testing.T) {
 
 	connectErr := make(chan error, 1)
 	go func() {
-		_, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", "")
+		_, _, err := p.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY")
 		connectErr <- err
 	}()
 

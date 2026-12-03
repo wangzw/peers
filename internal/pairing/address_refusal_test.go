@@ -3,13 +3,14 @@ package pairing
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/pairing/pairingpb"
+	"google.golang.org/protobuf/proto"
 )
 
 const refusedDetail = "advertised address list exceeds 8 direct or 4 relay items"
@@ -63,7 +64,7 @@ func TestPairChallengeOverLimitRefusedWhole(t *testing.T) {
 		t.Fatalf("seed the earlier acceptor list: %v", err)
 	}
 
-	peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", "", func(ctx context.Context, raw PairConn) error {
+	peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	if connectErr != nil {
@@ -147,7 +148,7 @@ func TestPairChallengeAtTheDirectCapAdoptedWhole(t *testing.T) {
 			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 			accFP := accP.identity.fingerprint()
 
-			peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", "", func(ctx context.Context, raw PairConn) error {
+			peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
 				return hsSendHello(raw)
 			})
 			if connectErr != nil {
@@ -177,39 +178,73 @@ func TestPairChallengeAtTheDirectCapAdoptedWhole(t *testing.T) {
 }
 
 // TestPairChallengeOverLimitNoMarkWhenPairingFails checks that a pairing that
-// receives an over-limit PairChallenge but fails afterwards leaves no mark and
-// writes no event.
+// receives an over-limit PairChallenge but fails before PairDone leaves no mark
+// and writes no event.
 func TestPairChallengeOverLimitNoMarkWhenPairingFails(t *testing.T) {
 	clk := newHSClock()
 	initS := newHSSettings(t)
 	initS.alias = "alpha"
-	accS := newHSSettings(t)
-	accS.alias = "beta"
-	accS.staticKey = "STATIC-KEY"
-	accS.advertised = directItems(9, "adv")
 	initTr := &hsTransport{}
 	initP := hsNewPairing(t, initS, initTr, clk)
-	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-	accFP := accP.identity.fingerprint()
+	initFP := initP.identity.fingerprint()
+	responderFP, responderPub := hsKey(t)
 
-	// Another peer already owns "beta", so the initiator needs a local alias only
-	// after it has received the over-limit challenge.
-	dupFP, dupPub := hsKey(t)
-	if _, err := initP.peers.put(peerEntry{
-		fingerprint: dupFP, publicKey: dupPub, alias: "beta", role: RoleDialer, pairedAt: clk.Now(),
-	}); err != nil {
-		t.Fatalf("seed the conflicting peer: %v", err)
-	}
+	aConn, bConn := hsConnPairFor(initFP, initP.identity.publicKey(), responderFP, responderPub)
+	initTr.raw = aConn
+	responder := make(chan error, 1)
+	go func() {
+		defer func() { _ = bConn.Close() }()
+		kind, payload, err := receiveWithTimeout(bConn)
+		if err != nil {
+			responder <- fmt.Errorf("receive PairRequest: %v", err)
+			return
+		}
+		if kind != kindPairRequest {
+			responder <- fmt.Errorf("first frame = %d, want PairRequest", kind)
+			return
+		}
+		var request pairingpb.PairRequest
+		if err := proto.Unmarshal(payload, &request); err != nil {
+			responder <- fmt.Errorf("decode PairRequest: %v", err)
+			return
+		}
+		ni := request.GetInitiatorNonce()
+		nr := makeSeq(7, nonceLength)
+		challenge := &pairingpb.PairChallenge{
+			ResponderNonce:      nr,
+			ResponderAlias:      "beta",
+			AdvertisedAddresses: advertisedToPB(directItems(9, "adv")),
+			Proof:               designResponderProof([]byte("STATIC-KEY"), ni, nr, responderFP, initFP),
+		}
+		if err := hsSendProto(bConn, kindPairChallenge, challenge); err != nil {
+			responder <- fmt.Errorf("send PairChallenge: %v", err)
+			return
+		}
+		// The responder closes without sending PairDone, so the pairing fails
+		// after the over-limit challenge arrived.
+		kind, _, err = receiveWithTimeout(bConn)
+		if err != nil {
+			responder <- fmt.Errorf("receive PairConfirm: %v", err)
+			return
+		}
+		if kind != kindPairConfirm {
+			responder <- fmt.Errorf("frame after the challenge = %d, want PairConfirm", kind)
+			return
+		}
+		responder <- nil
+	}()
 
-	_, _, err, _ := hsPair(t, initP, accP, initTr, "STATIC-KEY", "", nil)
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("Connect = %v, want ErrNeedsLocalAlias", err)
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err == nil {
+		t.Fatal("Connect succeeded although the responder never sent PairDone")
 	}
-	if _, ok := initP.peers.get(accFP); ok {
+	if _, ok := initP.peers.get(responderFP); ok {
 		t.Fatal("a failed pairing committed the peer")
 	}
 	if len(addressListRefusedEvents(initS.recorded())) != 0 {
 		t.Fatal("a failed pairing wrote an address_list_refused event")
+	}
+	if err := awaitError(responder); err != nil {
+		t.Fatalf("scripted responder: %v", err)
 	}
 }
 

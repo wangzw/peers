@@ -65,7 +65,7 @@ func (f *cardCheckFixture) connect(t *testing.T, address string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), testWaitBound)
 	defer cancel()
-	_, _, err := f.initP.Connect(ctx, address, "STATIC-KEY", "")
+	_, _, err := f.initP.Connect(ctx, address, "STATIC-KEY")
 	return err
 }
 
@@ -95,7 +95,7 @@ func connectWithAcceptor(t *testing.T, address string, setup func(initP *Pairing
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(&hsRecordingConn{PairConn: bConn}) }()
 
-	peer, _, connectErr := initP.Connect(context.Background(), address, "STATIC-KEY", "")
+	peer, _, connectErr := initP.Connect(context.Background(), address, "STATIC-KEY")
 	return tr, peer, connectErr, awaitAccept(acceptErr)
 }
 
@@ -122,7 +122,7 @@ func wantCardDetail(address string, presented Fingerprint, cards []CardRef) stri
 }
 
 // assertNoSendAndClosed checks that the initiator sent no frame, closed the
-// connection and left the peer table and alias reservations unchanged.
+// connection and left the peer table unchanged.
 func assertNoSendAndClosed(t *testing.T, f *cardCheckFixture) {
 	t.Helper()
 	if got := f.rec.sentKinds(); len(got) != 0 {
@@ -136,12 +136,6 @@ func assertNoSendAndClosed(t *testing.T, f *cardCheckFixture) {
 	}
 	if got := f.initP.Peers(); len(got) != 0 {
 		t.Fatalf("peer table changed: %+v", got)
-	}
-	f.initP.peers.mu.Lock()
-	reserved := len(f.initP.peers.reserved)
-	f.initP.peers.mu.Unlock()
-	if reserved != 0 {
-		t.Fatalf("%d aliases left reserved", reserved)
 	}
 }
 
@@ -228,25 +222,6 @@ func TestConnectCardMismatchNamesEveryHeldCard(t *testing.T) {
 		t.Fatalf("Detail = %q, want %q", pairErr.Detail, want)
 	}
 	assertExpect(t, f.tr, []Fingerprint{cards[0].Fingerprint, cards[1].Fingerprint})
-	assertNoSendAndClosed(t, f)
-}
-
-// TestConnectCardMismatchWithLocalAlias checks that a provided local alias does
-// not change the refusal or reserve an alias.
-func TestConnectCardMismatchWithLocalAlias(t *testing.T) {
-	t.Parallel()
-	f := newCardCheckFixture(t)
-	card := CardRef{Fingerprint: Fingerprint{0x33}, Alias: "publisher"}
-	f.initP.SetCardIndex(newCardIndexFake(map[string][]CardRef{"pair.example:443": {card}}))
-
-	ctx, cancel := context.WithTimeout(t.Context(), testWaitBound)
-	defer cancel()
-	_, _, err := f.initP.Connect(ctx, "pair.example:443", "STATIC-KEY", "lab-b")
-	var pairErr *PairingError
-	if !errors.As(err, &pairErr) || pairErr.Reason != ReasonCardMismatch {
-		t.Fatalf("Connect error = %v, want a card-mismatch PairingError", err)
-	}
-	assertExpect(t, f.tr, []Fingerprint{card.Fingerprint})
 	assertNoSendAndClosed(t, f)
 }
 

@@ -28,7 +28,7 @@ func setAdvertised(s *hsSettings, addrs ...config.AdvertisedAddr) {
 
 func pairWithHello(t *testing.T, initP, accP *Pairing, tr *hsTransport, key string) (Peer, error, error) {
 	t.Helper()
-	peer, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, "", func(ctx context.Context, raw PairConn) error {
+	peer, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	return peer, connectErr, acceptErr
@@ -199,7 +199,7 @@ func TestREQBrokerPairing006_KeyExpiredAtExactlyTenMinutes(t *testing.T) {
 	}
 	clk.Advance(10 * time.Minute)
 
-	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, "", func(ctx context.Context, raw PairConn) error {
+	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	assertRejectedReason(t, connectErr, ReasonKeyExpired)
@@ -235,7 +235,7 @@ func TestREQBrokerPairing006_KeyExpiredAtElevenMinutes(t *testing.T) {
 	}
 	clk.Advance(11 * time.Minute)
 
-	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, "", func(ctx context.Context, raw PairConn) error {
+	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, key, func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	assertRejectedReason(t, connectErr, ReasonKeyExpired)
@@ -275,7 +275,7 @@ func TestREQBrokerPairing007_KeySucceedsOnceThenInvalid(t *testing.T) {
 	}
 
 	secondInit, secondTr := newInitiatorPairing(t, clk)
-	_, _, connectErr, acceptErr := hsPair(t, secondInit, accP, secondTr, key, "", func(ctx context.Context, raw PairConn) error {
+	_, _, connectErr, acceptErr := hsPair(t, secondInit, accP, secondTr, key, func(ctx context.Context, raw PairConn) error {
 		return hsSendHello(raw)
 	})
 	assertRejectedReason(t, connectErr, ReasonKeyInvalid)
@@ -300,7 +300,7 @@ func TestREQBrokerPairing008_NoStaticKeyRejectsArbitraryKey(t *testing.T) {
 	accS.staticKey = ""
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, "ARBITRARY-KEY", "", nil)
+	_, _, connectErr, acceptErr := hsPair(t, initP, accP, tr, "ARBITRARY-KEY", nil)
 	assertRejectedReason(t, connectErr, ReasonKeyInvalid)
 	if acceptErr == nil {
 		t.Fatal("Accept accepted an arbitrary key without a static key configured")
@@ -605,7 +605,7 @@ func TestREQBrokerPairing032_DeletedStaticKeyStopsNextHandshake(t *testing.T) {
 	setStaticKey(accS, "")
 
 	second, secondTr := newInitiatorPairing(t, clk)
-	_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, "OLD-STATIC", "", nil)
+	_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, "OLD-STATIC", nil)
 	assertRejectedReason(t, connectErr, ReasonKeyInvalid)
 	if acceptErr == nil {
 		t.Fatal("Accept succeeded after the static key was deleted")
@@ -635,7 +635,7 @@ func TestREQBrokerPairing033_RotatedStaticKeyAcceptsOnlyNewValue(t *testing.T) {
 	setStaticKey(accS, "NEW-STATIC")
 
 	stale, staleTr := newInitiatorPairing(t, clk)
-	_, _, connectErr, acceptErr := hsPair(t, stale, accP, staleTr, "OLD-STATIC", "", nil)
+	_, _, connectErr, acceptErr := hsPair(t, stale, accP, staleTr, "OLD-STATIC", nil)
 	assertRejectedReason(t, connectErr, ReasonKeyInvalid)
 	if acceptErr == nil {
 		t.Fatal("Accept accepted the rotated-away static key")

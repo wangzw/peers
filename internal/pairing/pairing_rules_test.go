@@ -70,7 +70,7 @@ func TestREQBrokerPairing012_InitiatorSeesDifferentAcceptorCertificate(t *testin
 
 	acceptErr := make(chan error, 1)
 	go func() { acceptErr <- accP.Accept(bConn) }()
-	_, _, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", "")
+	_, _, connectErr := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY")
 	assertRejectedReason(t, connectErr, ReasonVerificationFailed)
 	if err := awaitAccept(acceptErr); err == nil {
 		t.Fatal("Accept succeeded although the initiator saw a different acceptor certificate")
@@ -187,10 +187,10 @@ func TestRateLimitOrderingStaticKeySurvivesVerificationFailures(t *testing.T) {
 	}
 }
 
-// TestREQBrokerPairing024_AcceptorOwnAliasConflictAssignsLocalAlias checks that
-// a reported alias equal to the acceptor's own gets a distinct local alias and
-// still completes.
-func TestREQBrokerPairing024_AcceptorOwnAliasConflictAssignsLocalAlias(t *testing.T) {
+// TestREQBrokerPairing054_AcceptorAcceptsOwnAlias checks that a reported alias
+// equal to the acceptor's own alias completes, is stored as reported, and gets
+// no local alias.
+func TestREQBrokerPairing054_AcceptorAcceptsOwnAlias(t *testing.T) {
 	clk := newHSClock()
 	accS := newHSSettings(t)
 	accS.alias = "same"
@@ -210,24 +210,17 @@ func TestREQBrokerPairing024_AcceptorOwnAliasConflictAssignsLocalAlias(t *testin
 	if entry.alias != "same" {
 		t.Fatalf("reported alias = %q, want %q", entry.alias, "same")
 	}
-	if entry.localAlias == "" {
-		t.Fatal("the acceptor assigned no local alias when the reported alias equalled its own")
+	if entry.localAlias != "" {
+		t.Fatalf("a local alias was assigned: %q", entry.localAlias)
 	}
-	if entry.localAlias == "same" {
-		t.Fatalf("local alias = %q, want one distinct from the acceptor's own alias", entry.localAlias)
-	}
-	if got := accP.EffectiveAlias(initFP); got != entry.localAlias {
-		t.Fatalf("effective alias = %q, want the local alias %q", got, entry.localAlias)
+	if got := accP.EffectiveAlias(initFP); got != "same" {
+		t.Fatalf("effective alias = %q, want same", got)
 	}
 
-	var assigned bool
 	for _, e := range accS.recorded() {
-		if e.Event == config.EventLocalAliasAssigned && e.Peer != nil && e.Peer.Alias == entry.localAlias {
-			assigned = true
+		if e.Event == config.EventLocalAliasAssigned {
+			t.Fatalf("unexpected local_alias_assigned audit event: %+v", e)
 		}
-	}
-	if !assigned {
-		t.Fatalf("no local_alias_assigned audit event for %q: %+v", entry.localAlias, accS.recorded())
 	}
 }
 
@@ -240,18 +233,14 @@ func awaitError(ch <-chan error) error {
 	}
 }
 
-func connectBounded(t *testing.T, p *Pairing, localAlias ...string) (Peer, string, error) {
+func connectBounded(t *testing.T, p *Pairing) (Peer, string, error) {
 	t.Helper()
-	alias := ""
-	if len(localAlias) > 0 {
-		alias = localAlias[0]
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), testWaitBound)
 	defer cancel()
-	return p.Connect(ctx, "127.0.0.1:17443", "STATIC-KEY", alias)
+	return p.Connect(ctx, "127.0.0.1:17443", "STATIC-KEY")
 }
 
-func scriptedAcceptor(conn PairConn, responderFP, initiatorFP Fingerprint, responderAlias, key string, complete bool) <-chan error {
+func scriptedAcceptor(conn PairConn, responderFP, initiatorFP Fingerprint, responderAlias string, advertised []config.AdvertisedAddr, key string, complete bool) <-chan error {
 	done := make(chan error, 1)
 	go func() {
 		// Close on every exit, or an unexpected frame plus a fake clock leaves
@@ -274,9 +263,10 @@ func scriptedAcceptor(conn PairConn, responderFP, initiatorFP Fingerprint, respo
 		ni := request.GetInitiatorNonce()
 		nr := makeSeq(7, nonceLength)
 		challenge := &pairingpb.PairChallenge{
-			ResponderNonce: nr,
-			ResponderAlias: responderAlias,
-			Proof:          designResponderProof([]byte(key), ni, nr, responderFP, initiatorFP),
+			ResponderNonce:      nr,
+			ResponderAlias:      responderAlias,
+			AdvertisedAddresses: advertisedToPB(advertised),
+			Proof:               designResponderProof([]byte(key), ni, nr, responderFP, initiatorFP),
 		}
 		if err := hsSendProto(conn, kindPairChallenge, challenge); err != nil {
 			done <- fmt.Errorf("send PairChallenge: %v", err)
@@ -328,10 +318,10 @@ func scriptedAcceptor(conn PairConn, responderFP, initiatorFP Fingerprint, respo
 	return done
 }
 
-// TestREQBrokerPairing004_PeerAliasEqualToOwnAliasNeedsLocalAlias checks that a
-// peer reporting the initiator's own alias needs a local alias, and uses the
-// supplied one.
-func TestREQBrokerPairing004_PeerAliasEqualToOwnAliasNeedsLocalAlias(t *testing.T) {
+// TestREQBrokerPairing054_InitiatorAcceptsOwnAlias checks that a peer reporting
+// the initiator's own alias pairs with no further input and is shown under that
+// alias.
+func TestREQBrokerPairing054_InitiatorAcceptsOwnAlias(t *testing.T) {
 	clk := newHSClock()
 	initS := newHSSettings(t)
 	initS.alias = "same"
@@ -342,38 +332,126 @@ func TestREQBrokerPairing004_PeerAliasEqualToOwnAliasNeedsLocalAlias(t *testing.
 
 	aConn, bConn := hsConnPairFor(initFP, initP.identity.publicKey(), responderFP, responderPub)
 	initTr.raw = aConn
-	responder := scriptedAcceptor(bConn, responderFP, initFP, "same", "STATIC-KEY", false)
-
-	_, _, err := connectBounded(t, initP)
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("Connect error = %v, want ErrNeedsLocalAlias", err)
-	}
-	if got := initP.Peers(); len(got) != 0 {
-		t.Fatalf("initiator committed without a local alias: %+v", got)
-	}
-	if got := len(initP.peers.reserved); got != 0 {
-		t.Fatalf("%d aliases left reserved after the refused attempt", got)
-	}
-	if err := awaitError(responder); err != nil {
-		t.Fatalf("scripted acceptor: %v", err)
-	}
-
-	aConn, bConn = hsConnPairFor(initFP, initP.identity.publicKey(), responderFP, responderPub)
-	initTr.raw = aConn
 	initTr.afterRun = func(ctx context.Context, raw PairConn) error { return hsSendHello(raw) }
-	responder = scriptedAcceptor(bConn, responderFP, initFP, "same", "STATIC-KEY", true)
+	responder := scriptedAcceptor(bConn, responderFP, initFP, "same", nil, "STATIC-KEY", true)
 
-	peer, _, connectErr := connectBounded(t, initP, "same-peer")
-	if connectErr != nil {
-		t.Fatalf("Connect with a local alias: %v", connectErr)
+	peer, _, err := connectBounded(t, initP)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
 	}
-	if peer.LocalAlias != "same-peer" {
-		t.Fatalf("peer local alias = %q, want %q", peer.LocalAlias, "same-peer")
+	if peer.Alias != "same" {
+		t.Fatalf("peer alias = %q, want same", peer.Alias)
 	}
-	if got := initP.EffectiveAlias(responderFP); got != "same-peer" {
-		t.Fatalf("effective alias = %q, want %q", got, "same-peer")
+	if got := initP.EffectiveAlias(responderFP); got != "same" {
+		t.Fatalf("effective alias = %q, want same", got)
 	}
 	if err := awaitError(responder); err != nil {
 		t.Fatalf("scripted acceptor: %v", err)
+	}
+}
+
+// TestREQBrokerPairing054_PeerAliasEqualToAnotherPeer checks that pairing with a
+// peer reporting an alias a committed peer already reports completes and both
+// are shown under that alias.
+func TestREQBrokerPairing054_PeerAliasEqualToAnotherPeer(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "macbook"
+	accS.staticKey = "STATIC-KEY"
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	existingFP, existingPub := hsKey(t)
+	if _, err := initP.peers.put(peerEntry{
+		fingerprint: existingFP,
+		publicKey:   existingPub,
+		alias:       "macbook",
+		role:        RoleDialer,
+		pairedAt:    clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed the existing peer: %v", err)
+	}
+
+	_, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	})
+	if connectErr != nil {
+		t.Fatalf("Connect: %v", connectErr)
+	}
+	if acceptErr != nil {
+		t.Fatalf("Accept: %v", acceptErr)
+	}
+
+	peers := initP.Peers()
+	if len(peers) != 2 {
+		t.Fatalf("peers = %d, want the existing peer and the new one", len(peers))
+	}
+	for _, peer := range peers {
+		if peer.Alias != "macbook" {
+			t.Fatalf("peer %s is shown as %q, want macbook", peer.Fingerprint, peer.Alias)
+		}
+	}
+	if !initP.IsPeer(accP.identity.fingerprint()) {
+		t.Fatal("the new peer was not committed")
+	}
+}
+
+// TestREQBrokerPairing054_AcceptorAcceptsAliasOfExistingPeer checks that an
+// acceptor that already holds a peer reported as macbook commits a new
+// initiator reporting macbook too, showing both under that alias with no local
+// alias.
+func TestREQBrokerPairing054_AcceptorAcceptsAliasOfExistingPeer(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "macbook"
+	accS := newHSSettings(t)
+	accS.alias = "alpha"
+	accS.staticKey = "STATIC-KEY"
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	existingFP, existingPub := hsKey(t)
+	if _, err := accP.peers.put(peerEntry{
+		fingerprint: existingFP,
+		publicKey:   existingPub,
+		alias:       "macbook",
+		role:        RoleDialer,
+		pairedAt:    clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed the existing peer: %v", err)
+	}
+
+	_, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	})
+	if connectErr != nil {
+		t.Fatalf("Connect: %v", connectErr)
+	}
+	if acceptErr != nil {
+		t.Fatalf("Accept: %v", acceptErr)
+	}
+
+	peers := accP.Peers()
+	if len(peers) != 2 {
+		t.Fatalf("acceptor peers = %d, want the existing peer and the new one", len(peers))
+	}
+	for _, peer := range peers {
+		if peer.Alias != "macbook" {
+			t.Fatalf("peer %s is shown as %q, want macbook", peer.Fingerprint, peer.Alias)
+		}
+		entry, ok := accP.peers.get(peer.Fingerprint)
+		if !ok {
+			t.Fatalf("peer %s is listed but not in the table", peer.Fingerprint)
+		}
+		if entry.localAlias != "" {
+			t.Fatalf("peer %s was assigned a local alias %q", peer.Fingerprint, entry.localAlias)
+		}
+	}
+	if !accP.IsPeer(initP.identity.fingerprint()) {
+		t.Fatal("the new peer was not committed")
 	}
 }

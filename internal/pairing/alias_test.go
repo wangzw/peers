@@ -1,11 +1,13 @@
 package pairing
 
 import (
-	"errors"
-	"fmt"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/config"
 )
@@ -54,479 +56,39 @@ func TestSanitizeAliasPart(t *testing.T) {
 	}
 }
 
-// TestREQBrokerPairing037_LocalAliasMaxLengthAndCharset checks that a generated
-// local alias always satisfies the alias length and character rules.
-func TestREQBrokerPairing037_LocalAliasMaxLengthAndCharset(t *testing.T) {
-	t.Parallel()
-	reported := []string{
-		"hostA",
-		"",
-		"a very long self reported alias that certainly exceeds the limit",
-		strings.Repeat("z", 100),
-		"名字",
-		"with spaces and /slashes",
-	}
-	fp := aliasTestFingerprint(0xab)
-	for _, base := range reported {
-		got := assignLocalAlias(base, fp, "own", map[string]struct{}{})
-		if !validAlias(got) {
-			t.Errorf("assignLocalAlias(%q) = %q, not a valid alias", base, got)
-		}
-		if len(got) > config.AliasMaxLen {
-			t.Errorf("assignLocalAlias(%q) has length %d, want <= %d", base, len(got), config.AliasMaxLen)
-		}
-	}
-}
-
-// TestREQBrokerPairing037_LocalAliasTruncation checks that a long base is
-// truncated to leave room for the fingerprint suffix.
-func TestREQBrokerPairing037_LocalAliasTruncation(t *testing.T) {
-	t.Parallel()
-	fp := aliasTestFingerprint(0xab)
-	got := assignLocalAlias(strings.Repeat("z", 24), fp, "", map[string]struct{}{})
-	wantSuffix := "-abab"
-	if !strings.HasSuffix(got, wantSuffix) {
-		t.Fatalf("alias %q does not end with %q", got, wantSuffix)
-	}
-	if len(got) != config.AliasMaxLen {
-		t.Fatalf("alias %q has length %d, want %d", got, len(got), config.AliasMaxLen)
-	}
-	if got != strings.Repeat("z", 19)+wantSuffix {
-		t.Fatalf("alias = %q, want the base truncated to 19 characters plus the suffix", got)
-	}
-}
-
-// TestAssignLocalAliasUsesSanitizedBaseAndPrefix checks that the generated alias
-// is the sanitized base plus a fingerprint prefix.
-func TestAssignLocalAliasUsesSanitizedBaseAndPrefix(t *testing.T) {
-	t.Parallel()
-	fp := aliasTestFingerprint(0xab)
-	cases := map[string]string{
-		"hostA": "hostA-abab",
-		"a b":   "a-b-abab",
-		"":      "peer-abab",
-	}
-	for reported, want := range cases {
-		if got := assignLocalAlias(reported, fp, "", map[string]struct{}{}); got != want {
-			t.Errorf("assignLocalAlias(%q) = %q, want %q", reported, got, want)
-		}
-	}
-}
-
-// TestAssignLocalAliasAddsHexDigitsWhenTaken checks that a taken candidate gets
-// one more fingerprint digit.
-func TestAssignLocalAliasAddsHexDigitsWhenTaken(t *testing.T) {
-	t.Parallel()
-	fp := aliasTestFingerprint(0xab)
-	taken := map[string]struct{}{"hostA-abab": {}}
-	got := assignLocalAlias("hostA", fp, "", taken)
-	if got != "hostA-ababa" {
-		t.Fatalf("assignLocalAlias = %q, want hostA-ababa", got)
-	}
-}
-
-// TestAssignLocalAliasFallsBackToSequence checks that the generator falls back to
-// a two-digit sequence once every fingerprint prefix is taken.
-func TestAssignLocalAliasFallsBackToSequence(t *testing.T) {
-	t.Parallel()
-	fp := aliasTestFingerprint(0xab)
-	hex := fingerprintHex(fp)
-	taken := make(map[string]struct{})
-	for digits := 4; digits+1 <= config.AliasMaxLen; digits++ {
-		suffix := "-" + hex[:digits]
-		taken[truncatePart("peer", config.AliasMaxLen-len(suffix))+suffix] = struct{}{}
-	}
-	got := assignLocalAlias("peer", fp, "", taken)
-	if got != "peer-00" {
-		t.Fatalf("assignLocalAlias = %q, want peer-00", got)
-	}
-}
-
-// TestAssignLocalAliasAvoidsOwnAlias checks that the generated alias never
-// equals the Broker's own alias.
-func TestAssignLocalAliasAvoidsOwnAlias(t *testing.T) {
-	t.Parallel()
-	fp := aliasTestFingerprint(0xab)
-	got := assignLocalAlias("hostA", fp, "hostA-abab", map[string]struct{}{})
-	if got == "hostA-abab" {
-		t.Fatalf("assignLocalAlias reused the Broker's own alias")
-	}
-	if !validAlias(got) {
-		t.Fatalf("assignLocalAlias = %q, not valid", got)
-	}
-}
-
-// TestAliasUniquenessAcrossOwnAliasAndPeers checks that generated aliases avoid
-// the own alias and every taken peer alias.
-func TestAliasUniquenessAcrossOwnAliasAndPeers(t *testing.T) {
-	t.Parallel()
-	own := "own-alias"
-	peers := []string{"peer-one", "peer-two"}
-	locals := []string{"local-one", "local-two"}
-	taken := map[string]struct{}{own: {}, peers[0]: {}, peers[1]: {}, locals[0]: {}, locals[1]: {}}
-	for seed := byte(0); seed < 20; seed++ {
-		got := assignLocalAlias("peer-one", aliasTestFingerprint(seed), own, taken)
-		if !validAlias(got) {
-			t.Fatalf("seed %d: invalid alias %q", seed, got)
-		}
-		if _, clash := taken[got]; clash {
-			t.Fatalf("seed %d: alias %q collides with the taken set", seed, got)
-		}
-	}
-}
-
-// TestREQBrokerPairing024_AcceptorAssignsLocalAliasOnConflict checks that a
-// conflicting self-reported alias gets a generated local alias reserved for the
-// handshake.
-func TestREQBrokerPairing024_AcceptorAssignsLocalAliasOnConflict(t *testing.T) {
+// TestObserveAliasUsesReportedAliasEvenIfTaken checks that a peer may take an
+// alias another peer reports and that no audit record is written.
+func TestObserveAliasUsesReportedAliasEvenIfTaken(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fpA, pubA := peerTestKey(t)
 	fpB, pubB := peerTestKey(t)
-
-	mustPut(t, table, peerTestEntry(fpA, pubA, "same", RoleAcceptor))
-	mustPut(t, table, peerTestEntry(fpB, pubB, "other", RoleAcceptor))
-
-	table.mu.Lock()
-	alias, _, ok := table.assignLocalAliasLocked(fpB, "same", "own")
-	table.mu.Unlock()
-	if !ok {
-		t.Fatalf("assignLocalAliasLocked returned no alias")
-	}
-	if alias == "same" || !validAlias(alias) {
-		t.Fatalf("generated alias = %q", alias)
-	}
-	table.mu.Lock()
-	owner, reserved := table.reservationOwnerLocked(alias)
-	table.mu.Unlock()
-	if !reserved || owner != fpB {
-		t.Fatalf("generated alias %q was not reserved", alias)
-	}
-}
-
-// TestResolveAliasSkipsInFlightReservation checks that an alias reserved by a
-// handshake resolves only after the commit.
-func TestResolveAliasSkipsInFlightReservation(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fp, pub := peerTestKey(t)
-	token, ok := table.reserveAlias("inflight", fp)
-	if !ok {
-		t.Fatalf("reserveAlias failed on an empty table")
-	}
-	p := &Pairing{peers: table}
-	if got, ok := p.ResolveAlias("inflight"); ok {
-		t.Fatalf("ResolveAlias during a reservation = %s, true; want false", fingerprintHex(got))
-	}
-
-	entry := peerTestEntry(fp, pub, "inflight", RoleDialer)
-	if _, err := commitHandshakeForTest(p, entry, token); err != nil {
-		t.Fatalf("commitHandshake: %v", err)
-	}
-	if got, ok := p.ResolveAlias("inflight"); !ok || got != fp {
-		t.Fatalf("ResolveAlias after commit = %s, %v; want %s", fingerprintHex(got), ok, fingerprintHex(fp))
-	}
-}
-
-// TestResolveAliasOnlyMatchesEffectiveAliases checks that ResolveAlias matches
-// only effective aliases and is case-sensitive.
-func TestResolveAliasOnlyMatchesEffectiveAliases(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fp, pub := peerTestKey(t)
-	entry := peerTestEntry(fp, pub, "Reported", RoleAcceptor)
-	entry.localAlias = "local"
-	mustPut(t, table, entry)
-	p := &Pairing{peers: table}
-
-	if got, ok := p.ResolveAlias("local"); !ok || got != fp {
-		t.Fatalf("ResolveAlias(local) = %s, %v", fingerprintHex(got), ok)
-	}
-	if got, ok := p.ResolveAlias("Reported"); ok {
-		t.Fatalf("ResolveAlias matched a shadowed self-reported alias: %s", fingerprintHex(got))
-	}
-	if _, ok := p.ResolveAlias("reported"); ok {
-		t.Fatalf("ResolveAlias matched case-insensitively")
-	}
-}
-
-// TestReservationRejectsCommittedAlias checks that a reservation cannot take
-// another peer's committed alias but lets a peer reserve its own.
-func TestReservationRejectsCommittedAlias(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fpOwner, pubOwner := peerTestKey(t)
-	fpOther, _ := peerTestKey(t)
-	mustPut(t, table, peerTestEntry(fpOwner, pubOwner, "taken", RoleAcceptor))
-
-	if _, ok := table.reserveAlias("taken", fpOther); ok {
-		t.Fatalf("reservation accepted an alias owned by another peer")
-	}
-	if _, ok := table.reserveAlias("taken", fpOwner); !ok {
-		t.Fatalf("re-pairing peer could not reserve its own alias")
-	}
-}
-
-// TestHandshakeReservationReleasedOnFailure checks that releasing a reservation
-// frees the alias for another handshake.
-func TestHandshakeReservationReleasedOnFailure(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fpA, _ := peerTestKey(t)
-	fpB, _ := peerTestKey(t)
-	token, ok := table.reserveAlias("contested", fpA)
-	if !ok {
-		t.Fatalf("first reservation failed")
-	}
-	table.releaseToken(token)
-	if _, ok := table.reserveAlias("contested", fpB); !ok {
-		t.Fatalf("released alias could not be reserved by another handshake")
-	}
-}
-
-// TestPutRechecksReservation checks that put refuses an alias another handshake
-// reserved.
-func TestPutRechecksReservation(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fpReserved, _ := peerTestKey(t)
-	fpNew, pubNew := peerTestKey(t)
-	if _, ok := table.reserveAlias("contested", fpReserved); !ok {
-		t.Fatalf("reserveAlias failed")
-	}
-	entry := peerTestEntry(fpNew, pubNew, "contested", RoleDialer)
-	_, err := table.put(entry)
-	if !errors.Is(err, ErrNeedsLocalAlias) {
-		t.Fatalf("put error = %v, want ErrNeedsLocalAlias", err)
-	}
-	if _, ok := table.get(fpNew); ok {
-		t.Fatalf("conflicting entry was committed")
-	}
-}
-
-// TestCommitHandshakeRequiresOwnReservation checks that a handshake commits only
-// an alias reserved by its own fingerprint and not the cached own alias.
-func TestCommitHandshakeRequiresOwnReservation(t *testing.T) {
-	t.Parallel()
-
-	t.Run("no reservation", func(t *testing.T) {
-		t.Parallel()
-		table, _, _ := newPeerTestTable(t)
-		table.setOwnAlias("self")
-		fp, pub := peerTestKey(t)
-		entry := peerTestEntry(fp, pub, "contested", RoleDialer)
-
-		_, _, _, err := table.commitHandshake(entry, 0)
-		if !errors.Is(err, ErrNeedsLocalAlias) {
-			t.Fatalf("commitHandshake error = %v, want ErrNeedsLocalAlias", err)
-		}
-		if _, ok := table.get(fp); ok {
-			t.Fatal("a handshake committed without a reservation")
-		}
-		if got := len(table.reserved); got != 0 {
-			t.Fatalf("%d reservations left behind by the failed commit", got)
-		}
-	})
-
-	t.Run("foreign reservation", func(t *testing.T) {
-		t.Parallel()
-		table, _, _ := newPeerTestTable(t)
-		table.setOwnAlias("self")
-		fp, pub := peerTestKey(t)
-		owner, _ := peerTestKey(t)
-		if _, ok := table.reserveAlias("contested", owner); !ok {
-			t.Fatal("could not reserve the alias for another fingerprint")
-		}
-		entry := peerTestEntry(fp, pub, "contested", RoleDialer)
-
-		_, _, _, err := table.commitHandshake(entry, 0)
-		if !errors.Is(err, ErrNeedsLocalAlias) {
-			t.Fatalf("commitHandshake error = %v, want ErrNeedsLocalAlias", err)
-		}
-		if _, ok := table.get(fp); ok {
-			t.Fatal("a handshake committed an alias reserved by another fingerprint")
-		}
-		table.mu.Lock()
-		got, ok := table.reservationOwnerLocked("contested")
-		table.mu.Unlock()
-		if !ok || got != owner {
-			t.Fatalf("reservation = %s, %v; want it still owned by %s", fingerprintHex(got), ok, fingerprintHex(owner))
-		}
-	})
-
-	t.Run("cached own alias rejects the commit", func(t *testing.T) {
-		t.Parallel()
-		table, _, _ := newPeerTestTable(t)
-		table.setOwnAlias("contested")
-		fp, pub := peerTestKey(t)
-		if _, ok := table.reserveAlias("contested", fp); !ok {
-			t.Fatal("could not reserve the alias for this fingerprint")
-		}
-		entry := peerTestEntry(fp, pub, "contested", RoleDialer)
-
-		_, _, _, err := table.commitHandshake(entry, 0)
-		if !errors.Is(err, ErrNeedsLocalAlias) {
-			t.Fatalf("commitHandshake with the cached own alias = %v, want ErrNeedsLocalAlias", err)
-		}
-		if _, ok := table.get(fp); ok {
-			t.Fatal("a handshake committed the cached own alias")
-		}
-	})
-
-	t.Run("own reservation commits", func(t *testing.T) {
-		t.Parallel()
-		table, path, _ := newPeerTestTable(t)
-		table.setOwnAlias("self")
-		fp, pub := peerTestKey(t)
-		token, ok := table.reserveAlias("contested", fp)
-		if !ok {
-			t.Fatal("could not reserve the alias for this fingerprint")
-		}
-		entry := peerTestEntry(fp, pub, "contested", RoleDialer)
-
-		if _, _, _, err := table.commitHandshake(entry, token); err != nil {
-			t.Fatalf("commitHandshake with its own reservation: %v", err)
-		}
-		if got, ok := table.get(fp); !ok || got.effectiveAlias() != "contested" {
-			t.Fatalf("committed entry = %+v, %v", got, ok)
-		}
-		table.mu.Lock()
-		_, reserved := table.reservationOwnerLocked("contested")
-		table.mu.Unlock()
-		if reserved {
-			t.Fatal("the reservation survived the commit")
-		}
-		reopened, err := loadPeerTable(path, realFileOps{})
-		if err != nil {
-			t.Fatalf("reload: %v", err)
-		}
-		if _, ok := reopened.get(fp); !ok {
-			t.Fatal("the committed entry was not persisted")
-		}
-	})
-}
-
-// TestConcurrentSelfReportedAliasCollision checks that two peers reporting one
-// alias at once end with distinct effective aliases.
-func TestConcurrentSelfReportedAliasCollision(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fpA, pubA := peerTestKey(t)
-	fpB, pubB := peerTestKey(t)
-	mustPut(t, table, peerTestEntry(fpA, pubA, "first", RoleAcceptor))
-	mustPut(t, table, peerTestEntry(fpB, pubB, "second", RoleAcceptor))
-	table.setOwnAlias("own")
-
-	var wg sync.WaitGroup
-	results := make([][2]interface{}, 2)
-	for i, fp := range []Fingerprint{fpA, fpB} {
-		wg.Add(1)
-		go func(i int, fp Fingerprint) {
-			defer wg.Done()
-			local, assigned, err := table.observeAlias(fp, "shared")
-			results[i] = [2]interface{}{local, assigned}
-			if err != nil {
-				t.Errorf("observeAlias(%s): %v", fingerprintHex(fp), err)
-			}
-		}(i, fp)
-	}
-	wg.Wait()
-
-	gotA, _ := table.get(fpA)
-	gotB, _ := table.get(fpB)
-	if gotA.effectiveAlias() == gotB.effectiveAlias() {
-		t.Fatalf("both peers ended with effective alias %q", gotA.effectiveAlias())
-	}
-	if !validAlias(gotA.effectiveAlias()) || !validAlias(gotB.effectiveAlias()) {
-		t.Fatalf("invalid effective aliases: %q, %q", gotA.effectiveAlias(), gotB.effectiveAlias())
-	}
-	assignedCount := 0
-	for _, r := range results {
-		if r[1].(bool) {
-			assignedCount++
-		}
-	}
-	if assignedCount != 1 {
-		t.Fatalf("assigned local aliases = %d, want exactly 1", assignedCount)
-	}
-}
-
-// TestREQBrokerPairing026_AliasChangeConflictKeepsOldAddress checks that an
-// observed alias collision assigns a local alias, writes the audit event, and
-// leaves the candidate addresses untouched.
-func TestREQBrokerPairing026_AliasChangeConflictKeepsOldAddress(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fpA, pubA := peerTestKey(t)
-	fpB, pubB := peerTestKey(t)
-
-	owner := peerTestEntry(fpA, pubA, "taken", RoleAcceptor)
-	mustPut(t, table, owner)
-	entry := peerTestEntry(fpB, pubB, "old", RoleDialer)
-	entry.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
-	mustPut(t, table, entry)
+	mustPut(t, table, peerTestEntry(fpA, pubA, "shared", RoleAcceptor))
+	mustPut(t, table, peerTestEntry(fpB, pubB, "old", RoleAcceptor))
 
 	settings := &peerTestSettings{}
 	p := &Pairing{peers: table, settings: settings}
-	p.ObserveAlias(fpB, "taken")
+	p.ObserveAlias(fpB, "shared")
 
-	got, _ := table.get(fpB)
-	if got.alias != "taken" {
-		t.Errorf("self-reported alias = %q, want taken", got.alias)
+	got, ok := table.get(fpB)
+	if !ok {
+		t.Fatal("the peer disappeared")
 	}
-	if got.localAlias == "" || got.effectiveAlias() == "taken" {
-		t.Errorf("no local alias assigned: %+v", got)
+	if got.alias != "shared" {
+		t.Fatalf("stored alias = %q, want shared", got.alias)
 	}
-	if len(got.acceptor) != 1 || got.acceptor[0].Addr != "192.0.2.10:17443" {
-		t.Errorf("candidate addresses changed: %v", got.acceptor)
-	}
-	events := settings.recordedEvents()
-	if len(events) != 1 || events[0].Event != config.EventLocalAliasAssigned {
-		t.Fatalf("audit events = %+v, want one local_alias_assigned", events)
-	}
-	if events[0].Peer == nil || events[0].Peer.Fingerprint != [32]byte(fpB) {
-		t.Fatalf("audit peer = %+v, want %s", events[0].Peer, fingerprintHex(fpB))
-	}
-}
-
-// TestREQBrokerPairing026_ExistingLocalAliasUnaffected checks that a peer that
-// already has a local alias keeps it when its self-reported alias changes.
-func TestREQBrokerPairing026_ExistingLocalAliasUnaffected(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fp, pub := peerTestKey(t)
-	entry := peerTestEntry(fp, pub, "old", RoleAcceptor)
-	entry.localAlias = "stable-1234"
-	mustPut(t, table, entry)
-
-	settings := &peerTestSettings{}
-	p := &Pairing{peers: table, settings: settings}
-	p.ObserveAlias(fp, "renamed")
-
-	got, _ := table.get(fp)
-	if got.alias != "renamed" {
-		t.Errorf("self-reported alias = %q, want renamed", got.alias)
-	}
-	if got.effectiveAlias() != "stable-1234" {
-		t.Errorf("effective alias = %q, want stable-1234", got.effectiveAlias())
+	if got.localAlias != "" {
+		t.Fatalf("a local alias was stored: %q", got.localAlias)
 	}
 	if events := settings.recordedEvents(); len(events) != 0 {
-		t.Errorf("unexpected audit events: %+v", events)
+		t.Fatalf("audit events = %+v, want none", events)
 	}
-}
-
-// TestObserveAliasUsesReportedAliasWhenFree checks that a free reported alias
-// becomes the effective alias without a local alias.
-func TestObserveAliasUsesReportedAliasWhenFree(t *testing.T) {
-	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fp, pub := peerTestKey(t)
-	mustPut(t, table, peerTestEntry(fp, pub, "old", RoleAcceptor))
-	p := &Pairing{peers: table, settings: &peerTestSettings{}}
-	p.ObserveAlias(fp, "new-name")
-	got, _ := table.get(fp)
-	if got.localAlias != "" || got.effectiveAlias() != "new-name" {
-		t.Fatalf("entry = %+v, want the reported alias as effective", got)
+	if got := p.EffectiveAlias(fpB); got != "shared" {
+		t.Fatalf("effective alias = %q, want shared", got)
+	}
+	// Two peers report one alias, so an unqualified alias no longer resolves.
+	if _, ok := p.ResolveAlias("shared"); ok {
+		t.Fatal("ResolveAlias resolved an alias two peers report")
 	}
 }
 
@@ -552,6 +114,46 @@ func TestObserveAliasPersistenceFailureKeepsOldValue(t *testing.T) {
 	}
 }
 
+// TestObserveAliasKeepsDormantFields checks that changing a peer's reported
+// alias keeps the local_alias and retired_aliases read from a 0.6.x peers.json
+// as they were, in memory and in the file written back.
+func TestObserveAliasKeepsDormantFields(t *testing.T) {
+	t.Parallel()
+	table, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostA", RoleAcceptor)
+	entry.localAlias = "hostB-2"
+	entry.retiredAliases = []string{"old"}
+	mustPut(t, table, entry)
+
+	(&Pairing{peers: table}).ObserveAlias(fp, "renamed")
+
+	got, ok := table.get(fp)
+	if !ok {
+		t.Fatal("the peer disappeared")
+	}
+	if got.alias != "renamed" {
+		t.Fatalf("stored alias = %q, want renamed", got.alias)
+	}
+	if got.localAlias != "hostB-2" {
+		t.Fatalf("local_alias = %q after a rename, want hostB-2", got.localAlias)
+	}
+	if !equalStrings(got.retiredAliases, []string{"old"}) {
+		t.Fatalf("retired_aliases = %v after a rename, want [old]", got.retiredAliases)
+	}
+
+	rec := findPeerRecord(t, readPeerRecords(t, path), fp)
+	if rec.Alias != "renamed" {
+		t.Fatalf("alias on disk = %q, want renamed", rec.Alias)
+	}
+	if rec.LocalAlias != "hostB-2" {
+		t.Fatalf("local_alias on disk = %q, want hostB-2", rec.LocalAlias)
+	}
+	if !equalStrings(rec.RetiredAliases, []string{"old"}) {
+		t.Fatalf("retired_aliases on disk = %v, want [old]", rec.RetiredAliases)
+	}
+}
+
 // TestObserveBeforeOpenIgnored checks that the observe methods are ignored
 // without a panic on a zero Pairing.
 func TestObserveBeforeOpenIgnored(t *testing.T) {
@@ -564,47 +166,148 @@ func TestObserveBeforeOpenIgnored(t *testing.T) {
 	p.UpdateCardAddresses(fp, []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:1"}})
 }
 
-// TestMakeLocalAliasAvoidsReserved checks that local alias generation skips an
-// alias another handshake reserved.
-func TestMakeLocalAliasAvoidsReserved(t *testing.T) {
+// TestREQBrokerPairing058_DormantLocalAliasFields checks that a peers.json
+// written by 0.6.x, with local_alias and retired_aliases and two peers reporting
+// one alias, loads, lists each peer under its own alias, keeps both fields
+// through an unrelated write, and drops them with the entry on unpair.
+func TestREQBrokerPairing058_DormantLocalAliasFields(t *testing.T) {
 	t.Parallel()
-	table, _, _ := newPeerTestTable(t)
-	fp := aliasTestFingerprint(0xab)
-	other, _ := peerTestKey(t)
-	if _, ok := table.reserveAlias("buildbox-abab", other); !ok {
-		t.Fatalf("reserveAlias failed")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "peers.json")
+
+	fpA, pubA := peerTestKey(t)
+	fpB, pubB := peerTestKey(t)
+	pairedAt := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	file := peersFile{Version: peersFileVersion, Peers: []peerRecord{
+		{
+			Fingerprint: fpA.String(),
+			PublicKey:   base64.StdEncoding.EncodeToString(pubA),
+			Alias:       "hostB",
+			// Every dormant value here was refused by the pre-0.7.0 loader:
+			// an invalid alias, a retired alias equal to another peer's
+			// effective alias, an invalid retired alias, a duplicate, and more
+			// than eight entries. The 0.7.0 loader keeps them as they are.
+			LocalAlias:     "bad alias",
+			RetiredAliases: []string{"hostB", "bad alias", "dup", "dup", "r5", "r6", "r7", "r8", "r9"},
+			Role:           "dialer",
+			PairedAt:       pairedAt.Format(time.RFC3339Nano),
+			Addresses:      &addressesDoc{},
+		},
+		{
+			Fingerprint:    fpB.String(),
+			PublicKey:      base64.StdEncoding.EncodeToString(pubB),
+			Alias:          "hostB",
+			RetiredAliases: []string{"old-b"},
+			Role:           "acceptor",
+			PairedAt:       pairedAt.Format(time.RFC3339Nano),
+		},
+	}}
+	data, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
 	}
-	table.mu.Lock()
-	alias, ok := table.makeLocalAliasLocked(fp, "buildbox", "")
-	table.mu.Unlock()
-	if !ok {
-		t.Fatalf("makeLocalAliasLocked failed")
+	if err := os.WriteFile(path, data, peersFileMode); err != nil {
+		t.Fatalf("write fixture: %v", err)
 	}
-	if alias == "buildbox-abab" {
-		t.Fatalf("generated alias reused a reserved alias")
+
+	table, err := loadPeerTable(path, realFileOps{})
+	if err != nil {
+		t.Fatalf("load 0.6.3-shaped peers.json: %v", err)
 	}
-	if alias != "buildbox-ababa" {
-		t.Fatalf("generated alias = %q, want buildbox-ababa", alias)
+	peers := (&Pairing{peers: table}).Peers()
+	if len(peers) != 2 {
+		t.Fatalf("peers = %d, want 2", len(peers))
+	}
+	for _, p := range peers {
+		if p.Alias != "hostB" {
+			t.Fatalf("peer %s listed under %q, want hostB", p.Fingerprint, p.Alias)
+		}
+	}
+
+	// An unrelated change to the dialer writes the table again.
+	if err := table.observeConnected(fpA, "192.0.2.10:17443"); err != nil {
+		t.Fatalf("observeConnected: %v", err)
+	}
+	got := readPeerRecords(t, path)
+	recA := findPeerRecord(t, got, fpA)
+	if recA.LocalAlias != "bad alias" {
+		t.Fatalf("local_alias = %q after an unrelated write, want bad alias", recA.LocalAlias)
+	}
+	wantRetiredA := []string{"hostB", "bad alias", "dup", "dup", "r5", "r6", "r7", "r8", "r9"}
+	if !equalStrings(recA.RetiredAliases, wantRetiredA) {
+		t.Fatalf("retired_aliases = %v after an unrelated write, want %v", recA.RetiredAliases, wantRetiredA)
+	}
+	recB := findPeerRecord(t, got, fpB)
+	if !equalStrings(recB.RetiredAliases, []string{"old-b"}) {
+		t.Fatalf("retired_aliases = %v after an unrelated write", recB.RetiredAliases)
+	}
+
+	// Unpair drops the fields with the entry.
+	if _, _, err := table.remove(fpA); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	got = readPeerRecords(t, path)
+	if len(got) != 1 {
+		t.Fatalf("peers after unpair = %d, want 1", len(got))
+	}
+	recB = findPeerRecord(t, got, fpB)
+	if !equalStrings(recB.RetiredAliases, []string{"old-b"}) {
+		t.Fatalf("the remaining peer's retired_aliases = %v", recB.RetiredAliases)
 	}
 }
 
-// TestAssignLocalAliasInvalidSequenceDoesNotLoop checks that the generator
-// returns empty once every candidate is taken instead of looping.
-func TestAssignLocalAliasInvalidSequenceDoesNotLoop(t *testing.T) {
+// TestREQBrokerPairing059_RepairingDropsDormantFields checks that re-pairing a
+// peer that replaces its entry drops the dormant fields.
+func TestREQBrokerPairing059_RepairingDropsDormantFields(t *testing.T) {
 	t.Parallel()
-	fp := aliasTestFingerprint(0)
-	taken := make(map[string]struct{})
-	hex := fingerprintHex(fp)
-	for digits := 4; digits+1 <= config.AliasMaxLen; digits++ {
-		suffix := "-" + hex[:digits]
-		taken[truncatePart("peer", config.AliasMaxLen-len(suffix))+suffix] = struct{}{}
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	entry.localAlias = "hostA-2"
+	entry.retiredAliases = []string{"old"}
+	mustPut(t, table, entry)
+
+	replacement := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	mustPut(t, table, replacement)
+
+	got, _ := table.get(fp)
+	if got.localAlias != "" || len(got.retiredAliases) != 0 {
+		t.Fatalf("re-pairing kept dormant fields: local_alias=%q retired=%v", got.localAlias, got.retiredAliases)
 	}
-	for seq := 0; seq <= 99; seq++ {
-		taken[fmt.Sprintf("peer-%02d", seq)] = struct{}{}
+}
+
+func readPeerRecords(t *testing.T, path string) []peerRecord {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
 	}
-	taken["peer-xx"] = struct{}{}
-	got := assignLocalAlias("peer", fp, "", taken)
-	if got != "" {
-		t.Fatalf("assignLocalAlias = %q, want empty when the space is exhausted", got)
+	var file peersFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
 	}
+	return file.Peers
+}
+
+func findPeerRecord(t *testing.T, records []peerRecord, fp Fingerprint) peerRecord {
+	t.Helper()
+	for _, r := range records {
+		if r.Fingerprint == fp.String() {
+			return r
+		}
+	}
+	t.Fatalf("no record for %s", fp)
+	return peerRecord{}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

@@ -43,11 +43,6 @@ func newPairing(s settings, t Transport, c clock, ops fileOps, randRead func([]b
 	if err != nil {
 		return nil, err
 	}
-	ownAlias, err := s.Alias()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNotOpen, err)
-	}
-	table.setOwnAlias(ownAlias)
 	return &Pairing{
 		settings:  s,
 		transport: t,

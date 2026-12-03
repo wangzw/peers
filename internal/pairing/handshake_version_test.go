@@ -79,7 +79,7 @@ func TestInitiatorSendsProtocolVersion(t *testing.T) {
 		_ = bConn.Close()
 	}()
 
-	_, _, _ = initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY", "")
+	_, _, _ = initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY")
 
 	payload := <-request
 	if payload == nil {
