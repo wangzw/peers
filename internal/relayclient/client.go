@@ -582,7 +582,7 @@ func registeringDetail(f *Error) string {
 	case UserLimit, CannotJoin:
 		return "relay refused: limit exceeded"
 	case CertificateUnverified:
-		return withCause("relay certificate could not be verified", f.Cause)
+		return certificateUnverifiedText("relay certificate could not be verified", f.Cause)
 	default:
 		return withCause("relay unreachable", f.Cause)
 	}

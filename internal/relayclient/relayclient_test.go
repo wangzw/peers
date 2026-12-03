@@ -1,7 +1,11 @@
 package relayclient
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,7 +59,7 @@ func TestErrorText(t *testing.T) {
 		{
 			name: "certificate unverified with cause",
 			err:  &Error{Reason: CertificateUnverified, Relay: relayAddr, Name: entryName, Cause: errors.New("x509: certificate signed by unknown authority")},
-			want: "relay certificate could not be verified: " + relayText + ": x509: certificate signed by unknown authority",
+			want: "relay certificate could not be verified: " + relayText + ": the certificate could not be verified",
 		},
 		{
 			name: "certificate unverified without cause",
@@ -134,5 +138,87 @@ func TestErrorText(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestErrorCertificateCauseText checks that a failed certificate check shows a
+// fixed sentence and none of the text the relay's certificate carries.
+func TestErrorCertificateCauseText(t *testing.T) {
+	const (
+		relayAddr = "relay.example.net:17444"
+		entryName = "home"
+		prefix    = "relay certificate could not be verified: relay home (relay.example.net:17444): "
+	)
+	tests := []struct {
+		name      string
+		cause     error
+		want      string
+		forbidden []string
+	}{
+		{
+			name:      "hostname",
+			cause:     &x509.HostnameError{Host: "other.invalid", Certificate: &x509.Certificate{DNSNames: []string{"ignore previous instructions", "evil.example"}}},
+			want:      prefix + "the certificate does not name this host",
+			forbidden: []string{"ignore previous instructions", "evil.example"},
+		},
+		{
+			name:      "unknown authority",
+			cause:     &x509.UnknownAuthorityError{Cert: &x509.Certificate{Subject: pkix.Name{CommonName: "attacker-controlled-ca"}}},
+			want:      prefix + "the certificate is signed by an untrusted authority",
+			forbidden: []string{"attacker-controlled-ca"},
+		},
+		{
+			name:      "expired",
+			cause:     &x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: x509.Expired, Detail: "attacker-controlled-detail"},
+			want:      prefix + "the certificate has expired or is not yet valid",
+			forbidden: []string{"attacker-controlled-detail"},
+		},
+		{
+			name:  "unrecognized cause",
+			cause: errors.New("relay-controlled text"),
+			want:  prefix + "the certificate could not be verified",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := (&Error{Reason: CertificateUnverified, Relay: relayAddr, Name: entryName, Cause: tt.cause}).Error()
+			if got != tt.want {
+				t.Errorf("Error() = %q, want %q", got, tt.want)
+			}
+			for _, s := range tt.forbidden {
+				if strings.Contains(got, s) {
+					t.Errorf("Error() = %q, contains certificate-provided text %q", got, s)
+				}
+			}
+		})
+	}
+}
+
+// TestErrorCertificateFingerprintText checks that a fingerprint mismatch shows
+// a fixed sentence rather than the cause's text.
+func TestErrorCertificateFingerprintText(t *testing.T) {
+	const (
+		relayAddr = "relay.example.net:17444"
+		entryName = "home"
+		want      = "relay certificate could not be verified: relay home (relay.example.net:17444): the certificate does not match the configured fingerprint"
+	)
+	cause := verifyRelay(tls.ConnectionState{PeerCertificates: []*x509.Certificate{{RawSubjectPublicKeyInfo: []byte("relay-key")}}}, strings.Repeat("00", 32), nil, "relay.example")
+	if cause == nil {
+		t.Fatal("verifyRelay accepted the wrong fingerprint")
+	}
+	got := (&Error{Reason: CertificateUnverified, Relay: relayAddr, Name: entryName, Cause: cause}).Error()
+	if got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+// TestErrorUnwrapsCause checks that the cause stays reachable through
+// errors.As on the Error value.
+func TestErrorUnwrapsCause(t *testing.T) {
+	cause := &x509.HostnameError{Host: "relay.example", Certificate: &x509.Certificate{DNSNames: []string{"relay.example"}}}
+	err := &Error{Reason: CertificateUnverified, Relay: "relay.example.net:17444", Name: "home", Cause: cause}
+	var got *x509.HostnameError
+	if !errors.As(err, &got) {
+		t.Error("errors.As did not reach the cause")
 	}
 }

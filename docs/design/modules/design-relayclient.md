@@ -286,12 +286,12 @@ On `JoinOffer`, when fewer than 8 accept legs are being opened for this record, 
 
 ## Error and Failure Semantics
 
-`Error()` begins with the reason text, so that each reason of `REQ-relay-016` is distinguishable in a tool result and in `peers broker connect`'s output, and continues with the relay and the cause:
+`Error()` begins with the reason text, so that each reason of `REQ-relay-016` is distinguishable in a tool result and in `peers broker connect`'s output, and continues with the relay and the cause. A certificate failure names only the kind of failure, never any text the certificate carries:
 
 | Reason | Message |
 |---|---|
 | `Unreachable` | `relay unreachable: relay <name> (<host:port>): <cause>` |
-| `CertificateUnverified` | `relay certificate could not be verified: relay <name> (<host:port>): <cause>` |
+| `CertificateUnverified` | `relay certificate could not be verified: relay <name> (<host:port>): <certificate failure>` |
 | `KeyRejected` | `relay rejected the API key: relay <name> (<host:port>)` |
 | `NoKey` | `no API key for the relay named in the address: <host:port> has no entry in the configuration file` |
 | `TargetNotRegistered` | `target not registered at the relay: relay <name> (<host:port>)` |
@@ -300,11 +300,13 @@ On `JoinOffer`, when fewer than 8 accept legs are being opened for this record, 
 | stopped after a rejected key | `relay rejected the API key: relay <name> (<host:port>) is not used until its entry in the configuration file changes or the Broker restarts` |
 | stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry in the configuration file changes or the Broker restarts` |
 
+The certificate failure is a fixed sentence chosen by the cause: `the certificate does not name this host` for a host name mismatch, `the certificate is signed by an untrusted authority` for an unknown issuer, a sentence per reason for an invalid certificate (expired or not yet valid, name constraints, key usage), `the certificate does not match the configured fingerprint` for a pin mismatch, and `the certificate could not be verified` otherwise. The certificate supplies names, common names and details through these errors, so none of its text appears in the message.
+
 The detail shown with a relay state, empty when `registered`:
 
 | State | Detail |
 |---|---|
-| `registering` | the latest registration failure: `relay unreachable: <cause>`, `relay certificate could not be verified: <cause>`, or `relay refused: limit exceeded` for a `USER_LIMIT` or `UNAVAILABLE` refusal; empty before the first failure |
+| `registering` | the latest registration failure: `relay unreachable: <cause>`, `relay certificate could not be verified: <certificate failure>`, or `relay refused: limit exceeded` for a `USER_LIMIT` or `UNAVAILABLE` refusal; empty before the first failure |
 | `registration failed` | `relay rejected the API key; this relay is not used until its entry in the configuration file changes or the Broker restarts`, or `registration superseded by another registration under the same identity; this relay is not used until its entry in the configuration file changes or the Broker restarts` |
 | `registration off` | `the latest dial through this relay failed: <message>` until a dial through it succeeds or the entry changes; once stopped, `dialing through this relay has stopped: relay rejected the API key; it resumes when this relay's entry in the configuration file changes or the Broker restarts` |
 

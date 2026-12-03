@@ -468,7 +468,7 @@ func TestClientRegisteringDetails(t *testing.T) {
 	}{
 		{"unreachable with a cause", &Error{Reason: Unreachable, Cause: cause}, "relay unreachable: boom"},
 		{"unreachable without a cause", &Error{Reason: Unreachable}, "relay unreachable"},
-		{"certificate unverified", &Error{Reason: CertificateUnverified, Cause: cause}, "relay certificate could not be verified: boom"},
+		{"certificate unverified", &Error{Reason: CertificateUnverified, Cause: cause}, "relay certificate could not be verified: the certificate could not be verified"},
 		{"user limit", &Error{Reason: UserLimit, RetryAfter: time.Minute}, "relay refused: limit exceeded"},
 		{"cannot join", &Error{Reason: CannotJoin}, "relay refused: limit exceeded"},
 	}

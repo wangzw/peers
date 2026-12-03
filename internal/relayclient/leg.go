@@ -124,6 +124,10 @@ func dialLegCause(dctx context.Context, err error) error {
 	return err
 }
 
+// errFingerprintMismatch marks a relay certificate whose public key does not
+// match the configured fingerprint.
+var errFingerprintMismatch = errors.New("relay certificate does not match the configured fingerprint")
+
 func verifyRelay(cs tls.ConnectionState, pin string, roots *x509.CertPool, host string) error {
 	if len(cs.PeerCertificates) == 0 {
 		return errors.New("the relay presented no certificate")
@@ -133,7 +137,7 @@ func verifyRelay(cs tls.ConnectionState, pin string, roots *x509.CertPool, host 
 		sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
 		got := hex.EncodeToString(sum[:])
 		if !strings.EqualFold(got, pin) {
-			return fmt.Errorf("the relay certificate fingerprint %s does not match the pinned fingerprint", got)
+			return fmt.Errorf("%w: got %s", errFingerprintMismatch, got)
 		}
 		return nil
 	}
