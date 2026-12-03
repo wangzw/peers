@@ -952,6 +952,30 @@ func TestPeerNamesCollectsAliasesAndFingerprints(t *testing.T) {
 	}
 }
 
+// TestPeerNamesOmitsSharedAlias checks that an alias two peers report is left
+// out while both fingerprints remain.
+func TestPeerNamesOmitsSharedAlias(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Brokers: []*localpb.BrokerInfo{
+				{Alias: "dup", Fingerprint: []byte{0xaa, 0x01}, IsPeer: true},
+				{Alias: "dup", Fingerprint: []byte{0xaa, 0x02}, IsPeer: true},
+				{Alias: "solo", Fingerprint: []byte{0xaa, 0x03}, IsPeer: true},
+			}}, nil
+		},
+	})
+
+	got, err := PeerNames(t.Context(), fixedSelector(path))
+	if err != nil {
+		t.Fatalf("PeerNames: %v", err)
+	}
+	want := []string{"aa01", "aa02", "solo", "aa03"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("PeerNames = %q, want %q", got, want)
+	}
+}
+
 // TestRunPeerListBrokerDegraded checks that RunPeerList points a diagnostics-only
 // refusal at peers service status and writes nothing.
 func TestRunPeerListBrokerDegraded(t *testing.T) {
@@ -1008,7 +1032,7 @@ func TestRunPeerConnect(t *testing.T) {
 			srv := fakelocal.Start(t, path, h)
 
 			var got bytes.Buffer
-			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", "lab-b", &got)
+			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got)
 			if err != nil {
 				t.Fatalf("RunPeerConnect: %v", err)
 			}
@@ -1019,41 +1043,11 @@ func TestRunPeerConnect(t *testing.T) {
 			}
 
 			req := requestOf[*localpb.ConnectRequest](t, srv, "Connect")
-			if req.GetAddress() != "hostb.example:17443" || req.GetKey() != "one-time-key" || req.GetLocalAlias() != "lab-b" {
-				t.Errorf("Connect request = (%q, %q, %q), want (%q, %q, %q)",
-					req.GetAddress(), req.GetKey(), req.GetLocalAlias(),
-					"hostb.example:17443", "one-time-key", "lab-b")
+			if req.GetAddress() != "hostb.example:17443" || req.GetKey() != "one-time-key" {
+				t.Errorf("Connect request = (%q, %q), want (%q, %q)",
+					req.GetAddress(), req.GetKey(), "hostb.example:17443", "one-time-key")
 			}
 		})
-	}
-}
-
-// TestRunPeerConnectNeedsLocalAlias checks that RunPeerConnect names --alias when
-// the Broker needs a local alias.
-func TestRunPeerConnectNeedsLocalAlias(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
-		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
-				Code:    localpb.ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS,
-				Message: "the other Broker's alias is already this Broker's alias or a peer's alias",
-			})
-		},
-	})
-
-	var got bytes.Buffer
-	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", "", &got)
-	if err == nil {
-		t.Fatal("RunPeerConnect returned nil, want an error")
-	}
-	if !strings.Contains(err.Error(), "--alias") {
-		t.Errorf("error = %q, want the --alias hint", err)
-	}
-	if strings.Contains(err.Error(), "retry with local_alias") {
-		t.Errorf("error = %q, want no MCP parameter name", err)
-	}
-	if got.Len() != 0 {
-		t.Errorf("RunPeerConnect wrote %q, want nothing", got.String())
 	}
 }
 
@@ -1116,6 +1110,35 @@ func TestRunPeerDisconnectError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "`peers broker list`") {
 		t.Errorf("RunPeerDisconnect error = %q, want the list command", err)
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunPeerDisconnect wrote %q, want nothing", got.String())
+	}
+}
+
+// TestRunPeerDisconnectAmbiguous checks that an ambiguous reference surfaces
+// every candidate label.
+func TestRunPeerDisconnectAmbiguous(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	const message = `"dup" names several Brokers: dup (` + "aaaa000000000000000000000000000000000000000000000000000000000001" + `), dup (` + "bbbb000000000000000000000000000000000000000000000000000000000002" + `)`
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
+			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
+				Message: message,
+			})
+		},
+	})
+
+	var got bytes.Buffer
+	err := RunPeerDisconnect(t.Context(), fixedSelector(path), "dup", &got)
+	if err == nil {
+		t.Fatal("RunPeerDisconnect returned nil, want an error")
+	}
+	for _, want := range []string{"ambiguous: ", "dup (aaaa", "dup (bbbb", "names several Brokers"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("RunPeerDisconnect error = %q, want it to contain %q", err, want)
+		}
 	}
 	if got.Len() != 0 {
 		t.Errorf("RunPeerDisconnect wrote %q, want nothing", got.String())

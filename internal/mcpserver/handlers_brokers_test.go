@@ -247,9 +247,8 @@ func TestConnectBrokerSuccess(t *testing.T) {
 	})
 
 	out, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{
-		Address:    "peer.example:17443",
-		Key:        "one-time-key",
-		LocalAlias: "peer-alt",
+		Address: "peer.example:17443",
+		Key:     "one-time-key",
 	})
 	if err != nil {
 		t.Fatalf("ConnectBroker: %v", err)
@@ -258,7 +257,7 @@ func TestConnectBrokerSuccess(t *testing.T) {
 	if got == nil {
 		t.Fatal("the Broker received no Connect request")
 	}
-	if got.GetAddress() != "peer.example:17443" || got.GetKey() != "one-time-key" || got.GetLocalAlias() != "peer-alt" {
+	if got.GetAddress() != "peer.example:17443" || got.GetKey() != "one-time-key" {
 		t.Errorf("request = %+v", got)
 	}
 	if got.GetAgentId() != "" {
@@ -278,14 +277,6 @@ func TestConnectBrokerErrors(t *testing.T) {
 		rpcErr  error
 		wantHas string
 	}{
-		{
-			name: "needs local alias",
-			rpcErr: fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
-				Code:    localpb.ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS,
-				Message: "the peer alias is already taken",
-			}),
-			wantHas: "Not connected:",
-		},
 		{
 			name: "permission denied",
 			rpcErr: fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
@@ -313,12 +304,6 @@ func TestConnectBrokerErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantHas) {
 				t.Errorf("error = %q, want %q", err, tc.wantHas)
-			}
-			if tc.name == "needs local alias" && !strings.Contains(err.Error(), "needs_local_alias") {
-				t.Errorf("error = %q, want needs_local_alias", err)
-			}
-			if tc.name == "needs local alias" && !strings.Contains(err.Error(), "`local_alias` set to a new name") {
-				t.Errorf("error = %q, want the local_alias hint", err)
 			}
 			if tc.name == "lost contact" && !strings.Contains(err.Error(), "The pairing may still have completed") {
 				t.Errorf("error = %q, want the pairing-may-have-completed note", err)

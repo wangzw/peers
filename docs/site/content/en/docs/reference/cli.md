@@ -64,7 +64,6 @@ Pairs this Broker with another Broker and prints one line, `Paired the <level>-l
 
 - `address` is written `host:port` or `hostname(host:port)`. It may come before or after the options.
 - `--key <key>` is a one-time pairing key created on the other Broker, or its pre-provisioned static key. The value is required, and only the double-dash form is accepted.
-- `--alias <alias>` sets the local alias. When the other Broker's own alias conflicts with this Broker's own alias, another peer's alias or a former alias that another peer still keeps reserved, and no local alias is given, the pairing fails and asks for a local alias. When the peer already keeps 8 former aliases or its alias is already frozen, `--alias` has no effect and the frozen alias is used.
 
 When this Broker holds a broker card for a host name or globally routable IP address and the Broker there presents a fingerprint that matches none of the cards held for it, the pairing fails with `pairing_rejected`.
 
@@ -78,7 +77,7 @@ peers broker disconnect <broker> [flags]
 
 Removes the pairing with a Broker and prints one line, `Unpaired the <level>-level Broker from <broker>.`
 
-- `broker` is the peer's alias or its full 64-character hexadecimal fingerprint. The shell completion offers the aliases and fingerprints of the paired Brokers.
+- `broker` is the peer's alias when no other peer reports it, or 8 or more hexadecimal digits of its fingerprint. An alias that several peers report is refused, and the error lists each candidate as `<alias> (<fingerprint>)`. The shell completion offers an alias only when exactly one paired Broker reports it, and every paired Broker's full fingerprint.
 
 The command takes no options apart from `-h`/`--help`. Requires write permission on the Broker's configuration file. A usage error exits with code 2; any other failure exits with code 1.
 
@@ -349,7 +348,7 @@ peers service audit [flags]
 
 Prints the audit log from a running Broker, one line per event, in time order, then exits. It does not start a Broker and does not follow new events while it runs.
 
-Each line holds the event time as RFC 3339 in UTC, the event name, then the non-empty fields `actor`, `account`, `peer`, `key`, `old`, `new`, `count` and `detail`, in that order; an empty field is left out. `peer` is `<alias>(<fingerprint>)` when the alias is known and the fingerprint otherwise. A value that contains a space, a quote or an equals sign is quoted. The event names are `config_set`, `config_file_changed`, `pairing_key_created`, `pairing_succeeded`, `pairing_failed`, `link_up`, `link_down`, `unpaired`, `connection_rejected`, `rejected_by_peer`, `local_alias_assigned`, `config_rejected`, `address_list_refused` and `card_invalid`. `update_applied` and `update_failed` appear only in audit logs written by older versions: this version reads them and writes neither.
+Each line holds the event time as RFC 3339 in UTC, the event name, then the non-empty fields `actor`, `account`, `peer`, `key`, `old`, `new`, `count` and `detail`, in that order; an empty field is left out. `peer` is `<alias>(<fingerprint>)` when the alias is known and the fingerprint otherwise. A value that contains a space, a quote or an equals sign is quoted. The event names are `config_set`, `config_file_changed`, `pairing_key_created`, `pairing_succeeded`, `pairing_failed`, `link_up`, `link_down`, `unpaired`, `connection_rejected`, `rejected_by_peer`, `config_rejected`, `address_list_refused` and `card_invalid`. `update_applied`, `update_failed` and `local_alias_assigned` appear only in audit logs written by older versions: this version reads them and writes none.
 
 The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use.
 
@@ -552,7 +551,7 @@ Prints the autocompletion script for the named shell to standard output. The she
 
 The install script writes the completion files for the level it installs: bash in both installations, zsh in the system installation and fish when the host has fish. [Install `peers`]({{< relref "/docs/guides/install" >}}#shell-completions-and-man-pages) describes what the install script writes, and [Files and paths]({{< relref "/docs/reference/files" >}}#shell-completions-and-man-pages) lists the paths.
 
-Some arguments complete dynamically: `broker disconnect` offers the aliases and fingerprints of the paired Brokers, `config get` and `config set` offer the configuration keys and `completion` offers the shell names.
+Some arguments complete dynamically: `broker disconnect` offers an alias only when exactly one paired Broker reports it, and every paired Broker's full fingerprint; `config get` and `config set` offer the configuration keys and `completion` offers the shell names.
 
 ## peers mcp
 

@@ -78,7 +78,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, w) }},
 		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w) }},
 		{"RunPeerConnect", func(w *bytes.Buffer) error {
-			return RunPeerConnect(t.Context(), sel, "a", "k", "", w)
+			return RunPeerConnect(t.Context(), sel, "a", "k", w)
 		}},
 		{"RunPeerDisconnect", func(w *bytes.Buffer) error { return RunPeerDisconnect(t.Context(), sel, "b", w) }},
 		{"PeerNames", func(*bytes.Buffer) error {
@@ -143,7 +143,7 @@ func TestRunAuditReturnsWriteError(t *testing.T) {
 func TestRunPeerConnectReturnsWriteError(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	fakelocal.Start(t, path, fakelocal.AdminHandlers())
-	err := RunPeerConnect(t.Context(), fixedSelector(path), "peer", "key", "", &failWriter{allow: 0})
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "peer", "key", &failWriter{allow: 0})
 	if !errors.Is(err, errWriter) {
 		t.Fatalf("RunPeerConnect error = %v, want %v", err, errWriter)
 	}

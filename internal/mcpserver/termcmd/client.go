@@ -218,7 +218,7 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
 // the Broker's pairing handshake has its own ten-second timeout, and a deadline
 // of the same length would cancel the call before the Broker could report a
 // pairing failure.
-func RunPeerConnect(ctx context.Context, sel Selector, address, key, alias string, w io.Writer) error {
+func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io.Writer) error {
 	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -226,22 +226,13 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key, alias strin
 	defer closeConn()
 
 	resp, err := client.Connect(ctx, &localpb.ConnectRequest{
-		Address:    address,
-		Key:        key,
-		LocalAlias: alias,
+		Address: address,
+		Key:     key,
 	})
 	if err != nil {
-		return errors.New(connectErrorText(err))
+		return errors.New(Describe(err))
 	}
 	return WritePairingResult(w, level, resp)
-}
-
-func connectErrorText(err error) string {
-	text := Describe(err)
-	if errorCode(err) == localpb.ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS {
-		text += "; rerun with --alias set to a new name for it"
-	}
-	return text
 }
 
 // RunPeerDisconnect connects to the selected Broker, removes one paired Broker
@@ -271,10 +262,10 @@ func disconnectErrorText(err error) string {
 	return text
 }
 
-// PeerNames returns the aliases and fingerprints of the paired Brokers, for the
-// shell completion of a broker argument. A Broker known through the directory
-// but not paired contributes no candidate; it writes nothing and leaves the
-// meaning of a failure to the caller.
+// PeerNames returns the completion candidates of a broker argument: an alias
+// only when exactly one paired Broker reports it, and every paired Broker's full
+// fingerprint. A Broker known through the directory but not paired contributes
+// nothing; it writes nothing and leaves the meaning of a failure to the caller.
 func PeerNames(ctx context.Context, sel Selector) ([]string, error) {
 	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
@@ -286,12 +277,18 @@ func PeerNames(ctx context.Context, sel Selector) ([]string, error) {
 	if err != nil {
 		return nil, describedError(err)
 	}
+	aliasCount := make(map[string]int)
+	for _, b := range resp.GetBrokers() {
+		if b.GetIsPeer() && b.GetAlias() != "" {
+			aliasCount[b.GetAlias()]++
+		}
+	}
 	var names []string
 	for _, b := range resp.GetBrokers() {
 		if !b.GetIsPeer() {
 			continue
 		}
-		if alias := b.GetAlias(); alias != "" {
+		if alias := b.GetAlias(); alias != "" && aliasCount[alias] == 1 {
 			names = append(names, alias)
 		}
 		if fingerprint := fingerprintHex(b.GetFingerprint()); fingerprint != "" {

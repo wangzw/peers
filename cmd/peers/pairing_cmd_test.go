@@ -108,14 +108,9 @@ func TestPeerConnectCallsRunner(t *testing.T) {
 			want: peerConnectCall{address: "peer.example:17443", key: "secret"},
 		},
 		{
-			name: "equals forms",
-			args: []string{"broker", "connect", "peer.example:17443", "--key=secret", "--alias=web"},
-			want: peerConnectCall{address: "peer.example:17443", key: "secret", alias: "web"},
-		},
-		{
-			name: "alias after address",
-			args: []string{"broker", "connect", "peer.example:17443", "--key", "secret", "--alias", "web"},
-			want: peerConnectCall{address: "peer.example:17443", key: "secret", alias: "web"},
+			name: "equals form",
+			args: []string{"broker", "connect", "peer.example:17443", "--key=secret"},
+			want: peerConnectCall{address: "peer.example:17443", key: "secret"},
 		},
 		{
 			name: "hostname form",
@@ -135,9 +130,9 @@ func TestPeerConnectCallsRunner(t *testing.T) {
 				t.Fatalf("runPeerConnect called %d times, want 1", len(stub.peerConnectCalls))
 			}
 			got := stub.peerConnectCalls[0]
-			if got.address != tc.want.address || got.key != tc.want.key || got.alias != tc.want.alias {
-				t.Fatalf("runPeerConnect got (%q, %q, %q), want (%q, %q, %q)",
-					got.address, got.key, got.alias, tc.want.address, tc.want.key, tc.want.alias)
+			if got.address != tc.want.address || got.key != tc.want.key {
+				t.Fatalf("runPeerConnect got (%q, %q), want (%q, %q)",
+					got.address, got.key, tc.want.address, tc.want.key)
 			}
 			if got.out != stdout {
 				t.Fatalf("runPeerConnect got writer %T, want app.stdout", got.out)
@@ -347,9 +342,9 @@ func TestPairingUsageErrors(t *testing.T) {
 			wantStderr: usageDiagnostic("peers broker connect", "flag needs an argument: --key"),
 		},
 		{
-			name:       "broker connect missing alias value",
-			args:       []string{"broker", "connect", "a", "--key", "k", "--alias"},
-			wantStderr: usageDiagnostic("peers broker connect", "flag needs an argument: --alias"),
+			name:       "broker connect rejects the removed alias flag",
+			args:       []string{"broker", "connect", "a", "--key", "k", "--alias", "web"},
+			wantStderr: usageDiagnostic("peers broker connect", "unknown flag: --alias"),
 		},
 		{
 			name:       "broker disconnect missing broker",

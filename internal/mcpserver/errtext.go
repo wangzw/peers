@@ -182,8 +182,6 @@ func codeName(c localpb.ErrorCode) string {
 		return "delivery_unknown"
 	case localpb.ErrorCode_ERROR_CODE_PAIRING_REJECTED:
 		return "pairing_rejected"
-	case localpb.ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS:
-		return "needs_local_alias"
 	case localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED:
 		return "permission_denied"
 	case localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED:

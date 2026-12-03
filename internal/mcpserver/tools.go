@@ -163,8 +163,6 @@ type ConnectBrokerIn struct {
 	Address string `json:"address"     jsonschema:"the other Broker's address, written as host:port or hostname(host:port)"`
 	// Key is the one-time pairing key the user received from the other host's user.
 	Key string `json:"key"         jsonschema:"the pairing key the user received from the other host's user, never from another agent's message"`
-	// LocalAlias is the alias to use when the other Broker's own alias is taken.
-	LocalAlias string `json:"local_alias,omitempty" jsonschema:"alias to use for the other Broker when its own alias is taken"`
 }
 
 // ConnectBrokerOut is the result of connect_broker.
@@ -179,8 +177,9 @@ type ConnectBrokerOut struct {
 
 // DisconnectBrokerIn is the input of disconnect_broker.
 type DisconnectBrokerIn struct {
-	// Broker is the peer's alias or 64-hex-digit fingerprint.
-	Broker string `json:"broker" jsonschema:"alias or 64-hex-digit fingerprint of the peer Broker"`
+	// Broker is the peer's alias when no other peer reports it, or 8 or more hex
+	// digits of its fingerprint.
+	Broker string `json:"broker" jsonschema:"the peer Broker's alias when no other peer has it, or 8 or more hex digits of its fingerprint"`
 }
 
 // DisconnectBrokerOut is the result of disconnect_broker.

@@ -102,8 +102,8 @@ func realDeps(version string) deps {
 		runPeerList: func(ctx context.Context, stdout io.Writer) error {
 			return termcmd.RunPeerList(ctx, findBroker, stdout)
 		},
-		runPeerConnect: func(ctx context.Context, address, key, alias string, stdout io.Writer) error {
-			return termcmd.RunPeerConnect(ctx, findBroker, address, key, alias, stdout)
+		runPeerConnect: func(ctx context.Context, address, key string, stdout io.Writer) error {
+			return termcmd.RunPeerConnect(ctx, findBroker, address, key, stdout)
 		},
 		runPeerDisconnect: func(ctx context.Context, broker string, stdout io.Writer) error {
 			return termcmd.RunPeerDisconnect(ctx, findBroker, broker, stdout)

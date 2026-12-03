@@ -97,7 +97,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunPeerConnect(ctx, sel, "hostb.example:17443", "one-time-key", "", w)
+				return RunPeerConnect(ctx, sel, "hostb.example:17443", "one-time-key", w)
 			},
 		},
 		{

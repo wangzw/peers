@@ -230,6 +230,21 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
+// TestConnectBrokerRejectsUnknownParameter checks that the MCP schema rejects a
+// call carrying the removed local_alias parameter instead of ignoring it.
+func TestConnectBrokerRejectsUnknownParameter(t *testing.T) {
+	cs := connectTestClient(t, &stubToolSet{})
+	res := callTool(t, cs, "connect_broker", map[string]any{
+		"address": "192.0.2.1:17443", "key": "K", "local_alias": "x",
+	})
+	if !res.IsError {
+		t.Fatal("connect_broker accepted an unknown local_alias parameter")
+	}
+	if text := textContent(t, res); !strings.Contains(text, "local_alias") {
+		t.Fatalf("the refusal %q does not name local_alias", text)
+	}
+}
+
 // TestToolsList checks the advertised tool names, their input and output
 // schemas, and their annotations.
 func TestToolsList(t *testing.T) {
@@ -300,7 +315,7 @@ func TestToolsList(t *testing.T) {
 	}
 
 	props, required = schemaProps(t, tools["connect_broker"])
-	if !equalStrings(keys(props), []string{"address", "key", "local_alias"}) {
+	if !equalStrings(keys(props), []string{"address", "key"}) {
 		t.Errorf("connect_broker properties = %v", keys(props))
 	}
 	if !equalStrings(required, []string{"address", "key"}) {
@@ -374,7 +389,7 @@ func TestToolsList(t *testing.T) {
 	if !ok {
 		t.Fatalf("disconnect_broker broker schema is %T", props["broker"])
 	}
-	if got := broker["description"]; got != "alias or 64-hex-digit fingerprint of the peer Broker" {
+	if got := broker["description"]; got != "the peer Broker's alias when no other peer has it, or 8 or more hex digits of its fingerprint" {
 		t.Errorf("disconnect_broker broker description = %v", got)
 	}
 

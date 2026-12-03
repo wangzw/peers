@@ -29,7 +29,6 @@ type configSetCall struct {
 type peerConnectCall struct {
 	address string
 	key     string
-	alias   string
 	out     io.Writer
 }
 
@@ -115,9 +114,9 @@ func (s *termcmdStub) deps() deps {
 			s.peerListCalls = append(s.peerListCalls, stdout)
 			return s.peerListErr
 		},
-		runPeerConnect: func(_ context.Context, address, key, alias string, stdout io.Writer) error {
+		runPeerConnect: func(_ context.Context, address, key string, stdout io.Writer) error {
 			s.peerConnectCalls = append(s.peerConnectCalls, peerConnectCall{
-				address: address, key: key, alias: alias, out: stdout,
+				address: address, key: key, out: stdout,
 			})
 			return s.peerConnectErr
 		},

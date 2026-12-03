@@ -64,7 +64,6 @@ peers broker connect <address> [flags]
 
 - `address` 写成 `host:port` 或 `hostname(host:port)`。它可以写在选项之前或之后。
 - `--key <key>` 是对方 Broker 上生成的一次性配对密钥，或对方配置的预置静态密钥。必须给出，且只接受双横线写法。
-- `--alias <alias>` 指定本地别名。对方的自报别名与本 Broker 自己的别名、另一个对端的别名，或另一个对端仍然保留的旧别名冲突、又没有给出本地别名时，配对失败，并提示提供本地别名。对端的旧别名已满或别名已经固定时，`--alias` 不生效，沿用固定的别名。
 
 本 Broker 持有的名片里，有写着某个主机名或全局可路由 IP 地址的，而在那里应答的 Broker 出示的指纹与为这个地址持有的任一张名片都对不上时，配对以 `pairing_rejected` 失败。
 
@@ -78,7 +77,7 @@ peers broker disconnect <broker> [flags]
 
 解除与一个 Broker 的配对，并打印一行 `Unpaired the <level>-level Broker from <broker>.`。
 
-- `broker` 写对端的别名或完整的 64 位十六进制指纹。shell 补全会给出已配对 Broker 的别名与指纹。
+- `broker` 写对端的别名（须没有别的对端同样上报该别名），或指纹的 8 位及以上十六进制数字。多个对端同样上报该别名时命令拒绝执行，报错按 `<alias> (<fingerprint>)` 列出每个候选。shell 补全只在恰好一个已配对 Broker 上报某个别名时给出该别名，并给出每个已配对 Broker 的完整指纹。
 
 除 `-h`/`--help` 外没有选项。需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -349,7 +348,7 @@ peers service audit [flags]
 
 按时间顺序逐行打印正在运行的 Broker 的审计日志，然后退出。它不启动 Broker，运行期间也不跟随新事件。
 
-每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`local_alias_assigned`、`config_rejected`、`address_list_refused` 与 `card_invalid`。`update_applied` 与 `update_failed` 只出现在旧版本写下的审计日志里：本版本能读出它们，但不再写入。
+每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`config_rejected`、`address_list_refused` 与 `card_invalid`。`update_applied`、`update_failed` 与 `local_alias_assigned` 只出现在旧版本写下的审计日志里：本版本能读出它们，但都不再写入。
 
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
 
@@ -552,7 +551,7 @@ peers completion [command]
 
 安装脚本会按安装的级别写入补全文件：bash 两个级别都装，zsh 只在系统级装，主机装有 fish 时才装 fish。[安装 peers]({{< relref "/docs/guides/install" >}}#补全与-man-页)说明安装脚本写入哪些文件，[文件与路径]({{< relref "/docs/reference/files" >}}#补全与-man-页)列出路径。
 
-部分参数支持动态补全：`broker disconnect` 给出已配对 Broker 的别名与指纹，`config get` 与 `config set` 给出配置键，`completion` 给出 shell 名。
+部分参数支持动态补全：`broker disconnect` 只在恰好一个已配对 Broker 上报某个别名时给出该别名，并给出每个已配对 Broker 的完整指纹；`config get` 与 `config set` 给出配置键，`completion` 给出 shell 名。
 
 ## peers mcp
 

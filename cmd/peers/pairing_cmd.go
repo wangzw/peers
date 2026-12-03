@@ -37,22 +37,20 @@ func (a *app) newBrokerConnectCommand() *cobra.Command {
 		Args:  oneArgument("<address>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, _ := cmd.Flags().GetString("key")
-			alias, _ := cmd.Flags().GetString("alias")
 			if key == "" {
 				return usageErrorf("missing --key")
 			}
-			return a.deps.runPeerConnect(cmd.Context(), args[0], key, alias, a.stdout)
+			return a.deps.runPeerConnect(cmd.Context(), args[0], key, a.stdout)
 		},
 	}
 	cmd.Flags().String("key", "", "one-time pairing key printed by the other Broker")
-	cmd.Flags().String("alias", "", "local alias for the paired Broker")
 	return cmd
 }
 
 func (a *app) newBrokerDisconnectCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "disconnect <broker>",
-		Short: "Unpair from a Broker by alias or fingerprint",
+		Short: "Unpair from a Broker by alias or fingerprint prefix",
 		Args:  oneArgument("<broker>"),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 			if len(args) > 0 {
