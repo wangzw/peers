@@ -3344,7 +3344,6 @@ func (*StatusRequest) Descriptor() ([]byte, []int) {
 type StatusResponse struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Agents []*AgentStatusEntry    `protobuf:"bytes,1,rep,name=agents,proto3" json:"agents,omitempty"`
-	Peers  []*BrokerInfo          `protobuf:"bytes,2,rep,name=peers,proto3" json:"peers,omitempty"`
 	// available_version is the newer release the periodic check found, or empty
 	// when there is none. current_version is the version this Broker runs.
 	AvailableVersion string `protobuf:"bytes,3,opt,name=available_version,json=availableVersion,proto3" json:"available_version,omitempty"`
@@ -3352,9 +3351,16 @@ type StatusResponse struct {
 	// offline is the value of broker.offline; it is false while diagnostics only.
 	Offline bool `protobuf:"varint,5,opt,name=offline,proto3" json:"offline,omitempty"`
 	// degraded is unset while the Broker runs normally.
-	Degraded      *DegradedState `protobuf:"bytes,6,opt,name=degraded,proto3" json:"degraded,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Degraded *DegradedState `protobuf:"bytes,6,opt,name=degraded,proto3" json:"degraded,omitempty"`
+	// alias is this Broker's effective alias.
+	Alias string `protobuf:"bytes,7,opt,name=alias,proto3" json:"alias,omitempty"`
+	// fingerprint is this Broker's 32-byte identity fingerprint.
+	Fingerprint []byte `protobuf:"bytes,8,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	// advertised_addresses is this Broker's advertised address list in order,
+	// direct and relay items.
+	AdvertisedAddresses []*AdvertisedAddress `protobuf:"bytes,9,rep,name=advertised_addresses,json=advertisedAddresses,proto3" json:"advertised_addresses,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
@@ -3394,13 +3400,6 @@ func (x *StatusResponse) GetAgents() []*AgentStatusEntry {
 	return nil
 }
 
-func (x *StatusResponse) GetPeers() []*BrokerInfo {
-	if x != nil {
-		return x.Peers
-	}
-	return nil
-}
-
 func (x *StatusResponse) GetAvailableVersion() string {
 	if x != nil {
 		return x.AvailableVersion
@@ -3425,6 +3424,27 @@ func (x *StatusResponse) GetOffline() bool {
 func (x *StatusResponse) GetDegraded() *DegradedState {
 	if x != nil {
 		return x.Degraded
+	}
+	return nil
+}
+
+func (x *StatusResponse) GetAlias() string {
+	if x != nil {
+		return x.Alias
+	}
+	return ""
+}
+
+func (x *StatusResponse) GetFingerprint() []byte {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return nil
+}
+
+func (x *StatusResponse) GetAdvertisedAddresses() []*AdvertisedAddress {
+	if x != nil {
+		return x.AdvertisedAddresses
 	}
 	return nil
 }
@@ -4195,14 +4215,16 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x11SetConfigResponse\x12A\n" +
 	"\told_value\x18\x01 \x01(\v2$.internal.broker.localpb.ConfigValueR\boldValue\x12A\n" +
 	"\tnew_value\x18\x02 \x01(\v2$.internal.broker.localpb.ConfigValueR\bnewValue\"\x0f\n" +
-	"\rStatusRequest\"\xc2\x02\n" +
+	"\rStatusRequest\"\xab\x03\n" +
 	"\x0eStatusResponse\x12A\n" +
-	"\x06agents\x18\x01 \x03(\v2).internal.broker.localpb.AgentStatusEntryR\x06agents\x129\n" +
-	"\x05peers\x18\x02 \x03(\v2#.internal.broker.localpb.BrokerInfoR\x05peers\x12+\n" +
+	"\x06agents\x18\x01 \x03(\v2).internal.broker.localpb.AgentStatusEntryR\x06agents\x12+\n" +
 	"\x11available_version\x18\x03 \x01(\tR\x10availableVersion\x12'\n" +
 	"\x0fcurrent_version\x18\x04 \x01(\tR\x0ecurrentVersion\x12\x18\n" +
 	"\aoffline\x18\x05 \x01(\bR\aoffline\x12B\n" +
-	"\bdegraded\x18\x06 \x01(\v2&.internal.broker.localpb.DegradedStateR\bdegraded\"\x8b\x01\n" +
+	"\bdegraded\x18\x06 \x01(\v2&.internal.broker.localpb.DegradedStateR\bdegraded\x12\x14\n" +
+	"\x05alias\x18\a \x01(\tR\x05alias\x12 \n" +
+	"\vfingerprint\x18\b \x01(\fR\vfingerprint\x12]\n" +
+	"\x14advertised_addresses\x18\t \x03(\v2*.internal.broker.localpb.AdvertisedAddressR\x13advertisedAddressesJ\x04\b\x02\x10\x03R\x05peers\"\x8b\x01\n" +
 	"\rDegradedState\x12<\n" +
 	"\x05level\x18\x01 \x01(\x0e2&.internal.broker.localpb.DegradedLevelR\x05level\x12\x12\n" +
 	"\x04step\x18\x02 \x01(\tR\x04step\x12\x16\n" +
@@ -4471,8 +4493,8 @@ var file_internal_broker_localpb_local_proto_depIdxs = []int32{
 	49, // 32: internal.broker.localpb.SetConfigResponse.old_value:type_name -> internal.broker.localpb.ConfigValue
 	49, // 33: internal.broker.localpb.SetConfigResponse.new_value:type_name -> internal.broker.localpb.ConfigValue
 	58, // 34: internal.broker.localpb.StatusResponse.agents:type_name -> internal.broker.localpb.AgentStatusEntry
-	39, // 35: internal.broker.localpb.StatusResponse.peers:type_name -> internal.broker.localpb.BrokerInfo
-	55, // 36: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
+	55, // 35: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
+	63, // 36: internal.broker.localpb.StatusResponse.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
 	7,  // 37: internal.broker.localpb.DegradedState.level:type_name -> internal.broker.localpb.DegradedLevel
 	3,  // 38: internal.broker.localpb.AgentStatusEntry.status:type_name -> internal.broker.localpb.AgentStatus
 	64, // 39: internal.broker.localpb.AuditRequest.since:type_name -> google.protobuf.Timestamp

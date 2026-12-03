@@ -372,7 +372,8 @@ message StatusRequest {}
 
 message StatusResponse {
   repeated AgentStatusEntry agents = 1;
-  repeated BrokerInfo peers = 2;
+  reserved 2;
+  reserved "peers";
   // available_version is the newer release the periodic check found, or empty
   // when there is none. current_version is the version this Broker runs.
   string available_version = 3;
@@ -381,6 +382,13 @@ message StatusResponse {
   bool offline = 5;
   // degraded is unset while the Broker runs normally.
   DegradedState degraded = 6;
+  // alias is this Broker's effective alias.
+  string alias = 7;
+  // fingerprint is this Broker's 32-byte identity fingerprint.
+  bytes fingerprint = 8;
+  // advertised_addresses is this Broker's advertised address list in order,
+  // direct and relay items.
+  repeated AdvertisedAddress advertised_addresses = 9;
 }
 
 // DegradedState describes why a Broker started with --allow-degraded is not
