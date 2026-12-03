@@ -15,6 +15,7 @@ import (
 	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -52,7 +53,7 @@ func newNameOwnerTestAt(t *testing.T, dataDir string, now time.Time) *nameOwnerT
 		Config:    nameOwnerConfig{fakeConfig: cfg, dataDir: dataDir},
 		Topics:    newFakeTopics(),
 		Clock:     clock,
-		Logger:    NewLogger(logs, level),
+		Logger:    runlog.NewLogger(logs, level),
 		InSession: func() bool { return false },
 	})
 	if err != nil {
@@ -613,7 +614,7 @@ func TestNameOwnerReadFailureIsDataUnavailable(t *testing.T) {
 		Config:    cfg,
 		Topics:    newFakeTopics(),
 		Clock:     newFakeClock(time.Now()),
-		Logger:    NewLogger(&syncBuffer{}, new(slog.LevelVar)),
+		Logger:    runlog.NewLogger(&syncBuffer{}, new(slog.LevelVar)),
 		InSession: func() bool { return false },
 	})
 	if err == nil {

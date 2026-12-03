@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // startTestDegradedService binds a local socket, starts the diagnostics-only
@@ -35,7 +36,7 @@ func startTestDegradedService(t *testing.T, state *localpb.DegradedState) (strin
 		"9.9.9", localpb.ProtocolVersion,
 		nil,
 		func(Caller) bool { return true },
-		NewLogger(io.Discard, level),
+		runlog.NewLogger(io.Discard, level),
 	)
 	if err != nil {
 		t.Fatalf("startDegradedService: %v", err)

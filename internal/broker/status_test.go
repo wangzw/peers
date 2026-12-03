@@ -14,6 +14,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -171,7 +172,7 @@ func TestBrokerOfflineLogsFailedRead(t *testing.T) {
 	c := newWireConfig(t)
 	c.fail("broker.offline", errors.New("read failed"))
 	var buf bytes.Buffer
-	b := &Broker{deps: Deps{Config: c}, log: NewLogger(&buf, new(slog.LevelVar))}
+	b := &Broker{deps: Deps{Config: c}, log: runlog.NewLogger(&buf, new(slog.LevelVar))}
 
 	if b.offline() {
 		t.Fatal("offline() reports true after a failed read")

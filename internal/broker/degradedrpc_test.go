@@ -9,6 +9,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 func degradedTestBroker(t *testing.T) *Broker {
@@ -16,7 +17,7 @@ func degradedTestBroker(t *testing.T) *Broker {
 	b, err := New(Deps{
 		Config:    newFakeConfig(t.TempDir()),
 		Topics:    newFakeTopics(),
-		Logger:    NewLogger(io.Discard, new(slog.LevelVar)),
+		Logger:    runlog.NewLogger(io.Discard, new(slog.LevelVar)),
 		InSession: func() bool { return false },
 	})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 func newWriteInboxDelivery(t *testing.T, settings sendSettings) (*delivery, *bytes.Buffer) {
@@ -17,7 +18,7 @@ func newWriteInboxDelivery(t *testing.T, settings sendSettings) (*delivery, *byt
 	buf := &bytes.Buffer{}
 	d := newDelivery(deliveryDeps{
 		Settings: newFakeSettings(settings, "hostA"),
-		Log:      NewLogger(buf, &level),
+		Log:      runlog.NewLogger(buf, &level),
 	})
 	return d, buf
 }

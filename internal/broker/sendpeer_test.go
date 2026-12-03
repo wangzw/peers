@@ -21,6 +21,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 const sendPeerMsgID = "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
@@ -864,7 +865,7 @@ func TestSendPeerUnrecognizedErrorLogsEvent(t *testing.T) {
 	f := newPeerErrorFixture(t, localpb.ErrorCode_ERROR_CODE_PAIRING_REJECTED, marker)
 
 	var logs bytes.Buffer
-	f.delivery.deps.Log = NewLogger(&logs, new(slog.LevelVar))
+	f.delivery.deps.Log = runlog.NewLogger(&logs, new(slog.LevelVar))
 
 	err := f.send(f.caller("api-worker", "1a2b3c"), "frontend@hostB", "hello")
 	_ = requireSendPeerError(t, err)

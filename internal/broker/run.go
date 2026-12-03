@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // Run's startup failures, wrapped with the concrete cause so the command can
@@ -152,7 +153,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		if out == nil {
 			out = os.Stderr
 		}
-		deps.Logger = NewLogger(out, level)
+		deps.Logger = runlog.NewLogger(out, level)
 		slog.SetDefault(deps.Logger)
 	}
 	if deps.Clock == nil {
@@ -310,7 +311,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		d.ListenOverride = opts.Listen
 
 		if v, err := cfg.Get("log.level"); err == nil && v.Kind == config.KindString {
-			if lv, err := ParseLogLevel(v.String); err == nil {
+			if lv, err := runlog.ParseLogLevel(v.String); err == nil {
 				level.Set(lv)
 			}
 		}
@@ -318,7 +319,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			if newVal.Kind != config.KindString {
 				return
 			}
-			lv, err := ParseLogLevel(newVal.String)
+			lv, err := runlog.ParseLogLevel(newVal.String)
 			if err != nil {
 				return
 			}

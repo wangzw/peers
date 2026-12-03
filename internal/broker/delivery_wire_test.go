@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 )
@@ -107,7 +108,7 @@ func TestConfigSettingsFallsBackOnError(t *testing.T) {
 	c.fail("send.request_timeout", errors.New("read failed"))
 	var buf bytes.Buffer
 	level := new(slog.LevelVar)
-	s := configSettings{cfg: c, log: NewLogger(&buf, level)}
+	s := configSettings{cfg: c, log: runlog.NewLogger(&buf, level)}
 
 	settings := s.Send()
 	if got := settings.LinkRetries; got != 5 {

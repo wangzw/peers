@@ -12,6 +12,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
@@ -40,7 +41,7 @@ func loopbackSettings(alias string) *fakeSettings {
 
 func quietLogger() *slog.Logger {
 	var level slog.LevelVar
-	return NewLogger(&bytes.Buffer{}, &level)
+	return runlog.NewLogger(&bytes.Buffer{}, &level)
 }
 
 func newLoopbackFixture(t *testing.T) *loopbackFixture {

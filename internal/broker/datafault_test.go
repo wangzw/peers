@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // TestPeerAssemblerMarksIdentityAndPeerTableFailures checks that identity and
@@ -32,7 +33,7 @@ func TestPeerAssemblerMarksIdentityAndPeerTableFailures(t *testing.T) {
 			a := &peerAssembler{openPairing: func(pairing.Transport) (PeerStore, *pairing.Pairing, error) {
 				return nil, nil, tc.err
 			}}
-			deps := Deps{Logger: NewLogger(io.Discard, new(slog.LevelVar))}
+			deps := Deps{Logger: runlog.NewLogger(io.Discard, new(slog.LevelVar))}
 			_, err := a.Assemble(context.Background(), newFakeConfig(t.TempDir()), &deps, &Assembly{})
 			if !errors.Is(err, config.ErrDataUnavailable) {
 				t.Fatalf("error = %v, want the data-unavailable class", err)
@@ -47,7 +48,7 @@ func TestPeerAssemblerMarksIdentityAndPeerTableFailures(t *testing.T) {
 	a := &peerAssembler{openPairing: func(pairing.Transport) (PeerStore, *pairing.Pairing, error) {
 		return nil, nil, errors.New("wiring exploded")
 	}}
-	deps := Deps{Logger: NewLogger(io.Discard, new(slog.LevelVar))}
+	deps := Deps{Logger: runlog.NewLogger(io.Discard, new(slog.LevelVar))}
 	_, err := a.Assemble(context.Background(), newFakeConfig(t.TempDir()), &deps, &Assembly{})
 	if errors.Is(err, config.ErrDataUnavailable) {
 		t.Fatalf("a non-data failure was marked data unavailable: %v", err)
@@ -83,7 +84,7 @@ func TestDirectoryAssemblerMarksReadFailures(t *testing.T) {
 		},
 		newIdentity: func(*pairing.Pairing) (directory.Identity, error) { return zeroIdentity{}, nil },
 	}
-	deps := Deps{Logger: NewLogger(io.Discard, new(slog.LevelVar))}
+	deps := Deps{Logger: runlog.NewLogger(io.Discard, new(slog.LevelVar))}
 	_, err := a.Assemble(context.Background(), cfg, &deps, asm)
 	if !errors.Is(err, config.ErrDataUnavailable) {
 		t.Fatalf("error = %v, want the data-unavailable class", err)

@@ -10,6 +10,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 type assembleTest struct {
@@ -48,7 +49,7 @@ func newAssembleTest(t *testing.T) *assembleTest {
 		concrete: new(pairing.Pairing),
 		linkPtr:  new(link.Link),
 	}
-	at.deps = &Deps{Config: cfg, Logger: NewLogger(&syncBuffer{}, level)}
+	at.deps = &Deps{Config: cfg, Logger: runlog.NewLogger(&syncBuffer{}, level)}
 	at.a = &peerAssembler{
 		openPairing: func(tr pairing.Transport) (PeerStore, *pairing.Pairing, error) {
 			at.transport = tr

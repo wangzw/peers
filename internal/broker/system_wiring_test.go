@@ -20,6 +20,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/helper"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -366,7 +367,7 @@ func TestSystemStopDoesNotLogHelperExitAsError(t *testing.T) {
 	var logs syncBuffer
 	level := new(slog.LevelVar)
 	level.Set(slog.LevelDebug)
-	logger := NewLogger(&logs, level)
+	logger := runlog.NewLogger(&logs, level)
 
 	exits := make(chan func(), 4)
 	old := newHelperPool

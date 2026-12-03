@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -129,7 +130,7 @@ func newSendFixture(t *testing.T, settings sendSettings, alias string) *sendFixt
 		Topics:   topics,
 		Peers:    peers,
 		Settings: cfg,
-		Log:      NewLogger(buf, &level),
+		Log:      runlog.NewLogger(buf, &level),
 		NewID:    func() string { return sendTestMsgID },
 	})
 	return &sendFixture{

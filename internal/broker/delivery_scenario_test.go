@@ -15,6 +15,7 @@ import (
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -90,7 +91,7 @@ func (n *scenarioNetwork) broker(fp peerID, alias string) *scenarioBroker {
 		Peers:    b.peers,
 		Link:     n.net.end(fp),
 		Settings: b.settings,
-		Log:      NewLogger(logs, &level),
+		Log:      runlog.NewLogger(logs, &level),
 	})
 	b.d.register()
 

@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
@@ -50,7 +51,7 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 		Directory: directory,
 		Peers:     peers,
 		Clock:     clock,
-		Logger:    NewLogger(logs, level),
+		Logger:    runlog.NewLogger(logs, level),
 		InSession: func() bool { return false },
 	}
 	for _, m := range mutate {

@@ -156,7 +156,7 @@ type Deps struct {
 	Directory            PublicTopicDirectory           // nil: built-in "not public"
 	Peers                PeerView                       // nil: no peers
 	Clock                Clock                          // nil: SystemClock()
-	Logger               *slog.Logger                   // nil: NewLogger(os.Stderr, info)
+	Logger               *slog.Logger                   // nil: runlog.NewLogger(os.Stderr, info)
 	InSession            func() bool                    // nil: inbox.InSession
 	Geteuid              func() int                     // nil: os.Geteuid
 	ReadPeerCred         func(net.Conn) (Caller, error) // nil: ReadPeerCred

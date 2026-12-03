@@ -18,6 +18,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 var (
@@ -293,7 +294,7 @@ func newWiringServer(t *testing.T, checker accessChecker) (*fakeConfig, localpb.
 		Config:    cfg,
 		Sessions:  &fakeSessions{},
 		Topics:    newFakeTopics(),
-		Logger:    NewLogger(logs, level),
+		Logger:    runlog.NewLogger(logs, level),
 		InSession: func() bool { return false },
 		Geteuid:   os.Geteuid,
 		ReadPeerCred: func(net.Conn) (Caller, error) {

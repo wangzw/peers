@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 type wireRecorder struct {
@@ -37,7 +38,7 @@ var (
 
 func newWireLog() (*slog.Logger, *syncBuffer) {
 	buf := &syncBuffer{}
-	return NewLogger(buf, &slog.LevelVar{}), buf
+	return runlog.NewLogger(buf, &slog.LevelVar{}), buf
 }
 
 // TestAliasChangeAnnouncesAndReissues checks that an alias change announces

@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 func testWatchLogger() *slog.Logger {
 	level := new(slog.LevelVar)
 	level.Set(slog.LevelDebug)
-	return NewLogger(io.Discard, level)
+	return runlog.NewLogger(io.Discard, level)
 }
 
 type fakeConfigDirSource struct {

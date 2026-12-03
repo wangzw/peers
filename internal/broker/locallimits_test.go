@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // These pin the local interface limit event names as literals, so a change to
@@ -63,7 +64,7 @@ func (l *accountLimit) count(uid uint32) int {
 // key and a refusal is logged at most once per account per minute.
 func TestAccountLimitCountsPerAccount(t *testing.T) {
 	var logs syncBuffer
-	l := newAccountLimit(1, connectionLimitEventName, NewLogger(&logs, new(slog.LevelVar)))
+	l := newAccountLimit(1, connectionLimitEventName, runlog.NewLogger(&logs, new(slog.LevelVar)))
 	now := time.Unix(1000, 0)
 	l.now = func() time.Time { return now }
 
@@ -109,7 +110,7 @@ func TestAccountLimitCountsPerAccount(t *testing.T) {
 // write one log record.
 func TestAccountLimitLogsOncePerMinute(t *testing.T) {
 	var logs syncBuffer
-	l := newAccountLimit(1, connectionLimitEventName, NewLogger(&logs, new(slog.LevelVar)))
+	l := newAccountLimit(1, connectionLimitEventName, runlog.NewLogger(&logs, new(slog.LevelVar)))
 	now := time.Unix(1000, 0)
 	l.now = func() time.Time { return now }
 

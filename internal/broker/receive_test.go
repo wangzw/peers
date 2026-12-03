@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -70,7 +71,7 @@ func newReceiveFixture(t *testing.T, settings sendSettings, views ...agentView) 
 		Peers:    peers,
 		Link:     net.end(self),
 		Settings: settingsFake,
-		Log:      NewLogger(logs, &level),
+		Log:      runlog.NewLogger(logs, &level),
 	})
 
 	return &receiveFixture{

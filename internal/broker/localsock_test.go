@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // maxUnixSocketPath is the longest Unix socket path macOS can bind, whose
@@ -121,7 +123,7 @@ func TestBindLocalSocketReportsRetryLimit(t *testing.T) {
 	path := shortSocketDir(t, "broker.sock")
 	var logs bytes.Buffer
 	var level slog.LevelVar
-	logger := NewLogger(&logs, &level)
+	logger := runlog.NewLogger(&logs, &level)
 	defer swapAfterListen(func() { _ = os.Remove(path) })()
 
 	_, err := BindLocalSocket(path, 0o600, logger)

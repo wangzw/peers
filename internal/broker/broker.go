@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // Broker serves the local interface and holds the agent table.
@@ -89,7 +90,7 @@ func New(deps Deps) (*Broker, error) {
 	}
 	if deps.Logger == nil {
 		// The zero LevelVar means info.
-		deps.Logger = NewLogger(os.Stderr, &slog.LevelVar{})
+		deps.Logger = runlog.NewLogger(os.Stderr, &slog.LevelVar{})
 	}
 	if deps.InSession == nil {
 		deps.InSession = inbox.InSession

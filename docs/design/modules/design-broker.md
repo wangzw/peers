@@ -821,6 +821,6 @@ How a message reaches an agent not on the local host is a second extension point
 | Terminal commands that call the local interface, with the level in their output | Partially implemented | `internal/mcpserver/termcmd/client.go` (`RunStatus`, `RunPeerList`, `RunSetOnline`), `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `cmd/peers/termcmd_cmd.go` (`serviceStatusCommand`) |
 | Version check and `UpdateStatus` | Implemented | `internal/broker/updatecheck.go` (`startUpdateChecks`, `checkForUpdate`, `UpdateStatus`) |
 | No local call that starts an update: `ApplyUpdate` removed from the local interface | Not implemented | — |
-| Run log handler in `internal/runlog`, shared with the relay | Not implemented | — |
+| Run log handler in `internal/runlog`, shared with the relay | Implemented | `internal/runlog/runlog.go` (`NewLogger`, `ParseLogLevel`) |
 | Degraded run | Implemented | `internal/broker/run.go` (`Run`), `internal/broker/degradedstate.go` (`degradedStateFor`), `internal/broker/degradedsvc.go`, `internal/broker/listenretry.go`, `internal/broker/diagwatch.go`, `internal/broker/datafault.go` |
 | Refusing delivery when offline | Implemented | `internal/broker/receive.go` (`handleDeliver`), `internal/broker/delivery_wire.go`, `internal/broker/status.go` (`Status`), `internal/broker/listbrokers.go` (`ListBrokers`) |

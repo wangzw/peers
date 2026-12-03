@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // The two inbox socket paths below derive IDs that share the same first six
@@ -102,7 +103,7 @@ func newCollisionDelivery(agents *crossAccountAgents, topics *deliveryTopics, lo
 		Topics:   topics,
 		Peers:    &deliveryPeers{aliases: make(map[string]peerID)},
 		Settings: newFakeSettings(defaultSendSettings(), "hostA"),
-		Log:      NewLogger(logs, &level),
+		Log:      runlog.NewLogger(logs, &level),
 	})
 }
 
