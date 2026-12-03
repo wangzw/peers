@@ -283,9 +283,9 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Download, verification, staging and replacement | Implemented | `internal/update/apply.go` `Stage`, `Commit` |
 | Periodic version check | Partially implemented | `internal/update/checker.go` `Checker`, `NewChecker`, `internal/broker/updatecheck.go` `startUpdateChecks` |
 | Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/updatehint.go` `hintText` |
-| Question and `--yes` | Implemented | `cmd/peers/update_cmd.go` `updateCmd` |
-| Write permission check before any download | Implemented | `cmd/peers/update_cmd.go` `checkTargetDirWritable` |
-| Root required for the system level | Partially implemented | `cmd/peers/update_cmd.go` `refuseNonRootSystemInstallation` |
+| Question and `--yes` | Implemented | `cmd/peers/update_cmd.go`, `internal/update/run.go` |
+| Write permission check before any download | Implemented | `internal/update/run.go` (the identity step) |
+| Root required for the system level | Partially implemented | `internal/update/run.go` (the identity step) |
 | Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Partially implemented | `internal/update/run.go` `Run` |
 | Rollback of binary and definitions after any later failure | Partially implemented | `internal/update/run.go` `Run` |
 | Rollback failure report, signals, update lock | Implemented | `internal/update/run.go` `Run` |

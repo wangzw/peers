@@ -390,6 +390,31 @@ func TestRunRefusesUserLevelSystemBinary(t *testing.T) {
 	h.assertOriginalTarget()
 }
 
+// TestRunFailsOnAnUnreadableSystemDefinition checks that a system-level
+// definition that cannot be read fails the update before the question and any
+// request, leaving the target unchanged. The injected error is the one reading
+// a definition path that is a directory produces, which even root cannot read
+// as a file, so the case does not depend on the account running it.
+func TestRunFailsOnAnUnreadableSystemDefinition(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	readErr := errors.New("cannot read /etc/systemd/system/peers.service: is a directory")
+	h.systemBinariesErr = readErr
+	asked := false
+	h.confirmHook = func() { asked = true }
+
+	_, err := h.run()
+	if !errors.Is(err, readErr) {
+		t.Fatalf("Run() error = %v, want the definition error", err)
+	}
+	if asked {
+		t.Error("the update asked the question")
+	}
+	if got := h.server.requests.Load(); got != 0 {
+		t.Errorf("release server received %d requests, want 0", got)
+	}
+	h.assertOriginalTarget()
+}
+
 func TestRunRefusesDefinitionStartingAnotherBinary(t *testing.T) {
 	h := newRunHarness(t, runNewVersion, "")
 	h.svc.binary = "/opt/old/peers"

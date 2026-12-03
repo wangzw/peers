@@ -103,9 +103,7 @@ func realDeps(version string) deps {
 		},
 
 		updateAPIBase: update.APIBase,
-		updateLatest:  update.Latest,
-		updateNewer:   update.Newer,
-		updateApply:   update.Apply,
+		updateRun:     update.Run,
 	}
 	return d
 }

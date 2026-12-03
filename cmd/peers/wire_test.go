@@ -55,14 +55,8 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.updateAPIBase == nil {
 		t.Error("updateAPIBase is nil")
 	}
-	if d.updateLatest == nil {
-		t.Error("updateLatest is nil")
-	}
-	if d.updateNewer == nil {
-		t.Error("updateNewer is nil")
-	}
-	if d.updateApply == nil {
-		t.Error("updateApply is nil")
+	if d.updateRun == nil {
+		t.Error("updateRun is nil")
 	}
 }
 

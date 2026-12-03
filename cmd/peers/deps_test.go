@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io"
-	"net/http"
 	"testing"
 
 	"github.com/wangzw/peers/internal/update"
@@ -26,11 +25,8 @@ type stubDeps struct {
 	runStatus         func(ctx context.Context, stdout io.Writer) error
 	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32) error
 
-	updateAPIBase  func() string
-	updateLatest   func(ctx context.Context, client *http.Client, api string) (update.Release, error)
-	updateNewer    func(current, candidate string) bool
-	updateApply    func(ctx context.Context, o update.ApplyOptions) error
-	restartService func(ctx context.Context) error
+	updateAPIBase func() string
+	updateRun     func(ctx context.Context, o update.RunOptions) (update.Outcome, error)
 
 	brokerErr      error
 	classifyResult startFailure
@@ -38,21 +34,14 @@ type stubDeps struct {
 	statusErr      error
 	auditErr       error
 
-	latestRelease update.Release
-	latestErr     error
-	newerResult   bool
-	applyErr      error
+	runOutcome update.Outcome
+	runErr     error
 
-	brokerCalls         []brokerOptions
-	mcpCalls            int
-	statusCalls         []stubStatusCall
-	auditCalls          []stubAuditCall
-	latestCalls         int
-	latestAPI           string
-	latestClient        *http.Client
-	newerCalls          [][2]string
-	applyCalls          []update.ApplyOptions
-	restartServiceCalls int
+	brokerCalls []brokerOptions
+	mcpCalls    int
+	statusCalls []stubStatusCall
+	auditCalls  []stubAuditCall
+	runCalls    []update.RunOptions
 }
 
 func (s *stubDeps) deps() deps {
@@ -106,35 +95,12 @@ func (s *stubDeps) deps() deps {
 			}
 			return "https://api.example"
 		},
-		updateLatest: func(ctx context.Context, client *http.Client, api string) (update.Release, error) {
-			s.latestCalls++
-			s.latestAPI = api
-			s.latestClient = client
-			if s.updateLatest != nil {
-				return s.updateLatest(ctx, client, api)
+		updateRun: func(ctx context.Context, o update.RunOptions) (update.Outcome, error) {
+			s.runCalls = append(s.runCalls, o)
+			if s.updateRun != nil {
+				return s.updateRun(ctx, o)
 			}
-			return s.latestRelease, s.latestErr
-		},
-		updateNewer: func(current, candidate string) bool {
-			s.newerCalls = append(s.newerCalls, [2]string{current, candidate})
-			if s.updateNewer != nil {
-				return s.updateNewer(current, candidate)
-			}
-			return s.newerResult
-		},
-		updateApply: func(ctx context.Context, o update.ApplyOptions) error {
-			s.applyCalls = append(s.applyCalls, o)
-			if s.updateApply != nil {
-				return s.updateApply(ctx, o)
-			}
-			return s.applyErr
-		},
-		restartService: func(ctx context.Context) error {
-			s.restartServiceCalls++
-			if s.restartService != nil {
-				return s.restartService(ctx)
-			}
-			return nil
+			return s.runOutcome, s.runErr
 		},
 	}
 }

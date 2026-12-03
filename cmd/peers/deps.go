@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io"
-	"net/http"
 
 	"github.com/wangzw/peers/internal/update"
 )
@@ -87,11 +86,5 @@ type deps struct {
 	peerNames           func(ctx context.Context) ([]string, error)
 
 	updateAPIBase func() string
-	updateLatest  func(ctx context.Context, client *http.Client, api string) (update.Release, error)
-	updateNewer   func(current, candidate string) bool
-	updateApply   func(ctx context.Context, o update.ApplyOptions) error
-	// restartService is never called: a local replacement must not touch an
-	// installed service that may have been stopped on purpose. It exists so a
-	// test records an attempt.
-	restartService func(ctx context.Context) error
+	updateRun     func(ctx context.Context, o update.RunOptions) (update.Outcome, error)
 }

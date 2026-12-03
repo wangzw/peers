@@ -8,24 +8,23 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
 
-// updateLocalTakesEffectHint follows a local replacement; its wording is fixed
-// and a change must update the tests.
-const updateLocalTakesEffectHint = "The new binary takes effect the next time the Broker starts."
-
-// errSystemLevelNeedsRoot refuses a caller other than root whose binary is the
-// one the system-level service definition starts.
-var errSystemLevelNeedsRoot = errors.New("the system-level installation is updated as root; run sudo peers update")
+// The update procedure restores the definitions through this interface.
+var _ update.SavedDefinitions = service.Saved{}
 
 // These are test seams for the parts of the update command that reach the
 // operating system.
@@ -36,7 +35,16 @@ var (
 	updateGOOS          = runtime.GOOS
 	updateGOARCH        = runtime.GOARCH
 	updateSystemOptions = func() (service.Options, error) { return service.DefaultOptions(service.LevelSystem) }
+	updateProbeStatus   = termcmd.ProbeStatus
+	updateNotifySignals = func(c chan<- os.Signal, sigs ...os.Signal) {
+		signal.Notify(c, sigs...)
+	}
+	updateStopSignals = signal.Stop
 )
+
+// errBrokerNotAnswering marks a probe that no Broker of the level answered, or
+// that the process which answered is not the one the service manager runs.
+var errBrokerNotAnswering = errors.New("the Broker did not answer from its service process")
 
 func newUpdateCommand(a *app) *cobra.Command {
 	cmd := &cobra.Command{
@@ -53,103 +61,135 @@ func newUpdateCommand(a *app) *cobra.Command {
 }
 
 func (a *app) updateCmd(ctx context.Context, yes bool) error {
-	current := strings.TrimPrefix(a.version, "v")
-	if !update.IsReleaseVersion(current) {
-		return fmt.Errorf("version %q is not a release build; only release builds can update themselves", a.version)
-	}
-	if err := a.refuseNonRootSystemInstallation(); err != nil {
-		return err
-	}
-
-	if !yes {
-		confirmed, err := a.confirm(fmt.Sprintf("peers %s is installed. Update to the latest release? [y/N] ", current), false)
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			_, _ = fmt.Fprintln(a.stdout, "Update canceled; nothing was changed.")
-			return nil
-		}
-	}
-
-	return a.updateLocal(ctx, current)
-}
-
-// refuseNonRootSystemInstallation refuses a caller other than root when its
-// binary is the one a system-level service definition starts, because that
-// installation is updated only as root. It asks no Broker anything.
-func (a *app) refuseNonRootSystemInstallation() error {
-	if a.deps.euid() == 0 {
-		return nil
-	}
-	opts, err := updateSystemOptions()
+	level := service.LevelOf(a.deps.euid())
+	target, err := updateTarget()
 	if err != nil {
 		return err
+	}
+	opts, err := service.DefaultOptions(level)
+	if err != nil {
+		return err
+	}
+	// The service manager commands the procedure runs after the replacement
+	// belong to a process group of their own, so an interrupt or hangup from
+	// the terminal reaches only peers update.
+	opts.Run = runInOwnProcessGroup
+
+	signals := make(chan os.Signal, 1)
+	updateNotifySignals(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer updateStopSignals(signals)
+
+	outcome, err := a.deps.updateRun(ctx, update.RunOptions{
+		Level:   level,
+		Version: strings.TrimPrefix(a.version, "v"),
+		Target:  target,
+		Confirm: func(question string) (bool, error) {
+			return a.confirm(question, yes)
+		},
+		Stdout:         a.stdout,
+		Stderr:         a.stderr,
+		API:            a.deps.updateAPIBase(),
+		Client:         updateNewClient(),
+		GOOS:           updateGOOS,
+		GOARCH:         updateGOARCH,
+		Signals:        signals,
+		Services:       []update.ServiceOps{brokerServiceOps(opts)},
+		SystemBinaries: systemServiceBinaries,
+		SaveDefinitions: func() (update.SavedDefinitions, error) {
+			saved, err := service.SaveDefinitions(opts)
+			if err != nil {
+				return nil, err
+			}
+			return saved, nil
+		},
+		DefinitionsLoaded: definitionsLoaded(opts),
+	})
+	if err != nil {
+		return err
+	}
+	if outcome.Degraded {
+		a.printServiceDegraded(level)
+		return commandResult(exitServiceDegraded)
+	}
+	return nil
+}
+
+// brokerServiceOps is the update procedure's handle on the Broker service of
+// opts' level.
+func brokerServiceOps(opts service.Options) update.ServiceOps {
+	return update.ServiceOps{
+		Kind:      "Broker",
+		Installed: func() (bool, error) { return service.Installed(opts) },
+		Binary:    func() (string, bool, error) { return service.ServiceBinary(opts) },
+		MainPID:   func() (int, bool) { return service.MainPID(opts) },
+		Restart: func() error {
+			_, err := service.RestartNoWait(opts)
+			return err
+		},
+		Probe: brokerProbe(opts),
+	}
+}
+
+// brokerProbe reports the Broker's version through the level's local socket. It
+// accepts the answer only when the same positive process id answers before and
+// after the status read, so a Broker the service manager did not start is not
+// taken for the service's process.
+func brokerProbe(opts service.Options) func(context.Context) (update.Report, error) {
+	socket := service.LocalSocketPath(opts)
+	return func(context.Context) (update.Report, error) {
+		before, answering := opts.Probe(socket)
+		if !answering || before <= 0 {
+			return update.Report{}, errBrokerNotAnswering
+		}
+		status, err := updateProbeStatus(socket)
+		if err != nil {
+			return update.Report{}, err
+		}
+		after, answering := opts.Probe(socket)
+		if !answering || after <= 0 || after != before {
+			return update.Report{}, errBrokerNotAnswering
+		}
+		return update.Report{PID: after, Version: status.CurrentVersion, Degraded: status.Degraded}, nil
+	}
+}
+
+// systemServiceBinaries reports the binary the system-level Broker definition
+// starts, with symbolic links resolved. A definition whose binary cannot be
+// resolved starts no file that is running, so it reports none.
+func systemServiceBinaries() ([]string, error) {
+	opts, err := updateSystemOptions()
+	if err != nil {
+		return nil, err
 	}
 	binary, ok, err := service.ServiceBinary(opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	target, err := updateTarget()
+	resolved, err := updateEvalSymlinks(binary)
 	if err != nil {
-		return err
+		return nil, nil
 	}
-	// A definition whose binary cannot be resolved starts no file that is
-	// running, so it cannot be the running executable.
-	systemBinary, err := updateEvalSymlinks(binary)
-	if err != nil {
-		return nil
-	}
-	if systemBinary == target {
-		return errSystemLevelNeedsRoot
-	}
-	return nil
+	return []string{resolved}, nil
 }
 
-// updateLocal replaces this account's binary in place and starts or stops no
-// service, which may have been stopped on purpose.
-func (a *app) updateLocal(ctx context.Context, current string) error {
-	target, err := updateTarget()
-	if err != nil {
-		return err
-	}
-	if err := checkTargetDirWritable(filepath.Dir(target)); err != nil {
-		// The framework prefixes the first line with the command path; the
-		// sudo hint is a separate line.
-		return fmt.Errorf("%w\nrun \"sudo peers update\" to update a system installation", err)
-	}
-
-	api := a.deps.updateAPIBase()
-	client := updateNewClient()
-	release, err := a.deps.updateLatest(ctx, client, api)
-	if err != nil {
-		return err
-	}
-	if !a.deps.updateNewer(current, release.Version) {
-		_, _ = fmt.Fprintf(a.stdout, "peers %s is up to date\n", current)
+// definitionsLoaded returns the Linux loaded check for opts' level, and nil on
+// other platforms.
+func definitionsLoaded(opts service.Options) func() error {
+	if opts.GOOS != "linux" {
 		return nil
 	}
+	return func() error { return service.DefinitionsLoaded(opts) }
+}
 
-	_, _ = fmt.Fprintf(a.stdout, "peers %s is installed; version %s is available.\n", current, release.Version)
-	if release.URL != "" {
-		_, _ = fmt.Fprintf(a.stdout, "Release: %s\n", release.URL)
-	}
-
-	if err := a.deps.updateApply(ctx, update.ApplyOptions{
-		Target:  target,
-		Version: release.Version,
-		API:     api,
-		Client:  client,
-		GOOS:    updateGOOS,
-		GOARCH:  updateGOARCH,
-	}); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintln(a.stdout, updateLocalTakesEffectHint)
-	return nil
+// runInOwnProcessGroup starts one service manager command in a process group of
+// its own, so a signal to the update's group cannot reach it.
+func runInOwnProcessGroup(name string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return cmd.CombinedOutput()
 }
 
 func updateTarget() (string, error) {
@@ -162,25 +202,6 @@ func updateTarget() (string, error) {
 		return "", fmt.Errorf("cannot resolve the executable %q: %w", exe, err)
 	}
 	return real, nil
-}
-
-// checkTargetDirWritable proves the directory will accept the temporary file
-// and rename Apply needs, before anything is downloaded.
-func checkTargetDirWritable(dir string) error {
-	f, err := os.CreateTemp(dir, ".peers-update-check-*")
-	if err != nil {
-		return fmt.Errorf("cannot write to %s: %w", dir, err)
-	}
-	name := f.Name()
-	closeErr := f.Close()
-	removeErr := os.Remove(name)
-	if closeErr != nil {
-		return fmt.Errorf("cannot write to %s: %w", dir, closeErr)
-	}
-	if removeErr != nil {
-		return fmt.Errorf("cannot remove the probe file in %s: %w", dir, removeErr)
-	}
-	return nil
 }
 
 // isTerminal is a variable so a test can answer a confirmation question without
