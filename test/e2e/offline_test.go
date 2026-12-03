@@ -169,11 +169,12 @@ func TestBrokerOffline(t *testing.T) {
 		if !start.Running {
 			t.Fatalf("the Broker did not restart: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 		}
-		// Wait for re-registration and relink: a send before them would race and report
-		// not_found or peer_unreachable.
+		// Wait for re-registration, relink and A's roster of B: a send before
+		// them would race and report not_found or peer_unreachable.
 		registrationWaitRegistered(t, b1, "b1")
 		lkWaitConnected(t, aNode, "hostB.peer", offlineWaitBound)
 		lkWaitConnected(t, bNode, "hostA.peer", offlineWaitBound)
+		offWaitAgent(t, a1, "b1")
 		if status, detail := bNode.Oracle().Status(t); detail != nil || !status.GetOffline() {
 			t.Fatalf("Status after restart = %v (detail %v), want offline", status, detail)
 		}

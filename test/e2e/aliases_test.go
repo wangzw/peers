@@ -305,6 +305,7 @@ func TestAliases(t *testing.T) {
 			return true, ""
 		})
 
+		alWaitAgent(t, b1, "a1")
 		selfA := alSelfAddress(t, a1, "a1")
 		b1.Call(t, "send_message", map[string]any{"to": selfA, "message": "renamed"}).MustOK(t)
 		frame := a1.WaitFrame(t, alWaitBound)
@@ -373,6 +374,7 @@ func TestAliases(t *testing.T) {
 			t.Fatalf("C received %d frames addressed to hostB, want none", len(frames))
 		}
 
+		alWaitAgent(t, c1, "a1")
 		selfA := alSelfAddress(t, a1, "a1")
 		c1.Call(t, "send_message", map[string]any{"to": selfA, "message": "from-c"}).MustOK(t)
 		frame := a1.WaitFrame(t, alWaitBound)
@@ -606,6 +608,25 @@ func alWaitAgentSuffix(t *testing.T, s *harness.Session, name, suffix string, bo
 			return false, fmt.Sprintf("address is %q", agent.Address)
 		}
 		return false, "the agent is not listed"
+	})
+}
+
+// alWaitAgent waits until s lists an agent with the given name: a link
+// reports itself established before the peer's roster arrives, and a send in
+// that window resolves against an empty roster and returns not_found.
+func alWaitAgent(t *testing.T, s *harness.Session, name string) {
+	t.Helper()
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the session lists "+name, func(deadline time.Time) (bool, string) {
+		out, state := alListAgentsPoll(t, deadline, s)
+		if state != "" {
+			return false, state
+		}
+		for _, agent := range out.Agents {
+			if alAgentName(agent.Address) == name {
+				return true, ""
+			}
+		}
+		return false, name + " is not listed"
 	})
 }
 
