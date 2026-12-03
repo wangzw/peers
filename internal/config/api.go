@@ -336,9 +336,12 @@ func Paths() PathSet {
 	return c.paths
 }
 
-// Get returns the effective value of one key, or ErrNotLoaded before Load and
-// ErrUnknownKey for a key that does not exist. Secret keys return KindSecret
-// with SecretIsSet and no value.
+// Get returns the effective value of one key, or ErrNotLoaded before Load. A
+// fixed key that is secret returns KindSecret with SecretIsSet and no value. A
+// key of the relay grammar is read from its entry, api_key as a set secret; a
+// relay key under a name with no entry returns ErrUnknownRelay, whose message
+// names the configuration file, and a key outside the relay grammar or the key
+// table returns ErrUnknownKey.
 func Get(key string) (Value, error) {
 	c := currentCore()
 	if c == nil {
@@ -368,7 +371,8 @@ func KeyPatterns() []string {
 	return patterns
 }
 
-// All returns every known key in lexicographic order.
+// All returns every known key in lexicographic order: the fixed keys and the
+// four keys of every relay entry.
 func All() []Entry {
 	c := currentCore()
 	if c == nil {
@@ -381,10 +385,10 @@ func All() []Entry {
 
 // Set validates one value and persists it, updates memory, writes an audit
 // record and queues the notifications. It returns ErrNotLoaded before Load,
-// ErrUnknownKey or ErrSecretKey for the key, ErrListenOverridden or
-// ErrLowPortDenied for broker.listen, ErrInvalidValue when a value fails its
-// own check or two link keys disagree, ErrInvalidCombination when
-// broker.listen and broker.advertise or broker.advertise_extra disagree,
+// ErrUnknownKey or ErrSecretKey for the key, the latter including a relay API
+// key, ErrListenOverridden or ErrLowPortDenied for broker.listen, ErrInvalidValue
+// when a value fails its own check or two link keys disagree, ErrInvalidCombination
+// when broker.listen and broker.advertise or broker.advertise_extra disagree,
 // ErrTooManyAddresses when more than eight addresses are advertised, and
 // ErrFileWrite when the file cannot be written.
 func Set(actor Actor, key string, v Value) (Value, error) {
@@ -397,8 +401,9 @@ func Set(actor Actor, key string, v Value) (Value, error) {
 	return c.setLocked(actor, key, v)
 }
 
-// Secret returns the value of a secret key, or an empty string for any other
-// key or before Load.
+// Secret returns the value of the pre-provisioned static key, or an empty string
+// for any other key or before Load. A relay API key is read through Relays, so
+// its key gives the empty string here.
 func Secret(key string) string {
 	c := currentCore()
 	if c == nil {
@@ -418,6 +423,66 @@ func Advertised() []AdvertisedAddr {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return copyAddresses(c.advertised)
+}
+
+// SetLocalFingerprint gives this Broker's fingerprint, from which each relay
+// item of the advertised address list derives its rendezvous id. It does nothing
+// before Load or after Close; after Load a later call replaces the fingerprint
+// and recomputes the list.
+func SetLocalFingerprint(fp [32]byte) {
+	c := currentCore()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.setLocalFingerprintLocked(fp)
+}
+
+// Relays returns a copy of the configured relay entries in file order, API keys
+// included. It and SubscribeRelays' notification lists are the only paths by
+// which a relay API key leaves this package. It returns nil before Load, after
+// Close and when no entry is configured.
+func Relays() []RelayEntry {
+	c := currentCore()
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	return copyRelays(c.relays)
+}
+
+// SubscribeRelays registers a callback for changes of the relay entries; each
+// notification carries the whole list before and after, API keys included, and
+// is delivered in commit order with the other notifications. It panics before
+// Load or with a nil callback.
+func SubscribeRelays(onChange func(old, new []RelayEntry)) {
+	c := currentCore()
+	if c == nil {
+		panic("config: SubscribeRelays called before Load")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if onChange == nil {
+		panic("config: SubscribeRelays with a nil callback")
+	}
+	c.relaySubs = append(c.relaySubs, onChange)
+}
+
+// HasRelayKey reports whether a relay entry has relay's canonical host:port. It
+// returns false when relay cannot be canonicalized, before Load and after Close.
+func HasRelayKey(relay string) bool {
+	c := currentCore()
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hasRelayKeyLocked(relay)
 }
 
 // Hostname returns the sanitized system hostname. It returns an empty string

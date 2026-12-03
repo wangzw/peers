@@ -43,9 +43,16 @@ type core struct {
 	routes      []netip.Addr
 	routesValid bool
 
+	relays []RelayEntry
+	// relayFP is this Broker's fingerprint once SetLocalFingerprint gives it;
+	// relayFPSet decides whether the relay items join the advertised list.
+	relayFP    [32]byte
+	relayFPSet bool
+
 	validators map[string][]func(old, new Value) error
 	subs       map[string][]func(old, new Value)
 	advSubs    []func(old, new []AdvertisedAddr)
+	relaySubs  []func(old, new []RelayEntry)
 
 	notify notifier
 

@@ -70,7 +70,8 @@ func Set(actor Actor, key string, v Value) (old Value, err error)
 func KeyPatterns() []string
 
 // Secret returns the value of the pre-provisioned static key, empty when unset; it
-// is called only by pairing when looking up a key during the handshake.
+// is called only by pairing when looking up a key during the handshake. A relay API
+// key is read through Relays, so its key gives the empty string here.
 func Secret(key string) string
 
 // AdvertisedAddr is one item of the advertised address list. Kind is the address
@@ -97,7 +98,8 @@ func Advertised() []AdvertisedAddr
 
 // SetLocalFingerprint gives this Broker's fingerprint, from which the rendezvous id
 // of each relay item is derived. broker calls it once, after pairing.Open and before
-// any component reads Advertised.
+// any component reads Advertised. It does nothing before Load; a later call replaces
+// the fingerprint and recomputes the advertised address list.
 func SetLocalFingerprint(fp [32]byte)
 
 // RelayEntry is one configured relay. Address is canonical, Fingerprint lowercase
@@ -110,8 +112,9 @@ type RelayEntry struct {
     Register    bool
 }
 
-// Relays returns the relay entries in file order, API keys included; it is the
-// only path by which a relay API key leaves this package, called by the relay client.
+// Relays returns the relay entries in file order, API keys included; it and
+// SubscribeRelays' notification lists are the only paths by which a relay API key
+// leaves this package, called by the relay client.
 func Relays() []RelayEntry
 
 // SubscribeRelays registers a change notification for the relay entries; each
@@ -146,14 +149,16 @@ type Actor struct {
 }
 
 // Validate registers an additional check for a key; Set and file reload call it
-// before committing, and an error means no commit. The check runs while the
+// before committing, and an error means no commit. It takes only fixed keys, a
+// relay key being an unknown key that panics. The check runs while the
 // package's mutex is held, and must not call this package's other exported
 // functions; when another package must decide, it may call only that package's
 // queries that take only their own lock.
 func Validate(key string, check func(old, new Value) error)
 
 // Subscribe registers a change notification for a key; each notification is
-// delivered in commit order.
+// delivered in commit order. It takes only fixed keys, a relay key being an
+// unknown key that panics.
 func Subscribe(key string, onChange func(old, new Value))
 
 func Audit(e Event)
@@ -238,6 +243,8 @@ type PathSet struct {
 ```
 
 Semantics of calling an exported function before loading: `Get`, `Set` and `ReadAudit` return `ErrNotLoaded`; `All` and `Advertised` return `nil`; `Secret` returns the empty string; `Paths` returns the zero value; `Validate`, `Subscribe` and `SubscribeAdvertised` are assembly errors and panic directly; `Audit` writes a run log at error level and drops the event; `Close` does nothing. `Load` succeeds only once; a second call returns `ErrAlreadyLoaded`. After `Close` the package returns to the unloaded state and the exported functions behave as above: `Set` returns `ErrNotLoaded`, `Secret` returns the empty string, the rest as when unloaded. `Relays` returns `nil` and `HasRelayKey` returns false before loading; `SubscribeRelays` before loading is an assembly error and panics. Errors are exported as sentinel values (`ErrNotLoaded`, `ErrAlreadyLoaded`, `ErrUnknownKey`, `ErrSecretKey`, `ErrListenOverridden`, `ErrInvalidValue`, `ErrInvalidCombination`, `ErrTooManyAddresses`, `ErrTooManyRelayAddresses`, `ErrUnknownRelay`, `ErrFileWrite`), which callers tell apart with `errors.Is`. When the audit log is unavailable, `Load` wraps the error with a distinguishable sentinel and exports that sentinel; when the data directory is unavailable, `broker`'s assembler wraps the error with the same sentinel while opening the identity, peer table and directory. `broker` uses `errors.Is` against this sentinel to decide whether to enter diagnostics only; the rest of `Load`'s failures carry no such marker.
+
+Reading a relay key: `Get` on a key under a relay entry name with no entry returns an error matching `ErrUnknownRelay`, carrying the same message as `Set`'s, while a key outside the relay key grammar returns `ErrUnknownKey`. `Get` and `All` present `api_key` as set without its value, `address` in its canonical form and `fingerprint` in lowercase, and `All` merges the four keys of every entry with the fixed keys in lexicographic order.
 
 The low-port check at startup does not belong to `Load`. After `Load` succeeds and before the listen address is bound, `broker` calls a check function this package exports; it returns an error when `broker.listen`'s port is below 1024 while the configuration file is writable by the group or others, treated as an unavailable listen address.
 
@@ -361,8 +368,9 @@ relays:
 - `api_key` is required and must be a non-empty YAML string. It is a secret, see "Secret configuration keys".
 - `fingerprint` is empty or 64 hexadecimal digits, read without regard to case and returned in lowercase.
 - `register` defaults to `true`.
+- A field outside these four is ignored and kept in the file, as an unknown key elsewhere.
 
-At startup an invalid entry refuses startup, naming the key at fault, or `relays` for a duplicate address or more than 4 entries set to register (`REQ-broker-config-086`). On a configuration file change the `relays` section is decided as one group: when every entry is valid, the addresses are distinct and at most 4 entries register, the whole section is adopted; otherwise every relay key keeps its old value and the run log records the reason at error level, so reading configuration still gives the previous relay list (`REQ-broker-config-017`). Each adopted key writes a `config_file_changed` record as any key does.
+At startup an invalid entry refuses startup, naming the key at fault, or `relays` for a duplicate address or more than 4 entries set to register (`REQ-broker-config-086`). On a configuration file change the `relays` section is decided as one group: when every entry is valid, the addresses are distinct and at most 4 entries register, the whole section is adopted; otherwise every relay key keeps its old value and the run log records the reason at error level, so reading configuration still gives the previous relay list (`REQ-broker-config-017`). Each adopted key writes a `config_file_changed` record as any key does: a key of an added entry carries only `new`, a key of a removed entry only `old`, and an `api_key` record carries only the key. Renaming an entry is the removal of one entry and the addition of another.
 
 `Set` changes `address`, `fingerprint` and `register` of an existing entry, checked against the same rules with the other entries' current values. It refuses `api_key` with `ErrSecretKey`. It refuses any key under a name that has no entry with `ErrUnknownRelay`, whose message reads `relay entry "<name>" does not exist; relay entries are added and removed in the configuration file <path>, where their API key is set`: adding an entry through `Set` would create it without a key, and no `Set` removes one. A `Set` that would make a fifth entry register fails with `ErrTooManyRelayAddresses` and keeps the value (`REQ-broker-config-079`). When the field is absent from the entry's mapping in the file, it is appended to that mapping.
 
@@ -373,7 +381,7 @@ The list in a card and the display when creating a pairing key are covered in [d
 Secret configuration keys: the two secrets are `pairing.static_key` and every `relays.<name>.api_key`, and this class of key follows the rules below ([ADR-static-pairing-key](../../adr/adr-static-pairing-key.md)):
 
 - It can be set only by editing the configuration file. `Set` refuses every modification of it with `invalid_argument`, saying the item can be set only in the configuration file; no command and no tool sets, changes, deletes or shows it (`REQ-broker-pairing-031`, `REQ-broker-pairing-051`, `REQ-broker-config-075`).
-- `Get` and `All` give only whether it is set and return no value (`REQ-broker-pairing-030`, `REQ-broker-config-095`). The pre-provisioned static key's value reaches `pairing` only through `Secret`; a relay API key reaches the relay client only through `Relays`.
+- `Get` and `All` give only whether it is set and return no value (`REQ-broker-pairing-030`, `REQ-broker-config-095`). The pre-provisioned static key's value reaches `pairing` only through `Secret`; a relay API key reaches the relay client only through `Relays` and the lists `SubscribeRelays` hands its subscribers.
 - Reload after the configuration file is changed applies to it as usual; setting, replacing or deleting need no restart (`REQ-broker-config-017`, `REQ-broker-pairing-032`, `REQ-broker-pairing-033`, `REQ-relay-036`). Its `config_file_changed` audit record notes only that this item changed, carrying no `old` or `new`; no run log, audit log or error message shows its value (`REQ-broker-config-008`, `REQ-broker-pairing-030`, `REQ-broker-config-076`, `REQ-broker-config-078`).
 - The pre-provisioned static key's length must be between 16 and 128 characters: an invalid value at startup refuses startup and names the key, and an invalid value at reload keeps this item's old value (`REQ-broker-pairing-029`). A relay API key must be non-empty, and its entry is invalid otherwise. Each value is stored as given, with no case or format normalization.
 - The value must be written as a YAML string, a value written as a number or another type being invalid; when it contains characters that YAML would otherwise interpret, such as ` #`, it must be quoted.
@@ -548,8 +556,8 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | The audit actor as the initiating agent's unique address | Not implemented | — |
 | The `broker.offline` configuration key | Implemented | `internal/config/keys.go` (`broker.offline` in `keyTable`) |
 | Relay entries, their validation, reading and modification | Not implemented | — |
-| Relay items in the advertised address list and the cap of 4 | Not implemented | — |
-| The relay API key as a secret configuration key | Not implemented | — |
+| Relay items in the advertised address list and the cap of 4 | Implemented | `internal/config/advertise.go`, `internal/config/state.go`, `internal/config/load.go`, `internal/config/api.go` (`relayItems`, `composeAdvertised`, `SetLocalFingerprint`, `Advertised`) |
+| The relay API key as a secret configuration key | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `relayFieldValue`, `Get`, `All`, `Secret`, `setLocked`) |
 | The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |
 | The `broker.max_agents_per_account` configuration key | Implemented | `internal/config/keys.go` (`keyTable`) |
 | The chat session directory location | Implemented | `internal/config/chatdir.go` (`ChatDir`) |

@@ -110,6 +110,11 @@ func (c *core) adoptValues(doc *configDocument, listenOverride string) error {
 		c.values[name] = defaultValue(spec, defaultContext{})
 	}
 
+	if doc.relaysInvalid != nil {
+		return doc.relaysInvalid
+	}
+	c.relays = copyRelays(doc.relays)
+
 	if override {
 		addr, err := parseListen(listenOverride)
 		if err != nil {
@@ -186,7 +191,7 @@ func (c *core) prepareAdvertised() error {
 	}
 	c.routes = routes
 	c.routesValid = routesValid
-	c.advertised = advertised
+	c.advertised = c.composeAdvertised(advertised)
 	return nil
 }
 

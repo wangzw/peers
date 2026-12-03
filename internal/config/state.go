@@ -6,13 +6,27 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"sort"
 	"time"
+
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 func (c *core) getLocked(key string) (Value, error) {
 	spec, ok := lookupKey(key)
 	if !ok {
-		return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
+		name, field, relayKey := parseRelayKey(key)
+		if !relayKey {
+			return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
+		}
+		if c.closed {
+			return Value{}, ErrNotLoaded
+		}
+		entry, found := c.relayEntryLocked(name)
+		if !found {
+			return Value{}, &unknownRelayError{name: name, path: c.paths.ConfigFile}
+		}
+		return relayFieldValue(entry, field), nil
 	}
 	return presentedValue(spec, c.values[key]), nil
 }
@@ -26,12 +40,207 @@ func presentedValue(spec *keySpec, v Value) Value {
 
 func (c *core) allLocked() []Entry {
 	names := allKeyNames()
-	out := make([]Entry, 0, len(names))
+	out := make([]Entry, 0, len(names)+len(relayFields)*len(c.relays))
 	for _, name := range names {
 		spec, _ := lookupKey(name)
 		out = append(out, Entry{Key: name, Value: presentedValue(spec, c.values[name])})
 	}
+	for _, entry := range c.relays {
+		for _, field := range relayFields {
+			out = append(out, Entry{Key: "relays." + entry.Name + "." + field, Value: relayFieldValue(entry, field)})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
+}
+
+// relayEntryLocked returns the entry named name, or false when no entry has it.
+func (c *core) relayEntryLocked(name string) (RelayEntry, bool) {
+	for _, entry := range c.relays {
+		if entry.Name == name {
+			return entry, true
+		}
+	}
+	return RelayEntry{}, false
+}
+
+// relayFieldValue returns one field of entry as Get and All present it; an API
+// key is a secret without its value.
+func relayFieldValue(entry RelayEntry, field string) Value {
+	switch field {
+	case "address":
+		return stringValue(entry.Address)
+	case "api_key":
+		return Value{Kind: KindSecret, SecretIsSet: entry.APIKey != ""}
+	case "fingerprint":
+		return stringValue(entry.Fingerprint)
+	case "register":
+		return boolValue(entry.Register)
+	}
+	return Value{}
+}
+
+func copyRelays(in []RelayEntry) []RelayEntry {
+	if in == nil {
+		return nil
+	}
+	return append([]RelayEntry(nil), in...)
+}
+
+func relaysEqual(a, b []RelayEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// hasRelayKeyLocked reports whether an entry has relay's canonical address.
+func (c *core) hasRelayKeyLocked(relay string) bool {
+	if c.closed {
+		return false
+	}
+	canonical, err := relayaddr.Canonical(relay)
+	if err != nil {
+		return false
+	}
+	for _, entry := range c.relays {
+		if entry.Address == canonical {
+			return true
+		}
+	}
+	return false
+}
+
+// setLocalFingerprintLocked stores fp and recomputes the advertised address
+// list, notifying its subscribers when the list differs.
+func (c *core) setLocalFingerprintLocked(fp [32]byte) {
+	if c.closed {
+		return
+	}
+	c.relayFP = fp
+	c.relayFPSet = true
+	old := copyAddresses(c.advertised)
+	next := c.composeAdvertised(directAddresses(c.advertised))
+	c.advertised = next
+	if !sameAddresses(old, next) {
+		c.notifyAdvertisedLocked(old, next)
+	}
+}
+
+// composeAdvertised appends the relay items to the direct items once
+// SetLocalFingerprint has given the fingerprint.
+func (c *core) composeAdvertised(direct []AdvertisedAddr) []AdvertisedAddr {
+	if !c.relayFPSet {
+		return direct
+	}
+	items := relayItems(c.relays, c.relayFP)
+	if len(items) == 0 {
+		return direct
+	}
+	out := make([]AdvertisedAddr, 0, len(direct)+len(items))
+	out = append(out, direct...)
+	out = append(out, items...)
+	return out
+}
+
+func directAddresses(list []AdvertisedAddr) []AdvertisedAddr {
+	out := make([]AdvertisedAddr, 0, len(list))
+	for _, item := range list {
+		if item.Kind == AdvertisedKindRelay {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// relayAdoption is one config_file_changed record of a reloaded relay section;
+// a nil old or new marks an added or removed key.
+type relayAdoption struct {
+	key string
+	old *Value
+	new *Value
+}
+
+// relayAuditAdoptions lists the records of a relay change: one per added or
+// removed key, one per changed field, and a lone key for an API key.
+func relayAuditAdoptions(oldEntries, newEntries []RelayEntry) []relayAdoption {
+	oldByName := make(map[string]RelayEntry, len(oldEntries))
+	for _, entry := range oldEntries {
+		oldByName[entry.Name] = entry
+	}
+	newByName := make(map[string]RelayEntry, len(newEntries))
+	for _, entry := range newEntries {
+		newByName[entry.Name] = entry
+	}
+	var out []relayAdoption
+	for _, entry := range newEntries {
+		old, existed := oldByName[entry.Name]
+		for _, field := range relayFields {
+			key := "relays." + entry.Name + "." + field
+			if field == "api_key" {
+				if !existed || old.APIKey != entry.APIKey {
+					out = append(out, relayAdoption{key: key})
+				}
+				continue
+			}
+			if !existed {
+				out = append(out, relayAdoption{key: key, new: ptrRelayFieldValue(entry, field)})
+				continue
+			}
+			if relayFieldEqual(old, entry, field) {
+				continue
+			}
+			out = append(out, relayAdoption{key: key, old: ptrRelayFieldValue(old, field), new: ptrRelayFieldValue(entry, field)})
+		}
+	}
+	for _, entry := range oldEntries {
+		if _, ok := newByName[entry.Name]; ok {
+			continue
+		}
+		for _, field := range relayFields {
+			key := "relays." + entry.Name + "." + field
+			if field == "api_key" {
+				out = append(out, relayAdoption{key: key})
+				continue
+			}
+			out = append(out, relayAdoption{key: key, old: ptrRelayFieldValue(entry, field)})
+		}
+	}
+	return out
+}
+
+func relayFieldEqual(a, b RelayEntry, field string) bool {
+	switch field {
+	case "address":
+		return a.Address == b.Address
+	case "api_key":
+		return a.APIKey == b.APIKey
+	case "fingerprint":
+		return a.Fingerprint == b.Fingerprint
+	case "register":
+		return a.Register == b.Register
+	}
+	return false
+}
+
+func ptrRelayFieldValue(entry RelayEntry, field string) *Value {
+	v := relayFieldValue(entry, field)
+	return &v
+}
+
+func (c *core) notifyRelaysLocked(old, new []RelayEntry) {
+	oldCopy := copyRelays(old)
+	newCopy := copyRelays(new)
+	for _, fn := range c.relaySubs {
+		fn := fn
+		c.notify.enqueue(func() { fn(oldCopy, newCopy) })
+	}
 }
 
 func (c *core) secretLocked(key string) string {
@@ -54,6 +263,9 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	}
 	spec, ok := lookupKey(key)
 	if !ok {
+		if _, field, relayKey := parseRelayKey(key); relayKey && field == "api_key" {
+			return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
+		}
 		return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
 	}
 	if spec.Secret {
@@ -181,7 +393,7 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		c.values["broker.alias"] = newAlias
 	}
 	if inGroup {
-		c.advertised = newAdvertised
+		c.advertised = c.composeAdvertised(newAdvertised)
 	}
 	c.file = &doc
 	c.lastFileHash = sha256.Sum256(data)
@@ -340,6 +552,7 @@ func (c *core) reevaluateAdvertised() {
 		c.logger.Error("config: cannot recompute the advertised addresses", "error", err)
 		return
 	}
+	newList = c.composeAdvertised(newList)
 	if sameAddresses(c.advertised, newList) {
 		return
 	}
@@ -672,6 +885,7 @@ func (c *core) reloadLocked() (configBytes, error) {
 	}
 
 	oldAdvertised := copyAddresses(c.advertised)
+	oldRelays := copyRelays(c.relays)
 	for _, name := range group {
 		if valueEqual(candidate[name], values[name]) {
 			continue
@@ -684,12 +898,30 @@ func (c *core) reloadLocked() (configBytes, error) {
 	if !c.listenOverride && !valueEqual(candidate["broker.listen"], values["broker.listen"]) {
 		c.effectiveListen = effective
 	}
+
+	// The relays section is decided as one group: an invalid entry keeps every
+	// relay key at its old value while the other sections reload as usual.
+	var relayAdoptions []relayAdoption
+	relaysChanged := false
+	if doc.relaysInvalid != nil {
+		c.logger.Error("config: keeping the current relay entries; the relays section is invalid", "error", doc.relaysInvalid)
+	} else if !relaysEqual(oldRelays, doc.relays) {
+		relayAdoptions = relayAuditAdoptions(oldRelays, doc.relays)
+		c.relays = copyRelays(doc.relays)
+		relaysChanged = true
+	}
+
+	recomputed := false
 	if groupValid {
-		newList, err := c.buildAdvertised(c.values, c.effectiveListen, false)
-		if err == nil {
-			c.advertised = newList
+		if newList, err := c.buildAdvertised(c.values, c.effectiveListen, false); err == nil {
+			c.advertised = c.composeAdvertised(newList)
+			recomputed = true
 		}
 	}
+	if !recomputed {
+		c.advertised = c.composeAdvertised(directAddresses(c.advertised))
+	}
+
 	for _, a := range adoptions {
 		if a.audit {
 			c.auditAppend(Event{
@@ -700,6 +932,12 @@ func (c *core) reloadLocked() (configBytes, error) {
 			})
 		}
 		c.notifyKeyLocked(a.key, a.old, a.new)
+	}
+	if relaysChanged {
+		for _, a := range relayAdoptions {
+			c.auditAppend(Event{Event: EventConfigFileChanged, Key: a.key, Old: a.old, New: a.new})
+		}
+		c.notifyRelaysLocked(oldRelays, c.relays)
 	}
 	if !sameAddresses(oldAdvertised, c.advertised) {
 		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)

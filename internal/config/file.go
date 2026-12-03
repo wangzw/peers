@@ -28,6 +28,11 @@ type configDocument struct {
 	// current values.
 	empty       bool
 	headComment string
+	// relays holds the parsed relay entries in file order; relaysInvalid holds
+	// the reason an invalid relays section was rejected, which Load refuses and
+	// reload does not adopt.
+	relays        []RelayEntry
+	relaysInvalid error
 	// raw holds the exact bytes the document was parsed from; bytes returns them
 	// verbatim when raw is set, so every path that edits a node must clear it
 	// first or the edit is never written.
@@ -150,6 +155,14 @@ func parseConfigFile(data []byte) (configDocument, error) {
 		if n == nil || n.Kind != yaml.MappingNode {
 			line, column := sectionPosition(root, section)
 			return configDocument{}, fmt.Errorf("config file parse error: section %q must be a mapping at line %d, column %d", section, line, column)
+		}
+	}
+	if relaysNode, ok := findSection(root, "relays"); ok {
+		entries, err := parseRelaysSection(relaysNode)
+		if err != nil {
+			doc.relaysInvalid = err
+		} else {
+			doc.relays = entries
 		}
 	}
 	doc.document = &parsed
@@ -334,6 +347,9 @@ func knownSections() []string {
 			out = append(out, section)
 		}
 	}
+	if !seen["relays"] {
+		out = append(out, "relays")
+	}
 	sort.Strings(out)
 	return out
 }
@@ -408,6 +424,8 @@ func (d *configDocument) setKey(key string, v Value) error {
 						d.present = parsed.present
 						d.invalid = parsed.invalid
 						d.empty = parsed.empty
+						d.relays = parsed.relays
+						d.relaysInvalid = parsed.relaysInvalid
 						d.raw = replaced
 						d.values[key] = copyValue(v)
 						d.present[key] = true
