@@ -284,8 +284,8 @@ When an adapter other than the MCP adapter that has a working directory creates 
 An agent whose adapter has no working directory MUST have no default topic.
 
 - **Acceptance**: A test adapter registers an agent without a working directory, with auto-join on in the Broker configuration: after registration the agent is in no topic, and joining a topic without a name returns the error stating that there is no default topic (`REQ-topics-026`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-topics-033 no default topic`
 
 ### REQ-topics-034
 
@@ -293,7 +293,7 @@ After a Broker restart, an agent held by an adapter other than the MCP adapter, 
 
 - **Acceptance**: A running chat session `alice`, created in a repository whose `origin` is `https://github.com/org/repo`, joins `t1` and `t2` and leaves `github.com/org/repo`. Restart the Broker while `peers chat` keeps running: once it has registered `alice` again, listing the topics `alice` is in gives exactly `t1` and `t2`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-topics-034 broker restart`
+- **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-topics-034 broker restart`, `test/e2e/adapter_registration_test.go` `TestAdapterTopicsAfterBrokerRestart`
 
 ## Data Requirements
 

@@ -455,8 +455,8 @@ A reply to a message whose sender field contains `@` MUST go through this system
 An adapter MUST be able to register an agent on the Broker's local interface.
 
 - **Acceptance**: A test adapter registers an agent and joins it to topic `t1`; another agent in `t1` lists it, and a message sent to its address reaches the test adapter.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-054 register and join`
 
 ### REQ-agent-messaging-055
 
@@ -479,8 +479,8 @@ When an adapter's registration of an agent ends, the system MUST remove that age
 One adapter process MUST be able to hold several registrations at once, each a separate agent that receives only the messages sent to it.
 
 - **Acceptance**: One test adapter process registers `a` and `b` in a shared topic; another agent lists both, and a message sent to `a` reaches the registration of `a` and not that of `b`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-057 several registrations`
 
 ### REQ-agent-messaging-058
 
@@ -503,8 +503,8 @@ The account and permission rules (`REQ-broker-config-019`, `REQ-broker-config-02
 What other agents see of an agent, including its `list_agents` entry, its display address, its unique address and its sender field, MUST NOT show its agent type or whether it is a person.
 
 - **Acceptance**: A Claude Code session's agent and a test adapter's agent share a topic with a third agent. In the third agent's `list_agents`, the two entries have the same fields and their addresses the same form; the sender fields on messages from each have the same form; none of these carries an agent type or a mark of a person.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-060 listing and signatures`
 
 ### REQ-agent-messaging-061
 
@@ -575,16 +575,16 @@ A send call MUST return success only after the target agent's adapter has report
 A Broker MUST refuse, with the reason stated, a registration whose stated name is not compliant, rather than register the agent under a rewritten name. A name is compliant when normalizing it by the rules of `REQ-agent-messaging-003` leaves it unchanged, it is at most 128 bytes, and `REQ-agent-messaging-030` does not make it unusable.
 
 - **Acceptance**: A test adapter registers, in turn, agents named `Bot`, `bot one`, a name containing a control character, a name containing a format character, `a@b`, `a*b`, and a name of 129 bytes: each registration fails with a reason stating what makes the name not compliant, and the test adapter holds no registration. Registrations named `bot` and with a name of 128 bytes succeed, and an agent in a shared topic lists them under exactly those names.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-069 refused names`
 
 ### REQ-agent-messaging-070
 
 When an adapter registers an agent again under the same account and with the same stable identifier string as before, the agent MUST keep the same disambiguator.
 
 - **Acceptance**: While an agent named `bot` of the same account is registered, a test adapter registers `bot` with the stable identifier string S, and another agent in a shared topic lists its display address with a disambiguator. End the test adapter, start it again and register `bot` with S: the other agent lists the same display address and the same unique address.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-070 stable identity keeps its ref`
 
 ### REQ-agent-messaging-071
 
@@ -592,23 +592,23 @@ The disambiguator of an agent registered by any adapter MUST have the same forma
 
 - **Acceptance**: On one Broker, a test adapter registers `worker` under the account of a Claude Code session named `worker`: both display addresses carry a disambiguator, and the two disambiguators use the same character set and have the same length. On a system Broker where another account holds the name `worker`, a test adapter registers `worker`: its display address carries the 12-character disambiguator of `REQ-agent-messaging-047`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-071 disambiguator format`
 
 ### REQ-agent-messaging-072
 
 When an agent's adapter reports the agent's status, the list MUST give the status the adapter last reported, which takes its value from the same set as the status of an agent of the Claude Code agent type.
 
 - **Acceptance**: A test adapter registers an agent in a topic shared with another agent and reports busy: the other agent's list gives the agent as busy. The test adapter then reports idle: the list gives the agent as idle.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-072 reported status`
 
 ### REQ-agent-messaging-073
 
 An agent whose adapter has reported no status MUST be listed as idle.
 
 - **Acceptance**: A test adapter registers an agent in a topic shared with another agent and reports no status: the other agent's list gives the agent as idle.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-073 absent status is idle`
 
 ### REQ-agent-messaging-074
 
@@ -719,8 +719,8 @@ When the MCP adapter writes a message into its session's inbox socket, it MUST p
 Two agents registered on one Broker under one account with the same name and different stable identifier strings MUST have different disambiguators.
 
 - **Acceptance**: One test adapter process registers `bot` with the stable identifier string S1 and `bot` with S2, both in a topic shared with another agent: that agent lists two display addresses for `bot`, each carrying a disambiguator, and the two disambiguators differ; a message sent to each unique address reaches only the registration that address names.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-087 stable identifiers differ`
 
 ### REQ-agent-messaging-088
 
