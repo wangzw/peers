@@ -21,6 +21,9 @@ func TestNodeOf(t *testing.T) {
 		{"broker itself is broker", project("internal/broker"), "broker", true},
 		{"another package under broker is broker", project("internal/broker/internalstate"), "broker", true},
 		{"mcpserver", project("internal/mcpserver"), "mcpserver", true},
+		{"service is its own node", project("internal/service"), "service", true},
+		{"update is its own node", project("internal/update"), "update", true},
+		{"runlog is its own node", project("internal/runlog"), "runlog", true},
 		{"a proto subdirectory belongs to its module", project("internal/topic/topicpb"), "topic", true},
 		{"link proto belongs to link", project("internal/link/linkpb"), "link", true},
 		{"testkit", project("internal/testkit"), "testkit", true},
@@ -73,6 +76,74 @@ func TestCheckEdge(t *testing.T) {
 		{
 			name: "broker may import deliverpb",
 			from: project("internal/broker"), to: project("internal/broker/deliverpb"),
+		},
+		{
+			name: "cmd may import service",
+			from: project("cmd/peers"), to: project("internal/service"),
+		},
+		{
+			name: "cmd may import update",
+			from: project("cmd/peers"), to: project("internal/update"),
+		},
+		{
+			name:    "cmd may not import localpb",
+			from:    project("cmd/peers"),
+			to:      project("internal/broker/localpb"),
+			wantErr: true,
+		},
+		{
+			name: "broker may import service",
+			from: project("internal/broker"), to: project("internal/service"),
+		},
+		{
+			name: "broker may import update",
+			from: project("internal/broker"), to: project("internal/update"),
+		},
+		{
+			name: "broker may import runlog",
+			from: project("internal/broker"), to: project("internal/runlog"),
+		},
+		{
+			name: "service may import config",
+			from: project("internal/service"), to: project("internal/config"),
+		},
+		{
+			name: "service may import accountdb",
+			from: project("internal/service"), to: project("internal/accountdb"),
+		},
+		{
+			name: "service may import procsig",
+			from: project("internal/service"), to: project("internal/procsig"),
+		},
+		{
+			name:    "service may not import localpb",
+			from:    project("internal/service"),
+			to:      project("internal/broker/localpb"),
+			wantErr: true,
+		},
+		{
+			name: "update may import service",
+			from: project("internal/update"), to: project("internal/service"),
+		},
+		{
+			name: "update may import config",
+			from: project("internal/update"), to: project("internal/config"),
+		},
+		{
+			name: "update may import procsig",
+			from: project("internal/update"), to: project("internal/procsig"),
+		},
+		{
+			name:    "update may not import broker",
+			from:    project("internal/update"),
+			to:      project("internal/broker"),
+			wantErr: true,
+		},
+		{
+			name:    "runlog may not import config",
+			from:    project("internal/runlog"),
+			to:      project("internal/config"),
+			wantErr: true,
 		},
 		{
 			name: "deliverpb may import localpb",
