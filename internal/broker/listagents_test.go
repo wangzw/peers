@@ -69,11 +69,11 @@ func listEntryByAddress(t *testing.T, resp *localpb.ListAgentsResponse, addr str
 	return nil
 }
 
-// TestListAgentsIncludesSelf checks that a registered session gets its own
+// TestListAgentsIncludesSelf checks that a registered agent gets its own
 // address and is not listed among the other agents.
 func TestListAgentsIncludesSelf(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "api-worker"}))
+	self := registerAgentAs(t, tb, nil, "api-worker").id
 
 	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 	if got := resp.GetSelfAddress(); got != "api-worker@hostA" {
@@ -103,8 +103,8 @@ func TestUnregisteredSessionNotListed(t *testing.T) {
 // shared with the caller.
 func TestListAgentsSharedTopics(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
-	peer := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "peer"}))
+	self := registerAgentAs(t, tb, nil, "caller").id
+	peer := registerAgentAs(t, tb, nil, "peer").id
 
 	joinListTopics(t, tb, self, "t1", "t2", "t3")
 	joinListTopics(t, tb, peer, "t1", "t2", "t4")
@@ -120,9 +120,9 @@ func TestListAgentsSharedTopics(t *testing.T) {
 // same name both carry a disambiguation ref in their address.
 func TestListAgentsLocalDuplicateNamesGetRefs(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
-	first := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "w"}))
-	second := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "w"}))
+	self := registerAgentAs(t, tb, nil, "caller").id
+	first := registerAgentAs(t, tb, nil, "w").id
+	second := registerAgentAs(t, tb, nil, "w").id
 	joinListTopics(t, tb, self, "t1")
 	joinListTopics(t, tb, first, "t1")
 	joinListTopics(t, tb, second, "t1")
@@ -161,7 +161,7 @@ func TestListAgentsLocalDuplicateNamesGetRefs(t *testing.T) {
 func TestListAgentsRemote(t *testing.T) {
 	t.Run("alias and shared topics", func(t *testing.T) {
 		tb := newTestBroker(t)
-		self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+		self := registerAgentAs(t, tb, nil, "caller").id
 		joinListTopics(t, tb, self, "t1")
 
 		var fp [32]byte
@@ -186,7 +186,7 @@ func TestListAgentsRemote(t *testing.T) {
 
 	t.Run("duplicate names carry refs", func(t *testing.T) {
 		tb := newTestBroker(t)
-		self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+		self := registerAgentAs(t, tb, nil, "caller").id
 		joinListTopics(t, tb, self, "t1")
 
 		var fp [32]byte
@@ -212,7 +212,7 @@ func TestListAgentsRemote(t *testing.T) {
 
 	t.Run("ref-required collider leaves the owner ref-free", func(t *testing.T) {
 		tb := newTestBroker(t)
-		self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+		self := registerAgentAs(t, tb, nil, "caller").id
 		joinListTopics(t, tb, self, "t1")
 
 		var fp [32]byte
@@ -232,7 +232,7 @@ func TestListAgentsRemote(t *testing.T) {
 
 	t.Run("peer without alias is skipped", func(t *testing.T) {
 		tb := newTestBroker(t)
-		self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+		self := registerAgentAs(t, tb, nil, "caller").id
 		joinListTopics(t, tb, self, "t1")
 
 		var fp [32]byte
@@ -328,7 +328,7 @@ func TestListAgentsEntriesCarryAccount(t *testing.T) {
 // an invalid ref is skipped with a warning that does not carry the member's name.
 func TestListAgentsSkipsRemoteMemberWithInvalidRef(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+	self := registerAgentAs(t, tb, nil, "caller").id
 	joinListTopics(t, tb, self, "t1")
 
 	var fp [32]byte
@@ -370,20 +370,24 @@ func TestListAgentsSkipsRemoteMemberWithInvalidRef(t *testing.T) {
 // interface enum unchanged by the listing.
 func TestListAgentsStatus(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
-	alpha := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "alpha"}))
-	bravo := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "bravo"}))
-	charlie := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "charlie"}))
+	self := registerAgentAs(t, tb, nil, "caller").id
+	alpha := registerAgentAs(t, tb, nil, "alpha")
+	bravo := registerAgentAs(t, tb, nil, "bravo")
+	charlie := registerAgentAs(t, tb, nil, "charlie")
 	joinListTopics(t, tb, self, "t1")
-	joinListTopics(t, tb, alpha, "t1")
-	joinListTopics(t, tb, bravo, "t1")
-	joinListTopics(t, tb, charlie, "t1")
+	joinListTopics(t, tb, alpha.id, "t1")
+	joinListTopics(t, tb, bravo.id, "t1")
+	joinListTopics(t, tb, charlie.id, "t1")
 
-	// Keep the session reread from overwriting the states set below.
-	setRefreshOne(tb.b, func(*agent) {})
-	setAgentState(t, tb.b, alpha, "alpha", "busy", "")
-	setAgentState(t, tb.b, bravo, "bravo", "idle", "")
-	setAgentState(t, tb.b, charlie, "charlie", "", "")
+	alpha.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	charlie.setStatus(localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED)
+	waitForReg(t, "the reported statuses to reach the table", func() bool {
+		tb.b.mu.Lock()
+		defer tb.b.mu.Unlock()
+		a, alphaOK := tb.b.agents[alpha.id]
+		c, charlieOK := tb.b.agents[charlie.id]
+		return alphaOK && a.status == "busy" && charlieOK && c.status == ""
+	})
 
 	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 	want := []struct {
@@ -449,18 +453,26 @@ func TestListAgentsRereadsBeforeListing(t *testing.T) {
 // is reported and a cleared one is not.
 func TestListAgentsPrevName(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
-	peer := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "bravo"}))
+	self := registerAgentAs(t, tb, nil, "caller").id
+	peer := registerAgentAs(t, tb, nil, "api-worker")
 	joinListTopics(t, tb, self, "t1")
-	joinListTopics(t, tb, peer, "t1")
+	joinListTopics(t, tb, peer.id, "t1")
 
-	setAgentState(t, tb.b, peer, "bravo", "idle", "api-worker")
+	peer.rename("bravo")
+	waitForReg(t, "the rename to reach the table", func() bool {
+		snap, ok := tb.b.lookupAgent(peer.id)
+		return ok && snap.Name == "bravo" && snap.PrevName == "api-worker"
+	})
 	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 	if got := listEntryByAddress(t, resp, "bravo@hostA").GetPreviousName(); got != "api-worker" {
 		t.Fatalf("previous_name = %q, want api-worker", got)
 	}
 
-	setAgentState(t, tb.b, peer, "bravo", "idle", "")
+	tb.clock.Advance(prevNameRetention)
+	waitForReg(t, "the previous name to expire", func() bool {
+		snap, ok := tb.b.lookupAgent(peer.id)
+		return ok && snap.PrevName == ""
+	})
 	resp = mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 	if got := listEntryByAddress(t, resp, "bravo@hostA").GetPreviousName(); got != "" {
 		t.Fatalf("previous_name = %q, want empty after expiration", got)
@@ -471,9 +483,9 @@ func TestListAgentsPrevName(t *testing.T) {
 // alone and combined.
 func TestListAgentsFilters(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
-	api := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "api-worker"}))
-	other := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "other"}))
+	self := registerAgentAs(t, tb, nil, "caller").id
+	api := registerAgentAs(t, tb, nil, "api-worker").id
+	other := registerAgentAs(t, tb, nil, "other").id
 	joinListTopics(t, tb, self, "t1", "t2")
 	joinListTopics(t, tb, api, "t1", "t2")
 	joinListTopics(t, tb, other, "t2")
@@ -535,9 +547,9 @@ func TestListAgentsFilters(t *testing.T) {
 // address and the ref is kept.
 func TestListAgentsLongName(t *testing.T) {
 	tb := newTestBroker(t)
-	self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+	self := registerAgentAs(t, tb, nil, "caller").id
 	long := strings.Repeat("a", 70)
-	longID := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: long}))
+	longID := registerAgentAs(t, tb, nil, long).id
 	joinListTopics(t, tb, self, "t1")
 	joinListTopics(t, tb, longID, "t1")
 
@@ -571,13 +583,13 @@ func TestListAgentsLongName(t *testing.T) {
 // carries the full twelve-character ref and can be used to send to that agent.
 func TestListAgentsLongNameAddressCarriesFullRef(t *testing.T) {
 	tb := newTestBroker(t)
-	caller := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+	caller := registerAgentAs(t, tb, nil, "caller")
 	longName := strings.Repeat("x", 70)
-	longID := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: longName}))
-	joinListTopics(t, tb, caller, "t1")
-	joinListTopics(t, tb, longID, "t1")
+	longAgent := registerAgentAs(t, tb, nil, longName)
+	joinListTopics(t, tb, caller.id, "t1")
+	joinListTopics(t, tb, longAgent.id, "t1")
 
-	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(caller)})
+	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(caller.id)})
 	if len(resp.GetAgents()) != 1 {
 		t.Fatalf("agents = %v, want one entry", listAddresses(resp))
 	}
@@ -596,26 +608,20 @@ func TestListAgentsLongNameAddressCarriesFullRef(t *testing.T) {
 		t.Fatalf("address %q name = %q, want a prefix of the long name", address, name)
 	}
 
-	agents := newCrossAccountAgents()
-	inbox := newRecordingInbox()
-	agents.refresh(tb.b, map[string]*recordingInbox{string(longID): inbox})
-	topics := &deliveryTopics{
-		local: map[string][]string{
-			string(caller): {"t1"},
-			string(longID): {"t1"},
-		},
-		remote: make(map[peerID][]deliveryRemoteEntry),
-	}
-	d := newCollisionDelivery(agents, topics, &syncBuffer{})
-	if err := d.Send(context.Background(), agents.views[string(caller)], address, "hello"); err != nil {
+	attachTestDelivery(t, tb, adapterSettings())
+	errs := startSend(t, tb, string(caller.id), address, "hello")
+	delivery := longAgent.waitDelivery(eventTimeout)
+	if err := <-errs; err != nil {
 		t.Fatalf("Send to the listed truncated address: %v", err)
 	}
-	calls := inbox.Calls()
-	if len(calls) != 1 {
-		t.Fatalf("the long-named Agent received %d messages, want 1", len(calls))
+	if got := len(longAgent.deliveries()); got != 1 {
+		t.Fatalf("the long-named Agent received %d messages, want 1", got)
 	}
-	if calls[0].Sig != "caller@hostA" {
-		t.Fatalf("signature = %q, want caller@hostA", calls[0].Sig)
+	if got := delivery.GetSender(); got != "caller@hostA" {
+		t.Fatalf("signature = %q, want caller@hostA", got)
+	}
+	if got := delivery.GetText(); got != "hello" {
+		t.Fatalf("text = %q, want hello", got)
 	}
 }
 
@@ -634,7 +640,7 @@ func TestListAgentsNotRegistered(t *testing.T) {
 
 	t.Run("caller revoked during reread", func(t *testing.T) {
 		tb := newTestBroker(t)
-		self := registerListAgent(t, tb, fakesession.New(t, fakesession.Options{Name: "caller"}))
+		self := registerAgentAs(t, tb, nil, "caller").id
 
 		setRefreshOne(tb.b, func(a *agent) {
 			if a.id != self {

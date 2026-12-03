@@ -10,8 +10,8 @@ import (
 
 func statusAccessAgents(t *testing.T, tb *testBroker) (mine, other AgentID) {
 	t.Helper()
-	mine, _ = statusRegisterAgent(t, tb, "mine")
-	other, _ = statusRegisterAgent(t, tb, "other")
+	mine = registerAgentAs(t, tb, nil, "mine").id
+	other = registerAgentAs(t, tb, nil, "other").id
 
 	tb.b.mu.Lock()
 	tb.b.agents[mine].caller.UID = 1000
@@ -60,7 +60,7 @@ func TestStatusWithoutReadAccess(t *testing.T) {
 // the peer list stays visible.
 func TestStatusWithoutCallerIdentity(t *testing.T) {
 	tb := newTestBroker(t)
-	root, _ := statusRegisterAgent(t, tb, "root")
+	root := registerAgentAs(t, tb, nil, "root").id
 
 	tb.b.mu.Lock()
 	tb.b.agents[root].caller.UID = 0

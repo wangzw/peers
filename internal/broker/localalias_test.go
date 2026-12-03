@@ -3,22 +3,11 @@ package broker
 import (
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
-
-func localAliasNextChanged(t *testing.T, rs *regStream, d time.Duration) *localpb.AgentChangedEvent {
-	t.Helper()
-	resp := rs.next(d)
-	changed := resp.GetAgentChanged()
-	if changed == nil {
-		t.Fatalf("registration event = %v, want agent_changed", resp)
-	}
-	return changed
-}
 
 func setLocalAlias(t *testing.T, tb *testBroker, alias string) {
 	t.Helper()
@@ -29,24 +18,18 @@ func setLocalAlias(t *testing.T, tb *testBroker, alias string) {
 // registration stream once and leaves the topic table alone.
 func TestLocalAliasChangedPushesNewAddress(t *testing.T) {
 	tb := newTestBroker(t)
-	sessionA := fakesession.New(t, fakesession.Options{Name: "a"})
-	sessionB := fakesession.New(t, fakesession.Options{Name: "b"})
-
-	a1 := startRegistration(t, tb, sessionA)
-	a1.complete(eventTimeout)
-	a2 := startRegistrationAt(t, tb.newClient(t), sessionA.ConfigDir(), sessionA.SocketPath())
-	a2.complete(eventTimeout)
-	b1 := startRegistration(t, tb, sessionB)
-	b1.complete(eventTimeout)
+	a1 := registerAgentAs(t, tb, nil, "a", withStableID("room-a"))
+	a2 := registerAgentAs(t, tb, nil, "a", withStableID("room-a"))
+	b1 := registerAgentAs(t, tb, nil, "b", withStableID("room-b"))
 
 	topicsBefore := len(tb.topics.AgentChangedCalls())
 
 	setLocalAlias(t, tb, "hostZ")
 	tb.b.localAliasChanged()
 
-	agentA := string(mustAgentID(t, sessionA.SocketPath()))
-	for _, rs := range []*regStream{a1, a2} {
-		changed := localAliasNextChanged(t, rs, eventTimeout)
+	agentA := string(a1.id)
+	for _, adapter := range []*testAdapter{a1, a2} {
+		changed := adapter.changed(eventTimeout)
 		if changed.GetAgentId() != agentA {
 			t.Fatalf("agent_id = %q, want %q", changed.GetAgentId(), agentA)
 		}
@@ -54,19 +37,19 @@ func TestLocalAliasChangedPushesNewAddress(t *testing.T) {
 			t.Fatalf("agent_address = %q, want %q", changed.GetAgentAddress(), "a@hostZ")
 		}
 	}
-	changed := localAliasNextChanged(t, b1, eventTimeout)
+	changed := b1.changed(eventTimeout)
 	if changed.GetAgentAddress() != "b@hostZ" {
 		t.Fatalf("agent_address = %q, want %q", changed.GetAgentAddress(), "b@hostZ")
 	}
 
 	setLocalAlias(t, tb, "hostY")
 	tb.b.localAliasChanged()
-	for _, rs := range []*regStream{a1, a2} {
-		if got := localAliasNextChanged(t, rs, eventTimeout).GetAgentAddress(); got != "a@hostY" {
+	for _, adapter := range []*testAdapter{a1, a2} {
+		if got := adapter.changed(eventTimeout).GetAgentAddress(); got != "a@hostY" {
 			t.Fatalf("agent_address after the barrier change = %q, want %q", got, "a@hostY")
 		}
 	}
-	if got := localAliasNextChanged(t, b1, eventTimeout).GetAgentAddress(); got != "b@hostY" {
+	if got := b1.changed(eventTimeout).GetAgentAddress(); got != "b@hostY" {
 		t.Fatalf("agent_address after the barrier change = %q, want %q", got, "b@hostY")
 	}
 
@@ -101,22 +84,19 @@ func TestLocalAliasChangedSkipsWaiting(t *testing.T) {
 // announced address, so a later recompute does not push it again.
 func TestLocalAliasChangedUpdatesLastAddress(t *testing.T) {
 	tb := newTestBroker(t)
-	first := fakesession.New(t, fakesession.Options{Name: "a"})
-	rs := startRegistration(t, tb, first)
-	rs.complete(eventTimeout)
+	first := registerAgentAs(t, tb, nil, "a", withStableID("room-a"))
 
 	setLocalAlias(t, tb, "hostZ")
 	tb.b.localAliasChanged()
-	if changed := localAliasNextChanged(t, rs, eventTimeout); changed.GetAgentAddress() != "a@hostZ" {
+	if changed := first.changed(eventTimeout); changed.GetAgentAddress() != "a@hostZ" {
 		t.Fatalf("agent_address = %q, want a@hostZ", changed.GetAgentAddress())
 	}
 
-	second := fakesession.New(t, fakesession.Options{Name: "b"})
-	startRegistration(t, tb, second).complete(eventTimeout)
+	registerAgentAs(t, tb, nil, "b", withStableID("room-b"))
 
 	setLocalAlias(t, tb, "hostY")
 	tb.b.localAliasChanged()
-	if changed := localAliasNextChanged(t, rs, eventTimeout); changed.GetAgentAddress() != "a@hostY" {
+	if changed := first.changed(eventTimeout); changed.GetAgentAddress() != "a@hostY" {
 		t.Fatalf("agent_address = %q, want a@hostY", changed.GetAgentAddress())
 	}
 }
@@ -125,17 +105,27 @@ func TestLocalAliasChangedUpdatesLastAddress(t *testing.T) {
 // current previous name and status alongside the new address.
 func TestLocalAliasChangedKeepsPrevName(t *testing.T) {
 	tb := newTestBroker(t)
-	session := fakesession.New(t, fakesession.Options{Name: "a"})
-	rs := startRegistration(t, tb, session)
-	rs.complete(eventTimeout)
+	adapter := registerAgentAs(t, tb, nil, "old", withStableID("room-a"))
+	adapter.rename("a")
+	waitForReg(t, "the rename to reach the table", func() bool {
+		snap, ok := tb.b.lookupAgent(adapter.id)
+		return ok && snap.Name == "a" && snap.PrevName == "old"
+	})
+	// The rename pushes an agent_changed event; consume it before the alias push.
+	adapter.changed(eventTimeout)
 
-	id := mustAgentID(t, session.SocketPath())
-	setAgentState(t, tb.b, id, "a", "busy", "old")
+	adapter.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	waitForReg(t, "the status to reach the table", func() bool {
+		tb.b.mu.Lock()
+		defer tb.b.mu.Unlock()
+		a, ok := tb.b.agents[adapter.id]
+		return ok && a.status == "busy"
+	})
 
 	setLocalAlias(t, tb, "hostZ")
 	tb.b.localAliasChanged()
 
-	changed := localAliasNextChanged(t, rs, eventTimeout)
+	changed := adapter.changed(eventTimeout)
 	if changed.GetAgentAddress() != "a@hostZ" {
 		t.Fatalf("agent_address = %q, want %q", changed.GetAgentAddress(), "a@hostZ")
 	}

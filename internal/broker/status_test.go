@@ -40,12 +40,12 @@ func statusCurrentUsername(t *testing.T) string {
 // account and topics.
 func TestStatusListsAgentsAndTopics(t *testing.T) {
 	tb := newTestBroker(t)
-	alphaID, _ := statusRegisterAgent(t, tb, "alpha")
-	betaID, _ := statusRegisterAgent(t, tb, "beta")
-	if err := tb.topics.Join(alphaID, "t1"); err != nil {
+	alpha := registerAgentAs(t, tb, nil, "alpha", withStatus(localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED))
+	beta := registerAgentAs(t, tb, nil, "beta", withStatus(localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED))
+	if err := tb.topics.Join(alpha.id, "t1"); err != nil {
 		t.Fatalf("Join(alpha, t1): %v", err)
 	}
-	if err := tb.topics.Join(betaID, "t2"); err != nil {
+	if err := tb.topics.Join(beta.id, "t2"); err != nil {
 		t.Fatalf("Join(beta, t2): %v", err)
 	}
 
@@ -104,11 +104,11 @@ func TestStatusIncludesPeers(t *testing.T) {
 // before the permission interceptor decides.
 func TestStatusListsAllAgents(t *testing.T) {
 	tb := newTestBroker(t)
-	mineID, _ := statusRegisterAgent(t, tb, "mine")
-	otherID, _ := statusRegisterAgent(t, tb, "other")
+	mine := registerAgentAs(t, tb, nil, "mine")
+	other := registerAgentAs(t, tb, nil, "other")
 
 	tb.b.mu.Lock()
-	tb.b.agents[otherID].caller.UID = 4242
+	tb.b.agents[other.id].caller.UID = 4242
 	tb.b.mu.Unlock()
 
 	resp, err := tb.client.Status(context.Background(), &localpb.StatusRequest{})
@@ -122,8 +122,8 @@ func TestStatusListsAllAgents(t *testing.T) {
 	for _, entry := range resp.Agents {
 		seen[entry.AgentId] = true
 	}
-	if !seen[string(mineID)] || !seen[string(otherID)] {
-		t.Fatalf("Status agents = %v, want IDs %s and %s", resp.Agents, mineID, otherID)
+	if !seen[string(mine.id)] || !seen[string(other.id)] {
+		t.Fatalf("Status agents = %v, want IDs %s and %s", resp.Agents, mine.id, other.id)
 	}
 }
 
