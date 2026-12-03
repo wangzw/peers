@@ -2,18 +2,53 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
 // RelayHooks supplies the relay module's paths, templates, certificate check,
 // listen address and status reader.
 type RelayHooks struct {
-	Paths            func(euid int) RelayPaths               // the relay files of an account
-	ConfigTemplate   func() []byte                           // the relay configuration template
-	UsersTemplate    func() []byte                           // the relay users and keys template
-	CertificateNamed func(configFile string) (bool, error)   // whether the configuration names a certificate and key
-	Listen           func(configFile string) (string, error) // the effective relay.listen, ":17444" when unset
-	ReadStatus       func(statusFile string) (RelayStatus, error) // reads a relay status record
+	Paths            func(euid int) RelayPaths                    // the relay files of an account
+	ConfigTemplate   func() []byte                                // the relay configuration template
+	UsersTemplate    func() []byte                                // the relay users and keys template
+	CertificateNamed func(configFile string) (bool, error)        // whether the configuration names a certificate and key
+	Listen           func(configFile string) (string, error)      // the effective relay.listen, ":17444" when unset
+	ReadStatus       func(statusFile string) (RelayStatus, error) // reads a relay status record; a missing record returns an error satisfying errors.Is(err, fs.ErrNotExist)
+}
+
+// relayStatusHooksError names the first relay hook a status read needs and does
+// not have.
+func (h RelayHooks) relayStatusHooksError() error {
+	switch {
+	case h.Paths == nil:
+		return errors.New("the Paths relay hook is not set")
+	case h.ReadStatus == nil:
+		return errors.New("the ReadStatus relay hook is not set")
+	}
+	return nil
+}
+
+// installHooksError names the first relay hook an installation needs and does
+// not have.
+func (h RelayHooks) installHooksError() error {
+	hooks := []struct {
+		name string
+		set  bool
+	}{
+		{"Paths", h.Paths != nil},
+		{"ConfigTemplate", h.ConfigTemplate != nil},
+		{"UsersTemplate", h.UsersTemplate != nil},
+		{"CertificateNamed", h.CertificateNamed != nil},
+		{"Listen", h.Listen != nil},
+		{"ReadStatus", h.ReadStatus != nil},
+	}
+	for _, hook := range hooks {
+		if !hook.set {
+			return fmt.Errorf("the %s relay hook is not set", hook.name)
+		}
+	}
+	return nil
 }
 
 // RelayPaths is the relay's configuration, users and keys, data, lock and
@@ -63,7 +98,46 @@ type RelayView struct {
 }
 
 // DescribeRelay reports the relay service and its status record at opts' level.
-// It is not implemented and returns an error without reading anything.
+// A missing relay service at the user level whose system level has one returns
+// a *NotInstalledError; no relay service at all returns RelayNotInstalled.
 func DescribeRelay(opts Options) (RelayView, error) {
-	return RelayView{}, errors.New("cannot describe the relay service: not implemented")
+	installed, err := Installed(opts)
+	if err != nil {
+		return RelayView{}, fmt.Errorf("cannot show the relay service status: %w", err)
+	}
+	if !installed {
+		if opts.Level == LevelUser {
+			systemOpts := opts
+			systemOpts.Level = LevelSystem
+			if installed, err := Installed(systemOpts); err == nil && installed {
+				return RelayView{}, &NotInstalledError{Command: "status", Kind: KindRelay, Level: LevelUser, AtSystemLevel: true}
+			}
+		}
+		return RelayView{Condition: RelayNotInstalled}, nil
+	}
+
+	domain := "system"
+	if opts.Level != LevelSystem {
+		domain = serviceDomain(false, opts.UID)
+	}
+	pid, running, err := relayServiceMainPID(opts, domain)
+	if err != nil {
+		return RelayView{}, fmt.Errorf("cannot show the relay service status: %w", err)
+	}
+	if !running {
+		return RelayView{Condition: RelayNotRunning}, nil
+	}
+
+	if hookErr := opts.Relay.relayStatusHooksError(); hookErr != nil {
+		return RelayView{}, fmt.Errorf("cannot show the relay service status: %w", hookErr)
+	}
+	view := RelayView{Condition: RelayStarting, PID: pid}
+	record, _, err := readRelayStatus(opts)
+	if err != nil || !relayRecordDescribes(record, pid) {
+		return view, nil
+	}
+	view.Condition = RelayRunning
+	view.Record = record
+	view.Stale = record.UpdatedAt.Before(nowOf(opts).Add(-relayStaleAfter))
+	return view, nil
 }

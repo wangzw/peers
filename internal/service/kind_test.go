@@ -1,7 +1,6 @@
 package service
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -73,16 +72,5 @@ func TestNotInstalledErrorRelayText(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-// TestDescribeRelayNotImplemented checks that DescribeRelay reports the missing implementation.
-func TestDescribeRelayNotImplemented(t *testing.T) {
-	view, err := DescribeRelay(Options{Kind: KindRelay})
-	if err == nil {
-		t.Fatalf("DescribeRelay returned %+v and no error, want an error", view)
-	}
-	if !strings.Contains(err.Error(), "not implemented") {
-		t.Errorf("DescribeRelay error = %q, want it to say not implemented", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 )
 
 // ReadyState reports whether a service answers as ready and, for a degraded
@@ -46,9 +47,23 @@ func BrokerReady(opts Options, status func(socketPath string) (DegradedState, bo
 }
 
 // RelayReady returns the relay's readiness probe: the relay's status record
-// names mainPID and that process is alive. The probe is not implemented yet.
+// names mainPID and that process is alive. A missing record means nothing
+// answered yet; any other read failure is returned as an error.
 func RelayReady(opts Options) func(ctx context.Context, mainPID int) (ReadyState, error) {
-	return func(_ context.Context, _ int) (ReadyState, error) {
-		return ReadyState{}, errors.New("RelayReady is not implemented")
+	return func(_ context.Context, mainPID int) (ReadyState, error) {
+		if err := opts.Relay.relayStatusHooksError(); err != nil {
+			return ReadyState{}, fmt.Errorf("cannot read the relay status record: %w", err)
+		}
+		record, path, err := readRelayStatus(opts)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return ReadyState{}, nil
+			}
+			return ReadyState{}, fmt.Errorf("cannot read the relay status record %s: %w", path, err)
+		}
+		if !relayRecordDescribes(record, mainPID) {
+			return ReadyState{}, nil
+		}
+		return ReadyState{Ready: true}, nil
 	}
 }

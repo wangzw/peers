@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -126,22 +127,6 @@ func TestBrokerReady(t *testing.T) {
 				t.Errorf("status calls = %d, want %d", statusCalls, tc.wantStatusCalls)
 			}
 		})
-	}
-}
-
-// TestRelayReadyIsNotImplemented checks that the declared relay probe reports
-// that it has no body yet.
-func TestRelayReadyIsNotImplemented(t *testing.T) {
-	ready := RelayReady(baseOptions(t))
-	if ready == nil {
-		t.Fatal("RelayReady = nil")
-	}
-	state, err := ready(context.Background(), 4242)
-	if err == nil || !strings.Contains(err.Error(), "not implemented") {
-		t.Fatalf("RelayReady = %+v, %v, want the not-implemented error", state, err)
-	}
-	if state != (ReadyState{}) {
-		t.Errorf("state = %+v, want the zero value", state)
 	}
 }
 
@@ -334,6 +319,34 @@ func TestWaitReadyDefaultBound(t *testing.T) {
 	}
 	if left < readyBound-time.Second || left > readyBound {
 		t.Errorf("Ready context deadline is %v away, want about %v", left, readyBound)
+	}
+}
+
+// TestRelayReadyNilHooks checks that a missing relay hook is an error naming the
+// hook, not a panic.
+func TestRelayReadyNilHooks(t *testing.T) {
+	cases := []struct {
+		name  string
+		hooks RelayHooks
+		want  string
+	}{
+		{name: "no hooks", want: "Paths"},
+		{name: "no status reader", hooks: RelayHooks{Paths: relayPathsForTest}, want: "ReadStatus"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			opts.Kind = KindRelay
+			opts.Relay = tc.hooks
+
+			state, err := RelayReady(opts)(context.Background(), os.Getpid())
+			if err == nil {
+				t.Fatalf("RelayReady = %+v, nil, want an error naming the %s hook", state, tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to name the %s hook", err, tc.want)
+			}
+		})
 	}
 }
 
