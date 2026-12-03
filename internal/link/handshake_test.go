@@ -845,7 +845,8 @@ func TestDialerHelloHasNoAddressesAndObservesBeforeReturn(t *testing.T) {
 
 	want := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.7:17443"},
-		{Kind: "relay", Addr: "relay.example:17443"},
+		{Kind: "future", Addr: "x"},
+		{Kind: config.AdvertisedKindRelay, Addr: relayTestAddr},
 	}
 	hsSend(t, p, encodeHello(linkpb.ProtocolVersion, "acceptor", hsNonce(10), want))
 

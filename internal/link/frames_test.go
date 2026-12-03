@@ -9,7 +9,14 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link/linkpb"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
+
+// relayTestID is a valid rendezvous id for building relay addresses in tests.
+const relayTestID = "pqrpzczc2krd3gh73cck5dq0gn0vhrbb"
+
+// relayTestAddr is a valid relay address that tests hand to link.
+var relayTestAddr = relayaddr.Format("relay.example:17443", relayTestID)
 
 // TestHelloRoundTrip checks that Hello encodes and decodes with its version,
 // alias, nonce and addresses.
@@ -17,7 +24,7 @@ func TestHelloRoundTrip(t *testing.T) {
 	nonce := bytes.Repeat([]byte{0xab}, nonceSize)
 	addrs := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.1:17443"},
-		{Kind: "relay", Addr: "relay.example:17443"},
+		{Kind: config.AdvertisedKindRelay, Addr: relayTestAddr},
 	}
 
 	f := encodeHello(7, "alice", nonce, addrs)
@@ -106,7 +113,8 @@ func TestDecodeIgnoresUnknownFields(t *testing.T) {
 func TestAddrsFromPBKeepsUnknownKinds(t *testing.T) {
 	in := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "a"},
-		{Kind: "relay", Addr: "x"},
+		{Kind: "future", Addr: "x"},
+		{Kind: config.AdvertisedKindRelay, Addr: relayTestAddr},
 		{Kind: config.AdvertisedKindDirect, Addr: "b"},
 	}
 	got := addrsFromPB(addrsToPB(in))

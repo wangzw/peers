@@ -705,7 +705,8 @@ func TestSendDoesNotBlockUnderTopicLock(t *testing.T) {
 func TestPeerInfoObservedByRole(t *testing.T) {
 	addrs := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "x"},
-		{Kind: "relay", Addr: "y"},
+		{Kind: "future", Addr: "y"},
+		{Kind: config.AdvertisedKindRelay, Addr: relayTestAddr},
 	}
 
 	t.Run("dialer", func(t *testing.T) {
