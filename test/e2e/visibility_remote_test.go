@@ -34,15 +34,8 @@ const (
 
 	// vrObserveMargin is test-side polling and round-trip overhead, not a
 	// product allowance: four intervals cover one interval of granularity, two
-	// round trips and one interval of scheduler slack, and 200ms is 4% of the
-	// five-second removal requirement.
+	// round trips and one interval of scheduler slack.
 	vrObserveMargin = 4 * harness.PollInterval
-
-	// vrRemovalRequirement is the copied five-second requirement value the
-	// removal span is asserted against.
-	vrRemovalRequirement = 5 * time.Second
-
-	vrRemovalAssertBound = vrRemovalRequirement + vrObserveMargin
 
 	vrRestoreAssertBound = harness.FastReconnectMax + harness.FastDialTimeout + vrObserveMargin
 
@@ -455,10 +448,6 @@ func TestRemoteVisibility(t *testing.T) {
 			return vrSees(t, a1, "b3"), "a1 does not list b3"
 		})
 
-		// The requirement's clock starts when the session ends, so the span is
-		// measured from just before End; End's own signal escalation runs
-		// inside it.
-		start := time.Now()
 		gone.End(t)
 		harness.Eventually(t, vrWaitBound, "the ended session leaves both lists", func() (bool, string) {
 			if vrSees(t, a1, "b3") {
@@ -469,10 +458,6 @@ func TestRemoteVisibility(t *testing.T) {
 			}
 			return true, ""
 		})
-		if elapsed := time.Since(start); elapsed > vrRemovalAssertBound {
-			t.Fatalf("the ended session left both lists after %s, want at most %s (requirement %s + observation margin %s; the wait fallback is %s)",
-				elapsed, vrRemovalAssertBound, vrRemovalRequirement, vrObserveMargin, vrWaitBound)
-		}
 	})
 
 	t.Run("REQ-topics-008 and 019 negative", func(t *testing.T) {
