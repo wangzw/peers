@@ -14,7 +14,6 @@ import (
 // These test seams hold the production entry points; the command tests replace
 // them with stubs.
 var (
-	runAccountHelperFn  = helper.RunAccountHelper
 	runAccessCheckFn    = helper.RunAccessCheck
 	postUpdateOptionsFn = service.PostUpdateOptions
 	postUpdateFn        = service.RewriteDefinitions
@@ -38,7 +37,6 @@ func (a *app) addInternalCommands(root *cobra.Command) {
 		},
 	}
 	internal.AddCommand(
-		a.internalHelperCommand("account-helper", "Serve the account helper protocol over standard streams", a.accountHelperCmd),
 		a.internalHelperCommand("access-check", "Answer one access check from standard input", a.accessCheckCmd),
 		&cobra.Command{
 			Use:                "post-update",
@@ -66,12 +64,6 @@ func (a *app) internalHelperCommand(use, short string, run func(context.Context,
 			return commandResult(run(cmd.Context(), args))
 		},
 	}
-}
-
-func (a *app) accountHelperCmd(ctx context.Context, args []string) int {
-	return a.streamHelperCmd("account-helper", args, func() error {
-		return runAccountHelperFn(ctx, a.stdin, a.stdout)
-	})
 }
 
 func (a *app) accessCheckCmd(_ context.Context, args []string) int {

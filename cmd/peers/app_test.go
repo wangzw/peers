@@ -337,6 +337,10 @@ func TestUnknownInternalCommandIsHidden(t *testing.T) {
 			args: []string{"internal", "nope"},
 			want: usageDiagnostic("peers internal", `unknown command "nope"`),
 		},
+		{
+			args: []string{"internal", "account-helper"},
+			want: usageDiagnostic("peers internal", `unknown command "account-helper"`),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {

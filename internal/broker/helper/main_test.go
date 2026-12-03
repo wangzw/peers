@@ -2,7 +2,6 @@ package helper
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"testing"
@@ -17,7 +16,7 @@ func TestMain(m *testing.M) {
 		os.Exit(runHelperRole(role, extra))
 	}
 	switch role := os.Getenv("PEERS_TEST_HELPER_ROLE"); role {
-	case "account-helper", "access-check":
+	case "access-check":
 		os.Exit(runHelperRole(role, nil))
 	case "":
 		os.Exit(m.Run())
@@ -34,7 +33,7 @@ func helperRoleFromArgs(args []string) (role string, extra []string, ok bool) {
 		return "", nil, false
 	}
 	switch args[2] {
-	case "account-helper", "access-check":
+	case "access-check":
 		return args[2], args[3:], true
 	}
 	return "", nil, false
@@ -42,16 +41,6 @@ func helperRoleFromArgs(args []string) (role string, extra []string, ok bool) {
 
 func runHelperRole(role string, extra []string) int {
 	switch role {
-	case "account-helper":
-		for _, arg := range extra {
-			if arg == "stderr-marker" {
-				fmt.Fprintln(os.Stderr, "helper stderr marker")
-			}
-		}
-		if err := RunAccountHelper(context.Background(), os.Stdin, os.Stdout); err != nil {
-			return 1
-		}
-		return 0
 	case "access-check":
 		if err := RunAccessCheck(os.Stdin, os.Stdout); err != nil {
 			return 1

@@ -3,7 +3,6 @@
 package helper
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -14,45 +13,6 @@ import (
 	"strconv"
 	"testing"
 )
-
-// TestRootHelperReportsTargetIdentity checks that the helper reports the target
-// account's uid, gid and groups, and skips without root.
-func TestRootHelperReportsTargetIdentity(t *testing.T) {
-	requireRoot(t)
-	acct := accountByName(t, "nobody")
-	exe := rootTestExecutable(t)
-
-	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	proc, err := startHelperProcess(exe, acct, log, nil)
-	if err != nil {
-		t.Fatalf("startHelperProcess as %s: %v", acct.Name, err)
-	}
-	client := NewClient(proc.Stdout, proc.Stdin)
-	ctx := testContext(t)
-	ready, err := client.WaitReady(ctx)
-	if err != nil {
-		_ = proc.Kill()
-		_ = proc.Wait()
-		t.Fatalf("WaitReady: %v", err)
-	}
-	defer func() {
-		_ = client.Close()
-		_ = proc.Wait()
-	}()
-
-	if got := ready.GetUid(); got != acct.UID {
-		t.Errorf("helper getuid = %d, want %d (%s)", got, acct.UID, acct.Name)
-	}
-	if got := ready.GetGid(); got != acct.GID {
-		t.Errorf("helper getgid = %d, want %d (%s primary group)", got, acct.GID, acct.Name)
-	}
-	gotGroups := slices.Clone(ready.GetGroups())
-	slices.Sort(gotGroups)
-	if !slices.Equal(gotGroups, acct.Groups) {
-		t.Errorf("helper groups = %v, want %v", gotGroups, acct.Groups)
-	}
-}
 
 // TestRootAccessCheckUsesTargetCredentials checks group and other permission
 // decisions made as the target account, and skips without root.

@@ -77,14 +77,6 @@ func TestSystemAccountsFromExtrausers(t *testing.T) {
 
 	session := syscontainer.NewSession(t, adAccount, "dsuser")
 	adWaitRegistered(t, session)
-	syscontainer.WaitFor(t, "the account helper of "+adAccount, func() bool {
-		for _, proc := range syscontainer.Pids("internal", "account-helper") {
-			if proc.UID == adUID {
-				return true
-			}
-		}
-		return false
-	})
 
 	text, isError := session.Call(t, "get_config", map[string]any{})
 	if !isError {

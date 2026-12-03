@@ -572,6 +572,21 @@ func (s *accessSlots) evictOldestIdleLocked() {
 	}
 }
 
+// Process is one started access-check child.
+type Process struct {
+	// Stdin is the child's standard input.
+	Stdin io.WriteCloser
+	// Stdout is the child's standard output.
+	Stdout io.Reader
+	// Wait reaps the child.
+	Wait func() error
+	// Kill terminates the child.
+	Kill func() error
+}
+
+// helperPipe is a variable so tests can make pipe creation fail.
+var helperPipe = os.Pipe
+
 func accessCheckStart(exe string) func(context.Context, Account) (*Process, error) {
 	return func(_ context.Context, acct Account) (*Process, error) {
 		cmd := accessCheckCommand(exe, acct)

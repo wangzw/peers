@@ -1,3 +1,3 @@
-// Package helper implements both ends of the system Broker's account helper
-// and access-check processes, and the pool that supervises the helpers.
+// Package helper implements the system Broker's access-check process and the
+// checker that runs it.
 package helper

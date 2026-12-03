@@ -78,6 +78,12 @@ func TestCheckEdge(t *testing.T) {
 			from: project("internal/broker"), to: project("internal/broker/deliverpb"),
 		},
 		{
+			name:    "broker may not import inbox",
+			from:    project("internal/broker"),
+			to:      project("internal/inbox"),
+			wantErr: true,
+		},
+		{
 			name: "cmd may import service",
 			from: project("cmd/peers"), to: project("internal/service"),
 		},

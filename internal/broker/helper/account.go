@@ -75,9 +75,7 @@ func parseID(s string) (uint32, error) {
 }
 
 // lookupIdentityEnv reads the uid and gid from the named variables. An absent
-// uid variable means the child already runs as the account; each hidden
-// subcommand uses its own pair, so one cannot accept an identity meant for the
-// other.
+// uid variable means the child already runs as the account.
 func lookupIdentityEnv(uidEnv, gidEnv string) (uid, gid uint32, present bool, err error) {
 	uidValue, ok := os.LookupEnv(uidEnv)
 	if !ok {
@@ -97,15 +95,6 @@ func lookupIdentityEnv(uidEnv, gidEnv string) (uid, gid uint32, present bool, er
 		return 0, 0, true, fmt.Errorf("account gid %q: %w", gidValue, err)
 	}
 	return uid, gid, true, nil
-}
-
-func accountCommand(exe string, args []string, acct Account) *exec.Cmd {
-	cmd := commandFor(exe, args, acct)
-	cmd.Stderr = os.Stderr
-	if acct.UID != uint32(os.Geteuid()) {
-		accountChildIdentity(cmd, acct)
-	}
-	return cmd
 }
 
 // accessCheckCommand runs the access-check subcommand as root with the account

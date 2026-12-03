@@ -308,7 +308,6 @@ func TestLevelFromAccount(t *testing.T) {
 			for _, flag := range []string{"--system", "--user"} {
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 1, "internal", "post-update", flag)
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", flag)
-				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", "account-helper", flag)
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", "access-check", flag)
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "help", flag)
 			}
