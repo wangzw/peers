@@ -102,6 +102,15 @@ func positiveDuration() func(Value) error {
 	}
 }
 
+func nonNegativeDuration() func(Value) error {
+	return func(v Value) error {
+		if v.Duration < 0 {
+			return errors.New("must be greater than or equal to 0")
+		}
+		return nil
+	}
+}
+
 var logLevels = map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
 
 var keyTable = map[string]*keySpec{
@@ -259,6 +268,11 @@ var keyTable = map[string]*keySpec{
 		Name: "link.dial_timeout", Kind: keyDuration,
 		Doc:     "Connection time limit for each address during dialing. A call made from a Claude Code session is also bounded by the fixed limit of the tool that makes it, 30 seconds for connect_broker, so any part of this value above that limit does not apply to calls made from a session; the terminal command peers broker connect has no limit of its own and uses this value in full.",
 		Default: durationValue(5 * time.Second), Validate: positiveDuration(),
+	},
+	"link.direct_probe_interval": {
+		Name: "link.direct_probe_interval", Kind: keyDuration,
+		Doc:     "Interval at which the dialer of a relayed link tries the peer's direct addresses; 0 turns the probe off, and a negative value is invalid.",
+		Default: durationValue(5 * time.Minute), Validate: nonNegativeDuration(),
 	},
 	"link.reconnect_min": {
 		Name: "link.reconnect_min", Kind: keyDuration,
@@ -515,6 +529,15 @@ func parseNode(spec *keySpec, n *yaml.Node, fromSetConfig bool) (Value, error) {
 		}
 		return intValue(i), nil
 	case keyDuration:
+		// YAML types an unquoted 0 as an integer, so a duration key accepts that
+		// one integer spelling as the zero duration.
+		if n.Kind == yaml.ScalarNode && n.Tag == "!!int" {
+			var i int64
+			if err := n.Decode(&i); err == nil && i == 0 {
+				return durationValue(0), nil
+			}
+			return Value{}, wrapInvalid(spec.Name, "must be a YAML string holding a duration")
+		}
 		if n.Kind != yaml.ScalarNode || n.Tag != "!!str" {
 			return Value{}, wrapInvalid(spec.Name, "must be a YAML string holding a duration")
 		}

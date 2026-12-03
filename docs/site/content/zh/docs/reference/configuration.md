@@ -70,6 +70,7 @@ pairing:
 | `link.reconnect_max` | 时长 | `1m` | 重建链路的最大退避间隔。 | 可以 |
 | `link.keepalive_interval` | 时长 | `15s` | 保活探测的间隔。小于 10 秒的间隔会提高到 10 秒。 | 可以 |
 | `link.keepalive_timeout` | 时长 | `10s` | 保活探测的应答期限。 | 可以 |
+| `link.direct_probe_interval` | 时长 | `5m` | 中继链路的拨号方尝试对端直连地址的间隔。`0` 关闭直连探测；负值不合法。 | 可以 |
 | `log.level` | 字符串 | `info` | 运行日志级别：`debug`、`info`、`warn` 或 `error`。 | 可以 |
 | `update.check` | 布尔 | `true` | Broker 是否周期检查 GitHub 上是否有更新的正式发布版本。为 `false` 时不发出检查请求。 | 可以 |
 | `update.check_interval` | 时长 | `24h` | Broker 检查新版本的间隔。下限为 `1h`。 | 可以 |
@@ -80,7 +81,7 @@ pairing:
 
 ## 类型与约束
 
-- 时长写成 Go 时长语法，例如 `10m`、`500ms`、`1s` 或 `1h30m`。时长必须大于零。
+- 时长写成 Go 时长语法，例如 `10m`、`500ms`、`1s` 或 `1h30m`。时长必须大于零，`link.direct_probe_interval` 例外，可以取 `0` 关闭直连探测。
 - 整数必须大于零，`send.link_retries` 和 `send.inbox_retries` 例外，可以取 `0`。
 - `link.reconnect_max` 不得小于 `link.reconnect_min`；`link.keepalive_timeout` 必须小于 `link.keepalive_interval`。修改其中一对里的一个键时，会与另一个一起校验。
 - `broker.listen` 写作 `host:port`、`:port` 或 `[v6]:port`，端口为 1 至 65535。修改为另一个值时，系统会先探测该地址，无法绑定的地址会被拒绝。系统级 Broker 的端口小于 1024 时，只有在配置文件只能由 root 写时才生效。配置文件可被组或其他人写入时，前台运行的 Broker 会拒绝启动，作为服务运行的 Broker 会进入仅本机降级；执行 `chmod g-w <path>`，或把端口改为不小于 1024，即可恢复。root 经 `set_config` 或 `peers config set` 把端口设为小于 1024 时，配置文件可被 root 以外的账户写入则请求被拒绝，错误说明文件必须具备的条件，并给出同样的两种办法。调用者不是 root 时一律拒绝，报错为 `changing broker.listen to a port below 1024 requires root`。启动或热加载被拒绝时，提示会写出文件中当前的 `broker.listen` 取值，要求 root 先核对该值是不是自己想要的，再收紧权限，因为能写这个文件的账户可能已经改过它。这条规则见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。

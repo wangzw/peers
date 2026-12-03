@@ -1,7 +1,9 @@
 package config
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +46,7 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 		"send.inbox_timeout":                 {keyDuration, durationValue(5 * time.Second)},
 		"send.dedupe_window":                 {keyDuration, durationValue(5 * time.Minute)},
 		"link.dial_timeout":                  {keyDuration, durationValue(5 * time.Second)},
+		"link.direct_probe_interval":         {keyDuration, durationValue(5 * time.Minute)},
 		"link.reconnect_min":                 {keyDuration, durationValue(time.Second)},
 		"link.reconnect_max":                 {keyDuration, durationValue(time.Minute)},
 		"link.keepalive_interval":            {keyDuration, durationValue(15 * time.Second)},
@@ -175,6 +178,9 @@ func TestValidateValueBoundaries(t *testing.T) {
 		{"update.check_interval", durationValue(time.Hour), true},
 		{"update.check_interval", durationValue(time.Hour - time.Nanosecond), false},
 		{"update.check_interval", durationValue(0), false},
+		{"link.direct_probe_interval", durationValue(-time.Second), false},
+		{"link.direct_probe_interval", durationValue(0), true},
+		{"link.direct_probe_interval", durationValue(time.Minute), true},
 	}
 	for _, tc := range cases {
 		spec, ok := lookupKey(tc.key)
@@ -251,6 +257,8 @@ func TestParseValue(t *testing.T) {
 		{"broker.advertise_extra", "[a.example, b.example:8443]", stringListValue([]string{"a.example", "b.example:8443"})},
 		{"broker.local_socket_mode", "0666", stringValue("0666")},
 		{"pairing.static_key", "0123456789abcdef", secretValue("0123456789abcdef")},
+		{"link.direct_probe_interval", "0", durationValue(0)},
+		{"link.direct_probe_interval", "1m", durationValue(time.Minute)},
 	}
 	for _, tc := range ok {
 		got, err := ParseValue(tc.key, tc.text)
@@ -356,4 +364,83 @@ func TestMaxAgentsPerAccountKey(t *testing.T) {
 			t.Fatalf("load error = %v, want the range text", err)
 		}
 	})
+}
+
+// TestREQBrokerConfig074_094_DirectProbeInterval checks that the direct probe
+// interval defaults to 5 minutes, accepts 0 and 1m, refuses a negative value
+// naming the key, and that a file holding 0 loads.
+func TestREQBrokerConfig074_094_DirectProbeInterval(t *testing.T) {
+	const key = "link.direct_probe_interval"
+	spec, ok := lookupKey(key)
+	if !ok {
+		t.Fatalf("%s is missing from the key table", key)
+	}
+	if got := defaultValue(spec, defaultContext{}); !valueEqual(got, durationValue(5*time.Minute)) {
+		t.Fatalf("%s default = %+v, want 5m", key, got)
+	}
+	for _, tc := range []struct {
+		text string
+		want time.Duration
+	}{
+		{"0", 0},
+		{"1m", time.Minute},
+	} {
+		v, err := ParseValue(key, tc.text)
+		if err != nil {
+			t.Errorf("ParseValue(%q) error = %v", tc.text, err)
+			continue
+		}
+		if v.Kind != KindDuration || v.Duration != tc.want {
+			t.Errorf("ParseValue(%q) = %+v, want a duration of %s", tc.text, v, tc.want)
+		}
+	}
+
+	c, path := newValueCore(t, "", "")
+	installCoreForTest(t, c)
+	for _, tc := range []struct {
+		value Value
+		ok    bool
+	}{
+		{durationValue(0), true},
+		{durationValue(time.Minute), true},
+		{durationValue(-time.Second), false},
+	} {
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		_, err = Set(Actor{}, key, tc.value)
+		if tc.ok {
+			if err != nil {
+				t.Errorf("Set(%s) error = %v", tc.value.Duration, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrInvalidValue) {
+			t.Errorf("Set(%s) error = %v, want ErrInvalidValue", tc.value.Duration, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), key) {
+			t.Errorf("Set(%s) error = %v, want it to name %s", tc.value.Duration, err, key)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("a refused Set changed the configuration file")
+		}
+	}
+	if v, err := Get(key); err != nil || v.Duration != time.Minute {
+		t.Fatalf("Get after Set = %+v, %v; want 1m", v, err)
+	}
+
+	home := t.TempDir()
+	writeLoadTestConfig(t, home, "link:\n  direct_probe_interval: 0\n")
+	lc := newLoadTestCore(t, home, nil)
+	if err := lc.load(ModeUser, ""); err != nil {
+		t.Fatalf("loading a file with direct_probe_interval: 0: %v", err)
+	}
+	if got := lc.values[key]; got.Kind != KindDuration || got.Duration != 0 {
+		t.Fatalf("%s = %+v after load, want 0", key, got)
+	}
 }

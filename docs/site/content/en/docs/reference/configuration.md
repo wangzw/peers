@@ -70,6 +70,7 @@ pairing:
 | `link.reconnect_max` | duration | `1m` | Maximum backoff when re-establishing a link. | Yes |
 | `link.keepalive_interval` | duration | `15s` | Keepalive probe interval. An interval below 10 seconds is raised to 10 seconds. | Yes |
 | `link.keepalive_timeout` | duration | `10s` | Deadline for a keepalive reply. | Yes |
+| `link.direct_probe_interval` | duration | `5m` | The interval at which the dialer of a relayed link tries the peer's direct addresses. `0` turns the probe off; a negative value is invalid. | Yes |
 | `log.level` | string | `info` | Run log level: `debug`, `info`, `warn` or `error`. | Yes |
 | `update.check` | boolean | `true` | Whether the Broker periodically checks GitHub for a newer formal release. When false, the Broker sends no check requests. | Yes |
 | `update.check_interval` | duration | `24h` | How often the Broker checks for a newer release. The minimum is `1h`. | Yes |
@@ -80,7 +81,7 @@ When `broker.alias` is not set, a system Broker uses the first segment of the sy
 
 ## Types and constraints
 
-- A duration is a string in Go duration syntax, for example `10m`, `500ms`, `1s` or `1h30m`. Durations must be greater than zero.
+- A duration is a string in Go duration syntax, for example `10m`, `500ms`, `1s` or `1h30m`. Durations must be greater than zero, except `link.direct_probe_interval`, which accepts `0` to turn the direct probe off.
 - Integers must be greater than zero, except `send.link_retries` and `send.inbox_retries`, which accept `0`.
 - `link.reconnect_max` must be greater than or equal to `link.reconnect_min`, and `link.keepalive_timeout` must be less than `link.keepalive_interval`. Changing one key of either pair is checked against the other.
 - `broker.listen` is written `host:port`, `:port` or `[v6]:port`; the port is 1 to 65535. Setting a different value probes the address, and an address that cannot be bound is rejected. On a system Broker, a port below 1024 takes effect only while the configuration file can be written by root alone. When a group or others can write the file, a Broker started in the foreground fails to start, and one running as a service enters a local-only degraded run; `chmod g-w <path>` or a port of 1024 or higher fixes it. A request from root through `set_config` or `peers config set` that sets a port below 1024 is refused while the file is writable by an account other than root, and the error says what the file must be and gives the same two remedies. A request from an account other than root is refused outright, with `changing broker.listen to a port below 1024 requires root`. A refused start or hot reload names the current `broker.listen` value and asks root to check that it is the intended one before narrowing the permissions, because an account able to write the file may have set it. [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group) describes the rule.

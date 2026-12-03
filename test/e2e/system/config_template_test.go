@@ -70,6 +70,7 @@ var cteKeys = []cteKey{
 	{"link.reconnect_max", "duration"},
 	{"link.keepalive_interval", "duration"},
 	{"link.keepalive_timeout", "duration"},
+	{"link.direct_probe_interval", "duration"},
 	{"log.level", "string"},
 	{"update.check", "bool"},
 	{"update.check_interval", "duration"},

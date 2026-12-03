@@ -73,6 +73,8 @@ send:
 link:
   # Connection time limit for each address during dialing. A call made from a Claude Code session is also bounded by the fixed limit of the tool that makes it, 30 seconds for connect_broker, so any part of this value above that limit does not apply to calls made from a session; the terminal command peers broker connect has no limit of its own and uses this value in full.
   dial_timeout: 5s
+  # Interval at which the dialer of a relayed link tries the peer's direct addresses; 0 turns the probe off, and a negative value is invalid.
+  direct_probe_interval: 5m
   # Keepalive probe interval; the gRPC client probes at least every 10 seconds.
   keepalive_interval: 15s
   # Response time limit for a keepalive probe.

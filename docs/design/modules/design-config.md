@@ -550,7 +550,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | Relay entries, their validation, reading and modification | Not implemented | — |
 | Relay items in the advertised address list and the cap of 4 | Not implemented | — |
 | The relay API key as a secret configuration key | Not implemented | — |
-| The `link.direct_probe_interval` configuration key | Not implemented | — |
+| The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |
 | The `broker.max_agents_per_account` configuration key | Implemented | `internal/config/keys.go` (`keyTable`) |
 | The chat session directory location | Implemented | `internal/config/chatdir.go` (`ChatDir`) |
 | Merging `address_list_refused` and `card_invalid` audit records | Implemented | `internal/config/audit.go` (`auditMergeKey`) |
