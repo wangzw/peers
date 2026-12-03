@@ -105,6 +105,9 @@ func WriteStatus(w io.Writer, resp *localpb.StatusResponse) error {
 	return nil
 }
 
+// DegradedLevel is the wire enum WriteDegraded prints.
+type DegradedLevel = localpb.DegradedLevel
+
 // WriteDegraded writes the two lines that say why the Broker runs degraded: the
 // level and cause on the first line and the repair on the second.
 func WriteDegraded(w io.Writer, level localpb.DegradedLevel, reason, fix string) error {

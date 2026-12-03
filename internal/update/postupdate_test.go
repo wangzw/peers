@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/service"
+	"github.com/wangzw/peers/internal/service"
 )
 
 // eventTimeout is the fallback for a test wait on an event it cannot force, so

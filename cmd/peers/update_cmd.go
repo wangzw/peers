@@ -16,8 +16,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/wangzw/peers/internal/broker/service"
-	"github.com/wangzw/peers/internal/broker/update"
+	"github.com/wangzw/peers/internal/service"
+	"github.com/wangzw/peers/internal/update"
 )
 
 // updateLocalTakesEffectHint follows a local replacement; its wording is fixed

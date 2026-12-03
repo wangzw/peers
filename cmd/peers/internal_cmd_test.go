@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/broker/service"
+	"github.com/wangzw/peers/internal/service"
 )
 
 func setAccountHelper(t *testing.T, fn func(context.Context, io.Reader, io.Writer) error) {

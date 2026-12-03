@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wangzw/peers/internal/broker/service"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/service"
 )
 
 // These are test seams replacing the installation steps; the executing account
@@ -235,7 +235,7 @@ func adminGroupState(result service.Result) string {
 }
 
 func (a *app) printServiceDegraded(state service.DegradedState) {
-	_ = termcmd.WriteDegraded(a.stderr, state.Level, state.Reason, state.Fix)
+	_ = termcmd.WriteDegraded(a.stderr, termcmd.DegradedLevel(state.Level), state.Reason, state.Fix)
 }
 
 func (a *app) printUninstalled(result service.Result) {

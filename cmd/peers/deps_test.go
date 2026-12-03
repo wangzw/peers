@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/wangzw/peers/internal/broker/update"
+	"github.com/wangzw/peers/internal/update"
 )
 
 type stubStatusCall struct {

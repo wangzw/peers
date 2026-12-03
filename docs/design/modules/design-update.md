@@ -278,14 +278,14 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 
 | Capability | Status | Code |
 |---|---|---|
-| Package `internal/update`, independent of `broker` | Not implemented | — |
-| Release lookup and version comparison | Implemented | `internal/broker/update/api.go` `Latest`, `internal/broker/update/version.go` `Newer`, `IsReleaseVersion` |
-| Download, verification, staging and replacement | Implemented | `internal/broker/update/apply.go` `Apply` |
+| Package `internal/update`, independent of `broker` | Implemented | `internal/update` |
+| Release lookup and version comparison | Implemented | `internal/update/api.go` `Latest`, `internal/update/version.go` `Newer`, `IsReleaseVersion` |
+| Download, verification, staging and replacement | Implemented | `internal/update/apply.go` `Apply` |
 | Periodic version check | Partially implemented | `internal/broker/updatecheck.go` `startUpdateChecks`, `checkForUpdate` |
 | Hint texts naming `peers update` only | Not implemented | — |
 | Question and `--yes` | Implemented | `cmd/peers/update_cmd.go` `updateCmd` |
 | Write permission check before any download | Implemented | `cmd/peers/update_cmd.go` `checkTargetDirWritable` |
 | Root required for the system level | Not implemented | — |
 | Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Not implemented | — |
-| Rollback of binary and definitions after any later failure | Partially implemented | `internal/broker/update/postupdate.go` `rollBackInstall` |
+| Rollback of binary and definitions after any later failure | Partially implemented | `internal/update/postupdate.go` `rollBackInstall` |
 | Rollback failure report, signals, update lock | Not implemented | — |

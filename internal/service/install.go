@@ -84,7 +84,7 @@ type Options struct {
 	EvalSymlinks         func(path string) (string, error)                                       // filepath.EvalSymlinks
 	Probe                func(socketPath string) (pid int, answering bool)                       // peer pid of the Broker answering on the local socket
 	ListenProbe          func(addr string) error                                                 // whether broker.listen can be bound; nil uses config.ProbeListen
-	StatusProbe          func(socketPath string) (state DegradedState, degraded bool, err error) // Status over the local socket; nil uses the default set by DefaultOptions
+	StatusProbe          func(socketPath string) (state DegradedState, degraded bool, err error) // Status over the local socket; nil makes the status wait fail
 	ReadyTimeout         time.Duration                                                           // wait for the local socket after start; zero uses readyBound
 	StopTimeout          time.Duration                                                           // one stop-and-replace budget; zero uses serviceStopBound
 	BootstrapTimeout     time.Duration                                                           // wait for a bootstrap that keeps failing with exit 5; zero uses bootstrapRetryBound
@@ -178,7 +178,6 @@ func defaultOptions(system bool, home string) (Options, error) {
 			return st.Uid, fi.Mode(), nil
 		},
 		EvalSymlinks: filepath.EvalSymlinks,
-		StatusProbe:  defaultStatusProbe,
 		Probe: func(socketPath string) (int, bool) {
 			conn, err := net.DialTimeout("unix", socketPath, probeTimeout)
 			if err != nil {
@@ -1214,7 +1213,7 @@ func waitReady(opts Options, domain string, since time.Time) (time.Time, error) 
 func waitStatus(opts Options, deadline time.Time) (DegradedState, bool, error) {
 	probe := opts.StatusProbe
 	if probe == nil {
-		probe = defaultStatusProbe
+		return DegradedState{}, false, errors.New("no Broker status probe was given")
 	}
 	path := localSocketPath(opts)
 	for {

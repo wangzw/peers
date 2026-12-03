@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/broker/service"
-	"github.com/wangzw/peers/internal/broker/update"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/service"
+	"github.com/wangzw/peers/internal/update"
 )
 
 // updateShutdownGrace is how long the Broker waits after answering ApplyUpdate

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/service"
+	"github.com/wangzw/peers/internal/service"
 )
 
 // installScriptPath is the script under test, relative to this package.

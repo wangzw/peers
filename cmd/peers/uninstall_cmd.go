@@ -13,7 +13,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
-	"github.com/wangzw/peers/internal/broker/service"
+	"github.com/wangzw/peers/internal/service"
 )
 
 const uninstallDataPrompt = "Also remove configuration, identity, audit and service logs? [y/N] "

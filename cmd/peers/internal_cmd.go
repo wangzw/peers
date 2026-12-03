@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wangzw/peers/internal/broker/helper"
-	"github.com/wangzw/peers/internal/broker/service"
+	"github.com/wangzw/peers/internal/service"
 )
 
 // These test seams hold the production entry points; the command tests replace

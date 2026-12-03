@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/update"
+	"github.com/wangzw/peers/internal/update"
 )
 
 type countingTransport struct {

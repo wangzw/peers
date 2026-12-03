@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/update"
+	"github.com/wangzw/peers/internal/update"
 )
 
 // TestUpdateLocalReportsUpToDate reports an up-to-date release without applying

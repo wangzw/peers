@@ -28,7 +28,7 @@ const (
 
 // ReleaseAssetName returns the archive name the updater requires for version on
 // goos/goarch. The name is part of the update protocol and must match
-// internal/broker/update.
+// internal/update.
 func ReleaseAssetName(version, goos, goarch string) string {
 	return fmt.Sprintf("peers_%s_%s_%s.tar.gz", strings.TrimPrefix(version, "v"), goos, goarch)
 }

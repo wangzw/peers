@@ -216,12 +216,12 @@ func TestREQUpdate011_FailedPostUpdateRollsBack(t *testing.T) {
 		postUpdateStageOld(t)
 		next := postUpdateBuildOverlayVersion(t, postUpdateFailVersion,
 			postUpdateSourceEdit{
-				path:        "internal/broker/service/units.go",
+				path:        "internal/service/units.go",
 				original:    postUpdateFailSystemUnit,
 				replacement: "[Service]\nEnvironment=\"" + postUpdateFailUnitMarker + "\"\nType=simple\nExecStart=%s service run --system --allow-degraded",
 			},
 			postUpdateSourceEdit{
-				path:        "internal/broker/service/postupdate.go",
+				path:        "internal/service/postupdate.go",
 				original:    postUpdateFailAfterRewrite,
 				replacement: postUpdateFailAfterRewriteEdited,
 			},
@@ -318,7 +318,7 @@ func postUpdateBuildNextVersion(t *testing.T) string {
 	t.Helper()
 
 	root := harness.ModuleRoot(t)
-	unitsPath := filepath.Join(root, "internal", "broker", "service", "units.go")
+	unitsPath := filepath.Join(root, "internal", "service", "units.go")
 	data, err := os.ReadFile(unitsPath)
 	if err != nil {
 		t.Fatalf("reading %s: %v", unitsPath, err)

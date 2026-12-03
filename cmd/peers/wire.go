@@ -7,10 +7,10 @@ import (
 	"os"
 
 	"github.com/wangzw/peers/internal/broker"
-	"github.com/wangzw/peers/internal/broker/update"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/update"
 )
 
 // protocolOverrides returns the local and link protocol versions for the

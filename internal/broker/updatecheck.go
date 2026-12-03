@@ -8,8 +8,8 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/broker/update"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/update"
 )
 
 // Timing of the periodic update check.

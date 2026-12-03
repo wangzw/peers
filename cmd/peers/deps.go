@@ -5,7 +5,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/wangzw/peers/internal/broker/update"
+	"github.com/wangzw/peers/internal/update"
 )
 
 type brokerOptions struct {

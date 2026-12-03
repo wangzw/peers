@@ -60,7 +60,7 @@ func TestDefaultOptionsFromTheRunningProcess(t *testing.T) {
 		t.Errorf("TempDir = %q, want %q", opts.TempDir, os.TempDir())
 	}
 	if opts.LookPath == nil || opts.Run == nil || opts.RunOutput == nil || opts.Owner == nil ||
-		opts.EvalSymlinks == nil || opts.StatusProbe == nil || opts.Probe == nil {
+		opts.EvalSymlinks == nil || opts.Probe == nil {
 		t.Fatal("DefaultOptions left a required callback nil")
 	}
 
@@ -886,23 +886,20 @@ func TestWaitReadyUsesTheDefaultBound(t *testing.T) {
 	}
 }
 
-// TestWaitStatusUsesTheDefaultProbe checks that waitStatus reports a failed
-// default probe naming the socket.
-func TestWaitStatusUsesTheDefaultProbe(t *testing.T) {
-	runDir := filepath.Join(socktest.Dir(t), "run")
-	old := runtimeDirFor
-	runtimeDirFor = func(int) string { return runDir }
-	t.Cleanup(func() { runtimeDirFor = old })
-
+// TestWaitStatusWithoutAStatusProbeFails checks that the status wait reports a
+// missing probe instead of falling back to one of its own.
+func TestWaitStatusWithoutAStatusProbeFails(t *testing.T) {
 	opts := baseOptions(t)
 	opts.StatusProbe = nil
 	state, degraded, err := waitStatus(opts, time.Now().Add(-time.Millisecond))
-	socket := filepath.Join(runDir, "broker.sock")
-	if err == nil || !strings.Contains(err.Error(), socket) {
-		t.Fatalf("waitStatus = %+v, %v, nil, want the probe failure naming %s", state, degraded, socket)
+	if err == nil || !strings.Contains(err.Error(), "no Broker status probe was given") {
+		t.Fatalf("waitStatus = %+v, %v, nil, want the missing-probe error", state, degraded)
 	}
 	if degraded {
-		t.Error("waitStatus reported degraded after a failed probe")
+		t.Error("waitStatus reported degraded after a missing probe")
+	}
+	if state != (DegradedState{}) {
+		t.Errorf("state = %+v, want the zero value after a missing probe", state)
 	}
 }
 

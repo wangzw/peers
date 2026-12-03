@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/broker/service"
+	"github.com/wangzw/peers/internal/service"
 )
 
 type uninstallSeams struct {

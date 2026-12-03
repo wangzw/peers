@@ -270,7 +270,7 @@ func buildBinaryWithDaemonEnvironment(t *testing.T, version string) string {
 	t.Helper()
 
 	root := harness.ModuleRoot(t)
-	unitsPath := filepath.Join(root, "internal", "broker", "service", "units.go")
+	unitsPath := filepath.Join(root, "internal", "service", "units.go")
 	data, err := os.ReadFile(unitsPath)
 	if err != nil {
 		t.Fatalf("reading %s: %v", unitsPath, err)

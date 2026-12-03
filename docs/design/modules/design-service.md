@@ -387,14 +387,14 @@ The module keeps no state between commands; concurrent commands on the same slot
 
 | Capability | Status | Code |
 |---|---|---|
-| Package `internal/service`, independent of `broker` | Not implemented | — |
+| Package `internal/service`, independent of `broker` | Implemented | `internal/service` |
 | Level from the effective user id, no level parameter on any command or definition | Not implemented | — |
-| Broker service install, readiness, degraded exit, summary | Implemented | `internal/broker/service/install.go` `Install`, `waitReady`, `precheckListen` |
-| Admin group at system-level installation | Implemented | `internal/broker/service/admin_group.go` `ensureAdminGroup`, `checkReusedAdminGroup` |
-| Broker service start, stop, restart | Implemented | `internal/broker/service/control.go` `Start`, `Stop`, `Restart` |
+| Broker service install, readiness, degraded exit, summary | Implemented | `internal/service/install.go` `Install`, `waitReady`, `precheckListen` |
+| Admin group at system-level installation | Implemented | `internal/service/admin_group.go` `ensureAdminGroup`, `checkReusedAdminGroup` |
+| Broker service start, stop, restart | Implemented | `internal/service/control.go` `Start`, `Stop`, `Restart` |
 | `start` enabling a disabled service on Linux | Not implemented | — |
-| Broker service removal | Implemented | `internal/broker/service/uninstall.go` `Uninstall` |
-| Installed query, definition binary, main process id | Implemented | `internal/broker/service/installed.go` `Installed`, `internal/broker/service/remove.go` `ServiceBinary`, `internal/broker/service/mainpid.go` `MainPID` |
+| Broker service removal | Implemented | `internal/service/uninstall.go` `Uninstall` |
+| Installed query, definition binary, main process id | Implemented | `internal/service/installed.go` `Installed`, `internal/service/remove.go` `ServiceBinary`, `internal/service/mainpid.go` `MainPID` |
 | Relay service kind: definitions, install, install without certificate, control, removal | Not implemented | — |
 | `peers service status --relay` | Not implemented | — |
 | Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Not implemented | — |
@@ -402,5 +402,5 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Saving and restoring the definitions of a level, loaded check | Not implemented | — |
 | Install script: level choice, `sudo` re-execution, binary directory, completions and man pages | Implemented | `scripts/install.sh` `service_binary_directory`, `ensure_install_dir`, `install_completion` |
 | Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Not implemented | — |
-| `peers uninstall` of the Broker service level | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallCmd`, `uninstallLevel`, `internal/broker/service/remove.go` `PurgeData` |
+| `peers uninstall` of the Broker service level | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallCmd`, `uninstallLevel`, `internal/service/remove.go` `PurgeData` |
 | `peers uninstall` of the relay service, chat session confirmation, data-only purge | Not implemented | — |
