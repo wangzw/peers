@@ -487,7 +487,7 @@ func displayAliasFor(fp Fingerprint, alias string) string {
 }
 
 // dialerEntry builds the committed entry for an initiator, refusing the acceptor's
-// list whole when it is over the direct cap.
+// list whole when it is over a cap.
 func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string, advertised []config.AdvertisedAddr) peerEntry {
 	entry := peerEntry{
 		fingerprint:   fp,
@@ -500,7 +500,7 @@ func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string
 	if prior, ok := p.peers.get(fp); ok {
 		entry.card = append([]config.AdvertisedAddr(nil), prior.card...)
 	}
-	if countDirect(advertised) > config.MaxDirectAdvertised {
+	if overAdvertisedCaps(advertised) {
 		entry.refused = true
 	} else {
 		entry.acceptor = adoptKnown(advertised)

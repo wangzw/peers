@@ -42,97 +42,113 @@ func addressListRefusedEvents(events []config.Event) []config.Event {
 }
 
 // TestPairChallengeOverLimitRefusedWhole pairs with an acceptor that advertises
-// nine direct items: the pairing succeeds, the acceptor source is empty, the peer
-// carries the refusal mark and exactly one event names the committed alias. A
-// list the peer had from an earlier pairing does not survive the refusal.
+// a list over a cap: the pairing succeeds, the acceptor source is empty, the
+// peer carries the refusal mark and exactly one event names the committed alias.
+// A list the peer had from an earlier pairing does not survive the refusal.
 func TestPairChallengeOverLimitRefusedWhole(t *testing.T) {
-	clk := newHSClock()
-	initS := newHSSettings(t)
-	initS.alias = "alpha"
-	accS := newHSSettings(t)
-	accS.alias = "beta"
-	accS.staticKey = "STATIC-KEY"
-	accS.advertised = directItems(9, "adv")
-	initTr := &hsTransport{}
-	initP := hsNewPairing(t, initS, initTr, clk)
-	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
-	accFP := accP.identity.fingerprint()
-
-	prior := peerTestEntry(accFP, accP.identity.publicKey(), "beta", RoleDialer)
-	prior.acceptor = directItems(2, "old")
-	if _, err := initP.peers.put(prior); err != nil {
-		t.Fatalf("seed the earlier acceptor list: %v", err)
-	}
-
-	peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
-		return hsSendHello(raw)
-	})
-	if connectErr != nil {
-		t.Fatalf("Connect: %v", connectErr)
-	}
-	if acceptErr != nil {
-		t.Fatalf("Accept: %v", acceptErr)
-	}
-	if !peer.AddressListRefused {
-		t.Fatal("the returned Peer does not report the refused list")
-	}
-
-	entry, ok := initP.peers.get(accFP)
-	if !ok {
-		t.Fatal("the paired peer is missing from the table")
-	}
-	if len(entry.acceptor) != 0 {
-		t.Fatalf("acceptor source = %v, want empty", entry.acceptor)
-	}
-	if !entry.refused {
-		t.Fatal("the peer does not carry the refusal mark")
-	}
-
-	found := false
-	for _, p := range initP.Peers() {
-		if p.Fingerprint == accFP {
-			found = true
-			if !p.AddressListRefused {
-				t.Fatal("Peers does not report the refusal mark")
-			}
-		}
-	}
-	if !found {
-		t.Fatal("Peers does not list the paired peer")
-	}
-
-	events := addressListRefusedEvents(initS.recorded())
-	if len(events) != 1 {
-		t.Fatalf("recorded %d address_list_refused events, want 1", len(events))
-	}
-	e := events[0]
-	if e.Peer == nil || e.Peer.Fingerprint != [32]byte(accFP) {
-		t.Fatalf("Peer = %+v, want %s", e.Peer, accFP)
-	}
-	if e.Peer.Alias != "beta" {
-		t.Errorf("Peer.Alias = %q, want the committed alias beta", e.Peer.Alias)
-	}
-	if e.Detail != refusedDetail {
-		t.Errorf("Detail = %q, want %q", e.Detail, refusedDetail)
-	}
-	if e.MergeKey != "peer:"+accFP.String() {
-		t.Errorf("MergeKey = %q, want peer:%s", e.MergeKey, accFP)
-	}
-	if e.Actor != "" || e.Account != "" {
-		t.Errorf("Actor/Account = %q/%q, want empty", e.Actor, e.Account)
-	}
-}
-
-// TestPairChallengeAtTheDirectCapAdoptedWhole covers the handshake path's own
-// cap comparison: exactly eight direct items are adopted whole, and relay items
-// from a newer version do not count toward the cap.
-func TestPairChallengeAtTheDirectCapAdoptedWhole(t *testing.T) {
 	cases := []struct {
 		name string
 		list []config.AdvertisedAddr
 	}{
-		{"eight direct", directItems(8, "d")},
-		{"eight direct four relay", append(directItems(8, "d"), kindItems("relay", 4, "r")...)},
+		{"nine direct", directItems(9, "adv")},
+		{"five relay", relayItems(5, "relay.example")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			initS := newHSSettings(t)
+			initS.alias = "alpha"
+			accS := newHSSettings(t)
+			accS.alias = "beta"
+			accS.staticKey = "STATIC-KEY"
+			accS.advertised = tc.list
+			initTr := &hsTransport{}
+			initP := hsNewPairing(t, initS, initTr, clk)
+			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+			accFP := accP.identity.fingerprint()
+
+			prior := peerTestEntry(accFP, accP.identity.publicKey(), "beta", RoleDialer)
+			prior.acceptor = directItems(2, "old")
+			if _, err := initP.peers.put(prior); err != nil {
+				t.Fatalf("seed the earlier acceptor list: %v", err)
+			}
+
+			peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+				return hsSendHello(raw)
+			})
+			if connectErr != nil {
+				t.Fatalf("Connect: %v", connectErr)
+			}
+			if acceptErr != nil {
+				t.Fatalf("Accept: %v", acceptErr)
+			}
+			if !peer.AddressListRefused {
+				t.Fatal("the returned Peer does not report the refused list")
+			}
+
+			entry, ok := initP.peers.get(accFP)
+			if !ok {
+				t.Fatal("the paired peer is missing from the table")
+			}
+			if len(entry.acceptor) != 0 {
+				t.Fatalf("acceptor source = %v, want empty", entry.acceptor)
+			}
+			if !entry.refused {
+				t.Fatal("the peer does not carry the refusal mark")
+			}
+
+			found := false
+			for _, p := range initP.Peers() {
+				if p.Fingerprint == accFP {
+					found = true
+					if !p.AddressListRefused {
+						t.Fatal("Peers does not report the refusal mark")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("Peers does not list the paired peer")
+			}
+
+			events := addressListRefusedEvents(initS.recorded())
+			if len(events) != 1 {
+				t.Fatalf("recorded %d address_list_refused events, want 1", len(events))
+			}
+			e := events[0]
+			if e.Peer == nil || e.Peer.Fingerprint != [32]byte(accFP) {
+				t.Fatalf("Peer = %+v, want %s", e.Peer, accFP)
+			}
+			if e.Peer.Alias != "beta" {
+				t.Errorf("Peer.Alias = %q, want the committed alias beta", e.Peer.Alias)
+			}
+			if e.Detail != refusedDetail {
+				t.Errorf("Detail = %q, want %q", e.Detail, refusedDetail)
+			}
+			if e.MergeKey != "peer:"+accFP.String() {
+				t.Errorf("MergeKey = %q, want peer:%s", e.MergeKey, accFP)
+			}
+			if e.Actor != "" || e.Account != "" {
+				t.Errorf("Actor/Account = %q/%q, want empty", e.Actor, e.Account)
+			}
+		})
+	}
+}
+
+// TestPairChallengeAtTheDirectCapAdoptedWhole covers the handshake path's own
+// cap comparison: exactly eight direct items are adopted whole, and within-cap
+// relay items are recorded beside them in canonical form.
+func TestPairChallengeAtTheDirectCapAdoptedWhole(t *testing.T) {
+	cases := []struct {
+		name string
+		list []config.AdvertisedAddr
+		want []config.AdvertisedAddr
+	}{
+		{"eight direct", directItems(8, "d"), directItems(8, "d")},
+		{
+			"eight direct four relay",
+			append(directItems(8, "d"), upperRelayItems(4, "relay.example")...),
+			append(directItems(8, "d"), relayItems(4, "relay.example")...),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,7 +183,7 @@ func TestPairChallengeAtTheDirectCapAdoptedWhole(t *testing.T) {
 			if entry.refused {
 				t.Fatal("the peer carries the refusal mark")
 			}
-			if want := directItems(8, "d"); !slices.Equal(entry.acceptor, want) {
+			if want := tc.want; !slices.Equal(entry.acceptor, want) {
 				t.Fatalf("acceptor source = %v, want %v", entry.acceptor, want)
 			}
 			if events := addressListRefusedEvents(initS.recorded()); len(events) != 0 {
@@ -407,16 +423,22 @@ func TestRefusalMarkClearing(t *testing.T) {
 }
 
 // TestAdoptingListsAtTheDirectCap covers the boundary: exactly eight direct items
-// are adopted whole, other kinds are skipped, and nine direct items are refused
-// whole even when one of them is malformed.
+// are adopted whole, relay items within their cap are recorded, items of an
+// unrecognized kind are skipped, and a list over a cap is refused whole even when
+// one of its items is malformed.
 func TestAdoptingListsAtTheDirectCap(t *testing.T) {
 	cases := []struct {
 		name string
 		list []config.AdvertisedAddr
+		want []config.AdvertisedAddr
 	}{
-		{"eight direct", directItems(8, "d")},
-		{"eight direct four relay", append(directItems(8, "d"), kindItems("relay", 4, "r")...)},
-		{"eight direct twenty future", append(directItems(8, "d"), kindItems("future", 20, "f")...)},
+		{"eight direct", directItems(8, "d"), directItems(8, "d")},
+		{
+			"eight direct four relay",
+			append(directItems(8, "d"), relayItems(4, "relay.example")...),
+			append(directItems(8, "d"), relayItems(4, "relay.example")...),
+		},
+		{"eight direct twenty future", append(directItems(8, "d"), kindItems("future", 20, "f")...), directItems(8, "d")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -431,7 +453,7 @@ func TestAdoptingListsAtTheDirectCap(t *testing.T) {
 			if got.refused {
 				t.Fatal("a list within the cap was refused")
 			}
-			if want := directItems(8, "d"); !slices.Equal(got.acceptor, want) {
+			if want := tc.want; !slices.Equal(got.acceptor, want) {
 				t.Fatalf("acceptor source = %v, want %v", got.acceptor, want)
 			}
 			if len(addressListRefusedEvents(s.recordedEvents())) != 0 {
@@ -452,6 +474,27 @@ func TestAdoptingListsAtTheDirectCap(t *testing.T) {
 		got, _ := table.get(fp)
 		if !got.refused {
 			t.Fatal("nine direct items were not refused")
+		}
+		if len(got.acceptor) != 0 {
+			t.Fatalf("acceptor source = %v, want empty", got.acceptor)
+		}
+		if len(addressListRefusedEvents(s.recordedEvents())) != 1 {
+			t.Fatal("the refused list did not write exactly one event")
+		}
+	})
+
+	t.Run("nine direct four relay", func(t *testing.T) {
+		table, _, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+		s := &peerTestSettings{}
+		p := &Pairing{peers: table, settings: s}
+
+		list := append(directItems(9, "d"), relayItems(4, "relay.example")...)
+		p.ObserveAcceptorAddresses(fp, list)
+		got, _ := table.get(fp)
+		if !got.refused {
+			t.Fatal("a list over the direct cap was not refused")
 		}
 		if len(got.acceptor) != 0 {
 			t.Fatalf("acceptor source = %v, want empty", got.acceptor)

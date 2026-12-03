@@ -392,9 +392,9 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Counting the connections through one relay as one source | Implemented | `internal/pairing/audit.go` (`sourcePrefix`, `auditSourceMergeKey`) |
 | Persisting the peer table and roles | Implemented | `internal/pairing/peers.go`, `internal/pairing/store.go` (`peerTable`, `atomicWrite`) |
 | Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`adoptKnown`, `mergeCandidates`) |
-| Recording relay candidate addresses | Not implemented | — |
-| Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`countDirect`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
-| Refusing an advertised address list over the relay cap | Not implemented | — |
+| Recording relay candidate addresses | Implemented | `internal/pairing/addresses.go` (`filterKnown`, `adoptKnown`, `mergeCandidateList`) |
+| Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
+| Refusing an advertised address list over the relay cap | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
 | The reported alias of a committed peer, and the peers reporting an alias or a fingerprint prefix | Implemented | `internal/pairing/api.go` (`Alias`, `PeersWithAlias`, `PeersWithPrefix`) |
 | Recording each peer's reported alias, with no local aliases | Implemented | `internal/pairing/peers.go` (`peerTable.alias`, `(*peerTable).observeAlias`, `(*peerEntry).toRecord`), `internal/pairing/api.go` (`Alias`) |
 | Unpairing | Implemented | `internal/pairing/peers.go` (`Unpair`) |

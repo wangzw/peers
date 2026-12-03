@@ -443,10 +443,10 @@ func (t *peerTable) observeConnected(fp Fingerprint, address string) error {
 }
 
 // updateSource replaces one candidate source of a dialer peer. An acceptor list
-// over the direct cap is refused whole: the previous list stays, the refusal mark
-// is set, and refused is returned with the peer's display alias. An adopted
-// list clears the mark even when its content equals the stored list. Unknown and
-// acceptor peers are ignored.
+// over a cap is refused whole: the previous list stays, the refusal mark is set,
+// and refused is returned with the peer's display alias. An adopted list clears
+// the mark even when its content equals the stored list. Unknown and acceptor
+// peers are ignored.
 func (t *peerTable) updateSource(fp Fingerprint, source AddressSource, addrs []config.AdvertisedAddr) (refused bool, alias string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -458,7 +458,7 @@ func (t *peerTable) updateSource(fp Fingerprint, source AddressSource, addrs []c
 	next := old.clone()
 	switch source {
 	case SourceAcceptor:
-		if countDirect(addrs) > config.MaxDirectAdvertised {
+		if overAdvertisedCaps(addrs) {
 			refused = true
 			next.refused = true
 		} else {

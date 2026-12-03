@@ -15,38 +15,62 @@ import (
 // trailing dot.
 const maxAdvertisedAddrLen = 259
 
+// filterKnown keeps the recordable items of a list: a non-empty direct item and
+// a relay item relayaddr.Parse accepts, the relay stored in its canonical form.
+// Items of another kind and malformed items are skipped without logging, since a
+// hostile peer could repeat one to grow the log.
 func filterKnown(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
 	out := make([]config.AdvertisedAddr, 0, len(addrs))
 	for _, a := range addrs {
-		if a.Kind != config.AdvertisedKindDirect {
-			continue
+		switch a.Kind {
+		case config.AdvertisedKindDirect:
+			if a.Addr == "" {
+				continue
+			}
+			out = append(out, config.AdvertisedAddr{Kind: a.Kind, Addr: a.Addr})
+		case config.AdvertisedKindRelay:
+			canonical, ok := canonicalRelayAddr(a.Addr)
+			if !ok {
+				continue
+			}
+			out = append(out, config.AdvertisedAddr{Kind: a.Kind, Addr: canonical})
 		}
-		if a.Addr == "" {
-			continue
-		}
-		out = append(out, config.AdvertisedAddr{Kind: a.Kind, Addr: a.Addr})
 	}
 	return out
 }
 
-// countDirect counts the direct items of a list as received, before any item is
-// validated; another kind does not count.
-func countDirect(addrs []config.AdvertisedAddr) int {
-	n := 0
-	for _, a := range addrs {
-		if a.Kind == config.AdvertisedKindDirect {
-			n++
-		}
+// canonicalRelayAddr returns the canonical spelling of a relay address that
+// relayaddr.Parse accepts.
+func canonicalRelayAddr(addr string) (string, bool) {
+	relay, id, err := relayaddr.Parse(addr)
+	if err != nil {
+		return "", false
 	}
-	return n
+	return relayaddr.Format(relay, id), true
 }
 
-// adoptKnown keeps the recorable items of a list and never caps it. A malformed
+// overAdvertisedCaps reports whether a received list holds more than the direct
+// cap or more than the relay cap. Each kind is counted as received, before any
+// item is validated; an unrecognized kind is not counted.
+func overAdvertisedCaps(addrs []config.AdvertisedAddr) bool {
+	direct, relay := 0, 0
+	for _, a := range addrs {
+		switch a.Kind {
+		case config.AdvertisedKindDirect:
+			direct++
+		case config.AdvertisedKindRelay:
+			relay++
+		}
+	}
+	return direct > config.MaxDirectAdvertised || relay > config.MaxRelayAdvertised
+}
+
+// adoptKnown keeps the recordable items of a list and never caps it. A malformed
 // entry is not logged: a hostile peer could repeat one to grow the log.
 func adoptKnown(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
 	out := make([]config.AdvertisedAddr, 0, len(addrs))
 	for _, a := range filterKnown(addrs) {
-		if !validAdvertisedAddr(a.Addr) {
+		if a.Kind == config.AdvertisedKindDirect && !validAdvertisedAddr(a.Addr) {
 			continue
 		}
 		out = append(out, a)
@@ -173,8 +197,8 @@ func mergeCandidates(e *peerEntry) ([]string, string) {
 }
 
 // ObserveAcceptorAddresses adopts the acceptor-sourced candidate list of a dialer
-// peer, or refuses it whole when it holds more than the direct cap: the previous
-// list stays, the peer's refusal mark is set and an address_list_refused event is
+// peer, or refuses it whole when it holds more than a cap: the previous list
+// stays, the peer's refusal mark is set and an address_list_refused event is
 // written. Calls for unknown or acceptor peers are ignored; a persistence failure
 // keeps the old list and is logged.
 func (p *Pairing) ObserveAcceptorAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) {
