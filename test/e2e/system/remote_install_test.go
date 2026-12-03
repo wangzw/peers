@@ -829,7 +829,7 @@ func remoteInstallRequireMCPAdd(t *testing.T, binary string) {
 			if call[0] != remoteInstallAccount {
 				t.Errorf("mcp add ran as %q, want %q: %v", call[0], remoteInstallAccount, call)
 			}
-			want := "--scope user " + remoteInstallAccount + " -- " + binary + " mcp"
+			want := "--scope user " + remoteInstallAccount + " -- " + binary + " mcp --agent-type claude-code"
 			if joined := strings.Join(call, " "); !strings.Contains(joined, want) {
 				t.Errorf("mcp add is %q, want it to contain %q", joined, want)
 			}

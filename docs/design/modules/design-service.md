@@ -406,6 +406,6 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Post-update step without arguments, rewriting every installed definition of the level | Partially implemented | `internal/service/postupdate.go` `RewriteDefinitions` |
 | Saving and restoring the definitions of a level, loaded check | Partially implemented | `SaveDefinitions`, `Saved.Restore`, `DefinitionsLoaded` |
 | Install script: level choice, `sudo` re-execution, binary directory, completions and man pages | Implemented | `scripts/install.sh` `service_binary_directory`, `ensure_install_dir`, `install_completion` |
-| Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Partially implemented | `scripts/install.sh` |
+| Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Partially implemented | `scripts/install.sh`; the `service install` level flag remains until the level comes from the account |
 | `peers uninstall` of the Broker service level | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallCmd`, `uninstallLevel`, `internal/service/remove.go` `PurgeData` |
 | `peers uninstall` of the relay service, chat session confirmation, data-only purge | Not implemented | — |

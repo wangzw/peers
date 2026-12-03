@@ -88,17 +88,18 @@ const (
 const installArchiveReadme = "peers release archive for the install-script end-to-end test.\n"
 
 // installFakeClaudeScript records each call and answers claude mcp get peer
-// from a marker an earlier mcp add wrote.
+// from the marker an earlier mcp add wrote.
 const installFakeClaudeScript = `#!/bin/sh
 state=/var/lib/peers-install-state
 log="$state/invocations"
 registered="$state/registered-peer"
+registered_args="$state/registered-peer-args"
 mkdir -p "$state" 2>/dev/null || true
 printf '%s\t%s\t%s\t%s\t%s\n' "$(id -u)" "${USER:-}" "${HOME:-}" "${SUDO_USER:-}" "$*" >> "$log" 2>/dev/null || true
 
 if [ "$1" = "mcp" ] && [ "$2" = "get" ] && [ "$3" = "peer" ]; then
 	if [ -f "$registered" ]; then
-		printf 'peer:\n  Scope: User\n  Command: %s mcp\n' "$(cat "$registered")"
+		printf 'peer:\n  Scope: User\n  Command: %s\n  Args: %s\n' "$(cat "$registered")" "$(cat "$registered_args" 2>/dev/null)"
 		exit 0
 	fi
 	printf 'No MCP server found with name: peer\n' >&2
@@ -106,17 +107,33 @@ if [ "$1" = "mcp" ] && [ "$2" = "get" ] && [ "$3" = "peer" ]; then
 fi
 
 if [ "$1" = "mcp" ] && [ "$2" = "add" ]; then
-	previous=
+	shift 2
 	path=
+	args=
+	after_separator=0
 	for argument in "$@"; do
-		if [ "$previous" = "--" ]; then
-			path=$argument
+		if [ "$after_separator" -eq 1 ]; then
+			if [ -z "$path" ]; then
+				path=$argument
+			else
+				args="$args $argument"
+			fi
+			continue
 		fi
-		previous=$argument
+		if [ "$argument" = "--" ]; then
+			after_separator=1
+		fi
 	done
+	args=${args# }
 	if [ -n "$path" ]; then
 		printf '%s\n' "$path" > "$registered"
+		printf '%s\n' "$args" > "$registered_args"
 	fi
+	exit 0
+fi
+
+if [ "$1" = "mcp" ] && [ "$2" = "remove" ]; then
+	rm -f "$registered" "$registered_args"
 	exit 0
 fi
 
@@ -189,6 +206,95 @@ func TestREQBrokerConfig041_SystemInstallScript(t *testing.T) {
 		assertSystemInstallCompletionsAndMan(t)
 		assertInstallMCPAdd(t, 1, installSystemPrefix, installUID, installHome)
 		assertInstallMCPGet(t, 2, installUID, installHome)
+	})
+}
+
+// TestREQBrokerConfig083_UserInstallRegistersAgentType checks that a user
+// installation registers the MCP adapter with --agent-type claude-code, that a
+// rerun leaves that one registration in place, and that a registration removed
+// between runs is written again in the same form.
+func TestREQBrokerConfig083_UserInstallRegistersAgentType(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	startInstallUserManager(t)
+
+	t.Run("REQ-broker-config-083 user install registers the adapter", func(t *testing.T) {
+		runUserInstallScript(t, archive)
+		assertInstallMCPRegistration(t, installAccount, installUserEnv(), installUserPrefix)
+		assertInstallMCPAdd(t, 1, installUserPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-083 a rerun leaves the one registration", func(t *testing.T) {
+		runUserInstallScript(t, archive)
+		assertInstallMCPRegistration(t, installAccount, installUserEnv(), installUserPrefix)
+		assertInstallMCPAdd(t, 1, installUserPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-083 a removed registration is written again", func(t *testing.T) {
+		res := runWithEnv(t, installAccount, installUserEnv(), installClaudePath, "mcp", "remove", "-s", "user", "peer")
+		if res.ExitCode != 0 {
+			t.Fatalf("claude mcp remove as %s: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		runUserInstallScript(t, archive)
+		assertInstallMCPRegistration(t, installAccount, installUserEnv(), installUserPrefix)
+		assertInstallMCPAdd(t, 2, installUserPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-083 a new session registers as an agent", func(t *testing.T) {
+		runUserInstallScript(t, archive)
+		assertUserInstall(t)
+		assertInstallNewSessionRegisters(t, installAccount, installUserEnv())
+	})
+}
+
+// TestREQBrokerConfig083_SystemInstallRegistersAgentType checks the same for a
+// system installation, which registers for the account that ran sudo.
+func TestREQBrokerConfig083_SystemInstallRegistersAgentType(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	removePreinstalledSystemBinary(t)
+	configureInstallSudo(t)
+
+	t.Run("REQ-broker-config-083 system install registers the adapter", func(t *testing.T) {
+		runSystemInstallScript(t, archive)
+		assertInstallMCPRegistration(t, installAccount, installUserEnv(), installSystemPrefix)
+		assertInstallMCPAdd(t, 1, installSystemPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-083 a rerun leaves the one registration", func(t *testing.T) {
+		runSystemInstallScript(t, archive)
+		assertInstallMCPRegistration(t, installAccount, installUserEnv(), installSystemPrefix)
+		assertInstallMCPAdd(t, 1, installSystemPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-083 a removed registration is written again", func(t *testing.T) {
+		res := runWithEnv(t, installAccount, installUserEnv(), installClaudePath, "mcp", "remove", "-s", "user", "peer")
+		if res.ExitCode != 0 {
+			t.Fatalf("claude mcp remove as %s: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		runSystemInstallScript(t, archive)
+		assertInstallMCPRegistration(t, installAccount, installUserEnv(), installSystemPrefix)
+		assertInstallMCPAdd(t, 2, installSystemPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-083 a new session registers as an agent", func(t *testing.T) {
+		runSystemInstallScript(t, archive)
+		assertSystemInstall(t)
+		assertInstallNewSessionRegisters(t, installAccount, installUserEnv())
 	})
 }
 
@@ -434,7 +540,7 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 		return
 	}
 
-	installFakeClaudeReportingCommand(t)
+	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
 	configureInstallSudo(t)
@@ -1020,23 +1126,6 @@ func installFakeClaude(t *testing.T) {
 	writeInstallFakeClaude(t, installFakeClaudeScript)
 }
 
-// installFakeClaudeReportingCommand installs the fake claude with an mcp get
-// answer that names the command and its arguments on separate lines, as claude
-// does. installFakeClaudeScript puts the mcp argument on the Command line, which
-// makes the install script read a registration it wrote itself as a different
-// command.
-func installFakeClaudeReportingCommand(t *testing.T) {
-	t.Helper()
-
-	script := strings.Replace(installFakeClaudeScript,
-		`  Command: %s mcp\n`,
-		`  Command: %s\n  Args: mcp\n`, 1)
-	if script == installFakeClaudeScript {
-		t.Fatalf("the fake claude script no longer contains the Command line to replace")
-	}
-	writeInstallFakeClaude(t, script)
-}
-
 func writeInstallFakeClaude(t *testing.T, script string) {
 	t.Helper()
 
@@ -1141,6 +1230,18 @@ func runSystemInstallScript(t *testing.T, archive string) {
 	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sudo", "-n", "sh", "./install.sh", "--system")
 	if res.ExitCode != 0 {
 		t.Fatalf("sudo sh ./install.sh --system as %s: exit %d\nstdout: %s\nstderr: %s",
+			installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+}
+
+// runUserInstallScript runs a user installation as installAccount and fails the
+// test unless it exits 0.
+func runUserInstallScript(t *testing.T, archive string) {
+	t.Helper()
+
+	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh")
+	if res.ExitCode != 0 {
+		t.Fatalf("sh ./install.sh as %s: exit %d\nstdout: %s\nstderr: %s",
 			installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 }
@@ -1400,7 +1501,7 @@ func waitInstallUnitState(t *testing.T, account string, env []string, want strin
 func assertInstallMCPAdd(t *testing.T, want int, binary string, wantUID uint32, wantHome string) {
 	t.Helper()
 
-	wantArgs := " -- " + binary + " mcp"
+	wantArgs := " -- " + binary + " mcp --agent-type claude-code"
 	calls := installMCPAddCalls(t)
 	if len(calls) != want {
 		t.Fatalf("fake claude saw %d mcp add calls, want %d; invocations:\n%s",
@@ -1462,6 +1563,108 @@ func installMCPCalls(t *testing.T, args string) []installClaudeCall {
 		}
 	}
 	return matching
+}
+
+// assertInstallMCPRegistration checks the registration claude mcp get peer
+// reports for account: binary followed by mcp --agent-type claude-code.
+func assertInstallMCPRegistration(t *testing.T, account string, env []string, binary string) {
+	t.Helper()
+
+	res := runWithEnv(t, account, env, installClaudePath, "mcp", "get", "peer")
+	if res.ExitCode != 0 {
+		t.Fatalf("claude mcp get peer as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	command, args := installMCPRegistration(t, res.Stdout)
+	if command != binary {
+		t.Errorf("registration command = %q, want %q", command, binary)
+	}
+	if want := "mcp --agent-type claude-code"; args != want {
+		t.Errorf("registration args = %q, want %q", args, want)
+	}
+}
+
+// assertInstallNewSessionRegisters starts a fake session with the exact command
+// line claude mcp get peer reports for the account, then a second one, and
+// waits until the second session lists the first as an agent in a shared topic.
+func assertInstallNewSessionRegisters(t *testing.T, account string, env []string) {
+	t.Helper()
+
+	res := runWithEnv(t, account, env, installClaudePath, "mcp", "get", "peer")
+	if res.ExitCode != 0 {
+		t.Fatalf("claude mcp get peer as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	command, args := installMCPRegistration(t, res.Stdout)
+	if command == "" || args == "" {
+		t.Fatalf("claude mcp get peer reports command %q and args %q:\n%s", command, args, res.Stdout)
+	}
+	argv := strings.Fields(args)
+
+	const (
+		topic     = "install-new-session"
+		newName   = "new-session"
+		checkName = "observer"
+	)
+	newSession := syscontainer.NewSession(t, account, newName, syscontainer.WithMCPServer(command, argv...))
+	observer := syscontainer.NewSession(t, account, checkName, syscontainer.WithMCPServer(command, argv...))
+
+	for _, s := range []struct {
+		name    string
+		session *syscontainer.Session
+	}{
+		{newName, newSession},
+		{checkName, observer},
+	} {
+		s := s
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "session "+s.name+" to register", func(deadline time.Time) (bool, string) {
+			out, state := sysPollDecode[caListOut](t, deadline, s.session, "list_agents", map[string]any{})
+			if state != "" {
+				return false, state
+			}
+			return out.Self != "", "self_address is empty"
+		})
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "session "+s.name+" to join "+topic, func(deadline time.Time) (bool, string) {
+			text, isError, err := s.session.PollCall(t, deadline, "join_topic", map[string]any{"name": topic})
+			if err != nil {
+				return false, err.Error()
+			}
+			if isError {
+				return false, text
+			}
+			return true, ""
+		})
+	}
+
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the new session appears in list_agents", func(deadline time.Time) (bool, string) {
+		out, state := sysPollDecode[caListOut](t, deadline, observer, "list_agents", map[string]any{})
+		if state != "" {
+			return false, state
+		}
+		for _, a := range out.Agents {
+			if strings.HasPrefix(a.Address, newName+"@") {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("%d agents listed, self_address %q", len(out.Agents), out.Self)
+	})
+}
+
+// installMCPRegistration returns the Command and Args lines of claude mcp get
+// output.
+func installMCPRegistration(t *testing.T, output string) (command, args string) {
+	t.Helper()
+
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "Command:"):
+			command = strings.TrimSpace(strings.TrimPrefix(line, "Command:"))
+		case strings.HasPrefix(line, "Args:"):
+			args = strings.TrimSpace(strings.TrimPrefix(line, "Args:"))
+		}
+	}
+	return command, args
 }
 
 func readInstallClaudeCalls(t *testing.T) []installClaudeCall {

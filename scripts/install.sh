@@ -1276,7 +1276,7 @@ if [ "$install_mcp" -eq 1 ]; then
 		if [ -z "$_target_user" ] || [ "$_target_user" = "root" ]; then
 			_mcp_state="skipped (no account to register for)"
 			printf 'install.sh: register the MCP server for your account manually:\n'
-			printf '  claude mcp add --scope user peer -- %s mcp\n' "$prefix/peers"
+			printf '  claude mcp add --scope user peer -- %s mcp --agent-type claude-code\n' "$prefix/peers"
 		else
 			_find_claude=1
 		fi
@@ -1308,7 +1308,7 @@ if [ "$install_mcp" -eq 1 ]; then
 		if [ -z "$_claude_path" ]; then
 			_mcp_state="skipped (claude not found)"
 			printf 'install.sh: claude was not found; register the MCP server manually:\n'
-			printf '  claude mcp add --scope user peer -- %s mcp\n' "$prefix/peers"
+			printf '  claude mcp add --scope user peer -- %s mcp --agent-type claude-code\n' "$prefix/peers"
 		else
 			if [ "$system" -eq 1 ]; then
 				# The login shell resolved claude to an absolute path, so run
@@ -1331,11 +1331,11 @@ if [ "$install_mcp" -eq 1 ]; then
 				fi
 			else
 				if [ "$system" -eq 1 ]; then
-					if ! sudo -u "$_target_user" -H "$_claude_path" mcp add --scope user peer -- "$prefix/peers" mcp; then
+					if ! sudo -u "$_target_user" -H "$_claude_path" mcp add --scope user peer -- "$prefix/peers" mcp --agent-type claude-code; then
 						fail "cannot register the MCP server for $_target_user"
 					fi
 				else
-					if ! "$_claude_path" mcp add --scope user peer -- "$prefix/peers" mcp; then
+					if ! "$_claude_path" mcp add --scope user peer -- "$prefix/peers" mcp --agent-type claude-code; then
 						fail "cannot register the MCP server"
 					fi
 				fi

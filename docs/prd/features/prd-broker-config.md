@@ -720,8 +720,8 @@ The Broker service and the relay service MUST be installable, controllable and r
 The install script MUST register the MCP server in Claude Code with `--agent-type claude-code` (`REQ-agent-messaging-061`) for the account that runs it when that account has no MCP server registration of peers, on a first run and on a rerun.
 
 - **Acceptance**: Complete a user installation and a system installation with the install script: in each case `claude mcp get peer` for the account that ran the installation (for a system installation, the account that ran sudo) shows the installed binary's path followed by `mcp --agent-type claude-code`, and a new session of that account registers as an agent. Remove that registration with `claude mcp remove` and run the install script again: `claude mcp get peer` shows the registration again in the same form. Run the script once more with the registration in place: the registration appears once and is unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig083_UserInstallRegistersAgentType`, `TestREQBrokerConfig083_SystemInstallRegistersAgentType`
 
 ### REQ-broker-config-086
 

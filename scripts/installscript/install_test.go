@@ -505,7 +505,7 @@ func TestInstallScriptUserInstall(t *testing.T) {
 	if got := countLines(claude, "mcp get peer"); got != 1 {
 		t.Errorf("mcp get calls = %d, want 1; calls: %q", got, claude)
 	}
-	if got := countLines(claude, "mcp add --scope user peer -- "+binary+" mcp"); got != 1 {
+	if got := countLines(claude, "mcp add --scope user peer -- "+binary+" mcp --agent-type claude-code"); got != 1 {
 		t.Errorf("mcp add calls = %d, want 1 with %s; calls: %q", got, binary, claude)
 	}
 
@@ -1593,7 +1593,7 @@ func TestInstallScriptCustomPrefix(t *testing.T) {
 		t.Errorf("the default prefix was used as well: %v", err)
 	}
 	claude := readLines(t, f.claudeLog)
-	if got := countLines(claude, "mcp add --scope user peer -- "+binary+" mcp"); got != 1 {
+	if got := countLines(claude, "mcp add --scope user peer -- "+binary+" mcp --agent-type claude-code"); got != 1 {
 		t.Errorf("mcp add calls = %d, want 1 with %s; calls: %q", got, binary, claude)
 	}
 	mustContain(t, "stdout", stdout, "peers test-version installed (no service)")
@@ -1623,7 +1623,7 @@ func TestInstallScriptClaudeMissing(t *testing.T) {
 	}
 	binary := f.pathUnderHome(t, ".local", "bin", "peers")
 	combined := stdout + stderr
-	mustContain(t, "output", combined, "claude mcp add --scope user peer -- "+binary+" mcp")
+	mustContain(t, "output", combined, "claude mcp add --scope user peer -- "+binary+" mcp --agent-type claude-code")
 	mustContain(t, "stdout", stdout, "MCP:        skipped (claude not found)")
 	if calls := readLines(t, f.claudeLog); len(calls) != 0 {
 		t.Errorf("claude was called although it is missing: %q", calls)
@@ -1631,20 +1631,31 @@ func TestInstallScriptClaudeMissing(t *testing.T) {
 }
 
 func TestInstallScriptClaudeAlreadyRegistered(t *testing.T) {
-	f := newFixture(t)
-	binary := f.pathUnderHome(t, ".local", "bin", "peers")
-	writeRegistered(t, f.claudeState, binary)
+	cases := []struct {
+		name string
+		args string
+	}{
+		{"without the agent type", "mcp"},
+		{"with the agent type", "mcp --agent-type claude-code"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			binary := f.pathUnderHome(t, ".local", "bin", "peers")
+			writeRegisteredWithArgs(t, f.claudeState, binary, tc.args)
 
-	stdout, stderr, code := f.run(nil)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
-	}
-	if got := countLines(readLines(t, f.claudeLog), "mcp add"); got != 0 {
-		t.Errorf("mcp add calls = %d, want 0", got)
-	}
-	mustContain(t, "stdout", stdout, "already registered")
-	if strings.Contains(stdout, "different command") {
-		t.Errorf("stdout reports a different command for the same path:\n%s", stdout)
+			stdout, stderr, code := f.run(nil)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+			}
+			if got := countLines(readLines(t, f.claudeLog), "mcp add"); got != 0 {
+				t.Errorf("mcp add calls = %d, want 0", got)
+			}
+			mustContain(t, "stdout", stdout, "already registered")
+			if strings.Contains(stdout, "different command") {
+				t.Errorf("stdout reports a different command for the same path:\n%s", stdout)
+			}
+		})
 	}
 }
 
@@ -2691,7 +2702,7 @@ func TestInstallScriptSystemPrintsManualMCPCommand(t *testing.T) {
 			}
 			binary := f.installedBinary(t, prefix)
 			combined := stdout + stderr
-			mustContain(t, "output", combined, "claude mcp add --scope user peer -- "+binary+" mcp")
+			mustContain(t, "output", combined, "claude mcp add --scope user peer -- "+binary+" mcp --agent-type claude-code")
 			mustContain(t, "stdout", stdout, "MCP:        skipped (no account to register for)")
 			if calls := readLines(t, f.claudeLog); len(calls) != 0 {
 				t.Errorf("claude was called without a user to register for: %q", calls)
@@ -2725,7 +2736,7 @@ func TestInstallScriptSystemRegistersForSudoUser(t *testing.T) {
 			mustContain(t, "stdout", stdout, "MCP:        already registered")
 		}
 	}
-	if got := countLines(readLines(t, f.claudeLog), "mcp add --scope user peer -- "+binary+" mcp"); got != 1 {
+	if got := countLines(readLines(t, f.claudeLog), "mcp add --scope user peer -- "+binary+" mcp --agent-type claude-code"); got != 1 {
 		t.Errorf("mcp add calls across two system runs = %d, want 1; calls: %q", got, readLines(t, f.claudeLog))
 	}
 }
@@ -3786,7 +3797,7 @@ case "$1 $2" in
 		printf 'peer:\n'
 		printf '  Scope: User config\n'
 		printf '  Command: %s\n' "$7"
-		printf '  Args: mcp\n'
+		printf '  Args: %s\n' "${8} ${9} ${10}"
 	} > "$FAKE_CLAUDE_STATE"
 	;;
 esac
@@ -4140,10 +4151,18 @@ func writeExecutable(t *testing.T, path, content string) {
 }
 
 // writeRegistered writes the output claude mcp get returns for a registered
-// peer server whose command is the given path.
+// peer server whose command is the given path and whose arguments are mcp.
 func writeRegistered(t *testing.T, path, command string) {
 	t.Helper()
-	content := "peer:\n  Scope: User config\n  Command: " + command + "\n  Args: mcp\n"
+	writeRegisteredWithArgs(t, path, command, "mcp")
+}
+
+// writeRegisteredWithArgs writes the output claude mcp get returns for a
+// registered peer server whose command is the given path and whose arguments
+// are args.
+func writeRegisteredWithArgs(t *testing.T, path, command, args string) {
+	t.Helper()
+	content := "peer:\n  Scope: User config\n  Command: " + command + "\n  Args: " + args + "\n"
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("writing %s: %v", path, err)
 	}
