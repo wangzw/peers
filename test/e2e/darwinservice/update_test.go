@@ -65,9 +65,9 @@ func TestREQUpdate007_LaunchDaemonReplacedByApplyUpdate(t *testing.T) {
 	newBinary := buildBinaryWithDaemonEnvironment(t, updateNewVersion)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, newBinary))
 
-	res := run(t, "sudo", "-n", installedBinary, "service", "install", "--system")
+	res := run(t, "sudo", "-n", installedBinary, "service", "install")
 	if res.exitCode != 0 {
-		t.Fatalf("service install --system: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
 			res.exitCode, res.stdout, res.stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
@@ -123,7 +123,7 @@ func TestREQUpdate007_LaunchDaemonReplacedByApplyUpdate(t *testing.T) {
 
 	waitForBrokerVersion(t, updateNewVersion)
 
-	waitForLaunchdArguments(t, "system", []string{installedBinary, "service", "run", "--system", "--allow-degraded"})
+	waitForLaunchdArguments(t, "system", []string{installedBinary, "service", "run", "--allow-degraded"})
 	waitForLaunchdEnvironment(t, "system", daemonNextEnvName, daemonNextEnvValue)
 	waitForLaunchdEnvironment(t, "system", updateAPIEnv, fake.URL())
 	if status := run(t, "sudo", "-n", installedBinary, "service", "status"); status.exitCode != 0 {

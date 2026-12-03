@@ -21,7 +21,7 @@ func TestSystemServiceReinstall(t *testing.T) {
 	t.Cleanup(func() { resetSystemService(t) })
 
 	reinstallRunningService(t, "system",
-		"sudo", "-n", installedBinary, "service", "install", "--system")
+		"sudo", "-n", installedBinary, "service", "install")
 }
 
 // TestUserServiceReinstall checks the same reinstall in the account's gui

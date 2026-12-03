@@ -41,7 +41,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 	if res.exitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
 	}
-	assertInstallSummary(t, res.stdout, "user service", "login", map[string]string{
+	assertInstallSummary(t, res.stdout, "user", "login", map[string]string{
 		"binary:":    installedBinary,
 		"config:":    configPath + " (generated)",
 		"run log:":   userRunLogPath(),
@@ -64,7 +64,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 	if again.exitCode != 0 {
 		t.Fatalf("reinstalling the user service: exit %d\nstdout: %s\nstderr: %s", again.exitCode, again.stdout, again.stderr)
 	}
-	assertInstallSummary(t, again.stdout, "user service", "login", map[string]string{
+	assertInstallSummary(t, again.stdout, "user", "login", map[string]string{
 		"config:": configPath + " (kept)",
 	})
 
@@ -99,11 +99,11 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		t.Fatalf("removing %s: %v", systemConfigPath, err)
 	}
 
-	res := runSudo(t, installedBinary, "service", "install", "--system")
+	res := runSudo(t, installedBinary, "service", "install")
 	if res.exitCode != 0 {
-		t.Fatalf("service install --system: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
 	}
-	assertInstallSummary(t, res.stdout, "system service", "boot", map[string]string{
+	assertInstallSummary(t, res.stdout, "system", "boot", map[string]string{
 		"binary:":    installedBinary,
 		"config:":    systemConfigPath + " (generated)",
 		"run log:":   "/var/log/peers/broker.log",
@@ -111,7 +111,7 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		"start:":     "sudo peers service start",
 		"stop:":      "sudo peers service stop",
 		"restart:":   "sudo peers service restart",
-		"uninstall:": "peers uninstall",
+		"uninstall:": "sudo peers uninstall",
 	})
 
 	waitForRootFile(t, systemAuditPath, serviceStartBound)
@@ -122,11 +122,11 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		}
 	}
 
-	again := runSudo(t, installedBinary, "service", "install", "--system")
+	again := runSudo(t, installedBinary, "service", "install")
 	if again.exitCode != 0 {
 		t.Fatalf("reinstalling the system service: exit %d\nstdout: %s\nstderr: %s", again.exitCode, again.stdout, again.stderr)
 	}
-	assertInstallSummary(t, again.stdout, "system service", "boot", map[string]string{
+	assertInstallSummary(t, again.stdout, "system", "boot", map[string]string{
 		"config:": systemConfigPath + " (kept)",
 	})
 
@@ -173,12 +173,12 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 			t.Fatalf("reinstalling with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
 				res.exitCode, res.stdout, res.stderr)
 		}
-		assertInstallSummary(t, res.stdout, "user service", "login", map[string]string{
+		assertInstallSummary(t, res.stdout, "user", "login", map[string]string{
 			"binary:":    installedBinary,
 			"config:":    userConfigPath() + " (kept)",
 			"audit log:": userAuditPath(),
 		})
-		assertDegradedOutput(t, res.stderr, userAuditPath())
+		assertDegradedOutput(t, res.stderr, userAuditPath(), false)
 
 		afterPID := waitForPID(t, domain, serviceStartBound)
 		if afterPID == 0 || !processAlive(afterPID) {
@@ -199,24 +199,24 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		preserveSystemFile(t, systemAuditPath)
 		t.Cleanup(func() { resetSystemService(t) })
 
-		install := runSudo(t, installedBinary, "service", "install", "--system")
+		install := runSudo(t, installedBinary, "service", "install")
 		if install.exitCode != 0 {
-			t.Fatalf("service install --system: exit %d\nstdout: %s\nstderr: %s", install.exitCode, install.stdout, install.stderr)
+			t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", install.exitCode, install.stdout, install.stderr)
 		}
 		beforePID := waitForPID(t, "system", serviceStartBound)
 
 		breakAuditPath(t, systemAuditPath, true)
 
-		res := runSudo(t, installedBinary, "service", "install", "--system")
+		res := runSudo(t, installedBinary, "service", "install")
 		if res.exitCode != 3 {
 			t.Fatalf("reinstalling the system service with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
 				res.exitCode, res.stdout, res.stderr)
 		}
-		assertInstallSummary(t, res.stdout, "system service", "boot", map[string]string{
+		assertInstallSummary(t, res.stdout, "system", "boot", map[string]string{
 			"binary:":    installedBinary,
 			"audit log:": systemAuditPath,
 		})
-		assertDegradedOutput(t, res.stderr, systemAuditPath)
+		assertDegradedOutput(t, res.stderr, systemAuditPath, true)
 
 		afterPID := waitForPID(t, "system", serviceStartBound)
 		if afterPID == 0 || !processAlive(afterPID) {
@@ -233,22 +233,24 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 	})
 }
 
-func assertDegradedOutput(t *testing.T, stderr, auditPath string) {
+// assertDegradedOutput checks the one-sentence notice that points at peers
+// service status without stating the reason or a fix.
+func assertDegradedOutput(t *testing.T, stderr, reason string, system bool) {
 	t.Helper()
 
-	degradedLine := summaryValue(t, stderr, "Broker:")
-	if !strings.Contains(degradedLine, "degraded (diagnostics only)") {
-		t.Errorf("degraded line = %q, want the diagnostics-only level", degradedLine)
+	prefix := "The Broker is running degraded; run "
+	if system {
+		prefix += "sudo "
 	}
-	if !strings.Contains(degradedLine, "audit") {
-		t.Errorf("degraded line = %q, want the audit log reason", degradedLine)
+	want := prefix + "peers service status to see why and how to fix it."
+	if !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(stderr), want)
 	}
-	fixLine := summaryValue(t, stderr, "Fix:")
-	if !strings.Contains(fixLine, auditPath) {
-		t.Errorf("fix line = %q, want the audit log path %s", fixLine, auditPath)
+	if strings.Contains(stderr, "Fix:") {
+		t.Errorf("stderr = %q, want no Fix: line", strings.TrimSpace(stderr))
 	}
-	if !strings.Contains(fixLine, "peers service restart") {
-		t.Errorf("fix line = %q, want the service restart command", fixLine)
+	if strings.Contains(stderr, reason) {
+		t.Errorf("stderr = %q, want no reason (%s)", strings.TrimSpace(stderr), reason)
 	}
 }
 
@@ -319,7 +321,7 @@ func assertInstallSummary(t *testing.T, stdout, level, start string, wants map[s
 		t.Fatalf("the install printed no summary:\n%s", stdout)
 	}
 	first := strings.TrimSpace(lines[0])
-	suffix := " installed (" + level + ", starts at " + start + ")"
+	suffix := " Broker service installed (" + level + " level, starts at " + start + ")"
 	if !strings.HasPrefix(first, "peers ") || !strings.HasSuffix(first, suffix) {
 		t.Errorf("summary first line = %q, want %q", first, "peers <version>"+suffix)
 	}

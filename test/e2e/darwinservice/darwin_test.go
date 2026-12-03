@@ -4,12 +4,14 @@ package darwinservice
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,14 +29,15 @@ func TestSystemService(t *testing.T) {
 	resetSystemService(t)
 	t.Cleanup(func() { resetSystemService(t) })
 
-	res := run(t, "sudo", "-n", installedBinary, "service", "install", "--system")
+	res := run(t, "sudo", "-n", installedBinary, "service", "install")
 	if res.exitCode != 0 {
-		t.Fatalf("service install --system: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
 			res.exitCode, res.stdout, res.stderr)
 	}
 	if _, err := os.Stat(daemonPlist); err != nil {
 		t.Fatalf("plist %s after install: %v", daemonPlist, err)
 	}
+	assertProgramArguments(t, daemonPlist, installedBinary)
 
 	pid := waitForPID(t, "system", serviceStartBound)
 	t.Logf("launchd started the system Broker with pid %d", pid)
@@ -43,9 +46,9 @@ func TestSystemService(t *testing.T) {
 	restarted := waitForNewPID(t, "system", pid, restartBound)
 	t.Logf("launchd restarted the system Broker with pid %d", restarted)
 
-	res = run(t, "sudo", "-n", installedBinary, "service", "remove", "--system")
+	res = run(t, "sudo", "-n", installedBinary, "service", "remove")
 	if res.exitCode != 0 {
-		t.Fatalf("service remove --system: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service remove as root: exit %d\nstdout: %s\nstderr: %s",
 			res.exitCode, res.stdout, res.stderr)
 	}
 	waitForGone(t, "system", serviceStopBound)
@@ -75,6 +78,7 @@ func TestUserService(t *testing.T) {
 	if _, err := os.Stat(plist); err != nil {
 		t.Fatalf("plist %s after install: %v", plist, err)
 	}
+	assertProgramArguments(t, plist, installedBinary)
 
 	pid := waitForPID(t, domain, serviceStartBound)
 	t.Logf("launchd started the user Broker with pid %d", pid)
@@ -106,6 +110,28 @@ func TestUserService(t *testing.T) {
 	}
 }
 
+// assertProgramArguments checks that the plist starts binary with
+// "service run --allow-degraded".
+func assertProgramArguments(t *testing.T, path, binary string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	var doc struct {
+		Dict struct {
+			ProgramArguments []string `xml:"array>string"`
+		} `xml:"dict"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parsing %s: %v", path, err)
+	}
+	want := []string{binary, "service", "run", "--allow-degraded"}
+	if !slices.Equal(doc.Dict.ProgramArguments, want) {
+		t.Errorf("ProgramArguments of %s = %q, want %q", path, doc.Dict.ProgramArguments, want)
+	}
+}
+
 func userDomain(t *testing.T) string {
 	t.Helper()
 	uid := os.Getuid()
@@ -118,7 +144,7 @@ func userDomain(t *testing.T) string {
 
 func resetSystemService(t *testing.T) {
 	t.Helper()
-	_ = sudo(installedBinary, "service", "remove", "--system")
+	_ = sudo(installedBinary, "service", "remove")
 	bootout("system")
 	_ = sudo("rm", "-f", daemonPlist)
 }
@@ -234,7 +260,7 @@ func startSystemPeer(t *testing.T) *systemPeer {
 	if err != nil {
 		t.Fatalf("creating the peer log: %v", err)
 	}
-	cmd := exec.Command("sudo", "-n", installedBinary, "service", "run", "--system", "--listen", ":"+reloginPeerPort)
+	cmd := exec.Command("sudo", "-n", installedBinary, "service", "run", "--listen", ":"+reloginPeerPort)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {

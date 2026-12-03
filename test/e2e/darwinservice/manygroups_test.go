@@ -108,9 +108,9 @@ func TestSystemServiceManyGroups(t *testing.T) {
 	ensureSystemConfig(t)
 	grantSystemConfigRead(t, f.group18)
 
-	res := run(t, "sudo", "-n", installedBinary, "service", "install", "--system")
+	res := run(t, "sudo", "-n", installedBinary, "service", "install")
 	if res.exitCode != 0 {
-		t.Fatalf("service install --system: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
 			res.exitCode, res.stdout, res.stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)
