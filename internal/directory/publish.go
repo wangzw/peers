@@ -8,6 +8,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 )
 
@@ -350,14 +351,7 @@ func (d *Directory) revokeOwnLocked(now time.Time) []*directorypb.RecordVersion 
 
 // The caller must hold the write lock and broadcast the returned version.
 func (d *Directory) issueCardLocked(now time.Time) (*directorypb.RecordVersion, error) {
-	addrs := d.settings.Advertised()
-	if len(addrs) > 8 {
-		addrs = addrs[:8]
-	}
-	cardAddrs := make([]*directorypb.AdvertisedAddress, 0, len(addrs))
-	for _, a := range addrs {
-		cardAddrs = append(cardAddrs, &directorypb.AdvertisedAddress{Kind: a.Kind, Addr: a.Addr})
-	}
+	cardAddrs := cardAddrsWithinCaps(d.settings.Advertised())
 	return d.signOwnLocked(&directorypb.RecordBody{
 		Publisher: d.publisherBytes(),
 		PublicKey: d.id.PublicKey(),
@@ -369,6 +363,28 @@ func (d *Directory) issueCardLocked(now time.Time) (*directorypb.RecordVersion, 
 			Addresses: cardAddrs,
 		}},
 	})
+}
+
+// Items of any other kind are kept: no cap counts them.
+func cardAddrsWithinCaps(addrs []config.AdvertisedAddr) []*directorypb.AdvertisedAddress {
+	out := make([]*directorypb.AdvertisedAddress, 0, len(addrs))
+	direct, relay := 0, 0
+	for _, a := range addrs {
+		switch a.Kind {
+		case config.AdvertisedKindDirect:
+			if direct >= config.MaxDirectAdvertised {
+				continue
+			}
+			direct++
+		case config.AdvertisedKindRelay:
+			if relay >= config.MaxRelayAdvertised {
+				continue
+			}
+			relay++
+		}
+		out = append(out, &directorypb.AdvertisedAddress{Kind: a.Kind, Addr: a.Addr})
+	}
+	return out
 }
 
 // The caller must hold the write lock and broadcast the returned version.

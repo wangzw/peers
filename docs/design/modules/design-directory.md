@@ -309,5 +309,5 @@ The directory is protected by one read-write lock. The checks and writes of issu
 | Computing the status of a known Broker from its direct items | Partially implemented | `internal/directory/views.go` (`Brokers`, `viewStatus`) |
 | Relay items in cards and their usability by relay API key | Not implemented | — |
 | Invalid cards over the direct cap and their audit | Implemented | `internal/directory/record.go` (`parseRecord`, `countDirectAddrs`), `internal/directory/reconcile.go` (`acceptBatch`, `auditInvalidCards`) |
-| Invalid cards over the relay cap | Not implemented | — |
+| Invalid cards over the relay cap | Implemented | `internal/directory/record.go` (`parseRecord`, `countRelayAddrs`), `internal/directory/errors.go` (`cardOverCapError`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`) |
 | Publishers of the cards listing an address | Partially implemented | `internal/directory/views.go` (`CardsByAddress`) |

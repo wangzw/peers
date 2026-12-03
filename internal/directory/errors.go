@@ -8,15 +8,17 @@ import (
 )
 
 // cardOverCapError reports a validly signed card whose advertised address list
-// holds more than config.MaxDirectAdvertised direct items. It carries the
-// publisher so the audit event can name the publisher rather than the link peer
-// that passed the card on.
+// holds more than config.MaxDirectAdvertised direct items or more than
+// config.MaxRelayAdvertised relay items. It carries the publisher so the audit
+// event can name the publisher rather than the link peer that passed the card
+// on.
 type cardOverCapError struct {
 	publisher Fingerprint
 }
 
 func (e *cardOverCapError) Error() string {
-	return fmt.Sprintf("card advertised address list exceeds %d direct items", config.MaxDirectAdvertised)
+	return fmt.Sprintf("card advertised address list exceeds %d direct or %d relay items",
+		config.MaxDirectAdvertised, config.MaxRelayAdvertised)
 }
 
 // Sentinel errors. Callers match them with errors.Is.

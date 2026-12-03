@@ -3,6 +3,7 @@ package directory
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 type pubFixture struct {
@@ -989,6 +991,74 @@ func TestPublishBroadcastsOutsideLock(t *testing.T) {
 	if !hooked {
 		t.Fatal("SetPublic did not send the new card")
 	}
+}
+
+func pubDirectAddrs(n int) []config.AdvertisedAddr {
+	out := make([]config.AdvertisedAddr, n)
+	for i := range out {
+		out[i] = config.AdvertisedAddr{Kind: config.AdvertisedKindDirect, Addr: fmt.Sprintf("198.51.100.%d:17443", i+1)}
+	}
+	return out
+}
+
+func pubRelayAddrs(t *testing.T, n int) []config.AdvertisedAddr {
+	t.Helper()
+	fp := [32]byte{0xbb}
+	out := make([]config.AdvertisedAddr, n)
+	for i := range out {
+		relay := fmt.Sprintf("relay%d.example:17443", i+1)
+		id, err := relayaddr.ID(relay, fp)
+		if err != nil {
+			t.Fatalf("relayaddr.ID(%q): %v", relay, err)
+		}
+		out[i] = config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: relayaddr.Format(relay, id)}
+	}
+	return out
+}
+
+func pubRequireCardAddrs(t *testing.T, f *pubFixture, want []config.AdvertisedAddr) {
+	t.Helper()
+	card := f.mustOwnRecord(recKindCard, "")
+	got := card.body.GetBrokerCard().GetAddresses()
+	if len(got) != len(want) {
+		t.Fatalf("card has %d addresses, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].GetKind() != w.Kind || got[i].GetAddr() != w.Addr {
+			t.Errorf("address %d = {%q %q}, want {%q %q}", i, got[i].GetKind(), got[i].GetAddr(), w.Kind, w.Addr)
+		}
+	}
+	if _, err := parseRecord(card.wire()); err != nil {
+		t.Fatalf("the issued card fails parseRecord: %v", err)
+	}
+}
+
+// TestIssuedCardCarriesRelayItems checks that the local card is cut per kind
+// and never fails its own cap check.
+func TestIssuedCardCarriesRelayItems(t *testing.T) {
+	t.Run("within caps whole and in order", func(t *testing.T) {
+		f := newPubFixture(t)
+		list := append(pubDirectAddrs(config.MaxDirectAdvertised), pubRelayAddrs(t, config.MaxRelayAdvertised)...)
+		f.settings.SetAdvertised(list)
+		if err := f.d.SetPublic(true); err != nil {
+			t.Fatalf("SetPublic(true): %v", err)
+		}
+		pubRequireCardAddrs(t, f, list)
+	})
+
+	t.Run("over a cap keeps the first of each kind", func(t *testing.T) {
+		f := newPubFixture(t)
+		direct := pubDirectAddrs(config.MaxDirectAdvertised + 2)
+		relay := pubRelayAddrs(t, config.MaxRelayAdvertised+2)
+		list := append(append([]config.AdvertisedAddr(nil), direct...), relay...)
+		f.settings.SetAdvertised(list)
+		if err := f.d.SetPublic(true); err != nil {
+			t.Fatalf("SetPublic(true): %v", err)
+		}
+		want := append(append([]config.AdvertisedAddr(nil), direct[:config.MaxDirectAdvertised]...),
+			relay[:config.MaxRelayAdvertised]...)
+		pubRequireCardAddrs(t, f, want)
+	})
 }
 
 // TestPublishPersistsBeforeBroadcast checks that a locally issued record is written to disk before it is announced.

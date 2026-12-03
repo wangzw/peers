@@ -74,7 +74,8 @@ func parseRecord(r *directorypb.Record) (*storedRecord, error) {
 	}
 
 	if card, ok := body.Payload.(*directorypb.RecordBody_BrokerCard); ok {
-		if countDirectAddrs(card.BrokerCard) > config.MaxDirectAdvertised {
+		if countDirectAddrs(card.BrokerCard) > config.MaxDirectAdvertised ||
+			countRelayAddrs(card.BrokerCard) > config.MaxRelayAdvertised {
 			return nil, &cardOverCapError{publisher: fp}
 		}
 	}
@@ -144,6 +145,16 @@ func countDirectAddrs(card *directorypb.BrokerCard) int {
 	n := 0
 	for _, a := range card.GetAddresses() {
 		if a.GetKind() == config.AdvertisedKindDirect {
+			n++
+		}
+	}
+	return n
+}
+
+func countRelayAddrs(card *directorypb.BrokerCard) int {
+	n := 0
+	for _, a := range card.GetAddresses() {
+		if a.GetKind() == config.AdvertisedKindRelay {
 			n++
 		}
 	}
