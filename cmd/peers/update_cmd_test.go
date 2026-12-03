@@ -29,7 +29,12 @@ type updateTestEnv struct {
 // restores them afterwards.
 func newUpdateTestEnv(t *testing.T) *updateTestEnv {
 	t.Helper()
-	dir := t.TempDir()
+	return newUpdateTestEnvAt(t, t.TempDir())
+}
+
+// newUpdateTestEnvAt is newUpdateTestEnv with the installed target under dir.
+func newUpdateTestEnvAt(t *testing.T, dir string) *updateTestEnv {
+	t.Helper()
 	target := filepath.Join(dir, "peers")
 	if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
 		t.Fatal(err)
@@ -91,6 +96,29 @@ func setSystemDefinition(t *testing.T, env *updateTestEnv, binary string) {
 	if err := os.WriteFile(filepath.Join(dir, service.UnitName), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// symlinkedTempDir returns a temporary directory reached through a symbolic
+// link, so its written path differs from the path it resolves to. macOS reaches
+// its temporary directory under /var the same way, through /private/var.
+func symlinkedTempDir(t *testing.T) string {
+	t.Helper()
+	link := filepath.Join(t.TempDir(), "root")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+// resolvedPath returns path as filepath.EvalSymlinks reports it, the form
+// systemServiceBinaries returns.
+func resolvedPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("resolving %s: %v", path, err)
+	}
+	return resolved
 }
 
 // TestUpdateBuildsTheRunOptions checks that the command hands the procedure an
@@ -342,15 +370,16 @@ func TestBrokerProbeAcceptsTheServiceProcess(t *testing.T) {
 // TestSystemServiceBinaries checks the system-level definition's binary report.
 func TestSystemServiceBinaries(t *testing.T) {
 	t.Run("definition", func(t *testing.T) {
-		env := newUpdateTestEnv(t)
+		env := newUpdateTestEnvAt(t, symlinkedTempDir(t))
 		setSystemDefinition(t, env, env.target)
 		updateEvalSymlinks = filepath.EvalSymlinks
 		got, err := systemServiceBinaries()
 		if err != nil {
 			t.Fatalf("systemServiceBinaries: %v", err)
 		}
-		if len(got) != 1 || got[0] != env.target {
-			t.Fatalf("binaries = %q, want [%q]", got, env.target)
+		want := resolvedPath(t, env.target)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("binaries = %q, want [%q]", got, want)
 		}
 	})
 
@@ -367,7 +396,7 @@ func TestSystemServiceBinaries(t *testing.T) {
 
 	t.Run("symlink definition", func(t *testing.T) {
 		env := newUpdateTestEnv(t)
-		real := filepath.Join(t.TempDir(), "real-peers")
+		real := filepath.Join(symlinkedTempDir(t), "real-peers")
 		if err := os.WriteFile(real, []byte("binary"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -381,18 +410,20 @@ func TestSystemServiceBinaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("systemServiceBinaries: %v", err)
 		}
-		if len(got) != 1 || got[0] != real {
-			t.Fatalf("binaries = %q, want [%q]", got, real)
+		want := resolvedPath(t, real)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("binaries = %q, want [%q]", got, want)
 		}
 	})
 
 	t.Run("hard link definition", func(t *testing.T) {
 		env := newUpdateTestEnv(t)
-		real := filepath.Join(t.TempDir(), "real-peers")
+		root := symlinkedTempDir(t)
+		real := filepath.Join(root, "real-peers")
 		if err := os.WriteFile(real, []byte("binary"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		link := filepath.Join(t.TempDir(), "peers-link")
+		link := filepath.Join(root, "peers-link")
 		if err := os.Link(real, link); err != nil {
 			t.Fatal(err)
 		}
@@ -402,8 +433,9 @@ func TestSystemServiceBinaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("systemServiceBinaries: %v", err)
 		}
-		if len(got) != 1 || got[0] != link {
-			t.Fatalf("binaries = %q, want [%q]", got, link)
+		want := resolvedPath(t, link)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("binaries = %q, want [%q]", got, want)
 		}
 	})
 

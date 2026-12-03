@@ -670,7 +670,7 @@ func TestRunStagingFailureChangesNothing(t *testing.T) {
 func TestRunSuccessWithRunningBroker(t *testing.T) {
 	step := "printf '%s' \"$*\" > {dir}/step-args\n" +
 		"pwd > {dir}/step-cwd\n" +
-		"read -r _ _ _ _ pgid _ < /proc/$$/stat; echo \"$pgid $$\" > {dir}/step-pgid"
+		"echo \"$(ps -o pgid= -p $$ | tr -d ' ') $$\" > {dir}/step-pgid"
 	h := newRunHarness(t, runNewVersion, step)
 	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
 
