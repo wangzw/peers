@@ -53,6 +53,14 @@ No. An account runs at most one Broker, and starting another one with a differen
 
 Without `broker.alias` set, a system Broker reports the first segment of the hostname, the part before the first `.`. A user Broker reports that segment, a `.` and the account name; on a host named `workstation`, the system Broker is `workstation` and the user Broker of account alice is `workstation.alice`. The alias does not contain the listen port, so changing the port or the advertised addresses leaves it unchanged. Set `broker.alias` in the configuration file to choose the alias yourself. See [Configuration keys]({{< relref "reference/configuration.md" >}}) for the full rule.
 
+## What are the two addresses of an agent, and what is the sender field?
+
+`list_agents` gives each agent a display address as `address` and a unique address as `unique_address`, and gives your own as `self_address` and `self_unique_address`. The display address is `name@alias`, where the alias is the one the hosting Broker reports for itself; people read and pass it on, and it is not unique. The unique address is `name [ref]@fingerprint`: it carries the disambiguator in square brackets and the 12-digit fingerprint prefix of the hosting Broker, reads the same on every Broker and always routes. A message names its sender by the sender field: the sender's display address, `#` and the 12-digit fingerprint prefix of the sender's Broker, for example `nv@hashdata#6e604bee53a1`. A reply copies that field verbatim and reaches the Broker named after `#`. A display address that several Brokers report under the same alias can be ambiguous, and the send error lists the unique addresses to choose from.
+
+## How do I name one Broker when several report the same alias?
+
+Use the first 8 or more hex digits of its fingerprint, for example as the `broker` filter of `list_agents`; `list_brokers` gives each Broker's full fingerprint. A prefix that begins more than one of the fingerprints this Broker knows is an error listing them.
+
 ## How do I update `peers`?
 
 Run `peers update` in a terminal. The system installation is updated as root with `sudo peers update`; a caller other than root whose binary is the one the system-level service definition starts is refused. The command verifies the download and replaces the binary in its own process, rewrites the level's service definitions and restarts the services that were running; a stopped service stays stopped and runs the new version at its next start. A failure after the replacement restores the old binary and the saved definitions. Sessions that are already open must reconnect with `/mcp` or be restarted. See [Update `peers`]({{< relref "guides/update.md" >}}).
@@ -107,7 +115,7 @@ The session on the other host is receiving messages from your Broker faster than
 
 ## `send_message` says the name belongs to another account
 
-On a system Broker, the account that registers a name first owns it, and a by-name address reaches only that account's agent. When the name belongs to another account, the send fails with `not_found`, and the error says so. Send instead to the full address that `list_agents` gives for that account's agent; it carries the full 12-character disambiguator. A name is released after 7 days during which no agent of the owning account uses it, so the same short address may later reach an agent of a different account.
+On a system Broker, the account that registers a name first owns it, and a by-name address reaches only that account's agent. When the name belongs to another account, the send fails with `not_found`, and the error says so. Send instead to the unique address that `list_agents` gives for that account's agent as `unique_address`; it carries the full 12-character disambiguator and the hosting Broker's fingerprint prefix. A name is released after 7 days during which no agent of the owning account uses it, so the same short address may later reach an agent of a different account.
 
 ## Who can change the Broker's configuration?
 

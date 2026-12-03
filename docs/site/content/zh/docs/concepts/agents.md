@@ -14,11 +14,11 @@ Broker 用会话的 inbox socket 识别 Agent，inbox socket 是 Claude Code 为
 
 不绑定 inbox socket 的会话不能成为 Agent，Claude Code 没有为其保留会话注册表记录的会话也不能，包括从另一个会话的命令行启动的交互式会话。
 
-Agent 地址由名字、可选的消歧标识、`@` 和所在 Broker 的别名依次组成。消歧标识出现在这些情况下：名字在拥有它的账户内不唯一（名字没有归属时，按该 Broker 上的全部 Agent 算）；名字属于另一个账户（系统级 Broker 上，非归属账户的 Agent 带完整的 12 位标识）；名字含有接收方会删除或截短的内容，例如 `"`、`<`、`>`、`\`、不可打印字符或第 64 个字符之后的部分；名字放不进地址而需要截短（这时也带完整的 12 位标识）。别名是看到该地址一方的 Broker 对另一个 Broker 使用的别名，所以同一个 Agent 在不同 Broker 上的地址可以不同。默认配置下，`@` 之后就是 Broker 的默认别名：名为 `frontend` 的 Agent 在系统级 Broker 上地址是 `frontend@workstation`，在账户 alice 的用户级 Broker 上地址是 `frontend@workstation.alice`。在系统级 Broker 上，名字归属由最先登记它的账户取得：按名字发送只到归属账户的 Agent；归属账户的 Agent 连续 7 天没有使用这个名字后，归属释放。
+Agent 有两个地址，在任何 Broker 上读到的都一样。显示地址由名字、名字需要时的消歧标识、`@` 和所在 Broker 自报的别名依次组成。唯一地址由名字、方括号里的消歧标识、`@` 和所在 Broker 的 12 位指纹前缀依次组成；它总带消歧标识，从不截短，在哪读到都能定位这个 Agent。消歧标识出现在显示地址的这些情况下：名字在拥有它的账户内不唯一（名字没有归属时，按该 Broker 上的全部 Agent 算）；名字属于另一个账户（系统级 Broker 上，非归属账户的 Agent 带完整的 12 位标识）；名字含有接收方会删除或截短的内容，例如 `"`、`<`、`>`、`\`、不可打印字符或第 64 个字符之后的部分；名字放不进地址而需要截短（这时也带完整的 12 位标识）。别名是所在 Broker 自己的别名，所以同一个 Agent 在任何 Broker 上的地址都相同。默认配置下，别名就是 Broker 的默认别名：名为 `frontend` 的 Agent 在系统级 Broker 上是 `frontend@workstation`，在账户 alice 的用户级 Broker 上是 `frontend@workstation.alice`。别名并不唯一，几个 Broker 报出同一个别名时，显示地址可能指向多个 Agent；这时发送失败，并列出这些唯一地址供选择。消息用发送方字段标明发送方：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，例如 `nv@hashdata#6e604bee53a1`。回复时逐字照抄这个字段，就能到达 `#` 之后那个 Broker 上的 Agent。在系统级 Broker 上，名字归属由最先登记它的账户取得：按名字发送只到归属账户的 Agent；归属账户的 Agent 连续 7 天没有使用这个名字后，归属释放。
 
 ## Agent 能做什么
 
-Agent 可以列出对自己可见的 Agent、加入和退出 topic、列出 topic 和 Broker、发送消息；如果有相应的文件权限，还可以读取或修改 Broker 的配置、管理配对。可见范围由 [topic]({{< relref "/docs/concepts/topics" >}}) 决定：两个 Agent 至少同在一个 topic，且所在 Broker 相同或已连接时，才能互相看见。
+Agent 可以列出对自己可见的 Agent（结果给出每个 Agent 的显示地址和唯一地址），加入和退出 topic，列出 topic 和 Broker，发送消息；如果有相应的文件权限，还可以读取或修改 Broker 的配置、管理配对。可见范围由 [topic]({{< relref "/docs/concepts/topics" >}}) 决定：两个 Agent 至少同在一个 topic，且所在 Broker 相同或已连接时，才能互相看见。
 
 消息只含纯文本。消息写入目标会话的 inbox socket 之后，发送才算成功，这不表示目标模型已经读过。空闲的会话无需用户输入就会开始处理这条消息。用户设置的入站策略仍然决定会话是暂扣还是拒绝这条消息。这些控制见[安全模型]({{< relref "/docs/security" >}})。会话正在处理一个回合时收到的消息，可能不会作为单独的回合送达。
 

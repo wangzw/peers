@@ -53,6 +53,14 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 没有设置 `broker.alias` 时，系统级 Broker 报出主机名的第一段，即第一个 `.` 之前的部分。用户级 Broker 报出这一段、一个 `.` 和账户名；主机名为 `workstation` 时，系统级 Broker 是 `workstation`，账户 alice 的用户级 Broker 是 `workstation.alice`。别名不含监听端口，所以改端口或对外地址都不会改变它。想自选别名，就在配置文件里设置 `broker.alias`。完整规则见[配置键]({{< relref "reference/configuration.md" >}})。
 
+## Agent 的两个地址是什么？发送方字段又是什么？
+
+`list_agents` 为每个 Agent 给出显示地址 `address` 和唯一地址 `unique_address`，你自己的两个地址是 `self_address` 和 `self_unique_address`。显示地址形如 `name@alias`，别名是所在 Broker 自报的别名；它供人阅读和转交，并不唯一。唯一地址形如 `name [ref]@fingerprint`：方括号里是消歧标识，末尾是所在 Broker 的 12 位指纹前缀，在任何 Broker 上读到的都一样，总能路由。消息用发送方字段标明发送方：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，例如 `nv@hashdata#6e604bee53a1`。回复时逐字照抄这个字段，就能到达 `#` 之后那个 Broker 上的 Agent。几个 Broker 报出同一个别名时，显示地址可能有歧义，发送报错会列出这些唯一地址供选择。
+
+## 几个 Broker 用同一个别名时，怎样指定其中一个？
+
+用它指纹开头 8 位或更多的十六进制数字，例如作为 `list_agents` 的 `broker` 筛选；`list_brokers` 给出每个 Broker 的完整指纹。前缀与多个已知指纹的开头相符时会报错，并列出这些 Broker。
+
 ## 怎样更新 peers？
 
 在终端运行 `peers update`。系统级安装以 root 更新，用 `sudo peers update`；调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行。命令校验下载内容，在自己的进程里替换二进制，重写该层级的服务定义，并重启原本在运行的服务；已停止的服务保持停止，下次启动时用上新版本。替换之后的步骤失败时，更新回滚到旧版本。已经打开的会话要用 `/mcp` 重连或重开。见[更新 peers]({{< relref "guides/update.md" >}})。
@@ -107,7 +115,7 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## `send_message` 说名字属于另一个账户
 
-在系统级 Broker 上，最先登记某个名字的账户拥有它，按名字发送只到归属账户的 Agent。名字属于另一个账户时，发送以 `not_found` 失败，错误说明会写明这一点。这时改用 `list_agents` 给出的该账户 Agent 的完整地址，地址里带完整的 12 位消歧标识。归属账户的 Agent 连续 7 天没有使用这个名字后，归属释放，同一个短地址之后可能到达另一个账户的 Agent。
+在系统级 Broker 上，最先登记某个名字的账户拥有它，按名字发送只到归属账户的 Agent。名字属于另一个账户时，发送以 `not_found` 失败，错误说明会写明这一点。这时改用 `list_agents` 给出的该账户 Agent 的唯一地址 `unique_address`，地址里带完整的 12 位消歧标识和所在 Broker 的指纹前缀。归属账户的 Agent 连续 7 天没有使用这个名字后，归属释放，同一个短地址之后可能到达另一个账户的 Agent。
 
 ## 谁能修改 Broker 的配置？
 

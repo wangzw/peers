@@ -19,7 +19,7 @@ topic 决定谁能看见谁。两个 Agent 至少同在一个 topic，并且位�
 
 项目配置文件没有声明 topic 时，两个会话都会加入该仓库的默认 topic。topic 取自 git `origin` 地址，规范化为小写主机名加仓库路径：`git@github.com:org/repo.git`、`ssh://git@GitHub.com:22/org/repo.git` 和 `https://github.com/org/repo` 都会变成 `github.com/org/repo`。
 
-在一个会话里说“列出 Agent。”（模型会调用 `list_agents`）。除了你自己的地址，结果还会列出另一个 Agent 的地址和你们共同的 topic。地址以对方的 Broker 别名结尾，例如 `frontend@hostB`。对方使用用户级 Broker 时，形如 `frontend@hostB.alice`。
+在一个会话里说“列出 Agent。”（模型会调用 `list_agents`）。除了你自己的两个地址，结果还会列出另一个 Agent 的显示地址、唯一地址和你们共同的 topic。显示地址以对方 Broker 自己的别名结尾，例如 `frontend@hostB`。对方使用用户级 Broker 时，形如 `frontend@hostB.alice`。唯一地址在方括号里带消歧标识，以对方 Broker 的指纹前缀结尾，例如 `frontend [a1b2c3]@6e604bee53a1`，总能路由。
 
 ## 在项目里指定 topic
 
@@ -37,9 +37,11 @@ topics:
 
 说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。消息写入接收方会话的 inbox socket 后，发送方会话报告成功。
 
-目标会话自己的 MCP 服务把消息写进目标会话的 inbox socket，并在 `from-name` 属性里附上接收方视角下的发送方地址，不带 `from` 属性。空闲的目标会话无需用户输入就会开始处理。会话可以用 `send_message` 向这个发送方地址发送消息。
+目标会话自己的 MCP 服务把消息写进目标会话的 inbox socket，并把发送方字段写进 `from-name` 属性，不带 `from` 属性：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀。空闲的目标会话无需用户输入就会开始处理。会话回复时调用 `send_message`，逐字照抄这个字段，就能到达 `#` 之后那个 Broker 上的 Agent。
 
-对方 Agent 的会话也出现在 Claude Code 内置的会话列表里时（同一账户在本机上的另一个会话就是这样），用它的 Claude Code 会话名指定它，例如“给 `frontend` 发送 hello。”，`peers` 会让模型用 Claude Code 内置的会话工具发起对话，而不是 `send_message`。用它的完整 Agent 地址指定它，例如“给 `<address>` 发送 hello。”，或者要求经 `peers` 发送，就会用 `send_message` 发送。发送方是 Agent 地址的消息，回复仍然走 `send_message`，向它的 `from-name` 属性里的地址逐字回复。
+显示地址只在发送方看得见的 Agent 里恰好匹配一个时才指向唯一的 Agent，所以几个 Broker 报出同一个别名时，优先用唯一地址。向有歧义的显示地址发送会失败，并列出这些唯一地址供选择。
+
+对方 Agent 的会话也出现在 Claude Code 内置的会话列表里时（同一账户在本机上的另一个会话就是这样），用它的 Claude Code 会话名指定它，例如“给 `frontend` 发送 hello。”，`peers` 会让模型用 Claude Code 内置的会话工具发起对话，而不是 `send_message`。用它的完整 Agent 地址指定它，例如“给 `<address>` 发送 hello。”，或者要求经 `peers` 发送，就会用 `send_message` 发送。带发送方字段的消息，回复仍然走 `send_message`，向它的 `from-name` 属性里的字段逐字回复。
 
 ## 给所有 Agent 发消息
 

@@ -19,7 +19,7 @@ Start a session in the working copy on each host and enable the `peers` tools. G
 
 With no topics declared in a project configuration file, both sessions join the default topic for the repository. The topic comes from the git `origin` address, normalized to the lowercase host name followed by the repository path: `git@github.com:org/repo.git`, `ssh://git@GitHub.com:22/org/repo.git` and `https://github.com/org/repo` all become `github.com/org/repo`.
 
-In one session, say “List the agents.” (the model calls `list_agents`). Besides your own address, the result lists the other agent with its address and the topics you share. The address ends with the other Broker's alias, such as `frontend@hostB`. When the other side uses a user Broker, it looks like `frontend@hostB.alice`.
+In one session, say “List the agents.” (the model calls `list_agents`). Besides your own addresses, the result lists the other agent with its display address, its unique address and the topics you share. The display address ends with the other Broker's own alias, such as `frontend@hostB`; when the other side uses a user Broker, it looks like `frontend@hostB.alice`. The unique address carries the disambiguator in square brackets and ends with the other Broker's fingerprint prefix, such as `frontend [a1b2c3]@6e604bee53a1`, and always routes.
 
 ## Set the topic in the project
 
@@ -37,9 +37,11 @@ Every session started in that directory or one of its descendants joins these to
 
 Say “Send hello to `<address>`.” (the model calls `send_message`). The sending session reports success once the message is written into the receiving session's inbox socket.
 
-The target session's own MCP adapter writes the message into its inbox socket, with the sender's address as the receiver sees it, in the `from-name` attribute and with no `from` attribute. An idle session starts working on the message without user input. A session can call `send_message` with that address to send a message back.
+The target session's own MCP adapter writes the message into its inbox socket and puts the sender field in the `from-name` attribute, with no `from` attribute: the sender's display address, `#` and the 12-digit fingerprint prefix of the sender's Broker. An idle session starts working on the message without user input. A session replies by calling `send_message` and copying that field verbatim; it reaches the Broker named after `#`.
 
-When the other agent's session also appears in Claude Code's built-in session list, as another session of the same account on this host does, and you name it by its Claude Code session name, as in “Send hello to `frontend`.”, `peers` directs the model to start the conversation with Claude Code's built-in session tools instead of `send_message`. Naming it by its full agent address, as in “Send hello to `<address>`.”, or asking for `peers` sends with `send_message`. A reply to a message whose sender is an agent address still goes through `send_message`, to the address in its `from-name` attribute verbatim.
+A display address names one agent only when exactly one agent visible to the sender matches it, so when several Brokers report the same alias, prefer the unique address. A send to an ambiguous display address fails and lists the unique addresses to choose from.
+
+When the other agent's session also appears in Claude Code's built-in session list, as another session of the same account on this host does, and you name it by its Claude Code session name, as in “Send hello to `frontend`.”, `peers` directs the model to start the conversation with Claude Code's built-in session tools instead of `send_message`. Naming it by its full agent address, as in “Send hello to `<address>`.”, or asking for `peers` sends with `send_message`. A reply to a message whose sender carries a sender field still goes through `send_message`, to the field in its `from-name` attribute verbatim.
 
 ## Message every agent
 

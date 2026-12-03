@@ -31,6 +31,8 @@ peers config set broker.public true
 
 尚未配对的公开 Broker 显示为 `is_peer: false`，状态通常是 `connectable`。
 
+别名并不唯一。几个 Broker 报出同一个别名时，用某个 Broker 指纹开头 8 位或更多的十六进制数字来指定它：`list_agents` 的 `broker` 筛选接受这样的前缀，`list_brokers` 给出每个 Broker 的完整指纹。前缀与多个已知指纹的开头相符时会报错，并列出这些 Broker。
+
 `list_topics` 会列出公开 topic，带名字和可选的简介。它们对整个连通网络可见，不限于声明方的对端。多个发布者声明同一个名字时只列一项，名字或简介不合规定的声明不会列出；规则见[topic]({{< relref "/docs/concepts/topics" >}})。
 
 ## 配对并加入 topic
@@ -44,7 +46,7 @@ peers config set broker.public true
 
    没有任何办法绕过这项检查。名片由发布者自行报告，所以一张写着另一个 Broker 地址的名片，会让所有持有它的主机都无法与那个地址配对。改用目标 Broker 的另一个没有名片写着的地址来配对，或者等本 Broker 持有目标 Broker 自己的名片，或等上面这些名片过期。私有地址、链路本地地址、回环地址和唯一本地地址不在检查之列，因为这类地址在每个网络里指的是不同主机；`localhost`、单标签主机名以及 `.localhost`、`.local` 或 `.home.arpa` 下的主机名同样不在检查之列，它们由每台主机或每个本地网络各自解析。
 3. 说“加入 topic `<topic-name>`。”，名字用公开 topic 的名字（模型会调用 `join_topic`）。如果对方声明了简介，加入之前 `list_topics` 已经显示过它。
-4. 说“列出 Agent。”（模型会调用 `list_agents`），再说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。
+4. 说“列出 Agent。”（模型会调用 `list_agents`），再用该 Agent 的 `unique_address` 说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。
 
 与公开 Broker 配对和其他配对是同一个握手过程。发现只告诉你它在哪里、自称什么。
 
