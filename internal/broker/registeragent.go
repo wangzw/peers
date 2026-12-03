@@ -9,15 +9,26 @@ import (
 )
 
 // adapterReg is one open RegisterAgent stream: the caller's account, the agent
-// once registered, its downstream queue fed to one sender, and the signal the
+// once registered, its downstream queues fed to one sender, and the signal the
 // Broker uses to end the stream. agent and endErr are guarded by Broker.mu and
-// the endOnce/ended pair; out has its own lock.
+// the endOnce/ended pair; out and the delivery fields have their own locks.
 type adapterReg struct {
 	caller     Caller
 	accountKey uint32
 	id         AgentID
 	agent      *agent
 	out        *agentDownQueue
+	deliveries *deliveryQueue
+
+	// deliveryMu guards the pending-deliveries table and its limit.
+	deliveryMu     sync.Mutex
+	deliveryClosed bool
+	// deliveryGone records that the registration closed because its agent left,
+	// so an attempt that reaches it knows the agent is gone, not merely this
+	// stream.
+	deliveryGone   bool
+	nextDeliveryID uint64
+	pending        map[uint64]*handedDelivery
 
 	endOnce sync.Once
 	ended   chan struct{}
@@ -69,11 +80,14 @@ func (b *Broker) RegisterAgent(stream localpb.Local_RegisterAgentServer) error {
 	}
 
 	c := &adapterReg{
-		caller:     caller,
-		accountKey: accountKey,
-		id:         id,
-		out:        newAgentDownQueue(),
-		ended:      make(chan struct{}),
+		caller:         caller,
+		accountKey:     accountKey,
+		id:             id,
+		out:            newAgentDownQueue(),
+		deliveries:     newDeliveryQueue(),
+		nextDeliveryID: 1,
+		pending:        make(map[uint64]*handedDelivery),
+		ended:          make(chan struct{}),
 	}
 
 	sendCtx, cancelSend := context.WithCancel(ctx)
@@ -83,12 +97,18 @@ func (b *Broker) RegisterAgent(stream localpb.Local_RegisterAgentServer) error {
 	go func() {
 		defer close(senderDone)
 		for {
-			down, ok := c.out.pop()
+			down, ok := c.nextDown()
 			if !ok {
 				return
 			}
 			if sendCtx.Err() != nil {
 				return
+			}
+			if delivery := down.GetDelivery(); delivery != nil {
+				if !c.markHanded(delivery.GetDeliveryId()) {
+					// A settled attempt is never sent.
+					continue
+				}
 			}
 			if err := stream.Send(down); err != nil {
 				return
@@ -124,6 +144,7 @@ func (b *Broker) RegisterAgent(stream localpb.Local_RegisterAgentServer) error {
 
 	b.dropAdapterRegistration(c)
 	c.out.close()
+	c.deliveries.close()
 	if c.out.overflowInfo() {
 		// Ending the stream lets the adapter register again; the sender may be
 		// blocked in a Send the client is not reading, so do not wait for it.
@@ -218,6 +239,7 @@ func (b *Broker) handleAgentUp(c *adapterReg, up *localpb.AgentUp) {
 	case up.GetStatusReport() != nil:
 		b.applyAdapterStatusReport(c, up.GetStatusReport().GetStatus())
 	case up.GetDeliveryReport() != nil:
+		b.reportDelivery(c, up.GetDeliveryReport())
 	case up.GetRegistration() != nil:
 		c.finish(protocolError())
 	}
@@ -272,6 +294,10 @@ func (b *Broker) removeAdapterAgent(c *adapterReg, err *Error) {
 	for _, r := range regs {
 		r.agent = nil
 	}
+	// Every registration ends with the agent, so every queued delivery is gone.
+	for _, r := range regs {
+		r.settleDeliveries(true)
+	}
 	stops := b.unregisterLocked(a)
 	for _, r := range regs {
 		r.finish(err)
@@ -288,7 +314,11 @@ func (b *Broker) dropAdapterRegistration(c *adapterReg) {
 	var stops []func()
 	if a != nil {
 		a.regs = removeAdapterReg(a.regs, c)
-		if len(a.regs) == 0 && b.agents[a.id] == a {
+		last := len(a.regs) == 0 && b.agents[a.id] == a
+		// Settling runs before the last registration removes the agent from the
+		// table; a queued attempt on that registration is gone with it.
+		c.settleDeliveries(last)
+		if last {
 			stops = b.unregisterLocked(a)
 		}
 	}

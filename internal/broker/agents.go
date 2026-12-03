@@ -177,7 +177,7 @@ func (b *Broker) snapshotLocked(a *agent) agentSnapshot {
 		prevOwnerUID, prevOwned = b.nameOwnerOfLocked(a.prevName, now)
 	}
 	needRef := b.nameNeedsRefLocked(a)
-	return agentSnapshot{
+	snap := agentSnapshot{
 		ID:               a.id,
 		Name:             a.name,
 		Ref:              a.ref,
@@ -193,6 +193,10 @@ func (b *Broker) snapshotLocked(a *agent) agentSnapshot {
 		PrevNameOwnerUID: prevOwnerUID,
 		PrevNameOwned:    prevOwned,
 	}
+	if a.kind == agentKindAdapter {
+		snap.Hand = adapterHandoff{broker: b, id: a.id, uid: a.caller.UID}
+	}
+	return snap
 }
 
 // onUnregister registers a callback that runs outside Broker.mu whenever an

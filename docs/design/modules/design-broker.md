@@ -333,7 +333,7 @@ The agent record exists only in memory and is identified by the agent ID ([ADR-a
 
 The Broker keeps neither the stable identifier string nor the inbox socket path once the ID is derived, and never logs, returns or shows them; logs carry the first 12 characters of `ID`.
 
-A registration record exists for each open `RegisterAgent` stream: the caller's account, the agent ID once registered, the stream's state, the downstream event queue, the next `delivery_id` and the table of deliveries handed and not yet reported, keyed by `delivery_id`.
+A registration record exists for each open `RegisterAgent` stream: the caller's account, the agent ID once registered, the stream's state, the downstream event queue, the next `delivery_id` and the table of deliveries queued or handed and not yet settled, keyed by `delivery_id`.
 
 ### State at a Glance
 
@@ -564,7 +564,7 @@ Every message for a local agent, from a local send or a peer's delivery request,
 
 1. Choose the target agent's registration that attached earliest and is still open. With none, the attempt is not handed.
 2. The attempt's duration is the smaller of `send.inbox_timeout` and the time left to the send's local deadline. When it is not greater than 250 milliseconds, the attempt is not made and counts as not handed.
-3. When the registration already has 64 deliveries handed and not reported, the attempt is not handed.
+3. When the registration already has 64 deliveries queued or handed and not yet settled, the attempt is not handed.
 4. Queue a `delivery` with the next `delivery_id`, `time_limit_ms` set to the attempt's duration minus 250 milliseconds, `sender` set to the composed signature, `message_id` to the delivery request's message id or, for a local send, the id the Broker generated, and `text` to the body. Once the event is passed to the stream the attempt is handed.
 5. Wait for the matching `delivery_report` until the attempt's duration has elapsed.
 
@@ -770,7 +770,7 @@ Local interface errors are returned as gRPC statuses, and the status carries an 
 
 ## Concurrency and Transaction Boundaries
 
-The agent table is protected by one read-write lock, `Broker.mu`: creating, attaching and removing agents, applying reports and recomputing disambiguators happen under it. Each registration stream has one receive loop, which applies the adapter's reports and settles delivery reports, and one sender fed by the stream's queue. A delivery attempt waits outside `Broker.mu`, on the registration's table of handed deliveries keyed by `delivery_id`, which has its own lock; removing the last registration of an agent settles every delivery handed to it as uncertain, and every queued one not yet handed as not handed, before the agent leaves the table. Several deliveries to one agent may be outstanding at once, up to 64 per registration, with no guaranteed order among them.
+The agent table is protected by one read-write lock, `Broker.mu`: creating, attaching and removing agents, applying reports and recomputing disambiguators happen under it. Each registration stream has one receive loop, which applies the adapter's reports and settles delivery reports, and one sender fed by the stream's queue. A delivery attempt waits outside `Broker.mu`, on the registration's table of deliveries queued or handed and not yet settled, keyed by `delivery_id`, which has its own lock; removing the last registration of an agent settles every delivery handed to it as uncertain, and every queued one not yet handed as not handed, before the agent leaves the table. Several deliveries to one agent may be outstanding at once, up to 64 per registration, with no guaranteed order among them.
 
 A send reads the agent table and the roster only briefly while resolving the address, and holds no lock while waiting for a link reply or an adapter's report. Several sends of the same agent may run in parallel, with no guaranteed arrival order among them. The deduplication table has its own lock, and the reservation (reserve on a miss as handling) is atomic, so of two concurrently arriving requests with the same identifier only one performs the hand-off while the other waits for its result. Configuration-change relays execute serially in the order `config` commits, the relay entry change among them.
 
@@ -804,7 +804,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Agent limit per account as `broker.max_agents_per_account` | Partially implemented | `internal/broker/agentlimit.go` (`agentLimitLocked`), `internal/broker/register.go` (`completeLocked`) |
 | Name and status reports from adapters | Implemented | `internal/broker/registeragent.go`, `internal/broker/tracking.go` |
 | Refusing `Register` from clients of an earlier release | Not implemented | — |
-| Delivery to adapters and outcome mapping | Not implemented | — |
+| Delivery to adapters and outcome mapping | Implemented | `internal/broker/adapterdelivery.go` (`adapterHandoff`, `deliveryQueue`), `internal/broker/inboxwrite.go` (`writeInbox`) |
 | Address generation and resolution | Implemented | `internal/broker/address.go` (`AgentIDFor`, `ComputeRefs`, `FormatAddress`, `ParseAddress`), `internal/broker/resolve.go` (`parseTarget`, `pickTarget`, `pickTargetByName`, `localRefMatch`), `internal/broker/agents.go` (`nameRefFlagsLocked`, `recomputeRefsLocked`) |
 | Name ownership and expiry release | Implemented | `internal/broker/nameowner.go` (`nameOwnerState`, `recordNameOwnerLocked`, `expireNameOwnerLocked`, `releaseNameOwnerLocked`) |
 | Send, retry and result settlement | Implemented | `internal/broker/send.go` (`Send`), `internal/broker/sendpeer.go` (`sendToPeer`) |
