@@ -2690,7 +2690,7 @@ func TestInstallDisablesAfterAReadinessFailure(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "cannot reach the Broker") {
 			t.Fatalf("Install error = %v, want the readiness timeout", err)
 		}
-		for _, want := range []string{"stopped and disabled", "run service install again"} {
+		for _, want := range []string{"stopped and disabled", "run peers service install again"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}

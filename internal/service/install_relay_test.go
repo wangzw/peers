@@ -1,0 +1,979 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const (
+	relayConfigTemplate = "relay:\n  listen: \"\"\n"
+	relayUsersTemplate  = "users: {}\n"
+)
+
+func assertRelayDefinition(t *testing.T, opts Options, res Result) {
+	t.Helper()
+	path, err := unitPath(opts)
+	if err != nil {
+		t.Fatalf("unitPath: %v", err)
+	}
+	if res.UnitPath != path {
+		t.Errorf("UnitPath = %q, want %q", res.UnitPath, path)
+	}
+	var want string
+	switch {
+	case opts.GOOS == "linux" && opts.Level == LevelSystem:
+		want, err = RelaySystemdSystemUnit(opts.Exe)
+	case opts.GOOS == "linux":
+		want, err = RelaySystemdUserUnit(opts.Exe)
+	case opts.Level == LevelSystem:
+		want, err = RelayLaunchDaemonPlist(opts.Exe)
+	default:
+		want, err = RelayLaunchAgentPlist(opts.Exe, filepath.Join(opts.Home, "Library", "Logs", "peers", "relay.log"))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustReadFile(t, rooted(opts, path)); got != want {
+		t.Errorf("definition content mismatch:\n got %q\nwant %q", got, want)
+	}
+}
+
+func relayPathsAt(level Level, home string) RelayPaths {
+	if level == LevelSystem {
+		return RelayPaths{
+			ConfigFile: "/etc/peers/relay.yaml",
+			UsersFile:  "/etc/peers/relay-users.yaml",
+			DataDir:    "/var/lib/peers/relay",
+			LockFile:   "/run/peers/relay.lock",
+			StatusFile: "/run/peers/relay-status.json",
+		}
+	}
+	return RelayPaths{
+		ConfigFile: filepath.Join(home, ".peers", "relay.yaml"),
+		UsersFile:  filepath.Join(home, ".peers", "relay-users.yaml"),
+		DataDir:    filepath.Join(home, ".peers", "relay"),
+		LockFile:   "/run/user/1000/peers/relay.lock",
+		StatusFile: "/run/user/1000/peers/relay-status.json",
+	}
+}
+
+func relayOptions(t *testing.T, level Level, goos string) Options {
+	t.Helper()
+	opts := baseOptions(t)
+	opts.Kind = KindRelay
+	opts.Level = level
+	opts.GOOS = goos
+	if goos == "darwin" {
+		if level == LevelSystem {
+			opts.Home = "/var/root"
+		} else {
+			opts.Home = "/Users/alice"
+			opts.EUID = 501
+			opts.UID = 501
+		}
+	}
+	if level == LevelSystem {
+		opts.EUID = 0
+		opts.UID = 0
+	}
+	paths := relayPathsAt(level, opts.Home)
+	opts.Relay = RelayHooks{
+		Paths:            func(int) RelayPaths { return paths },
+		ConfigTemplate:   func() []byte { return []byte(relayConfigTemplate) },
+		UsersTemplate:    func() []byte { return []byte(relayUsersTemplate) },
+		CertificateNamed: func(string) (bool, error) { return true, nil },
+		Listen:           func(string) (string, error) { return ":17444", nil },
+		ReadStatus:       func(string) (RelayStatus, error) { return RelayStatus{}, errors.New("not used") },
+	}
+	return opts
+}
+
+func assertRelayFiles(t *testing.T, opts Options, paths RelayPaths) {
+	t.Helper()
+	configPath := rooted(opts, paths.ConfigFile)
+	if got := mustReadFile(t, configPath); got != relayConfigTemplate {
+		t.Errorf("relay configuration = %q, want the template %q", got, relayConfigTemplate)
+	}
+	assertMode(t, configPath, 0o600)
+	usersPath := rooted(opts, paths.UsersFile)
+	if got := mustReadFile(t, usersPath); got != relayUsersTemplate {
+		t.Errorf("relay users file = %q, want the template %q", got, relayUsersTemplate)
+	}
+	assertMode(t, usersPath, 0o600)
+	dataDir := rooted(opts, paths.DataDir)
+	fi, err := os.Stat(dataDir)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("relay data directory %s: %v", dataDir, err)
+	}
+	assertMode(t, dataDir, 0o700)
+}
+
+func readyCounter(t *testing.T, calls *int) func(context.Context, int) (ReadyState, error) {
+	t.Helper()
+	return func(context.Context, int) (ReadyState, error) {
+		*calls = *calls + 1
+		return ReadyState{Ready: true}, nil
+	}
+}
+
+// TestInstallRelayLinux checks that a user and a system relay installation
+// generate the relay files, write the relay unit and wait through Ready.
+func TestInstallRelayLinux(t *testing.T) {
+	for _, level := range []Level{LevelUser, LevelSystem} {
+		t.Run(level.String(), func(t *testing.T) {
+			opts := relayOptions(t, level, "linux")
+			var cmds []string
+			started := false
+			opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+			opts.Ready = readyAfterStart(&started)
+
+			res, err := Install(opts)
+			if err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+
+			paths := relayPathsAt(level, opts.Home)
+			assertRelayFiles(t, opts, paths)
+			assertOwner(t, rooted(opts, paths.ConfigFile), uint32(os.Geteuid()))
+
+			configDirMode := fs.FileMode(0o700)
+			if level == LevelSystem {
+				configDirMode = 0o755
+			}
+			assertMode(t, rooted(opts, filepath.Dir(paths.ConfigFile)), configDirMode)
+			assertMode(t, rooted(opts, filepath.Dir(paths.DataDir)), 0o700)
+
+			var unitFile, want string
+			if level == LevelSystem {
+				unitFile = filepath.Join(opts.Root, "etc/systemd/system/peers-relay.service")
+				want, err = RelaySystemdSystemUnit(opts.Exe)
+			} else {
+				unitFile = filepath.Join(opts.Root, "home/alice/.config/systemd/user/peers-relay.service")
+				want, err = RelaySystemdUserUnit(opts.Exe)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := mustReadFile(t, unitFile); got != want {
+				t.Errorf("unit content mismatch:\n got %q\nwant %q", got, want)
+			}
+
+			args := "--user "
+			if level == LevelSystem {
+				args = ""
+			}
+			wantCmds := []string{
+				"systemctl " + args + "daemon-reload",
+				"systemctl " + args + "enable peers-relay.service",
+				"systemctl " + args + "restart peers-relay.service",
+				"systemctl " + args + "show --property MainPID --value peers-relay.service",
+			}
+			if !slices.Equal(cmds, wantCmds) {
+				t.Errorf("commands = %q, want %q", cmds, wantCmds)
+			}
+			if res.UnitPath != "/"+strings.TrimPrefix(unitFile, opts.Root+"/") {
+				t.Errorf("UnitPath = %q", res.UnitPath)
+			}
+			if res.ConfigPath != paths.ConfigFile || !res.ConfigNew {
+				t.Errorf("ConfigPath = %q, ConfigNew = %v", res.ConfigPath, res.ConfigNew)
+			}
+			if res.UsersPath != paths.UsersFile || !res.UsersNew {
+				t.Errorf("UsersPath = %q, UsersNew = %v", res.UsersPath, res.UsersNew)
+			}
+			if res.Disabled {
+				t.Error("Disabled = true, want false when a certificate is named")
+			}
+			if res.Binary != opts.Exe {
+				t.Errorf("Binary = %q, want %q", res.Binary, opts.Exe)
+			}
+			wantRunLog := "journalctl -u peers-relay.service"
+			if level == LevelUser {
+				wantRunLog = "journalctl --user -u peers-relay.service"
+			}
+			if res.RunLog != wantRunLog {
+				t.Errorf("RunLog = %q, want %q", res.RunLog, wantRunLog)
+			}
+		})
+	}
+}
+
+// TestInstallRelayDarwin checks that a user and a system relay installation
+// write the relay plist and run the launchd sequence.
+func TestInstallRelayDarwin(t *testing.T) {
+	for _, level := range []Level{LevelUser, LevelSystem} {
+		t.Run(level.String(), func(t *testing.T) {
+			opts := relayOptions(t, level, "darwin")
+			domain := "gui/501"
+			if level == LevelSystem {
+				domain = "system"
+			}
+			target := domain + "/" + RelayLabel
+			var cmds []string
+			started := false
+			opts.Run = func(name string, args ...string) ([]byte, error) {
+				cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+				switch {
+				case len(args) == 2 && args[0] == "print" && args[1] == domain:
+					return []byte("com.apple.launchd\n"), nil
+				case len(args) == 2 && args[0] == "print" && args[1] == target:
+					if started {
+						return []byte("state = running\n\tpid = 4242\n"), nil
+					}
+					return []byte("Could not find service"), exitError(t, 113)
+				case len(args) > 0 && args[0] == "bootout":
+					return nil, exitError(t, 3)
+				case len(args) > 0 && args[0] == "bootstrap":
+					started = true
+				}
+				return nil, nil
+			}
+			opts.Ready = readyAfterStart(&started)
+
+			res, err := Install(opts)
+			if err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+
+			paths := relayPathsAt(level, opts.Home)
+			assertRelayFiles(t, opts, paths)
+
+			var plistPath, want string
+			if level == LevelSystem {
+				plistPath = filepath.Join(opts.Root, "Library/LaunchDaemons/"+RelayLabel+".plist")
+				want, err = RelayLaunchDaemonPlist(opts.Exe)
+			} else {
+				plistPath = filepath.Join(opts.Root, "Users/alice/Library/LaunchAgents/"+RelayLabel+".plist")
+				want, err = RelayLaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/relay.log")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := mustReadFile(t, plistPath); got != want {
+				t.Errorf("plist content mismatch:\n got %q\nwant %q", got, want)
+			}
+
+			wantCmds := []string{
+				"launchctl print " + target,
+				"launchctl bootout " + target,
+				"launchctl print " + target,
+				"launchctl enable " + target,
+				"launchctl bootstrap " + domain + " " + strings.TrimPrefix(plistPath, opts.Root),
+				"launchctl print " + target,
+			}
+			if level == LevelUser {
+				wantCmds = append([]string{"launchctl print gui/501"}, wantCmds...)
+			}
+			if !slices.Equal(cmds, wantCmds) {
+				t.Errorf("commands = %q, want %q", cmds, wantCmds)
+			}
+			if res.Disabled {
+				t.Error("Disabled = true, want false when a certificate is named")
+			}
+			if !res.ConfigNew || !res.UsersNew {
+				t.Errorf("ConfigNew = %v, UsersNew = %v, want both true", res.ConfigNew, res.UsersNew)
+			}
+		})
+	}
+}
+
+// TestInstallRelayKeepsExistingFiles checks that an existing relay file or data
+// directory is left byte for byte with its mode.
+func TestInstallRelayKeepsExistingFiles(t *testing.T) {
+	opts := relayOptions(t, LevelUser, "linux")
+	paths := relayPathsAt(LevelUser, opts.Home)
+	if err := os.MkdirAll(rooted(opts, filepath.Dir(paths.ConfigFile)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rooted(opts, paths.ConfigFile), []byte("custom configuration\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rooted(opts, paths.UsersFile), []byte("custom users\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(rooted(opts, paths.DataDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Ready = readyAfterStart(&started)
+
+	res, err := Install(opts)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if got := mustReadFile(t, rooted(opts, paths.ConfigFile)); got != "custom configuration\n" {
+		t.Errorf("relay configuration = %q, want the existing bytes", got)
+	}
+	assertMode(t, rooted(opts, paths.ConfigFile), 0o640)
+	if got := mustReadFile(t, rooted(opts, paths.UsersFile)); got != "custom users\n" {
+		t.Errorf("relay users file = %q, want the existing bytes", got)
+	}
+	assertMode(t, rooted(opts, paths.UsersFile), 0o644)
+	assertMode(t, rooted(opts, paths.DataDir), 0o755)
+	if res.ConfigNew || res.UsersNew {
+		t.Errorf("ConfigNew = %v, UsersNew = %v, want both false", res.ConfigNew, res.UsersNew)
+	}
+}
+
+// TestInstallRelayWithoutCertificate checks that the relay is installed and
+// left disabled, with no readiness wait, when the configuration names no
+// certificate.
+func TestInstallRelayWithoutCertificate(t *testing.T) {
+	t.Run("linux enabled", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "linux")
+		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			return nil, nil
+		}
+		readyCalls := 0
+		opts.Ready = readyCounter(t, &readyCalls)
+
+		res, err := Install(opts)
+		if err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		wantCmds := []string{
+			"systemctl --user daemon-reload",
+			"systemctl --user is-enabled peers-relay.service",
+			"systemctl --user disable --now peers-relay.service",
+		}
+		if !slices.Equal(cmds, wantCmds) {
+			t.Errorf("commands = %q, want %q", cmds, wantCmds)
+		}
+		if !res.Disabled {
+			t.Error("Disabled = false, want true")
+		}
+		if readyCalls != 0 {
+			t.Errorf("Ready calls = %d, want 0", readyCalls)
+		}
+		assertRelayDefinition(t, opts, res)
+	})
+
+	t.Run("linux stopped", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "linux")
+		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			if slices.Contains(args, "is-enabled") || slices.Contains(args, "is-active") {
+				return []byte("inactive"), errors.New("exit status 1")
+			}
+			return nil, nil
+		}
+
+		res, err := Install(opts)
+		if err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		wantCmds := []string{
+			"systemctl --user daemon-reload",
+			"systemctl --user is-enabled peers-relay.service",
+			"systemctl --user is-active --quiet peers-relay.service",
+		}
+		if !slices.Equal(cmds, wantCmds) {
+			t.Errorf("commands = %q, want %q", cmds, wantCmds)
+		}
+		if !res.Disabled {
+			t.Error("Disabled = false, want true")
+		}
+		assertRelayDefinition(t, opts, res)
+	})
+
+	t.Run("darwin loaded", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "darwin")
+		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		labelTarget := "gui/501/" + RelayLabel
+		loaded := true
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			switch {
+			case len(args) == 2 && args[0] == "print" && args[1] == "gui/501":
+				return []byte("com.apple.launchd\n"), nil
+			case len(args) == 2 && args[0] == "print" && args[1] == labelTarget:
+				if loaded {
+					return []byte("state = running\n"), nil
+				}
+				return []byte("Could not find service"), exitError(t, 113)
+			case len(args) > 0 && args[0] == "bootout":
+				loaded = false
+			}
+			return nil, nil
+		}
+		readyCalls := 0
+		opts.Ready = readyCounter(t, &readyCalls)
+
+		res, err := Install(opts)
+		if err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		wantCmds := []string{
+			"launchctl print gui/501",
+			"launchctl print " + labelTarget,
+			"launchctl bootout " + labelTarget,
+			"launchctl print " + labelTarget,
+			"launchctl disable " + labelTarget,
+		}
+		if !slices.Equal(cmds, wantCmds) {
+			t.Errorf("commands = %q, want %q", cmds, wantCmds)
+		}
+		for _, cmd := range cmds {
+			if strings.Contains(cmd, "bootstrap") {
+				t.Errorf("commands = %q, want no bootstrap without a certificate", cmds)
+			}
+		}
+		if !res.Disabled || readyCalls != 0 {
+			t.Errorf("Disabled = %v, Ready calls = %d, want true and 0", res.Disabled, readyCalls)
+		}
+		assertRelayDefinition(t, opts, res)
+	})
+
+	t.Run("darwin not loaded", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "darwin")
+		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		labelTarget := "gui/501/" + RelayLabel
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			switch {
+			case len(args) == 2 && args[0] == "print" && args[1] == "gui/501":
+				return []byte("com.apple.launchd\n"), nil
+			case len(args) == 2 && args[0] == "print":
+				return []byte("Could not find service"), exitError(t, 113)
+			}
+			return nil, nil
+		}
+
+		res, err := Install(opts)
+		if err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		wantCmds := []string{
+			"launchctl print gui/501",
+			"launchctl print " + labelTarget,
+			"launchctl disable " + labelTarget,
+		}
+		if !slices.Equal(cmds, wantCmds) {
+			t.Errorf("commands = %q, want %q", cmds, wantCmds)
+		}
+		if !res.Disabled {
+			t.Error("Disabled = false, want true")
+		}
+		assertRelayDefinition(t, opts, res)
+	})
+
+	t.Run("linux system", func(t *testing.T) {
+		opts := relayOptions(t, LevelSystem, "linux")
+		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			return nil, nil
+		}
+		readyCalls := 0
+		opts.Ready = readyCounter(t, &readyCalls)
+
+		res, err := Install(opts)
+		if err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		wantCmds := []string{
+			"systemctl daemon-reload",
+			"systemctl is-enabled peers-relay.service",
+			"systemctl disable --now peers-relay.service",
+		}
+		if !slices.Equal(cmds, wantCmds) {
+			t.Errorf("commands = %q, want %q", cmds, wantCmds)
+		}
+		if !res.Disabled || readyCalls != 0 {
+			t.Errorf("Disabled = %v, Ready calls = %d, want true and 0", res.Disabled, readyCalls)
+		}
+		assertRelayDefinition(t, opts, res)
+	})
+}
+
+// TestInstallRelayCertificateOrListenError checks that a failing certificate or
+// listen hook fails the installation before any definition is written.
+func TestInstallRelayCertificateOrListenError(t *testing.T) {
+	cases := []struct {
+		name string
+		hook func(*Options)
+		want string
+	}{
+		{
+			name: "certificate",
+			hook: func(opts *Options) {
+				opts.Relay.CertificateNamed = func(string) (bool, error) {
+					return false, errors.New("bad certificate section")
+				}
+			},
+			want: "bad certificate section",
+		},
+		{
+			name: "listen",
+			hook: func(opts *Options) {
+				opts.Relay.Listen = func(string) (string, error) {
+					return "", errors.New("bad relay.listen")
+				}
+			},
+			want: "bad relay.listen",
+		},
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, tc := range cases {
+			t.Run(goos+"/"+tc.name, func(t *testing.T) {
+				opts := relayOptions(t, LevelUser, goos)
+				tc.hook(&opts)
+				var cmds []string
+				opts.Run = func(name string, args ...string) ([]byte, error) {
+					cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+					return nil, nil
+				}
+
+				_, err := Install(opts)
+				if err == nil {
+					t.Fatal("Install succeeded although the relay hook failed")
+				}
+				paths := relayPathsAt(LevelUser, opts.Home)
+				for _, want := range []string{paths.ConfigFile, tc.want} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q does not contain %q", err, want)
+					}
+				}
+				unit, unitErr := unitPath(opts)
+				if unitErr != nil {
+					t.Fatal(unitErr)
+				}
+				if _, statErr := os.Stat(rooted(opts, unit)); !errors.Is(statErr, fs.ErrNotExist) {
+					t.Errorf("definition %s exists after the hook failed: %v", unit, statErr)
+				}
+				for _, cmd := range cmds {
+					for _, verb := range []string{"daemon-reload", "enable", "restart", "bootstrap", "bootout", "disable"} {
+						if strings.Contains(cmd, verb) {
+							t.Errorf("commands = %q, want no %s before the hook succeeded", cmds, verb)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestInstallRelayRefusesOccupiedListenAddress checks that an address held by
+// another process fails the installation and leaves the Broker slot untouched.
+func TestInstallRelayRefusesOccupiedListenAddress(t *testing.T) {
+	opts := relayOptions(t, LevelUser, "linux")
+	addr := "127.0.0.1:17443"
+	opts.Relay.Listen = func(string) (string, error) { return addr, nil }
+	procRoot := t.TempDir()
+	writeProcListener(t, procRoot, "tcp", "0100007F", 17443, 9999, "424242", "/opt/other/peers")
+	opts.ProcRoot = procRoot
+	opts.ListenProbe = func(string) error { return fmt.Errorf("bind: %w", syscall.EADDRINUSE) }
+	var cmds []string
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		if slices.Contains(args, "show") {
+			return []byte("4242\n"), nil
+		}
+		return nil, nil
+	}
+	brokerUnit := rooted(opts, "/home/alice/.config/systemd/user/peers.service")
+	if err := os.MkdirAll(filepath.Dir(brokerUnit), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brokerUnit, []byte("broker unit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Install(opts)
+	if err == nil {
+		t.Fatal("Install succeeded while relay.listen was held by another process")
+	}
+	paths := relayPathsAt(LevelUser, opts.Home)
+	for _, want := range []string{addr, "already in use", paths.ConfigFile, "relay.listen"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if _, statErr := os.Stat(rooted(opts, "/home/alice/.config/systemd/user/peers-relay.service")); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("relay unit exists after the precheck failed: %v", statErr)
+	}
+	if got := mustReadFile(t, brokerUnit); got != "broker unit\n" {
+		t.Errorf("Broker unit = %q, want it untouched", got)
+	}
+	if cmd := "systemctl --user show --property MainPID --value peers-relay.service"; !slices.Contains(cmds, cmd) {
+		t.Errorf("commands = %q, want %q to identify the slot", cmds, cmd)
+	}
+	for _, cmd := range cmds {
+		for _, verb := range []string{"stop", "disable", "enable", "restart"} {
+			if strings.Contains(cmd, verb) {
+				t.Errorf("commands = %q, want no %s before the precheck passed", cmds, verb)
+			}
+		}
+	}
+}
+
+// TestInstallRelayDarwinPrecheckFailureRemovesTheNewPlist checks that a failed
+// precheck deletes only the plist this run wrote and bootstraps nothing.
+func TestInstallRelayDarwinPrecheckFailureRemovesTheNewPlist(t *testing.T) {
+	opts := relayOptions(t, LevelUser, "darwin")
+	addr := "127.0.0.1:17443"
+	opts.Relay.Listen = func(string) (string, error) { return addr, nil }
+	opts.ListenProbe = func(string) error { return fmt.Errorf("bind: %w", syscall.EADDRINUSE) }
+	opts.RunOutput = func(name string, args ...string) ([]byte, error) {
+		if name != lsofPath {
+			return nil, nil
+		}
+		if slices.Contains(args, "-iTCP:17443") {
+			return []byte("COMMAND   PID USER\npeers   9999 alice\n"), nil
+		}
+		return []byte("n/opt/other/peers\n"), nil
+	}
+	var cmds []string
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		switch {
+		case len(args) == 2 && args[0] == "print" && args[1] == "gui/501":
+			return []byte("com.apple.launchd\n"), nil
+		case len(args) == 2 && args[0] == "print":
+			return []byte("Could not find service"), exitError(t, 113)
+		}
+		return nil, nil
+	}
+
+	res, err := Install(opts)
+	if err == nil {
+		t.Fatal("Install succeeded while relay.listen was held by another process")
+	}
+	for _, want := range []string{addr, "already in use", "/Users/alice/.peers/relay.yaml", "relay.listen"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	plist := rooted(opts, "/Users/alice/Library/LaunchAgents/"+RelayLabel+".plist")
+	if _, statErr := os.Stat(plist); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("plist %s exists after the precheck failed: %v", plist, statErr)
+	}
+	if res.UnitPath != "" {
+		t.Errorf("UnitPath = %q, want empty after the plist was removed", res.UnitPath)
+	}
+	for _, cmd := range cmds {
+		if strings.Contains(cmd, "bootout") || strings.Contains(cmd, "bootstrap") || strings.Contains(cmd, "disable") {
+			t.Errorf("commands = %q, want no launchd state change after the precheck failed", cmds)
+		}
+	}
+}
+
+// TestInstallRelayDarwinReportsABusyAddressAfterTheStop checks that an address
+// the relay keeps holding after launchd unloads it names relay.listen.
+func TestInstallRelayDarwinReportsABusyAddressAfterTheStop(t *testing.T) {
+	opts := relayOptions(t, LevelUser, "darwin")
+	addr := "127.0.0.1:17443"
+	opts.Relay.Listen = func(string) (string, error) { return addr, nil }
+	opts.ListenProbe = func(string) error { return fmt.Errorf("bind: %w", syscall.EADDRINUSE) }
+	opts.StopTimeout = 20 * time.Millisecond
+	opts.RunOutput = func(name string, args ...string) ([]byte, error) {
+		if name != lsofPath {
+			return nil, nil
+		}
+		if slices.Contains(args, "-iTCP:17443") {
+			return []byte("COMMAND   PID USER\npeers   4242 alice\n"), nil
+		}
+		return []byte("n/usr/local/bin/peers\n"), nil
+	}
+	loaded := true
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		switch {
+		case len(args) == 2 && args[0] == "print" && args[1] == "gui/501":
+			return []byte("com.apple.launchd\n"), nil
+		case len(args) == 2 && args[0] == "print":
+			if loaded {
+				return []byte("state = running\n\tpid = 4242\n"), nil
+			}
+			return []byte("Could not find service"), exitError(t, 113)
+		case len(args) > 0 && args[0] == "bootout":
+			loaded = false
+		}
+		return nil, nil
+	}
+
+	_, err := Install(opts)
+	if err == nil {
+		t.Fatal("Install succeeded although the relay kept holding relay.listen")
+	}
+	for _, want := range []string{addr, "already in use", "/Users/alice/.peers/relay.yaml", "relay.listen"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "broker.listen") {
+		t.Errorf("error %q names the Broker's key", err)
+	}
+}
+
+// TestInstallRelayStopsItsOwnRunningService checks that a reinstall over the
+// relay's own process stops it and continues.
+func TestInstallRelayStopsItsOwnRunningService(t *testing.T) {
+	opts := relayOptions(t, LevelUser, "linux")
+	addr := "127.0.0.1:17443"
+	opts.Relay.Listen = func(string) (string, error) { return addr, nil }
+	procRoot := t.TempDir()
+	writeProcListener(t, procRoot, "tcp", "0100007F", 17443, os.Getpid(), "424242", "/usr/local/bin/peers")
+	opts.ProcRoot = procRoot
+	held := true
+	var cmds []string
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		switch {
+		case slices.Contains(args, "show"):
+			return []byte(strconv.Itoa(os.Getpid()) + "\n"), nil
+		case slices.Contains(args, "stop"):
+			held = false
+		case slices.Contains(args, "restart"):
+			started = true
+		}
+		return nil, nil
+	}
+	opts.ListenProbe = func(string) error {
+		if held {
+			return fmt.Errorf("bind: %w", syscall.EADDRINUSE)
+		}
+		return nil
+	}
+	opts.Ready = readyAfterStart(&started)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("reinstall over the running relay: %v", err)
+	}
+	stop := commandIndex(cmds, "systemctl --user stop peers-relay.service")
+	if stop < 0 {
+		t.Fatalf("commands = %q, want the running relay stopped before the precheck", cmds)
+	}
+	if cmd := "systemctl --user show --property MainPID --value peers-relay.service"; !slices.Contains(cmds[:stop], cmd) {
+		t.Errorf("commands = %q, want %q before the stop to identify the slot", cmds[:stop], cmd)
+	}
+	if enable := commandIndex(cmds, "systemctl --user enable peers-relay.service"); enable >= 0 && stop > enable {
+		t.Errorf("commands = %q, want stop before enable", cmds)
+	}
+	if held {
+		t.Error("the occupying listener was not stopped")
+	}
+}
+
+// TestInstallRelayReadinessTimeout checks that a relay that never becomes ready
+// leaves the slot disabled and names the relay's run log.
+func TestInstallRelayReadinessTimeout(t *testing.T) {
+	t.Run("linux", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "linux")
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			if slices.Contains(args, "show") {
+				return []byte("4242\n"), nil
+			}
+			return nil, nil
+		}
+		opts.Ready = neverReady
+		opts.ReadyTimeout = 20 * time.Millisecond
+
+		_, err := Install(opts)
+		if err == nil {
+			t.Fatal("Install succeeded although the relay never became ready")
+		}
+		for _, want := range []string{
+			"the relay service did not report itself ready within",
+			"journalctl --user -u peers-relay.service",
+			"stopped and disabled",
+			"peers service install --relay again",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err, want)
+			}
+		}
+		if cmd := "systemctl --user disable --now peers-relay.service"; !slices.Contains(cmds, cmd) {
+			t.Errorf("commands = %q, want %q after the readiness failure", cmds, cmd)
+		}
+		paths := relayPathsAt(LevelUser, opts.Home)
+		if _, statErr := os.Stat(rooted(opts, paths.ConfigFile)); statErr != nil {
+			t.Errorf("relay configuration was not kept after the failure: %v", statErr)
+		}
+	})
+
+	t.Run("darwin", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "darwin")
+		loaded := true
+		var cmds []string
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+			switch {
+			case len(args) == 2 && args[0] == "print" && args[1] == "gui/501":
+				return []byte("com.apple.launchd\n"), nil
+			case len(args) == 2 && args[0] == "print":
+				if !loaded {
+					return []byte("Could not find service"), exitError(t, 113)
+				}
+				return []byte("state = running\n\tpid = 4242\n"), nil
+			case len(args) > 0 && args[0] == "bootout":
+				loaded = false
+				return nil, exitError(t, 3)
+			case len(args) > 0 && args[0] == "bootstrap":
+				loaded = true
+			}
+			return nil, nil
+		}
+		opts.Ready = neverReady
+		opts.ReadyTimeout = 20 * time.Millisecond
+
+		_, err := Install(opts)
+		if err == nil {
+			t.Fatal("Install succeeded although the relay never became ready")
+		}
+		if !strings.Contains(err.Error(), "/Users/alice/Library/Logs/peers/relay.log") {
+			t.Errorf("error %q does not name the relay log", err)
+		}
+		if cmd := "launchctl disable gui/501/" + RelayLabel; !slices.Contains(cmds, cmd) {
+			t.Errorf("commands = %q, want %q so the slot does not start at login", cmds, cmd)
+		}
+		if loaded {
+			t.Error("the relay label is still loaded after the readiness failure")
+		}
+	})
+}
+
+// TestInstallRelayDoesNotUseAdminGroup checks that a system relay installation
+// never resolves, creates or changes a group.
+func TestInstallRelayDoesNotUseAdminGroup(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "linux")
+	opts.AdminGroup = "wheel"
+	opts.GroupGID = func(string) (int, bool, error) {
+		t.Fatal("GroupGID called for the relay service")
+		return 0, false, nil
+	}
+	opts.GroupMembers = func(string) ([]string, error) {
+		t.Fatal("GroupMembers called for the relay service")
+		return nil, nil
+	}
+	opts.PrimaryGroupAccounts = func(int) ([]string, error) {
+		t.Fatal("PrimaryGroupAccounts called for the relay service")
+		return nil, nil
+	}
+	opts.Chown = func(string, int, int) error {
+		t.Fatal("Chown called for the relay service")
+		return nil
+	}
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Ready = readyAfterStart(&started)
+
+	res, err := Install(opts)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if res.AdminGroup != "" || res.AdminGroupCreated {
+		t.Errorf("AdminGroup = %q, AdminGroupCreated = %v, want none", res.AdminGroup, res.AdminGroupCreated)
+	}
+	for _, cmd := range cmds {
+		for _, word := range []string{"groupadd", "dseditgroup", "chgrp", "dscl"} {
+			if strings.Contains(cmd, word) {
+				t.Errorf("commands = %q, want no %s for the relay service", cmds, word)
+			}
+		}
+	}
+}
+
+// TestInstallRelayDarwinRemovesTheNewPlistWhenDisablingFails checks that a
+// no-certificate installation that fails to disable the relay deletes the plist
+// this run created.
+func TestInstallRelayDarwinRemovesTheNewPlistWhenDisablingFails(t *testing.T) {
+	cases := []struct {
+		name    string
+		bootout error
+		disable error
+	}{
+		{name: "disable fails", disable: errors.New("exit status 1")},
+		{name: "bootout fails", bootout: errors.New("exit status 5")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := relayOptions(t, LevelUser, "darwin")
+			opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+			loaded := true
+			opts.Run = func(name string, args ...string) ([]byte, error) {
+				switch {
+				case len(args) == 2 && args[0] == "print" && args[1] == "gui/501":
+					return []byte("com.apple.launchd\n"), nil
+				case len(args) == 2 && args[0] == "print":
+					if loaded {
+						return []byte("state = running\n"), nil
+					}
+					return []byte("Could not find service"), exitError(t, 113)
+				case len(args) > 0 && args[0] == "bootout":
+					if tc.bootout != nil {
+						return []byte("Boot-out failed"), tc.bootout
+					}
+					loaded = false
+					return nil, nil
+				case len(args) > 0 && args[0] == "disable":
+					if tc.disable != nil {
+						return []byte("disable failed"), tc.disable
+					}
+				}
+				return nil, nil
+			}
+			plist := rooted(opts, "/Users/alice/Library/LaunchAgents/"+RelayLabel+".plist")
+			if _, statErr := os.Stat(plist); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Fatalf("plist exists before the install: %v", statErr)
+			}
+
+			_, err := Install(opts)
+			if err == nil {
+				t.Fatal("Install succeeded although disabling the relay failed")
+			}
+			if _, statErr := os.Stat(plist); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Errorf("plist %s left behind after the failure: %v", plist, statErr)
+			}
+		})
+	}
+}
+
+// TestRelayFileModesIgnoreTheUmask checks that the relay files and data
+// directory get exactly their modes even when the process umask would clear
+// them.
+func TestRelayFileModesIgnoreTheUmask(t *testing.T) {
+	opts := baseOptions(t)
+	paths := relayPathsAt(LevelUser, opts.Home)
+	if err := os.MkdirAll(rooted(opts, filepath.Dir(paths.ConfigFile)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0o777)
+	t.Cleanup(func() { syscall.Umask(old) })
+
+	if _, err := createRelayFile(opts, paths.ConfigFile, []byte("config\n")); err != nil {
+		t.Fatalf("createRelayFile(config): %v", err)
+	}
+	if _, err := createRelayFile(opts, paths.UsersFile, []byte("users\n")); err != nil {
+		t.Fatalf("createRelayFile(users): %v", err)
+	}
+	if err := createRelayDataDir(opts, paths.DataDir); err != nil {
+		t.Fatalf("createRelayDataDir: %v", err)
+	}
+
+	assertMode(t, rooted(opts, paths.ConfigFile), 0o600)
+	assertMode(t, rooted(opts, paths.UsersFile), 0o600)
+	assertMode(t, rooted(opts, paths.DataDir), 0o700)
+}

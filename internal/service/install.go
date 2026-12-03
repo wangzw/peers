@@ -243,6 +243,9 @@ func Install(opts Options) (Result, error) {
 			return res, err
 		}
 	}
+	if opts.Kind == KindRelay {
+		return installRelay(opts, domain, installStart)
+	}
 	if err := checkExistingBroker(opts, domain); err != nil {
 		return res, err
 	}
@@ -945,8 +948,11 @@ func runLaunchctl(opts Options, domain, plistPath string, plistExisted bool, che
 	}
 	if check.occupied {
 		if err := waitListenReleased(listenProbe(opts), check.addr, deadline); err != nil {
-			return replaced, abandonLaunchd(opts, domain, plistPath, res, plistExisted, replaced, true,
-				listenError(opts, configFilePath(opts), check.addr, err))
+			listenErr := listenError(opts, configFilePath(opts), check.addr, err)
+			if opts.Kind == KindRelay {
+				listenErr = relayListenError(opts, relayConfigFilePath(opts), check.addr, err)
+			}
+			return replaced, abandonLaunchd(opts, domain, plistPath, res, plistExisted, replaced, true, listenErr)
 		}
 	}
 
@@ -986,14 +992,14 @@ func abandonLaunchd(opts Options, domain, plistPath string, res *Result, plistEx
 	}
 	switch {
 	case replaced && unloaded:
-		msg += "; the old service was unloaded and no Broker is running now"
+		msg += "; the old service was unloaded and no " + opts.Kind.String() + " is running now"
 		if plistExisted {
 			if recovery := recoveryCommand(opts, domain); recovery != "" {
 				msg += "; run `" + installHint(opts) + "` again, or load the kept plist with `" + recovery + "`"
 			}
 		}
 	case unloaded:
-		msg += "; no Broker is running now"
+		msg += "; no " + opts.Kind.String() + " is running now"
 	case replaced:
 		msg += "; the old service could not be unloaded"
 	}
@@ -1090,10 +1096,14 @@ func firstLine(s string) string {
 }
 
 func installHint(opts Options) string {
-	if opts.Level == LevelSystem {
-		return "sudo peers service install"
+	hint := "peers service install"
+	if opts.Kind == KindRelay {
+		hint += " --relay"
 	}
-	return "peers service install"
+	if opts.Level == LevelSystem {
+		return "sudo " + hint
+	}
+	return hint
 }
 
 func privileged(opts Options, cmd string) string {
