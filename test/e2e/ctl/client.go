@@ -361,6 +361,56 @@ func (c *Client) StopRelayDialer(ctx context.Context, req struct{}) error {
 	return c.do(ctx, "/v1/relaydialer/stop", req, nil)
 }
 
+// RelayClientIdentity creates or returns a named identity on the node.
+func (c *Client) RelayClientIdentity(ctx context.Context, req RelayClientIdentityRequest) (RelayClientIdentityResult, error) {
+	var out RelayClientIdentityResult
+	err := c.do(ctx, "/v1/relayclient/identity", req, &out)
+	return out, err
+}
+
+// RelayClientOpen opens one leg to a relay. The request timeout gets
+// callTimeoutSlack beyond the open's own bound.
+func (c *Client) RelayClientOpen(ctx context.Context, req RelayClientOpenRequest) (RelayClientOpenResult, error) {
+	if req.BoundMS > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.BoundMS)*time.Millisecond+callTimeoutSlack)
+		defer cancel()
+	}
+	var out RelayClientOpenResult
+	err := c.do(ctx, "/v1/relayclient/open", req, &out)
+	return out, err
+}
+
+// RelayClientEvents returns the events a leg received and whether it closed.
+func (c *Client) RelayClientEvents(ctx context.Context, req RelayClientEventsRequest) (RelayClientEventsResult, error) {
+	var out RelayClientEventsResult
+	err := c.do(ctx, "/v1/relayclient/events", req, &out)
+	return out, err
+}
+
+// RelayClientPump writes bytes on a joined leg for the request's duration. The
+// request timeout gets callTimeoutSlack beyond that duration.
+func (c *Client) RelayClientPump(ctx context.Context, req RelayClientPumpRequest) error {
+	if req.DurationMS > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DurationMS)*time.Millisecond+callTimeoutSlack)
+		defer cancel()
+	}
+	return c.do(ctx, "/v1/relayclient/pump", req, nil)
+}
+
+// RelayClientStats reports the bytes a leg wrote and read.
+func (c *Client) RelayClientStats(ctx context.Context, req RelayClientStatsRequest) (RelayClientStatsResult, error) {
+	var out RelayClientStatsResult
+	err := c.do(ctx, "/v1/relayclient/stats", req, &out)
+	return out, err
+}
+
+// RelayClientClose closes a leg.
+func (c *Client) RelayClientClose(ctx context.Context, req RelayClientCloseRequest) error {
+	return c.do(ctx, "/v1/relayclient/close", req, nil)
+}
+
 // Exec runs a one-off command as the node account.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	var out ExecResult

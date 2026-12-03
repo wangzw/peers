@@ -235,35 +235,38 @@ type Agent struct {
 	logDir  string
 	release string
 
-	mu            sync.Mutex
-	brokerSock    string
-	sessions      map[string]*agentSession
-	sessionSeq    int
-	broker        *BrokerProc
-	brokerLog     string
-	brokerLogs    []string
-	brokerSeq     int
-	relayStarting bool
-	relayProc     *BrokerProc
-	relayProcLog  string
-	relayProcLogs []string
-	relayProcSeq  int
-	closed        bool
-	ports         map[string]net.Listener
-	portSeq       int
-	conns         map[string]net.Conn
-	connSeq       int
-	testAdapters  *TestAdapters
-	flood         *floodRun
-	relay         *Relay
-	recorder      *CertRecorder
-	faultyRelay   *FaultyRelay
-	faultySeq     int
-	relayDialer   *relayDialer
-	shutdown      chan struct{}
-	shutdownOne   sync.Once
-	closeOne      sync.Once
-	closeErr      error
+	mu                    sync.Mutex
+	brokerSock            string
+	sessions              map[string]*agentSession
+	sessionSeq            int
+	broker                *BrokerProc
+	brokerLog             string
+	brokerLogs            []string
+	brokerSeq             int
+	relayStarting         bool
+	relayProc             *BrokerProc
+	relayProcLog          string
+	relayProcLogs         []string
+	relayProcSeq          int
+	closed                bool
+	ports                 map[string]net.Listener
+	portSeq               int
+	conns                 map[string]net.Conn
+	connSeq               int
+	testAdapters          *TestAdapters
+	flood                 *floodRun
+	relay                 *Relay
+	recorder              *CertRecorder
+	faultyRelay           *FaultyRelay
+	faultySeq             int
+	relayDialer           *relayDialer
+	relayClientIdentities map[string]*relayClientIdentity
+	relayClientLegs       map[string]*relayClientLeg
+	relayClientLegSeq     int
+	shutdown              chan struct{}
+	shutdownOne           sync.Once
+	closeOne              sync.Once
+	closeErr              error
 }
 
 // NewAgent returns a node agent that starts sessions and Brokers from binary,
@@ -276,16 +279,18 @@ func NewAgent(tb *TB, env BaseEnv, binary, logDir string) *Agent {
 		socket = filepath.Join(root, uid, "broker.sock")
 	}
 	return &Agent{
-		tb:           tb,
-		env:          env,
-		binary:       binary,
-		logDir:       logDir,
-		brokerSock:   socket,
-		sessions:     make(map[string]*agentSession),
-		ports:        make(map[string]net.Listener),
-		conns:        make(map[string]net.Conn),
-		testAdapters: NewTestAdapters(TestAdapterSpec{BrokerSocket: socket}, nil),
-		shutdown:     make(chan struct{}),
+		tb:                    tb,
+		env:                   env,
+		binary:                binary,
+		logDir:                logDir,
+		brokerSock:            socket,
+		sessions:              make(map[string]*agentSession),
+		ports:                 make(map[string]net.Listener),
+		conns:                 make(map[string]net.Conn),
+		testAdapters:          NewTestAdapters(TestAdapterSpec{BrokerSocket: socket}, nil),
+		relayClientIdentities: make(map[string]*relayClientIdentity),
+		relayClientLegs:       make(map[string]*relayClientLeg),
+		shutdown:              make(chan struct{}),
 	}
 }
 
@@ -343,6 +348,8 @@ func (a *Agent) Close() error {
 		a.faultyRelay = nil
 		relayDialer := a.relayDialer
 		a.relayDialer = nil
+		relayClientLegs := a.relayClientLegs
+		a.relayClientLegs = nil
 		flood := a.flood
 		a.flood = nil
 		ports := a.ports
@@ -382,6 +389,9 @@ func (a *Agent) Close() error {
 		}
 		if relayDialer != nil {
 			relayDialer.Close()
+		}
+		for _, leg := range relayClientLegs {
+			leg.finish()
 		}
 		if flood != nil {
 			flood.stop()

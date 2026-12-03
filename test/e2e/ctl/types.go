@@ -690,6 +690,138 @@ type RelayDialerStatusResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// RelayClientIdentityRequest creates or returns a named Ed25519 identity.
+type RelayClientIdentityRequest struct {
+	// Name names the identity.
+	Name string `json:"name"`
+}
+
+// RelayClientIdentityResult reports the identity's fingerprint.
+type RelayClientIdentityResult struct {
+	// Fingerprint is the SHA-256 of the identity's SubjectPublicKeyInfo, in
+	// lowercase hexadecimal.
+	Fingerprint string `json:"fingerprint"`
+}
+
+// RelayClientOpenRequest opens one leg from the node to a relay.
+type RelayClientOpenRequest struct {
+	// Identity names the identity a Register uses.
+	Identity string `json:"identity,omitempty"`
+	// Addr is the relay's host:port.
+	Addr string `json:"addr"`
+	// Fingerprint pins the relay leaf's SPKI fingerprint; empty trusts any
+	// certificate.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Kind is "register", "dial", "accept" or "none".
+	Kind string `json:"kind"`
+	// APIKey is the relay API key sent in ClientHello.
+	APIKey string `json:"api_key,omitempty"`
+	// ClaimedID is the rendezvous id a Register claims instead of the derived
+	// one.
+	ClaimedID string `json:"claimed_id,omitempty"`
+	// DialID is the rendezvous id a Dial names.
+	DialID string `json:"dial_id,omitempty"`
+	// JoinID is the join id an Accept answers.
+	JoinID []byte `json:"join_id,omitempty"`
+	// AutoAccept answers every JoinOffer on a registration leg.
+	AutoAccept bool `json:"auto_accept,omitempty"`
+	// PingIntervalMS sends a Ping every that many milliseconds while
+	// registered.
+	PingIntervalMS int64 `json:"ping_interval_ms,omitempty"`
+	// BoundMS bounds the whole open; zero uses 15 seconds.
+	BoundMS int64 `json:"bound_ms,omitempty"`
+}
+
+// RelayClientAnswer is the first protocol answer read on a leg.
+type RelayClientAnswer struct {
+	// Kind is "registered", "refused", "joined", "closed" or "none".
+	Kind string `json:"kind"`
+	// Reason is the refusal reason name, for "refused".
+	Reason string `json:"reason,omitempty"`
+	// RetryAfterMS is the refusal's retry_after_ms.
+	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
+	// At is when the answer arrived.
+	At time.Time `json:"at"`
+}
+
+// RelayClientOpenResult reports one opened leg.
+type RelayClientOpenResult struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// Fingerprint is the SPKI fingerprint of the certificate the relay
+	// presented.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Answer is the first protocol answer.
+	Answer RelayClientAnswer `json:"answer"`
+}
+
+// RelayClientEventsRequest names a leg.
+type RelayClientEventsRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+}
+
+// RelayClientEvent is one message received after the first answer.
+type RelayClientEvent struct {
+	// Kind is "join_offer", "superseded" or "pong".
+	Kind string `json:"kind"`
+	// JoinID is the join id of a join_offer.
+	JoinID []byte `json:"join_id,omitempty"`
+	// At is when the message arrived.
+	At time.Time `json:"at"`
+	// AcceptLeg is the leg opened to answer a join_offer.
+	AcceptLeg string `json:"accept_leg,omitempty"`
+	// AcceptAt is when that accept leg joined.
+	AcceptAt time.Time `json:"accept_at,omitempty"`
+	// AcceptErr is why no accept leg joined.
+	AcceptErr string `json:"accept_err,omitempty"`
+}
+
+// RelayClientEventsResult reports a leg's events and its closure.
+type RelayClientEventsResult struct {
+	// Events are the messages received after the first answer.
+	Events []RelayClientEvent `json:"events"`
+	// Closed reports whether the leg has closed.
+	Closed bool `json:"closed"`
+	// ClosedAt is when the leg closed.
+	ClosedAt time.Time `json:"closed_at,omitempty"`
+}
+
+// RelayClientPumpRequest writes bytes on a joined leg for a duration.
+type RelayClientPumpRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// DurationMS is how long to write at full speed; zero or less stays
+	// silent.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+}
+
+// RelayClientStatsRequest names a leg.
+type RelayClientStatsRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+}
+
+// RelayClientStatsResult reports the bytes a leg wrote and read.
+type RelayClientStatsResult struct {
+	// BytesWritten is the number of bytes written.
+	BytesWritten int64 `json:"bytes_written"`
+	// BytesRead is the number of bytes read.
+	BytesRead int64 `json:"bytes_read"`
+	// FirstWrite and LastWrite bound the writes.
+	FirstWrite time.Time `json:"first_write,omitempty"`
+	LastWrite  time.Time `json:"last_write,omitempty"`
+	// FirstRead and LastRead bound the reads.
+	FirstRead time.Time `json:"first_read,omitempty"`
+	LastRead  time.Time `json:"last_read,omitempty"`
+}
+
+// RelayClientCloseRequest closes a leg.
+type RelayClientCloseRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+}
+
 // ExecRequest runs a one-off command as the node account.
 type ExecRequest struct {
 	// Argv is the command and its arguments.

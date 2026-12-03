@@ -646,6 +646,82 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return struct{}{}, nil
 
+	case "/v1/relayclient/identity":
+		req, err := decode[RelayClientIdentityRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		fingerprint, err := h.agent.RelayClientIdentity(req.Name)
+		if err != nil {
+			return nil, err
+		}
+		return RelayClientIdentityResult{Fingerprint: fingerprint}, nil
+
+	case "/v1/relayclient/open":
+		req, err := decode[RelayClientOpenRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		result, err := h.agent.RelayClientOpen(node.RelayClientOpenSpec{
+			Identity:     req.Identity,
+			Addr:         req.Addr,
+			Fingerprint:  req.Fingerprint,
+			Kind:         req.Kind,
+			APIKey:       req.APIKey,
+			ClaimedID:    req.ClaimedID,
+			DialID:       req.DialID,
+			JoinID:       req.JoinID,
+			AutoAccept:   req.AutoAccept,
+			PingInterval: time.Duration(req.PingIntervalMS) * time.Millisecond,
+			Bound:        time.Duration(req.BoundMS) * time.Millisecond,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return relayClientOpenResult(result), nil
+
+	case "/v1/relayclient/events":
+		req, err := decode[RelayClientEventsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		result, err := h.agent.RelayClientEvents(req.Leg)
+		if err != nil {
+			return nil, err
+		}
+		return relayClientEventsResult(result), nil
+
+	case "/v1/relayclient/pump":
+		req, err := decode[RelayClientPumpRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientPump(req.Leg, time.Duration(req.DurationMS)*time.Millisecond); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayclient/stats":
+		req, err := decode[RelayClientStatsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		stats, err := h.agent.RelayClientStats(req.Leg)
+		if err != nil {
+			return nil, err
+		}
+		return relayClientStatsResult(stats), nil
+
+	case "/v1/relayclient/close":
+		req, err := decode[RelayClientCloseRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientClose(req.Leg); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
 	case "/v1/exec":
 		req, err := decode[ExecRequest](body)
 		if err != nil {
@@ -845,6 +921,49 @@ func localResult(result node.AgentLocalResult) LocalResult {
 		}
 	}
 	return out
+}
+
+func relayClientOpenResult(result node.RelayClientOpenResult) RelayClientOpenResult {
+	return RelayClientOpenResult{
+		Leg:         result.Leg,
+		Fingerprint: result.Fingerprint,
+		Answer: RelayClientAnswer{
+			Kind:         result.Answer.Kind,
+			Reason:       result.Answer.Reason,
+			RetryAfterMS: result.Answer.RetryAfter.Milliseconds(),
+			At:           result.Answer.At,
+		},
+	}
+}
+
+func relayClientEventsResult(result node.RelayClientEventsResult) RelayClientEventsResult {
+	events := make([]RelayClientEvent, 0, len(result.Events))
+	for _, event := range result.Events {
+		events = append(events, RelayClientEvent{
+			Kind:      event.Kind,
+			JoinID:    event.JoinID,
+			At:        event.At,
+			AcceptLeg: event.AcceptLeg,
+			AcceptAt:  event.AcceptAt,
+			AcceptErr: event.AcceptErr,
+		})
+	}
+	return RelayClientEventsResult{
+		Events:   events,
+		Closed:   result.Closed,
+		ClosedAt: result.ClosedAt,
+	}
+}
+
+func relayClientStatsResult(stats node.RelayClientStats) RelayClientStatsResult {
+	return RelayClientStatsResult{
+		BytesWritten: stats.BytesWritten,
+		BytesRead:    stats.BytesRead,
+		FirstWrite:   stats.FirstWrite,
+		LastWrite:    stats.LastWrite,
+		FirstRead:    stats.FirstRead,
+		LastRead:     stats.LastRead,
+	}
 }
 
 func faultyRelayLegsResult(legs []node.FaultyRelayLeg) FaultyRelayLegsResult {
