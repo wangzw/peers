@@ -969,7 +969,7 @@ The start command in a service definition that peers writes MUST carry no parame
 
 - **Acceptance**: As an ordinary account and with sudo, run `peers service install` without and with the parameter that selects the relay service, on Linux and on macOS: the start command of each service definition the service manager loaded contains neither `--system` nor `--user`, each service runs at the level of the account that installed it, and the relay service's start command carries the parameter that selects the relay service.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half) and `test/e2e/darwinservice/darwin_test.go` `TestSystemService` and `TestUserService` (the macOS half, which assert `ProgramArguments`); the relay half belongs to the relay units
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/darwin_test.go` `TestSystemService` and `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `TestRelayServiceLaunchDaemon` (the macOS relay half)
 
 ### REQ-broker-config-121
 

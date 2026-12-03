@@ -242,6 +242,14 @@ jobs:
           sudo pkill -f 'peers-test broker --system --listen :17446' 2>/dev/null || true
           rm -f "$HOME/Library/LaunchAgents/io.github.wangzw.peers.plist"
           sudo rm -f "/Library/LaunchDaemons/io.github.wangzw.peers.plist"
+          launchctl bootout "gui/$uid/io.github.wangzw.peers.relay" 2>/dev/null || true
+          sudo launchctl bootout "system/io.github.wangzw.peers.relay" 2>/dev/null || true
+          rm -f "$HOME/Library/LaunchAgents/io.github.wangzw.peers.relay.plist"
+          sudo rm -f "/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist"
+          sudo rm -f /etc/peers/relay.yaml /etc/peers/relay-users.yaml
+          sudo rm -rf /var/lib/peers/relay
+          rm -f "$HOME/.peers/relay.yaml" "$HOME/.peers/relay-users.yaml"
+          rm -rf "$HOME/.peers/relay"
           sudo rm -f /usr/local/libexec/peers-test
           sudo rm -f /usr/local/libexec/peers-e2e
           # Remove the many-group test account and groups only when the name
