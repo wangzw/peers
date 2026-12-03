@@ -1,7 +1,8 @@
 // Package fakelocal provides a scriptable fake of the Broker's Local gRPC
 // service for tests. A Server listens on a Unix socket, answers each RPC from a
 // Handlers value, records every unary request and the first frame of each
-// Register stream, and gives the test control of each Register stream.
+// Register and RegisterAgent stream, and gives the test control of each
+// Register and RegisterAgent stream.
 package fakelocal
 
 import (
@@ -131,7 +132,8 @@ func ApplyUpdateFailure(code codes.Code, message string) func(context.Context, *
 }
 
 // Call is one recorded request, either a unary request or the first frame of a
-// Register stream (Method "Register"), in arrival order.
+// Register stream (Method "Register") or a RegisterAgent stream (Method
+// "RegisterAgent"), in arrival order.
 type Call struct {
 	// Method is the RPC name.
 	Method string
@@ -145,16 +147,19 @@ type Server struct {
 	path     string
 	handlers Handlers
 
-	mu      sync.Mutex
-	calls   []Call
-	ready   []*RegisterConn
-	streams map[*RegisterConn]struct{}
-	notify  chan struct{}
-	closed  chan struct{}
-	stopped bool
-	lis     net.Listener
-	gs      *grpc.Server
-	regWG   sync.WaitGroup
+	mu           sync.Mutex
+	calls        []Call
+	ready        []*RegisterConn
+	streams      map[*RegisterConn]struct{}
+	agentReady   []*AgentConn
+	agentStreams map[*AgentConn]struct{}
+	connIDs      *connIDStats
+	notify       chan struct{}
+	closed       chan struct{}
+	stopped      bool
+	lis          net.Listener
+	gs           *grpc.Server
+	regWG        sync.WaitGroup
 }
 
 // Start listens on path and serves until Stop or test cleanup. When h.Hello is
@@ -162,11 +167,12 @@ type Server struct {
 func Start(t testing.TB, path string, h Handlers) *Server {
 	t.Helper()
 	s := &Server{
-		t:        t,
-		path:     path,
-		handlers: h,
-		streams:  make(map[*RegisterConn]struct{}),
-		notify:   make(chan struct{}, 1),
+		t:            t,
+		path:         path,
+		handlers:     h,
+		streams:      make(map[*RegisterConn]struct{}),
+		agentStreams: make(map[*AgentConn]struct{}),
+		notify:       make(chan struct{}, 1),
 	}
 	s.start()
 	t.Cleanup(s.Stop)
@@ -178,7 +184,10 @@ func (s *Server) start() {
 	if err != nil {
 		s.t.Fatalf("fakelocal: listening on %s: %v", s.path, err)
 	}
-	gs := grpc.NewServer()
+	if s.connIDs == nil {
+		s.connIDs = &connIDStats{}
+	}
+	gs := grpc.NewServer(grpc.StatsHandler(s.connIDs))
 	localpb.RegisterLocalServer(gs, &service{s: s})
 
 	s.mu.Lock()
@@ -195,9 +204,9 @@ func (s *Server) start() {
 // Path returns the socket path the server listens on.
 func (s *Server) Path() string { return s.path }
 
-// Stop closes the listener, ends every open Register stream with
-// codes.Unavailable, stops the gRPC server and removes the socket file. It is
-// idempotent.
+// Stop closes the listener, ends every open Register and RegisterAgent stream
+// with codes.Unavailable, stops the gRPC server and removes the socket file. It
+// is idempotent.
 func (s *Server) Stop() { s.stop() }
 
 func (s *Server) stop() {
@@ -212,14 +221,22 @@ func (s *Server) stop() {
 	for c := range s.streams {
 		streams = append(streams, c)
 	}
+	agents := make([]*AgentConn, 0, len(s.agentStreams))
+	for c := range s.agentStreams {
+		agents = append(agents, c)
+	}
 	close(s.closed)
 	s.ready = nil
+	s.agentReady = nil
 	s.mu.Unlock()
 
 	if lis != nil {
 		_ = lis.Close()
 	}
 	for _, c := range streams {
+		c.End()
+	}
+	for _, c := range agents {
 		c.End()
 	}
 	s.regWG.Wait()
@@ -261,8 +278,8 @@ func (s *Server) NextRegister(ctx context.Context) (*RegisterConn, error) {
 	}
 }
 
-// Calls returns every unary request and the first frame of each Register stream
-// received so far, in arrival order.
+// Calls returns every unary request and the first frame of each Register and
+// RegisterAgent stream received so far, in arrival order.
 func (s *Server) Calls() []Call {
 	s.mu.Lock()
 	defer s.mu.Unlock()
