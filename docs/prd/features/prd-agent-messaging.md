@@ -488,7 +488,7 @@ The Broker MUST deliver a message for a local agent by handing it to the adapter
 
 - **Acceptance**: Send to a test adapter's agent; the test adapter receives the message over its registration. Send to the agent of a Claude Code session; the session's MCP adapter receives the message over its registration before the message appears in the session.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-058 local delivery to an adapter`
 
 ### REQ-agent-messaging-059
 
@@ -543,16 +543,16 @@ When a Claude Code target session has no inbound policy set, a message the syste
 When the target agent's adapter reports the delivery of the message as uncertain, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
 
 - **Acceptance**: A test adapter holds the target agent and reports each message as uncertain; the send call's result marks the delivery as unknown rather than not delivered.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-065 uncertain delivery`
 
 ### REQ-agent-messaging-066
 
 A send call MUST return success only after the target agent's adapter has reported that it accepted the message. Success does not mean the target has read or processed the message.
 
 - **Acceptance**: A test adapter holds the target agent and delays its report on each message it receives; the send call does not return before the test adapter reports acceptance, and then returns success.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-066 accepted before the return`
 
 ### REQ-agent-messaging-067
 
@@ -631,8 +631,8 @@ The Broker itself MUST NOT write a message into any agent.
 When the sender cannot see a target agent held by an adapter other than the MCP adapter, the send MUST fail without the message being handed to that agent's adapter.
 
 - **Acceptance**: Send to a test adapter's agent that shares no topic with the sender; the sender gets an error, and the test adapter receives no message.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-076 not visible`
 
 ### REQ-agent-messaging-077
 
@@ -736,7 +736,7 @@ When the target agent's adapter reports that it did not accept the message, or t
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. A test adapter holds the target agent and reports each message as not accepted; a send to that agent returns an error starting with `Not sent` within 10 seconds. Kill the MCP adapter of a Claude Code session while the session keeps running, then send to that session's agent; the call returns an error starting with `Not sent` within 10 seconds, and the message does not appear in the session.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-089 adapter gone`
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-089 adapter gone`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-089 not accepted`
 
 ### REQ-agent-messaging-090
 
