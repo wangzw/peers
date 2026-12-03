@@ -9,5 +9,6 @@ Look things up here: the tools a session calls, the terminal commands, every con
 - [MCP tools]({{< relref "docs/reference/mcp-tools" >}}): all tools, their parameters and the config-file permission each one needs.
 - [Command line]({{< relref "docs/reference/cli" >}}): the `peers` subcommands and their options.
 - [Configuration keys]({{< relref "docs/reference/configuration" >}}): every key with its type, default and meaning.
+- [Relay configuration keys]({{< relref "docs/reference/relay-configuration" >}}): every relay key with its type, default and meaning.
 - [Files and paths]({{< relref "docs/reference/files" >}}): where configuration, identity, peers, the directory and the audit log live.
 - [Project configuration file]({{< relref "docs/reference/project-config" >}}): `.peers.yaml` and how a session picks its default topics.
