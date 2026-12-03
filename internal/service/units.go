@@ -114,6 +114,128 @@ const launchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
+const relaySystemdUserTemplate = `[Unit]
+Description=peers relay for this account
+Documentation=https://github.com/wangzw/peers
+
+[Service]
+Type=simple
+ExecStart=%s service run --relay
+Restart=always
+RestartSec=5
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=default.target
+`
+
+const relaySystemdSystemTemplate = `[Unit]
+Description=peers system relay
+Documentation=https://github.com/wangzw/peers
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s service run --relay
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+TasksMax=4096
+LimitNOFILE=65536
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+RuntimeDirectory=peers
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/var/lib/peers/relay
+
+[Install]
+WantedBy=multi-user.target
+`
+
+const relayLaunchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.wangzw.peers.relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%s</string>
+		<string>service</string>
+		<string>run</string>
+		<string>--relay</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>%s</string>
+	<key>StandardErrorPath</key>
+	<string>%s</string>
+</dict>
+</plist>
+`
+
+const relayLaunchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.wangzw.peers.relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%s</string>
+		<string>service</string>
+		<string>run</string>
+		<string>--relay</string>
+	</array>
+	<key>UserName</key>
+	<string>root</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/var/log/peers/relay.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/peers/relay.log</string>
+</dict>
+</plist>
+`
+
 // SystemdUserUnit returns the systemd user unit that starts the Broker when
 // the account logs in.
 func SystemdUserUnit(exe string) (string, error) {
@@ -155,6 +277,49 @@ func LaunchDaemonPlist(exe string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf(launchDaemonTemplate, escapeXML(exe)), nil
+}
+
+// RelaySystemdUserUnit returns the systemd user unit that starts the relay when
+// the account logs in.
+func RelaySystemdUserUnit(exe string) (string, error) {
+	exec, err := systemdExecStart(exe)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(relaySystemdUserTemplate, exec), nil
+}
+
+// RelaySystemdSystemUnit returns the systemd system unit that starts the system
+// relay when the machine boots.
+func RelaySystemdSystemUnit(exe string) (string, error) {
+	exec, err := systemdExecStart(exe)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(relaySystemdSystemTemplate, exec), nil
+}
+
+// RelayLaunchAgentPlist returns the launchd agent that starts the relay when the
+// account logs in. Standard output and standard error go to logPath.
+func RelayLaunchAgentPlist(exe, logPath string) (string, error) {
+	if err := validatePath("executable", exe); err != nil {
+		return "", err
+	}
+	if err := validatePath("log path", logPath); err != nil {
+		return "", err
+	}
+	escapedExe := escapeXML(exe)
+	escapedLog := escapeXML(logPath)
+	return fmt.Sprintf(relayLaunchAgentTemplate, escapedExe, escapedLog, escapedLog), nil
+}
+
+// RelayLaunchDaemonPlist returns the launchd daemon that starts the system relay
+// when the machine boots.
+func RelayLaunchDaemonPlist(exe string) (string, error) {
+	if err := validatePath("executable", exe); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(relayLaunchDaemonTemplate, escapeXML(exe)), nil
 }
 
 func validatePath(kind, path string) error {

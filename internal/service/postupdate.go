@@ -466,14 +466,14 @@ func definitionContent(opts Options, path string) (string, error) {
 	)
 	switch {
 	case opts.GOOS == "linux" && opts.Level != LevelSystem:
-		content, err = SystemdUserUnit(opts.Exe)
+		content, err = renderUserUnit(opts.Kind, opts.Exe)
 	case opts.GOOS == "linux" && opts.Level == LevelSystem:
-		content, err = SystemdSystemUnit(opts.Exe)
+		content, err = renderSystemUnit(opts.Kind, opts.Exe)
 	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
-		logPath := filepath.Join(opts.Home, "Library", "Logs", "peers", "broker.log")
-		content, err = LaunchAgentPlist(opts.Exe, logPath)
+		logPath := filepath.Join(opts.Home, "Library", "Logs", "peers", runLogName(opts))
+		content, err = renderLaunchAgent(opts.Kind, opts.Exe, logPath)
 	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
-		content, err = LaunchDaemonPlist(opts.Exe)
+		content, err = renderLaunchDaemon(opts.Kind, opts.Exe)
 	default:
 		return "", fmt.Errorf("cannot render the service definition on platform %q", opts.GOOS)
 	}

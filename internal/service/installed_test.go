@@ -247,6 +247,82 @@ func TestInstalledDarwinSystemStillLoaded(t *testing.T) {
 	}
 }
 
+// TestInstalledRelaySlotIndependentOfTheBrokerSlot checks that each kind reads
+// only its own definition file.
+func TestInstalledRelaySlotIndependentOfTheBrokerSlot(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Run = func(string, ...string) ([]byte, error) { return nil, exitError(t, 1) }
+	writeInstalledFile(t, opts, "/home/alice/.config/systemd/user/peers.service")
+
+	relayOpts := opts
+	relayOpts.Kind = KindRelay
+	installed, err := Installed(relayOpts)
+	if err != nil {
+		t.Fatalf("Installed(relay): %v", err)
+	}
+	if installed {
+		t.Error("Installed(relay) = true, want false while only the Broker unit exists")
+	}
+
+	writeInstalledFile(t, opts, "/home/alice/.config/systemd/user/peers-relay.service")
+	installed, err = Installed(opts)
+	if err != nil {
+		t.Fatalf("Installed(Broker): %v", err)
+	}
+	if !installed {
+		t.Error("Installed(Broker) = false, want true with its unit present")
+	}
+}
+
+// TestInstalledLinuxRelayStillEnabled checks that systemd reporting the relay
+// unit enabled makes the relay slot installed.
+func TestInstalledLinuxRelayStillEnabled(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Kind = KindRelay
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	installed, err := Installed(opts)
+	if err != nil {
+		t.Fatalf("Installed: %v", err)
+	}
+	if !installed {
+		t.Error("Installed = false, want true when systemd still has the relay unit")
+	}
+	wantCmds := []string{"systemctl --user is-enabled peers-relay.service"}
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+}
+
+// TestInstalledDarwinRelayStillLoaded checks that the relay slot reads the relay
+// label and not the Broker's.
+func TestInstalledDarwinRelayStillLoaded(t *testing.T) {
+	opts := baseOptions(t)
+	opts.GOOS = "darwin"
+	opts.EUID = 501
+	opts.UID = 501
+	opts.Home = "/Users/alice"
+	opts.Kind = KindRelay
+	var cmds []string
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		return nil, nil
+	}
+
+	installed, err := Installed(opts)
+	if err != nil {
+		t.Fatalf("Installed: %v", err)
+	}
+	if !installed {
+		t.Error("Installed = false, want true when launchd still has the relay job loaded")
+	}
+	wantCmds := []string{"launchctl print gui/501/io.github.wangzw.peers.relay"}
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+}
+
 // TestInstalledUnreadableState checks that a unit path that cannot be inspected
 // is an error rather than not installed.
 func TestInstalledUnreadableState(t *testing.T) {
@@ -330,5 +406,23 @@ func TestServiceFileExistsPresent(t *testing.T) {
 	}
 	if !exists {
 		t.Error("serviceFileExists = false for a present file")
+	}
+}
+
+// TestInstalledRelayOnlyLeavesTheBrokerSlotEmpty checks that a relay
+// definition alone does not make the Broker slot installed.
+func TestInstalledRelayOnlyLeavesTheBrokerSlotEmpty(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Run = func(string, ...string) ([]byte, error) { return nil, exitError(t, 1) }
+	relayOpts := opts
+	relayOpts.Kind = KindRelay
+	writeInstalledFile(t, relayOpts, "/home/alice/.config/systemd/user/peers-relay.service")
+
+	installed, err := Installed(opts)
+	if err != nil {
+		t.Fatalf("Installed(Broker): %v", err)
+	}
+	if installed {
+		t.Error("Installed(Broker) = true, want false while only the relay unit exists")
 	}
 }

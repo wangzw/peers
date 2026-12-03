@@ -59,10 +59,10 @@ func Start(opts Options) (Result, error) {
 	case "linux":
 		// Enable before starting so a service disabled by an earlier failure
 		// starts again at the next boot or login.
-		if err := runSystemctlCommand(opts, &res, "enable", UnitName); err != nil {
+		if err := runSystemctlCommand(opts, &res, "enable", DefinitionName(opts)); err != nil {
 			return res, err
 		}
-		if err := runSystemctlCommand(opts, &res, "start", UnitName); err != nil {
+		if err := runSystemctlCommand(opts, &res, "start", DefinitionName(opts)); err != nil {
 			return res, err
 		}
 	case "darwin":
@@ -95,7 +95,7 @@ func Stop(opts Options) (Result, error) {
 
 	switch opts.GOOS {
 	case "linux":
-		if err := runSystemctlCommand(opts, &res, "stop", UnitName); err != nil {
+		if err := runSystemctlCommand(opts, &res, "stop", DefinitionName(opts)); err != nil {
 			return res, err
 		}
 	case "darwin":
@@ -168,7 +168,7 @@ func restartService(opts Options) (Result, string, time.Time, error) {
 	started := time.Now()
 	switch opts.GOOS {
 	case "linux":
-		if err := runSystemctlCommand(opts, &res, "restart", UnitName); err != nil {
+		if err := runSystemctlCommand(opts, &res, "restart", DefinitionName(opts)); err != nil {
 			return res, domain, started, err
 		}
 	case "darwin":
@@ -230,7 +230,7 @@ func serviceTarget(opts Options, needsDomain bool, command string) (Result, stri
 }
 
 func notInstalledError(opts Options, command string) error {
-	e := &NotInstalledError{Command: command, Level: opts.Level}
+	e := &NotInstalledError{Command: command, Kind: opts.Kind, Level: opts.Level}
 	if opts.Level == LevelUser {
 		systemOpts := opts
 		systemOpts.Level = LevelSystem

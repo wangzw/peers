@@ -1,0 +1,14 @@
+[Unit]
+Description=peers relay for this account
+Documentation=https://github.com/wangzw/peers
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/peers service run --relay
+Restart=always
+RestartSec=5
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=default.target

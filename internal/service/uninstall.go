@@ -61,7 +61,7 @@ func uninstallLinux(opts Options, path string, res *Result) (Result, error) {
 
 	// Stop and disable first: if this fails the unit file stays for a retry,
 	// because the running process may still hold the account lock.
-	if err := runSystemctlCommand(opts, res, "disable", "--now", UnitName); err != nil {
+	if err := runSystemctlCommand(opts, res, "disable", "--now", DefinitionName(opts)); err != nil {
 		return *res, err
 	}
 

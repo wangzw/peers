@@ -554,3 +554,109 @@ func TestUninstallDarwinSystemBootoutFailureKeepsThePlist(t *testing.T) {
 		t.Errorf("plist was removed after a failed bootout: %v", err)
 	}
 }
+
+// TestUninstallLinuxRelay checks that a relay uninstall disables and removes the
+// relay unit and leaves the Broker slot alone.
+func TestUninstallLinuxRelay(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Kind = KindRelay
+	relayUnit := writeInstalledFile(t, opts, "/home/alice/.config/systemd/user/peers-relay.service")
+	writeInstalledFile(t, opts, "/home/alice/.config/systemd/user/peers.service")
+
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	res, err := Uninstall(opts)
+	if err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	wantCmds := []string{
+		"systemctl --user disable --now peers-relay.service",
+		"systemctl --user daemon-reload",
+	}
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+	if res.UnitPath != "/home/alice/.config/systemd/user/peers-relay.service" {
+		t.Errorf("UnitPath = %q, want the relay unit", res.UnitPath)
+	}
+	if _, err := os.Stat(relayUnit); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("relay unit still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(opts.Root, "home/alice/.config/systemd/user/peers.service")); err != nil {
+		t.Errorf("Broker unit was removed: %v", err)
+	}
+}
+
+// TestUninstallDarwinRelay checks that a darwin relay uninstall boots out the
+// relay label and removes the relay plist.
+func TestUninstallDarwinRelay(t *testing.T) {
+	opts := baseOptions(t)
+	opts.GOOS = "darwin"
+	opts.EUID = 501
+	opts.UID = 501
+	opts.Home = "/Users/alice"
+	opts.Kind = KindRelay
+	plist := writeInstalledFile(t, opts, "/Users/alice/Library/LaunchAgents/io.github.wangzw.peers.relay.plist")
+
+	var cmds []string
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		if len(args) > 0 && args[0] == "bootout" {
+			return nil, exitError(t, 3)
+		}
+		return nil, nil
+	}
+
+	res, err := Uninstall(opts)
+	if err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	wantCmds := []string{
+		"launchctl print gui/501",
+		"launchctl bootout gui/501/io.github.wangzw.peers.relay",
+	}
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+	if !res.Removed {
+		t.Error("Removed = false, want true")
+	}
+	if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("relay plist still exists: %v", err)
+	}
+}
+
+// TestUninstallDarwinSystemRelay checks that a system relay uninstall boots out
+// the relay daemon label.
+func TestUninstallDarwinSystemRelay(t *testing.T) {
+	opts := baseOptions(t)
+	opts.GOOS = "darwin"
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.UID = 0
+	opts.Home = "/var/root"
+	opts.Kind = KindRelay
+	writeInstalledFile(t, opts, "/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist")
+
+	var cmds []string
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		if len(args) > 0 && args[0] == "bootout" {
+			return nil, exitError(t, 3)
+		}
+		return nil, nil
+	}
+
+	res, err := Uninstall(opts)
+	if err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	wantCmds := []string{"launchctl bootout system/io.github.wangzw.peers.relay"}
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+	if !res.Removed {
+		t.Error("Removed = false, want true")
+	}
+}

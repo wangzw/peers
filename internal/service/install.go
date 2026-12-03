@@ -353,15 +353,16 @@ func Install(opts Options) (Result, error) {
 }
 
 func unitPath(opts Options) (string, error) {
+	name := DefinitionName(opts)
 	switch {
 	case opts.GOOS == "linux" && opts.Level != LevelSystem:
-		return filepath.Join(configHome(opts), "systemd", "user", UnitName), nil
+		return filepath.Join(configHome(opts), "systemd", "user", name), nil
 	case opts.GOOS == "linux" && opts.Level == LevelSystem:
-		return filepath.Join(systemdUnitDir, UnitName), nil
+		return filepath.Join(systemdUnitDir, name), nil
 	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
-		return filepath.Join(opts.Home, "Library", "LaunchAgents", Label+".plist"), nil
+		return filepath.Join(opts.Home, "Library", "LaunchAgents", name+".plist"), nil
 	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
-		return filepath.Join(launchDaemonDir, Label+".plist"), nil
+		return filepath.Join(launchDaemonDir, name+".plist"), nil
 	default:
 		return "", fmt.Errorf("cannot find the unit path on platform %q", opts.GOOS)
 	}
@@ -440,7 +441,7 @@ func precheckListen(opts Options, domain string, res *Result) (listenCheck, erro
 		return check, nil
 	}
 
-	if err := runSystemctlCommand(opts, res, "stop", UnitName); err != nil {
+	if err := runSystemctlCommand(opts, res, "stop", DefinitionName(opts)); err != nil {
 		_, disableErr := stopAndDisable(opts, domain, res)
 		msg := fmt.Sprintf("cannot stop the existing service holding %q: %v", addr, err)
 		if disableErr != nil {
@@ -838,7 +839,7 @@ func abandonInstall(opts Options, domain string, res *Result, stopped bool, caus
 func stopAndDisable(opts Options, domain string, res *Result) (stopErr, disableErr error) {
 	switch opts.GOOS {
 	case "linux":
-		err := runSystemctlCommand(opts, res, "disable", "--now", UnitName)
+		err := runSystemctlCommand(opts, res, "disable", "--now", DefinitionName(opts))
 		return err, err
 	case "darwin":
 		return bootoutService(opts, domain, res), runLaunchctlCommand(opts, domain, res, "disable")
@@ -850,15 +851,15 @@ func recoveryCommand(opts Options, domain string) string {
 	switch opts.GOOS {
 	case "linux":
 		if opts.Level == LevelSystem {
-			return "sudo systemctl enable --now " + UnitName
+			return "sudo systemctl enable --now " + DefinitionName(opts)
 		}
-		return "systemctl --user enable --now " + UnitName
+		return "systemctl --user enable --now " + DefinitionName(opts)
 	case "darwin":
 		path, err := unitPath(opts)
 		if err != nil {
 			return ""
 		}
-		target := domain + "/" + Label
+		target := domain + "/" + DefinitionName(opts)
 		prefix := ""
 		if opts.Level == LevelSystem {
 			prefix = "sudo "
@@ -869,7 +870,7 @@ func recoveryCommand(opts Options, domain string) string {
 }
 
 func runLaunchctlCommand(opts Options, domain string, res *Result, verb string) error {
-	target := domain + "/" + Label
+	target := domain + "/" + DefinitionName(opts)
 	cmdline := "launchctl " + verb + " " + target
 	res.Commands = append(res.Commands, cmdline)
 	out, err := opts.Run("launchctl", verb, target)
@@ -882,7 +883,7 @@ func runLaunchctlCommand(opts Options, domain string, res *Result, verb string) 
 func serviceMainPID(opts Options, domain string) (int, bool) {
 	switch opts.GOOS {
 	case "linux":
-		args := systemdArgs(opts, "show", "--property", "MainPID", "--value", UnitName)
+		args := systemdArgs(opts, "show", "--property", "MainPID", "--value", DefinitionName(opts))
 		out, err := opts.Run("systemctl", args...)
 		if err != nil {
 			return 0, false
@@ -893,7 +894,7 @@ func serviceMainPID(opts Options, domain string) (int, bool) {
 		}
 		return pid, true
 	case "darwin":
-		out, err := opts.Run("launchctl", "print", domain+"/"+Label)
+		out, err := opts.Run("launchctl", "print", domain+"/"+DefinitionName(opts))
 		if err != nil {
 			return 0, false
 		}
@@ -1037,7 +1038,7 @@ func bootstrapService(opts Options, domain, plistPath string) ([]byte, error) {
 // an unloaded service; any other print failure is retried, because treating it
 // as unloaded would bootstrap over a job launchd still holds.
 func waitServiceUnloaded(opts Options, domain string, deadline time.Time, budget time.Duration, tail string) error {
-	target := domain + "/" + Label
+	target := domain + "/" + DefinitionName(opts)
 	var last string
 	for {
 		out, err := opts.Run("launchctl", "print", target)
@@ -1059,7 +1060,7 @@ func waitServiceUnloaded(opts Options, domain string, deadline time.Time, budget
 }
 
 func unloadAdvice(opts Options, domain, retry string) string {
-	target := domain + "/" + Label
+	target := domain + "/" + DefinitionName(opts)
 	return fmt.Sprintf("; unload it with `%s` and run %s again", privileged(opts, "launchctl bootout "+target), retry)
 }
 
@@ -1106,7 +1107,7 @@ func privileged(opts Options, cmd string) string {
 // means the service was not loaded; any other failure is returned, because the
 // old service may still own the account lock or the socket.
 func bootoutService(opts Options, domain string, res *Result) error {
-	target := domain + "/" + Label
+	target := domain + "/" + DefinitionName(opts)
 	cmdline := "launchctl bootout " + target
 	res.Commands = append(res.Commands, cmdline)
 	out, err := opts.Run("launchctl", "bootout", target)
@@ -1202,24 +1203,31 @@ func waitReady(opts Options, domain string, since time.Time) (ReadyState, error)
 		}
 		time.Sleep(readyPollInterval)
 	}
-	path := localSocketPath(opts)
 	if lastErr != nil {
 		return ReadyState{}, fmt.Errorf("%w; check the service log: %s", lastErr, logHint(opts))
 	}
+	lead := readyTimeoutLead(opts, bound)
 	if reason := startupFailureReason(opts, since); reason != "" {
-		return ReadyState{}, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; its last startup_failed record says: %s", path, humanDuration(bound), logHint(opts), reason)
+		return ReadyState{}, fmt.Errorf("%s; check the service log: %s; its last startup_failed record says: %s", lead, logHint(opts), reason)
 	}
 	state, stateErr := serviceManagerState(opts, domain)
 	if stateErr != nil {
-		return ReadyState{}, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; the service manager state could not be read: %w", path, humanDuration(bound), logHint(opts), stateErr)
+		return ReadyState{}, fmt.Errorf("%s; check the service log: %s; the service manager state could not be read: %w", lead, logHint(opts), stateErr)
 	}
-	return ReadyState{}, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; the service manager reports %s", path, humanDuration(bound), logHint(opts), state)
+	return ReadyState{}, fmt.Errorf("%s; check the service log: %s; the service manager reports %s", lead, logHint(opts), state)
+}
+
+func readyTimeoutLead(opts Options, bound time.Duration) string {
+	if opts.Kind == KindRelay {
+		return fmt.Sprintf("the relay service did not report itself ready within %s", humanDuration(bound))
+	}
+	return fmt.Sprintf("cannot reach the Broker on %s within %s", localSocketPath(opts), humanDuration(bound))
 }
 
 func serviceManagerState(opts Options, domain string) (string, error) {
 	switch opts.GOOS {
 	case "linux":
-		args := systemdArgs(opts, "show", "-p", "ActiveState", "-p", "SubState", "-p", "ExecMainStatus", UnitName)
+		args := systemdArgs(opts, "show", "-p", "ActiveState", "-p", "SubState", "-p", "ExecMainStatus", DefinitionName(opts))
 		cmdline := strings.Join(append([]string{"systemctl"}, args...), " ")
 		out, err := opts.Run("systemctl", args...)
 		if err != nil {
@@ -1231,7 +1239,7 @@ func serviceManagerState(opts Options, domain string) (string, error) {
 		}
 		return state, nil
 	case "darwin":
-		target := domain + "/" + Label
+		target := domain + "/" + DefinitionName(opts)
 		cmdline := "launchctl print " + target
 		out, err := opts.Run("launchctl", "print", target)
 		if err != nil {
@@ -1257,9 +1265,9 @@ func logHint(opts Options) string {
 		return path
 	}
 	if opts.Level == LevelSystem {
-		return "journalctl -u " + UnitName
+		return "journalctl -u " + DefinitionName(opts)
 	}
-	return "journalctl --user -u " + UnitName
+	return "journalctl --user -u " + DefinitionName(opts)
 }
 
 func logFile(opts Options) string {
@@ -1267,9 +1275,9 @@ func logFile(opts Options) string {
 		return ""
 	}
 	if opts.Level == LevelSystem {
-		return "/var/log/peers/broker.log"
+		return filepath.Join(systemLogDir, runLogName(opts))
 	}
-	return filepath.Join(opts.Home, "Library", "Logs", "peers", "broker.log")
+	return filepath.Join(opts.Home, "Library", "Logs", "peers", runLogName(opts))
 }
 
 func startupFailureReason(opts Options, since time.Time) string {
@@ -1280,7 +1288,7 @@ func startupFailureReason(opts Options, since time.Time) string {
 		}
 		return lastStartupFailure(string(data), since)
 	}
-	args := systemdArgs(opts, "-u", UnitName, "-n", "100", "--no-pager", "-o", "cat", "--since", "@"+strconv.FormatInt(since.Unix(), 10))
+	args := systemdArgs(opts, "-u", DefinitionName(opts), "-n", "100", "--no-pager", "-o", "cat", "--since", "@"+strconv.FormatInt(since.Unix(), 10))
 	out, err := opts.Run("journalctl", args...)
 	if err != nil {
 		return ""
@@ -1399,6 +1407,41 @@ func writeUnit(opts Options) (string, error) {
 	return path, nil
 }
 
+func renderUserUnit(kind Kind, exe string) (string, error) {
+	if kind == KindRelay {
+		return RelaySystemdUserUnit(exe)
+	}
+	return SystemdUserUnit(exe)
+}
+
+func renderSystemUnit(kind Kind, exe string) (string, error) {
+	if kind == KindRelay {
+		return RelaySystemdSystemUnit(exe)
+	}
+	return SystemdSystemUnit(exe)
+}
+
+func renderLaunchAgent(kind Kind, exe, logPath string) (string, error) {
+	if kind == KindRelay {
+		return RelayLaunchAgentPlist(exe, logPath)
+	}
+	return LaunchAgentPlist(exe, logPath)
+}
+
+func renderLaunchDaemon(kind Kind, exe string) (string, error) {
+	if kind == KindRelay {
+		return RelayLaunchDaemonPlist(exe)
+	}
+	return LaunchDaemonPlist(exe)
+}
+
+func runLogName(opts Options) string {
+	if opts.Kind == KindRelay {
+		return "relay.log"
+	}
+	return "broker.log"
+}
+
 func configFilePath(opts Options) string {
 	if opts.Level == LevelSystem {
 		return systemConfigPath
@@ -1499,7 +1542,8 @@ func setConfigMode(opts Options, path string, mode fs.FileMode) error {
 }
 
 func runSystemctl(opts Options, res *Result) error {
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", UnitName}, {"restart", UnitName}} {
+	name := DefinitionName(opts)
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", name}, {"restart", name}} {
 		if err := runSystemctlCommand(opts, res, args...); err != nil {
 			return err
 		}

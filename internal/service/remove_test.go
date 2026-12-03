@@ -55,6 +55,27 @@ func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 			exe:  "/opt/100%/a$b",
 			unit: SystemdUserUnit,
 		},
+		{
+			name: "relay user unit",
+			opts: func(t *testing.T) Options {
+				opts := baseOptions(t)
+				opts.Kind = KindRelay
+				return opts
+			},
+			exe:  "/usr/local/bin/peers",
+			unit: RelaySystemdUserUnit,
+		},
+		{
+			name: "relay system unit",
+			opts: func(t *testing.T) Options {
+				opts := baseOptions(t)
+				opts.Kind = KindRelay
+				opts.Level = LevelSystem
+				return opts
+			},
+			exe:  "/usr/local/bin/peers",
+			unit: RelaySystemdSystemUnit,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,6 +138,33 @@ func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 			exe:  "/usr/local/bin/peers",
 			unit: LaunchDaemonPlist,
 		},
+		{
+			name: "relay user plist",
+			opts: func(t *testing.T) Options {
+				opts := baseOptions(t)
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.Kind = KindRelay
+				return opts
+			},
+			exe: "/Users/alice/bin/peers",
+			unit: func(exe string) (string, error) {
+				return RelayLaunchAgentPlist(exe, "/Users/alice/Library/Logs/peers/relay.log")
+			},
+		},
+		{
+			name: "relay system plist",
+			opts: func(t *testing.T) Options {
+				opts := baseOptions(t)
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.Kind = KindRelay
+				opts.Level = LevelSystem
+				return opts
+			},
+			exe:  "/usr/local/bin/peers",
+			unit: RelayLaunchDaemonPlist,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,6 +203,31 @@ func TestServiceBinaryWithoutDefinition(t *testing.T) {
 	}
 	if ok || got != "" {
 		t.Errorf("ServiceBinary = %q, %v, want no definition", got, ok)
+	}
+}
+
+// TestServiceBinaryReadsOnlyItsKindsSlot checks that an installed Broker
+// definition does not answer for the relay slot.
+func TestServiceBinaryReadsOnlyItsKindsSlot(t *testing.T) {
+	opts := baseOptions(t)
+	path, err := unitPath(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := SystemdUserUnit(opts.Exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileUnder(t, opts.Root, path, content)
+
+	relayOpts := opts
+	relayOpts.Kind = KindRelay
+	got, ok, err := ServiceBinary(relayOpts)
+	if err != nil {
+		t.Fatalf("ServiceBinary(relay): %v", err)
+	}
+	if ok || got != "" {
+		t.Errorf("ServiceBinary(relay) = %q, %v, want no relay definition", got, ok)
 	}
 }
 
@@ -747,5 +820,37 @@ func TestServiceBinaryStripsSystemdPrefixes(t *testing.T) {
 	}
 	if !ok || got != "/opt/peers" {
 		t.Errorf("ServiceBinary = %q, %v, want /opt/peers", got, ok)
+	}
+}
+
+// TestServiceBinaryReadsOnlyTheRelaySlot checks that only a relay definition
+// answers for the relay slot, not the Broker's.
+func TestServiceBinaryReadsOnlyTheRelaySlot(t *testing.T) {
+	opts := baseOptions(t)
+	relayOpts := opts
+	relayOpts.Kind = KindRelay
+	path, err := unitPath(relayOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := RelaySystemdUserUnit(opts.Exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileUnder(t, opts.Root, path, content)
+
+	got, ok, err := ServiceBinary(opts)
+	if err != nil {
+		t.Fatalf("ServiceBinary(Broker): %v", err)
+	}
+	if ok || got != "" {
+		t.Errorf("ServiceBinary(Broker) = %q, %v, want no Broker definition", got, ok)
+	}
+	got, ok, err = ServiceBinary(relayOpts)
+	if err != nil {
+		t.Fatalf("ServiceBinary(relay): %v", err)
+	}
+	if !ok || got != opts.Exe {
+		t.Errorf("ServiceBinary(relay) = %q, %v, want %q", got, ok, opts.Exe)
 	}
 }

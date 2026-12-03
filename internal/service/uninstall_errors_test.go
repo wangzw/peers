@@ -86,6 +86,31 @@ func TestUninstallLinuxKeepsTheUnitWhenDisableFails(t *testing.T) {
 	}
 }
 
+// TestUninstallLinuxRelayDisableFailureNamesTheUnit checks that a failed relay
+// uninstall names the relay unit and keeps its file for a retry.
+func TestUninstallLinuxRelayDisableFailureNamesTheUnit(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Kind = KindRelay
+	rootedUnit := writeInstalledFile(t, opts, "/home/alice/.config/systemd/user/peers-relay.service")
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "disable") {
+			return []byte("Job for peers-relay.service failed"), errors.New("exit status 1")
+		}
+		return nil, nil
+	}
+
+	res, err := Uninstall(opts)
+	if err == nil || !strings.Contains(err.Error(), "cannot run systemctl --user disable --now peers-relay.service") {
+		t.Fatalf("Uninstall error = %v, want the relay disable failure", err)
+	}
+	if res.Removed {
+		t.Error("Removed = true after a failed disable")
+	}
+	if got := mustReadFile(t, rootedUnit); got != "installed" {
+		t.Errorf("relay unit file = %q, want it kept", got)
+	}
+}
+
 // TestUninstallLinuxReportsAnUnreadableUnit checks that a unit path that is
 // not a readable file fails before it is removed.
 func TestUninstallLinuxReportsAnUnreadableUnit(t *testing.T) {

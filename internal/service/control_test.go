@@ -450,6 +450,7 @@ func TestStartAndRestartRetryTheStatusProbe(t *testing.T) {
 type darwinFake struct {
 	t                    *testing.T
 	cmds                 []string
+	label                string
 	loaded               bool
 	pid                  int
 	bootstrapFailures    int
@@ -472,7 +473,7 @@ func (f *darwinFake) run(name string, args ...string) ([]byte, error) {
 		switch args[1] {
 		case "gui/501", "system":
 			return []byte("domain\n"), nil
-		case "gui/501/" + Label, "system/" + Label:
+		case "gui/501/" + f.label, "system/" + f.label:
 			if f.loaded {
 				return []byte(fmt.Sprintf("state = running\n\tpid = %d\n", f.pid)), nil
 			}
@@ -524,7 +525,7 @@ func darwinControlOptions(t *testing.T) (Options, *darwinFake) {
 	opts.EUID = 501
 	opts.Exe = "/usr/local/bin/peers"
 	opts.TempDir = "/tmp"
-	fake := &darwinFake{t: t, unloadedAt: -1}
+	fake := &darwinFake{t: t, label: Label, unloadedAt: -1}
 	opts.Run = fake.run
 	opts.Probe = func(string) (int, bool) { return fake.pid, fake.loaded }
 	opts.Ready = brokerReady(opts)
@@ -1132,5 +1133,495 @@ func TestRestartPossible(t *testing.T) {
 	err = RestartPossible(opts)
 	if err == nil || !strings.Contains(err.Error(), "cannot run launchctl managername") {
 		t.Errorf("macOS user level with a failing launchctl: error = %v, want the command failure", err)
+	}
+}
+
+func darwinRelayOptions(t *testing.T) (Options, *darwinFake) {
+	t.Helper()
+	opts, fake := darwinControlOptions(t)
+	opts.Kind = KindRelay
+	fake.label = RelayLabel
+	opts.Ready = func(_ context.Context, mainPID int) (ReadyState, error) {
+		if fake.loaded && mainPID == fake.pid {
+			return ReadyState{Ready: true}, nil
+		}
+		return ReadyState{}, nil
+	}
+	return opts, fake
+}
+
+// TestStartLinuxRelay checks that a relay start enables and starts the relay
+// unit and waits through Ready with the service manager's main process id.
+func TestStartLinuxRelay(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	writeInstalledUnit(t, opts)
+
+	var cmds []string
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		if slices.Contains(args, "start") {
+			started = true
+		}
+		if slices.Contains(args, "show") {
+			return []byte("4242\n"), nil
+		}
+		return nil, nil
+	}
+	var readyPID int
+	opts.Ready = func(_ context.Context, mainPID int) (ReadyState, error) {
+		readyPID = mainPID
+		if started {
+			return ReadyState{Ready: true}, nil
+		}
+		return ReadyState{}, nil
+	}
+
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	want := []string{
+		"systemctl --user enable peers-relay.service",
+		"systemctl --user start peers-relay.service",
+	}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+	wantCmds := append(want, "systemctl --user show --property MainPID --value peers-relay.service")
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+	if readyPID != 4242 {
+		t.Errorf("Ready was called with pid %d, want the service manager's 4242", readyPID)
+	}
+}
+
+// TestStartLinuxSystemRelay checks the system-level relay start sequence.
+func TestStartLinuxSystemRelay(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.UID = 0
+	writeInstalledUnit(t, opts)
+
+	var cmds []string
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		if slices.Contains(args, "start") {
+			started = true
+		}
+		if slices.Contains(args, "show") {
+			return []byte("4242\n"), nil
+		}
+		return nil, nil
+	}
+	opts.Ready = func(_ context.Context, _ int) (ReadyState, error) {
+		if started {
+			return ReadyState{Ready: true}, nil
+		}
+		return ReadyState{}, nil
+	}
+
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	want := []string{
+		"systemctl enable peers-relay.service",
+		"systemctl start peers-relay.service",
+	}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+	wantCmds := append(want, "systemctl show --property MainPID --value peers-relay.service")
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+}
+
+// TestStopLinuxRelay checks that a relay stop acts on the relay unit.
+func TestStopLinuxRelay(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	writeInstalledUnit(t, opts)
+
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	res, err := Stop(opts)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	want := []string{"systemctl --user stop peers-relay.service"}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+}
+
+// TestRestartLinuxRelay checks that a relay restart acts on the relay unit and
+// waits through Ready.
+func TestRestartLinuxRelay(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	writeInstalledUnit(t, opts)
+
+	var cmds []string
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		if slices.Contains(args, "restart") {
+			started = true
+		}
+		if slices.Contains(args, "show") {
+			return []byte("4242\n"), nil
+		}
+		return nil, nil
+	}
+	opts.Ready = func(_ context.Context, _ int) (ReadyState, error) {
+		if started {
+			return ReadyState{Ready: true}, nil
+		}
+		return ReadyState{}, nil
+	}
+
+	res, err := Restart(opts)
+	if err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	want := []string{"systemctl --user restart peers-relay.service"}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+	wantCmds := append(want, "systemctl --user show --property MainPID --value peers-relay.service")
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+}
+
+// TestStartLinuxRelayReadinessTimeout checks that a relay that never reports
+// ready names the relay run log and reads its startup_failed record.
+func TestStartLinuxRelayReadinessTimeout(t *testing.T) {
+	cases := []struct {
+		name    string
+		system  bool
+		logHint string
+	}{
+		{"user installation", false, "journalctl --user -u peers-relay.service"},
+		{"system installation", true, "journalctl -u peers-relay.service"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := linuxControlOptions(t)
+			opts.Kind = KindRelay
+			if tc.system {
+				opts.Level = LevelSystem
+				opts.EUID = 0
+				opts.UID = 0
+			}
+			writeInstalledUnit(t, opts)
+			opts.ReadyTimeout = 20 * time.Millisecond
+
+			var journalctlArgs []string
+			opts.Run = func(name string, args ...string) ([]byte, error) {
+				switch {
+				case name == "systemctl" && slices.Contains(args, "show"):
+					return []byte("0\n"), nil
+				case name == "journalctl":
+					journalctlArgs = args
+					return []byte(fmt.Sprintf(`{"time":%q,"event":"startup_failed","error":"no certificate configured"}`,
+						time.Now().UTC().Format(time.RFC3339Nano))), nil
+				}
+				return nil, nil
+			}
+			opts.Ready = neverReady
+
+			_, err := Start(opts)
+			if err == nil {
+				t.Fatal("Start succeeded although the relay never reported ready")
+			}
+			for _, want := range []string{
+				"the relay service did not report itself ready within",
+				tc.logHint,
+				"startup_failed record says: no certificate configured",
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to contain %q", err, want)
+				}
+			}
+			if want := "peers-relay.service"; !slices.Contains(journalctlArgs, want) {
+				t.Errorf("journalctl args = %q, want them to name %q", journalctlArgs, want)
+			}
+		})
+	}
+}
+
+// TestStartDarwinRelay checks that a relay start enables and bootstraps the
+// relay plist and waits through Ready.
+func TestStartDarwinRelay(t *testing.T) {
+	opts, _ := darwinRelayOptions(t)
+	plist := writeInstalledUnit(t, opts)
+
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	want := []string{
+		"launchctl enable gui/501/" + RelayLabel,
+		"launchctl bootstrap gui/501 " + plist,
+	}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+}
+
+// TestStartDarwinSystemRelay checks the system-level relay start sequence.
+func TestStartDarwinSystemRelay(t *testing.T) {
+	opts, _ := darwinRelayOptions(t)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.UID = 0
+	plist := writeInstalledUnit(t, opts)
+
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	want := []string{
+		"launchctl enable system/" + RelayLabel,
+		"launchctl bootstrap system " + plist,
+	}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+}
+
+// TestStopDarwinRelay checks that a relay stop boots out the relay label.
+func TestStopDarwinRelay(t *testing.T) {
+	opts, fake := darwinRelayOptions(t)
+	writeInstalledUnit(t, opts)
+	fake.loaded = true
+	fake.pid = 4242
+
+	res, err := Stop(opts)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	want := []string{"launchctl bootout gui/501/" + RelayLabel}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+}
+
+// TestRestartDarwinRelay checks that a relay restart boots the relay label out
+// and bootstraps the relay plist again.
+func TestRestartDarwinRelay(t *testing.T) {
+	opts, fake := darwinRelayOptions(t)
+	writeInstalledUnit(t, opts)
+	fake.loaded = true
+	fake.pid = 4242
+
+	res, err := Restart(opts)
+	if err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if len(res.Commands) < 2 {
+		t.Fatalf("Result.Commands = %q, want a bootout before the bootstrap", res.Commands)
+	}
+	if got, want := res.Commands[0], "launchctl bootout gui/501/"+RelayLabel; got != want {
+		t.Errorf("first command = %q, want %q", got, want)
+	}
+	if got, want := res.Commands[1], "launchctl enable gui/501/"+RelayLabel; got != want {
+		t.Errorf("second command = %q, want %q", got, want)
+	}
+	if last := res.Commands[len(res.Commands)-1]; !strings.HasPrefix(last, "launchctl bootstrap gui/501 ") {
+		t.Errorf("last command = %q, want a bootstrap", last)
+	}
+}
+
+// TestNotInstalledErrorTextsForBothKinds checks the exact not-installed texts
+// for both kinds and both levels.
+func TestNotInstalledErrorTextsForBothKinds(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *NotInstalledError
+		want string
+	}{
+		{
+			name: "Broker user",
+			err:  &NotInstalledError{Command: "start", Kind: KindBroker, Level: LevelUser},
+			want: "no Broker service is installed at the user level; install it with peers service install",
+		},
+		{
+			name: "Broker system",
+			err:  &NotInstalledError{Command: "start", Kind: KindBroker, Level: LevelSystem},
+			want: "no Broker service is installed at the system level; install it with sudo peers service install",
+		},
+		{
+			name: "relay user",
+			err:  &NotInstalledError{Command: "start", Kind: KindRelay, Level: LevelUser},
+			want: "no relay service is installed at the user level; install it with peers service install --relay",
+		},
+		{
+			name: "relay system",
+			err:  &NotInstalledError{Command: "start", Kind: KindRelay, Level: LevelSystem},
+			want: "no relay service is installed at the system level; install it with sudo peers service install --relay",
+		},
+		{
+			name: "Broker at the system level from the user level",
+			err:  &NotInstalledError{Command: "start", Kind: KindBroker, Level: LevelUser, AtSystemLevel: true},
+			want: "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start",
+		},
+		{
+			name: "relay at the system level from the user level",
+			err:  &NotInstalledError{Command: "start", Kind: KindRelay, Level: LevelUser, AtSystemLevel: true},
+			want: "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start --relay",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.Error(); got != tc.want {
+				t.Errorf("error = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestStartRelayNotInstalledReportsTheKind checks that Start fills the kind of
+// the not-installed error it returns.
+func TestStartRelayNotInstalledReportsTheKind(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	opts.Run = func(string, ...string) ([]byte, error) { return nil, exitError(t, 1) }
+
+	_, err := Start(opts)
+	var notInstalled *NotInstalledError
+	if !errors.As(err, &notInstalled) {
+		t.Fatalf("Start error = %v, want *NotInstalledError", err)
+	}
+	if notInstalled.Kind != KindRelay || notInstalled.Level != LevelUser {
+		t.Errorf("NotInstalledError = %+v, want the relay kind at the user level", notInstalled)
+	}
+	if want := "no relay service is installed at the user level; install it with peers service install --relay"; err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+}
+
+// TestRelayRunLogHint checks that the relay's run log hint names the relay unit
+// and log file at both levels and on both platforms.
+func TestRelayRunLogHint(t *testing.T) {
+	cases := []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"linux user", Options{Kind: KindRelay, GOOS: "linux", Level: LevelUser}, "journalctl --user -u peers-relay.service"},
+		{"linux system", Options{Kind: KindRelay, GOOS: "linux", Level: LevelSystem}, "journalctl -u peers-relay.service"},
+		{"darwin user", Options{Kind: KindRelay, GOOS: "darwin", Level: LevelUser, Home: "/Users/alice"}, "/Users/alice/Library/Logs/peers/relay.log"},
+		{"darwin system", Options{Kind: KindRelay, GOOS: "darwin", Level: LevelSystem}, "/var/log/peers/relay.log"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := logHint(tc.opts); got != tc.want {
+				t.Errorf("logHint = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestStartupFailureReasonReadsTheKindsLog checks that the startup_failed lookup
+// reads the relay log for the relay and leaves the Broker's log alone.
+func TestStartupFailureReasonReadsTheKindsLog(t *testing.T) {
+	now := time.Now().UTC()
+	record := fmt.Sprintf(`{"time":%q,"event":"startup_failed","error":"no certificate configured"}`,
+		now.Format(time.RFC3339Nano))
+	opts := baseOptions(t)
+	opts.GOOS = "darwin"
+	opts.Home = "/Users/alice"
+	opts.Kind = KindRelay
+	logPath := filepath.Join(opts.Root, "Users/alice/Library/Logs/peers/relay.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte(record+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := startupFailureReason(opts, now.Add(-time.Minute)); got != "no certificate configured" {
+		t.Errorf("startupFailureReason(relay) = %q, want the relay record", got)
+	}
+	brokerOpts := opts
+	brokerOpts.Kind = KindBroker
+	if got := startupFailureReason(brokerOpts, now.Add(-time.Minute)); got != "" {
+		t.Errorf("startupFailureReason(Broker) = %q, want no record in the Broker log", got)
+	}
+}
+
+// TestStopLinuxSystemRelay checks that a system-level relay stop acts on the
+// relay unit.
+func TestStopLinuxSystemRelay(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.UID = 0
+	writeInstalledUnit(t, opts)
+
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	res, err := Stop(opts)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	want := []string{"systemctl stop peers-relay.service"}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+}
+
+// TestRestartLinuxSystemRelay checks that a system-level relay restart acts on
+// the relay unit and waits through Ready.
+func TestRestartLinuxSystemRelay(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.UID = 0
+	writeInstalledUnit(t, opts)
+
+	var cmds []string
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		if slices.Contains(args, "restart") {
+			started = true
+		}
+		if slices.Contains(args, "show") {
+			return []byte("4242\n"), nil
+		}
+		return nil, nil
+	}
+	opts.Ready = func(_ context.Context, _ int) (ReadyState, error) {
+		if started {
+			return ReadyState{Ready: true}, nil
+		}
+		return ReadyState{}, nil
+	}
+
+	res, err := Restart(opts)
+	if err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	want := []string{"systemctl restart peers-relay.service"}
+	if !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+	wantCmds := append(want, "systemctl show --property MainPID --value peers-relay.service")
+	if !slices.Equal(cmds, wantCmds) {
+		t.Errorf("commands = %q, want %q", cmds, wantCmds)
 	}
 }

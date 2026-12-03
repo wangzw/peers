@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	goldenExe     = "/usr/local/bin/peers"
-	goldenLogPath = "/Users/alice/Library/Logs/peers/broker.log"
+	goldenExe          = "/usr/local/bin/peers"
+	goldenLogPath      = "/Users/alice/Library/Logs/peers/broker.log"
+	goldenRelayLogPath = "/Users/alice/Library/Logs/peers/relay.log"
 )
 
 // TestUnitsMatchGolden checks that each rendered unit matches its golden file
@@ -23,19 +24,32 @@ func TestUnitsMatchGolden(t *testing.T) {
 		name   string
 		golden string
 		plist  bool
+		suffix string
 		render func() (string, error)
 	}{
-		{"systemd-user", "systemd-user.golden", false, func() (string, error) {
+		{"systemd-user", "systemd-user.golden", false, "service run --allow-degraded", func() (string, error) {
 			return SystemdUserUnit(goldenExe)
 		}},
-		{"systemd-system", "systemd-system.golden", false, func() (string, error) {
+		{"systemd-system", "systemd-system.golden", false, "service run --allow-degraded", func() (string, error) {
 			return SystemdSystemUnit(goldenExe)
 		}},
-		{"launch-agent", "launch-agent.golden", true, func() (string, error) {
+		{"launch-agent", "launch-agent.golden", true, "service run --allow-degraded", func() (string, error) {
 			return LaunchAgentPlist(goldenExe, goldenLogPath)
 		}},
-		{"launch-daemon", "launch-daemon.golden", true, func() (string, error) {
+		{"launch-daemon", "launch-daemon.golden", true, "service run --allow-degraded", func() (string, error) {
 			return LaunchDaemonPlist(goldenExe)
+		}},
+		{"relay-systemd-user", "relay-systemd-user.golden", false, "service run --relay", func() (string, error) {
+			return RelaySystemdUserUnit(goldenExe)
+		}},
+		{"relay-systemd-system", "relay-systemd-system.golden", false, "service run --relay", func() (string, error) {
+			return RelaySystemdSystemUnit(goldenExe)
+		}},
+		{"relay-launch-agent", "relay-launch-agent.golden", true, "service run --relay", func() (string, error) {
+			return RelayLaunchAgentPlist(goldenExe, goldenRelayLogPath)
+		}},
+		{"relay-launch-daemon", "relay-launch-daemon.golden", true, "service run --relay", func() (string, error) {
+			return RelayLaunchDaemonPlist(goldenExe)
 		}},
 	}
 	for _, tc := range cases {
@@ -49,14 +63,14 @@ func TestUnitsMatchGolden(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertEqualText(t, got, string(want))
-			assertLevelFreeStart(t, tc.name, got, tc.plist)
+			assertLevelFreeStart(t, tc.name, got, tc.plist, tc.suffix)
 		})
 	}
 }
 
-// assertLevelFreeStart checks that a rendered definition starts the Broker with
+// assertLevelFreeStart checks that a rendered definition starts its service with
 // the same level-free command in the systemd and the launchd spelling.
-func assertLevelFreeStart(t *testing.T, name, content string, plist bool) {
+func assertLevelFreeStart(t *testing.T, name, content string, plist bool, suffix string) {
 	t.Helper()
 	command := ""
 	if plist {
@@ -65,8 +79,8 @@ func assertLevelFreeStart(t *testing.T, name, content string, plist bool) {
 		line := execStartLine(t, content)
 		_, command, _ = strings.Cut(line, "ExecStart=")
 	}
-	if !strings.HasSuffix(command, "service run --allow-degraded") {
-		t.Errorf("%s start command = %q, want it to end with the level-free Broker command", name, command)
+	if !strings.HasSuffix(command, suffix) {
+		t.Errorf("%s start command = %q, want it to end with %q", name, command, suffix)
 	}
 	for _, unwanted := range []string{"--" + "system", "--" + "user"} {
 		if strings.Contains(command, unwanted) {
@@ -197,6 +211,18 @@ func TestUnitsRejectRelativeOrControlChars(t *testing.T) {
 		}
 		if _, err := LaunchDaemonPlist(exe); err == nil {
 			t.Errorf("LaunchDaemonPlist(%q) accepted an invalid path", exe)
+		}
+		if _, err := RelaySystemdUserUnit(exe); err == nil {
+			t.Errorf("RelaySystemdUserUnit(%q) accepted an invalid path", exe)
+		}
+		if _, err := RelaySystemdSystemUnit(exe); err == nil {
+			t.Errorf("RelaySystemdSystemUnit(%q) accepted an invalid path", exe)
+		}
+		if _, err := RelayLaunchAgentPlist(exe, "/tmp/relay.log"); err == nil {
+			t.Errorf("RelayLaunchAgentPlist(%q) accepted an invalid path", exe)
+		}
+		if _, err := RelayLaunchDaemonPlist(exe); err == nil {
+			t.Errorf("RelayLaunchDaemonPlist(%q) accepted an invalid path", exe)
 		}
 	}
 }

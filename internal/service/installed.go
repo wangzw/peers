@@ -50,9 +50,10 @@ func serviceFileExists(opts Options, path string) (bool, error) {
 }
 
 func systemctlReportsInstalled(opts Options) bool {
+	name := DefinitionName(opts)
 	for _, args := range [][]string{
-		{"is-enabled", UnitName},
-		{"is-active", "--quiet", UnitName},
+		{"is-enabled", name},
+		{"is-active", "--quiet", name},
 	} {
 		if _, err := opts.Run("systemctl", systemdArgs(opts, args...)...); err == nil {
 			return true
@@ -62,6 +63,6 @@ func systemctlReportsInstalled(opts Options) bool {
 }
 
 func launchctlDomainLoaded(opts Options, domain string) bool {
-	_, err := opts.Run("launchctl", "print", domain+"/"+Label)
+	_, err := opts.Run("launchctl", "print", domain+"/"+DefinitionName(opts))
 	return err == nil
 }

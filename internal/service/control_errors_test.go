@@ -52,6 +52,39 @@ func TestLinuxControlCommandsReportServiceManagerFailures(t *testing.T) {
 	}
 }
 
+// TestLinuxRelayControlCommandsReportServiceManagerFailures checks that a
+// failed relay systemctl command names the relay unit.
+func TestLinuxRelayControlCommandsReportServiceManagerFailures(t *testing.T) {
+	commands := []struct {
+		name string
+		verb string
+		run  func(Options) (Result, error)
+	}{
+		{"start", "start", Start},
+		{"stop", "stop", Stop},
+		{"restart", "restart", Restart},
+	}
+	for _, tc := range commands {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := linuxControlOptions(t)
+			opts.Kind = KindRelay
+			writeInstalledUnit(t, opts)
+			opts.Run = func(name string, args ...string) ([]byte, error) {
+				if slices.Contains(args, tc.verb) {
+					return []byte("Job failed"), exitError(t, 1)
+				}
+				return nil, nil
+			}
+
+			_, err := tc.run(opts)
+			want := "cannot run systemctl --user " + tc.verb + " peers-relay.service"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s error = %v, want it to contain %q", tc.name, err, want)
+			}
+		})
+	}
+}
+
 // TestControlCommandsRejectAnUnsupportedPlatform checks that no service-manager
 // command runs on a platform the package does not support.
 func TestControlCommandsRejectAnUnsupportedPlatform(t *testing.T) {

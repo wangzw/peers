@@ -20,9 +20,9 @@ const (
 	systemDataDir   = "/var/lib/peers"
 )
 
-// ServiceBinary returns the binary the service definition of opts' level starts:
-// the first field of ExecStart, or the first ProgramArguments item. ok is false
-// when there is no definition.
+// ServiceBinary returns the binary the service definition of opts' kind at its
+// level starts: the first field of ExecStart, or the first ProgramArguments
+// item. ok is false when there is no definition.
 func ServiceBinary(opts Options) (path string, ok bool, err error) {
 	defPath, err := unitPath(opts)
 	if err != nil {
