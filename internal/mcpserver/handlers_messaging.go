@@ -48,7 +48,7 @@ func (h *handlers) ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsO
 		return ListAgentsOut{}, rpcError("list_agents", callGeneric, permNone, err)
 	}
 
-	out := ListAgentsOut{Self: resp.GetSelfAddress()}
+	out := ListAgentsOut{Self: resp.GetSelfAddress(), SelfUniqueAddress: resp.GetSelfUniqueAddress()}
 	for _, a := range resp.GetAgents() {
 		topics := a.GetSharedTopics()
 		if topics == nil {
@@ -56,11 +56,12 @@ func (h *handlers) ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsO
 			topics = []string{}
 		}
 		out.Agents = append(out.Agents, AgentOut{
-			Address:      a.GetAddress(),
-			SharedTopics: topics,
-			Status:       agentStatusName(a.GetStatus()),
-			PreviousName: a.GetPreviousName(),
-			Account:      a.GetAccount(),
+			Address:       a.GetAddress(),
+			UniqueAddress: a.GetUniqueAddress(),
+			SharedTopics:  topics,
+			Status:        agentStatusName(a.GetStatus()),
+			PreviousName:  a.GetPreviousName(),
+			Account:       a.GetAccount(),
 		})
 	}
 	return out, nil

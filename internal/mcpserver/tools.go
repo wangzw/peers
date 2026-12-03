@@ -14,35 +14,40 @@ import (
 type ListAgentsIn struct {
 	// Topic keeps only agents that share this topic with the caller.
 	Topic string `json:"topic,omitempty"  jsonschema:"only agents that share this topic with you"`
-	// Broker keeps only agents on the Broker with this alias (the part after @).
-	Broker string `json:"broker,omitempty" jsonschema:"only agents on the Broker with this alias (the part after @)"`
+	// Broker keeps only agents on Brokers with this alias, or on the Broker
+	// whose fingerprint starts with these 8 or more hex digits.
+	Broker string `json:"broker,omitempty" jsonschema:"only agents on Brokers with this alias, or on the Broker whose fingerprint starts with these 8 or more hex digits"`
 	// Name keeps only agents with this name.
 	Name string `json:"name,omitempty"   jsonschema:"only agents with this name"`
 }
 
 // AgentOut describes one visible agent.
 type AgentOut struct {
-	// Address is the agent's address.
+	// Address is the agent's display address.
 	Address string `json:"address"`
-	// SharedTopics lists the topics the agent shares with the caller.
-	SharedTopics []string `json:"shared_topics"`
-	Status       string   `json:"status,omitempty"`        // idle, busy, waiting or shell
-	PreviousName string   `json:"previous_name,omitempty"` // set within 10 minutes of a rename
-	Account      string   `json:"account,omitempty"`       // the account that registered the agent, for display only
+	// UniqueAddress is the agent's unique address, which always routes.
+	UniqueAddress string   `json:"unique_address"`
+	SharedTopics  []string `json:"shared_topics"`
+	Status        string   `json:"status,omitempty"`        // idle, busy, waiting or shell
+	PreviousName  string   `json:"previous_name,omitempty"` // set within 10 minutes of a rename
+	Account       string   `json:"account,omitempty"`       // the account that registered the agent, for display only
 }
 
 // ListAgentsOut is the result of list_agents.
 type ListAgentsOut struct {
-	// Self is the caller's own address.
+	// Self is the caller's own display address.
 	Self string `json:"self_address"`
+	// SelfUniqueAddress is the caller's own unique address, which always routes.
+	SelfUniqueAddress string `json:"self_unique_address"`
 	// Agents lists the visible agents.
 	Agents []AgentOut `json:"agents"`
 }
 
 // SendMessageIn is the input of send_message.
 type SendMessageIn struct {
-	// To is the agent address, copied verbatim from list_agents or from a message's sender.
-	To string `json:"to"      jsonschema:"the agent address (name@alias), copied verbatim from list_agents or from a message's sender"`
+	// To is the agent's address, copied verbatim from a message's sender or
+	// from list_agents' unique_address.
+	To string `json:"to"      jsonschema:"the agent's address, copied verbatim from a message's sender (name@alias#fingerprint) or from list_agents' unique_address (name [ref]@fingerprint); a display address name@alias also works when it names one agent"`
 	// Message is the plain text to send.
 	Message string `json:"message" jsonschema:"plain text"`
 }

@@ -95,13 +95,15 @@ func TestListAgentsOutput(t *testing.T) {
 	fakelocal.Start(t, path, fakelocal.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{
-				SelfAddress: "me@host",
+				SelfAddress:       "me@host",
+				SelfUniqueAddress: "me [abcdef]@6e604beef00d",
 				Agents: []*localpb.AgentEntry{
 					{
-						Address:      "other@host",
-						SharedTopics: []string{"topic-a"},
-						Status:       localpb.AgentStatus_AGENT_STATUS_WAITING,
-						PreviousName: "old",
+						Address:       "other@host",
+						UniqueAddress: "other [123abc]@6e604beef00d",
+						SharedTopics:  []string{"topic-a"},
+						Status:        localpb.AgentStatus_AGENT_STATUS_WAITING,
+						PreviousName:  "old",
 					},
 					{
 						Address:      "quiet@host",
@@ -123,14 +125,21 @@ func TestListAgentsOutput(t *testing.T) {
 		t.Fatalf("marshaling the result: %v", err)
 	}
 	var decoded struct {
-		Self   string           `json:"self_address"`
-		Agents []map[string]any `json:"agents"`
+		Self       string           `json:"self_address"`
+		SelfUnique string           `json:"self_unique_address"`
+		Agents     []map[string]any `json:"agents"`
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("decoding the result: %v", err)
 	}
 	if decoded.Self != "me@host" {
 		t.Errorf("self_address = %q, want me@host", decoded.Self)
+	}
+	if decoded.SelfUnique != "me [abcdef]@6e604beef00d" {
+		t.Errorf("self_unique_address = %q, want me [abcdef]@6e604beef00d", decoded.SelfUnique)
+	}
+	if got := decoded.Agents[0]["unique_address"]; got != "other [123abc]@6e604beef00d" {
+		t.Errorf("unique_address = %v, want other [123abc]@6e604beef00d", got)
 	}
 	if len(decoded.Agents) != 2 {
 		t.Fatalf("agents = %d, want 2", len(decoded.Agents))

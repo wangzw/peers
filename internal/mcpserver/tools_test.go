@@ -263,7 +263,7 @@ func TestToolsList(t *testing.T) {
 		t.Fatalf("list_agents output schema is %T, want map[string]any", tools["list_agents"].OutputSchema)
 	}
 	if got := schemaItemProps(t, outputSchema, "agents"); !equalStrings(keys(got), []string{
-		"address", "shared_topics", "status", "previous_name", "account",
+		"address", "unique_address", "shared_topics", "status", "previous_name", "account",
 	}) {
 		t.Errorf("list_agents agent item properties = %v", keys(got))
 	}
