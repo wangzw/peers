@@ -819,7 +819,7 @@ How a message reaches an agent not on the local host is a second extension point
 | `Status` describing this Broker only: header fields and relays, no peers | Not implemented | — |
 | Configuration read/write and audit local calls | Implemented | `internal/broker/configrpc.go`, `internal/broker/auditrpc.go` |
 | Terminal commands that call the local interface, with the level in their output | Partially implemented | `internal/mcpserver/termcmd/client.go` (`RunStatus`, `RunPeerList`, `RunSetOnline`), `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `cmd/peers/termcmd_cmd.go` (`serviceStatusCommand`) |
-| Version check and `UpdateStatus` | Implemented | `internal/broker/updatecheck.go` (`startUpdateChecks`, `checkForUpdate`, `UpdateStatus`) |
+| Version check and `UpdateStatus` | Implemented | `internal/broker/updatecheck.go` (`startUpdateChecks`, `UpdateStatus`), `internal/update/checker.go` (`Checker`) |
 | No local call that starts an update: `ApplyUpdate` removed from the local interface | Not implemented | — |
 | Run log handler in `internal/runlog`, shared with the relay | Implemented | `internal/runlog/runlog.go` (`NewLogger`, `ParseLogLevel`) |
 | Degraded run | Implemented | `internal/broker/run.go` (`Run`), `internal/broker/degradedstate.go` (`degradedStateFor`), `internal/broker/degradedsvc.go`, `internal/broker/listenretry.go`, `internal/broker/diagwatch.go`, `internal/broker/datafault.go` |

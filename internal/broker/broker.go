@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -16,6 +17,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/internal/update"
 )
 
 // Broker serves the local interface and holds the agent table.
@@ -63,10 +65,8 @@ type Broker struct {
 	conns     *accountLimit
 	registers *accountLimit
 
-	updateMu         sync.Mutex
-	updateAvailable  string
-	updateReleaseURL string
-	updateTimer      Timer
+	// updateChecker runs the periodic version check and keeps its result.
+	updateChecker *update.Checker
 	// updateBusy is set for an upgrade and stays set after a successful install.
 	updateBusy atomic.Bool
 }
@@ -158,6 +158,16 @@ func New(deps Deps) (*Broker, error) {
 		registers: registers,
 	}
 	b.refreshOne = b.refreshAgent
+	b.updateChecker = update.NewChecker(update.CheckerOptions{
+		Version:   deps.Version,
+		Enabled:   b.updateCheckEnabled,
+		Interval:  b.updateCheckInterval,
+		Lookup:    b.lookupLatestRelease,
+		AfterFunc: func(d time.Duration, f func()) update.Timer { return b.deps.Clock.AfterFunc(d, f) },
+		LookupFailed: func(err error) {
+			b.log.Debug(EvUpdateCheckFailed, "error", err.Error())
+		},
+	})
 	if err := b.initNameOwners(); err != nil {
 		cancel()
 		return nil, err

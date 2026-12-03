@@ -63,7 +63,7 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 
 	// The available version comes from the periodic check and is empty for a
 	// non-release build, which never checks.
-	available, _ := b.availableUpdate()
+	available, _ := b.updateChecker.Available()
 	if !isReleaseVersion(current) {
 		available = ""
 	}

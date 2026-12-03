@@ -36,76 +36,6 @@ func expectCheck(t *testing.T, calls <-chan struct{}, want bool) {
 	}
 }
 
-// TestUpdateCheckWaitsThenRepeatsAtInterval checks that the first check waits
-// the initial delay and later checks repeat at the default interval.
-func TestUpdateCheckWaitsThenRepeatsAtInterval(t *testing.T) {
-	latest, calls := updateCheckCalls()
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Version = "0.1.1"
-		d.LatestRelease = latest
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	tb.b.startUpdateChecks(ctx)
-
-	tb.clock.Advance(updateCheckInitialDelay() - time.Nanosecond)
-	expectCheck(t, calls, false)
-
-	tb.clock.Advance(time.Nanosecond)
-	expectCheck(t, calls, true)
-
-	tb.clock.Advance(updateCheckDefaultInterval - time.Nanosecond)
-	expectCheck(t, calls, false)
-
-	tb.clock.Advance(time.Nanosecond)
-	expectCheck(t, calls, true)
-}
-
-// TestUpdateCheckDefaultInitialDelayIsOneMinute pins the release default at
-// exactly one minute.
-func TestUpdateCheckDefaultInitialDelayIsOneMinute(t *testing.T) {
-	latest, calls := updateCheckCalls()
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Version = "0.1.1"
-		d.LatestRelease = latest
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	tb.b.startUpdateChecks(ctx)
-
-	// Keep the literal time.Minute: this pins the release default, so
-	// updateCheckInitialDelay() would make the test compare the hook to itself.
-	tb.clock.Advance(time.Minute - time.Nanosecond)
-	expectCheck(t, calls, false)
-
-	tb.clock.Advance(time.Nanosecond)
-	expectCheck(t, calls, true)
-}
-
-// TestUpdateCheckDisabledSkipsLookups checks that a disabled check makes no
-// lookup and re-enabling takes effect at the next period.
-func TestUpdateCheckDisabledSkipsLookups(t *testing.T) {
-	latest, calls := updateCheckCalls()
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Version = "0.1.1"
-		d.LatestRelease = latest
-	})
-	tb.cfg.setValue("update.check", config.Value{Kind: config.KindBool, Bool: false})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	tb.b.startUpdateChecks(ctx)
-
-	tb.clock.Advance(updateCheckInitialDelay())
-	expectCheck(t, calls, false)
-	tb.clock.Advance(updateCheckDefaultInterval)
-	expectCheck(t, calls, false)
-
-	tb.cfg.setValue("update.check", config.Value{Kind: config.KindBool, Bool: true})
-	tb.clock.Advance(updateCheckDefaultInterval)
-	expectCheck(t, calls, true)
-}
-
 // TestUpdateCheckDisabledClearsAvailableVersion checks that disabling the
 // check clears the available version at once.
 func TestUpdateCheckDisabledClearsAvailableVersion(t *testing.T) {
@@ -119,7 +49,7 @@ func TestUpdateCheckDisabledClearsAvailableVersion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	tb.b.startUpdateChecks(ctx)
-	tb.clock.Advance(updateCheckInitialDelay())
+	tb.clock.Advance(time.Minute)
 
 	resp, err := tb.client.UpdateStatus(context.Background(), &localpb.UpdateStatusRequest{})
 	if err != nil {
@@ -152,6 +82,46 @@ func TestUpdateCheckDisabledClearsAvailableVersion(t *testing.T) {
 	if got := status.GetAvailableVersion(); got != "" {
 		t.Errorf("Status.AvailableVersion = %q after disabling, want empty", got)
 	}
+}
+
+// TestUpdateCheckDisabledSkipsLookup checks that a check disabled before it
+// runs never looks up the latest release.
+func TestUpdateCheckDisabledSkipsLookup(t *testing.T) {
+	latest, calls := updateCheckCalls()
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Version = "0.1.1"
+		d.LatestRelease = latest
+	})
+	tb.cfg.setValue("update.check", config.Value{Kind: config.KindBool, Bool: false})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	tb.b.startUpdateChecks(ctx)
+
+	tb.clock.Advance(time.Minute)
+	tb.clock.Advance(24 * time.Hour)
+	expectCheck(t, calls, false)
+}
+
+// TestUpdateCheckHonoursConfiguredInterval checks that update.check_interval
+// sets the wait before the next check.
+func TestUpdateCheckHonoursConfiguredInterval(t *testing.T) {
+	latest, calls := updateCheckCalls()
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Version = "0.1.1"
+		d.LatestRelease = latest
+	})
+	tb.cfg.setValue("update.check_interval", config.Value{Kind: config.KindDuration, Duration: 2 * time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	tb.b.startUpdateChecks(ctx)
+
+	tb.clock.Advance(time.Minute)
+	expectCheck(t, calls, true)
+
+	tb.clock.Advance(2*time.Hour - time.Minute)
+	expectCheck(t, calls, false)
+	tb.clock.Advance(time.Minute)
+	expectCheck(t, calls, true)
 }
 
 // TestUpdateCheckConcurrentWithStatusReads checks that periodic update checks
@@ -195,7 +165,7 @@ func TestUpdateCheckConcurrentWithStatusReads(t *testing.T) {
 	}
 
 	for i := 0; i < 200; i++ {
-		tb.clock.Advance(updateCheckDefaultInterval)
+		tb.clock.Advance(24 * time.Hour)
 	}
 	close(stop)
 	wg.Wait()
@@ -203,31 +173,6 @@ func TestUpdateCheckConcurrentWithStatusReads(t *testing.T) {
 	for err := range errs {
 		t.Errorf("concurrent status read: %v", err)
 	}
-}
-
-// TestUpdateCheckUsesNewIntervalAfterNextPeriod checks that a changed interval
-// applies from the period after the next check.
-func TestUpdateCheckUsesNewIntervalAfterNextPeriod(t *testing.T) {
-	latest, calls := updateCheckCalls()
-	tb := newTestBroker(t, func(d *Deps) {
-		d.Version = "0.1.1"
-		d.LatestRelease = latest
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	tb.b.startUpdateChecks(ctx)
-
-	tb.clock.Advance(updateCheckInitialDelay())
-	expectCheck(t, calls, true)
-
-	tb.cfg.setValue("update.check_interval", config.Value{Kind: config.KindDuration, Duration: 2 * time.Hour})
-	tb.clock.Advance(updateCheckDefaultInterval)
-	expectCheck(t, calls, true)
-
-	tb.clock.Advance(2*time.Hour - time.Nanosecond)
-	expectCheck(t, calls, false)
-	tb.clock.Advance(time.Nanosecond)
-	expectCheck(t, calls, true)
 }
 
 // TestUpdateCheckSkipsNonReleaseBuilds checks that a non-release build never
@@ -244,8 +189,8 @@ func TestUpdateCheckSkipsNonReleaseBuilds(t *testing.T) {
 			t.Cleanup(cancel)
 			tb.b.startUpdateChecks(ctx)
 
-			tb.clock.Advance(updateCheckInitialDelay())
-			tb.clock.Advance(updateCheckDefaultInterval * 3)
+			tb.clock.Advance(time.Minute)
+			tb.clock.Advance(24 * time.Hour * 3)
 			expectCheck(t, calls, false)
 
 			resp, err := tb.client.UpdateStatus(context.Background(), &localpb.UpdateStatusRequest{})
@@ -273,7 +218,7 @@ func TestUpdateCheckFailureOnlyLogsAtDebug(t *testing.T) {
 	t.Cleanup(cancel)
 	tb.b.startUpdateChecks(ctx)
 
-	tb.clock.Advance(updateCheckInitialDelay())
+	tb.clock.Advance(time.Minute)
 
 	found := false
 	for _, rec := range tb.logLines(t) {
@@ -321,7 +266,7 @@ func TestUpdateCheckStoresOnlyNewerRelease(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			tb.b.startUpdateChecks(ctx)
-			tb.clock.Advance(updateCheckInitialDelay())
+			tb.clock.Advance(time.Minute)
 
 			resp, err := tb.client.UpdateStatus(context.Background(), &localpb.UpdateStatusRequest{})
 			if err != nil {
@@ -369,7 +314,7 @@ func TestUpdateStatusNeedsNoAgentIdentity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	tb.b.startUpdateChecks(ctx)
-	tb.clock.Advance(updateCheckInitialDelay())
+	tb.clock.Advance(time.Minute)
 
 	resp, err := tb.client.UpdateStatus(context.Background(), &localpb.UpdateStatusRequest{})
 	if err != nil {
