@@ -410,7 +410,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [broker](modules/design-broker.md) | Partially implemented |
 | [adapter](modules/design-adapter.md) | Partially implemented |
 | [localclient](modules/design-localclient.md) | Partially implemented |
-| [envelope](modules/design-envelope.md) | Partially implemented |
+| [envelope](modules/design-envelope.md) | Implemented |
 | [mcpserver](modules/design-mcpserver.md) | Partially implemented |
 | [inbox](modules/design-inbox.md) | Partially implemented |
 | [chat](modules/design-chat.md) | Not implemented |

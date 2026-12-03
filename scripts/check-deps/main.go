@@ -35,17 +35,18 @@ const testkitNode = "testkit"
 var allowed = map[string][]string{
 	"cmd":       {"broker", "mcpserver"},
 	"mcpserver": {"localpb"},
-	"broker":    {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig"},
+	"broker":    {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope"},
 	"deliverpb": {"localpb"},
-	"topic":     {"link"},
+	"topic":     {"link", "envelope"},
 	"directory": {"link", "pairing", "config"},
 	"link":      {"pairing", "config"},
 	"pairing":   {"config"},
 	"config":    {"accountdb"},
-	"inbox":     nil,
+	"inbox":     {"envelope"},
 	"accountdb": nil,
 	"procsig":   nil,
 	"localpb":   nil,
+	"envelope":  nil,
 }
 
 // packageInfo holds the imports of one package as reported by go list.
