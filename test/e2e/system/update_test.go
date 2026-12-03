@@ -92,6 +92,13 @@ func TestREQUpdate002_StatusShowsAvailableVersion(t *testing.T) {
 
 	broker := updateStartPeerBroker(t, fake, true)
 	updateWaitStatusLine(t, exe, updateStatusLine(updateNewVersion, updateOldVersion))
+	status := updateStatus(t, exe)
+	if status.ExitCode != 0 {
+		t.Fatalf("status with an available update: exit %d\n%s", status.ExitCode, strings.TrimSpace(status.Stderr))
+	}
+	if want := "  version:      " + updateBinaryVersion(t, exe); !strings.Contains(status.Stdout, want+"\n") {
+		t.Fatalf("status with an available update has no %q line:\n%s", want, status.Stdout)
+	}
 	broker.Stop(t)
 
 	fake.SetRelease(updateLoadRelease(t, updateOldVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))

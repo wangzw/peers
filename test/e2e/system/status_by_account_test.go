@@ -1,0 +1,261 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/wangzw/peers/test/e2e/syscontainer"
+)
+
+const statusByAccountSystemAlias = "sys"
+
+var statusFingerprintPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// TestServiceStatusByAccount checks that the terminal status commands act on
+// the Broker the caller's account selects, and that the status header carries
+// this Broker's identity by level for every account.
+func TestServiceStatusByAccount(t *testing.T) {
+	if !srInit(t) {
+		return
+	}
+
+	syscontainer.StartSystemService(t, "broker:\n  alias: "+statusByAccountSystemAlias+"\n")
+	srWriteAccountConfig(t, "peer", "broker:\n  listen: \":17444\"\n")
+	syscontainer.StartUserBroker(t, "peer", "--listen", ":17444")
+
+	version := strings.TrimSpace(syscontainer.RunAs(t, "root", nil, "--version").Stdout)
+	if !strings.HasPrefix(version, "peers ") {
+		t.Fatalf("peers --version printed %q", version)
+	}
+
+	t.Run("REQ-broker-config-108", func(t *testing.T) {
+		for _, tc := range []struct {
+			account string
+			first   string
+		}{
+			{"peer", "Broker service, user level"},
+			{"other", "Broker service, system level"},
+			{"root", "Broker service, system level"},
+		} {
+			res := syscontainer.RunAs(t, tc.account, nil, "service", "status")
+			if res.ExitCode != 0 {
+				t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s",
+					tc.account, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			if first, _, _ := strings.Cut(res.Stdout, "\n"); first != tc.first {
+				t.Errorf("status as %s starts with %q, want %q", tc.account, first, tc.first)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-109", func(t *testing.T) {
+		denied := syscontainer.RunAs(t, "other", nil, "config", "get", "broker.alias")
+		if denied.ExitCode == 0 {
+			t.Fatalf("config get as other without read permission succeeded: %s", denied.Stdout)
+		}
+		if !strings.Contains(denied.Stderr, "permission_denied") {
+			t.Fatalf("config get as other without read permission does not name permission_denied: %s", denied.Stderr)
+		}
+
+		other := syscontainer.RunAs(t, "other", nil, "service", "status")
+		root := syscontainer.RunAs(t, "root", nil, "service", "status")
+		for _, res := range []syscontainer.Result{other, root} {
+			if res.ExitCode != 0 {
+				t.Fatalf("status: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+			}
+		}
+		for _, label := range []string{"  alias:        ", "  fingerprint:  ", "  addresses:    "} {
+			without := statusHeaderValue(t, other.Stdout, label)
+			with := statusHeaderValue(t, root.Stdout, label)
+			if without != with {
+				t.Errorf("status %q without read permission is %q, with it %q", strings.TrimSpace(label), without, with)
+			}
+		}
+		if got := statusHeaderValue(t, root.Stdout, "  fingerprint:  "); !statusFingerprintPattern.MatchString(got) {
+			t.Errorf("system Broker fingerprint = %q, want 64 lowercase hex digits", got)
+		}
+		if got := statusHeaderValue(t, root.Stdout, "  alias:        "); got != statusByAccountSystemAlias {
+			t.Errorf("system Broker alias = %q, want %q", got, statusByAccountSystemAlias)
+		}
+	})
+
+	t.Run("REQ-update-019", func(t *testing.T) {
+		want := "  version:      " + version
+		for _, account := range []string{"peer", "other"} {
+			res := syscontainer.RunAs(t, account, nil, "service", "status")
+			if res.ExitCode != 0 {
+				t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s",
+					account, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			if !statusHasLine(res.Stdout, want) {
+				t.Errorf("status as %s has no %q line:\n%s", account, want, res.Stdout)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-099", func(t *testing.T) {
+		permGrantAdmins(t, "0660")
+
+		if res := syscontainer.RunAs(t, "other", nil, "service", "offline"); res.ExitCode != 0 {
+			t.Fatalf("service offline as other: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		} else if want := "The system-level Broker is now offline.\n"; res.Stdout != want {
+			t.Errorf("service offline as other printed %q, want %q", res.Stdout, want)
+		}
+		statusByAccountRequireOffline(t, "other", true)
+		statusByAccountRequireOffline(t, "peer", false)
+		statusByAccountRunOfflineCommand(t, "other")
+		statusByAccountRequireOffline(t, "other", false)
+
+		if res := syscontainer.RunAs(t, "peer", nil, "service", "offline"); res.ExitCode != 0 {
+			t.Fatalf("service offline as peer: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		} else if want := "The user-level Broker is now offline.\n"; res.Stdout != want {
+			t.Errorf("service offline as peer printed %q, want %q", res.Stdout, want)
+		}
+		statusByAccountRequireOffline(t, "peer", true)
+		statusByAccountRequireOffline(t, "other", false)
+		statusByAccountRunOfflineCommand(t, "peer")
+		statusByAccountRequireOffline(t, "peer", false)
+
+		if res := syscontainer.RunAs(t, "root", nil, "service", "offline"); res.ExitCode != 0 {
+			t.Fatalf("service offline as root: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		} else if want := "The system-level Broker is now offline.\n"; res.Stdout != want {
+			t.Errorf("service offline as root printed %q, want %q", res.Stdout, want)
+		}
+		statusByAccountRequireOffline(t, "root", true)
+		statusByAccountRequireOffline(t, "peer", false)
+		statusByAccountRunOfflineCommand(t, "root")
+		statusByAccountRequireOffline(t, "root", false)
+
+		// Each Broker records its own changes; a distinct alias per Broker keeps
+		// the audit logs apart.
+		for _, tc := range []struct{ account, alias string }{
+			{"other", "sysaudit"},
+			{"peer", "peeraudit"},
+		} {
+			res := syscontainer.RunAs(t, tc.account, nil, "config", "set", "broker.alias", tc.alias)
+			if res.ExitCode != 0 {
+				t.Fatalf("config set broker.alias as %s: exit %d\nstdout: %s\nstderr: %s",
+					tc.account, res.ExitCode, res.Stdout, res.Stderr)
+			}
+		}
+		for _, tc := range []struct{ account, want, unwanted string }{
+			{"other", "sysaudit", "peeraudit"},
+			{"root", "sysaudit", "peeraudit"},
+			{"peer", "peeraudit", "sysaudit"},
+		} {
+			res := syscontainer.RunAs(t, tc.account, nil, "service", "audit")
+			if res.ExitCode != 0 {
+				t.Fatalf("service audit as %s: exit %d\nstdout: %s\nstderr: %s",
+					tc.account, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			if !strings.Contains(res.Stdout, "new="+tc.want) {
+				t.Errorf("audit as %s does not record new=%s:\n%s", tc.account, tc.want, res.Stdout)
+			}
+			if strings.Contains(res.Stdout, "new="+tc.unwanted) {
+				t.Errorf("audit as %s records new=%s from the other Broker:\n%s", tc.account, tc.unwanted, res.Stdout)
+			}
+		}
+	})
+}
+
+// TestServiceStatusStoppedSystemService checks the no-Broker form when the
+// system service is installed but stopped: the caller sees the system-level
+// state and is told how to start it.
+func TestServiceStatusStoppedSystemService(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	syscontainer.StartSystemService(t, "")
+	stop := syscontainer.Command("root", nil, "systemctl", "stop", "peers.service")
+	if out, err := stop.CombinedOutput(); err != nil {
+		t.Fatalf("syscontainer: systemctl stop peers.service: %v\n%s", err, strings.TrimSpace(string(out)))
+	}
+
+	res := syscontainer.RunAs(t, "other", nil, "service", "status")
+	if res.ExitCode != 1 {
+		t.Fatalf("status as other: exit %d, want 1\nstdout: %s\nstderr: %s",
+			res.ExitCode, res.Stdout, res.Stderr)
+	}
+	want := "Broker service, system level\n" +
+		"  state:        installed, not running; start it with sudo peers service start\n"
+	if res.Stdout != want {
+		t.Errorf("status as other printed %q, want %q", res.Stdout, want)
+	}
+	if res.Stderr != "" {
+		t.Errorf("status as other wrote to standard error: %q", res.Stderr)
+	}
+}
+
+func statusHeaderValue(t *testing.T, stdout, label string) string {
+	t.Helper()
+	for _, line := range strings.Split(stdout, "\n") {
+		if value, ok := strings.CutPrefix(line, label); ok {
+			return value
+		}
+	}
+	t.Fatalf("status output has no %q line:\n%s", strings.TrimSpace(label), stdout)
+	return ""
+}
+
+func statusHasLine(stdout, want string) bool {
+	for _, line := range strings.Split(stdout, "\n") {
+		if line == want {
+			return true
+		}
+	}
+	return false
+}
+
+func statusByAccountRequireOffline(t *testing.T, account string, want bool) {
+	t.Helper()
+	res := syscontainer.RunAs(t, account, nil, "service", "status")
+	if res.ExitCode != 0 {
+		t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s", account, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if got := strings.Contains(res.Stdout, "Broker: offline;"); got != want {
+		t.Errorf("status as %s shows the offline line: %v, want %v\n%s", account, got, want, res.Stdout)
+	}
+}
+
+// statusByAccountRunOfflineCommand runs, as the same account, the command the
+// status offline line prints, so the line names a command that works.
+func statusByAccountRunOfflineCommand(t *testing.T, account string) {
+	t.Helper()
+	res := syscontainer.RunAs(t, account, nil, "service", "status")
+	if res.ExitCode != 0 {
+		t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s", account, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	const prefix = "Broker: offline; messages from other hosts are refused. Run "
+	const suffix = " to accept them."
+	var command []string
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		rest, ok := strings.CutPrefix(line, prefix)
+		if !ok {
+			continue
+		}
+		printed, ok := strings.CutSuffix(rest, suffix)
+		if !ok {
+			t.Fatalf("status as %s: offline line = %q, want it to end with %q", account, line, suffix)
+		}
+		words := strings.Fields(printed)
+		if len(words) < 2 || words[0] != "peers" {
+			t.Fatalf("status as %s: offline line prints %q, want a peers command", account, printed)
+		}
+		command = words[1:]
+	}
+	if command == nil {
+		t.Fatalf("status as %s shows no offline line:\n%s", account, res.Stdout)
+	}
+	if out := syscontainer.RunAs(t, account, nil, command...); out.ExitCode != 0 {
+		t.Fatalf("the offline line's command %q as %s: exit %d\nstdout: %s\nstderr: %s",
+			strings.Join(command, " "), account, out.ExitCode, out.Stdout, out.Stderr)
+	}
+}

@@ -832,8 +832,8 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 `peers service status`, `audit`, `online` and `offline` MUST act on the Broker `REQ-broker-config-098` selects.
 
 - **Acceptance**: On a host with a system Broker and account A's user Broker on different ports, account B without a user Broker and with read and write permission on the system Broker's configuration file runs `peers service offline`: the system Broker goes offline and A's user Broker does not; B's `peers service status` describes the system Broker (its level and alias, `REQ-broker-config-108` and `REQ-broker-config-109`) and `peers service audit` lists the system Broker's records. A runs the same commands: they act on A's user Broker. Run with sudo, they act on the system Broker. In each case, the command to go online that the offline line of `peers service status` gives, run as printed by the same account, takes that Broker online.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-099`
 
 ### REQ-broker-config-104
 
@@ -873,7 +873,7 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 
 - **Acceptance**: Run `peers service status` without the parameter that selects the relay service as an ordinary account that runs a user Broker, as an ordinary account without one on a host with a system Broker, and with sudo: the outputs name the Broker service and the levels user, system and system. Run it with the parameter that selects the relay service on a host with a relay service: the output names the relay service and its level. The version of peers the output shows is specified by `REQ-update-019`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-108` (the Broker half; the relay half belongs to the relay units)
 
 ### REQ-broker-config-109
 
@@ -881,7 +881,7 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 
 - **Acceptance**: On a Broker with a relay configured to register (`REQ-broker-config-077`) and paired with one peer, an account with read permission on the Broker's configuration file runs `peers service status` without creating a pairing key: the alias, the fingerprint and every item of the advertised address list in the output, relay items included, equal those the peer's `list_brokers` result shows for this Broker.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-config-109 status shows this Broker's identity` (the Broker half) and `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-109` (the permission half); the relay half stays with batch two
+- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-config-109 status shows this Broker's identity` (the Broker half) and `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-109` (the permission half: an account without read permission on the system configuration sees the same alias, fingerprint and addresses as an account with it); the relay half stays with batch two
 
 ### REQ-broker-config-110
 

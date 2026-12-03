@@ -278,7 +278,7 @@ func updateHint(available, current string) string {
 }
 
 func updateStatusLine(available, current string) string {
-	return fmt.Sprintf("Update: %s available (current %s); run peers update", available, current)
+	return fmt.Sprintf("Update: %s available (running %s); run peers update", available, current)
 }
 
 func updatePeerIDs(t *testing.T) (*user.User, int, int) {

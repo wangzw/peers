@@ -318,9 +318,9 @@ func TestREQBrokerConfig022_ReadNeedsConfigReadPermission(t *testing.T) {
 }
 
 // TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents checks that
-// status without read permission returns only the caller's own agents but still
-// lists the paired peer and its connection state, while an account that may
-// read the configuration sees both the agents and the same peer.
+// status without read permission returns only the caller's own agents, while
+// broker list still shows the paired peer to that account and to an account
+// that may read the configuration.
 func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing.T) {
 	if !syscontainer.InContainer() {
 		syscontainer.Run(t, syscontainer.Plain)
@@ -367,72 +367,90 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 		t.Fatalf("connect_broker as root returned no peer alias: %s", text)
 	}
 
-	harness.Eventually(t, harness.EventTimeout, "the root status to list both agents, their topics and the connected peer", func() (bool, string) {
-		res := syscontainer.RunAs(t, "root", nil, "service", "status")
-		line, found := permStatusPeerLine(res.Stdout, connected.Alias)
-		ok := res.ExitCode == 0 &&
-			strings.Contains(res.Stdout, "peeragent@sys") &&
-			strings.Contains(res.Stdout, "otheragent@sys") &&
-			strings.Contains(res.Stdout, "e2e/peer") &&
-			strings.Contains(res.Stdout, "e2e/other") &&
-			strings.Contains(res.Stdout, "Peers (") &&
+	harness.Eventually(t, harness.EventTimeout, "the root status to list both agents and broker list the connected peer", func() (bool, string) {
+		status := syscontainer.RunAs(t, "root", nil, "service", "status")
+		list := syscontainer.RunAs(t, "root", nil, "broker", "list")
+		if status.ExitCode != 0 {
+			return false, status.Stderr
+		}
+		if list.ExitCode != 0 {
+			return false, list.Stderr
+		}
+		line, found := permBrokerListLine(list.Stdout, connected.Alias)
+		ok := strings.Contains(status.Stdout, "peeragent@sys") &&
+			strings.Contains(status.Stdout, "otheragent@sys") &&
+			strings.Contains(status.Stdout, "e2e/peer") &&
+			strings.Contains(status.Stdout, "e2e/other") &&
+			!strings.Contains(status.Stdout, connected.Alias) &&
 			found &&
 			strings.Contains(line, "connected") &&
 			strings.Contains(line, "established")
-		return ok, res.Stdout + res.Stderr
+		return ok, status.Stdout + list.Stdout + list.Stderr
 	})
 
 	peerBroker.Stop(t)
 
-	harness.Eventually(t, harness.EventTimeout, "other's status to show its own agent, its topic and the disconnected peer", func() (bool, string) {
-		res := syscontainer.RunAs(t, "other", nil, "service", "status")
-		if res.ExitCode != 0 {
-			return false, res.Stderr
+	harness.Eventually(t, harness.EventTimeout, "other's status to show its own agent and broker list the disconnected peer", func() (bool, string) {
+		status := syscontainer.RunAs(t, "other", nil, "service", "status")
+		list := syscontainer.RunAs(t, "other", nil, "broker", "list")
+		if status.ExitCode != 0 {
+			return false, status.Stderr
 		}
-		line, found := permStatusPeerLine(res.Stdout, connected.Alias)
-		ok := strings.Contains(res.Stdout, "otheragent@sys") &&
-			strings.Contains(res.Stdout, "e2e/other") &&
-			!strings.Contains(res.Stdout, "peeragent") &&
-			!strings.Contains(res.Stdout, "e2e/peer") &&
-			strings.Contains(res.Stdout, "Peers (") &&
+		if list.ExitCode != 0 {
+			return false, list.Stderr
+		}
+		line, found := permBrokerListLine(list.Stdout, connected.Alias)
+		ok := strings.Contains(status.Stdout, "otheragent@sys") &&
+			strings.Contains(status.Stdout, "e2e/other") &&
+			!strings.Contains(status.Stdout, "peeragent") &&
+			!strings.Contains(status.Stdout, "e2e/peer") &&
+			!strings.Contains(status.Stdout, connected.Alias) &&
 			found &&
 			!strings.Contains(line, "connected") &&
 			!strings.Contains(line, "established")
-		return ok, res.Stdout + res.Stderr
+		return ok, status.Stdout + list.Stdout + list.Stderr
 	})
 
 	// Both agents are registered already, so a one-second observation is enough.
-	harness.Consistently(t, time.Second, "other's status never shows peer's agent and keeps the disconnected peer", func() (bool, string) {
-		res := syscontainer.RunAs(t, "other", nil, "service", "status")
-		if res.ExitCode != 0 {
-			return false, res.Stderr
+	harness.Consistently(t, time.Second, "other's status never shows peer's agent and broker list keeps the disconnected peer", func() (bool, string) {
+		status := syscontainer.RunAs(t, "other", nil, "service", "status")
+		list := syscontainer.RunAs(t, "other", nil, "broker", "list")
+		if status.ExitCode != 0 {
+			return false, status.Stderr
 		}
-		if strings.Contains(res.Stdout, "peeragent") || strings.Contains(res.Stdout, "e2e/peer") {
-			return false, res.Stdout
+		if list.ExitCode != 0 {
+			return false, list.Stderr
 		}
-		line, found := permStatusPeerLine(res.Stdout, connected.Alias)
+		if strings.Contains(status.Stdout, "peeragent") || strings.Contains(status.Stdout, "e2e/peer") {
+			return false, status.Stdout
+		}
+		line, found := permBrokerListLine(list.Stdout, connected.Alias)
 		if !found || strings.Contains(line, "connected") || strings.Contains(line, "established") {
-			return false, res.Stdout
+			return false, list.Stdout
 		}
-		return true, res.Stdout
+		return true, status.Stdout + list.Stdout
 	})
 
 	permGrantAdmins(t, "0640")
-	harness.Eventually(t, harness.EventTimeout, "other's status to list both agents, their topics and the disconnected peer", func() (bool, string) {
-		res := syscontainer.RunAs(t, "other", nil, "service", "status")
-		if res.ExitCode != 0 {
-			return false, res.Stderr
+	harness.Eventually(t, harness.EventTimeout, "other's status to list both agents and broker list the disconnected peer", func() (bool, string) {
+		status := syscontainer.RunAs(t, "other", nil, "service", "status")
+		list := syscontainer.RunAs(t, "other", nil, "broker", "list")
+		if status.ExitCode != 0 {
+			return false, status.Stderr
 		}
-		line, found := permStatusPeerLine(res.Stdout, connected.Alias)
-		ok := strings.Contains(res.Stdout, "peeragent@sys") &&
-			strings.Contains(res.Stdout, "otheragent@sys") &&
-			strings.Contains(res.Stdout, "e2e/peer") &&
-			strings.Contains(res.Stdout, "e2e/other") &&
-			strings.Contains(res.Stdout, "Peers (") &&
+		if list.ExitCode != 0 {
+			return false, list.Stderr
+		}
+		line, found := permBrokerListLine(list.Stdout, connected.Alias)
+		ok := strings.Contains(status.Stdout, "peeragent@sys") &&
+			strings.Contains(status.Stdout, "otheragent@sys") &&
+			strings.Contains(status.Stdout, "e2e/peer") &&
+			strings.Contains(status.Stdout, "e2e/other") &&
+			!strings.Contains(status.Stdout, connected.Alias) &&
 			found &&
 			!strings.Contains(line, "connected") &&
 			!strings.Contains(line, "established")
-		return ok, res.Stdout + res.Stderr
+		return ok, status.Stdout + list.Stdout + list.Stderr
 	})
 }
 
@@ -612,9 +630,9 @@ func permConfigValue(t *testing.T, session *syscontainer.Session, key string) st
 	return out.Entries[0].Value
 }
 
-func permStatusPeerLine(stdout, alias string) (string, bool) {
+func permBrokerListLine(stdout, alias string) (string, bool) {
 	for _, line := range strings.Split(stdout, "\n") {
-		if strings.Contains(line, alias) {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == alias {
 			return line, true
 		}
 	}

@@ -217,6 +217,57 @@ func TestSystemSocketGroupUnknownRejected(t *testing.T) {
 	})
 }
 
+// TestREQBrokerConfig027_DeniedSystemSocketReportsNoPermission checks that an
+// account outside the socket's group is told it may not connect, not that the
+// installed service is stopped.
+func TestREQBrokerConfig027_DeniedSystemSocketReportsNoPermission(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	syscontainer.StartSystemService(t,
+		"broker:\n  local_socket_group: peers-users\n  local_socket_mode: \"0660\"\n")
+	syscontainer.WaitFor(t, "the system socket to be 0660 peers-users", func() bool {
+		mode, gid := sgSocketModeGID(t, sgSocketPath)
+		return mode == 0o660 && gid == sgUsersGID
+	})
+
+	// other is not in peers-users, has no user Broker and names no test socket,
+	// so selection reaches the system socket and the connect is refused.
+	res := syscontainer.RunAs(t, "other", nil, "service", "status")
+	if res.ExitCode != 1 {
+		t.Fatalf("status as other: exit %d, want 1\nstdout: %s\nstderr: %s",
+			res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, "not running") {
+		t.Errorf("status as other reports the Broker as not running:\n%s", res.Stdout)
+	}
+	if !strings.Contains(strings.ToLower(res.Stdout), "permission") {
+		t.Errorf("status as other does not say it has no permission:\n%s", res.Stdout)
+	}
+	if res.Stderr != "" {
+		t.Errorf("status as other wrote to standard error: %q", res.Stderr)
+	}
+
+	// Every other command that talks to the Broker reports the same denial on
+	// standard error, saying "cannot reach" once.
+	list := syscontainer.RunAs(t, "other", nil, "broker", "list")
+	if list.ExitCode != 1 {
+		t.Fatalf("broker list as other: exit %d, want 1\nstdout: %s\nstderr: %s",
+			list.ExitCode, list.Stdout, list.Stderr)
+	}
+	if list.Stdout != "" {
+		t.Errorf("broker list as other wrote to standard output: %q", list.Stdout)
+	}
+	if !strings.Contains(list.Stderr, "permission denied") || !strings.Contains(list.Stderr, sgSocketPath) {
+		t.Errorf("broker list as other does not name the permission and %s on standard error: %s", sgSocketPath, list.Stderr)
+	}
+	if n := strings.Count(list.Stderr, "cannot reach"); n > 1 {
+		t.Errorf("broker list as other says %q %d times, want at most once: %s", "cannot reach", n, list.Stderr)
+	}
+}
+
 // sgAssertNotPermitted requires the error to name the missing permission; a
 // failure alone would not prove the group check produced it.
 func sgAssertNotPermitted(t *testing.T, account, path string) {
