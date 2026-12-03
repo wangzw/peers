@@ -41,7 +41,7 @@ Every tool call that reaches the Broker has a fixed limit, and the MCP server re
 |---|---|
 | `get_config`, `set_config`, `set_broker_online`, `list_brokers`, `disconnect_broker`, `create_pairing_key` | 10 seconds |
 | `list_topics`, `join_topic`, `leave_topic` | 10 seconds |
-| `list_agents` | 20 seconds |
+| `list_agents` | 10 seconds |
 | `send_message` | 30 seconds |
 | `connect_broker` | 30 seconds |
 

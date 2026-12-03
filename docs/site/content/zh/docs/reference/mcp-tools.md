@@ -41,7 +41,7 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 |---|---|
 | `get_config`、`set_config`、`set_broker_online`、`list_brokers`、`disconnect_broker`、`create_pairing_key` | 10 秒 |
 | `list_topics`、`join_topic`、`leave_topic` | 10 秒 |
-| `list_agents` | 20 秒 |
+| `list_agents` | 10 秒 |
 | `send_message` | 30 秒 |
 | `connect_broker` | 30 秒 |
 

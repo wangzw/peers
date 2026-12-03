@@ -23,7 +23,6 @@ func TestMirroredProductTimersMatch(t *testing.T) {
 		want time.Duration
 	}{
 		{"internal/mcpserver/state.go", "handlerRPCTimeout", handlerRPCTimeoutMirror},
-		{"internal/mcpserver/handlers_messaging.go", "listAgentsRPCTimeout", listAgentsRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_messaging.go", "sendMessageRPCTimeout", sendMessageRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_brokers.go", "connectBrokerRPCTimeout", connectBrokerRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_topics.go", "topicRPCTimeout", topicRPCTimeoutMirror},
@@ -50,7 +49,7 @@ func TestToolPollBoundsDeriveFromHandlerBound(t *testing.T) {
 		name    string
 		handler time.Duration
 	}{
-		{"list_agents", listAgentsRPCTimeoutMirror},
+		{"list_agents", handlerRPCTimeoutMirror},
 		{"send_message", sendMessageRPCTimeoutMirror},
 		{"connect_broker", connectBrokerRPCTimeoutMirror},
 		{"list_topics", topicRPCTimeoutMirror},

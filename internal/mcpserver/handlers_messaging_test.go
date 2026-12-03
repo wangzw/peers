@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -417,4 +418,33 @@ func TestMessagingToolCallTimeouts(t *testing.T) {
 		})
 		checkBoundedError(t, "SendMessage", err, elapsed, "Delivery unknown", "(code: delivery_unknown)")
 	})
+}
+
+// TestListAgentsDefaultTimeout checks that a list_agents call without a handler
+// seam bounds its Broker call at 10 seconds.
+func TestListAgentsDefaultTimeout(t *testing.T) {
+	t.Parallel()
+
+	deadlineCh := make(chan time.Time, 1)
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		ListAgents: func(ctx context.Context, _ *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			deadline, _ := ctx.Deadline()
+			deadlineCh <- deadline
+			return &localpb.ListAgentsResponse{SelfAddress: "me@host"}, nil
+		},
+	})
+	h := messagingTestHandlers(messagingTestClient(t, path), "agent-7")
+
+	start := time.Now()
+	if _, err := h.ListAgents(context.Background(), ListAgentsIn{}); err != nil {
+		t.Fatalf("ListAgents: %v", err)
+	}
+	deadline := <-deadlineCh
+	if deadline.IsZero() {
+		t.Fatal("the Broker call carried no deadline")
+	}
+	if got, want := deadline.Sub(start), 10*time.Second; got > want+time.Second || got < want-time.Second {
+		t.Errorf("Broker call deadline = %s after the call, want about %s", got, want)
+	}
 }

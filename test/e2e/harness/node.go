@@ -43,7 +43,6 @@ const sessionCallBound = 60 * time.Second
 // TestMirroredProductTimersMatch fails when a mirror drifts from the product.
 const (
 	handlerRPCTimeoutMirror       = 10 * time.Second
-	listAgentsRPCTimeoutMirror    = 20 * time.Second
 	sendMessageRPCTimeoutMirror   = 30 * time.Second
 	connectBrokerRPCTimeoutMirror = 30 * time.Second
 	topicRPCTimeoutMirror         = 10 * time.Second
@@ -63,9 +62,9 @@ const (
 	// HandlerRPCPollBound bounds one call of a tool whose handler makes one
 	// Broker RPC bounded at handlerRPCTimeout.
 	HandlerRPCPollBound = handlerRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
-	// ListAgentsPollBound bounds one list_agents call, whose handler may refresh
-	// every known session for up to listAgentsRPCTimeout.
-	ListAgentsPollBound = listAgentsRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
+	// ListAgentsPollBound bounds one list_agents call, whose handler makes one
+	// Broker RPC bounded at handlerRPCTimeout.
+	ListAgentsPollBound = handlerRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
 	// SendMessagePollBound bounds one send_message call.
 	SendMessagePollBound = sendMessageRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
 	// ConnectBrokerPollBound bounds one connect_broker call.
@@ -78,7 +77,7 @@ const (
 // ListAgentsRPCTimeout is the handler bound of one list_agents Broker RPC. A
 // stalled list_agents call ends here, so a test that measures the stall can
 // assert the call ran at least this long.
-const ListAgentsRPCTimeout = listAgentsRPCTimeoutMirror
+const ListAgentsRPCTimeout = handlerRPCTimeoutMirror
 
 // ToolCallPollBound is the fallback for a call that no product handler bounds;
 // ToolPollBound never returns it for a known tool. It is short because the

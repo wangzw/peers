@@ -8,7 +8,6 @@ import (
 )
 
 const (
-	listAgentsRPCTimeout = 20 * time.Second
 	// sendMessageRPCTimeout must stay longer than the Broker's
 	// send.request_timeout (20s by default), or the call reports
 	// delivery_unknown before the Broker decides whether the message arrived.
@@ -37,7 +36,7 @@ func (h *handlers) ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsO
 	if err != nil {
 		return ListAgentsOut{}, err
 	}
-	ctx, cancel := withRPCTimeout(ctx, h.listAgentsTimeout, listAgentsRPCTimeout)
+	ctx, cancel := withRPCTimeout(ctx, h.listAgentsTimeout, handlerRPCTimeout)
 	defer cancel()
 	resp, err := st.Client.ListAgents(ctx, &localpb.ListAgentsRequest{
 		AgentId: st.AgentID,
