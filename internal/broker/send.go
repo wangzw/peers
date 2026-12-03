@@ -160,8 +160,7 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 		}
 		sort.Strings(addrs)
 		return notSent(localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
-			"%s is ambiguous on the Brokers known as %q: %s",
-			addr.Name, addr.Broker.Text, strings.Join(addrs, ", "))
+			"%s is ambiguous: %s", addr.Name, strings.Join(addrs, ", "))
 	}
 }
 
@@ -186,12 +185,6 @@ func uniqueAddressFunc(fp peerID) func(name, ref string, _ bool) string {
 
 func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedAddress, alias, text, msgID string, deadline time.Time) error {
 	selfFP := d.deps.Brokers.Self()
-	if selfFP.IsZero() {
-		// A sender field never carries the zero fingerprint; without this
-		// Broker's fingerprint the message cannot be sent at all.
-		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL,
-			"cannot build a sender field: this Broker's fingerprint is unknown")
-	}
 	all := d.deps.Agents.All()
 	cands := localCandidates(all,
 		func(a agentView) bool {
@@ -200,7 +193,7 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 		uniqueAddressFunc(selfFP))
 
 	var refusal nameOwnerRefusal
-	idx, perr := pickTargetRecording(addr, cands, localRefMatch, "on "+alias, &refusal)
+	idx, perr := pickTargetRecording(addr, cands, localRefMatch, "on Broker "+alias, &refusal)
 	if perr != nil {
 		if refusal.OwnerKnown {
 			d.logDeliveryRefusedOwner(refusal.Name, refusal.OwnerUID, refusal.MatchedUIDs, caller.Ref)

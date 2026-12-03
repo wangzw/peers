@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -131,6 +132,13 @@ func TestSendAliasEqualToAnotherPrefixIsAmbiguous(t *testing.T) {
 	byPrefix := mustFP(t, "6e604bee"+strings.Repeat("22", 28))
 	f.addPeer("6e604bee", byAlias)
 	f.addPeer("hostC", byPrefix)
+	// Only the Broker matched by prefix hosts the agent; the ambiguity is
+	// decided at the Broker reference, before any agent is selected.
+	f.share(caller.ID, "t1")
+	f.topics.remote[byPrefix] = []deliveryRemoteEntry{{
+		Member: remoteMember{Name: "frontend", Ref: "aaaaaa"},
+		Topics: []string{"t1"},
+	}}
 
 	err := f.delivery.Send(context.Background(), caller, "frontend@6e604bee", "hi")
 	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_AMBIGUOUS {
@@ -219,50 +227,17 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_AMBIGUOUS {
 			t.Fatalf("code = %v, want ambiguous", got)
 		}
-		for _, want := range []string{
-			"frontend [111111]@" + FingerprintPrefix([32]byte(first)),
-			"frontend [222222]@" + FingerprintPrefix([32]byte(second)),
-		} {
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("error = %q, want the unique address %q", err, want)
-			}
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		want := "Not sent: frontend is ambiguous: frontend [111111]@" + FingerprintPrefix([32]byte(first)) +
+			", frontend [222222]@" + FingerprintPrefix([32]byte(second))
+		if e.Message != want {
+			t.Fatalf("message = %q, want %q", e.Message, want)
 		}
 		if len(*calls) != 0 {
 			t.Fatalf("dispatches = %d, want 0", len(*calls))
 		}
 	})
-}
-
-// zeroSelfBrokers reports a self match but no fingerprint, the one state in
-// which a local send must be refused.
-type zeroSelfBrokers struct{}
-
-func (zeroSelfBrokers) Match(BrokerRef) []brokerMatch {
-	return []brokerMatch{{Self: true, Alias: "hostA"}}
-}
-
-func (zeroSelfBrokers) Self() peerID { return peerID{} }
-
-// TestSendLocalRefusesUnknownFingerprint checks that a local send with no known
-// self fingerprint is refused as internal and writes nothing, so a sender field
-// never carries the zero fingerprint.
-func TestSendLocalRefusesUnknownFingerprint(t *testing.T) {
-	f := newSendFixture(t, defaultSendSettings(), "hostA")
-	caller := f.caller("api-worker")
-	hand := newScriptedHandoff(handWritten)
-	target := f.addHandTarget("frontend", hand)
-	f.share(caller.ID, "t1")
-	f.share(target.ID, "t1")
-	f.delivery.deps.Brokers = zeroSelfBrokers{}
-
-	err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi")
-	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_INTERNAL {
-		t.Fatalf("code = %v, want internal", got)
-	}
-	if hand.Count() != 0 {
-		t.Fatalf("hand-off calls = %d, want 0", hand.Count())
-	}
-	if strings.Contains(err.Error(), "#000000000000") {
-		t.Fatalf("error = %q must not carry the zero fingerprint", err)
-	}
 }

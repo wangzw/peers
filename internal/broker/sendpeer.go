@@ -66,7 +66,7 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 					return d.deps.Topics.VisibleRemote(r.Caller.ID, r.Peer, m.Name, m.Ref)
 				},
 				uniqueAddressFunc(r.Peer))
-			_, perr := pickTarget(r.Addr, cands, remoteRefMatch, "on "+alias)
+			_, perr := pickTarget(r.Addr, cands, remoteRefMatch, "on Broker "+alias)
 			if perr != nil {
 				return perr
 			}

@@ -182,9 +182,10 @@ func refNameMatches(c candidate, ref, cleanedName string, owner uint32, owned bo
 	return false
 }
 
-// truncatedNameAtSomeAlias reports whether cleanedName is c's address name
-// shortened to fit at some legal alias length. Only the ref-forcing rendering is
-// tried, because a shortened address always carries the ref.
+// truncatedNameAtSomeAlias reports whether cleanedName is c's name shortened to
+// fit at some legal alias length, under either the display address's budget or
+// the sender field's, which is 13 code points longer. Only the ref-forcing
+// rendering is tried, because a shortened address always carries the ref.
 func truncatedNameAtSomeAlias(c candidate, cleaned, cleanedName string) bool {
 	if len(cleanedName) >= len(cleaned) || !strings.HasPrefix(cleaned, cleanedName) {
 		return false
@@ -193,8 +194,16 @@ func truncatedNameAtSomeAlias(c candidate, cleaned, cleanedName string) bool {
 		return false
 	}
 	for aliasLen := 1; aliasLen <= config.AliasMaxLen; aliasLen++ {
-		addr, truncated := formatDisplay(c.Name, c.Ref, strings.Repeat("a", aliasLen), true)
+		alias := strings.Repeat("a", aliasLen)
+		addr, truncated := formatDisplay(c.Name, c.Ref, alias, true)
 		if truncated && renderedAddressName(addr) == cleanedName {
+			return true
+		}
+	}
+	for aliasLen := 1; aliasLen <= config.AliasMaxLen; aliasLen++ {
+		alias := strings.Repeat("a", aliasLen)
+		sig, truncated, ok := formatSender(c.Name, c.Ref, alias, true, [32]byte{})
+		if ok && truncated && renderedAddressName(sig) == cleanedName {
 			return true
 		}
 	}

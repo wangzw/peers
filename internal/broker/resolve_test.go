@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/config"
 )
 
 type resolveAgent struct {
@@ -259,7 +258,7 @@ func TestPickTruncatedNamePrefix(t *testing.T) {
 			t.Fatalf("idx = %d, want 0 for a name shortened by another alias", idx)
 		}
 
-		unreachable := parsedAddress{Name: string(runes[:len(runes)-config.AliasMaxLen-1]), Ref: ref, Alias: alias}
+		unreachable := parsedAddress{Name: long[:50], Ref: ref, Alias: alias}
 		if _, err := pickTarget(unreachable, cands, refMatch, where); err == nil {
 			t.Fatal("a prefix no legal alias length renders selected the Agent")
 		}

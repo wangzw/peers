@@ -411,14 +411,27 @@ func FormatUnique(name, ref string, fp [32]byte) string {
 // false where signatureFor is false: an empty cleaned name, an invalid alias or
 // ref, or a result CleanSignature would rewrite.
 func FormatSender(name, ref, alias string, needRef bool, fp [32]byte) (string, bool) {
+	out, _, ok := formatSender(name, ref, alias, needRef, fp)
+	return out, ok
+}
+
+// senderFieldTruncates reports whether the sender field for name would be
+// shortened at alias. Callers use it to force the full ref when a reply must
+// carry one.
+func senderFieldTruncates(name, ref, alias string, needRef bool) bool {
+	_, truncated, ok := formatSender(name, ref, alias, needRef, [32]byte{})
+	return ok && truncated
+}
+
+func formatSender(name, ref, alias string, needRef bool, fp [32]byte) (out string, truncated, ok bool) {
 	if envelope.CleanSignature(name) == "" {
-		return "", false
+		return "", false, false
 	}
 	if !ValidAlias(alias) {
-		return "", false
+		return "", false, false
 	}
 	if !validRef(ref) {
-		return "", false
+		return "", false, false
 	}
 	clean := envelope.CleanSignature(name)
 	if clean != name || endsWithRef(clean) {
@@ -434,19 +447,21 @@ func FormatSender(name, ref, alias string, needRef bool, fp [32]byte) (string, b
 	fits := func(s string) bool {
 		return utf8.RuneCountInString(s) <= MaxAddressRunes && len(s) <= MaxAddressBytes
 	}
-	out := render(clean, needRef)
-	if !fits(out) {
-		runes := []rune(clean)
-		for len(runes) > 0 {
-			runes = runes[:len(runes)-1]
-			out = render(string(runes), true)
-			if fits(out) {
-				break
-			}
+	out = render(clean, needRef)
+	if fits(out) {
+		return out, false, true
+	}
+	truncated = true
+	runes := []rune(clean)
+	for len(runes) > 0 {
+		runes = runes[:len(runes)-1]
+		out = render(string(runes), true)
+		if fits(out) {
+			break
 		}
 	}
 	if envelope.CleanSignature(out) != out {
-		return "", false
+		return "", false, false
 	}
-	return out, true
+	return out, truncated, true
 }

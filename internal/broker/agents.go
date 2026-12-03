@@ -263,8 +263,10 @@ func (b *Broker) recomputeRefsLocked() {
 		ref := refs[id]
 		pinned, needRef := b.nameRefFlagsLocked(a, now)
 		// A shortened name is accepted only with the full ref; use the longest
-		// alias so the decision holds for every viewer.
-		if pinned || addressNameTruncates(a.name, ref, maxAddressAlias(), needRef) {
+		// alias so the decision holds for every viewer. The sender field is 13
+		// code points longer than the display address, so a name that fits the
+		// display address but not the sender field also needs the full ref.
+		if pinned || truncatedNeedsFullRef(a.name, ref, needRef) {
 			ref = shortID(id)
 		}
 		member := b.memberLocked(a, ref, pinned)
@@ -290,6 +292,13 @@ func (b *Broker) recomputeRefsLocked() {
 			b.pushAgentChangedLocked(a)
 		}
 	}
+}
+
+// truncatedNeedsFullRef reports whether name shortened under the display
+// address's budget or the longer sender field's must carry the full ref.
+func truncatedNeedsFullRef(name, ref string, needRef bool) bool {
+	return addressNameTruncates(name, ref, maxAddressAlias(), needRef) ||
+		senderFieldTruncates(name, ref, maxAddressAlias(), needRef)
 }
 
 // memberLocked builds a's roster entry; pinned marks a name that belongs to

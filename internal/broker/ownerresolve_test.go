@@ -151,7 +151,7 @@ func TestCrossAccountBareNameRefusalLogged(t *testing.T) {
 	if err == nil {
 		t.Fatal("a send to a name owned by a departed account succeeded, want not_found")
 	}
-	if !strings.Contains(err.Error(), `no agent named "worker" on hostA: the name belongs to another account`) {
+	if !strings.Contains(err.Error(), `no agent named "worker" on Broker hostA: the name belongs to another account`) {
 		t.Fatalf("message = %q, want the ownership refusal text", err)
 	}
 
