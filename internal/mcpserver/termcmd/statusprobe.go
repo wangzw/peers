@@ -2,6 +2,7 @@ package termcmd
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -21,6 +22,51 @@ type DegradedStatus struct {
 	Reason string
 	// Fix tells the operator how to fix the failure.
 	Fix string
+}
+
+// StatusReport is the Broker's answer to the status probe: the version it runs
+// and its degraded state.
+type StatusReport struct {
+	// CurrentVersion is the version the Broker runs, without the v prefix.
+	CurrentVersion string
+	// Degraded reports whether the Broker runs degraded.
+	Degraded bool
+	// Status is the degraded state; it is the zero value when Degraded is false.
+	Status DegradedStatus
+}
+
+// ProbeStatus dials the Broker's local socket at socketPath, checks the peer by
+// localclient.Dial's rule (this process's account or root, whatever the level),
+// sends Hello with localpb.ProtocolVersion, then Status, and reports the version
+// the Broker runs and its degraded state.
+func ProbeStatus(socketPath string) (StatusReport, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), statusProbeTimeout)
+	defer cancel()
+
+	conn, client, err := localclient.Dial(localclient.Target{Path: socketPath})
+	if err != nil {
+		return StatusReport{}, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := client.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion}); err != nil {
+		return StatusReport{}, err
+	}
+	resp, err := client.Status(ctx, &localpb.StatusRequest{})
+	if err != nil {
+		return StatusReport{}, err
+	}
+	report := StatusReport{CurrentVersion: strings.TrimPrefix(resp.GetCurrentVersion(), "v")}
+	if d := resp.GetDegraded(); d != nil {
+		report.Degraded = true
+		report.Status = DegradedStatus{
+			Level:  d.GetLevel(),
+			Step:   d.GetStep(),
+			Reason: d.GetReason(),
+			Fix:    d.GetFix(),
+		}
+	}
+	return report, nil
 }
 
 // ProbeDegraded dials the Broker's local socket at socketPath, checks the peer by

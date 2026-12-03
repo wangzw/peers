@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
@@ -156,6 +157,120 @@ func TestStatusProbeNoAnswer(t *testing.T) {
 	}
 	if state != (DegradedStatus{}) {
 		t.Errorf("state = %+v, want the zero value without an answer", state)
+	}
+}
+
+// TestProbeStatusReportsVersion checks that the status probe returns the
+// version the Broker runs without the v prefix.
+func TestProbeStatusReportsVersion(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{CurrentVersion: "v0.7.1"}, nil
+		},
+	})
+
+	report, err := ProbeStatus(path)
+	if err != nil {
+		t.Fatalf("ProbeStatus: %v", err)
+	}
+	if report.CurrentVersion != "0.7.1" {
+		t.Errorf("CurrentVersion = %q, want %q", report.CurrentVersion, "0.7.1")
+	}
+	if report.Degraded {
+		t.Error("Degraded = true for a normally running Broker")
+	}
+	if report.Status != (DegradedStatus{}) {
+		t.Errorf("Status = %+v, want the zero value", report.Status)
+	}
+}
+
+// TestProbeStatusCarriesDegraded checks that the status probe carries the
+// Broker's degraded state beside its version.
+func TestProbeStatusCarriesDegraded(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{
+				CurrentVersion: "v0.7.1",
+				Degraded: &localpb.DegradedState{
+					Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+					Step:   "listen",
+					Reason: "broker.listen :17443 is in use",
+					Fix:    "change broker.listen",
+				},
+			}, nil
+		},
+	})
+
+	report, err := ProbeStatus(path)
+	if err != nil {
+		t.Fatalf("ProbeStatus: %v", err)
+	}
+	want := StatusReport{
+		CurrentVersion: "0.7.1",
+		Degraded:       true,
+		Status: DegradedStatus{
+			Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+			Step:   "listen",
+			Reason: "broker.listen :17443 is in use",
+			Fix:    "change broker.listen",
+		},
+	}
+	if report != want {
+		t.Errorf("report = %+v, want %+v", report, want)
+	}
+}
+
+// TestProbeStatusRefusedPeer checks that the status probe fails when nothing
+// answers on the socket.
+func TestProbeStatusRefusedPeer(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+
+	report, err := ProbeStatus(path)
+	if err == nil {
+		t.Fatal("ProbeStatus succeeded although nothing answers on the socket")
+	}
+	if report != (StatusReport{}) {
+		t.Errorf("report = %+v, want the zero value without an answer", report)
+	}
+}
+
+// TestProbeStatusReportsARefusedHello checks that a Broker that refuses the
+// Hello exchange is an error.
+func TestProbeStatusReportsARefusedHello(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return nil, errors.New("peer refused")
+		},
+	})
+
+	report, err := ProbeStatus(path)
+	if err == nil || !strings.Contains(err.Error(), "peer refused") {
+		t.Fatalf("ProbeStatus error = %v, want the Hello refusal", err)
+	}
+	if report != (StatusReport{}) {
+		t.Errorf("report = %+v, want the zero value when Hello fails", report)
+	}
+}
+
+// TestProbeStatusReportsAStatusFailure checks that a Broker that answers Hello
+// but fails Status is an error, not a successful reading.
+func TestProbeStatusReportsAStatusFailure(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return nil, errors.New("status unavailable")
+		},
+	})
+
+	report, err := ProbeStatus(path)
+	if err == nil || !strings.Contains(err.Error(), "status unavailable") {
+		t.Fatalf("ProbeStatus error = %v, want the Status failure", err)
+	}
+	if report != (StatusReport{}) {
+		t.Errorf("report = %+v, want the zero value when Status fails", report)
 	}
 }
 
