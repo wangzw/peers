@@ -14,23 +14,29 @@ import (
 // running any service-manager command.
 var ErrNotInstalled = errors.New("no service is installed at this level")
 
-// NotInstalledError reports that a control command found no service at the
-// level it acted on, and whether the system level has one instead.
+// NotInstalledError reports that a control command found no service of its
+// kind at the level it acted on, and whether the system level has one instead.
 type NotInstalledError struct {
-	Command       string // "start", "stop", "restart" or "remove"
+	Command       string // "start", "stop", "restart", "remove" or "status"
+	Kind          Kind   // the kind the command acted on
 	Level         Level  // the level the command acted on
-	AtSystemLevel bool   // Level is LevelUser and the system level has a Broker service
+	AtSystemLevel bool   // Level is LevelUser and the system level has a service of the same kind
 }
 
 func (e *NotInstalledError) Error() string {
+	kind := e.Kind.String()
+	flag := ""
+	if e.Kind == KindRelay {
+		flag = " --relay"
+	}
 	if e.AtSystemLevel {
-		return fmt.Sprintf("no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service %s", e.Command)
+		return fmt.Sprintf("no %s service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service %s%s", kind, e.Command, flag)
 	}
 	sudo := ""
 	if e.Level == LevelSystem {
 		sudo = "sudo "
 	}
-	return fmt.Sprintf("no Broker service is installed at the %s level; install it with %speers service install", e.Level, sudo)
+	return fmt.Sprintf("no %s service is installed at the %s level; install it with %speers service install%s", kind, e.Level, sudo, flag)
 }
 
 // Is makes every not-installed error match ErrNotInstalled.

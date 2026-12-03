@@ -61,6 +61,7 @@ var (
 // Options configures a service command at one deployment level. DefaultOptions
 // fills it from the running process.
 type Options struct {
+	Kind                 Kind                                                                    // the kind of service this command acts on; the zero value is the Broker
 	Level                Level                                                                   // the level of the slot this command acts on
 	GOOS                 string                                                                  // runtime.GOOS
 	EUID                 int                                                                     // os.Geteuid()
@@ -85,9 +86,11 @@ type Options struct {
 	Probe                func(socketPath string) (pid int, answering bool)                       // peer pid of the Broker answering on the local socket
 	ListenProbe          func(addr string) error                                                 // whether broker.listen can be bound; nil uses config.ProbeListen
 	StatusProbe          func(socketPath string) (state DegradedState, degraded bool, err error) // Status over the local socket; nil makes the status wait fail
+	Relay                RelayHooks                                                              // the relay module's hooks; used when Kind is KindRelay
 	ReadyTimeout         time.Duration                                                           // wait for the local socket after start; zero uses readyBound
 	StopTimeout          time.Duration                                                           // one stop-and-replace budget; zero uses serviceStopBound
 	BootstrapTimeout     time.Duration                                                           // wait for a bootstrap that keeps failing with exit 5; zero uses bootstrapRetryBound
+	Now                  func() time.Time                                                        // current time; nil uses time.Now
 }
 
 // Result describes what Install or Uninstall did. On error it lists the steps
@@ -96,6 +99,9 @@ type Result struct {
 	UnitPath   string // written or removed unit file or plist
 	ConfigPath string // configuration file for the install's level
 	ConfigNew  bool   // this run created the configuration file
+	UsersPath  string // Install with KindRelay: the users and keys file
+	UsersNew   bool   // this run created the users and keys file
+	Disabled   bool   // Install with KindRelay: installed without starting because no certificate is named
 	AdminGroup string // system: group delegated administration; empty for the user installation
 	// AdminGroupCreated reports that this run created the administration group.
 	AdminGroupCreated bool

@@ -89,6 +89,7 @@ type RelayHooks struct {
     ConfigTemplate   func() []byte                  // relay.ConfigTemplate
     UsersTemplate    func() []byte                  // relayusers.Template
     CertificateNamed func(configFile string) (bool, error) // LoadConfig(...).CertificateNamed()
+    Listen           func(configFile string) (string, error) // the effective relay.listen
     ReadStatus       func(statusFile string) (RelayStatus, error)
 }
 
