@@ -93,7 +93,7 @@ func (*Checker) Available() (version, url string)
 func (*Checker) Clear()
 ```
 
-`RunOptions` carries the level, the target path, the service operations of [service](design-service.md) and two injected probes: the Broker probe asks the level's local socket for `Status.current_version` and the peer process id, without a preceding `Hello`, and the relay probe reads the relay status record. The procedure reaches running services only through these probes.
+`RunOptions` carries the level, the target path, the service operations of [service](design-service.md) and two injected probes: the Broker probe asks the level's local socket for `Status.current_version` and the peer process id, without a preceding `Hello`, and the relay probe reads the relay status record. The procedure reaches running services only through these probes. `cmd/peers` builds the relay's `ServiceOps` from the relay slot's `service.Options`; its `Probe` converts `service.ReadRelayReport`, which tests the process id with `procsig`, a package `cmd` may not import.
 
 ### The Hint
 
@@ -286,7 +286,7 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `internal/mcpserver/updatehint.go` `hintText` |
 | Question and `--yes` | Implemented | `cmd/peers/update_cmd.go`, `internal/update/run.go` |
 | Write permission check before any download | Implemented | `internal/update/run.go` (the identity step) |
-| Root required for the system level | Partially implemented | `internal/update/run.go` (the identity step) |
-| Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Partially implemented | `internal/update/run.go` `Run` |
-| Rollback of binary and definitions after any later failure | Partially implemented | `internal/update/run.go` `Run` |
+| Root required for the system level | Implemented | `internal/update/run.go` (the identity step) |
+| Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Implemented | `internal/update/run.go` `Run`, `internal/service/relayreport.go` |
+| Rollback of binary and definitions after any later failure | Implemented | `internal/update/run.go` `Run` |
 | Rollback failure report, signals, update lock | Implemented | `internal/update/run.go` `Run` |

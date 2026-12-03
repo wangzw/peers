@@ -99,6 +99,16 @@ func BrokerReady(opts Options, status func(socketPath string) (DegradedState, bo
 // RelayReady builds the relay's readiness probe from its status record.
 func RelayReady(opts Options) func(ctx context.Context, mainPID int) (ReadyState, error)
 
+// RelayReport is what the update procedure reads from the relay status record.
+type RelayReport struct {
+    PID     int    // the pid the record names
+    Version string // the record's version without a leading v
+}
+// ReadRelayReport reports the record's process when it is alive; it compares
+// neither the pid with the service's main process id nor the version with
+// another, which the update procedure does.
+func ReadRelayReport(Options) (RelayReport, error)
+
 func Install(Options) (Result, error)
 func Start(Options) (Result, error)
 func Stop(Options) (Result, error)

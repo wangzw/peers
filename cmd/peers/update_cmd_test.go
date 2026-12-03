@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -42,17 +44,22 @@ func newUpdateTestEnvAt(t *testing.T, dir string) *updateTestEnv {
 	env := &updateTestEnv{target: target, systemRoot: t.TempDir()}
 
 	previous := struct {
-		executable   func() (string, error)
-		evalSymlinks func(string) (string, error)
-		newClient    func() *http.Client
-		goos, goarch string
-		systemOpts   func() (service.Options, error)
-		probeStatus  func(string) (termcmd.StatusReport, error)
-		notify       func(chan<- os.Signal, ...os.Signal)
-		stop         func(chan<- os.Signal)
+		executable      func() (string, error)
+		evalSymlinks    func(string) (string, error)
+		newClient       func() *http.Client
+		goos, goarch    string
+		systemOpts      func() (service.Options, error)
+		relayOpts       func(service.Level) (service.Options, error)
+		probeStatus     func(string) (termcmd.StatusReport, error)
+		mainPID         func(service.Options) (int, bool)
+		restartNoWait   func(service.Options) (service.Result, error)
+		restartPossible func(service.Options) error
+		notify          func(chan<- os.Signal, ...os.Signal)
+		stop            func(chan<- os.Signal)
 	}{
 		updateExecutable, updateEvalSymlinks, updateNewClient,
-		updateGOOS, updateGOARCH, updateSystemOptions, updateProbeStatus,
+		updateGOOS, updateGOARCH, updateSystemOptions, updateRelayOptions, updateProbeStatus,
+		updateServiceMainPID, updateServiceRestartNoWait, updateServiceRestartPossible,
 		updateNotifySignals, updateStopSignals,
 	}
 	updateExecutable = func() (string, error) { return target, nil }
@@ -62,6 +69,25 @@ func newUpdateTestEnvAt(t *testing.T, dir string) *updateTestEnv {
 	updateGOARCH = "amd64"
 	updateSystemOptions = func() (service.Options, error) {
 		return service.Options{Level: service.LevelSystem, GOOS: "linux", Root: env.systemRoot}, nil
+	}
+	updateRelayOptions = func(level service.Level) (service.Options, error) {
+		return service.Options{
+			Kind:          service.KindRelay,
+			Level:         level,
+			GOOS:          "linux",
+			EUID:          1000,
+			UID:           1000,
+			Root:          env.systemRoot,
+			XDGConfigHome: "/config",
+			Relay: service.RelayHooks{
+				Paths: func(int) service.RelayPaths {
+					return service.RelayPaths{StatusFile: "/run/peers/relay-status.json"}
+				},
+				ReadStatus: func(string) (service.RelayStatus, error) {
+					return service.RelayStatus{PID: os.Getpid(), Version: "v0.2.0"}, nil
+				},
+			},
+		}, nil
 	}
 	updateProbeStatus = func(string) (termcmd.StatusReport, error) {
 		return termcmd.StatusReport{}, errors.New("no Broker answered")
@@ -77,7 +103,11 @@ func newUpdateTestEnvAt(t *testing.T, dir string) *updateTestEnv {
 		updateGOOS = previous.goos
 		updateGOARCH = previous.goarch
 		updateSystemOptions = previous.systemOpts
+		updateRelayOptions = previous.relayOpts
 		updateProbeStatus = previous.probeStatus
+		updateServiceMainPID = previous.mainPID
+		updateServiceRestartNoWait = previous.restartNoWait
+		updateServiceRestartPossible = previous.restartPossible
 		updateNotifySignals = previous.notify
 		updateStopSignals = previous.stop
 	})
@@ -119,6 +149,34 @@ func resolvedPath(t *testing.T, path string) string {
 		t.Fatalf("resolving %s: %v", path, err)
 	}
 	return resolved
+}
+
+// setRelaySystemDefinition writes the system-level relay definition under the
+// environment's filesystem root, naming binary as the program it starts.
+func setRelaySystemDefinition(t *testing.T, env *updateTestEnv, binary string) {
+	t.Helper()
+	dir := filepath.Join(env.systemRoot, "etc", "systemd", "system")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "[Unit]\nDescription=peers relay\n\n[Service]\nExecStart=" + binary + " service run --relay\n"
+	if err := os.WriteFile(filepath.Join(dir, service.RelayUnitName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setRelayUserDefinition writes the user-level relay definition under the
+// environment's filesystem root at the test options' XDG_CONFIG_HOME.
+func setRelayUserDefinition(t *testing.T, env *updateTestEnv, binary string) {
+	t.Helper()
+	dir := filepath.Join(env.systemRoot, "config", "systemd", "user")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "[Unit]\nDescription=peers relay\n\n[Service]\nExecStart=" + binary + " service run --relay\n"
+	if err := os.WriteFile(filepath.Join(dir, service.RelayUnitName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestUpdateBuildsTheRunOptions checks that the command hands the procedure an
@@ -170,13 +228,14 @@ func TestUpdateBuildsTheRunOptions(t *testing.T) {
 			if got.Signals == nil {
 				t.Error("Signals is nil")
 			}
-			if len(got.Services) != 1 || got.Services[0].Kind != "Broker" {
-				t.Fatalf("Services = %+v, want the Broker entry only", got.Services)
+			if len(got.Services) != 2 || got.Services[0].Kind != "Broker" || got.Services[1].Kind != "relay" {
+				t.Fatalf("Services = %+v, want the Broker entry then the relay entry", got.Services)
 			}
-			broker := got.Services[0]
-			if broker.Installed == nil || broker.Binary == nil || broker.MainPID == nil ||
-				broker.Restart == nil || broker.Probe == nil || broker.RestartPossible == nil {
-				t.Errorf("Broker service operations are incomplete: %+v", broker)
+			for _, entry := range got.Services {
+				if entry.Installed == nil || entry.Binary == nil || entry.MainPID == nil ||
+					entry.Restart == nil || entry.Probe == nil || entry.RestartPossible == nil {
+					t.Errorf("%s service operations are incomplete: %+v", entry.Kind, entry)
+				}
 			}
 			if got.SystemBinaries == nil || got.SaveDefinitions == nil {
 				t.Error("SystemBinaries or SaveDefinitions is nil")
@@ -188,6 +247,135 @@ func TestUpdateBuildsTheRunOptions(t *testing.T) {
 				t.Error("DefinitionsLoaded is not nil off Linux")
 			}
 		})
+	}
+}
+
+// TestUpdateBuildsTheRelayServiceOperations checks that the relay entry acts on
+// a relay Options at the caller's level and on the relay unit, that its probe
+// converts the relay status record, and that the definition is read from the
+// level's slot.
+func TestUpdateBuildsTheRelayServiceOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		euid  int
+		level service.Level
+		set   func(*testing.T, *updateTestEnv, string)
+	}{
+		{"user", 1000, service.LevelUser, setRelayUserDefinition},
+		{"system", 0, service.LevelSystem, setRelaySystemDefinition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newUpdateTestEnv(t)
+			a, _, stderr, stub := newDispatchApp("v0.1.1")
+			stub.euid = func() int { return tc.euid }
+			a.deps = stub.deps()
+			tc.set(t, env, env.target)
+
+			var calls []service.Options
+			updateServiceMainPID = func(opts service.Options) (int, bool) {
+				calls = append(calls, opts)
+				return 4242, true
+			}
+			updateServiceRestartNoWait = func(opts service.Options) (service.Result, error) {
+				calls = append(calls, opts)
+				return service.Result{}, nil
+			}
+			updateServiceRestartPossible = func(opts service.Options) error {
+				calls = append(calls, opts)
+				return nil
+			}
+
+			if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+				t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+			}
+			if got := stub.runCalls[0].Level; got != tc.level {
+				t.Fatalf("Level = %v, want %v", got, tc.level)
+			}
+			relay := stub.runCalls[0].Services[1]
+
+			installed, err := relay.Installed()
+			if err != nil || !installed {
+				t.Fatalf("Installed() = %v, %v, want true", installed, err)
+			}
+			binary, ok, err := relay.Binary()
+			if err != nil || !ok || binary != env.target {
+				t.Fatalf("Binary() = %q, %v, %v, want %q", binary, ok, err, env.target)
+			}
+
+			report, err := relay.Probe(context.Background())
+			if err != nil {
+				t.Fatalf("Probe: %v", err)
+			}
+			if report != (update.Report{PID: os.Getpid(), Version: "0.2.0"}) {
+				t.Errorf("Probe = %+v, want the record's live pid and version 0.2.0", report)
+			}
+
+			pid, running := relay.MainPID()
+			if pid != 4242 || !running {
+				t.Errorf("MainPID() = %d, %v, want 4242, true", pid, running)
+			}
+			if err := relay.Restart(); err != nil {
+				t.Errorf("Restart: %v", err)
+			}
+			if err := relay.RestartPossible(); err != nil {
+				t.Errorf("RestartPossible: %v", err)
+			}
+			if len(calls) != 3 {
+				t.Fatalf("service operations called %d times, want 3", len(calls))
+			}
+			for _, opts := range calls {
+				if opts.Kind != service.KindRelay {
+					t.Errorf("operation acts on the %v kind, want the relay kind", opts.Kind)
+				}
+				if opts.Level != tc.level {
+					t.Errorf("operation acts at the %v level, want %v", opts.Level, tc.level)
+				}
+				if name := service.DefinitionName(opts); name != service.RelayUnitName {
+					t.Errorf("operation acts on %q, want %q", name, service.RelayUnitName)
+				}
+			}
+		})
+	}
+}
+
+// TestUpdateRefusesARelayThisSessionCannotRestart checks that the relay entry's
+// RestartPossible refusal names the user-level relay service and stops the
+// update before the release lookup.
+func TestUpdateRefusesARelayThisSessionCannotRestart(t *testing.T) {
+	env := newUpdateTestEnv(t)
+	setRelayUserDefinition(t, env, env.target)
+
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+	}))
+	t.Cleanup(srv.Close)
+
+	a, _, _, stub := newDispatchApp("v0.1.1")
+	stub.updateAPIBase = func() string { return srv.URL }
+	stub.updateRun = update.Run
+	a.deps = stub.deps()
+	updateNewClient = func() *http.Client { return srv.Client() }
+	updateServiceMainPID = func(opts service.Options) (int, bool) {
+		if opts.Kind == service.KindRelay {
+			return os.Getpid(), true
+		}
+		return 0, false
+	}
+	updateServiceRestartPossible = func(opts service.Options) error {
+		if opts.Kind == service.KindRelay {
+			return errors.New(`the session is "Background", not a graphical login session`)
+		}
+		return nil
+	}
+
+	err := a.updateCmd(context.Background(), true)
+	want := `the user-level relay service cannot be restarted from this session: the session is "Background", not a graphical login session`
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("updateCmd error = %v, want it to start with %q", err, want)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("release server received %d requests, want 0", got)
 	}
 }
 
@@ -383,6 +571,19 @@ func TestSystemServiceBinaries(t *testing.T) {
 		}
 	})
 
+	t.Run("relay definition", func(t *testing.T) {
+		env := newUpdateTestEnv(t)
+		setRelaySystemDefinition(t, env, env.target)
+		updateEvalSymlinks = filepath.EvalSymlinks
+		got, err := systemServiceBinaries()
+		if err != nil {
+			t.Fatalf("systemServiceBinaries: %v", err)
+		}
+		if len(got) != 1 || got[0] != env.target {
+			t.Fatalf("binaries = %q, want [%q]", got, env.target)
+		}
+	})
+
 	t.Run("no definition", func(t *testing.T) {
 		newUpdateTestEnv(t)
 		got, err := systemServiceBinaries()
@@ -538,8 +739,8 @@ func TestUpdateServicesRunCommandsInTheirOwnProcessGroup(t *testing.T) {
 
 	a, _, stderr, stub := newDispatchApp("v0.1.1")
 	stub.updateRun = func(_ context.Context, o update.RunOptions) (update.Outcome, error) {
-		if len(o.Services) != 1 {
-			t.Fatalf("Services = %d entries, want the Broker entry", len(o.Services))
+		if len(o.Services) != 2 {
+			t.Fatalf("Services = %d entries, want the Broker entry then the relay entry", len(o.Services))
 		}
 		_, _ = o.Services[0].MainPID()
 		return update.Outcome{}, nil

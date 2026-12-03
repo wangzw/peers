@@ -939,3 +939,391 @@ func TestRunSignalDuringLookupReportsTheSignal(t *testing.T) {
 	h.assertOriginalTarget()
 	h.assertNoLeftovers()
 }
+
+// newRelayService returns a fake relay entry for h that is installed and running
+// and whose definition starts the harness's target at version.
+func newRelayService(h *runHarness, version string) *fakeService {
+	return &fakeService{
+		kind:      "relay",
+		installed: true,
+		binary:    h.target,
+		binaryOK:  true,
+		running:   true,
+		pid:       200,
+		version:   version,
+	}
+}
+
+// TestRunRestartsTheRelayAfterTheBroker checks that a running relay restarts
+// after the Broker, with no wait between the restarts, and that both report the
+// new version from their main processes.
+func TestRunRestartsTheRelayAfterTheBroker(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+
+	var order []string
+	h.svc.restartFn = func() error {
+		order = append(order, "Broker")
+		h.svc.pid, h.svc.version, h.svc.running = 300, runNewVersion, true
+		return nil
+	}
+	relay.restartFn = func() error {
+		order = append(order, "relay")
+		relay.pid, relay.version, relay.running = 400, runNewVersion, true
+		return nil
+	}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if got := strings.Join(order, ","); got != "Broker,relay" {
+		t.Errorf("restart order = %q, want Broker then relay", got)
+	}
+	want := "peers 0.1.0 is installed at the user level; 0.2.0 is available.\n" +
+		"Release: " + h.server.URL + "/releases/v0.2.0\n" +
+		"Installed peers 0.2.0 at " + h.target + ".\n" +
+		"Restarted the user-level Broker service; it runs peers 0.2.0.\n" +
+		"Restarted the user-level relay service; it runs peers 0.2.0.\n" +
+		"Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.\n"
+	if got := h.stdout.String(); got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	h.assertReplacedTarget()
+	h.assertNoLeftovers()
+}
+
+// TestRunSystemLevelRestartsTheRelay checks the system-level relay line.
+func TestRunSystemLevelRestartsTheRelay(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.level = service.LevelSystem
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	h.svc.after = []fakeRestart{{pid: 300, version: runNewVersion, running: true}}
+	relay.after = []fakeRestart{{pid: 400, version: runNewVersion, running: true}}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	for _, want := range []string{
+		"Restarted the system-level Broker service; it runs peers 0.2.0.\n",
+		"Restarted the system-level relay service; it runs peers 0.2.0.\n",
+	} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("stdout = %q, want it to contain %q", h.stdout.String(), want)
+		}
+	}
+}
+
+// TestRunUpToDateSystemLevelNamesTheRelayWithSudo checks that the up-to-date
+// relay restart line carries sudo for a system-level relay and --relay.
+func TestRunUpToDateSystemLevelNamesTheRelayWithSudo(t *testing.T) {
+	h := newRunHarness(t, runOldVersion, "")
+	h.level = service.LevelSystem
+	relay := newRelayService(h, "0.0.8")
+	h.extra = []*fakeService{relay}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	want := "peers 0.1.0 is up to date\n" +
+		"The system-level relay service runs peers 0.0.8; restart it with sudo peers service restart --relay.\n"
+	if got := h.stdout.String(); got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+}
+
+// TestRunRelayAnotherVersionFailsAtOnce checks that a relay that reports
+// another version right after its restart fails the update, and that the
+// rollback restarts both services.
+func TestRunRelayAnotherVersionFailsAtOnce(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	h.svc.after = []fakeRestart{
+		{pid: 300, version: runNewVersion, running: true},
+		{pid: 300, version: runOldVersion, running: true},
+	}
+	relay.after = []fakeRestart{
+		{pid: 400, version: "9.9.9", running: true},
+		{pid: 500, version: runOldVersion, running: true},
+	}
+
+	_, err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil, want an error")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	if lines[0] != "the user-level relay service started peers 9.9.9, not peers 0.2.0" {
+		t.Errorf("first line = %q", lines[0])
+	}
+	wantRollback := "Rolled back to peers 0.1.0: the binary and the service definitions were restored; the user-level Broker service and the user-level relay service run peers 0.1.0 again."
+	if lines[len(lines)-1] != wantRollback {
+		t.Errorf("last line = %q, want %q", lines[len(lines)-1], wantRollback)
+	}
+	if h.svc.restarted != 2 {
+		t.Errorf("the Broker was restarted %d times, want 2", h.svc.restarted)
+	}
+	if relay.restarted != 2 {
+		t.Errorf("the relay was restarted %d times, want 2", relay.restarted)
+	}
+	h.assertOriginalTarget()
+}
+
+// TestRunRelayExitAfterRestartFails checks that a relay which exits after its
+// restart fails the update.
+func TestRunRelayExitAfterRestartFails(t *testing.T) {
+	fastTick(t)
+	h := newRunHarness(t, runNewVersion, "")
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	h.svc.after = []fakeRestart{
+		{pid: 300, version: runNewVersion, running: true},
+		{pid: 300, version: runOldVersion, running: true},
+	}
+	relayRestarts, newPolls := 0, 0
+	relay.restartFn = func() error { relayRestarts++; return nil }
+	relay.mainPIDFn = func() (int, bool) {
+		switch relayRestarts {
+		case 0:
+			return 200, true
+		case 1:
+			newPolls++
+			if newPolls == 1 {
+				return 400, true
+			}
+			return 400, false
+		default:
+			return 500, true
+		}
+	}
+	relay.probeFn = func(context.Context) (Report, error) {
+		switch relayRestarts {
+		case 0:
+			return Report{PID: 200, Version: runOldVersion}, nil
+		case 1:
+			return Report{}, errors.New("not ready")
+		default:
+			return Report{PID: 500, Version: runOldVersion}, nil
+		}
+	}
+
+	_, err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil, want an error")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	if lines[0] != "the user-level relay service is not running after its restart" {
+		t.Errorf("first line = %q", lines[0])
+	}
+	if !strings.Contains(err.Error(), "Rolled back to peers 0.1.0") {
+		t.Errorf("error = %q, want the rollback line", err)
+	}
+	h.assertOriginalTarget()
+}
+
+// TestRunRelayWaitRequiresItsMainProcess checks that the wait accepts only the
+// restarted relay's main process and names the relay when the deadline passes.
+func TestRunRelayWaitRequiresItsMainProcess(t *testing.T) {
+	fastTick(t)
+	h := newRunHarness(t, runNewVersion, "")
+	h.wait = 50 * time.Millisecond
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	h.svc.after = []fakeRestart{
+		{pid: 300, version: runNewVersion, running: true},
+		{pid: 300, version: runOldVersion, running: true},
+	}
+	relayRestarts := 0
+	relay.restartFn = func() error { relayRestarts++; return nil }
+	relay.mainPIDFn = func() (int, bool) {
+		if relayRestarts == 0 {
+			return 200, true
+		}
+		if relayRestarts == 1 {
+			return 400, true
+		}
+		return 500, true
+	}
+	relay.probeFn = func(context.Context) (Report, error) {
+		switch relayRestarts {
+		case 0:
+			return Report{PID: 200, Version: runOldVersion}, nil
+		case 1:
+			return Report{PID: 999, Version: runNewVersion}, nil
+		default:
+			return Report{PID: 500, Version: runOldVersion}, nil
+		}
+	}
+
+	_, err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil, want the wait to reject the other process's report")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	if lines[0] != "the user-level relay service did not report peers 0.2.0 within 1 second" {
+		t.Errorf("first line = %q", lines[0])
+	}
+	if !strings.Contains(err.Error(), "Rolled back to peers 0.1.0") {
+		t.Errorf("error = %q, want the rollback line", err)
+	}
+	h.assertOriginalTarget()
+}
+
+// TestRunBrokerRestartFailureLeavesTheRelayUntouched checks that a failure
+// before the relay's restart was issued does not restart the relay.
+func TestRunBrokerRestartFailureLeavesTheRelayUntouched(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	h.svc.restartErrs = []error{errors.New("systemctl restart peers.service failed")}
+	h.svc.after = []fakeRestart{{pid: 300, version: runOldVersion, running: true}}
+
+	_, err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil, want an error")
+	}
+	if !strings.HasPrefix(err.Error(), "restarting the user-level Broker service failed:") {
+		t.Errorf("error = %q, want the Broker's restart failure first", err)
+	}
+	if relay.restarted != 0 {
+		t.Errorf("the relay was restarted %d times, want 0", relay.restarted)
+	}
+}
+
+// TestRunRelayRollbackFailureListsItNotRunning checks that a failed rollback
+// reports the relay among the services that are not running and repeats no
+// step.
+func TestRunRelayRollbackFailureListsItNotRunning(t *testing.T) {
+	fastTick(t)
+	h := newRunHarness(t, runNewVersion, "")
+	h.wait = 50 * time.Millisecond
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	h.svc.after = []fakeRestart{
+		{pid: 300, version: runNewVersion, running: true},
+		{pid: 300, version: runOldVersion, running: true},
+	}
+	relayRestarts := 0
+	relay.restartFn = func() error { relayRestarts++; return nil }
+	relay.mainPIDFn = func() (int, bool) {
+		switch relayRestarts {
+		case 0:
+			return 200, true
+		case 1:
+			return 400, true
+		default:
+			return 0, false
+		}
+	}
+	relay.probeFn = func(context.Context) (Report, error) {
+		switch relayRestarts {
+		case 0:
+			return Report{PID: 200, Version: runOldVersion}, nil
+		case 1:
+			return Report{PID: 400, Version: "9.9.9"}, nil
+		default:
+			return Report{}, errors.New("not running")
+		}
+	}
+
+	_, err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "Not running: the user-level relay service.") {
+		t.Errorf("error = %q, want the relay in the not-running line", err)
+	}
+	if relayRestarts != 2 {
+		t.Errorf("the relay was restarted %d times, want 2 (the update's and the rollback's)", relayRestarts)
+	}
+	h.assertOriginalTarget()
+}
+
+// TestRunStoppedRelayIsNotRestarted checks that a stopped relay stays stopped
+// and gets its line.
+func TestRunStoppedRelayIsNotRestarted(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	relay := newRelayService(h, "")
+	relay.running, relay.pid = false, 0
+	h.extra = []*fakeService{relay}
+	h.svc.after = []fakeRestart{{pid: 300, version: runNewVersion, running: true}}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if relay.restarted != 0 {
+		t.Errorf("the stopped relay was restarted %d times, want 0", relay.restarted)
+	}
+	want := "The user-level relay service is not running and was not started; it runs peers 0.2.0 when next started.\n"
+	if !strings.Contains(h.stdout.String(), want) {
+		t.Errorf("stdout = %q, want it to contain %q", h.stdout.String(), want)
+	}
+}
+
+// TestRunRelayRunningWithStoppedBrokerRestartsItAlone checks that a running
+// relay restarts alone, with no session line, when the Broker is stopped.
+func TestRunRelayRunningWithStoppedBrokerRestartsItAlone(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.running, h.svc.pid = false, 0
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	relay.after = []fakeRestart{{pid: 400, version: runNewVersion, running: true}}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if h.svc.restarted != 0 {
+		t.Errorf("the stopped Broker was restarted %d times, want 0", h.svc.restarted)
+	}
+	if relay.restarted != 1 {
+		t.Errorf("the relay was restarted %d times, want 1", relay.restarted)
+	}
+	out := h.stdout.String()
+	if !strings.Contains(out, "Restarted the user-level relay service; it runs peers 0.2.0.\n") {
+		t.Errorf("stdout = %q, want the relay restart line", out)
+	}
+	if strings.Contains(out, "Restarted the user-level Broker service") {
+		t.Errorf("stdout = %q, want no Broker restart line", out)
+	}
+	if strings.Contains(out, "Sessions that are already open") {
+		t.Errorf("stdout = %q, want no session line", out)
+	}
+}
+
+// TestRunRefusesRelayDefinitionStartingAnotherBinary checks that a relay
+// definition naming another binary is refused before any request.
+func TestRunRefusesRelayDefinitionStartingAnotherBinary(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	relay := newRelayService(h, runOldVersion)
+	relay.binary = "/opt/old/peers"
+	h.extra = []*fakeService{relay}
+
+	_, err := h.run()
+	want := fmt.Sprintf("the user-level relay service starts /opt/old/peers, not %s; run /opt/old/peers update", h.target)
+	if err == nil || err.Error() != want {
+		t.Fatalf("Run() error = %v, want %q", err, want)
+	}
+	if got := h.server.requests.Load(); got != 0 {
+		t.Errorf("release server received %d requests, want 0", got)
+	}
+}
+
+// TestRunStagingFailureTouchesNoRelayOperation checks that a staging failure
+// restarts no relay.
+func TestRunStagingFailureTouchesNoRelayOperation(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	relay := newRelayService(h, runOldVersion)
+	h.extra = []*fakeService{relay}
+	h.server = newRunServer(t, runNewVersion, releaseArchive(t, runNewVersion),
+		checksumsFor([]byte("another archive"), testArchiveName(runNewVersion)))
+
+	_, err := h.run()
+	if err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("Run() error = %v, want a checksum failure", err)
+	}
+	if relay.restarted != 0 {
+		t.Errorf("the relay was restarted %d times, want 0", relay.restarted)
+	}
+	h.assertOriginalTarget()
+}

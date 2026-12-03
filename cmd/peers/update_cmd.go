@@ -29,14 +29,18 @@ var _ update.SavedDefinitions = service.Saved{}
 // These are test seams for the parts of the update command that reach the
 // operating system.
 var (
-	updateExecutable    = os.Executable
-	updateEvalSymlinks  = filepath.EvalSymlinks
-	updateNewClient     = func() *http.Client { return &http.Client{Transport: http.DefaultTransport} }
-	updateGOOS          = runtime.GOOS
-	updateGOARCH        = runtime.GOARCH
-	updateSystemOptions = func() (service.Options, error) { return service.DefaultOptions(service.LevelSystem) }
-	updateProbeStatus   = termcmd.ProbeStatusNoHello
-	updateNotifySignals = func(c chan<- os.Signal, sigs ...os.Signal) {
+	updateExecutable             = os.Executable
+	updateEvalSymlinks           = filepath.EvalSymlinks
+	updateNewClient              = func() *http.Client { return &http.Client{Transport: http.DefaultTransport} }
+	updateGOOS                   = runtime.GOOS
+	updateGOARCH                 = runtime.GOARCH
+	updateSystemOptions          = func() (service.Options, error) { return service.DefaultOptions(service.LevelSystem) }
+	updateRelayOptions           = relayServiceOptions
+	updateProbeStatus            = termcmd.ProbeStatusNoHello
+	updateServiceMainPID         = service.MainPID
+	updateServiceRestartNoWait   = service.RestartNoWait
+	updateServiceRestartPossible = service.RestartPossible
+	updateNotifySignals          = func(c chan<- os.Signal, sigs ...os.Signal) {
 		signal.Notify(c, sigs...)
 	}
 	updateStopSignals = signal.Stop
@@ -74,6 +78,11 @@ func (a *app) updateCmd(ctx context.Context, yes bool) error {
 	// belong to a process group of their own, so an interrupt or hangup from
 	// the terminal reaches only peers update.
 	opts.Run = runInOwnProcessGroup
+	relayOpts, err := updateRelayOptions(level)
+	if err != nil {
+		return err
+	}
+	relayOpts.Run = runInOwnProcessGroup
 
 	signals := make(chan os.Signal, 1)
 	updateNotifySignals(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -93,7 +102,7 @@ func (a *app) updateCmd(ctx context.Context, yes bool) error {
 		GOOS:           updateGOOS,
 		GOARCH:         updateGOARCH,
 		Signals:        signals,
-		Services:       []update.ServiceOps{brokerServiceOps(opts)},
+		Services:       []update.ServiceOps{brokerServiceOps(opts), relayServiceOps(relayOpts)},
 		SystemBinaries: systemServiceBinaries,
 		SaveDefinitions: func() (update.SavedDefinitions, error) {
 			saved, err := service.SaveDefinitions(opts)
@@ -121,13 +130,13 @@ func brokerServiceOps(opts service.Options) update.ServiceOps {
 		Kind:      "Broker",
 		Installed: func() (bool, error) { return service.Installed(opts) },
 		Binary:    func() (string, bool, error) { return service.ServiceBinary(opts) },
-		MainPID:   func() (int, bool) { return service.MainPID(opts) },
+		MainPID:   func() (int, bool) { return updateServiceMainPID(opts) },
 		Restart: func() error {
-			_, err := service.RestartNoWait(opts)
+			_, err := updateServiceRestartNoWait(opts)
 			return err
 		},
 		Probe:           brokerProbe(opts),
-		RestartPossible: func() error { return service.RestartPossible(opts) },
+		RestartPossible: func() error { return updateServiceRestartPossible(opts) },
 	}
 }
 
@@ -154,26 +163,57 @@ func brokerProbe(opts service.Options) func(context.Context) (update.Report, err
 	}
 }
 
-// systemServiceBinaries reports the binary the system-level Broker definition
-// starts, with symbolic links resolved. A definition whose binary cannot be
+// relayServiceOps is the update procedure's handle on the relay service of
+// opts' level; its probe reads the relay status record.
+func relayServiceOps(opts service.Options) update.ServiceOps {
+	return update.ServiceOps{
+		Kind:      "relay",
+		Installed: func() (bool, error) { return service.Installed(opts) },
+		Binary:    func() (string, bool, error) { return service.ServiceBinary(opts) },
+		MainPID:   func() (int, bool) { return updateServiceMainPID(opts) },
+		Restart: func() error {
+			_, err := updateServiceRestartNoWait(opts)
+			return err
+		},
+		RestartPossible: func() error { return updateServiceRestartPossible(opts) },
+		Probe: func(context.Context) (update.Report, error) {
+			report, err := service.ReadRelayReport(opts)
+			if err != nil {
+				return update.Report{}, err
+			}
+			return update.Report{PID: report.PID, Version: report.Version}, nil
+		},
+	}
+}
+
+// systemServiceBinaries reports the binaries the system-level definitions
+// start, with symbolic links resolved. A definition whose binary cannot be
 // resolved starts no file that is running, so it reports none.
 func systemServiceBinaries() ([]string, error) {
-	opts, err := updateSystemOptions()
+	brokerOpts, err := updateSystemOptions()
 	if err != nil {
 		return nil, err
 	}
-	binary, ok, err := service.ServiceBinary(opts)
+	relayOpts, err := updateRelayOptions(service.LevelSystem)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, nil
+	var binaries []string
+	for _, opts := range []service.Options{brokerOpts, relayOpts} {
+		binary, ok, err := service.ServiceBinary(opts)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		resolved, err := updateEvalSymlinks(binary)
+		if err != nil {
+			continue
+		}
+		binaries = append(binaries, resolved)
 	}
-	resolved, err := updateEvalSymlinks(binary)
-	if err != nil {
-		return nil, nil
-	}
-	return []string{resolved}, nil
+	return binaries, nil
 }
 
 // definitionsLoaded returns the Linux loaded check for opts' level, and nil on
