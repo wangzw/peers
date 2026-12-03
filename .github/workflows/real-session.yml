@@ -85,7 +85,7 @@ jobs:
           fi
           "$RUNNER_TEMP/build/rsprobe" env init --root "$R" --claude-bin "$(readlink -f "$HOME/.local/bin/claude")" --peers-bin "$RUNNER_TEMP/build/peers"
           "$R/bin/rsprobe" env check --root "$R"
-          "$R/run" claude mcp add --scope user peer -- "$R/bin/peers" mcp
+          "$R/run" claude mcp add --scope user peer -- "$R/bin/peers" mcp --agent-type claude-code
       - name: Run the probe
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -194,7 +194,7 @@ jobs:
           claude_bin="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$HOME/.local/bin/claude")"
           "$RUNNER_TEMP/build/rsprobe" env init --root "$R" --claude-bin "$claude_bin" --peers-bin "$RUNNER_TEMP/build/peers"
           "$R/bin/rsprobe" env check --root "$R"
-          "$R/run" claude mcp add --scope user peer -- "$R/bin/peers" mcp
+          "$R/run" claude mcp add --scope user peer -- "$R/bin/peers" mcp --agent-type claude-code
       - name: Run the probe
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

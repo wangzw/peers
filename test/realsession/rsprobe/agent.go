@@ -167,7 +167,7 @@ func runAgentRun(ctx context.Context, args []string) error {
 	server.wg.Add(1)
 	go server.acceptInbox()
 
-	cmd := exec.Command(peersBin, "mcp")
+	cmd := exec.Command(peersBin, "mcp", "--agent-type", "claude-code")
 	cmd.Dir = *cwd
 	cmd.Env = agentChildEnv(*socketPath, *configDir)
 	client := mcp.NewClient(&mcp.Implementation{Name: "rsprobe-agent", Version: "0"}, nil)
