@@ -108,8 +108,9 @@ type Error struct {
 	Cause error
 }
 
-// Error returns the reason text, then the relay and the cause. A set Stopped
-// decides the text before Reason.
+// Error returns the reason text, then the relay and the cause. A certificate
+// failure names the kind of failure in a fixed sentence instead of showing the
+// certificate's own text. A set Stopped decides the text before Reason.
 func (e *Error) Error() string {
 	relay := fmt.Sprintf("relay %s (%s)", e.Name, e.Relay)
 

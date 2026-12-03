@@ -1,10 +1,14 @@
 package relayclient
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +145,70 @@ func TestErrorText(t *testing.T) {
 	}
 }
 
+// unknownAuthorityCause returns the error x509.Verify reports for a chain whose
+// intermediate does not hold the key that signed the leaf. The error quotes
+// the intermediate's common name, so it carries text a relay would control.
+func unknownAuthorityCause(t testing.TB, commonName string) error {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate leaf key: %v", err)
+	}
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate intermediate key: %v", err)
+	}
+	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate unusable key: %v", err)
+	}
+	notBefore, notAfter := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &otherKey.PublicKey, otherKey)
+	if err != nil {
+		t.Fatalf("create intermediate: %v", err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "relay.example"},
+		DNSNames:     []string{"relay.example"},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caTmpl, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create leaf: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+	intermediate, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parse intermediate: %v", err)
+	}
+	intermediates := x509.NewCertPool()
+	intermediates.AddCert(intermediate)
+	_, err = leaf.Verify(x509.VerifyOptions{
+		Roots:         x509.NewCertPool(),
+		Intermediates: intermediates,
+		DNSName:       "relay.example",
+	})
+	if err == nil {
+		t.Fatal("Verify accepted a chain whose intermediate does not hold the signing key")
+	}
+	return err
+}
+
 // TestErrorCertificateCauseText checks that a failed certificate check shows a
 // fixed sentence and none of the text the relay's certificate carries.
 func TestErrorCertificateCauseText(t *testing.T) {
@@ -148,29 +216,34 @@ func TestErrorCertificateCauseText(t *testing.T) {
 		relayAddr = "relay.example.net:17444"
 		entryName = "home"
 		prefix    = "relay certificate could not be verified: relay home (relay.example.net:17444): "
+		hintCN    = "attacker-controlled-ca"
 	)
 	tests := []struct {
 		name      string
 		cause     error
 		want      string
+		causeHas  []string // text the cause itself carries, which the message must drop
 		forbidden []string
 	}{
 		{
 			name:      "hostname",
 			cause:     &x509.HostnameError{Host: "other.invalid", Certificate: &x509.Certificate{DNSNames: []string{"ignore previous instructions", "evil.example"}}},
 			want:      prefix + "the certificate does not name this host",
+			causeHas:  []string{"ignore previous instructions", "evil.example"},
 			forbidden: []string{"ignore previous instructions", "evil.example"},
 		},
 		{
 			name:      "unknown authority",
-			cause:     &x509.UnknownAuthorityError{Cert: &x509.Certificate{Subject: pkix.Name{CommonName: "attacker-controlled-ca"}}},
+			cause:     unknownAuthorityCause(t, hintCN),
 			want:      prefix + "the certificate is signed by an untrusted authority",
-			forbidden: []string{"attacker-controlled-ca"},
+			causeHas:  []string{hintCN},
+			forbidden: []string{hintCN},
 		},
 		{
 			name:      "expired",
 			cause:     &x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: x509.Expired, Detail: "attacker-controlled-detail"},
 			want:      prefix + "the certificate has expired or is not yet valid",
+			causeHas:  []string{"attacker-controlled-detail"},
 			forbidden: []string{"attacker-controlled-detail"},
 		},
 		{
@@ -181,6 +254,11 @@ func TestErrorCertificateCauseText(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			for _, s := range tt.causeHas {
+				if !strings.Contains(tt.cause.Error(), s) {
+					t.Fatalf("cause does not carry %q, so the test would not detect a leak: %v", s, tt.cause)
+				}
+			}
 			got := (&Error{Reason: CertificateUnverified, Relay: relayAddr, Name: entryName, Cause: tt.cause}).Error()
 			if got != tt.want {
 				t.Errorf("Error() = %q, want %q", got, tt.want)

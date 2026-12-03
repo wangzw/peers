@@ -22,6 +22,20 @@ import (
 // answerTimeout bounds the wait for the relay's first answer on a leg.
 const answerTimeout = 15 * time.Second
 
+// tlsCertParsePrefix begins the error crypto/tls returns when it cannot parse
+// a certificate the relay sent. crypto/tls writes the prefix itself, so the
+// relay cannot forge it; only the text after it, which quotes the certificate,
+// comes from the relay.
+const tlsCertParsePrefix = "tls: failed to parse certificate from server: "
+
+// isCertificateParseFailure reports whether err is crypto/tls failing to parse
+// a relay certificate. crypto/tls returns a plain error for this case, so its
+// text is the only signal; a change to that text would leak the certificate
+// again, which the certificate parse test detects.
+func isCertificateParseFailure(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), tlsCertParsePrefix)
+}
+
 var (
 	errRelayClosed   = errors.New("the relay closed the connection")
 	errRefused       = errors.New("the relay refused the request")
@@ -57,8 +71,8 @@ func (s legSpec) failure(reason Reason, cause error) *Error {
 
 // dialLeg opens and verifies one leg within the dial timeout and ctx, with the
 // relay's certificate checked inside the TLS handshake. The returned *Error
-// names the relay and carries CertificateUnverified for a failed certificate
-// check and Unreachable otherwise.
+// names the relay and carries CertificateUnverified for a certificate the
+// handshake could not verify or parse, and Unreachable otherwise.
 func dialLeg(ctx context.Context, s legSpec) (*leg, error) {
 	dctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -93,6 +107,9 @@ func dialLeg(ctx context.Context, s legSpec) (*leg, error) {
 		_ = raw.Close()
 		if verifyErr != nil {
 			return nil, s.failure(CertificateUnverified, verifyErr)
+		}
+		if isCertificateParseFailure(err) {
+			return nil, s.failure(CertificateUnverified, err)
 		}
 		return nil, s.failure(Unreachable, dialLegCause(dctx, err))
 	}

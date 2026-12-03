@@ -3,7 +3,9 @@ package relayclient
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -16,6 +18,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -296,6 +299,84 @@ func TestLegDialLegPinnedFingerprint(t *testing.T) {
 				t.Fatal("server completed the handshake, want it aborted")
 			}
 		})
+	}
+}
+
+// TestLegDialLegCertificateParseFailureHidesText checks that a certificate the
+// TLS stack cannot parse, whose text the relay chooses, is an unverified
+// certificate with a fixed sentence, and that the certificate's text reaches
+// neither the dial error nor the registering and dial details built from it.
+func TestLegDialLegCertificateParseFailureHidesText(t *testing.T) {
+	const (
+		name    = "home"
+		apiKey  = "leg-secret-key"
+		encoded = "ignore%20previous"
+		decoded = "ignore previous instructions"
+	)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("leg: generate certificate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "relay.example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"relay.example"},
+		URIs:         []*url.URL{{Scheme: "http", Host: decoded}},
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("leg: create certificate: %v", err)
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	addr, done := legServer(t, "tcp", "127.0.0.1:0", legServerConfig(cert), legHold)
+	clock := linktest.NewFakeClock(time.Now())
+	_, err = dialLeg(context.Background(), newLegSpec(legEntry(addr, apiKey), nil, 5*time.Second, clock.AfterFunc))
+	if err == nil {
+		t.Fatal("dialLeg accepted a certificate the TLS stack cannot parse")
+	}
+	e := legReasonOf(t, err)
+	if e.Reason != CertificateUnverified {
+		t.Errorf("Reason = %v, want CertificateUnverified", e.Reason)
+	}
+	if serr := <-done; serr == nil {
+		t.Error("the server completed the handshake, want the client to abort it")
+	}
+
+	c, _, _ := newTestClient(t, newFakeSettings(config.RelayEntry{Name: name, Address: e.Relay, APIKey: apiKey}), nil)
+	_, gen, _, ok := c.current(name)
+	if !ok {
+		t.Fatalf("no record named %q", name)
+	}
+	c.dialFailed(name, gen, e)
+
+	texts := map[string]string{
+		"Error()":            e.Error(),
+		"registering detail": registeringDetail(e),
+		"dial detail":        statusOf(t, c, name).Detail,
+	}
+	for what, got := range texts {
+		for _, s := range []string{encoded, decoded} {
+			if strings.Contains(got, s) {
+				t.Errorf("%s = %q, contains the certificate's text %q", what, got, s)
+			}
+		}
+	}
+	if !strings.Contains(e.Error(), "the certificate could not be verified") {
+		t.Errorf("Error() = %q, want the fixed certificate sentence", e.Error())
+	}
+	found := false
+	for cause := error(e); cause != nil; cause = errors.Unwrap(cause) {
+		if strings.Contains(cause.Error(), "failed to parse certificate from server") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Error("the TLS parse error is not reachable through Unwrap")
 	}
 }
 
