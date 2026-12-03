@@ -680,8 +680,8 @@ A Broker's advertised address list MUST contain a [relay address](../../glossary
 When the user replaces a relay API key in the configuration file, the Broker MUST write one audit record that this key changed, containing neither its old nor its new value.
 
 - **Acceptance**: While the Broker runs, replace a relay API key in the configuration file: the audit log gains one record that this option changed, and the record contains neither the old nor the new key value.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools/RelayAPIKeyReplacementIsAudited`
 
 ### REQ-broker-config-079
 
@@ -728,8 +728,8 @@ The install script MUST register the MCP server in Claude Code with `--agent-typ
 A Broker MUST treat a relay entry without a relay API key as invalid configuration: it refuses to start with such an entry and points out the relay option, and does not adopt such an entry when the configuration changes during operation.
 
 - **Acceptance**: Configure a relay entry without a relay API key, then start the Broker: startup fails and the error points out the relay option, as for any invalid value (`REQ-broker-config-056`). While a Broker runs with a valid relay list, remove the relay API key of one entry in the configuration file: the Broker does not adopt the change (`REQ-broker-config-017`), and reading configuration still gives the original relay list.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools/RelayEntryWithoutKey`
 
 ### REQ-broker-config-087
 
@@ -800,8 +800,8 @@ A direct probe interval of 0 MUST turn the direct probe of a relayed link off.
 Reading configuration, through a tool or in the terminal, MUST state of each relay API key only whether it is set.
 
 - **Acceptance**: Set a relay API key in the configuration file and read configuration through `get_config` in a session and through the terminal command that reads configuration: each states that the key is set and does not contain its value.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools/RelayReading`
 
 ### REQ-broker-config-096
 

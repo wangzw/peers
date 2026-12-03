@@ -42,6 +42,13 @@ const (
 	ctStaticKeyThr = "static-key-00003"
 )
 
+// ctRelayKeyOne and ctRelayKeyTwo are relay API key values. No tool result,
+// terminal output, runtime log or audit record may contain either.
+const (
+	ctRelayKeyOne = "relay-api-key-00001"
+	ctRelayKeyTwo = "relay-api-key-00002"
+)
+
 // TestConfigToolAnnotations checks that readOnlyHint is set on exactly the MCP
 // tools with no side effects.
 func TestConfigToolAnnotations(t *testing.T) {
@@ -670,10 +677,491 @@ func TestConfigTools(t *testing.T) {
 			t.Fatalf("pairing.static_key reads %q after the refusals, want (set)", got)
 		}
 	})
+
+	t.Run("RelayReading", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-read"})
+		listen := host.FreeAddr(t)
+		addrAlpha := host.FreeAddr(t)
+		addrBeta := host.FreeAddr(t)
+		fingerprint := strings.Repeat("ab", 32)
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig(
+				"broker:\n  listen: "+listen+"\n",
+				ctRelaysYAML([]ctRelaySpec{
+					{name: "alpha", address: addrAlpha, apiKey: ctRelayKeyOne, fingerprint: fingerprint},
+					{name: "beta", address: addrBeta, apiKey: ctRelayKeyTwo, register: ctBool(false)},
+				}),
+			),
+		})
+		op := ctOperator(t, host)
+		defer op.End(t)
+
+		want := map[string]string{
+			"relays.alpha.address":     addrAlpha,
+			"relays.alpha.api_key":     "(set)",
+			"relays.alpha.fingerprint": fingerprint,
+			"relays.alpha.register":    "true",
+			"relays.beta.address":      addrBeta,
+			"relays.beta.api_key":      "(set)",
+			"relays.beta.fingerprint":  "",
+			"relays.beta.register":     "false",
+		}
+
+		for key, value := range want {
+			r := op.Call(t, "get_config", map[string]any{"key": key})
+			r.MustOK(t)
+			ctMustNotLeakRelayKey(t, "get_config "+key, r.Text+string(r.Structured))
+			out, err := harness.Decode[mcpserver.GetConfigOut](string(r.Structured))
+			if err != nil {
+				t.Fatalf("decoding get_config %s: %v", key, err)
+			}
+			if len(out.Entries) != 1 || out.Entries[0].Value != value {
+				t.Fatalf("get_config %s = %+v, want %q", key, out.Entries, value)
+			}
+		}
+
+		all := op.Call(t, "get_config", map[string]any{})
+		all.MustOK(t)
+		ctMustNotLeakRelayKey(t, "get_config", all.Text+string(all.Structured))
+		allOut, err := harness.Decode[mcpserver.GetConfigOut](string(all.Structured))
+		if err != nil {
+			t.Fatalf("decoding get_config: %v", err)
+		}
+		allValues := make(map[string]string, len(allOut.Entries))
+		for _, entry := range allOut.Entries {
+			allValues[entry.Key] = entry.Value
+		}
+		for key, value := range want {
+			if got := allValues[key]; got != value {
+				t.Fatalf("get_config listed %s = %q, want %q", key, got, value)
+			}
+		}
+
+		for key, value := range want {
+			if got := ctConfigGetValue(t, host, key); got != ctTerminalConfigValue(value) {
+				t.Fatalf("peers config get %s = %q, want %q", key, got, ctTerminalConfigValue(value))
+			}
+		}
+
+		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
+		ctMustNotLeakRelayKey(t, "the audit log", ctAuditLogString(t, host))
+	})
+
+	t.Run("RelayAPIKeyIsFileOnly", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-file-only"})
+		listen := host.FreeAddr(t)
+		addr := host.FreeAddr(t)
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig(
+				"broker:\n  listen: "+listen+"\n",
+				ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
+			),
+		})
+		op := ctOperator(t, host)
+		defer op.End(t)
+
+		before := ctConfigHash(t, host)
+		for _, value := range []string{ctRelayKeyTwo, ctRelayKeyOne, ""} {
+			r := ctSetConfig(t, op, "relays.alpha.api_key", value)
+			r.MustCode(t, "invalid_argument")
+			if !strings.Contains(r.Text, "can only be set in the configuration file") {
+				t.Fatalf("the set_config refusal does not say the key is file only: %s", r.Text)
+			}
+			ctMustNotLeakRelayKey(t, "the set_config refusal", r.Text+string(r.Structured))
+
+			res := host.Exec(t, []string{ctBinary(t), "config", "set", "relays.alpha.api_key", value}, nil)
+			if res.ExitCode == 0 {
+				t.Fatal("peers config set changed a relay API key")
+			}
+			if !strings.Contains(res.Stderr, "can only be set in the configuration file") {
+				t.Fatalf("the peers config set refusal does not say the key is file only: %s", res.Stderr)
+			}
+			ctMustNotLeakRelayKey(t, "the peers config set refusal", res.Stdout+res.Stderr)
+
+			if after := ctConfigHash(t, host); after != before {
+				t.Fatalf("a refused relay API key change rewrote the configuration file")
+			}
+			if got := ctGetConfig(t, host, "relays.alpha.api_key"); got != "(set)" {
+				t.Fatalf("relays.alpha.api_key reads %q after the refusals, want (set)", got)
+			}
+		}
+		if got := ctGetConfig(t, host, "relays.alpha.address"); got != addr {
+			t.Fatalf("relays.alpha.address = %q after the refusals, want %q", got, addr)
+		}
+		if got := ctGetConfig(t, host, "relays.alpha.register"); got != "true" {
+			t.Fatalf("relays.alpha.register = %q after the refusals, want true", got)
+		}
+
+		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
+		ctMustNotLeakRelayKey(t, "the audit log", ctAuditLogString(t, host))
+	})
+
+	t.Run("RelayAPIKeyReplacementIsAudited", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-key-audit"})
+		listen := host.FreeAddr(t)
+		addr := host.FreeAddr(t)
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig(
+				"broker:\n  listen: "+listen+"\n",
+				ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
+			),
+		})
+		if got := ctGetConfig(t, host, "relays.alpha.api_key"); got != "(set)" {
+			t.Fatalf("relays.alpha.api_key reads %q before the replacement, want (set)", got)
+		}
+
+		since := time.Now()
+		host.WriteConfig(t, ctConfig(
+			"broker:\n  listen: "+listen+"\n  alias: key-replaced\n",
+			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyTwo}}),
+		))
+		ctWaitConfigValue(t, host, "broker.alias", "key-replaced", ctReloadBound)
+
+		var records []*localpb.AuditEvent
+		for _, event := range ctAudit(t, host, since, 0) {
+			ctMustNotLeakRelayKey(t, "an audit record",
+				event.GetDetail()+" "+ctRenderValue(event.GetOldValue())+" "+ctRenderValue(event.GetNewValue()))
+			if event.GetEvent() != localpb.AuditEventKind_AUDIT_EVENT_KIND_CONFIG_FILE_CHANGED {
+				continue
+			}
+			if event.GetKey() == "relays.alpha.api_key" {
+				records = append(records, event)
+				continue
+			}
+			if strings.HasPrefix(event.GetKey(), "relays.") {
+				t.Fatalf("the reload audited the relay key %q, want only relays.alpha.api_key", event.GetKey())
+			}
+		}
+		if len(records) != 1 {
+			t.Fatalf("the reload audited the relay API key %d times, want once", len(records))
+		}
+		if records[0].GetOldValue() != nil || records[0].GetNewValue() != nil {
+			t.Fatal("the relay API key audit record carries an old or new value")
+		}
+
+		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
+		ctMustNotLeakRelayKey(t, "the audit log", ctAuditLogString(t, host))
+	})
+
+	t.Run("RelayEntryWithoutKey", func(t *testing.T) {
+		startHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-key-start"})
+		listenStart := startHost.FreeAddr(t)
+		addrStart := startHost.FreeAddr(t)
+		start := startHost.StartBroker(t, harness.BrokerSpec{ConfigYAML: ctConfig(
+			"broker:\n  listen: "+listenStart+"\n",
+			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addrStart}}),
+		)})
+		if start.Running {
+			startHost.StopBroker(t, syscall.SIGTERM)
+			t.Fatal("the Broker started with a relay entry that has no API key")
+		}
+		if start.ExitCode != 5 {
+			t.Fatalf("the Broker exited %d, want 5 (invalid configuration)", start.ExitCode)
+		}
+		if !strings.Contains(start.StderrLast, "relays.alpha.api_key") {
+			t.Fatalf("the startup error does not name relays.alpha.api_key")
+		}
+		ctMustNotLeakRelayKey(t, "the startup error", start.StderrLast)
+		ctMustNotLeakRelayKey(t, "the startup log", string(startHost.BrokerLog(t)))
+
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-key-removed"})
+		listen := host.FreeAddr(t)
+		addr := host.FreeAddr(t)
+		ctStartBroker(t, host, harness.BrokerSpec{ConfigYAML: ctConfig(
+			"broker:\n  listen: "+listen+"\n",
+			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
+		)})
+
+		since := time.Now()
+		host.WriteConfig(t, ctConfig(
+			"broker:\n  listen: "+listen+"\n  alias: key-removed\n",
+			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr}}),
+		))
+		ctWaitConfigValue(t, host, "broker.alias", "key-removed", ctReloadBound)
+
+		if got := ctGetConfig(t, host, "relays.alpha.address"); got != addr {
+			t.Fatalf("the removed relay API key changed the address to %q, want %q", got, addr)
+		}
+		if got := ctGetConfig(t, host, "relays.alpha.api_key"); got != "(set)" {
+			t.Fatalf("relays.alpha.api_key reads %q after the refused reload, want (set)", got)
+		}
+		if got := ctGetConfig(t, host, "relays.alpha.register"); got != "true" {
+			t.Fatalf("relays.alpha.register reads %q after the refused reload, want true", got)
+		}
+		for _, event := range ctAudit(t, host, since, 0) {
+			ctMustNotLeakRelayKey(t, "an audit record",
+				event.GetDetail()+" "+ctRenderValue(event.GetOldValue())+" "+ctRenderValue(event.GetNewValue()))
+			if event.GetEvent() == localpb.AuditEventKind_AUDIT_EVENT_KIND_CONFIG_FILE_CHANGED &&
+				strings.HasPrefix(event.GetKey(), "relays.") {
+				t.Fatalf("the refused relay change was audited as %q", event.GetKey())
+			}
+		}
+
+		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
+		ctMustNotLeakRelayKey(t, "the audit log", ctAuditLogString(t, host))
+	})
+
+	t.Run("RelayRegistrationLimit", func(t *testing.T) {
+		fiveHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-limit-start"})
+		entriesFive := make([]ctRelaySpec, 5)
+		for i := range entriesFive {
+			entriesFive[i] = ctRelaySpec{
+				name:    fmt.Sprintf("r%d", i+1),
+				address: fiveHost.FreeAddr(t),
+				apiKey:  ctRelayKeyOne,
+			}
+		}
+		start := fiveHost.StartBroker(t, harness.BrokerSpec{ConfigYAML: ctConfig(
+			"broker:\n  listen: "+fiveHost.FreeAddr(t)+"\n",
+			ctRelaysYAML(entriesFive),
+		)})
+		if start.Running {
+			fiveHost.StopBroker(t, syscall.SIGTERM)
+			t.Fatal("the Broker started with five relay entries set to register")
+		}
+		if start.ExitCode != 5 {
+			t.Fatalf("the Broker exited %d, want 5 (invalid configuration)", start.ExitCode)
+		}
+		if !strings.Contains(start.StderrLast, "relays") {
+			t.Fatalf("the startup error does not name relays")
+		}
+		ctMustNotLeakRelayKey(t, "the startup error", start.StderrLast)
+
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-limit-run"})
+		listen := host.FreeAddr(t)
+		entries := make([]ctRelaySpec, 5)
+		for i := range entries {
+			entries[i] = ctRelaySpec{
+				name:    fmt.Sprintf("r%d", i+1),
+				address: host.FreeAddr(t),
+				apiKey:  ctRelayKeyOne,
+			}
+		}
+		entries[4].register = ctBool(false)
+		ctStartBroker(t, host, harness.BrokerSpec{ConfigYAML: ctConfig(
+			"broker:\n  listen: "+listen+"\n",
+			ctRelaysYAML(entries),
+		)})
+		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
+			t.Fatalf("relays.r5.register reads %q, want false", got)
+		}
+
+		six := append(append([]ctRelaySpec(nil), entries...), ctRelaySpec{
+			name:    "r6",
+			address: host.FreeAddr(t),
+			apiKey:  ctRelayKeyOne,
+		})
+		six[4].register = nil
+		host.WriteConfig(t, ctConfig(
+			"broker:\n  listen: "+listen+"\n  alias: six-relays\n",
+			ctRelaysYAML(six),
+		))
+		ctWaitConfigValue(t, host, "broker.alias", "six-relays", ctReloadBound)
+		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
+			t.Fatalf("the refused sixth relay changed relays.r5.register to %q, want false", got)
+		}
+		if got := ctGetConfig(t, host, "relays.r1.register"); got != "true" {
+			t.Fatalf("the refused sixth relay changed relays.r1.register to %q, want true", got)
+		}
+		resp, detail := host.Oracle().GetConfig(t, "relays.r6.register")
+		if detail == nil {
+			t.Fatalf("the sixth relay entry was adopted: %+v", resp.GetEntries())
+		}
+		if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+			t.Fatalf("get_config relays.r6.register code = %v, want invalid_argument", detail.GetCode())
+		}
+		if !strings.Contains(detail.GetMessage(), `relay entry "r6" does not exist`) {
+			t.Fatalf("get_config relays.r6.register message does not name the missing entry: %s", detail.GetMessage())
+		}
+
+		op := ctOperator(t, host)
+		defer op.End(t)
+		before := ctConfigHash(t, host)
+		r := ctSetConfig(t, op, "relays.r5.register", "true")
+		r.MustCode(t, "invalid_argument")
+		if !strings.Contains(r.Text, "at most 4") {
+			t.Fatalf("the refusal does not name the limit of 4: %s", r.Text)
+		}
+		ctMustNotLeakRelayKey(t, "the set_config refusal", r.Text+string(r.Structured))
+		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
+			t.Fatalf("the refused register change set relays.r5.register to %q, want false", got)
+		}
+		if after := ctConfigHash(t, host); after != before {
+			t.Fatalf("the refused register change rewrote the configuration file")
+		}
+
+		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
+		ctMustNotLeakRelayKey(t, "the audit log", ctAuditLogString(t, host))
+	})
+
+	t.Run("RelayTerminal", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-terminal"})
+		listen := host.FreeAddr(t)
+		addr := host.FreeAddr(t)
+		ctStartBroker(t, host, harness.BrokerSpec{ConfigYAML: ctConfig(
+			"broker:\n  listen: "+listen+"\n",
+			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
+		)})
+		bin := ctBinary(t)
+
+		res := host.Exec(t, []string{bin, "config", "set", "link.direct_probe_interval", "1m"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers config set link.direct_probe_interval exited %d: %s", res.ExitCode, res.Stderr)
+		}
+		if !strings.Contains(res.Stdout, "link.direct_probe_interval: 5m0s -> 1m0s") {
+			t.Fatalf("peers config set link.direct_probe_interval printed %q", res.Stdout)
+		}
+		ctMustNotLeakRelayKey(t, "peers config set link.direct_probe_interval", res.Stdout+res.Stderr)
+		if got := ctConfigGetValue(t, host, "link.direct_probe_interval"); got != "1m0s" {
+			t.Fatalf("peers config get link.direct_probe_interval = %q, want 1m0s", got)
+		}
+
+		newAddr := host.FreeAddr(t)
+		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.address", newAddr}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers config set relays.alpha.address exited %d: %s", res.ExitCode, res.Stderr)
+		}
+		if !strings.Contains(res.Stdout, "relays.alpha.address: "+addr+" -> "+newAddr) {
+			t.Fatalf("peers config set relays.alpha.address printed %q, want the old and new address", res.Stdout)
+		}
+		if got := ctConfigGetValue(t, host, "relays.alpha.address"); got != newAddr {
+			t.Fatalf("peers config get relays.alpha.address = %q, want %q", got, newAddr)
+		}
+
+		fingerprint := strings.Repeat("cd", 32)
+		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.fingerprint", fingerprint}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers config set relays.alpha.fingerprint exited %d: %s", res.ExitCode, res.Stderr)
+		}
+		if got := ctConfigGetValue(t, host, "relays.alpha.fingerprint"); got != fingerprint {
+			t.Fatalf("peers config get relays.alpha.fingerprint = %q, want the new fingerprint", got)
+		}
+
+		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.register", "false"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers config set relays.alpha.register exited %d: %s", res.ExitCode, res.Stderr)
+		}
+		if !strings.Contains(res.Stdout, "relays.alpha.register: true -> false") {
+			t.Fatalf("peers config set relays.alpha.register printed %q", res.Stdout)
+		}
+		if got := ctConfigGetValue(t, host, "relays.alpha.register"); got != "false" {
+			t.Fatalf("peers config get relays.alpha.register = %q, want false", got)
+		}
+
+		before := ctConfigHash(t, host)
+		res = host.Exec(t, []string{bin, "config", "set", "relays.missing.address", host.FreeAddr(t)}, nil)
+		if res.ExitCode == 0 {
+			t.Fatal("peers config set accepted a missing relay entry")
+		}
+		if !strings.Contains(res.Stderr, `relay entry "missing" does not exist`) {
+			t.Fatalf("the refusal does not say the relay entry is missing: %s", res.Stderr)
+		}
+		if !strings.Contains(res.Stderr, "where their API key is set") {
+			t.Fatalf("the refusal does not name where relay entries are added: %s", res.Stderr)
+		}
+		ctMustNotLeakRelayKey(t, "the missing entry refusal", res.Stdout+res.Stderr)
+		if after := ctConfigHash(t, host); after != before {
+			t.Fatalf("the refused missing entry rewrote the configuration file")
+		}
+
+		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
+		ctMustNotLeakRelayKey(t, "the audit log", ctAuditLogString(t, host))
+	})
 }
 
 func ctConfig(parts ...string) string {
 	return harness.ConfigYAML(append([]string{harness.FastTimers}, parts...)...)
+}
+
+// ctRelaySpec is one entry of a relays section a relay configuration test
+// writes. A nil register leaves the field out, so the entry registers by
+// default.
+type ctRelaySpec struct {
+	name        string
+	address     string
+	apiKey      string
+	fingerprint string
+	register    *bool
+}
+
+// ctRelaysYAML renders a relays section. harness.ConfigYAML re-encodes the
+// mapping it parses, so the file's entry order is the lexicographic order of
+// the names whatever order this renders.
+func ctRelaysYAML(entries []ctRelaySpec) string {
+	var b strings.Builder
+	b.WriteString("relays:\n")
+	for _, entry := range entries {
+		fmt.Fprintf(&b, "  %s:\n    address: %s\n    api_key: %s\n", entry.name, entry.address, entry.apiKey)
+		if entry.fingerprint != "" {
+			fmt.Fprintf(&b, "    fingerprint: %s\n", entry.fingerprint)
+		}
+		if entry.register != nil {
+			fmt.Fprintf(&b, "    register: %t\n", *entry.register)
+		}
+	}
+	return b.String()
+}
+
+func ctBool(v bool) *bool {
+	return &v
+}
+
+// ctTerminalConfigValue renders a configuration value the way peers config
+// get prints it: an empty string as "-" and a set secret as "set".
+func ctTerminalConfigValue(value string) string {
+	switch value {
+	case "":
+		return "-"
+	case "(set)":
+		return "set"
+	case "(not set)":
+		return "unset"
+	default:
+		return value
+	}
+}
+
+// ctConfigGetValue runs peers config get for key and returns the value it
+// prints after "<key> = ".
+func ctConfigGetValue(t *testing.T, n *harness.Node, key string) string {
+	t.Helper()
+	res := n.Exec(t, []string{ctBinary(t), "config", "get", key}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("peers config get %s exited %d", key, res.ExitCode)
+	}
+	ctMustNotLeakRelayKey(t, "peers config get "+key, res.Stdout+res.Stderr)
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if value, ok := strings.CutPrefix(line, key+" = "); ok {
+			return value
+		}
+	}
+	t.Fatalf("peers config get %s printed no line for the key", key)
+	return ""
+}
+
+// ctMustNotLeakRelayKey fails when text contains a relay API key value, and
+// reports only that one leaked.
+func ctMustNotLeakRelayKey(t *testing.T, what, text string) {
+	t.Helper()
+	for _, key := range []string{ctRelayKeyOne, ctRelayKeyTwo} {
+		if strings.Contains(text, key) {
+			t.Fatalf("%s contains a relay API key value", what)
+		}
+	}
+}
+
+// ctAuditLogString returns the account's audit log as text, or "" before the
+// file exists.
+func ctAuditLogString(t *testing.T, n *harness.Node) string {
+	t.Helper()
+	data, err := os.ReadFile(ctcAuditLogPath(n))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ""
+		}
+		t.Fatalf("reading the audit log: %v", err)
+	}
+	return string(data)
 }
 
 func ctBinary(t *testing.T) string {
