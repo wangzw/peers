@@ -52,4 +52,4 @@ Once the sessions on both hosts see each other, say “Send hello to `<address>`
 
 `create_pairing_key`, `connect_broker` and the other management tools, and their terminal forms, need write permission on the Broker's configuration file. Your own user Broker's file belongs to your account; for a system Broker, [the admin group]({{< relref "guides/management-permissions.md" >}}#the-admin-group) covers who holds that permission.
 
-The side that calls `connect_broker` or runs `peers broker connect` is the dialer and re-establishes the link after a network drop; the accepting side does not dial. [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}) covers what to do when a key has expired, the alias is taken or the other side cannot reach the address.
+The side that calls `connect_broker` or runs `peers broker connect` is the dialer and re-establishes the link after a network drop; the accepting side does not dial. [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}) covers what to do when a key has expired, a pairing is refused as too frequent, the two Brokers speak different link protocol versions or the shown address does not work.

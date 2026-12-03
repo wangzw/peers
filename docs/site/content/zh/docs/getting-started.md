@@ -52,4 +52,4 @@ peers 的工具由模型调用，用自然语言提出要求即可；它们不�
 
 `create_pairing_key`、`connect_broker` 等管理工具以及对应的终端命令，要求对 Broker 的配置文件有写权限。你自己的用户级 Broker 的配置文件属于你的账户；系统级 Broker 上，谁拥有这个权限见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)。
 
-调用 `connect_broker` 或运行 `peers broker connect` 的一方是拨号方，网络中断后由它重新建立链路；接受方不主动拨号。密钥过期、别名冲突、地址连不上等情形见[两台主机配对]({{< relref "guides/pair-hosts.md" >}})。
+调用 `connect_broker` 或运行 `peers broker connect` 的一方是拨号方，网络中断后由它重新建立链路；接受方不主动拨号。密钥过期、配对因过于频繁被拒、两台 Broker 的链路协议版本不同、展示的地址连不上等情形见[两台主机配对]({{< relref "guides/pair-hosts.md" >}})。

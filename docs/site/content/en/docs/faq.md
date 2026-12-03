@@ -51,7 +51,7 @@ No. An account runs at most one Broker, and starting another one with a differen
 
 ## What is a Broker's default alias?
 
-Without `broker.alias` set, a system Broker reports the first segment of the hostname, the part before the first `.`. A user Broker reports that segment, a `.` and the account name; on a host named `workstation`, the system Broker is `workstation` and the user Broker of account alice is `workstation.alice`. The alias does not contain the listen port, so changing the port or the advertised addresses leaves it unchanged. Set `broker.alias` in the configuration file to choose the alias yourself. See [Configuration keys]({{< relref "reference/configuration.md" >}}) for the full rule.
+Without `broker.alias` set, a system Broker reports the first segment of the hostname, the part before the first `.`. A user Broker reports that segment, a `.` and the account name; on a host named `workstation`, the system Broker is `workstation` and the user Broker of account alice is `workstation.alice`. The alias does not contain the listen port, so changing the port or the advertised addresses leaves it unchanged. Set `broker.alias` in the configuration file to choose the alias yourself. Aliases need not be unique: two Brokers may report the same alias, and a peer is shown under the alias it reports. See [Configuration keys]({{< relref "reference/configuration.md" >}}) for the full rule.
 
 ## What are the two addresses of an agent, and what is the sender field?
 

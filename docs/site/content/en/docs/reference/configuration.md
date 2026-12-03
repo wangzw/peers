@@ -40,7 +40,7 @@ pairing:
 
 | Key | Type | Default | Meaning | `set_config`, `peers config set` |
 |---|---|---|---|---|
-| `broker.alias` | string | derived | The alias this Broker reports. Derived from the hostname and, for a user Broker, the account when not set. 1 to 24 characters from letters, digits, `.`, `-` and `_`. The default is described below the table. | Yes |
+| `broker.alias` | string | derived | The alias this Broker reports, shown by every Broker in this Broker's display addresses and sender fields; not unique and locating nothing. Derived from the hostname and, for a user Broker, the account when not set. 1 to 24 characters from letters, digits, `.`, `-` and `_`. Any value meeting these rules is accepted, also one a peer reports. The default is described below the table. | Yes |
 | `broker.public` | boolean | `false` | Whether this Broker publishes a broker card and is visible to the whole connected network. | Yes |
 | `broker.listen` | string | `:17443` | The address and port to bind, written `host:port`, `:port` or `[v6]:port`. An empty host means every local address; an empty string means do not listen. | Yes, except under `--listen` |
 | `broker.advertise` | string | empty | Replaces the automatically detected advertised address. Accepted forms are empty, `host`, `host:port` and `:port`. `host` takes the listen port; `:port` takes the addresses of the default-route interfaces and requires listening on every address. A non-empty value requires a listen address. | Yes |
