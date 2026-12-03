@@ -15,7 +15,6 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 )
 
@@ -384,10 +383,8 @@ func TestUnregisterForgetsTargetBuckets(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	fake := fakesession.New(t, fakesession.Options{Name: "leaver"})
-	stream := startRegistration(t, tb, fake)
-	stream.complete(eventTimeout)
-	id := mustAgentID(t, fake.SocketPath())
+	leaver := registerAgentAs(t, tb, nil, "leaver")
+	id := leaver.id
 
 	peer := fakenetPeer(20)
 	for i := 0; i < inboundLimitBurst; i++ {
@@ -399,7 +396,7 @@ func TestUnregisterForgetsTargetBuckets(t *testing.T) {
 		t.Fatal("take after the burst succeeded, want a refusal")
 	}
 
-	stream.cancel()
+	leaver.close()
 	waitForReg(t, "the Agent's inbound buckets to be dropped", func() bool {
 		ok, _ := lim.take(peer, string(id))
 		return ok

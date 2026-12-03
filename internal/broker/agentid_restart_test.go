@@ -2,40 +2,58 @@ package broker
 
 import (
 	"testing"
-
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
-// TestAgentIDStableAcrossRestartReq037 checks that a session registering on the
-// same inbox socket path gets the same agent ID after the Broker restarts, and
-// that the ID is derived from the socket path.
+// TestAgentIDStableAcrossRestartReq037 checks that the same registration
+// statement after a Broker restart gets the same agent ID, in both the plain and
+// the socket form, and that the socket form's ID is derived from the socket path.
 func TestAgentIDStableAcrossRestartReq037(t *testing.T) {
-	first := newTestBroker(t)
-	session := fakesession.New(t, fakesession.Options{Name: "stable"})
+	t.Run("plain form", func(t *testing.T) {
+		first := newTestBroker(t)
+		a := registerAgentAs(t, first, nil, "stable", withStableID("room-7"))
+		id1 := string(a.id)
+		if id1 == "" {
+			t.Fatal("the first Broker returned an empty agent id")
+		}
 
-	firstReg := startRegistration(t, first, session)
-	id1 := firstReg.complete(eventTimeout).GetAgentId()
-	if id1 == "" {
-		t.Fatal("the first Broker returned an empty agent id")
-	}
+		first.b.Stop()
 
-	first.b.Stop()
+		second := newTestBroker(t)
+		b := registerAgentAs(t, second, nil, "stable", withStableID("room-7"))
+		if got := string(b.id); got != id1 {
+			t.Fatalf("agent id after the Broker restart = %q, want %q", got, id1)
+		}
 
-	second := newTestBroker(t)
-	secondReg := startRegistration(t, second, session)
-	id2 := secondReg.complete(eventTimeout).GetAgentId()
+		other := registerAgentAs(t, second, nil, "other", withStableID("room-8"))
+		if got := string(other.id); got == id1 {
+			t.Fatalf("a different statement got the same agent id %q", got)
+		}
+	})
 
-	if id2 != id1 {
-		t.Fatalf("agent id after the Broker restart = %q, want %q", id2, id1)
-	}
-	if want := string(mustAgentID(t, session.SocketPath())); id1 != want {
-		t.Fatalf("agent id = %q, want the ID derived from the socket path, %q", id1, want)
-	}
+	t.Run("socket form", func(t *testing.T) {
+		socket := testInboxSocket(t)
 
-	other := fakesession.New(t, fakesession.Options{Name: "other"})
-	otherReg := startRegistration(t, second, other)
-	otherID := otherReg.complete(eventTimeout).GetAgentId()
-	if otherID == id1 {
-		t.Fatalf("a different session got the same agent id %q", otherID)
-	}
+		first := newTestBroker(t)
+		a := registerAgentAs(t, first, nil, "stable", withInboxSocket(socket))
+		id1 := string(a.id)
+		if id1 == "" {
+			t.Fatal("the first Broker returned an empty agent id")
+		}
+		if want := string(mustAgentID(t, socket)); id1 != want {
+			t.Fatalf("agent id = %q, want the ID derived from the socket path, %q", id1, want)
+		}
+
+		first.b.Stop()
+
+		second := newTestBroker(t)
+		b := registerAgentAs(t, second, nil, "stable", withInboxSocket(socket))
+		if got := string(b.id); got != id1 {
+			t.Fatalf("agent id after the Broker restart = %q, want %q", got, id1)
+		}
+
+		other := registerAgentAs(t, second, nil, "other", withInboxSocket(testInboxSocket(t)))
+		if got := string(other.id); got == id1 {
+			t.Fatalf("a different socket got the same agent id %q", got)
+		}
+	})
 }

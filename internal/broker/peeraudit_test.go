@@ -14,7 +14,6 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 func auditCallerContext(uid uint32, username string) context.Context {
@@ -22,49 +21,14 @@ func auditCallerContext(uid uint32, username string) context.Context {
 	return peer.NewContext(context.Background(), p)
 }
 
-// auditRegister registers a fake session and returns its agent id and address;
-// the stream stays open until the test ends because closing it unregisters the
-// agent.
+// auditRegister registers an adapter agent and returns its id and address; the
+// registration stream stays open until the test ends because closing it
+// unregisters the agent.
 func auditRegister(t *testing.T, tb *testBroker, name string) (id, address string) {
 	t.Helper()
 
-	fake := fakesession.New(t, fakesession.Options{Name: name})
-	stream, err := tb.client.Register(context.Background())
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	t.Cleanup(func() { _ = stream.CloseSend() })
-
-	if err := stream.Send(&localpb.RegisterRequest{
-		InboxSocketPath: fake.SocketPath(),
-		ClaudeConfigDir: fake.ConfigDir(),
-	}); err != nil {
-		t.Fatalf("send registration: %v", err)
-	}
-
-	type recvResult struct {
-		resp *localpb.RegisterResponse
-		err  error
-	}
-	done := make(chan recvResult, 1)
-	go func() {
-		resp, err := stream.Recv()
-		done <- recvResult{resp, err}
-	}()
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("recv registration: %v", r.err)
-		}
-		complete := r.resp.GetRegistrationComplete()
-		if complete == nil {
-			t.Fatalf("registration did not complete: %v", r.resp)
-		}
-		return complete.GetAgentId(), complete.GetAgentAddress()
-	case <-time.After(eventTimeout):
-		t.Fatal("timed out waiting for registration_complete")
-		return "", ""
-	}
+	registered := registerAgentAs(t, tb, nil, name)
+	return string(registered.id), registered.address
 }
 
 // TestAuditActorEmptyAgent checks that an empty agent id gives an actor from the
@@ -91,7 +55,8 @@ func TestAuditActorEmptyAgent(t *testing.T) {
 func TestAuditActorRegisteredAgent(t *testing.T) {
 	tb := newTestBroker(t)
 	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
-	id, address := auditRegister(t, tb, "api-worker")
+	registered := registerAgentAs(t, tb, nil, "api-worker")
+	id, address := string(registered.id), registered.address
 	if address != "api-worker@hostA" {
 		t.Fatalf("registration address = %q, want %q", address, "api-worker@hostA")
 	}

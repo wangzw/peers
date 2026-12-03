@@ -14,19 +14,6 @@ import (
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
-func setAgentState(t *testing.T, b *Broker, id AgentID, name, status, prevName string) {
-	t.Helper()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	a, ok := b.agents[id]
-	if !ok {
-		t.Fatalf("setAgentState: agent %s is not in the table", id)
-	}
-	a.name = name
-	a.status = status
-	a.prevName = prevName
-}
-
 func setRefreshOne(b *Broker, fn func(a *agent)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -112,30 +99,16 @@ func TestRecomputeRefsPushesChanges(t *testing.T) {
 	}
 }
 
-func nextAgentChanged(t *testing.T, rs *regStream, d time.Duration) *localpb.AgentChangedEvent {
-	t.Helper()
-	event := rs.next(d).GetAgentChanged()
-	if event == nil {
-		t.Fatal("registration event is not an agent_changed event")
-	}
-	return event
-}
-
 // TestSameNameRegistrationPushesSiblingAddress checks that registering a second
 // agent with the same name pushes the new disambiguated address to the first
 // agent's stream even though its ref does not change.
 func TestSameNameRegistrationPushesSiblingAddress(t *testing.T) {
 	tb := newTestBroker(t)
-	first := fakesession.New(t, fakesession.Options{Name: "w"})
-	firstStream := startRegistration(t, tb, first)
-	firstStream.complete(eventTimeout)
+	first := registerAgentAs(t, tb, nil, "w")
+	registerAgentAs(t, tb, nil, "w")
 
-	second := fakesession.New(t, fakesession.Options{Name: "w"})
-	secondStream := startRegistration(t, tb, second)
-	secondStream.complete(eventTimeout)
-
-	event := nextAgentChanged(t, firstStream, eventTimeout)
-	snap, ok := tb.b.lookupAgent(mustAgentID(t, first.SocketPath()))
+	event := first.changed(eventTimeout)
+	snap, ok := tb.b.lookupAgent(first.id)
 	if !ok {
 		t.Fatal("the first agent left the table")
 	}
@@ -151,19 +124,14 @@ func TestSameNameRegistrationPushesSiblingAddress(t *testing.T) {
 // stream hears when a same-named sibling leaves and its address drops the ref.
 func TestSameNameUnregistrationPushesSiblingAddress(t *testing.T) {
 	tb := newTestBroker(t)
-	first := fakesession.New(t, fakesession.Options{Name: "w"})
-	firstStream := startRegistration(t, tb, first)
-	firstStream.complete(eventTimeout)
-
-	second := fakesession.New(t, fakesession.Options{Name: "w"})
-	secondStream := startRegistration(t, tb, second)
-	secondStream.complete(eventTimeout)
+	first := registerAgentAs(t, tb, nil, "w")
+	second := registerAgentAs(t, tb, nil, "w")
 
 	// Consume the change the second registration caused.
-	nextAgentChanged(t, firstStream, eventTimeout)
+	first.changed(eventTimeout)
 
-	secondStream.cancel()
-	event := nextAgentChanged(t, firstStream, eventTimeout)
+	second.close()
+	event := first.changed(eventTimeout)
 	if event.GetAgentAddress() != "w@hostA" {
 		t.Fatalf("agent_changed address after the sibling left = %q, want w@hostA", event.GetAgentAddress())
 	}
@@ -173,29 +141,21 @@ func TestSameNameUnregistrationPushesSiblingAddress(t *testing.T) {
 // registered agents and that unregistering one leaves the other.
 func TestLookupAndAllAgents(t *testing.T) {
 	tb := newTestBroker(t)
-	one := fakesession.New(t, fakesession.Options{Name: "one"})
-	two := fakesession.New(t, fakesession.Options{Name: "two"})
+	one := registerAgentAs(t, tb, nil, "one")
+	two := registerAgentAs(t, tb, nil, "two")
 
-	streamOne := startRegistration(t, tb, one)
-	streamOne.complete(eventTimeout)
-	streamTwo := startRegistration(t, tb, two)
-	streamTwo.complete(eventTimeout)
-
-	idOne := mustAgentID(t, one.SocketPath())
-	idTwo := mustAgentID(t, two.SocketPath())
-
-	snapshot, ok := tb.b.lookupAgent(idOne)
+	snapshot, ok := tb.b.lookupAgent(one.id)
 	if !ok {
-		t.Fatalf("lookupAgent(%s) = not found", idOne)
+		t.Fatalf("lookupAgent(%s) = not found", one.id)
 	}
 	if snapshot.Name != "one" || snapshot.Address != "one@hostA" {
 		t.Fatalf("snapshot = %+v, want name one and address one@hostA", snapshot)
 	}
-	if snapshot.Session.SocketPath != one.SocketPath() {
-		t.Fatalf("snapshot session socket = %q, want %q", snapshot.Session.SocketPath, one.SocketPath())
+	if snapshot.ID != one.id {
+		t.Fatalf("snapshot ID = %q, want %q", snapshot.ID, one.id)
 	}
-	if snapshot.Inbox == nil {
-		t.Fatal("snapshot Inbox is nil")
+	if snapshot.Hand == nil {
+		t.Fatal("snapshot Hand is nil")
 	}
 
 	all := tb.b.allAgents()
@@ -206,12 +166,12 @@ func TestLookupAndAllAgents(t *testing.T) {
 		t.Fatalf("allAgents is not sorted: %s then %s", all[0].ID, all[1].ID)
 	}
 
-	streamOne.cancel()
+	one.close()
 	waitForReg(t, "first agent to leave the table", func() bool {
-		_, ok := tb.b.lookupAgent(idOne)
+		_, ok := tb.b.lookupAgent(one.id)
 		return !ok
 	})
-	if _, ok := tb.b.lookupAgent(idTwo); !ok {
+	if _, ok := tb.b.lookupAgent(two.id); !ok {
 		t.Fatal("the second agent disappeared with the first")
 	}
 }
@@ -220,10 +180,7 @@ func TestLookupAndAllAgents(t *testing.T) {
 // outside Broker.mu.
 func TestOnUnregisterCalledOutsideLock(t *testing.T) {
 	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "leaver"})
-	stream := startRegistration(t, tb, fake)
-	stream.complete(eventTimeout)
-	id := mustAgentID(t, fake.SocketPath())
+	a := registerAgentAs(t, tb, nil, "leaver")
 
 	called := make(chan AgentID, 1)
 	tb.b.onUnregister(func(got AgentID) {
@@ -232,11 +189,11 @@ func TestOnUnregisterCalledOutsideLock(t *testing.T) {
 		called <- got
 	})
 
-	stream.cancel()
+	a.close()
 	select {
 	case got := <-called:
-		if got != id {
-			t.Fatalf("onUnregister got %s, want %s", got, id)
+		if got != a.id {
+			t.Fatalf("onUnregister got %s, want %s", got, a.id)
 		}
 	case <-time.After(eventTimeout):
 		t.Fatal("onUnregister was not called in time")
@@ -253,10 +210,8 @@ func regCallerContext(uid uint32) context.Context {
 // account and an unknown id.
 func TestAgentForChecksAccount(t *testing.T) {
 	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "mine"})
-	stream := startRegistration(t, tb, fake)
-	stream.complete(eventTimeout)
-	id := mustAgentID(t, fake.SocketPath())
+	registered := registerAgentAs(t, tb, nil, "mine")
+	id := registered.id
 
 	self := regCallerContext(uint32(os.Geteuid()))
 	a, err := tb.b.agentFor(self, string(id))

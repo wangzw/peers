@@ -16,7 +16,6 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 type nameOwnerTest struct {
@@ -630,9 +629,7 @@ func TestNameOwnerReadFailureIsDataUnavailable(t *testing.T) {
 // caller's account.
 func TestNameOwnerRecordedOnRegistration(t *testing.T) {
 	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "worker"})
-	rs := startRegistration(t, tb, fake)
-	rs.complete(eventTimeout)
+	registerAgentAs(t, tb, nil, "worker")
 
 	uid, _, ok := tb.nameOwnerEntry(t, "worker")
 	if !ok || uid != uint32(os.Geteuid()) {
@@ -644,12 +641,10 @@ func TestNameOwnerRecordedOnRegistration(t *testing.T) {
 // account and stamps the old name with the moment it stopped being held.
 func TestNameOwnerMovesOnRename(t *testing.T) {
 	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "worker"})
-	rs := startRegistration(t, tb, fake)
-	rs.complete(eventTimeout)
+	a := registerAgentAs(t, tb, nil, "worker")
 
-	fake.Rename("api-worker")
-	agentChanged(t, rs, eventTimeout)
+	a.rename("api-worker")
+	a.changed(eventTimeout)
 
 	euid := uint32(os.Geteuid())
 	if uid, _, ok := tb.nameOwnerEntry(t, "api-worker"); !ok || uid != euid {
@@ -668,11 +663,9 @@ func TestNameOwnerMovesOnRename(t *testing.T) {
 // entry with the moment it left.
 func TestNameOwnerLastHeldOnUnregister(t *testing.T) {
 	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "worker"})
-	rs := startRegistration(t, tb, fake)
-	rs.complete(eventTimeout)
+	a := registerAgentAs(t, tb, nil, "worker")
 
-	rs.cancel()
+	a.close()
 	waitForReg(t, "the agent to unregister", func() bool { return tb.lockedAgentCount() == 0 })
 
 	uid, lastHeld, ok := tb.nameOwnerEntry(t, "worker")
@@ -752,9 +745,8 @@ func TestNameOwnerTableLimitEvictsOldestIdle(t *testing.T) {
 // silently.
 func TestNameOwnerExpiryOnListPushesAgentChanged(t *testing.T) {
 	tb := newTestBroker(t)
-	fake := fakesession.New(t, fakesession.Options{Name: "worker"})
-	rs := startRegistration(t, tb, fake)
-	id := AgentID(rs.complete(eventTimeout).GetAgentId())
+	registered := registerAgentAs(t, tb, nil, "worker")
+	id := registered.id
 
 	tb.b.mu.Lock()
 	tb.b.nameOwners.records["worker"] = nameOwnerRecord{
@@ -764,7 +756,7 @@ func TestNameOwnerExpiryOnListPushesAgentChanged(t *testing.T) {
 	tb.b.recomputeRefsLocked()
 	tb.b.mu.Unlock()
 
-	pinned := agentChanged(t, rs, eventTimeout)
+	pinned := registered.changed(eventTimeout)
 	if !strings.Contains(pinned.GetAgentAddress(), " [") {
 		t.Fatalf("the address before expiry = %q, want a ref while the departed account owns the name", pinned.GetAgentAddress())
 	}
@@ -777,7 +769,7 @@ func TestNameOwnerExpiryOnListPushesAgentChanged(t *testing.T) {
 	if got := resp.GetSelfAddress(); got != "worker@hostA" {
 		t.Fatalf("self_address after expiry = %q, want worker@hostA", got)
 	}
-	after := agentChanged(t, rs, eventTimeout)
+	after := registered.changed(eventTimeout)
 	if got := after.GetAgentAddress(); got != "worker@hostA" {
 		t.Fatalf("the pushed address after expiry = %q, want worker@hostA", got)
 	}
