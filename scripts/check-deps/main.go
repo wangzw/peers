@@ -33,7 +33,7 @@ const testkitNode = "testkit"
 // allowed maps each package in the module graph to the project packages it may
 // import. A package absent from this map may import no project package at all.
 var allowed = map[string][]string{
-	"cmd":         {"broker", "mcpserver", "localclient", "service", "update"},
+	"cmd":         {"broker", "mcpserver", "localclient", "chat", "config", "service", "update"},
 	"mcpserver":   {"localpb", "localclient", "adapter"},
 	"adapter":     {"localclient", "localpb", "envelope"},
 	"broker":      {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "update", "runlog"},
@@ -48,7 +48,7 @@ var allowed = map[string][]string{
 	"update":      {"service", "config", "procsig"},
 	"runlog":      nil,
 	"inbox":       {"envelope"},
-	"chat":        {"envelope"},
+	"chat":        {"envelope", "adapter", "localclient", "localpb", "config"},
 	"accountdb":   nil,
 	"procsig":     nil,
 	"localpb":     nil,

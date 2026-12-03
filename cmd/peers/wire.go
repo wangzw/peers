@@ -7,6 +7,8 @@ import (
 	"os"
 
 	"github.com/wangzw/peers/internal/broker"
+	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
@@ -112,8 +114,66 @@ func realDeps(version string) deps {
 
 		updateAPIBase: update.APIBase,
 		updateRun:     update.Run,
+
+		chatNew: func(ctx context.Context, name string, o chatIO) error {
+			dir, err := config.ChatDir()
+			if err != nil {
+				return err
+			}
+			return chatCommandError(chat.New(ctx, name, chat.Options{
+				Dir:     dir,
+				WorkDir: o.WorkDir,
+				JSON:    o.JSON,
+				Stdin:   o.Stdin,
+				Stdout:  o.Stdout,
+				Stderr:  o.Stderr,
+			}))
+		},
+		chatResume: func(ctx context.Context, nameOrID string, o chatIO) error {
+			dir, err := config.ChatDir()
+			if err != nil {
+				return err
+			}
+			return chatCommandError(chat.Resume(ctx, nameOrID, chat.Options{
+				Dir:    dir,
+				JSON:   o.JSON,
+				Stdin:  o.Stdin,
+				Stdout: o.Stdout,
+				Stderr: o.Stderr,
+			}))
+		},
+		chatList: func(stdout, stderr io.Writer) error {
+			dir, err := config.ChatDir()
+			if err != nil {
+				return err
+			}
+			return chat.List(dir, stdout, stderr)
+		},
+		chatRename: func(nameOrID, newName string) error {
+			dir, err := config.ChatDir()
+			if err != nil {
+				return err
+			}
+			return chat.Rename(dir, nameOrID, newName)
+		},
+		chatDelete: func(nameOrID string) error {
+			dir, err := config.ChatDir()
+			if err != nil {
+				return err
+			}
+			return chat.Delete(dir, nameOrID)
+		},
 	}
 	return d
+}
+
+// chatCommandError turns an error chat already wrote where it belongs into a
+// silent failure, so the command line prints nothing for it.
+func chatCommandError(err error) error {
+	if err != nil && errors.Is(err, chat.ErrReported) {
+		return &exitError{code: exitFailure}
+	}
+	return err
 }
 
 // classifyBrokerErr maps a Broker startup error to its exit-code family. Run

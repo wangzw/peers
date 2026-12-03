@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/broker"
+	"github.com/wangzw/peers/internal/chat"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
 
@@ -57,6 +58,48 @@ func TestRealDepsAllWired(t *testing.T) {
 	}
 	if d.updateRun == nil {
 		t.Error("updateRun is nil")
+	}
+	if d.chatNew == nil {
+		t.Error("chatNew is nil")
+	}
+	if d.chatResume == nil {
+		t.Error("chatResume is nil")
+	}
+	if d.chatList == nil {
+		t.Error("chatList is nil")
+	}
+	if d.chatRename == nil {
+		t.Error("chatRename is nil")
+	}
+	if d.chatDelete == nil {
+		t.Error("chatDelete is nil")
+	}
+}
+
+// TestChatCommandError checks that a reported chat failure becomes a silent
+// failure exit and every other error is returned unchanged.
+func TestChatCommandError(t *testing.T) {
+	t.Parallel()
+
+	reported := fmt.Errorf("%w: standard output failed", chat.ErrReported)
+	err := chatCommandError(reported)
+	var exit *exitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("chatCommandError(reported) = %v, want an *exitError", err)
+	}
+	if exit.code != exitFailure {
+		t.Fatalf("chatCommandError(reported) code = %d, want %d", exit.code, exitFailure)
+	}
+	if exit.err != nil {
+		t.Fatalf("chatCommandError(reported) carries the cause %v; app.run would print it", exit.err)
+	}
+
+	plain := errors.New("plain failure")
+	if got := chatCommandError(plain); !errors.Is(got, plain) {
+		t.Fatalf("chatCommandError(plain) = %v, want the error unchanged", got)
+	}
+	if chatCommandError(nil) != nil {
+		t.Fatal("chatCommandError(nil) is not nil")
 	}
 }
 

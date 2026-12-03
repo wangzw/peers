@@ -313,7 +313,7 @@ Between step 7 and step 8 the agent does not exist: a send to `alice@hostA` fail
 ### Creating a Session
 
 1. Check the name with the compliance check; a failure ends the command.
-2. Determine the default topic of the working directory through the adapter runtime: the topic list by the project configuration file, then `origin`, whatever the auto-join switches say, and whether the project configuration file allows auto-join. The `git` call runs here, once, and never again for this session.
+2. Determine the default topic of the working directory through the adapter runtime: the topic list by the project configuration file, then `origin`, whatever the auto-join switches say, and whether the project configuration file allows auto-join. The `git` call runs here, once, and never again for this session. When the lookup does not settle, because the `git` call timed out, `peers chat new` fails before storing anything with `cannot create chat session "<name>": git did not report the repository's origin in time; nothing was created, try again`.
 3. Lock `index.lock`. Remove any leftover `.creating-*` or `.deleting-*` directory. Read the name of every session; when one equals the new name, unlock and fail.
 4. Generate the identifier, create `.creating-<id>/` with `session.json` (`topics` empty) and `run.lock`, `fsync` the files and the directory, take `run.lock`, and rename the directory to `<id>/` while holding it.
 5. Sync the chat directory, unlock `index.lock`, and run the session as below with "first run" set.
@@ -403,12 +403,12 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 
 | Capability | Status | Code |
 |---|---|---|
-| `peers chat` command tree and help group | Not implemented | — |
+| `peers chat` command tree and help group | Implemented | `cmd/peers/chat_cmd.go` (`newChatCommand`), `cmd/peers/wire.go` (`realDeps`), `internal/chat/entry.go` (`New`, `Resume`) |
 | Session store: layout, permissions check, session file and atomic rewrite | Implemented | `internal/chat/dir.go` (`checkDir`, `prepareChatDir`), `internal/chat/session.go` (`writeSessionFile`, `readSessionFile`) |
 | `index.lock` and `run.lock` | Implemented | `internal/chat/lock.go` (`lockIndex`, `tryLockRun`) |
-| Creating, resolving, renaming, deleting and listing sessions | Partially implemented | `internal/chat/store.go` (`Store`) |
+| Creating, resolving, renaming, deleting and listing sessions | Implemented | `internal/chat/store.go` (`Store`), `internal/chat/manage.go` (`List`, `Rename`, `Delete`), `internal/chat/entry.go` (`New`, `Resume`) |
 | Running a session as one agent through the adapter runtime | Implemented | `internal/chat/runner.go` (`session.start`, `session.State`, `session.Deliver`, `session.onComplete`, `session.onMembership`, `session.reopen`) and `internal/chat/operations.go` (`session.runOperation`) |
-| Default topic at creation, membership storage and restoration | Not implemented | — |
+| Default topic at creation, membership storage and restoration | Implemented | `internal/chat/entry.go` (`New`), `internal/chat/runner.go` (`session.onComplete`, `session.onMembership`), `internal/chat/running.go` (`Running.SaveTopics`) |
 | Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
 | Interactive interface | Implemented | `internal/chat/interactive.go` (`interactive`, `editor`), `internal/chat/escape.go` (`escapeText`) |
 | Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.serve`) |
