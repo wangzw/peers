@@ -178,6 +178,7 @@ func TestConfigToolsCluster(t *testing.T) {
 		pkConnect(t, a1, address, key.Key, "").MustOK(t)
 		pkWaitConnected(t, bNode, "hostA.peer", ctcReconnectBound)
 		pkWaitConnected(t, aNode, "hostB.peer", ctcReconnectBound)
+		srWaitRoster(t, a1, "a1", b1, "b1")
 
 		body := srMark("audit-body-")
 		a1.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer", "message": body}).MustOK(t)
