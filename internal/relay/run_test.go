@@ -77,15 +77,19 @@ func writeTestConfig(t *testing.T, dir, listen, certPath, keyPath string) string
 // startedRun is one Run execution in a test.
 type startedRun struct {
 	addr   string
+	srv    *server
 	cancel context.CancelFunc
 	errs   chan error
 	done   chan struct{}
 }
 
-// startTestRun starts Run on a loopback port and returns its address.
+// startTestRun starts Run on a loopback port and returns its address and
+// server.
 func startTestRun(t *testing.T, opts Options) *startedRun {
 	t.Helper()
 	addrCh := make(chan string, 1)
+	var srv *server
+	opts.onServer = func(s *server) { srv = s }
 	opts.onListen = func(addr string) { addrCh <- addr }
 	ctx, cancel := context.WithCancel(context.Background())
 	errs := make(chan error, 1)
@@ -97,7 +101,7 @@ func startTestRun(t *testing.T, opts Options) *startedRun {
 
 	select {
 	case addr := <-addrCh:
-		run := &startedRun{addr: addr, cancel: cancel, errs: errs, done: done}
+		run := &startedRun{addr: addr, srv: srv, cancel: cancel, errs: errs, done: done}
 		t.Cleanup(func() {
 			cancel()
 			<-done

@@ -202,7 +202,7 @@ Files of the relay service. They are apart from every file of the Broker service
 
 ### Configuration File
 
-YAML, under the structural rules of the Broker's configuration file: one document, no anchors, aliases or merge keys. An unknown key makes the file invalid, so a misspelt limit cannot silently leave the default in force. Every key is optional except the two certificate keys.
+YAML, under the structural rules of the Broker's configuration file: one document, no anchors, aliases or merge keys. An unknown key makes the file invalid, so a misspelt limit cannot silently leave the default in force. Every key is optional for the file to be valid; the relay starts only when both certificate keys are set (`REQ-relay-060`).
 
 | Key | Type | Default | Applies |
 |---|---|---|---|
@@ -221,6 +221,8 @@ YAML, under the structural rules of the Broker's configuration file: one documen
 | `log.level` | `debug`, `info`, `warn` or `error` | `info` | at once |
 | `update.check` | bool | true | at once |
 | `update.check_interval` | duration ≥ 1h | 24h | at once |
+
+A missing file is an error; a file that is empty or holds only comments gives every key its default. A key that is present has a value. The certificate and key files are named by absolute paths. Port 0 in `relay.listen` binds a port the system chooses.
 
 The relay's certificate fingerprint, which a Broker pins in `relays.<name>.fingerprint`, is computed the way a Broker's fingerprint is: the SHA-256 of the leaf certificate's SubjectPublicKeyInfo, written as 64 lowercase hexadecimal digits. A certificate renewed with the same key keeps its fingerprint. The keys and their defaults are listed on the website's relay configuration reference page, which a test in `internal/relay` compares with this table as `internal/config` does for the Broker's ([ADR-reference-pages-checked-by-tests](../../adr/adr-reference-pages-checked-by-tests.md)).
 
@@ -287,7 +289,7 @@ Written to the relay service's run log through the same handler the Broker uses,
 | `throttled` | total time spent waiting for bandwidth |
 | `close_reason` | `peer_closed`, `idle_timeout`, `handshake_timeout`, `superseded`, `key_invalid`, `relay_stopping`, `protocol_error`, or `refused_<reason>` with the lowercase refusal reason |
 
-A relayed connection writes one `relayed` line; its two legs do not write lines of their own. A leg that never presents a valid key writes no line of its own: once a minute each source with such legs gets one line `relay: unauthenticated connections` with `source` and `count`. The log never contains a key, a hash or any byte a relayed connection carries.
+A relayed connection writes one `relayed` line; its two legs do not write lines of their own. A leg that never presents a valid key writes no line of its own: once a minute each source with such legs gets one line `relay: unauthenticated connections` with `source` and `count`. The log never contains a key, a hash or any byte a relayed connection carries. A dial leg that is refused, or that ends before it is joined, writes one `refused` line: `close_reason` is `handshake_timeout` when its join did not complete before its handshake deadline and `relay_stopping` when the relay stopped first. A leg refused before its key was found valid counts as unauthenticated. `source` is the remote `host:port` on a `relay: connection closed` line and the source as the limits define it, written as a prefix (`192.0.2.7/32`, `2001:db8::/64`), on a `relay: unauthenticated connections` line; counts not yet written are written when the relay stops.
 
 ### `peers relay`
 
@@ -456,7 +458,7 @@ The relay never learned B's identity, which travelled inside the inner TLS, nor 
 
 On TCP accept the relay first applies the relay-wide limits. With `relay.max_connections` connections open, it still takes up to 64 further connections through TLS and `ClientHello` to answer them `UNAVAILABLE`, so that a dialer learns that the relay cannot join it and a registering Broker waits at its maximum interval; beyond those 64 it closes new connections at accept. A source already holding `relay.max_unauthenticated_per_source` unauthenticated connections has its new connection closed at accept, and other sources are unaffected (`REQ-relay-026`).
 
-The handshake deadline, `relay.handshake_timeout`, runs from the TCP accept until the relay sends `Registered`, `Joined` or `Refused`. Within it the relay completes TLS, reads `ClientHello`, rejects a `protocol_version` it does not support with `PROTOCOL_VERSION`, and hashes `api_key` and looks it up. An unknown hash is refused `KEY_REJECTED`. From then on the leg counts against its relay user instead of its source.
+The handshake deadline, `relay.handshake_timeout`, runs from the TCP accept until the relay sends `Registered`, `Joined` or `Refused`. Within it the relay completes TLS, reads `ClientHello`, rejects a `protocol_version` it does not support with `PROTOCOL_VERSION`, and hashes `api_key` and looks it up. An unknown hash is refused `KEY_REJECTED`. From then on the leg counts against its relay user instead of its source. A TLS client that offers no ALPN, or another one, fails the handshake. A leg taken beyond the total is answered `UNAVAILABLE` right after its `ClientHello`, before any other check. A `ClientHello` that does not decode, or carries no request, is refused `BAD_REQUEST`; a frame over 16 KiB closes the leg without a message.
 
 ### Registration and Supersession
 
@@ -466,7 +468,9 @@ For `Register` the relay checks, in order, and refuses at the first failure:
 2. `rendezvous_id` equals `relayaddr.ID(relay_address, fingerprint of public_key)` and the signature verifies with `public_key` over the statement built with this leg's exported keying material, else `BAD_REGISTRATION`;
 3. the user's live registrations, not counting one this registration would supersede under the same user, are below its `registrations`, else `USER_LIMIT`.
 
-The relay then installs the registration and sends `Registered`. When the id already had a registration, the relay sends `Superseded` on the old leg and closes it; relayed connections and pending joins made through the old registration are not touched (`REQ-relay-047` to `REQ-relay-049`).
+A `public_key` that is not 32 bytes, or a `relay_address` from which no id can be derived, fails check 2. A request refused by check 1 is not itself counted as an attempt.
+
+The relay then installs the registration and sends `Registered`. When the id already had a registration, the relay sends `Superseded` on the old leg and closes it; relayed connections and pending joins made through the old registration are not touched (`REQ-relay-047` to `REQ-relay-049`). A `Registered` write that fails restores the replaced registration, or leaves the id unregistered when the old leg had already closed.
 
 Binding the signature to keying material exported from the leg's own TLS connection makes a captured registration useless on any other connection, so the relay needs no nonce and no extra round trip, and a relay cannot replay one Broker's registration elsewhere. The relay does not check that `relay_address` is one of its own names: it cannot know every name that reaches it, and an id derived from any spelling is still bound to the registering key, so no registrant can take another Broker's id. The identity key also signs TLS handshakes and broker cards; a registration statement cannot pass as either, since a TLS 1.3 signature covers 64 space bytes and a context string first, and a broker card is a record the directory accepts only with the publisher's fingerprint and its other fields present.
 
@@ -481,13 +485,13 @@ For `Dial` the relay checks, in order, and refuses at the first failure:
 3. a registration for `rendezvous_id` at this relay, else `TARGET_NOT_REGISTERED` (`REQ-relay-013`);
 4. the target registration's user's relayed connections, and the relay's total, else `UNAVAILABLE`.
 
-`UNAVAILABLE` says nothing about which user or which limit, so a dialer learns nothing about another relay user's usage (`REQ-relay-016`). The relay then creates a join with a random 16-byte id, counts it as a relayed connection of both users, and sends `JoinOffer` on the target's registration leg. The target answers with a new accept leg carrying `Accept{join_id}` and a valid key of the registration's relay user: an invalid key is refused `KEY_REJECTED`, a valid key of another user `BAD_REQUEST`, an id with no pending join `JOIN_EXPIRED`. Accept legs are not counted as attempts. When the accept leg arrives, the relay sends `Joined` on the accept leg and on the dial leg and starts the splice. When the dial leg's handshake deadline passes first, the relay refuses the dial leg `UNAVAILABLE` and drops the join.
+`UNAVAILABLE` says nothing about which user or which limit, so a dialer learns nothing about another relay user's usage (`REQ-relay-016`). The relay then creates a join with a random 16-byte id, counts it as a relayed connection of both users, and sends `JoinOffer` on the target's registration leg. The target answers with a new accept leg carrying `Accept{join_id}` and a valid key of the registration's relay user: an invalid key is refused `KEY_REJECTED`, a valid key of another user `BAD_REQUEST`, an id with no pending join `JOIN_EXPIRED`. Accept legs are not counted as attempts. When the accept leg arrives, the relay sends `Joined` on the accept leg and on the dial leg and starts the splice. When the dial leg's handshake deadline passes first, the relay refuses the dial leg `UNAVAILABLE` and drops the join. An `Accept` whose `join_id` is not 16 bytes is refused `BAD_REQUEST`; an accept leg refused for another user's key leaves the join pending. The relay's total in check 4 is the number of open connections: a dial is refused when no connection is left for the accept leg, and an accept leg that arrives beyond the total is refused like any other leg, its join dropped and its dial leg refused `UNAVAILABLE` at once.
 
-A join offer carries only the join id: the target learns nothing about the dialer until the inner TLS handshake, and the dialer's certificate is not sent before the dialer has checked the target's.
+A join offer carries only the join id: the target learns nothing about the dialer until the inner TLS handshake, and the dialer's certificate is not sent before the dialer has checked the target's. The join offer is written under the dial leg's handshake deadline, so a target registration leg that stops reading cannot hold the dial past it.
 
 ### Splicing and Bandwidth
 
-A relayed connection has one copy loop per direction. Each loop reads up to 32 KiB from one leg, takes that many tokens from both relay users' buckets, waiting until both have them, and writes the bytes to the other leg (`REQ-relay-066`). A bucket refills at the user's `bandwidth` bytes per second and holds at most one second's worth, so a connection is slowed to the lower of its two users' limits and to their share when other connections of either user are busy; it is never refused for bandwidth. A connection counts as throttled while one of its loops waits for tokens; the wait is summed into its log line and the count of such connections into the status record. Neither Broker is told: the relay cannot speak inside the inner TLS.
+A relayed connection has one copy loop per direction. Each loop reads up to 32 KiB from one leg, takes that many tokens from both relay users' buckets, waiting until both have them, and writes the bytes to the other leg (`REQ-relay-066`). A bucket refills at the user's `bandwidth` bytes per second and holds at most one second's worth, so a connection is slowed to the lower of its two users' limits and to their share when other connections of either user are busy; it is never refused for bandwidth. A connection counts as throttled while one of its loops waits for tokens; the wait is summed into its log line and the count of such connections into the status record. Neither Broker is told: the relay cannot speak inside the inner TLS. When the dialer's relay user and the target's are the same user, the connection counts once against that user and is charged once to its bucket. A loop waits for at most one second's worth of tokens at a time, so a bandwidth below 32 KiB/s still carries data.
 
 The idle deadline, `relay.idle_timeout`, closes a relayed connection when no byte has passed in either direction for that long. A link keeps its relayed connection busy with its own keepalive, every `link.keepalive_interval` (15 s by default), well inside the relay's default of 2 minutes. When either leg closes or fails, the relay closes the other.
 
@@ -520,7 +524,7 @@ A changed configuration file is validated whole. An invalid one is not adopted a
 
 ### Starting and Stopping
 
-`Run` loads and validates the configuration file, loads the certificate and key, takes an exclusive `flock` on the lock file (a second relay at the same level fails, naming the file), loads the users and keys file, binds the listen address, writes the status record, and then starts the watchers, the version check and accepting. Any failure before accepting returns an error and leaves no listener (`REQ-relay-060`); before returning, `Run` writes one Error run log record `startup_failed` whose `error` field names the cause, the same record the Broker writes, which the installation and start commands read when the relay does not become ready ([service](design-service.md)). When the context ends, the relay stops accepting, closes every leg and relayed connection with `close_reason=relay_stopping`, removes the status record and returns. Every relay registration and relayed connection on the relay ends with it; Brokers register again and re-establish their links on their own.
+`Run` loads and validates the configuration file, loads the certificate and key, takes an exclusive `flock` on the lock file (a second relay at the same level fails, naming the file), loads the users and keys file, binds the listen address, writes the status record, and then starts the watchers, the version check and accepting. Any failure before accepting returns an error and leaves no listener (`REQ-relay-060`); before returning, `Run` writes one Error run log record `startup_failed` whose `error` field names the cause, the same record the Broker writes, which the installation and start commands read when the relay does not become ready ([service](design-service.md)). When the context ends, the relay stops accepting, closes every leg and relayed connection with `close_reason=relay_stopping`, removes the status record and returns. `Run` returns nil once every leg is closed and every goroutine it started has ended; a nil `Logger` writes the run log to standard error, gated by `log.level`. Every relay registration and relayed connection on the relay ends with it; Brokers register again and re-establish their links on their own.
 
 The version check runs `internal/update`'s `Checker` with `update.check` and `update.check_interval`. Its result fills `available_version` in the status record; a failed check is logged and changes nothing else (`REQ-update-032`).
 
@@ -559,13 +563,13 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Capability | Status | Code |
 |---|---|---|
 | Relay protocol messages | Implemented | `internal/relay/relaypb/relay.proto`, `internal/relay/relaypb/relay.pb.go`, `internal/relay/relaypb/protocol.go` `ReadFrame`, `WriteFrame`, `RegistrationStatement` |
-| Listener, TLS with the configured certificate and its reload | Not implemented | — |
-| Authentication by relay API key | Not implemented | — |
-| Registration, supersession and keepalive | Not implemented | — |
-| Dialing, joining and splicing | Not implemented | — |
-| Per-user, per-connection and relay-wide limits | Not implemented | — |
-| Configuration file and its reload | Not implemented | — |
+| Listener, TLS with the configured certificate and its reload | Partially implemented | `internal/relay/server.go`, `internal/relay/run.go` `Run` |
+| Authentication by relay API key | Implemented | `internal/relay/keyset.go`, `internal/relay/server.go`, `relayusers.File.KeySet` |
+| Registration, supersession and keepalive | Implemented | `internal/relay/register.go` |
+| Dialing, joining and splicing | Implemented | `internal/relay/dial.go`, `internal/relay/splice.go` |
+| Per-user, per-connection and relay-wide limits | Implemented | `internal/relay/limits.go` |
+| Configuration file and its reload | Partially implemented | `internal/relay/config.go` `LoadConfig`, `ConfigTemplate` |
 | Users and keys file and its reload | Partially implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet` |
-| Connection log | Not implemented | — |
+| Connection log | Implemented | `internal/relay/connlog.go` |
 | Status record file and version check | Not implemented | — |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go` |

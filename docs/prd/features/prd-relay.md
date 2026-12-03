@@ -105,7 +105,7 @@ A relay MUST join two Brokers only when both have authenticated with a valid rel
 A relay MUST refuse a relay registration under a rendezvous id that does not belong to the registering Broker's identity key.
 
 - **Acceptance**: Broker B, with a valid relay API key, tries to register under Broker A's rendezvous id and is refused. A dialer naming A's rendezvous id is not joined to B.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-010
@@ -209,7 +209,7 @@ A relay MUST limit, per relay user, the number of relay registrations, the concu
 A relay MUST limit the handshake time and the idle time of each connection, each limit set in the relay's configuration.
 
 - **Acceptance**: A connection that does not complete its handshake within the configured handshake time is closed. A relayed connection that carries no bytes for longer than the configured idle time is closed.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-026
@@ -217,7 +217,7 @@ A relay MUST limit the handshake time and the idle time of each connection, each
 A relay MUST limit the total number of connections and the number of unauthenticated connections per source, each limit set in the relay's configuration.
 
 - **Acceptance**: With the total reached, a new connection is refused. With one source above its unauthenticated limit, that source's next connection is refused while another source still connects.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-027
@@ -361,7 +361,7 @@ A relay API key's value MUST NOT appear in the relay's log or in any output of `
 When a relay registration made with a valid signature of a Broker identity arrives at a relay where that identity already holds a relay registration, the relay MUST make the new registration take effect and end the old one.
 
 - **Acceptance**: A test client holding Broker A's identity key registers A at relay R over a first connection and then over a second: the first registration ends, and a dialer naming A's rendezvous id is joined to the endpoint of the second connection.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-048
@@ -369,7 +369,7 @@ When a relay registration made with a valid signature of a Broker identity arriv
 A relay that ends a relay registration because a registration under the same identity took its place (`REQ-relay-047`) MUST state on the old registration's connection that it was superseded.
 
 - **Acceptance**: In the setup of `REQ-relay-047`, the first connection receives from R a statement that its registration was superseded.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-049
@@ -417,7 +417,7 @@ When a relay's refusal of a dial for a limit states a time to wait, the dialer r
 A relay MUST let each per-user limit of `REQ-relay-024` be set for a single relay user, in place of the value that applies to the other relay users.
 
 - **Acceptance**: In the relay's configuration set the limit on relay registrations to 2 and, for relay user U, to 1: a second registration under U's keys is refused while two registrations under relay user V's keys succeed. Repeat for each other per-user limit: U is held to its own value and V to the value for the other relay users.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-056
@@ -505,7 +505,7 @@ Every `peers relay` command that changes relay users or relay API keys MUST stat
 Every byte a relayed connection carries MUST count against the bandwidth limit of both relay users, the dialer's and the dialed Broker's, and the relay MUST slow the connection when either is over its limit.
 
 - **Acceptance**: Broker B, holding a key of relay user U, dials Broker A, registered under a key of relay user V, through the relay. With V's bandwidth limit set below U's, transfer over the relayed connection is slowed to V's limit; with U's below V's, to U's limit. With another relayed connection of V's already using V's whole bandwidth, the connection between B and A is slowed although U is below its limit. In each case the relayed connection stays open.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-relay-067

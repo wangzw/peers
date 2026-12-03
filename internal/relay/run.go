@@ -23,8 +23,10 @@ type Options struct {
 	// gated by the configuration's log.level at start.
 	Logger *slog.Logger
 
-	// onListen, when set by a package test, receives the bound address.
+	// onListen and onServer, when set by a package test, receive the bound
+	// address and the running server.
 	onListen func(addr string)
+	onServer func(s *server)
 }
 
 // Run runs the relay of the level opts.Paths describes until ctx ends. It
@@ -65,6 +67,9 @@ func Run(ctx context.Context, opts Options) error {
 	srv, err := startServer(ctx, cfg, cert, newKeyState(users.KeySet()), log)
 	if err != nil {
 		return fmt.Errorf("relay.listen %s: %w", cfg.listen, err)
+	}
+	if opts.onServer != nil {
+		opts.onServer(srv)
 	}
 	if opts.onListen != nil {
 		opts.onListen(srv.addr())
