@@ -1008,32 +1008,32 @@ Installing the system-level relay service MUST NOT create a group.
 `peers uninstall` run by an account other than root MUST remove that account's [chat sessions](../../glossary.md) and their message records when `--purge` is given or the data prompt of `REQ-broker-config-053` is answered y.
 
 - **Acceptance**: Account U has a user-level installation and the chat sessions `alice` and `bob`, each with a message sent and one received. U runs `peers uninstall --purge` and confirms: U's peers data directory no longer exists, and no file of either chat session remains on the host. Account W, set up the same way, runs `peers uninstall` and answers the data prompt y: the same holds for W.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/uninstall_chat_test.go` `TestUninstallREQBrokerConfig125` (the `--purge` case and the data-prompt case)
 
 ### REQ-broker-config-126
 
 Before `peers uninstall` run by an account other than root removes that account's peers data directory, whether because `--purge` was given or because the data prompt of `REQ-broker-config-053` was answered y, it MUST ask a confirmation that names that account's chat sessions and their message records, unless `--yes` is given.
 
 - **Acceptance**: Account U has a user-level installation and the chat session `alice`. U runs `peers uninstall --purge` on a terminal: before anything is removed, the command asks a confirmation that names chat sessions and their message records, and answering no removes nothing. U runs `peers uninstall` on a terminal: the data prompt names chat sessions and their message records.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/uninstall_chat_test.go` `TestUninstallREQBrokerConfig126` (the refused purge case and the data-prompt case)
 
 ### REQ-broker-config-127
 
 An account other than root that has no user-level installation MUST be able to remove its peers data directory, its chat sessions included, with `peers uninstall --purge`, also on a host that has a system installation.
 
 - **Acceptance**: Account V creates the chat session `alice` while the system Broker serves it, and the system installation is then removed, so that no peers service is installed on the host. V runs `peers uninstall --purge` with the `peers` binary of a release package and confirms: V's peers data directory no longer exists, and no file of `alice` remains on the host. On another host, account V has no user-level installation, the system Broker serves it and V has the chat session `alice`; V runs `peers uninstall --purge --yes`: V's peers data directory no longer exists, no file of `alice` remains on the host, and the system installation is handled as `REQ-broker-config-052` specifies.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/uninstall_chat_test.go` `TestUninstallREQBrokerConfig127` (the data-only purge case and the `--purge --yes` case)
 
 ### REQ-broker-config-128
 
 A system-level `peers uninstall`, with or without `--purge`, MUST NOT remove or change any account's chat sessions or other files in that account's peers data directory.
 
 - **Acceptance**: On a host with a system installation, accounts U and V each have a chat session with a message record. Run `sudo peers uninstall --purge`: every file in U's and V's peers data directories is present and unchanged, and U and V each still resume their chat session with its message record shown once a Broker serves them again.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/uninstall_chat_test.go` `TestUninstallREQBrokerConfig128`
 
 ## Data Requirements
 

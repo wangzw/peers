@@ -195,8 +195,9 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		if kept.exitCode != 0 {
 			t.Fatalf("uninstall: exit %d\n%s", kept.exitCode, kept.stdout)
 		}
-		if !strings.Contains(kept.stdout, "Also remove configuration, identity, audit and service logs? [y/N]") {
-			t.Errorf("output does not contain the data question:\n%s", kept.stdout)
+		dataQuestion := fmt.Sprintf("Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in %s? [y/N]", uninstallUserDataDir())
+		if !strings.Contains(kept.stdout, dataQuestion) {
+			t.Errorf("output does not contain the data question %q:\n%s", dataQuestion, kept.stdout)
 		}
 		if !strings.Contains(kept.stdout, "kept configuration, data and logs") {
 			t.Errorf("output does not say the data was kept:\n%s", kept.stdout)

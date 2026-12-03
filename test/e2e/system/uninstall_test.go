@@ -343,7 +343,7 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 			t.Fatalf("uninstall as peer: exit %d\n%s", res.ExitCode, res.Stdout)
 		}
 		for _, want := range []string{
-			"Also remove configuration, identity, audit and service logs? [y/N]",
+			"Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in /home/peer/.peers? [y/N]",
 			"kept configuration, data and logs",
 			"removed the binary " + uninstallPeerBinary,
 		} {
@@ -567,7 +567,7 @@ func TestUninstallREQBrokerConfig051NoService(t *testing.T) {
 		}
 		for _, want := range []string{
 			"nothing was removed",
-			"Also remove configuration, identity, audit and service logs? [y/N]",
+			"Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in /home/peer/.peers? [y/N]",
 			"kept configuration, data and logs",
 		} {
 			if !strings.Contains(res.Stdout, want) {
