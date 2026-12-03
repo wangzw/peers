@@ -8,7 +8,7 @@ A Broker has two deployment forms. In production deployment an administrator run
 
 ## Scope
 
-This document covers the two deployment forms of a Broker and the service scope of each, a Broker's installation, startup, continuous running and uninstallation, degraded run, going offline and online, how the listen address and advertised addresses are determined, reading and modifying configuration and its permissions, the audit log, and viewing status on the host.
+This document covers the two deployment forms of a Broker and the service scope of each, a Broker's installation, startup, continuous running and uninstallation, degraded run, going offline and online, how the listen address and advertised addresses are determined, reading and modifying configuration and its permissions, the audit log, viewing status on the host, and the configuration of [relays](../../glossary.md) together with their [relay API keys](../../glossary.md). It also covers the relay service, a [peers service](../../glossary.md): installing and controlling it through `peers service` at system or user level, and uninstalling it together with the Broker service. Uninstallation covers an account's [chat sessions](../../glossary.md) as part of that account's peers data directory. It further covers which Broker a terminal command acts on, which level a service-management command and `peers service run` act on, the start command in a service definition, what `peers service status` shows about a peers service, and what the commands that change a peers service's state report.
 
 ### Out of Scope
 
@@ -18,6 +18,9 @@ This document covers the two deployment forms of a Broker and the service scope 
 - Automatically switching to another address or port when the listen address is occupied.
 - A peer reading or modifying this Broker's configuration.
 - Distributed tracing and metrics export.
+- Listing other Brokers in `peers service status`; `peers broker list` lists them ([Broker discovery](prd-broker-discovery.md)).
+- A parameter of a `peers` command that selects the level of a peers service. The level follows from the account that runs the command, root (sudo) for the system level.
+- Reading or modifying the relay's configuration through `peers config` or a tool. Reading and modifying configuration covers the Broker's configuration only; the relay's configuration is changed by editing the relay's configuration file.
 
 ## Actors
 
@@ -28,6 +31,7 @@ In this document, account means an operating-system account.
 | agent | Listing agents, listing topics, joining and leaving topics and sending messages require no permission on the configuration file. Reading configuration requires the owning account to have read permission on the Broker's configuration file; modifying configuration, generating pairing keys, initiating pairing and unpairing require write permission. |
 | User | Through Claude Code's permission settings, decides which tool calls need confirmation. For a user Broker under their own account, can directly edit the configuration file, view status and the audit log in the local terminal, install it as a service (started immediately after installation and starting at login), or start it manually in the terminal. |
 | Administrator | Installs and starts the system Broker, and by file permission decides which accounts may use it and which accounts may read or modify its configuration. |
+| Relay administrator | Defined in [Relay](prd-relay.md). On the relay host, installs, starts, stops, restarts and removes the relay service through `peers service`, at its own user level or, with sudo, at system level, and views its status. |
 
 ## Functional Requirements
 
@@ -41,7 +45,7 @@ An agent whose account has read permission on the Broker's configuration file MU
 
 ### REQ-broker-config-002
 
-An agent whose account has write permission on the Broker's configuration file MUST be able to modify that Broker's options, except the cases `REQ-broker-pairing-031` and `REQ-broker-config-029` specify as not modifiable through tools. The permission precondition is specified by `REQ-broker-config-021`.
+An agent whose account has write permission on the Broker's configuration file MUST be able to modify that Broker's options, except the cases `REQ-broker-pairing-031`, `REQ-broker-config-029` and `REQ-broker-config-075` specify as not modifiable through tools. The permission precondition is specified by `REQ-broker-config-021`.
 
 - **Acceptance**: Change the alias to a new value; after the call succeeds, reading configuration again gives the new alias.
 - **Status**: Implemented
@@ -59,7 +63,7 @@ Reading configuration and modifying configuration MUST be authorizable separatel
 
 A tool with no side effect MUST be declared read-only ([REF-mcp](../../references.md)), and a tool with a side effect MUST NOT be declared read-only. No side effect means neither changing the Broker's state nor delivering messages.
 
-- **Acceptance**: Check the declarations of all tools: listing agents, listing topics, listing Brokers and reading configuration carry the read-only annotation; joining and leaving topics, sending messages, generating pairing keys, initiating pairing, unpairing, modifying configuration, setting online and offline, and upgrading the Broker do not carry the read-only annotation.
+- **Acceptance**: Check the declarations of all tools: listing agents, listing topics, listing Brokers and reading configuration carry the read-only annotation; joining and leaving topics, sending messages, generating pairing keys, initiating pairing, unpairing, modifying configuration, and setting online and offline do not carry the read-only annotation.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/config_tools_test.go` `TestConfigToolAnnotations`
 
@@ -105,11 +109,11 @@ A user whose account has read permission on the Broker's configuration file MUST
 
 ### REQ-broker-config-010
 
-A user MUST be able to view the Broker's status in the local terminal, including registered agents, each agent's topics, and all peers and their connection status. A user whose account has no read permission on the configuration file can see only agents under their own account, and peers and their connection status remain visible as usual.
+A user MUST be able to view in the local terminal, with `peers service status`, the agents registered with the Broker and each agent's topics. A user whose account has no read permission on the configuration file sees only agents under their own account.
 
-- **Acceptance**: Register two agents and have them join different topics, and after pairing with one peer make that peer unreachable (for example, stop the peer Broker); run the status command in the terminal as an account with read permission and the output lists these two agents and their topics and shows that peer as not connected. Run it on a system Broker as an account without read permission and the output contains only this account's own agents and likewise lists that peer and its connection status.
+- **Acceptance**: Register two agents and have them join different topics; run `peers service status` as an account with read permission and the output lists these two agents and their topics. Run it on a system Broker as an account without read permission and the output contains only this account's own agents.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/permission_test.go` `TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents` (an account without read permission sees only its own agents and sees the peer as not connected; a non-root account with read permission sees two agents and their topics, and the peer is still listed and shown as not connected)
+- **E2E test**: `test/e2e/system/permission_test.go` `TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents` (an account without read permission sees only its own agents; a non-root account with read permission sees two agents and their topics)
 
 ### REQ-broker-config-011
 
@@ -297,7 +301,7 @@ During a run where the listen address is given by a startup parameter, a call mo
 
 ### REQ-broker-config-030
 
-When a Broker listens on every address and has no advertised address containing a host configured, the advertised address list MUST contain only the address of each default route's interface, plus addresses the user added through configuration.
+When a Broker listens on every address and has no advertised address containing a host configured, the direct items of the advertised address list MUST be only the address of each default route's interface, plus addresses the user added through configuration.
 
 - **Acceptance**: B runs with the default configuration; the host's default IPv4 route's interface address is `192.0.2.20`, there is another virtual network interface with address `10.211.55.2`, and there is no default IPv6 route. After A pairs with B using B's address and a pairing key B generated, B's advertised address list in A's result of listing Brokers has only `192.0.2.20:17443`. After adding a default IPv6 route to B's host, whose interface's global address is `2001:db8::20`, the list becomes `192.0.2.20:17443` and `[2001:db8::20]:17443`, still without `10.211.55.2`; after configuring B's advertised address to the port-only `:18443`, the ports in the list all change to 18443; after adding the advertised address `b.vpn.example` to B, the list gains `b.vpn.example:18443` at the end.
 - **Status**: Implemented
@@ -305,7 +309,7 @@ When a Broker listens on every address and has no advertised address containing 
 
 ### REQ-broker-config-031
 
-When an advertised address containing a host is configured, the advertised address list MUST have that address first, followed only by addresses the user added through configuration.
+When an advertised address containing a host is configured, the direct items of the advertised address list MUST be that address first, followed only by addresses the user added through configuration.
 
 - **Acceptance**: Public Broker B listens on port 17443 and has its advertised address configured to `b.example:443`: B's advertised address list in B's dialer's result of listing Brokers has `b.example:443` first, and so do other Brokers holding B's card, and the list has no default-route interface address. After changing the advertised address to the host-only `b.example`, the first item is `b.example:17443`; after adding the advertised address `b.vpn.example`, the list is `b.example:17443` and `b.vpn.example:17443` in order.
 - **Status**: Implemented
@@ -337,7 +341,7 @@ When the listen address is changed during operation to an unbindable address, th
 
 ### REQ-broker-config-035
 
-When a Broker listens on a specific address and has no advertised address configured, the advertised address list MUST have the listen address first, followed only by addresses the user added through configuration.
+When a Broker listens on a specific address and has no advertised address configured, the direct items of the advertised address list MUST be the listen address first, followed only by addresses the user added through configuration.
 
 - **Acceptance**: Configure the listen address to `192.0.2.20:17443` with no advertised address; B's advertised address list in B's dialer's result of listing Brokers has only `192.0.2.20:17443`; after adding the advertised address `b.vpn.example`, the list is `192.0.2.20:17443` and `b.vpn.example:17443` in order.
 - **Status**: Implemented
@@ -345,7 +349,7 @@ When a Broker listens on a specific address and has no advertised address config
 
 ### REQ-broker-config-036
 
-When the advertised address configuration makes the advertised address list exceed 8 items, the Broker MUST refuse to start and point out this option; such a change during operation MUST fail and keep the original value.
+When the advertised address configuration makes the direct items of the advertised address list exceed 8, the Broker MUST refuse to start and point out this option; such a change during operation MUST fail and keep the original value.
 
 - **Acceptance**: Configure an advertised address containing a host and add 8 advertised addresses, then start the Broker; startup fails and the error points out the added advertised addresses option; when running with a configuration that adds only 7, add one more through a tool, the call returns an error, and reading configuration again gives the original value.
 - **Status**: Implemented
@@ -361,9 +365,9 @@ After the Broker process a session registered with exits, the system MUST regist
 
 ### REQ-broker-config-043
 
-When installing a system service, the system MUST provide an admin group: create it when it does not exist, and make the newly generated configuration file owned by the group with read and write permission for the group. When the group already exists, has members and was not created by peers earlier, it MUST continue only after the administrator explicitly specifies this group before generating a new configuration file; the admin group's gid MUST NOT be 0. Members of the admin group can perform every operation that needs read and write permission on the configuration file without root or sudo. When installing a system service with the install script in the release package, the script MUST ask whether to add the administrator account running the installation to the admin group, defaulting to not adding; when it cannot ask, it treats it as not adding and gives the command to add.
+When installing the system-level Broker service, the system MUST provide an admin group: create it when it does not exist, and make the newly generated configuration file owned by the group with read and write permission for the group. When the group already exists, has members and was not created by peers earlier, it MUST continue only after the administrator explicitly specifies this group before generating a new configuration file; the admin group's gid MUST NOT be 0. Members of the admin group can perform every operation that needs read and write permission on the configuration file without root or sudo. When installing a system service with the install script in the release package, the script MUST ask whether to add the administrator account running the installation to the admin group, defaulting to not adding; when it cannot ask, it treats it as not adding and gives the command to add.
 
-- **Acceptance**: On a fresh host, run `sh ./install.sh` as an ordinary account, answer y to the level prompt, enter the sudo password and answer y to the admin group prompt; after the account that ran sudo logs in again, it successfully runs, without sudo in the terminal, generating a pairing key, modifying a configuration option and initiating pairing, and the audit records that account; when the prompt is answered with a blank line, or the script runs without a terminal, the account is not added to the admin group, and the output gives the command to add it; run with `--join-admin-group`, it joins without asking; an ordinary account not in the group running the same commands returns insufficient permission. When the configuration file already exists, reinstalling leaves its owning group and permissions unchanged. On a host that already has a `peers` group with members, with no `/var/lib/peers/admin-group` record and no configuration file, run `service install --system` without `--admin-group`; the installation fails, the error lists the members and gives two ways out, `--admin-group peers` and switching to another group name, and the configuration file is not generated; reinstall with `--admin-group peers` and it succeeds, the summary's `admin group:` line marks the group as reused (after explicit specification it no longer reads the members), and the configuration file's owning group is this group. A group with gid 0 is refused even when explicitly specified.
+- **Acceptance**: On a fresh host, run `sh ./install.sh` as an ordinary account, answer y to the level prompt, enter the sudo password and answer y to the admin group prompt; after the account that ran sudo logs in again, it successfully runs, without sudo in the terminal, generating a pairing key, modifying a configuration option and initiating pairing, and the audit records that account; when the prompt is answered with a blank line, or the script runs without a terminal, the account is not added to the admin group, and the output gives the command to add it; run with `--join-admin-group`, it joins without asking; an ordinary account not in the group running the same commands returns insufficient permission. When the configuration file already exists, reinstalling leaves its owning group and permissions unchanged. On a host that already has a `peers` group with members, with no `/var/lib/peers/admin-group` record and no configuration file, run `sudo peers service install` without `--admin-group`; the installation fails, the error lists the members and gives two ways out, `--admin-group peers` and switching to another group name, and the configuration file is not generated; reinstall with `--admin-group peers` and it succeeds, the summary's `admin group:` line marks the group as reused (after explicit specification it no longer reads the members), and the configuration file's owning group is this group. A group with gid 0 is refused even when explicitly specified.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/admin_group_test.go` `TestREQBrokerConfig043_SystemInstallAdminGroup` (the test environment configures sudo with NOPASSWD; the "enter the sudo password" step is covered jointly by statically reading the install script and the sudo re-execution case), `TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation` (existing same-named group with members: refused without specifying and does not write the configuration file, succeeds after explicit specification, and the summary only marks it as reused and skips reading members)
 
@@ -449,7 +453,7 @@ When a non-root account has only a system installation, `peers uninstall` MUST r
 
 ### REQ-broker-config-053
 
-Uninstallation MUST ask `Also remove configuration, identity, audit and service logs? [y/N]`, and remove this data only when answered y; `--yes` skips the prompt and keeps this data. A system installation also removes an admin group whose installation record proves it was created by this project; without an installation record it keeps the admin group and outputs the reason for keeping it and the manual removal command. An uninstallation without `--purge` MUST NOT remove them in other cases. With no terminal and no `--yes`, the command reports an error and exits with status 1, removing nothing, and the same for `--purge`.
+Uninstallation MUST ask `Also remove configuration, identity, audit and service logs? [y/N]`, extended for an account other than root as `REQ-broker-config-126` specifies, and remove this data only when answered y; `--yes` skips the prompt and keeps this data. A system installation also removes an admin group whose installation record proves it was created by this project; without an installation record it keeps the admin group and outputs the reason for keeping it and the manual removal command. An uninstallation without `--purge` MUST NOT remove them in other cases. With no terminal and no `--yes`, the command reports an error and exits with status 1, removing nothing, and the same for `--purge`.
 
 - **Acceptance**: Uninstall on a host with a system installation and answer this prompt with a blank line: the configuration file, identity and peer table, and audit log are there, and the admin group still exists; after reinstalling, the Broker's fingerprint is the same as before uninstallation, and existing peers are still peers. On another host, answer y: this data does not exist; with an installation record the admin group does not exist either, and without a record the admin group is kept and the reason for keeping it and the manual removal command are output. With no terminal and no `--yes`, the command exits with status 1 and removes nothing.
 - **Status**: Implemented
@@ -457,19 +461,43 @@ Uninstallation MUST ask `Also remove configuration, identity, audit and service 
 
 ### REQ-broker-config-054
 
-`peers uninstall --purge` MUST, without the data prompt, remove everything listed in `REQ-broker-config-051` and `REQ-broker-config-053`; afterward none of these paths has this system's files or directories, and the service definition, binary and MCP registration do not exist; the admin group is removed only when the installation record proves this project created it, and without a record it is kept with the reason and the manual removal command output.
+`peers uninstall --purge`, run as root, or run by any other account with `--yes`, MUST, without the data prompt, remove everything listed in `REQ-broker-config-051` and `REQ-broker-config-053`; afterward none of these paths has this system's files or directories, and the service definition, binary and MCP registration do not exist; the admin group is removed only when the installation record proves this project created it, and without a record it is kept with the reason and the manual removal command output.
 
-- **Acceptance**: On a host with a completed user and system installation, one paired peer and produced audit records, run `peers uninstall --purge`: the command does not ask about the data; afterward the configuration file and configuration directory, data directory, audit log and runtime directory do not exist, the peers service cannot be found in the service manager, and `claude mcp get peer` reports not registered; with an installation record `getent group peers` (on macOS `dscl . -read /Groups/peers`) reports it does not exist, and without a record the admin group is kept and the reason and the manual removal command are output.
+- **Acceptance**: On a host with a completed user and system installation, one paired peer and produced audit records, run `peers uninstall --purge` as root, and as the account with `--yes`: the command does not ask about the data; afterward the configuration file and configuration directory, data directory, audit log and runtime directory do not exist, the Broker service cannot be found in the service manager, and `claude mcp get peer` reports not registered; with an installation record `getent group peers` (on macOS `dscl . -read /Groups/peers`) reports it does not exist, and without a record the admin group is kept and the reason and the manual removal command are output.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/uninstall_test.go` `TestUninstallREQBrokerConfig051UserLevel`, `TestUninstallREQBrokerConfig051SystemLevel`, `TestUninstallREQBrokerConfig051UnrecordedGroup`, `TestUninstallREQBrokerConfig054OtherAccountBroker`
 
 ### REQ-broker-config-055
 
-A user MUST be able to start, stop and restart the Broker service with `peers service start`, `stop` and `restart`, with the level acted on specified by `--system` or `--user`, which are mutually exclusive; when neither is given it is decided by the account running the command: root acts on the system service and other accounts act on this account's user service. When the service of that level is not installed, the command MUST fail and state that no service of that level is installed; when a non-root account has only a system installation, the command MUST fail and give `sudo peers service <command> --system`. When, after `start` or `restart`, the service is running but the Broker is in degraded run, the command MUST output the fault and the repair command and exit with exit code 3.
+A user MUST be able to start, stop and restart the Broker service with `peers service start`, `stop` and `restart`.
 
-- **Acceptance**: On a host with both a system service and account A's user service, A runs `peers service stop` and A's user Broker stops while the system Broker is unaffected; A runs `sudo peers service restart` and the system Broker runs with a new process id while A's user Broker is still stopped; A runs `peers service start` and the user Broker runs again. When the service of that level is not installed, the command exits nonzero and states that no service of that level is installed; A runs it on a host with only the system service and the command exits with 1 and gives `sudo peers service <command> --system`. First stop A's user service and let another process occupy the configured listen port, then A runs `peers service start`: it outputs the degraded reason and the repair command, the exit code is 3, and the service is running.
+- **Acceptance**: On a host with both a system service and account A's user service, A runs `peers service stop` and A's user Broker stops while the system Broker is unaffected; A runs `sudo peers service restart` and the system Broker runs with a new process id while A's user Broker is still stopped; A runs `peers service start` and the user Broker runs again.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl` (`stop and start act on one level only`, `a user command with only the system service names sudo`, `no installed service names the level`, `start reports a degraded Broker and keeps the service running`; the last case keeps the exit code 3 of `service start` and asserts that the stdout of `peers service status` contains `Broker: degraded (local only):` and `Fix:`); `test/e2e/darwinservice/control_test.go` `TestUserServiceControl`, `TestSystemServiceControl`, `TestServiceControlNotInstalled`, `TestUserServiceControlDegraded` (likewise asserting that the stdout of `peers service status` contains the status line and `Fix:`)
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/stop and start act on one level only`; `test/e2e/darwinservice/control_test.go` `TestUserServiceControl`, `TestSystemServiceControl`
+
+### REQ-broker-config-100
+
+When no Broker service is installed at the level it acts on, `peers service start` MUST fail and state that no service of that level is installed.
+
+- **Acceptance**: On a host with no Broker service installed, run `sudo peers service start`: the command exits nonzero and states that no system-level service is installed.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/no installed service names the level`; `test/e2e/darwinservice/control_test.go` `TestServiceControlNotInstalled`
+
+### REQ-broker-config-101
+
+When an account other than root runs `peers service start`, `stop`, `restart` or `remove` and the service is not installed at that account's user level but is installed at the system level, the command MUST fail, state that the service is installed at the system level, and tell the user to run it with sudo.
+
+- **Acceptance**: On a host with only the system Broker service installed and running, an ordinary account runs each of `peers service start`, `stop`, `restart` and `remove`: each exits with 1, its output states that the service is installed at the system level, names sudo and contains no `--system`, and the system service is unchanged: it keeps running with the same process id and its service definition is in place. On a host with only a system-level relay service, the same holds for each command run with the parameter that selects the relay service.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-102
+
+When, after `peers service start` or `restart`, the service is running but the Broker is in degraded run, the command MUST exit with exit code 3.
+
+- **Acceptance**: First stop A's user service and let another process occupy the configured listen port, then A runs `peers service start`: the exit code is 3, the service manager reports the service as running, and `peers service status` reports degraded run.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/start reports a degraded Broker and keeps the service running` (asserts the exit code 3 of `service start` and that the stdout of `peers service status` contains `Broker: degraded (local only):` and `Fix:`); `test/e2e/darwinservice/control_test.go` `TestUserServiceControlDegraded` (the same assertions)
 
 ### REQ-broker-config-056
 
@@ -507,7 +535,7 @@ In degraded run where the data directory or audit log is unavailable, `peers ser
 
 A Broker with `--allow-degraded` that fails before acquiring the account lock MUST exit as without the parameter.
 
-- **Acceptance**: Start with `--allow-degraded` separately inside a session's process tree, as non-root with `--system`, and while an existing instance holds the account lock; in all three cases the process exits the way `REQ-broker-config-056` describes, and the existing instance is unaffected.
+- **Acceptance**: Start with `--allow-degraded` while an existing instance holds the account lock; the process exits the way `REQ-broker-config-056` describes, and the existing instance is unaffected.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/degraded_run_test.go` `TestDegradedRun/REQ-broker-config-060 before-lock failures exit`
 
@@ -537,11 +565,19 @@ The service definition `peers service install` generates MUST start the Broker i
 
 ### REQ-broker-config-064
 
-When the Broker enters degraded run after the service is registered, `peers service install` MUST keep the installed and running service, output the fault and the repair command, and exit with exit code 3. When the precheck before registration finds the listen address occupied, the installation MUST refuse and register no service.
+When the Broker enters degraded run after the service is registered, `peers service install` MUST keep the installed and running service and exit with exit code 3.
 
-- **Acceptance**: On a host with installation completed, make the audit log's directory unwritable and run `peers service install`: the command exits with 3 and the output states the reason, the path and the repair command; the service definition and binary are both there, the service manager reports the service as running, and `peers service status` reports degraded run. Also, before installation, let another process occupy port 17443: the installation fails and states that the address is unavailable, the service definition is not written, and the host has no such service.
+- **Acceptance**: On a host with installation completed, make the audit log's directory unwritable and run `peers service install`: the command exits with 3; the service definition and binary are both there, the service manager reports the service as running, and `peers service status` reports degraded run.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog`, `test/e2e/system/install_port_conflict_test.go` `TestSystemServiceInstallListenPortConflict/an occupied port fails the install and registers nothing` (Linux: degraded reinstall after the audit log is unavailable, and the precheck port occupation); `test/e2e/darwinservice/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog`, `test/e2e/darwinservice/install_port_test.go` `TestUserServiceInstallRefusesAnOccupiedListenPort` (macOS: the same acceptance)
+- **E2E test**: `test/e2e/system/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog` (Linux); `test/e2e/darwinservice/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog` (macOS)
+
+### REQ-broker-config-103
+
+When the precheck before registration finds the listen address occupied, `peers service install` MUST refuse and register no service.
+
+- **Acceptance**: Before installation, let another process occupy port 17443 and run `peers service install`: the installation fails and states that the address is unavailable, the service definition is not written, and the host has no such service.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/install_port_conflict_test.go` `TestSystemServiceInstallListenPortConflict/an occupied port fails the install and registers nothing` (Linux); `test/e2e/darwinservice/install_port_test.go` `TestUserServiceInstallRefusesAnOccupiedListenPort` (macOS)
 
 ### REQ-broker-config-065
 
@@ -569,11 +605,11 @@ An agent MUST be able to use the tool `set_broker_online` to take the connected 
 
 ### REQ-broker-config-068
 
-Viewing status and listing Brokers in the local terminal MUST show whether this Broker is offline.
+`peers service status` MUST show whether this Broker is offline.
 
-- **Acceptance**: After the Broker goes offline, the output of `peers service status` and `peers broker list` each has a line stating that this Broker is offline and the command to go online, and in a session the result of `list_brokers` carries this Broker's offline state; after going online these statements disappear.
+- **Acceptance**: After the Broker goes offline, the output of `peers service status` has a line stating that this Broker is offline and the command to go online, and in a session the result of `list_brokers` carries this Broker's offline state; after going online these statements disappear.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/offline_test.go` `TestBrokerOffline/REQ-broker-config-068 status shows the state` (`Status.offline`, `ListBrokers.local.offline`, and the offline status lines of `peers service status` and `broker list`; after going online the status lines disappear)
+- **E2E test**: `test/e2e/offline_test.go` `TestBrokerOffline/REQ-broker-config-068 status shows the state` (`Status.offline`, `ListBrokers.local.offline`, and the offline status line of `peers service status`; after going online the status line disappears)
 
 ### REQ-broker-config-069
 
@@ -583,11 +619,429 @@ For unauthenticated connections from one source rejected within the merge window
 - **Status**: Implemented
 - **E2E test**: `test/e2e/security_test.go` `TestREQBrokerConfig069_RejectedConnectionsMergeBySource`
 
+### REQ-broker-config-071
+
+A Broker started from within a Claude Code session's process tree MUST start and serve agents as a Broker started outside it does.
+
+- **Acceptance**: From a command a Claude Code session runs, start `peers service run` with the default configuration: the Broker starts and keeps running, two sessions on the host register with it, and after joining the same topic they exchange a message successfully. Starting the same way with `--allow-degraded` gives the same result.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-072
+
+A user MUST be able to configure a list of relays, each entry named and giving the relay's address, a relay API key, an optional pinned certificate fingerprint and whether the Broker registers at that relay.
+
+- **Acceptance**: Configure two relays under different names in the configuration file: both appear under their names with a [relay state](../../glossary.md) in the result of `REQ-broker-discovery-020`, the Relays table of `peers service status` included, and reading configuration shows each entry's name, address, pinned fingerprint and registration setting, with the relay API key shown only as set.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-073
+
+A Broker MUST register at a configured relay unless that relay's entry sets registration off.
+
+- **Acceptance**: Configure relay R with no registration setting: the Broker keeps a [relay registration](../../glossary.md) at R, and the relay state of R is registered. Set registration off for R: the Broker keeps no relay registration at R, and the relay state of R is registration off.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-074
+
+The direct probe interval, at which the dialer of a [relayed link](../../glossary.md) tries the peer's direct addresses (`REQ-relay-015`), MUST be configurable with a default of 5 minutes.
+
+- **Acceptance**: Reading configuration on a Broker with the default configuration gives 5 minutes. Set the interval to 1 minute, link two peers through a relay while their direct path is blocked, then unblock it: within one interval the dialer's `list_brokers` result shows the link as direct (`REQ-broker-discovery-019`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-075
+
+A relay API key MUST be settable only in the configuration file: setting, changing or deleting it through a tool or a terminal command MUST fail with an error stating that it can only be set in the configuration file, and MUST change neither the file nor the key the Broker uses.
+
+- **Acceptance**: An account with write permission on the configuration file sets, changes and deletes a relay API key through `set_config` in a session and through the terminal command that modifies configuration: each attempt returns an error stating that the key can only be set in the configuration file, and the configuration file content and the key the Broker authenticates with are unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-076
+
+Tool results, terminal command output, the runtime log and the audit log MUST NOT contain the value of a relay API key.
+
+- **Acceptance**: Set a relay API key in the configuration file and let the Broker register with it, then replace it and let the Broker register with the new key, reading configuration through a tool and in the terminal along the way. Searching every tool result and terminal output produced, the runtime log and the audit log finds neither value.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-077
+
+A Broker's advertised address list MUST contain a [relay address](../../glossary.md) for exactly those configured relays at which it is set to register, whatever the current state of each relay registration.
+
+- **Acceptance**: Configure relays R1 and R2 set to register and R3 set not to register: the Broker's advertised address list in a dialer's `list_brokers` result contains its relay address at R1 and its relay address at R2 besides its direct items, and no relay address at R3; when the Broker is public, the list in its card in a non-peer's `list_brokers` result is the same. Make R2 unreachable so that the relay state of R2 is registering: the relay address at R2 is still in both lists. A Broker whose listen address is empty and that has R1 configured has a non-empty advertised address list that contains its relay address at R1.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-078
+
+When the user replaces a relay API key in the configuration file, the Broker MUST write one audit record that this key changed, containing neither its old nor its new value.
+
+- **Acceptance**: While the Broker runs, replace a relay API key in the configuration file: the audit log gains one record that this option changed, and the record contains neither the old nor the new key value.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-079
+
+When the relay configuration makes the relay items of the advertised address list exceed 4, the Broker MUST refuse to start and point out the relay option; such a change during operation MUST fail and keep the original value.
+
+- **Acceptance**: Configure five relays set to register, then start the Broker: startup fails and the error points out the relay option. Configure five relays of which only four are set to register: the Broker starts, and its advertised address list has four relay items. While it runs, add a sixth relay set to register in the configuration file: the Broker does not adopt it, and reading configuration gives the original value. Switch registration on for the fifth relay through a tool: the call returns an error, and reading configuration gives the original value.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-080
+
+`peers service install` MUST install the relay service when given the parameter that selects the relay service, and the Broker service otherwise.
+
+- **Acceptance**: On a host with no peers service installed and a relay configuration file that names a certificate file and a key file (`REQ-relay-059`), run `peers service install` with the parameter that selects the relay service: the relay service runs and accepts relay registrations from Brokers, and no Broker service is installed. On another such host, run `peers service install` without the parameter: the Broker service is installed and running, and no relay service is installed.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-081
+
+`peers service start`, `stop`, `restart`, `remove` and `status` MUST act on the relay service when given the parameter that selects the relay service.
+
+- **Acceptance**: On a host with both the Broker service and the relay service installed and running, run each command with the parameter that selects the relay service: `stop` stops the relay service, `start` starts it, `restart` runs it with a new process id, `status` shows the relay service as running (`REQ-broker-config-113`), and `remove` removes its service definition so that the service manager no longer knows the relay service. Throughout, the Broker service keeps running with the same process id.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-082
+
+The Broker service and the relay service MUST be installable, controllable and removable on one host independently of each other.
+
+- **Acceptance**: On a host with only the relay service installed, the relay service runs and accepts relay registrations, and `peers service status` without the parameter that selects the relay service states that no Broker service is installed. On a host with both services installed, stopping or restarting either service, or removing it with `peers service remove` with the parameter that selects the relay service (relay service) or without it (Broker service), leaves the other running with the same process id and with its service definition unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-083
+
+The install script MUST register the MCP server in Claude Code with `--agent-type claude-code` (`REQ-agent-messaging-061`) for the account that runs it when that account has no MCP server registration of peers, on a first run and on a rerun.
+
+- **Acceptance**: Complete a user installation and a system installation with the install script: in each case `claude mcp get peer` for the account that ran the installation (for a system installation, the account that ran sudo) shows the installed binary's path followed by `mcp --agent-type claude-code`, and a new session of that account registers as an agent. Remove that registration with `claude mcp remove` and run the install script again: `claude mcp get peer` shows the registration again in the same form. Run the script once more with the registration in place: the registration appears once and is unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-086
+
+A Broker MUST treat a relay entry without a relay API key as invalid configuration: it refuses to start with such an entry and points out the relay option, and does not adopt such an entry when the configuration changes during operation.
+
+- **Acceptance**: Configure a relay entry without a relay API key, then start the Broker: startup fails and the error points out the relay option, as for any invalid value (`REQ-broker-config-056`). While a Broker runs with a valid relay list, remove the relay API key of one entry in the configuration file: the Broker does not adopt the change (`REQ-broker-config-017`), and reading configuration still gives the original relay list.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-087
+
+After the registrations of all agents on a Broker end, including agents whose [adapter](../../glossary.md) is not the [MCP adapter](../../glossary.md), the Broker MUST keep running and keep its links with peers.
+
+- **Acceptance**: End every session on the host and end the registrations of a test adapter's agents; the Broker process is still there, and a peer's result of listing Brokers still shows it as connected.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-088
+
+The relay service MUST be installable and controllable at system level and at user level; the level follows from the account that runs the command, system level when run as root and that account's user level otherwise, as for the Broker service (`REQ-broker-config-096`), and does not depend on the parameter that selects the relay service.
+
+- **Acceptance**: As an ordinary account, run `peers service install` with the parameter that selects the relay service: a relay service of that account runs and accepts relay registrations. On another host, run it with sudo: a system-level relay service runs. On a host with a Broker service and a relay service at each level, `stop`, `start`, `restart`, `status` and `remove` with the parameter that selects the relay service act only on the account's user-level relay service when run by an ordinary account, and only on the system-level relay service when run with sudo. Throughout, the Broker service at each level keeps running with the same process id.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-089
+
+A system-level relay service MUST run as root.
+
+- **Acceptance**: After a system-level relay service is installed and started, its process runs with user id 0.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-090
+
+The relay service of a level MUST have its own configuration file, users and keys file and data directory, apart from the configuration file and data directory of the Broker service, under the peers configuration and data directories of that level.
+
+- **Acceptance**: Install both services at user level, and on another host both at system level. In each case the relay's configuration file, users and keys file and data directory are paths different from the Broker's configuration file and data directory, and lie in the same level's configuration and data directories that hold the Broker's files.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-091
+
+A change to the configuration file of one peers service MUST NOT change the configuration or the running state of the other peers service.
+
+- **Acceptance**: With both services running at one level, change an option in the relay's configuration file, for example the update check interval of `REQ-update-034`: reading the Broker's configuration gives the same values as before, the Broker's audit log gains no record, and the Broker's process id is unchanged. Change the Broker's alias in its configuration file: the relay service keeps its process id and keeps accepting relay registrations.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-092
+
+`peers uninstall` MUST remove the relay service installed at the level it uninstalls, together with the Broker service there.
+
+- **Acceptance**: On a host with both services installed at user level, run `peers uninstall` and answer the data prompt with a blank line: the service manager knows neither service, no process of either runs, and the relay's configuration file, users and keys file and data directory remain. On a host with only the relay service installed at that level, `peers uninstall` removes it the same way.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-093
+
+`peers uninstall --purge` MUST also remove the relay's configuration file, users and keys file and data directory at the level it uninstalls.
+
+- **Acceptance**: On a host with both services installed at one level and a [relay user](../../glossary.md) holding a relay API key, run `peers uninstall --purge`: none of the relay's configuration file, users and keys file and data directory exists. Install the relay service again: a Broker configured with the earlier key is refused, and its relay detail states that the relay rejected the API key.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-094
+
+A direct probe interval of 0 MUST turn the direct probe of a relayed link off.
+
+- **Acceptance**: Set the interval to 0, link two peers through a relay while their direct path is blocked, then unblock it: more than 5 minutes later the dialer's `list_brokers` result still shows the link as relayed (`REQ-broker-discovery-019`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-095
+
+Reading configuration, through a tool or in the terminal, MUST state of each relay API key only whether it is set.
+
+- **Acceptance**: Set a relay API key in the configuration file and read configuration through `get_config` in a session and through the terminal command that reads configuration: each states that the key is set and does not contain its value.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-096
+
+`peers service install`, `start`, `stop` and `restart` and `peers uninstall` MUST act on the Broker service at system level when run as root and, run as any other account, on that account's user-level Broker service. When `peers uninstall` run by a non-root account re-runs itself through sudo is specified by `REQ-broker-config-052`. The level `peers update` acts on is specified by `REQ-update-038`.
+
+- **Acceptance**: On a host with both a system service and account A's user service, A's `peers service stop` stops only A's user Broker and `sudo peers service restart` restarts only the system Broker, as in `REQ-broker-config-055`. On a host with no service installed, an ordinary account's `peers service install` installs that account's user service and no system service, and `sudo peers service install` installs the system service. On a host with both levels installed, an ordinary account's `peers uninstall` removes only its user installation (`REQ-broker-config-051`).
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/stop and start act on one level only`; `test/e2e/system/service_test.go` `TestServiceInstall/root without a level flag installs the system installation`; `test/e2e/system/install_summary_test.go` `TestREQBrokerConfig050_UserServiceInstallPrintsSummary`; `test/e2e/system/uninstall_test.go` `TestUninstallREQBrokerConfig052TwoLevels`
+
+### REQ-broker-config-097
+
+`peers` commands MUST NOT accept a parameter that selects the level of a peers service.
+
+- **Acceptance**: Run every `peers service` subcommand, `peers service run` with and without the parameter that selects the relay service included, and every subcommand of `peers` that its help does not list, with `--system` and again with `--user`: each fails with a usage error, and no service, configuration or offline state changes. The help of `peers` and of each of its subcommands lists no parameter that selects a level. The parameter that selects the relay service and the install script's own `--system` option are not affected.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-098
+
+`peers broker` commands, `peers key create` and `peers config` commands MUST act on the Broker that serves the account running them: that account's user Broker when it runs one, otherwise the system Broker; run as root, the system Broker.
+
+- **Acceptance**: On a host with a system Broker and account A's user Broker on different ports and with different aliases, A's `peers config get` reads its user Broker's alias, account B without a user Broker reads the system Broker's alias, and `sudo peers config get` reads the system Broker's alias. `peers broker list` and `peers key create` run by A, by B and with sudo select the same Broker as `peers config get` in each case: the Brokers listed and the advertised addresses `peers key create` gives are those of the selected Broker. Stop A's user Broker service, leaving it installed: A's `peers config get` reads the system Broker's alias.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-099
+
+`peers service status`, `audit`, `online` and `offline` MUST act on the Broker `REQ-broker-config-098` selects.
+
+- **Acceptance**: On a host with a system Broker and account A's user Broker on different ports, account B without a user Broker and with read and write permission on the system Broker's configuration file runs `peers service offline`: the system Broker goes offline and A's user Broker does not; B's `peers service status` describes the system Broker (its level and alias, `REQ-broker-config-108` and `REQ-broker-config-109`) and `peers service audit` lists the system Broker's records. A runs the same commands: they act on A's user Broker. Run with sudo, they act on the system Broker. In each case, the command to go online that the offline line of `peers service status` gives, run as printed by the same account, takes that Broker online.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-104
+
+When `peers service install`, `start` or `restart` leaves the service running with the Broker in degraded run, the command MUST state in one sentence that the Broker is degraded and point to `peers service status`, without stating the reason or the fix.
+
+- **Acceptance**: In the setup of `REQ-broker-config-064`, run `peers service install`; in the setup of `REQ-broker-config-102`, run `peers service start`, and with that service running degraded, run `peers service restart`. Each output contains one sentence stating that the Broker is degraded and naming `peers service status`, and contains neither the degraded reason nor a `Fix:` line. `peers service status` then shows the reason and the fix.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-105
+
+`peers service remove`, `start`, `stop`, `restart`, `online` and `offline`, `peers config set`, `peers broker connect` and `disconnect`, `peers key create`, `peers update` and `peers uninstall` MUST state in their output the level of the peers service they acted on. The level `peers service install` reports is specified by `REQ-broker-config-050`.
+
+- **Acceptance**: Run each of these commands once against a user-level and once against a system-level peers service: each output names the level it acted on, user or system, and the level named is the level of the service whose state changed.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-106
+
+`peers service online` and `offline` MUST state in their output whether the Broker's offline state changed.
+
+- **Acceptance**: Run `peers service offline` on an online Broker: the output states that the Broker went offline. Run it again: the output states that the Broker was already offline and nothing changed. The same holds for `peers service online` on an offline Broker and then on an online one. The audit log gains a record only for the run that changed the state (`REQ-broker-config-006`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-107
+
+`peers service remove` and `peers uninstall` MUST describe the removal of a service in the same words, both when a service was removed and when none was installed.
+
+- **Acceptance**: On two identical hosts with the Broker service installed at the same level, run `peers service remove` on one and `peers uninstall` on the other: the line `peers service remove` prints about removing the service and the line `peers uninstall` prints for its service step are identical. On two hosts with no service installed at that level, the line each command prints about the service is likewise identical.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-108
+
+`peers service status` MUST show the kind of the peers service it describes, Broker service or relay service, and its level.
+
+- **Acceptance**: Run `peers service status` without the parameter that selects the relay service as an ordinary account that runs a user Broker, as an ordinary account without one on a host with a system Broker, and with sudo: the outputs name the Broker service and the levels user, system and system. Run it with the parameter that selects the relay service on a host with a relay service: the output names the relay service and its level. The version of peers the output shows is specified by `REQ-update-019`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-109
+
+`peers service status` MUST show this Broker's alias, fingerprint and advertised address list.
+
+- **Acceptance**: On a Broker with a relay configured to register (`REQ-broker-config-077`) and paired with one peer, an account with read permission on the Broker's configuration file runs `peers service status` without creating a pairing key: the alias, the fingerprint and every item of the advertised address list in the output, relay items included, equal those the peer's `list_brokers` result shows for this Broker.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-110
+
+`peers service status` MUST NOT list other Brokers.
+
+- **Acceptance**: On a Broker with two peers, one connected and one not, and the card of a non-peer it holds, the output of `peers service status` contains none of these three Brokers' aliases or fingerprints, while `peers broker list` lists all three (`REQ-broker-discovery-012`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-111
+
+`peers broker list` MUST NOT print a line about this Broker being offline or degraded.
+
+- **Acceptance**: With the Broker offline, and separately in local only degraded run, `peers broker list` lists the other Brokers and prints no line stating that this Broker is offline, no line stating that it is degraded and no `Fix:` line, while `peers service status` shows the offline line (`REQ-broker-config-068`) and the degraded reason and fix (`REQ-broker-config-058`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-112
+
+When the Broker is in [diagnostics only](../../glossary.md) degraded run, `peers broker list` MUST fail and point to `peers service status`.
+
+- **Acceptance**: Start the Broker with `--allow-degraded` and the audit log's directory unwritable, then run `peers broker list`: it exits nonzero, its output names `peers service status` and contains no `Fix:` line. `peers service status` shows the reason and the fix (`REQ-broker-config-059`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-113
+
+`peers service status` with the parameter that selects the relay service MUST show whether the relay service runs.
+
+- **Acceptance**: With the relay service running, run `peers service status` with the parameter that selects the relay service: the output states that the relay service runs. Stop the relay service with `peers service stop` and the same parameter, then run the same status command: the output states that the relay service does not run. The kind and level it shows are specified by `REQ-broker-config-108`, and the version and update hint by `REQ-update-019` and `REQ-update-013`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-114
+
+`peers service status` with the parameter that selects the relay service MUST NOT show an Agents table or a Relays table.
+
+- **Acceptance**: On a host with the Broker service and the relay service running at one level, a registered agent and a relay on another host configured on the Broker, run `peers service status` with the parameter that selects the relay service: the output contains neither an Agents table nor a Relays table and names neither the agent nor the configured relay, while `peers service status` without the parameter shows both tables.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-115
+
+`peers service remove` MUST remove the Broker service at system level when run as root and, run as any other account, that account's user-level Broker service.
+
+- **Acceptance**: On a host with a system Broker service and account A's user Broker service, A's `peers service remove` removes only A's user Broker service and the system Broker keeps running. On another host with both levels installed, `sudo peers service remove` removes only the system Broker service and A's user Broker keeps running.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-116
+
+When no Broker service is installed at the level it acts on, `peers service stop` and `restart` MUST fail and state that no service of that level is installed.
+
+- **Acceptance**: On a host with no Broker service installed, run `sudo peers service stop` and `sudo peers service restart`: each command exits nonzero and states that no system-level service is installed.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-117
+
+The output of `peers service install`, `start` and `restart` MUST NOT state whether the Broker is offline.
+
+- **Acceptance**: With `broker.offline` set to true, run `peers service install`, then `peers service restart`, then `peers service stop` and `peers service start`: no output of `install`, `restart` or `start` contains a line stating that the Broker is offline, while `peers service status` states that it is offline.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-118
+
+`peers service run` MUST run the Broker as the system Broker when run as root and, run as any other account, as that account's user Broker.
+
+- **Acceptance**: On a host where the system level's and account A's configuration files set different aliases and listen ports, run `peers service run` as root: the Broker listens on the system level's port and a peer pairing with it sees the system level's alias. Stop it and run `peers service run` as A: the Broker listens on A's port and a peer pairing with it sees A's alias.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-119
+
+`peers service run` with the parameter that selects the relay service MUST run the relay as the system-level relay service when run as root and, run as any other account, as that account's user-level relay service.
+
+- **Acceptance**: On a host where relay API key K1 is issued in the system level's users and keys file and K2 in account A's, run `peers service run` with the parameter that selects the relay service as root: a Broker registers at the relay with K1, and a Broker using K2 is refused with "relay rejected the API key" (`REQ-relay-016`). Stop it and run the same command as A: a Broker registers with K2, and a Broker using K1 is refused the same way.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-120
+
+The start command in a service definition that peers writes MUST carry no parameter that selects the level. The parameter that selects the relay service is not a level parameter.
+
+- **Acceptance**: As an ordinary account and with sudo, run `peers service install` without and with the parameter that selects the relay service, on Linux and on macOS: the start command of each service definition the service manager loaded contains neither `--system` nor `--user`, each service runs at the level of the account that installed it, and the relay service's start command carries the parameter that selects the relay service.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-121
+
+Reading and modifying configuration in the terminal MUST cover every option of the Broker's configuration other than the relay list, the direct probe interval and the limit on the agents one account holds (`REQ-broker-config-072`, `REQ-broker-config-074`, `REQ-agent-messaging-092`), except that the pre-provisioned static key is set only in the configuration file (`REQ-broker-pairing-051`) and reading configuration does not show its value (`REQ-broker-pairing-030`).
+
+- **Acceptance**: As an account with write permission on the configuration file, for each option the generated configuration file of `REQ-broker-config-040` lists, other than the pre-provisioned static key and the options of `REQ-broker-config-072`, `REQ-broker-config-074` and `REQ-agent-messaging-092`: `peers config get` gives its current value, and `peers config set` with a valid value different from the current one succeeds and the next `peers config get` gives the new value. `peers config list` lists each of these options and states of the pre-provisioned static key only whether it is set.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-122
+
+Reading and modifying configuration in the terminal MUST cover the relay list, the direct probe interval and the limit on the agents one account holds (`REQ-broker-config-072`, `REQ-broker-config-074`, `REQ-agent-messaging-092`), except that a relay API key is set only in the configuration file (`REQ-broker-config-075`) and reading configuration states of it only whether it is set (`REQ-broker-config-095`).
+
+- **Acceptance**: As an account with write permission on the configuration file, with relay R configured in the configuration file: `peers config get` gives the direct probe interval and R's address, pinned certificate fingerprint and registration setting, and states of R's relay API key only that it is set. `peers config set` changes the direct probe interval and each of R's address, pinned certificate fingerprint and registration setting to a valid value different from the current one, each succeeding, and the next `peers config get` gives the new value. `peers config get` gives the limit on the agents one account holds, and `peers config set` changes it to a valid different value, which the next `peers config get` gives.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-123
+
+When the relay's configuration does not name both a certificate file and a key file (`REQ-relay-059`), `peers service install` with the parameter that selects the relay service MUST install the relay service without starting it, and state which configuration items to set and the command that starts the relay service.
+
+- **Acceptance**: As an ordinary account, and on another host with sudo, run `peers service install` with the parameter that selects the relay service while the relay's configuration names no certificate file and no key file: the service manager knows the relay service, no relay process runs, and the output names the configuration items for the certificate file and the key file and the `peers service start` command with the parameter that selects the relay service. Set both items to a valid certificate and its key and run that command: the relay service runs and accepts relay registrations from Brokers.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-124
+
+Installing the system-level relay service MUST NOT create a group.
+
+- **Acceptance**: On a host with no peers service installed and no group named `peers`, run `sudo peers service install` with the parameter that selects the relay service: the host's group list is the same as before the installation, and the relay's configuration file and users and keys file grant no group any permission (`REQ-relay-062`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-125
+
+`peers uninstall` run by an account other than root MUST remove that account's [chat sessions](../../glossary.md) and their message records when `--purge` is given or the data prompt of `REQ-broker-config-053` is answered y.
+
+- **Acceptance**: Account U has a user-level installation and the chat sessions `alice` and `bob`, each with a message sent and one received. U runs `peers uninstall --purge` and confirms: U's peers data directory no longer exists, and no file of either chat session remains on the host. Account W, set up the same way, runs `peers uninstall` and answers the data prompt y: the same holds for W.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-126
+
+Before `peers uninstall` run by an account other than root removes that account's peers data directory, whether because `--purge` was given or because the data prompt of `REQ-broker-config-053` was answered y, it MUST ask a confirmation that names that account's chat sessions and their message records, unless `--yes` is given.
+
+- **Acceptance**: Account U has a user-level installation and the chat session `alice`. U runs `peers uninstall --purge` on a terminal: before anything is removed, the command asks a confirmation that names chat sessions and their message records, and answering no removes nothing. U runs `peers uninstall` on a terminal: the data prompt names chat sessions and their message records.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-127
+
+An account other than root that has no user-level installation MUST be able to remove its peers data directory, its chat sessions included, with `peers uninstall --purge`, also on a host that has a system installation.
+
+- **Acceptance**: Account V creates the chat session `alice` while the system Broker serves it, and the system installation is then removed, so that no peers service is installed on the host. V runs `peers uninstall --purge` with the `peers` binary of a release package and confirms: V's peers data directory no longer exists, and no file of `alice` remains on the host. On another host, account V has no user-level installation, the system Broker serves it and V has the chat session `alice`; V runs `peers uninstall --purge --yes`: V's peers data directory no longer exists, no file of `alice` remains on the host, and the system installation is handled as `REQ-broker-config-052` specifies.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-128
+
+A system-level `peers uninstall`, with or without `--purge`, MUST NOT remove or change any account's chat sessions or other files in that account's peers data directory.
+
+- **Acceptance**: On a host with a system installation, accounts U and V each have a chat session with a message record. Run `sudo peers uninstall --purge`: every file in U's and V's peers data directories is present and unchanged, and U and V each still resume their chat session with its message record shown once a Broker serves them again.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and is not deleted by the system.
+A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and is not deleted by the system. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
 
-Each Broker instance has its own configuration and audit log, and several Brokers on the same host share neither. A Broker's offline state is saved in the configuration file; what data uninstallation removes is specified by `REQ-broker-config-051` through `REQ-broker-config-054`.
+An account's peers data directory is `~/.peers` in that account's home directory. It holds the data of that account's user-level peers services and, under `~/.peers/chat/`, its chat sessions, whether or not the account has a user-level installation.
+
+Each Broker instance has its own configuration and audit log, and several Brokers on the same host share neither. The relay service of a level has its own configuration file, users and keys file and data directory, apart from the Broker's (`REQ-broker-config-090`); the admin group grants no permission on the relay's files (`REQ-relay-062`). A Broker's offline state is saved in the configuration file; what data uninstallation removes is specified by `REQ-broker-config-051` through `REQ-broker-config-054`, `REQ-broker-config-092`, `REQ-broker-config-093`, `REQ-broker-config-125`, `REQ-broker-config-127` and `REQ-broker-config-128`.
 
 ## External Interface Requirements
 
@@ -597,14 +1051,15 @@ Each Broker instance has its own configuration and audit log, and several Broker
 ## Constraints
 
 - The default configuration listens on port 17443 on every local address; 17443 is only a value in the default configuration, and the system gives this port no special treatment.
-- When a second Broker on the same host starts with the default configuration, the listen address is already occupied: on a fresh or reinstall, the precheck finds the address occupied by another process, and the installation fails and registers no service (`REQ-broker-config-064`); when starting an already-installed service afterward, the service enters local only degraded run, and starting in the foreground fails to start. Degraded run provides only local functions, and the user or administrator must specify another address or port for it.
+- When a second Broker on the same host starts with the default configuration, the listen address is already occupied: on a fresh or reinstall, the precheck finds the address occupied by another process, and the installation fails and registers no service (`REQ-broker-config-103`); when starting an already-installed service afterward, the service enters local only degraded run, and starting in the foreground fails to start. Degraded run provides only local functions, and the user or administrator must specify another address or port for it.
 
 ## Assumptions and Dependencies
 
 - The system identifies the account the calling process belongs to, not a person and not a model. Any process under an account can call the Broker with that account's permissions.
-- When an account has write permission on the configuration file and has added the tools that modify configuration, generate pairing keys, initiate pairing or upgrade the Broker to Claude Code's auto-approval list, these operations have no confirmation any more. The audit log is the evidence afterward.
+- When an account has write permission on the configuration file and has added the tools that modify configuration, generate pairing keys or initiate pairing to Claude Code's auto-approval list, these operations have no confirmation any more. The audit log is the evidence afterward.
 - The model in a session can, with the file access permission its session has, directly read and write the configuration file and audit log the account is permitted to access. The system does not guard against this path; Claude Code's permission confirmation for file operations covers it.
 - Generating pairing keys, initiating pairing and unpairing do not write to the configuration file, and they likewise require write permission on the configuration file.
-- The address of the default route's interface cannot be reached from outside a network that translates addresses; this case needs an advertised address containing a host configured, or added advertised addresses.
-- An upgrade only replaces the binary and does not rewrite the service definition. An installed service must have the installation run again to adopt the current version's service definition and startup method.
+- `peers update` rewrites the service definitions of the level it updates (`REQ-update-009`), and rerunning the install script rewrites the definition of the Broker service, the service it installs. Replacing the binary by any other means leaves the service definitions as they were written. A service definition that starts a peers service with a parameter that selects the level is not supported by `peers service run` (`REQ-broker-config-097`); rerunning the install script, under sudo for a system-level installation, rewrites it.
+- A relay service runs only with a certificate file and a key file named in the relay's configuration (`REQ-relay-060`); every acceptance in this document in which a relay service runs has them named.
+- The address of the default route's interface cannot be reached from outside a network that translates addresses; this case needs an advertised address containing a host configured, added advertised addresses, or a relay at which the Broker keeps a relay registration.
 - An account that can write the Broker's configuration file can modify `broker.offline`, equivalent to running the online and offline commands.

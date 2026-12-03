@@ -1,0 +1,56 @@
+# Message agents as a human
+
+## Who
+
+A person on host A who runs a [chat session](../../glossary.md) in the [command-line client](../../glossary.md) under their own operating-system account, and the user on host B, whose Claude Code session has this system's tools enabled and is named `worker`.
+
+## Precondition
+
+- Host A's [Broker](../../glossary.md) and host B's Broker are paired and connected, directly or through a [relay](../../glossary.md). A calls B's Broker by the alias `hostB` and B calls A's Broker by the alias `hostA`.
+- B's session has joined topic `t1` and has no inbound policy set.
+
+## Steps
+
+1. The person on host A creates a chat session named `alice` with `peers chat new alice` and, in the running program, joins `t1`.
+2. In the running program, the person lists agents and sees `worker@hostB` with shared topic `t1`.
+3. In the running program, the person sends `worker@hostB` a message and sees success.
+4. B's user sees the session receive the message signed `alice@hostA` without being asked to approve it, and start processing it.
+5. B's session replies to `alice@hostA`.
+6. The running program shows the reply with the sender `worker@hostB`.
+
+## Outcome
+
+The person and the agent exchanged a message and a reply, each signed with the sender's agent address.
+
+## Alternate Paths
+
+- The person has ended `peers chat` before step 5: the reply returns a not delivered error.
+- The person ends `peers chat` after step 6 and later resumes the chat session with `peers chat resume alice`: the agent is `alice@hostA` again, in `t1`, and the message and the reply are shown.
+- `worker` is a session on host A: the same steps, with every address ending in A's own alias.
+- B's session's inbound policy is set to hold for approval: the person on host A still sees success at step 3, and the message waits for B's user to approve it.
+
+## Requirements Exercised
+
+- `REQ-human-channel-002`
+- `REQ-human-channel-003`
+- `REQ-human-channel-004`
+- `REQ-human-channel-005`
+- `REQ-human-channel-006`
+- `REQ-human-channel-007`
+- `REQ-human-channel-013`
+- `REQ-human-channel-015`
+- `REQ-human-channel-016`
+- `REQ-human-channel-021`
+- `REQ-human-channel-023`
+- `REQ-human-channel-034`
+- `REQ-agent-messaging-022`
+- `REQ-agent-messaging-024`
+- `REQ-agent-messaging-025`
+- `REQ-agent-messaging-060`
+- `REQ-agent-messaging-078`
+- `REQ-agent-messaging-064`
+- `REQ-topics-005`
+
+## End-to-End Test
+
+Not implemented

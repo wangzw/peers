@@ -1,6 +1,6 @@
 # peers requirements documentation
 
-This documentation set describes the behavior peers must have as seen from outside: how Claude Code sessions on different hosts discover each other and exchange messages, and how the Broker that carries these communications pairs, discovers and is configured.
+This documentation set describes the behavior peers must have as seen from outside: how agents on different hosts (Claude Code sessions, and people through the human channel) discover each other and exchange messages, and how the Broker that carries these communications pairs directly or through a relay, discovers and is configured.
 
 ## Index
 
@@ -15,6 +15,8 @@ This documentation set describes the behavior peers must have as seen from outsi
 | Two hosts pair for the first time | [Two hosts pair for the first time](journeys/journey-pair-brokers.md) |
 | Collaborate across hosts in one topic | [Collaborate across hosts in one topic](journeys/journey-collaborate-in-topic.md) |
 | Discover and connect to a public Broker | [Discover and connect to a public Broker](journeys/journey-connect-public-broker.md) |
+| Pair two hosts through a relay | [Pair two hosts through a relay](journeys/journey-pair-through-relay.md) |
+| Message agents as a human | [Message agents as a human](journeys/journey-message-agents-as-human.md) |
 
 ### Capabilities
 
@@ -26,3 +28,5 @@ This documentation set describes the behavior peers must have as seen from outsi
 | Broker discovery | [Broker discovery](features/prd-broker-discovery.md) |
 | Broker configuration, audit and operation | [Broker configuration, audit and operation](features/prd-broker-config.md) |
 | Automatic updates | [Automatic updates](features/prd-update.md) |
+| Relay | [Relay](features/prd-relay.md) |
+| Human channel | [Human channel](features/prd-human-channel.md) |

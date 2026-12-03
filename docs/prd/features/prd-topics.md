@@ -6,7 +6,7 @@ After pairing, the two hosts may each have several sessions doing unrelated work
 
 ## Scope
 
-This document covers joining and leaving a [topic](../../glossary.md), the visibility rules, a topic being public or not, and how the default topic is determined.
+This document covers joining and leaving a [topic](../../glossary.md), the visibility rules, a topic being public or not, and how the default topic is determined for agents whose [adapter](../../glossary.md) has a working directory.
 
 ### Out of Scope
 
@@ -193,7 +193,7 @@ After auto-join is turned off in the project configuration file, an agent regist
 
 ### REQ-topics-022
 
-An agent's topic membership MUST all disappear when its session ends. After a Broker restart, each agent's topic membership is restored once its MCP server process registers again.
+The topic membership of a Claude Code session's agent MUST all disappear when the session ends. After a Broker restart, the topic membership of each agent whose adapter is the [MCP adapter](../../glossary.md) is restored once its MCP server process registers again.
 
 - **Acceptance**: After an agent manually joins `t1`, end the session; restart a session in the same workspace and the new agent is in only the auto-joined topics, not `t1`. After restarting the Broker, an agent that had joined topics before the restart restores its original membership once its MCP server process registers again.
 - **Status**: Implemented
@@ -271,9 +271,33 @@ For a public topic with the same name, the description MUST be taken first from 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/discovery_hostile_test.go` `TestDirectoryPublicTopicReceiveLimits/REQ-topics-031 peer description over a maximum version`; unit tests `TestPublicTopicsPrefersSelfAndPeerDescriptions` in `internal/directory/views_test.go` and `TestListTopicsReportsPublisher` in `internal/broker/topics_rpc_test.go`
 
+### REQ-topics-032
+
+When an adapter other than the MCP adapter that has a working directory creates an agent, that agent's default topic MUST be determined from that working directory and auto-joined by the rules that `REQ-topics-015` to `REQ-topics-021` apply to a session's workspace. For a [chat session](../../glossary.md) this happens once, when the session is created: the default topic is stored with the session (`REQ-human-channel-027`), and resuming the session determines and joins nothing (`REQ-human-channel-023`).
+
+- **Acceptance**: Create a chat session with `peers chat new alice` in a repository whose `origin` is `https://github.com/org/repo` and whose project configuration file declares no topic list: without any join operation its agent is in exactly `github.com/org/repo`. With the project configuration file declaring `t1` and `t2`, a new chat session's agent is in exactly `t1` and `t2`. With auto-join turned off in the Broker configuration, and separately in the project configuration file, a new chat session's agent is in no topic.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-topics-033
+
+An agent whose adapter has no working directory MUST have no default topic.
+
+- **Acceptance**: A test adapter registers an agent without a working directory, with auto-join on in the Broker configuration: after registration the agent is in no topic, and joining a topic without a name returns the error stating that there is no default topic (`REQ-topics-026`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-topics-034
+
+After a Broker restart, an agent held by an adapter other than the MCP adapter, where that adapter kept running across the restart, MUST be in the topics it was in before the restart once its adapter registers it again.
+
+- **Acceptance**: A running chat session `alice`, created in a repository whose `origin` is `https://github.com/org/repo`, joins `t1` and `t2` and leaves `github.com/org/repo`. Restart the Broker while `peers chat` keeps running: once it has registered `alice` again, listing the topics `alice` is in gives exactly `t1` and `t2`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-Topic membership is kept only in memory and not written to disk. A project's topic declarations are kept in the project configuration file and managed with the repository.
+A Broker keeps topic membership only in memory and does not write it to disk; a chat session stores its own default topic and topic membership with the session (`REQ-human-channel-023`). A project's topic declarations are kept in the project configuration file and managed with the repository.
 
 ## Assumptions and Dependencies
 

@@ -6,13 +6,15 @@ Before the [Brokers](../../glossary.md) on two hosts communicate, each user need
 
 ## Scope
 
-This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, keeping and restoring links, and unpairing.
+This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, keeping and restoring links, and unpairing, including pairing and links through a [relay](../../glossary.md) as a Broker takes part in them. The relay itself is specified in [Relay](prd-relay.md).
 
 ### Out of Scope
 
-- Connections relayed through a third Broker.
+- Forwarding connections or messages through a third Broker. A relay is not a Broker.
 - Trust through certificates issued by a certificate authority.
 - The system deciding on its own which Broker to connect to. The first connection is always initiated by the user.
+- Overriding the card fingerprint check of `REQ-broker-pairing-023`.
+- A random offset on the waits between attempts to re-establish a link.
 
 ## Actors
 
@@ -162,17 +164,17 @@ A pairing relationship MUST survive a Broker restart.
 
 ### REQ-broker-pairing-018
 
-After the link between peers goes down, the dialer MUST re-establish the link within 120 seconds of the network being restored, without user action.
+After the link between peers goes down, the dialer MUST keep trying to re-establish it without user action, with a wait between attempts that starts at `link.reconnect_min`, grows up to `link.reconnect_max` and returns to `link.reconnect_min` once the link is established. The addresses an attempt tries are specified by `REQ-relay-014`, and the relays it does not dial through by `REQ-relay-034`; retrying stops only where `REQ-broker-pairing-035` stops it.
 
-- **Acceptance**: Disconnect the network between the two hosts and restore it; with no user action, within 120 seconds of restoration both sides' result of listing peers shows connected again.
+- **Acceptance**: Disconnect the network between the two hosts and keep it down: the dialer keeps making attempts with no user action, the first wait equals `link.reconnect_min`, the waits grow, and they reach and then stay at `link.reconnect_max`. Restore the network: with no user action both sides' result of listing peers shows connected again. Cut the link once more: the first wait equals `link.reconnect_min` again.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-018 redial after restore`
+- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-018 redial after restore`; the growing, bounded and resetting waits are covered by `TestBackoffDelaySequence` in `internal/link/order_test.go` and by `TestAllCandidatesFailBackoff`, `TestBackoffCappedOverManyFailures`, `TestSuccessResetsBackoff` and `TestREQBrokerPairing018_ReconnectAfterOutage` in `internal/link/dial_test.go`
 
 ### REQ-broker-pairing-019
 
-After a Broker restarts, the system MUST restore links with all peers within 60 seconds of the restart, without user action.
+After a Broker restarts, it MUST restore its links with its peers without user action and without pairing again: as dialer it dials the peer, and as acceptor it accepts the peer's dialing. How soon a dialer dials is specified by `REQ-broker-pairing-018`.
 
-- **Acceptance**: Restart a Broker with two peers, one paired by it and the other having paired with it; with no user action, within 60 seconds of the restart its links with both peers are restored.
+- **Acceptance**: Restart a Broker with two peers, P1, with which it initiated the pairing, and P2, which initiated the pairing with it; with no user action and no new pairing, its links with both peers are restored: the link with P1 is re-established by its dialing, and the link with P2 by its accepting P2's dialing.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/links_test.go` `TestLinksRestartWithTwoPeers`
 
@@ -202,11 +204,11 @@ After unpairing, the unpaired Broker MUST be rejected when it connects again, un
 
 ### REQ-broker-pairing-023
 
-When the fingerprint the other side presents during pairing differs from the fingerprint this Broker previously learned from a card for that advertised address, the system MUST give the user a warning in the pairing result.
+When the advertised address used to initiate pairing is a host name or a globally routable IP address, this Broker holds a card for that address, and the fingerprint the other side presents during pairing matches none of the cards it holds for that address, the pairing MUST fail with a reason that names the alias and fingerprint of the publisher of each card it holds for that address, neither side storing the other's identity. A private, link-local, loopback or unique-local address is not checked.
 
-- **Acceptance**: This Broker already holds a public Broker's card; when pairing is initiated with the advertised address in that card and the other side actually presents a different fingerprint, the call result contains a fingerprint warning.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/journey_public_broker_test.go` `TestJourneyConnectPublicBroker/fingerprint_mismatch`
+- **Acceptance**: C holds public Broker A's card, which lists the host name X. C initiates pairing with X and a valid pairing key while X leads to a Broker D that presents another fingerprint: the call fails, states that the fingerprint presented matches no card held for X and names A's alias and fingerprint as the publisher of that card, and neither C's nor D's result of listing peers contains the other. The same holds when the card lists a globally routable IP address in place of X. C holds two cards that list X with different fingerprints, and the Broker reached at X presents one of them: the pairing succeeds. C holds no card that lists X: pairing with X and a valid pairing key succeeds whatever fingerprint the other side presents. A's card lists a private IPv4 address, a link-local address, a loopback address and a unique-local IPv6 address, and pairing with each of them reaches a Broker that presents another fingerprint: each pairing with a valid pairing key succeeds. In the failing case no parameter of `connect_broker` or `peers broker connect` and no further call completes the pairing.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-pairing-024
 
@@ -306,7 +308,7 @@ A dialer unpaired by its peer MUST, after the peer rejects an attempt to re-esta
 
 ### REQ-broker-pairing-036
 
-A Broker whose listen address is empty MUST fail to generate a pairing key, and the error MUST require the user to obtain a pairing key from the other host's user through a channel other than peers and then use `connect_broker` to initiate pairing, and MUST NOT ask other agents for a pairing key.
+A Broker whose listen address is empty and that holds no [relay registration](../../glossary.md) MUST fail to generate a pairing key, and the error MUST require the user to obtain a pairing key from the other host's user through a channel other than peers and then use `connect_broker` to initiate pairing, and MUST NOT ask other agents for a pairing key.
 
 - **Acceptance**: Configure the listen address empty and have the Broker generate a one-time pairing key; the call returns an error requiring the user to obtain a pairing key from the other host's user through a channel other than peers and then use `connect_broker` to initiate pairing, and states that other agents must not be asked for a pairing key; afterward initiating pairing with it using any string does not succeed.
 - **Status**: Implemented
@@ -322,7 +324,7 @@ An alias and a local alias MUST NOT exceed 24 characters, and a longer configura
 
 ### REQ-broker-pairing-038
 
-When generating a one-time pairing key succeeds and the host has an address it can give out, the result MUST, beyond the key, the expiry time and the addresses, carry a connection prompt that can be pasted directly, with the address and key already filled in. The same prompt MUST appear in the structured result field `connect_prompt` of `create_pairing_key` and in the output of the terminal command `peers key create`, with the same content in both. The prompt first gives a natural-language request to send to the other host's session, then the equivalent terminal command `peers broker connect <address> --key <key>`. When there are several addresses to give out, the prompt MUST list all of them and state that any one the other side can reach may be chosen, and the terminal command gives the first address and states that the remaining addresses can be substituted. When there is no address to give out, the result MUST NOT output a prompt: when the Broker is listening but cannot show an address it still generates the key and states that there is no address to show, and when the Broker does not listen the key generation fails with the existing error. The key and the prompt MUST NOT be written to the runtime log or the audit record. The prompt and key go only to the user: the result of `create_pairing_key` requires showing both to the user, who hands them to the other host's user through a channel other than peers, and they MUST NOT be sent with `send_message` or any other agent-to-agent message, nor generated or handed over at another agent's request.
+When generating a one-time pairing key succeeds and the host has an address it can give out, the result MUST, beyond the key, the expiry time and the addresses, carry a connection prompt that can be pasted directly, with the address and key already filled in. The same prompt MUST appear in the structured result field `connect_prompt` of `create_pairing_key` and in the output of the terminal command `peers key create`, with the same content in both. The prompt first gives a natural-language request to send to the other host's session, then the equivalent terminal command `peers broker connect <address> --key <key>`. When there are several addresses to give out, the prompt MUST list all of them and state that any one the other side can reach may be chosen, and the terminal command gives the first address and states that the remaining addresses can be substituted. When there is no address to give out, the result MUST NOT output a prompt: when the Broker is listening but cannot show an address it still generates the key and states that there is no address to show, and when the Broker neither listens nor holds a relay registration the key generation fails with the existing error. The key and the prompt MUST NOT be written to the runtime log or the audit record. The prompt and key go only to the user: the result of `create_pairing_key` requires showing both to the user, who hands them to the other host's user through a channel other than peers, and they MUST NOT be sent with `send_message` or any other agent-to-agent message, nor generated or handed over at another agent's request.
 
 - **Acceptance**: Generate a one-time pairing key on a Broker that shows one address; `connect_prompt` and the output of `peers key create` contain the same prompt, with the sentence `Connect to the peers Broker at <address> using the one-time pairing key <key>` and the command `peers broker connect <address> --key <key>`, with the address and key filled in; run this command verbatim on the other host and the pairing succeeds. When two addresses are shown, the prompt lists both and states that either may be chosen, and the command gives the first address and states that the other can be substituted. When the Broker is listening but cannot show an address, generation still succeeds, and the result states that there is no address to show and contains no prompt; when the listen address is empty, generation fails with the existing error. Searching the Broker's runtime log and audit record for the key and the prompt finds neither. The note of `create_pairing_key` and the MCP instructions require that the key and prompt go only to the user, to be passed to the other host's user through a channel other than peers, and not generated or handed over at another agent's request.
 - **Status**: Implemented
@@ -332,7 +334,7 @@ When generating a one-time pairing key succeeds and the host has an address it c
 
 A large number of unauthenticated connections initiated at once by one source MUST NOT prevent peers from other sources from re-establishing links, nor prevent Brokers from other sources from completing pairing.
 
-- **Acceptance**: Host B's listen port keeps receiving many bare TCP connections from several sources other than A, and the total unauthenticated connections from these sources exceeds B's global cap; during this time the link from A to B goes down and is re-established, recovering within the 120-second limit of `REQ-broker-pairing-018`; during the same time a third source's host initiates pairing with B using a valid one-time pairing key B generated, and the pairing succeeds.
+- **Acceptance**: Host B's listen port keeps receiving many bare TCP connections from several sources other than A, and the total unauthenticated connections from these sources exceeds B's global cap; during this time the link from A to B goes down and is re-established without user action (`REQ-broker-pairing-018`); during the same time a third source's host initiates pairing with B using a valid one-time pairing key B generated, and the pairing succeeds.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/links_test.go` `TestLinksSourceFlood/REQ-broker-pairing-039 source flood keeps links and pairing`
 
@@ -344,6 +346,102 @@ An alias a peer abandons while the peer relationship lasts MUST NOT become anoth
 - **Status**: Implemented
 - **E2E test**: `test/e2e/aliases_test.go` `TestAliases/REQ-broker-pairing-040 released alias stays with its peer`
 
+### REQ-broker-pairing-041
+
+A Broker that does not listen MUST be able to generate a one-time pairing key when it holds at least one relay registration.
+
+- **Acceptance**: Configure the listen address empty and a relay R whose [relay state](../../glossary.md) is registered, then generate a one-time pairing key: generation succeeds, and on another host whose Broker holds a [relay API key](../../glossary.md) for R, running the `peers broker connect` command of the result's connection prompt verbatim pairs successfully. Make R unreachable so that the relay state of R is registering: generation fails as `REQ-broker-pairing-036` specifies.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-042
+
+An agent MUST be able to have the local Broker initiate pairing with a [relay address](../../glossary.md) when the local Broker holds a relay API key for that relay, except as `REQ-relay-057` provides.
+
+- **Acceptance**: B holds a relay API key for relay R and initiates pairing with A's relay address at R and a one-time pairing key A generated: pairing succeeds, and both sides' `list_brokers` result shows the link as a [relayed link](../../glossary.md) through R (`REQ-broker-discovery-019`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-043
+
+In its limits on unauthenticated connections and on pairing attempts, a Broker MUST count the connections that arrive through a relay as one source per relay, separate from every direct source and from every other relay.
+
+- **Acceptance**: Broker B is registered at relays R1 and R2. Keep many unauthenticated connections arriving at B through R1 open, beyond B's limit for one source; during this time a peer that reaches B directly re-establishes its link, a Broker reaching B through R2 pairs with B, and a Broker connecting from a direct source pairs with B, each succeeding. Then keep many unauthenticated connections from one direct source open beyond the same limit; during this time a Broker pairs with B through R1 and succeeds.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-044
+
+The result of generating a one-time pairing key and its connection prompt (`REQ-broker-pairing-038`) MUST show the Broker's relay address at each relay at which it is set to register, whatever the current relay state of that relay, just as they appear in its advertised address list (`REQ-broker-config-077`).
+
+- **Acceptance**: On a Broker whose listen address is empty and for which the relay state of relay R is registered, generate a one-time pairing key: both the result and `connect_prompt` show the Broker's relay address at R. On a Broker that listens and for which the relay state of R is registered, the result and `connect_prompt` show its relay address at R besides its direct addresses. On a Broker that listens and is set to register at R1 and R2, with R1 registered and R2 unreachable so that the relay state of R2 is registering, the result and `connect_prompt` show its relay addresses at both R1 and R2.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-045
+
+A dialer MUST keep as candidates for re-establishing the link with a peer every direct item and every relay item of that peer's advertised address list.
+
+- **Acceptance**: B is the dialer of acceptor A, whose advertised address list has 8 direct items and 4 relay items, and B has the four relays configured. In B's `list_brokers` result, A's advertised address list has all 12 items. Block every direct item of A but the eighth and cut the link: with no user action it is re-established over the eighth direct item. Block every direct item of A and make the first three relays unreachable from B, then cut the link: with no user action it is re-established as a relayed link through the fourth relay.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-046
+
+When the local Broker holds no relay API key for the relay a relay address names, pairing initiated with that relay address MUST fail, with neither side storing the other's identity, and state the reason of `REQ-relay-016` that there is no API key for the relay named in the address.
+
+- **Acceptance**: C holds no relay API key for relay R and initiates pairing with A's relay address at R and a valid one-time pairing key A generated: the pairing fails with the reason that there is no API key for the relay named in the address, and neither A's nor C's result of listing peers contains the other.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-048
+
+A Broker MUST refuse as a whole, adopting none of its addresses, an advertised address list received from a peer that holds more than 8 direct items or more than 4 relay items: a list received in the handshake leaves no advertised address recorded for that peer, and a list received on an established link leaves the addresses recorded before in place.
+
+- **Acceptance**: B pairs with a test acceptor A whose advertised address list holds 9 direct items: in B's `list_brokers` result A's advertised address list is empty. The same with a list of 5 relay items. A and B are linked and A's advertised address list recorded on B has 2 direct items; A sends an update of its list holding 9 direct items: B's `list_brokers` result still shows the 2 earlier items and none of the 9, and after the link is cut B re-establishes it over the earlier items. A list of 8 direct items and 4 relay items is adopted whole (`REQ-broker-pairing-045`). The status detail B shows for A after a refusal is specified by `REQ-broker-discovery-026`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-049
+
+Refusing an advertised address list (`REQ-broker-pairing-048`) MUST NOT fail the pairing or close the link on which the list arrived.
+
+- **Acceptance**: In the cases of `REQ-broker-pairing-048`, the pairing with a list refused in the handshake succeeds and both sides' result of listing peers shows the other as connected; after the refused update on an established link, the link stays connected throughout and carries a message sent across it afterwards.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-050
+
+A Broker MUST write each refusal of a peer's advertised address list (`REQ-broker-pairing-048`) to the audit log with the peer's fingerprint and the reason, merging the refusals from one peer under the rule of `REQ-broker-config-069`.
+
+- **Acceptance**: A test peer linked to B sends B 100 updates of its advertised address list within ten minutes, each holding 9 direct items: B's audit log gains exactly one record about refused advertised address lists, naming the test peer's fingerprint and the reason, with count 100. A single refusal of another peer's list gains one record naming that peer.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-051
+
+Setting, changing or deleting the pre-provisioned static key through a terminal command MUST fail with an error stating that it can only be set in the configuration file, and MUST change neither the file nor the key the Broker accepts.
+
+- **Acceptance**: An account with write permission on the configuration file sets, changes and deletes the pre-provisioned static key through `peers config set`: each attempt exits nonzero with an error stating that this option can only be set in the configuration file; the configuration file content is unchanged, and pairing with the key set before the attempts still succeeds.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-052
+
+When pairing is initiated with an address that `REQ-broker-pairing-023` checks, the initiating Broker MUST NOT present its own certificate or any pairing material to an endpoint whose fingerprint matches none of the cards it holds for that address.
+
+- **Acceptance**: In the failing case of `REQ-broker-pairing-023`, D records every certificate and every message it receives on the connection from C: it receives neither C's certificate nor any pairing material, and the pairing fails as `REQ-broker-pairing-023` specifies.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-053
+
+When it re-establishes a link with a peer directly, the dialer MUST NOT present its own certificate to an endpoint whose fingerprint differs from that peer's.
+
+- **Acceptance**: B and A are peers linked directly, with B the dialer. Cut the link and make A's advertised address lead to a Broker C: C records every certificate it receives and receives none from B, no link is established with C, and B keeps trying to re-establish the link (`REQ-broker-pairing-018`). Make the address lead to A again: the link between B and A is established with no user action.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 The Broker's identity key, peers' fingerprints and aliases, this side's role in each peer pair, and the advertised addresses of peers this side paired with are stored on the local disk and readable only by the account running the Broker. One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
@@ -353,7 +451,8 @@ The Broker's identity key, peers' fingerprints and aliases, this side's role in 
 - A pairing key is handed to the other side by the user through a trusted channel outside the system, and eavesdropping on that channel is equivalent to leaking the key. A Broker's address is not secret and may be passed through a channel different from the key's.
 - The addresses shown when generating a pairing key may not be reachable by the other side; when they are not, the user tells the other side an address it can reach. The hostname in the display is for the user to recognize and is not used for connecting.
 - The strength of a pre-provisioned static key is up to whoever sets it. Any host that has paired with it knows it; such a host, when it can intercept a new host's connection or steer it to the wrong party, can impersonate the party accepting the pairing and complete the pairing. An account with only read permission on the configuration file can also read it and thereby use it to add a peer to this Broker. Setting a pre-provisioned static key accepts these risks.
-- When only one of the two hosts can connect to the other, the pairing must be initiated by the side that can reach the other, and the link is thereafter re-established by it.
+- When only one of the two hosts can connect to the other, the pairing must be initiated by the side that can reach the other, and the link is thereafter re-established by it. When neither can reach the other, both need a relay API key for a relay at which the acceptor holds a relay registration.
+- After a Broker's identity changes legitimately, a Broker that still holds its old card for an address can pair with that address once that card expires (`REQ-broker-discovery-007`) or once it holds the new identity's own card.
 - When the acceptor changes its address after the link goes down and before it is re-established, and the dialer has not learned the new address from a card, the dialer cannot reach it, and the remedy is to pair again.
 - Pairing with a Broker means trusting its statements about the names and topic memberships of agents under it. The system does not verify facts on the peer host.
 - Other processes under the account running the Broker can read the data the Broker keeps on disk.

@@ -6,19 +6,20 @@ When a user wants to connect to a [Broker](../../glossary.md), they need to know
 
 ## Scope
 
-This document covers a Broker being public or not, the propagation and expiry of cards within the connected network, and the listing and status of known Brokers.
+This document covers a Broker being public or not, the propagation and expiry of cards within the connected network, and the listing and status of known Brokers: whether `list_brokers` shows a peer's link as direct or relayed and through which [relay](../../glossary.md), the [relay state](../../glossary.md) and the detail of each configured relay that `list_brokers` and the Relays table of `peers service status` show, what `peers broker list` shows about other Brokers, the status detail `list_brokers` and `peers broker list` show for a peer whose re-establishment attempt a relay joined to another endpoint or refused because of a limit, or whose advertised address list this Broker refused, when a Broker counts as connectable through a [relay address](../../glossary.md), when a card counts as invalid because of the number of its addresses, and the audit record of such a card.
 
 ### Out of Scope
 
-- Propagation of agents and rosters, which [topic](prd-topics.md) specifies.
-- Active probing of whether a Broker is reachable.
+- Propagation of agents and rosters, which [Topic](prd-topics.md) specifies.
+- Actively probing whether a Broker is reachable to decide its status under `REQ-broker-discovery-013`. The direct probe of a [relayed link](../../glossary.md) (`REQ-relay-015`) does not affect that status.
 - Automatically initiating pairing based on discovery results.
+- Showing configured relays and their relay states in `peers broker list`; the Relays table of `peers service status` shows them (`REQ-broker-discovery-020`).
 
 ## Actors
 
 | Actor | Authority |
 |---|---|
-| User | Decides whether the local Broker is public. |
+| User | Decides whether the local Broker is public, and lists the Brokers the local Broker knows with `peers broker list`. |
 | agent | Lists every Broker the local Broker knows and their status. |
 | Peer | Passes to this Broker the cards it holds. |
 
@@ -36,7 +37,7 @@ A Broker that is not explicitly set public in configuration MUST be not public.
 
 Once set public, a Broker MUST publish a card whose content is its fingerprint, alias and advertised address list, and the list may be empty.
 
-- **Acceptance**: After it is set public, the result of a Broker with no link to it listing known Brokers contains it, with the fingerprint, alias and advertised address list matching its actual values; for a public Broker whose listen address is configured empty, its advertised address list in the result is empty.
+- **Acceptance**: After it is set public, the result of a Broker with no link to it listing known Brokers contains it, with the fingerprint, alias and advertised address list matching its actual values; for a public Broker whose listen address is configured empty and that has no relay configured, its advertised address list in the result is empty.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/discovery_test.go` `TestDiscoveryCardReachesWholeNetwork`; `test/e2e/discovery_test.go` `TestDiscoveryPublicWithoutListen`
 
@@ -66,7 +67,7 @@ A non-public Broker MUST likewise be able to learn the cards of other Brokers in
 
 ### REQ-broker-discovery-006
 
-A Broker MUST reject cards whose content a relay has altered, and cards not published by the Broker the card names.
+A Broker MUST reject cards whose content a forwarding Broker has altered, and cards not published by the Broker the card names.
 
 - **Acceptance**: A peer passes a card whose advertised address list was altered, and a card that uses another's fingerprint; the receiver's result of listing known Brokers does not contain either card.
 - **Status**: Implemented
@@ -122,7 +123,7 @@ An agent MUST be able to list every Broker the local Broker knows, including all
 
 ### REQ-broker-discovery-013
 
-Each listed Broker MUST be marked with exactly one status: connected, connectable or unreachable. Connected means there is currently a link to it; connectable means there is currently no link and at least one of its advertised addresses is known; unreachable means there is currently no link and none of its advertised addresses is known.
+Each listed Broker MUST be marked with exactly one status: connected, connectable or unreachable. Connected means there is currently a link to it; connectable means there is currently no link and at least one usable advertised address of it is known; unreachable means there is currently no link and no usable advertised address of it is known. A direct address is usable; which relay addresses are usable is specified by `REQ-broker-discovery-021`.
 
 - **Acceptance**: Construct Brokers for each of these situations, and the status in the result corresponds one-to-one with the situation.
 - **Status**: Implemented
@@ -168,6 +169,134 @@ When a card contains a direct address item written in a nonconforming way, this 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/discovery_hostile_test.go` `TestDirectoryMalformedDirectAddress`; unit tests `TestValidDirectAddr` in `internal/directory/validate_test.go` and `TestBrokersSkipsMalformedDirectAddresses` in `internal/directory/views_test.go`
 
+### REQ-broker-discovery-019
+
+For each connected peer, `list_brokers` MUST show whether the link is direct or relayed and, for a relayed link, through which relay.
+
+- **Acceptance**: Broker A is linked to peer B directly and to peer C through relay R: in A's `list_brokers` result, B is shown as direct and C as relayed through R. After the link with C moves to a direct connection as `REQ-relay-015` specifies, it shows C as direct.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-020
+
+`list_brokers`, in the `relays` item of its result, and `peers service status`, in its Relays table, MUST show the relay state of each relay configured on this Broker as exactly one of registered, registering, registration failed and registration off.
+
+- **Acceptance**: Configure five relays on one Broker, R1 to R4 set to register and R5 with registration off (`REQ-broker-config-073`): R1 reachable and accepting the Broker's [relay API key](../../glossary.md), R2 unreachable, R3 rejecting the key, and R4 a test relay that ends the [relay registration](../../glossary.md) the Broker currently uses and states that it was superseded. The `relays` item of `list_brokers` and the Relays table of `peers service status` show R1 as registered, R2 as registering, R3 as registration failed, R4 as registration failed and R5 as registration off, and no other relay state value appears in either. Restart the Broker with R2 still unreachable: R2 is shown as registering.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-021
+
+A relay address MUST count as a usable advertised address under `REQ-broker-discovery-013` exactly when this Broker holds a relay API key for that relay.
+
+- **Acceptance**: A Broker with no link whose only known advertised address is a relay address at relay R is marked connectable when this Broker holds a relay API key for R, and unreachable when it holds none.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-022
+
+For a relay whose relay state is registering or registration failed, `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST show, in a detail separate from the relay state, the reason for the latest failure of the relay registration.
+
+- **Acceptance**: Build one case per reason, each with relay R set to register: R unreachable; R presenting a certificate the Broker cannot verify (`REQ-relay-006`); R rejecting the Broker's relay API key; R refusing the registration because a limit of the [relay user](../../glossary.md) is exceeded (`REQ-relay-024`); R ending the registration the Broker currently uses and stating that it was superseded by another registration under the same identity, with R a test relay. The relay state of R is registering when R is unreachable, when its certificate cannot be verified and when the relay user's limit is exceeded, and registration failed when the key is rejected and when the registration is superseded. In each case the detail of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` states that case's reason, distinguishable from the reason of every other case. The detail is text for people; the check is that each reason is stated, not that the text matches a fixed string.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-023
+
+For a relay whose relay state is registration off, `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST show in its detail the reason for the latest failure of dialing through that relay, until a dial through that relay succeeds or that relay's entry in the configuration changes.
+
+- **Acceptance**: Relay R has registration off, and the direct path from this Broker to a peer whose advertised address list has a relay address at R is blocked. While R is unreachable, the dial through R fails, and the detail of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` states that R is unreachable. Make R reachable: once a dial through R succeeds, the detail of R is empty. Make R unreachable again until the detail states the failure, then change R's entry in the configuration file while keeping registration off: the detail of R is empty.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-024
+
+When the dialer's latest attempt to re-establish the link with a peer through a relay reached an endpoint that is not that peer, that peer's `status_detail` in `list_brokers` and its status detail in `peers broker list` MUST state that the endpoint reached through the relay is not the Broker the address names.
+
+- **Acceptance**: B and A are peers linked through relay R, with B the dialer. A test relay joins B's next attempt to re-establish the link to a different Broker C (the setup of `REQ-relay-004`). A's `status_detail` in B's `list_brokers` result and A's status detail in B's `peers broker list` state that the endpoint reached through the relay is not the Broker the address names, and A's status is not connected.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-025
+
+For a relay with registration off through which the Broker has stopped dialing (`REQ-relay-034`), `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST state in the relay's detail that dialing through that relay has stopped because the relay rejected the API key.
+
+- **Acceptance**: Relay R has registration off and rejects the Broker's relay API key, and the direct path from the Broker to a peer whose advertised address list has a relay address at R is blocked. After a dial through R is refused, the relay state of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` is registration off (`REQ-relay-034`), and the detail of R in both states that dialing through R has stopped and that R rejected the API key. Change R's entry in the configuration file, keeping registration off: the detail of R is empty.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-026
+
+When this Broker has refused a peer's advertised address list (`REQ-broker-pairing-048`), that peer's `status_detail` in `list_brokers` and its status detail in `peers broker list` MUST state that the peer's advertised address list exceeded the limit and was not adopted.
+
+- **Acceptance**: B pairs with a test acceptor A whose advertised address list holds 9 direct items: A's `status_detail` in B's `list_brokers` result and A's status detail in B's `peers broker list` state that A's advertised address list exceeded the limit and was not adopted. With A and B linked and A's list within the limits, A sends an update holding 5 relay items: A's detail in both outputs states the same.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-027
+
+A Broker MUST treat a card whose advertised address list holds more than 8 direct items or more than 4 relay items as it treats a card that fails signature verification, neither storing, forwarding nor listing it.
+
+- **Acceptance**: B is connected to C; B's peer A passes a validly signed card whose advertised address list holds 9 direct items, and another validly signed card from a different publisher whose list holds 5 relay items. Neither B's nor C's result of listing known Brokers contains the publisher of either card. A validly signed card whose list holds 8 direct items and 4 relay items is listed by B and by C with all 12 items.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-028
+
+When the dialer's latest attempt to re-establish the link with a peer through a relay was refused by the relay because of a limit, that peer's `status_detail` in `list_brokers` and its status detail in `peers broker list` MUST state the relay's reason.
+
+- **Acceptance**: B is the dialer of peer A, the direct path between them is blocked and the link is relayed through R. With B's relay user at R at its limit on [relayed connections](../../glossary.md), cut the link: A's `status_detail` in B's `list_brokers` result and A's status detail in B's `peers broker list` state that the relay refused because this relay user exceeded a limit (`REQ-relay-016`). With A's relay user at R at its limit instead, cut the link: A's detail in both states that the relay cannot join the connection at this time, and names neither A's relay user nor the limit. In both cases A's status is not connected. The detail is text for people; the check is that each reason is stated, not that the text matches a fixed string.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-029
+
+A Broker MUST write each card it treats as invalid under `REQ-broker-discovery-027` to the audit log with the card's publisher as the source and the reason, merging such cards from one publisher under the rule of `REQ-broker-config-069`.
+
+- **Acceptance**: B's peer A passes B 100 validly signed cards of one publisher P within ten minutes, each holding 9 direct items: B's audit log gains exactly one record about invalid cards, naming P's fingerprint, not A's, and the reason, with count 100. A single such card of another publisher gains one record naming that publisher.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-030
+
+`peers broker list` MUST show for each peer the link state that `list_brokers` gives for it.
+
+- **Acceptance**: Broker B has three peers: A1 with an established link, A2 for which B is the dialer and whose link is down, and A3 for which B is the acceptor and whose link is down. For each of them, `peers broker list` shows the same link state as the `link_state` of that peer in B's `list_brokers` result taken at the same time: established for A1, backoff for A2 while B waits between attempts, and waiting for A3.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-031
+
+For each connected peer, `peers broker list` MUST show whether the link is direct or relayed and, for a relayed link, through which relay.
+
+- **Acceptance**: Broker A is linked to peer B directly and to peer C through relay R: in A's `peers broker list` output, B is shown as direct and C as relayed through R. After the link with C moves to a direct connection as `REQ-relay-015` specifies, it shows C as direct.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-032
+
+`peers broker list` MUST show for each listed Broker the status detail that `list_brokers` gives for it in `status_detail`.
+
+- **Acceptance**: Build a peer that has unpaired this Broker (`REQ-broker-pairing-035`) and each case of `REQ-broker-discovery-024`, `REQ-broker-discovery-026` and `REQ-broker-discovery-028`: in each, the detail `peers broker list` shows for that peer states the same reason as its `status_detail` in `list_brokers`. A listed Broker whose `status_detail` is empty is shown with no detail.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-033
+
+`peers broker list` MUST list every peer with its status to an account without read permission on the Broker's configuration file.
+
+- **Acceptance**: A system Broker is paired with peers P1 and P2, and P2 is then made unreachable. An account without read permission on the Broker's configuration file runs `peers broker list`: the output lists P1 with a status of connected and P2 with a status other than connected.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-discovery-034
+
+`peers service status` MUST show its Relays table in full to every account that can use the Broker, also to an account without read permission on the Broker's configuration file.
+
+- **Acceptance**: On a system Broker with relays R1 and R2 configured, an account without read permission on the Broker's configuration file runs `peers service status`: the Relays table lists R1 and R2 with the same relay state and detail as the output of `peers service status` run by an account with read permission. Neither output contains the relay API key of R1 or R2 (`REQ-broker-config-076`).
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 The directory is stored on the local disk and can still be listed after the Broker restarts. A card carries only a fingerprint, an alias and an advertised address list, and no agents, topic membership or configuration.
@@ -175,5 +304,5 @@ The directory is stored on the local disk and can still be listed after the Brok
 ## Assumptions and Dependencies
 
 - A public Broker's card publishes its advertised address list to every Broker in the connected network.
-- Whether a Broker is directly reachable is decided by whether this Broker knows its advertised addresses, and knowing the advertised addresses does not guarantee that the Broker can actually be reached.
+- Whether a Broker is connectable is decided by whether this Broker knows a usable advertised address for it (`REQ-broker-discovery-013`, `REQ-broker-discovery-021`), and knowing one does not guarantee that the Broker can actually be reached.
 - After the local address changes and before the new card reaches everywhere, other Brokers hold the old advertised address list. A card is not a basis for trust, and pairing with a public Broker still needs its pairing key.

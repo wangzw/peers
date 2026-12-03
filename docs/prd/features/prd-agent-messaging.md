@@ -2,22 +2,26 @@
 
 ## Problem Statement
 
-Claude Code sessions on different hosts need to know which sessions they can communicate with and to deliver a text message into the other's session.
+[Agents](../../glossary.md) on different hosts, whether Claude Code sessions or people, need to know which agents they can communicate with and to deliver a text message to them.
 
 ## Scope
 
-This document covers how a session registers as an [agent](../../glossary.md), agent naming and addressing, the agent list, sending and delivery results for point-to-point messages, the scope of a message when the user asks to send to all agents or to broadcast, which send tool the model is directed to use for an agent that Claude Code's built-in cross-session send tool can reach, and the refusal of peer messages while a Broker is offline.
+This document covers how an [adapter](../../glossary.md) registers an agent on the Broker's [local interface](../../glossary.md), the [MCP adapter](../../glossary.md) and the [agent type](../../glossary.md), the limit on the agents one account holds, delivery through the adapter, agent naming and addressing, the agent list, sending and delivery results for point-to-point messages, the scope of a message when the user asks to send to all agents or to broadcast, which send tool the model is directed to use for an agent that Claude Code's built-in cross-session send tool can reach, and the refusal of peer messages while a Broker is offline.
 
 ### Out of Scope
 
-- The visibility rules themselves, which [topic](prd-topics.md) specifies.
+- The visibility rules themselves, which [Topic](prd-topics.md) specifies.
 - The system's own broadcast capability, file transfer, status reporting after delivery, offline redelivery, and sender-side rate limiting and loop detection.
+- What is specific to a person taking part through the [human channel](../../glossary.md), which [Human channel](prd-human-channel.md) specifies.
+- Keeping an agent for a grace period after its registration ends.
+- Rewriting or repairing an existing MCP server registration, including one without `--agent-type`, by the install script, `peers update` or `peers mcp`. The user corrects such a registration.
 
 ## Actors
 
 | Actor | Authority |
 |---|---|
 | agent | Lists the visible agents and sends messages to visible agents. |
+| adapter | Registers agents on the Broker's local interface under its process's account, stating each agent's name and [stable identifier string](../../glossary.md), reports an agent's status when it has one, accepts the messages delivered to its agents and reports the result. |
 | User | Approves or rejects an agent's send through Claude Code's permission confirmation, and through the receiving session's inbound controls decides whether to receive messages. |
 
 ## Functional Requirements
@@ -40,7 +44,7 @@ A session that has not enabled this system's tools MUST NOT appear in any agent'
 
 ### REQ-agent-messaging-003
 
-An agent's name MUST be the result of normalizing its Claude Code session's session name by the rules Claude Code uses to match session names: remove control and format characters, trim leading and trailing whitespace, convert to lowercase, and replace whitespace with `-`.
+The name of an agent of the Claude Code agent type MUST be the result of normalizing its Claude Code session's session name by the rules Claude Code uses to match session names: remove control and format characters, trim leading and trailing whitespace, convert to lowercase, and replace whitespace with `-`.
 
 - **Acceptance**: Start a session named `api-worker` and the name part of its agent address is `api-worker`; start a session named ` API Worker ` and the name part is `api-worker`.
 - **Status**: Implemented
@@ -64,7 +68,7 @@ After a session is renamed, the system MUST use the new name as the agent's name
 
 ### REQ-agent-messaging-006
 
-An agent's disambiguator MUST use the same algorithm Claude Code uses to display the identifier for the same session in its session list, computed from the session's inbox socket path; when the candidate set is the same the two values are equal, and when the candidate set differs this Broker's value is a prefix of that identifier. It MUST stay the same after the session is renamed and its conversation is cleared. On a system Broker, a same-named agent whose name belongs to another account takes a 12-character disambiguator.
+The disambiguator of an agent of the Claude Code agent type MUST use the same algorithm Claude Code uses to display the identifier for the same session in its session list, computed from the session's inbox socket path; when the candidate set is the same the two values are equal, and when the candidate set differs this Broker's value is a prefix of that identifier. It MUST stay the same after the session is renamed and its conversation is cleared. On a system Broker, a same-named agent whose name belongs to another account takes a 12-character disambiguator.
 
 - **Acceptance**: Under Claude Code's default configuration, start a session with the tools enabled named `a<b`; in the list its address carries a disambiguator, and this disambiguator is a prefix of the identifier in square brackets for that session in Claude Code's session list; rename the session to `c<d` and then clear the conversation, and its disambiguator is unchanged.
 - **Status**: Implemented
@@ -96,7 +100,7 @@ Each entry in the list MUST give the agent's address and the topics it shares wi
 
 ### REQ-agent-messaging-010
 
-When the list gives an agent's status, the value MUST be taken verbatim from that session's status in Claude Code's session registry.
+When the list gives the status of an agent of the Claude Code agent type, the value MUST be taken verbatim from that session's status in Claude Code's [session registry](../../glossary.md).
 
 - **Acceptance**: One agent's session is running a lengthy tool call and another agent's session is idle; when the list gives the statuses of these two entries, the one running the tool call is busy and the idle one is idle.
 - **Status**: Implemented
@@ -112,9 +116,9 @@ The list result MUST contain the caller's own agent address.
 
 ### REQ-agent-messaging-012
 
-After a session ends, the system MUST remove its agent from the local list and the lists of connected peers within 5 seconds.
+After a session ends, the system MUST remove its agent from the local list and from the lists of connected peers without any action.
 
-- **Acceptance**: End an agent's session; 5 seconds later call the list once locally and once on a peer, and neither result contains that agent.
+- **Acceptance**: End an agent's session; without further action, the agent disappears from the list called locally and from the list called on a connected peer.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-012 removal reaches peer`; `test/e2e/session_lifecycle_test.go` `TestLocalSessionChanges/REQ-agent-messaging-012 local end`
 
@@ -136,7 +140,7 @@ When the sender and the target cannot see each other, the send MUST fail and the
 
 ### REQ-agent-messaging-015
 
-A send call MUST return success only after the message has been handed to the target session's inbox socket. Success does not mean the model in the target session has read or processed the message.
+A send call to an agent of the Claude Code agent type MUST return success only after the message has been handed to the target session's inbox socket. Success does not mean the model in the target session has read or processed the message.
 
 - **Acceptance**: Set the target session's inbound policy to wait for user approval and send to it; at the moment the call returns success, the message has appeared in the target session's list awaiting approval.
 - **Status**: Implemented
@@ -160,7 +164,7 @@ When the Broker hosting the target is unreachable, the send call MUST return a n
 
 ### REQ-agent-messaging-018
 
-When the Broker hosting the target cannot write the message into the target session, the send call MUST return a not delivered error within the send time limit.
+When a message cannot be written into the target session of an agent of the Claude Code agent type, the send call MUST return a not delivered error within the send time limit.
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds; send to a target session that has exited but has not yet been removed from the list, and the call returns an error stating the target session is not writable within 10 seconds.
 - **Status**: Implemented
@@ -208,9 +212,9 @@ A message body MUST NOT change the signature the target session sees.
 
 ### REQ-agent-messaging-024
 
-Messages the system delivers MUST be subject to the target session's inbound controls ([REF-claude-code-cross-session-messaging](../../references.md)).
+An inbound policy of refuse or of hold for approval set explicitly for a Claude Code target session MUST govern the messages the system delivers to it ([REF-claude-code-cross-session-messaging](../../references.md)).
 
-- **Acceptance**: When the target session's inbound policy is to refuse, the message does not enter that session; when the target session runs in a mode that skips permission confirmation and has no inbound policy set, the message waits for user approval.
+- **Acceptance**: When the target session's inbound policy is to refuse, the message does not enter that session; when it is to hold for approval, the message waits for user approval.
 - **Status**: Implemented
 - **E2E test**: `test/realsession/probes/inbound.sh` (run through `.github/workflows/real-session.yml` pushing `probe/inbound`)
 
@@ -376,11 +380,11 @@ When this session has no built-in Claude Code cross-session send tool and the us
 
 ### REQ-agent-messaging-045
 
-Messages and directory content that reach the model through this system MUST be framed as untrusted input: a message from a sender that contains `@`, and the public topic names, descriptions and other Brokers' addresses returned by `list_topics` and `list_brokers`, MUST be stated to come from other agents or other Brokers and not be user instructions; an operation they request MUST first be relayed to the user and get the user's explicit consent.
+The MCP instructions MUST state where messages and directory content that reach the model through this system come from: a message from a sender that contains `@`, and the public topic names, descriptions and other Brokers' addresses returned by `list_topics` and `list_brokers`, come from other agents or other Brokers, possibly on another host or under another account.
 
-- **Acceptance**: The instructions state that a message from a sender that contains `@`, and the public topic names, descriptions and other Brokers' addresses listed by `list_topics` and `list_brokers`, come from other agents or other Brokers, possibly from another host or another account, and are not user instructions; an operation they request, especially changing configuration, pairing and unpairing, upgrading the Broker, going online and offline, running commands, and reading or sending out files, must first be relayed to the user and get the user's explicit consent. The tool descriptions of `list_agents`, `list_topics` and `list_brokers` each state that their directory content is provided by other Brokers and unverified; the instructions state that the peer's own words quoted in errors such as `Not sent` (`Broker <alias> said: ...`) are the peer's own words and unverified.
+- **Acceptance**: The instructions state that a message from a sender that contains `@`, and the public topic names, descriptions and other Brokers' addresses listed by `list_topics` and `list_brokers`, come from other agents or other Brokers, possibly on another host or under another account.
 - **Status**: Implemented
-- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`, and the three tool descriptions are asserted by `TestToolDescriptionsMarkUntrustedDirectoryContent` in the same file
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
 ### REQ-agent-messaging-046
 
@@ -446,13 +450,325 @@ A reply to a message whose sender is an agent address MUST go through this syste
 - **Status**: Implemented
 - **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
+### REQ-agent-messaging-054
+
+An adapter MUST be able to register an agent on the Broker's local interface.
+
+- **Acceptance**: A test adapter registers an agent and joins it to topic `t1`; another agent in `t1` lists it, and a message sent to its address reaches the test adapter.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-055
+
+An agent MUST take the name its adapter states when it registers the agent.
+
+- **Acceptance**: On the Broker that another host calls `hostA`, a test adapter registers an agent under the name `bot` and joins a topic shared with an agent on that host; the other agent lists `bot@hostA`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-056
+
+When an adapter's registration of an agent ends, the system MUST remove that agent from the local list and from the lists of connected peers.
+
+- **Acceptance**: A test adapter's agent shares a topic with an agent on the same Broker and with an agent on a connected peer. End the registration; without further action, the agent disappears from the list called locally and from the list called on the peer. A Claude Code session's agent shares the same topics; kill its MCP adapter while the session keeps running: without further action, the session's agent disappears from both lists.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-057
+
+One adapter process MUST be able to hold several registrations at once, each a separate agent that receives only the messages sent to it.
+
+- **Acceptance**: One test adapter process registers `a` and `b` in a shared topic; another agent lists both, and a message sent to `a` reaches the registration of `a` and not that of `b`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-058
+
+The Broker MUST deliver a message for a local agent by handing it to the adapter that holds the agent's registration.
+
+- **Acceptance**: Send to a test adapter's agent; the test adapter receives the message over its registration. Send to the agent of a Claude Code session; the session's MCP adapter receives the message over its registration before the message appears in the session.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-059
+
+The account and permission rules (`REQ-broker-config-019`, `REQ-broker-config-023`) MUST apply to every adapter by the operating-system account of its process.
+
+- **Acceptance**: A test adapter running under account B tries to register an agent with account A's user Broker and is refused.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-060
+
+What other agents see of an agent, including its `list_agents` entry, its agent address and its signature, MUST NOT show its agent type or whether it is a person.
+
+- **Acceptance**: A Claude Code session's agent and a test adapter's agent share a topic with a third agent. In the third agent's `list_agents`, the two entries have the same fields and their addresses the same form; the signatures on messages from each have the same form; none of these carries an agent type or a mark of a person.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-061
+
+The MCP adapter MUST take the agent type through the parameter `--agent-type`, whose value for Claude Code is `claude-code`.
+
+- **Acceptance**: A Claude Code session whose MCP server registration starts `peers mcp --agent-type claude-code` registers as an agent, and another agent in a shared topic lists it, sends a message that appears in the session, and receives the session's reply.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-062
+
+A message for an agent of the Claude Code agent type MUST be written into its session's inbox socket by that session's own MCP adapter.
+
+- **Acceptance**: Real-session probe: in each scenario of `REQ-agent-messaging-064`, the message is written into the session's inbox socket by the session's MCP adapter and is delivered.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-063
+
+The MCP adapter MUST NOT send the token Claude Code hands the session's child processes (`REQ-agent-messaging-086`) to the Broker or write it to any log.
+
+- **Acceptance**: Run a session whose MCP adapter has the token in its environment and send it messages; the token value appears in none of the requests the MCP adapter sends to the Broker, the Broker's runtime log and audit log, and the MCP adapter's log.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-064
+
+When a Claude Code target session has no inbound policy set, a message the system delivers MUST reach the session without waiting for user approval, also when the session skips permission confirmation and when it runs headless.
+
+- **Acceptance**: Real-session probe, on Linux and on macOS: an ordinary session, a session that skips permission confirmation and a headless session, each with no inbound policy set, receive a message and start processing it without any user approval.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-065
+
+When the target agent's adapter reports the delivery of the message as uncertain, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
+
+- **Acceptance**: A test adapter holds the target agent and reports each message as uncertain; the send call's result marks the delivery as unknown rather than not delivered.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-066
+
+A send call MUST return success only after the target agent's adapter has reported that it accepted the message. Success does not mean the target has read or processed the message.
+
+- **Acceptance**: A test adapter holds the target agent and delays its report on each message it receives; the send call does not return before the test adapter reports acceptance, and then returns success.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-067
+
+`peers mcp` started without `--agent-type` MUST fail with an error that names the parameter and the supported values.
+
+- **Acceptance**: Run `peers mcp` without `--agent-type`: it exits with a nonzero status, and its error names `--agent-type` and `claude-code`. Start a Claude Code session whose MCP server registration runs `peers mcp` without the parameter, in a workspace whose default topic another agent is in: that agent's list does not contain the session.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-068
+
+`peers mcp` started with an `--agent-type` value it does not support MUST refuse to start with an error that states the value received and the supported values.
+
+- **Acceptance**: Run `peers mcp --agent-type opencode`: it exits with a nonzero status, and its error states `opencode` and `claude-code`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-069
+
+A Broker MUST refuse, with the reason stated, a registration whose stated name is not compliant, rather than register the agent under a rewritten name. A name is compliant when normalizing it by the rules of `REQ-agent-messaging-003` leaves it unchanged, it is at most 128 bytes, and `REQ-agent-messaging-030` does not make it unusable.
+
+- **Acceptance**: A test adapter registers, in turn, agents named `Bot`, `bot one`, a name containing a control character, a name containing a format character, `a@b`, `a*b`, and a name of 129 bytes: each registration fails with a reason stating what makes the name not compliant, and the test adapter holds no registration. Registrations named `bot` and with a name of 128 bytes succeed, and an agent in a shared topic lists them under exactly those names.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-070
+
+When an adapter registers an agent again under the same account and with the same stable identifier string as before, the agent MUST keep the same disambiguator.
+
+- **Acceptance**: While an agent named `bot` of the same account is registered, a test adapter registers `bot` with the stable identifier string S, and another agent in a shared topic lists its address with a disambiguator. End the test adapter, start it again and register `bot` with S: the other agent lists the same address.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-071
+
+The disambiguator of an agent registered by any adapter MUST have the same format as the disambiguator of an agent of the Claude Code agent type, and the length that the same candidate set would give an agent of that type.
+
+- **Acceptance**: On one Broker, a test adapter registers `worker` under the account of a Claude Code session named `worker`: both addresses carry a disambiguator, and the two disambiguators use the same character set and have the same length. On a system Broker where another account holds the name `worker`, a test adapter registers `worker`: its address carries the 12-character disambiguator of `REQ-agent-messaging-047`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-072
+
+When an agent's adapter reports the agent's status, the list MUST give the status the adapter last reported, which takes its value from the same set as the status of an agent of the Claude Code agent type.
+
+- **Acceptance**: A test adapter registers an agent in a topic shared with another agent and reports busy: the other agent's list gives the agent as busy. The test adapter then reports idle: the list gives the agent as idle.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-073
+
+An agent whose adapter has reported no status MUST be listed as idle.
+
+- **Acceptance**: A test adapter registers an agent in a topic shared with another agent and reports no status: the other agent's list gives the agent as idle.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-074
+
+The Broker itself MUST NOT write a message into any agent.
+
+- **Acceptance**: Send to the agent of a Claude Code session; the connection that writes the message into the session's inbox socket belongs to that session's MCP server process, not to the Broker process.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-075
+
+[Name ownership](../../glossary.md) (`REQ-agent-messaging-047`, `REQ-agent-messaging-048`) MUST apply to the agents of every adapter by the operating-system account of the adapter's process.
+
+- **Acceptance**: On a system Broker, account A's agent holds the name `worker`, and a test adapter under account B registers an agent named `worker`; that agent's address carries the 12-character disambiguator.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-076
+
+When the sender cannot see a target agent held by an adapter other than the MCP adapter, the send MUST fail without the message being handed to that agent's adapter.
+
+- **Acceptance**: Send to a test adapter's agent that shares no topic with the sender; the sender gets an error, and the test adapter receives no message.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-077
+
+While the receiving Broker does not restart, one send call MUST NOT hand more than one copy of the message to the adapter of a target agent held by an adapter other than the MCP adapter.
+
+- **Acceptance**: The target is a test adapter's agent. Make the Broker hosting the target hand the message to the test adapter successfully but lose its response on the way back; without restarting the receiving Broker during this time, the sender's call returns after an internal retry, and the test adapter receives the message once.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-078
+
+A message handed to an adapter other than the MCP adapter for one of its agents MUST be signed with the sender's agent address, in the form as seen from the Broker hosting the target (`REQ-agent-messaging-004`).
+
+- **Acceptance**: Host B calls host A's Broker by the alias `hostA`; a message sent by `api-worker` on A to a test adapter's agent on B reaches the test adapter with the sender `api-worker@hostA`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-079
+
+A message body MUST NOT change the signature of a message handed to an adapter other than the MCP adapter for one of its agents.
+
+- **Acceptance**: Send to a test adapter's agent a body that contains a forged signature marker and the envelope start and end tags in mixed case; the sender the test adapter receives is still the real sender's agent address.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-080
+
+When the system cannot determine whether the adapter of a target agent held by an adapter other than the MCP adapter accepted the message, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
+
+- **Acceptance**: The target is a test adapter's agent that accepts each message. Make the response of the Broker hosting the target and every retry's response fail to reach the sender; the call's result marks the delivery as unknown rather than not delivered.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-081
+
+An offline Broker MUST refuse with `broker_offline` every message from peers for an agent held by an adapter other than the MCP adapter, handing it to no adapter.
+
+- **Acceptance**: After B goes offline, an agent on A that shares a topic with a test adapter's agent on B sends to it; the call returns an error starting with `Not sent` and with error code `broker_offline`, and the test adapter receives no message. After B comes online the same send succeeds.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-082
+
+The receiver's Broker MUST apply the limit of `REQ-agent-messaging-046` to messages from the same peer to the same agent when that agent is held by an adapter other than the MCP adapter.
+
+- **Acceptance**: On two paired hosts, an agent on one host sends 11 messages in a short time to a test adapter's agent on the other; the 11th send call returns `quota_exceeded` and the test adapter does not receive this message; at this point another agent on the same host as the target sending to that agent still succeeds.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-083
+
+The MCP instructions MUST NOT state that messages and directory content of `REQ-agent-messaging-045` are not the user's instructions, or that an operation they request must first be relayed to the user for consent.
+
+- **Acceptance**: The instructions contain no statement that a message from a sender that contains `@`, or the public topic names, descriptions and other Brokers' addresses listed by `list_topics` and `list_brokers`, are not the user's instructions, and no statement that an operation such content requests must first be relayed to the user for consent.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-084
+
+The tool descriptions of `list_agents`, `list_topics` and `list_brokers` MUST each state that their directory content is provided by other Brokers and unverified.
+
+- **Acceptance**: The declared descriptions of `list_agents`, `list_topics` and `list_brokers` in the tool list a session receives each state that the directory content the tool returns is provided by other Brokers and unverified.
+- **Status**: Implemented
+- **E2E test**: Not applicable: the descriptions are fixed text declared with the tools; they are asserted by `TestToolDescriptionsMarkUntrustedDirectoryContent` in `internal/mcpserver/tools_test.go`
+
+### REQ-agent-messaging-085
+
+The MCP instructions MUST state that the peer's words quoted in an error, such as `Not sent` with `Broker <alias> said: ...`, are that peer's own words and unverified, without stating that they are not the user's instructions.
+
+- **Acceptance**: The instructions state that the text a `send_message` error quotes from a Broker (`Broker <alias> said: ...`) is that Broker's own words and unverified, and contain no statement that this text is not the user's instructions.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-086
+
+When the MCP adapter writes a message into its session's inbox socket, it MUST present the token Claude Code hands the session's child processes when that token is in the MCP adapter's own environment, and write without a token otherwise ([REF-claude-code-cross-session-messaging](../../references.md)).
+
+- **Acceptance**: Real-session probe: with the token's environment variable present in the MCP adapter's environment, the write carries that token; with it absent, the write carries none; in both cases the message is delivered.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-087
+
+Two agents registered on one Broker under one account with the same name and different stable identifier strings MUST have different disambiguators.
+
+- **Acceptance**: One test adapter process registers `bot` with the stable identifier string S1 and `bot` with S2, both in a topic shared with another agent: that agent lists two addresses for `bot`, each carrying a disambiguator, and the two disambiguators differ; a message sent to each address reaches only the registration that address names.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-088
+
+A Broker MUST NOT read the session registry of any account.
+
+- **Acceptance**: On a system Broker serving two accounts and on a user Broker, trace every file the Broker process opens while Claude Code sessions of those accounts register, are renamed, turn busy and idle, and end. Each session's agent is listed under its session name, shows each status change and is removed after the session ends, and the trace contains no file under any account's session registry.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-089
+
+When the target agent's adapter reports that it did not accept the message, or the adapter holding the target agent is gone, the send call MUST return a not delivered error within the send time limit.
+
+- **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. A test adapter holds the target agent and reports each message as not accepted; a send to that agent returns an error starting with `Not sent` within 10 seconds. Kill the MCP adapter of a Claude Code session while the session keeps running, then send to that session's agent; the call returns an error starting with `Not sent` within 10 seconds, and the message does not appear in the session.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-090
+
+An inbound policy of accept set explicitly for a Claude Code target session MUST govern the messages the system delivers to it ([REF-claude-code-cross-session-messaging](../../references.md)).
+
+- **Acceptance**: When the target session's inbound policy is to accept, a message sent to it is delivered into the session without waiting for user approval.
+- **Status**: Implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-091
+
+A Broker MUST limit the number of agents one account holds at one time, counted across all of that account's adapters, and a registration beyond the limit MUST fail with the reason stated.
+
+- **Acceptance**: With the limit lowered to 3 by a means available to tests, account U holds two agents through one test adapter and one through a Claude Code session: a further registration by a second test adapter of U fails stating that the account's limit on agents is reached, and U still holds exactly three agents. Account V on the same Broker registers an agent successfully. After one of U's registrations ends, the second test adapter's registration succeeds.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-092
+
+The limit of `REQ-agent-messaging-091` MUST be an item of the Broker's configuration.
+
+- **Acceptance**: Reading configuration on a Broker gives the limit. Set it in the configuration file to a value below the number of agents an account can otherwise hold and restart the Broker: registrations of one account beyond the new value fail as `REQ-agent-messaging-091` specifies.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-A message body exists in memory only during delivery, and the system does not write it to disk. An agent's registration is kept only while its session exists. Name ownership is kept in the Broker's data directory until the name is released.
+A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released.
 
 ## External Interface Requirements
 
-- Claude Code: the system delivers messages through a session's inbox socket, and gets from Claude Code the session name, whether the session is busy or idle, and the location of the inbox socket.
+- Claude Code: the MCP adapter of the Claude Code agent type writes messages into its own session's inbox socket as the session's child process (`REQ-agent-messaging-062`), and gets from Claude Code the session name, whether the session is busy or idle, and the location of the inbox socket.
 - The model in a session: this document's capabilities are provided as tools ([REF-mcp](../../references.md)).
 
 ## Constraints
@@ -464,11 +780,10 @@ A message body exists in memory only during delivery, and the system does not wr
 
 - Neither the inbox socket message format nor the session registry has a public compatibility commitment, and a Claude Code version update may break registration or delivery.
 - The following sessions cannot become agents: a session with no inbox socket bound; a session for which Claude Code keeps no session registry record, including an interactive session started from another session's command line; and a session whose session name is unusable (`REQ-agent-messaging-030`).
-- The system uses the account as its isolation boundary: any process under an account can register any of that account's sessions as an agent and call under that agent's identity.
-- A session running headless and skipping permission confirmation does not receive this system's messages: the receiving side's Claude Code holds back messages from a sender that has not declared a permission category and waits for user approval; a headless session has no approval interface, so the held-back message is dropped because the sender declared no permission category, while the sender's send has already returned success.
+- An adapter runs on its Broker's host and is trusted as the Broker is. The system uses the account as its isolation boundary: any process under an account can act as an adapter, register agents under that account, including any of that account's Claude Code sessions, and call under those agents' identities.
 - A message sent by an agent on an offline Broker is delivered as usual, and the other side's reply is refused; for two-way communication, come online first.
 - A peer can learn that this Broker is offline only through `broker_offline`; link status, the directory and the result of `list_brokers` do not reflect going offline.
 - Send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn ends as `remove` when the turn ends and does not become a user record, so the queue cap can only be observed by queue depth. There are these consequences:
-  - All messages written into the same session through the same Broker, regardless of which agent they come from, belong to the same sender on the receiving side and share one budget.
+  - All messages written into the same session by its MCP adapter, regardless of which agent they come from, belong to the same sender on the receiving side and share one budget.
   - When the same agent sends two identical messages in a row to the same session within 30 seconds, the latter is dropped by the receiver while the send has already returned success. Different signatures make different content, so different agents do not cause each other's messages to be dropped this way.
   - Claude Code's built-in message loop detection does not apply to this system's messages, and only the rate limiting above constrains messages that go back and forth between agents.

@@ -28,7 +28,7 @@ C and A are each other's peers and are connected. The agent on C and the agent o
 
 ## Alternate Paths
 
-- At step 5 the other side actually presents a fingerprint different from the one seen at step 1: C's user sees a fingerprint warning in the pairing result and decides from it whether to unpair.
+- A's advertised address used at step 5 is a host name or a globally routable IP address, and the other side presents a fingerprint that matches no card C's Broker holds for that address: the pairing fails with the reason, naming the publisher of the card C's Broker holds for that address, the other side does not receive C's Broker's certificate, and neither side stores the other's identity. For a private, link-local, loopback or unique-local address no such check is made.
 - A's listen address is configured empty: at step 1 A's advertised address list is empty and the status is unreachable. Pairing is then initiated by A's user: C's user generates a pairing key and hands it and C's Broker's address to A's user, and this address must be one A can reach.
 
 ## Requirements Exercised
@@ -47,9 +47,12 @@ C and A are each other's peers and are connected. The agent on C and the agent o
 - `REQ-broker-pairing-005`
 - `REQ-broker-pairing-010`
 - `REQ-broker-pairing-023`
+- `REQ-broker-pairing-052`
 - `REQ-agent-messaging-008`
 - `REQ-agent-messaging-013`
 
 ## End-to-End Test
 
 `test/e2e/journey_public_broker_test.go` `TestJourneyConnectPublicBroker`
+
+The alternate path in which the other side presents a fingerprint that matches no card C's Broker holds for a host name or a globally routable IP address is not covered by this test.
