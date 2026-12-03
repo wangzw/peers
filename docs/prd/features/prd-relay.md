@@ -393,8 +393,8 @@ A Broker MUST NOT stop trying to register at a relay because of a statement that
 When a pairing through a relay fails because the relay refused the dial for a limit, the dialer MUST NOT retry the pairing automatically.
 
 - **Acceptance**: Pair through R while the dialer's relay user is at its limit on relayed connections: the pairing fails with "relay refused: this relay user exceeded a limit", and without a new pairing call no further connection from the dialer for that pairing reaches R for longer than `link.reconnect_max`. Repeat with the target's relay user at its limit: the pairing fails with "relay cannot join the connection at this time", with the same result.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_pair_limits_test.go` `TestRelayPairingLimitRefusals`
 
 ### REQ-relay-052
 
