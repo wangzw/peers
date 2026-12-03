@@ -56,6 +56,34 @@ func ProbeStatus(socketPath string) (StatusReport, error) {
 	if err != nil {
 		return StatusReport{}, err
 	}
+	return statusReport(resp), nil
+}
+
+// ProbeStatusNoHello dials the Broker's local socket at socketPath, checks the
+// peer by localclient.Dial's rule (this process's account or root, whatever the
+// level), calls Status without a preceding Hello, and reports the version the
+// Broker runs and its degraded state. The update procedure reads a restarted
+// Broker this way, because the running binary may speak another local protocol
+// version and a Hello would be refused.
+func ProbeStatusNoHello(socketPath string) (StatusReport, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), statusProbeTimeout)
+	defer cancel()
+
+	conn, client, err := localclient.Dial(localclient.Target{Path: socketPath})
+	if err != nil {
+		return StatusReport{}, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	resp, err := client.Status(ctx, &localpb.StatusRequest{})
+	if err != nil {
+		return StatusReport{}, err
+	}
+	return statusReport(resp), nil
+}
+
+// statusReport turns a Status reply into the probe's report.
+func statusReport(resp *localpb.StatusResponse) StatusReport {
 	report := StatusReport{CurrentVersion: strings.TrimPrefix(resp.GetCurrentVersion(), "v")}
 	if d := resp.GetDegraded(); d != nil {
 		report.Degraded = true
@@ -66,7 +94,7 @@ func ProbeStatus(socketPath string) (StatusReport, error) {
 			Fix:    d.GetFix(),
 		}
 	}
-	return report, nil
+	return report
 }
 
 // ProbeDegraded dials the Broker's local socket at socketPath, checks the peer by

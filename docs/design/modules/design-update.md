@@ -93,7 +93,7 @@ func (*Checker) Available() (version, url string)
 func (*Checker) Clear()
 ```
 
-`RunOptions` carries the level, the target path, the service operations of [service](design-service.md) and two injected probes: the Broker probe asks the level's local socket for `Status.current_version` and the peer process id, and the relay probe reads the relay status record. The procedure reaches running services only through these probes.
+`RunOptions` carries the level, the target path, the service operations of [service](design-service.md) and two injected probes: the Broker probe asks the level's local socket for `Status.current_version` and the peer process id, without a preceding `Hello`, and the relay probe reads the relay status record. The procedure reaches running services only through these probes.
 
 ### The Hint
 
@@ -230,7 +230,7 @@ Had the relay service been running and failed to start at step 7, the rollback w
 | 9 | Run `<target> internal post-update`, at most 30 seconds; exit status 2 means no step unless its standard error carries a Go runtime panic, which is a failure | Rollback |
 | 10 | Linux: `service.DefinitionsLoaded` | Rollback |
 | 11 | Restart each service that was running at step 2, the Broker service before the relay service, without waiting for readiness between them (Linux `systemctl restart`, macOS `bootout`, unload wait, `enable`, `bootstrap`). A stopped service is not started (`REQ-update-030`) | Rollback |
-| 12 | Wait: one 60-second deadline from the return of the last restart. Poll every 250 milliseconds. The Broker service reports when its level's local socket answers from the main process id and `Status.current_version` is the new version, which a Broker in diagnostics only also answers. The relay service reports when its status record's `pid` is the main process id, that process is alive and `version` is the new version. A report of another version, an exit of the service, or the deadline fails the update | Rollback |
+| 12 | Wait: one 60-second deadline from the return of the last restart. Poll every 250 milliseconds. The Broker service reports when its level's local socket answers from the main process id and `Status.current_version` is the new version, which a Broker in diagnostics only also answers. The probe reads `Status` without a preceding `Hello`, so a restarted Broker whose local protocol version differs from the running binary's still answers. The relay service reports when its status record's `pid` is the main process id, that process is alive and `version` is the new version. A report of another version, an exit of the service, or the deadline fails the update | Rollback |
 | 13 | Remove the backup link; print the result | — |
 
 The 60-second wait limit is a constant, not a configuration item (`REQ-update-035`); a binary built with the `peers_testenv` build tag reads `PEERS_TEST_UPDATE_WAIT` to shorten it, and a release build does not contain that code. The 60 seconds cover launchd's 10-second throttle, a service manager's restart delay and a service's startup up to the point where it answers with its version.

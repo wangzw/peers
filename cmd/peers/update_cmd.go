@@ -35,7 +35,7 @@ var (
 	updateGOOS          = runtime.GOOS
 	updateGOARCH        = runtime.GOARCH
 	updateSystemOptions = func() (service.Options, error) { return service.DefaultOptions(service.LevelSystem) }
-	updateProbeStatus   = termcmd.ProbeStatus
+	updateProbeStatus   = termcmd.ProbeStatusNoHello
 	updateNotifySignals = func(c chan<- os.Signal, sigs ...os.Signal) {
 		signal.Notify(c, sigs...)
 	}

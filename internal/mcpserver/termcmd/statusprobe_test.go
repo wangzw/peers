@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
@@ -268,6 +270,59 @@ func TestProbeStatusReportsAStatusFailure(t *testing.T) {
 	report, err := ProbeStatus(path)
 	if err == nil || !strings.Contains(err.Error(), "status unavailable") {
 		t.Fatalf("ProbeStatus error = %v, want the Status failure", err)
+	}
+	if report != (StatusReport{}) {
+		t.Errorf("report = %+v, want the zero value when Status fails", report)
+	}
+}
+
+// TestProbeStatusNoHelloReadsStatusWithoutHello checks that the Hello-less probe
+// reads the version from Status and sends no Hello, so a Broker that would
+// refuse the Hello still answers it.
+func TestProbeStatusNoHelloReadsStatusWithoutHello(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	var hellos atomic.Int64
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			hellos.Add(1)
+			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
+				Message: "local protocol version 1 is not supported by this Broker (version 2); restart the Broker",
+			})
+		},
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{CurrentVersion: "v0.7.2"}, nil
+		},
+	})
+
+	report, err := ProbeStatusNoHello(path)
+	if err != nil {
+		t.Fatalf("ProbeStatusNoHello: %v", err)
+	}
+	if report.CurrentVersion != "0.7.2" {
+		t.Errorf("CurrentVersion = %q, want %q", report.CurrentVersion, "0.7.2")
+	}
+	if report.Degraded {
+		t.Error("Degraded = true for a normally running Broker")
+	}
+	if got := hellos.Load(); got != 0 {
+		t.Errorf("the Broker received %d Hello calls, want none", got)
+	}
+}
+
+// TestProbeStatusNoHelloReportsAStatusFailure checks that a failed Status read
+// is an error, not a successful reading.
+func TestProbeStatusNoHelloReportsAStatusFailure(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return nil, errors.New("status unavailable")
+		},
+	})
+
+	report, err := ProbeStatusNoHello(path)
+	if err == nil || !strings.Contains(err.Error(), "status unavailable") {
+		t.Fatalf("ProbeStatusNoHello error = %v, want the Status failure", err)
 	}
 	if report != (StatusReport{}) {
 		t.Errorf("report = %+v, want the zero value when Status fails", report)
