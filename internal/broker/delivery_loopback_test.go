@@ -133,9 +133,9 @@ func TestLoopbackDeliver(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if calls[0].Sig != "api-worker@hostA" {
+	if calls[0].Sig != "api-worker@hostA#010000000000" {
 		t.Fatalf("signature = %q, want %q: the sender's address on the receiver",
-			calls[0].Sig, "api-worker@hostA")
+			calls[0].Sig, "api-worker@hostA#010000000000")
 	}
 	if !strings.Contains(calls[0].Text, "hello over gRPC") {
 		t.Fatalf("text = %q, want it to contain the message", calls[0].Text)

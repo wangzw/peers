@@ -185,8 +185,14 @@ func uniqueAddressFunc(fp peerID) func(name, ref string, _ bool) string {
 }
 
 func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedAddress, alias, text, msgID string, deadline time.Time) error {
-	all := d.deps.Agents.All()
 	selfFP := d.deps.Brokers.Self()
+	if selfFP.IsZero() {
+		// A sender field never carries the zero fingerprint; without this
+		// Broker's fingerprint the message cannot be sent at all.
+		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL,
+			"cannot build a sender field: this Broker's fingerprint is unknown")
+	}
+	all := d.deps.Agents.All()
 	cands := localCandidates(all,
 		func(a agentView) bool {
 			return d.deps.Topics.VisibleLocal(caller.ID, a.ID)
@@ -208,7 +214,7 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
 	}
 
-	sig, ok := signatureFor(caller.Name, caller.Ref, !caller.RefMandatory, alias)
+	sig, ok := FormatSender(caller.Name, caller.Ref, alias, caller.RefMandatory, [32]byte(selfFP))
 	if !ok {
 		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "cannot build a signature for %q", caller.Name)
 	}

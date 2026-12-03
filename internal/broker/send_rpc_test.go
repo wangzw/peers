@@ -121,8 +121,8 @@ func TestSendRPCLocalEndToEnd(t *testing.T) {
 	if delivery.GetMessageId() != rpcTestMsgID {
 		t.Fatalf("delivery message_id = %q, want %q", delivery.GetMessageId(), rpcTestMsgID)
 	}
-	if delivery.GetSender() != "api-worker@hostA" {
-		t.Fatalf("delivery sender = %q, want %q", delivery.GetSender(), "api-worker@hostA")
+	if delivery.GetSender() != "api-worker@hostA#070000000000" {
+		t.Fatalf("delivery sender = %q, want %q", delivery.GetSender(), "api-worker@hostA#070000000000")
 	}
 	if !bytes.Contains([]byte(delivery.GetText()), []byte("hello from the rpc")) {
 		t.Fatalf("delivery text %q does not carry the message", delivery.GetText())

@@ -46,7 +46,7 @@ func TestCrossAccountOwnerSignatureKeepsNoRef(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("the observer received %d messages, want 1", len(calls))
 	}
-	if want := "worker@hostA"; calls[0].Sig != want {
+	if want := "worker@hostA#010000000000"; calls[0].Sig != want {
 		t.Fatalf("the owner's signature = %q, want the unchanged %q", calls[0].Sig, want)
 	}
 }

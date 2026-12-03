@@ -232,3 +232,37 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		}
 	})
 }
+
+// zeroSelfBrokers reports a self match but no fingerprint, the one state in
+// which a local send must be refused.
+type zeroSelfBrokers struct{}
+
+func (zeroSelfBrokers) Match(BrokerRef) []brokerMatch {
+	return []brokerMatch{{Self: true, Alias: "hostA"}}
+}
+
+func (zeroSelfBrokers) Self() peerID { return peerID{} }
+
+// TestSendLocalRefusesUnknownFingerprint checks that a local send with no known
+// self fingerprint is refused as internal and writes nothing, so a sender field
+// never carries the zero fingerprint.
+func TestSendLocalRefusesUnknownFingerprint(t *testing.T) {
+	f := newSendFixture(t, defaultSendSettings(), "hostA")
+	caller := f.caller("api-worker")
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
+	f.share(caller.ID, "t1")
+	f.share(target.ID, "t1")
+	f.delivery.deps.Brokers = zeroSelfBrokers{}
+
+	err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi")
+	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_INTERNAL {
+		t.Fatalf("code = %v, want internal", got)
+	}
+	if hand.Count() != 0 {
+		t.Fatalf("hand-off calls = %d, want 0", hand.Count())
+	}
+	if strings.Contains(err.Error(), "#000000000000") {
+		t.Fatalf("error = %q must not carry the zero fingerprint", err)
+	}
+}

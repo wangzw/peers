@@ -269,8 +269,8 @@ func TestScenarioCrossHostSignature(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if calls[0].Sig != "api-worker@hostA" {
-		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA#0a0000000000" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA#0a0000000000")
 	}
 	if !strings.Contains(calls[0].Text, "hello") {
 		t.Fatalf("text = %q, want it to carry the body", calls[0].Text)
@@ -285,8 +285,8 @@ func TestScenarioCrossHostSignature(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("target took %d hand-offs, want 2", len(calls))
 	}
-	if calls[1].Sig != "api-worker@lab-a" {
-		t.Fatalf("signature = %q, want %q after the receiver changed its alias", calls[1].Sig, "api-worker@lab-a")
+	if calls[1].Sig != "api-worker@lab-a#0a0000000000" {
+		t.Fatalf("signature = %q, want %q after the receiver changed its alias", calls[1].Sig, "api-worker@lab-a#0a0000000000")
 	}
 }
 
@@ -308,8 +308,8 @@ func TestScenarioReplyBySignature(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if calls[0].Sig != "api-worker@hostA" {
-		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA#0a0000000000" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA#0a0000000000")
 	}
 
 	if err := b.send(replier, calls[0].Sig, "reply"); err != nil {
@@ -319,8 +319,8 @@ func TestScenarioReplyBySignature(t *testing.T) {
 	if len(back) != 1 {
 		t.Fatalf("the sender took %d hand-offs, want 1", len(back))
 	}
-	if back[0].Sig != "frontend@hostB" {
-		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB")
+	if back[0].Sig != "frontend@hostB#140000000000" {
+		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB#140000000000")
 	}
 	if !strings.Contains(back[0].Text, "reply") {
 		t.Fatalf("reply text = %q, want it to carry the body", back[0].Text)
@@ -346,7 +346,7 @@ func TestScenarioCleanedNameReply(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if !strings.HasPrefix(calls[0].Sig, "ab [") || !strings.HasSuffix(calls[0].Sig, "]@hostA") {
+	if !strings.HasPrefix(calls[0].Sig, "ab [") || !strings.HasSuffix(calls[0].Sig, "]@hostA#0a0000000000") {
 		t.Fatalf("signature = %q, want a cleaned name with a ref and the receiver's alias", calls[0].Sig)
 	}
 
@@ -357,8 +357,8 @@ func TestScenarioCleanedNameReply(t *testing.T) {
 	if len(back) != 1 {
 		t.Fatalf("the cleaned-name Agent took %d hand-offs, want 1", len(back))
 	}
-	if back[0].Sig != "frontend@hostB" {
-		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB")
+	if back[0].Sig != "frontend@hostB#140000000000" {
+		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB#140000000000")
 	}
 	if calls := plainHand.Calls(); len(calls) != 0 {
 		t.Fatalf("the lookalike took %d hand-offs, want 0", len(calls))
@@ -403,8 +403,8 @@ func TestScenarioLongNameReply(t *testing.T) {
 	if len(back) != 1 {
 		t.Fatalf("the long-named Agent took %d hand-offs, want 1", len(back))
 	}
-	if back[0].Sig != "frontend@hostB" {
-		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB")
+	if back[0].Sig != "frontend@hostB#140000000000" {
+		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB#140000000000")
 	}
 }
 

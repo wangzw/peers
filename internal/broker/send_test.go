@@ -162,8 +162,8 @@ func TestSendLocalDelivers(t *testing.T) {
 	if !strings.Contains(calls[0].Text, "hello there") {
 		t.Fatalf("text = %q, want it to contain the body", calls[0].Text)
 	}
-	if calls[0].Sig != "api-worker@hostA" {
-		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA#5a0000000000" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA#5a0000000000")
 	}
 }
 
@@ -188,7 +188,7 @@ func TestSendLocalDuplicateSenderHasRef(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	want := "api-worker [" + caller.Ref + "]@hostA"
+	want := "api-worker [" + caller.Ref + "]@hostA#5a0000000000"
 	if calls[0].Sig != want {
 		t.Fatalf("signature = %q, want %q", calls[0].Sig, want)
 	}
@@ -210,8 +210,8 @@ func TestSendLocalSignatureUsesLocalAlias(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatal("the target took no hand-off")
 	}
-	if calls[0].Sig != "api-worker@lab-a" {
-		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@lab-a")
+	if calls[0].Sig != "api-worker@lab-a#5a0000000000" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@lab-a#5a0000000000")
 	}
 }
 
@@ -629,7 +629,7 @@ func TestHandoffSendLocalOutcomes(t *testing.T) {
 			t.Fatalf("calls = %d, want 1", len(calls))
 		}
 		call := calls[0]
-		if call.Sig != "api-worker@hostA" || call.Text != "hi" || call.MsgID != sendTestMsgID {
+		if call.Sig != "api-worker@hostA#5a0000000000" || call.Text != "hi" || call.MsgID != sendTestMsgID {
 			t.Fatalf("call = %+v, want the caller's address, body and generated message id", call)
 		}
 		if settings := defaultSendSettings(); call.Duration != settings.InboxTimeout {

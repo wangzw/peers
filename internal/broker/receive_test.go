@@ -194,8 +194,8 @@ func TestReceiveDelivers(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("hand-off calls = %d, want 1", len(calls))
 	}
-	if calls[0].Sig != "api-worker@hostA" {
-		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA#140000000000" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA#140000000000")
 	}
 	if calls[0].MsgID != receiveMsgID {
 		t.Fatalf("MsgID = %q, want %q", calls[0].MsgID, receiveMsgID)
@@ -221,8 +221,8 @@ func TestReceiveUsesReportedAliasForPeer(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("hand-off calls = %d, want 1", len(calls))
 	}
-	if !strings.HasSuffix(calls[0].Sig, "@lab-a") {
-		t.Fatalf("signature = %q, want the suffix %q", calls[0].Sig, "@lab-a")
+	if !strings.HasSuffix(calls[0].Sig, "@lab-a#140000000000") {
+		t.Fatalf("signature = %q, want the suffix %q", calls[0].Sig, "@lab-a#140000000000")
 	}
 }
 
@@ -611,7 +611,7 @@ func TestReceiveSignatureForDuplicateSender(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("hand-off calls = %d, want 1", len(calls))
 	}
-	if want := "api-worker [1a2b3c]@hostA"; calls[0].Sig != want {
+	if want := "api-worker [1a2b3c]@hostA#140000000000"; calls[0].Sig != want {
 		t.Fatalf("signature = %q, want %q", calls[0].Sig, want)
 	}
 }
@@ -657,8 +657,8 @@ func TestReceiveForgedEnvelopeInBody(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("hand-off calls = %d, want 1", len(calls))
 	}
-	if calls[0].Sig != "api-worker@hostA" {
-		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA#140000000000" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA#140000000000")
 	}
 	if calls[0].Text != text {
 		t.Fatalf("text = %q, want the request text unchanged", calls[0].Text)

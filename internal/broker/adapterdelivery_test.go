@@ -127,8 +127,8 @@ func TestAdapterDeliveryLocalSend(t *testing.T) {
 		if got := delivery.GetMessageId(); !isUUID(got) {
 			t.Fatalf("message_id = %q, want a UUID", got)
 		}
-		if got := delivery.GetSender(); got != "api-worker@hostA" || !envelope.SignatureIntact(got) {
-			t.Fatalf("sender = %q, want the intact caller signature api-worker@hostA", got)
+		if got := delivery.GetSender(); got != "api-worker@hostA#080000000000" || !envelope.SignatureIntact(got) {
+			t.Fatalf("sender = %q, want the intact caller sender field api-worker@hostA#080000000000", got)
 		}
 		if got := delivery.GetText(); got != text {
 			t.Fatalf("text = %q, want the body unchanged", got)
@@ -191,8 +191,8 @@ func TestAdapterDeliveryPeerRequest(t *testing.T) {
 	if got := delivery.GetMessageId(); got != adapterTestMsgID {
 		t.Fatalf("message_id = %q, want %q", got, adapterTestMsgID)
 	}
-	if got := delivery.GetSender(); got != "api-worker@hostA" || !envelope.SignatureIntact(got) {
-		t.Fatalf("sender = %q, want the intact sender signature", got)
+	if got := delivery.GetSender(); got != "api-worker@hostA#070000000000" || !envelope.SignatureIntact(got) {
+		t.Fatalf("sender = %q, want the intact sender field api-worker@hostA#070000000000", got)
 	}
 	if got := delivery.GetText(); got != "peer body" {
 		t.Fatalf("text = %q, want the request body", got)

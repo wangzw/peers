@@ -150,8 +150,8 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 		return errorRecord(perr)
 	}
 
-	sig, ok := signatureFor(req.SenderName, req.SenderRef,
-		len(refsByName[req.SenderName]) == 1 && !senderRefRequired, alias)
+	needRef := len(refsByName[req.SenderName]) != 1 || senderRefRequired
+	sig, ok := FormatSender(req.SenderName, req.SenderRef, alias, needRef, [32]byte(peer))
 	if !ok {
 		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "sender name has no usable signature"))
 	}

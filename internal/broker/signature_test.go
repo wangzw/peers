@@ -12,11 +12,11 @@ import (
 // TestSignatureUniqueCleanName checks that a unique Agent with a clean name
 // carries no ref.
 func TestSignatureUniqueCleanName(t *testing.T) {
-	sig, ok := signatureFor("api-worker", "1a2b3c", true, "hostA")
+	sig, ok := senderField("api-worker", "1a2b3c", true, "hostA")
 	if !ok {
 		t.Fatal("signatureFor reported no signature")
 	}
-	const want = "api-worker@hostA"
+	const want = "api-worker@hostA#6e604beef00d"
 	if sig != want {
 		t.Fatalf("signature = %q, want %q", sig, want)
 	}
@@ -25,11 +25,11 @@ func TestSignatureUniqueCleanName(t *testing.T) {
 // TestSignatureDuplicateNameHasRef checks that a duplicated name always carries
 // its ref.
 func TestSignatureDuplicateNameHasRef(t *testing.T) {
-	sig, ok := signatureFor("api-worker", "1a2b3c", false, "hostA")
+	sig, ok := senderField("api-worker", "1a2b3c", false, "hostA")
 	if !ok {
 		t.Fatal("signatureFor reported no signature")
 	}
-	const want = "api-worker [1a2b3c]@hostA"
+	const want = "api-worker [1a2b3c]@hostA#6e604beef00d"
 	if sig != want {
 		t.Fatalf("signature = %q, want %q", sig, want)
 	}
@@ -38,11 +38,11 @@ func TestSignatureDuplicateNameHasRef(t *testing.T) {
 // TestSignatureCleanedNameHasRef checks that a name the receiver would rewrite
 // carries its ref, so a reply cannot land on a lookalike.
 func TestSignatureCleanedNameHasRef(t *testing.T) {
-	sig, ok := signatureFor("a<b", "1a2b3c", true, "hostA")
+	sig, ok := senderField("a<b", "1a2b3c", true, "hostA")
 	if !ok {
 		t.Fatal("signatureFor reported no signature")
 	}
-	const want = "ab [1a2b3c]@hostA"
+	const want = "ab [1a2b3c]@hostA#6e604beef00d"
 	if sig != want {
 		t.Fatalf("signature = %q, want %q", sig, want)
 	}
@@ -54,7 +54,7 @@ func TestSignatureTruncatesLongName(t *testing.T) {
 	name := strings.Repeat("x", 70)
 	const ref = "1a2b3c4d5e6f"
 	alias := strings.Repeat("z", 24)
-	sig, ok := signatureFor(name, ref, true, alias)
+	sig, ok := senderField(name, ref, true, alias)
 	if !ok {
 		t.Fatal("signatureFor reported no signature")
 	}
@@ -64,13 +64,13 @@ func TestSignatureTruncatesLongName(t *testing.T) {
 	if len(sig) > 200 {
 		t.Fatalf("signature has %d bytes, want at most 200", len(sig))
 	}
-	suffix := " [" + ref + "]@" + alias
+	suffix := " [" + ref + "]@" + alias + "#6e604beef00d"
 	if !strings.HasSuffix(sig, suffix) {
 		t.Fatalf("signature = %q, want suffix %q", sig, suffix)
 	}
 	namePart := strings.TrimSuffix(sig, suffix)
-	if namePart == "" {
-		t.Fatal("signature has an empty name part")
+	if utf8.RuneCountInString(namePart) < 11 {
+		t.Fatalf("name part %q has fewer than 11 code points", namePart)
 	}
 	if !strings.HasPrefix(name, namePart) {
 		t.Fatalf("name part %q is not a prefix of %q", namePart, name)
@@ -81,7 +81,7 @@ func TestSignatureTruncatesLongName(t *testing.T) {
 // limit for multibyte names, not only the 64-rune limit.
 func TestSignatureTruncatesByBytes(t *testing.T) {
 	name := strings.Repeat("\U0001D49C", 60) // U+1D49C is four bytes in UTF-8.
-	sig, ok := signatureFor(name, "1a2b3c", true, "h")
+	sig, ok := senderField(name, "1a2b3c", true, "h")
 	if !ok {
 		t.Fatal("signatureFor reported no signature")
 	}
@@ -126,7 +126,7 @@ func TestSignatureIsFixedPointOfCleaning(t *testing.T) {
 		}
 		alias := ab.String()
 
-		sig, ok := signatureFor(name, ref, rng.Intn(2) == 0, alias)
+		sig, ok := senderField(name, ref, rng.Intn(2) == 0, alias)
 		if !ok {
 			continue
 		}
@@ -146,7 +146,7 @@ func TestSignatureIsFixedPointOfCleaning(t *testing.T) {
 // TestSignatureEmptyCleanName checks that a name the receiver would clean away
 // has no signature.
 func TestSignatureEmptyCleanName(t *testing.T) {
-	if sig, ok := signatureFor("<>", "1a2b3c", true, "h"); ok {
+	if sig, ok := senderField("<>", "1a2b3c", true, "h"); ok {
 		t.Fatalf("signatureFor = (%q, true), want ok == false", sig)
 	}
 }
@@ -163,18 +163,17 @@ func TestSignatureBadInputsNoPanic(t *testing.T) {
 		{"api-worker", "", "h"},
 	}
 	for _, c := range cases {
-		if sig, ok := signatureFor(c.name, c.ref, true, c.alias); ok {
-			t.Errorf("signatureFor(%q, %q, true, %q) = (%q, true), want ok == false", c.name, c.ref, c.alias, sig)
+		if sig, ok := senderField(c.name, c.ref, true, c.alias); ok {
+			t.Errorf("senderField(%q, %q, true, %q) = (%q, true), want ok == false", c.name, c.ref, c.alias, sig)
 		}
 	}
 }
 
-// TestSignatureMatchesFormatDisplay checks that signatures and listed addresses
-// follow one rule.
+// TestSignatureMatchesFormatDisplay checks that the part before the fingerprint
+// suffix is the listed address.
 func TestSignatureMatchesFormatDisplay(t *testing.T) {
 	names := []string{
-		"api-worker", "a<b", "é", strings.Repeat("y", 70), " two  spaces ",
-		"<>x", "中文名",
+		"api-worker", "a<b", "é", "<>x", "中文名", " two  spaces ",
 	}
 	refs := []string{"1a2b3c", "1a2b3c4d", "1a2b3c4d5e6f", "abcdef123456"}
 	aliases := []string{"hostA", "h", strings.Repeat("z", 24), "a.b_c-d"}
@@ -183,13 +182,13 @@ func TestSignatureMatchesFormatDisplay(t *testing.T) {
 		ref := refs[i%len(refs)]
 		alias := aliases[i%len(aliases)]
 		unique := i%2 == 0
-		sig, ok := signatureFor(name, ref, unique, alias)
+		sig, ok := senderField(name, ref, unique, alias)
 		if !ok {
-			t.Fatalf("signatureFor(%q, %q, %v, %q) reported no signature", name, ref, unique, alias)
+			t.Fatalf("senderField(%q, %q, %v, %q) reported no signature", name, ref, unique, alias)
 		}
-		want := FormatDisplay(name, ref, alias, !unique)
+		want := FormatDisplay(name, ref, alias, !unique) + "#6e604beef00d"
 		if sig != want {
-			t.Fatalf("signatureFor(%q, %q, %v, %q) = %q, want %q", name, ref, unique, alias, sig, want)
+			t.Fatalf("senderField(%q, %q, %v, %q) = %q, want %q", name, ref, unique, alias, sig, want)
 		}
 	}
 }
@@ -240,9 +239,9 @@ func TestMaxFrameSizeCoversEveryAlias(t *testing.T) {
 		for aliasLen := 1; aliasLen <= 24; aliasLen++ {
 			alias := strings.Repeat("a", aliasLen)
 			for _, unique := range []bool{true, false} {
-				sig, ok := signatureFor(c.name, c.ref, unique, alias)
+				sig, ok := senderField(c.name, c.ref, unique, alias)
 				if !ok {
-					t.Fatalf("signatureFor(%q, %q, %v, %q) reported no signature", c.name, c.ref, unique, alias)
+					t.Fatalf("senderField(%q, %q, %v, %q) reported no signature", c.name, c.ref, unique, alias)
 				}
 				if want := envelope.FrameSize(sig, text); max < want {
 					t.Fatalf("MaxSendFrameSize(%q) = %d, want at least %d for alias %q unique=%v", c.name, max, want, alias, unique)
@@ -250,4 +249,14 @@ func TestMaxFrameSizeCoversEveryAlias(t *testing.T) {
 			}
 		}
 	}
+}
+
+// senderTestFP is the fingerprint the signature tests render; its prefix is
+// 6e604beef00d.
+var senderTestFP = [32]byte{0x6e, 0x60, 0x4b, 0xee, 0xf0, 0x0d}
+
+// senderField is the test-side sender field: FormatSender with a fixed
+// fingerprint.
+func senderField(name, ref string, unique bool, alias string) (string, bool) {
+	return FormatSender(name, ref, alias, !unique, senderTestFP)
 }

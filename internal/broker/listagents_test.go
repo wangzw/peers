@@ -550,8 +550,8 @@ func TestListAgentsLongNameAddressCarriesFullRef(t *testing.T) {
 	if got := len(longAgent.deliveries()); got != 1 {
 		t.Fatalf("the long-named Agent received %d messages, want 1", got)
 	}
-	if got := delivery.GetSender(); got != "caller@hostA" {
-		t.Fatalf("signature = %q, want caller@hostA", got)
+	if got := delivery.GetSender(); got != "caller@hostA#080000000000" {
+		t.Fatalf("signature = %q, want caller@hostA#080000000000", got)
 	}
 	if got := delivery.GetText(); got != "hello" {
 		t.Fatalf("text = %q, want hello", got)
