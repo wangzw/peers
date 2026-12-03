@@ -141,7 +141,7 @@ A connection that `Dial` returns or `OnAccepted` receives is the leg's TLS conne
 |---|---|
 | [config](design-config.md) | `config.RelayEntry` and the settings interface; `broker` adapts the configuration to `Settings` |
 | [relayaddr](design-relayaddr.md) | the rendezvous id to register under, and the canonical form to find an entry for a relay |
-| `internal/relay/relaypb` | the relay protocol messages |
+| `internal/relay/relaypb` | the relay protocol messages, the framing and the registration statement |
 
 `relayclient` imports neither `link` nor `pairing`: the identity arrives through the `Identity` interface and joined accept legs leave through the `OnAccepted` callback, both wired by `broker`, so the dependency runs from `broker` and `link`'s interface down to `relayclient` and never back. It imports nothing of `relay` other than the protocol messages.
 

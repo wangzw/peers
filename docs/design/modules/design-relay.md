@@ -139,6 +139,8 @@ where `E` is 32 bytes of keying material exported from this leg's TLS connection
 
 Evolution: fields and messages are only added; a receiver ignores unknown fields; `protocol_version` rises only when an existing message changes meaning, and a relay refuses a version it does not support with `PROTOCOL_VERSION`. The ALPN string changes with an incompatible change of the framing.
 
+Besides the generated messages, `relaypb` holds the protocol's constants (`ALPN`, `ProtocolVersion`, `MaxFrameSize`, `ExporterLabel`, `ExporterLength`), the frame reader and writer and the registration statement, so that the relay, `relayclient` and test relays share one implementation of the wire format.
+
 ### Running the Relay
 
 Called by `cmd/peers` for `peers service run --relay`. `cmd/peers` also hands `PathsFor`, `ConfigTemplate`, `relayusers.Template`, `CertificateNamed` and `ReadStatus` to the service module, which does not import `relay`, for installation, readiness and `peers service status --relay`.
@@ -555,7 +557,7 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 
 | Capability | Status | Code |
 |---|---|---|
-| Relay protocol messages | Implemented | `internal/relay/relaypb/relay.proto`, `internal/relay/relaypb/relay.pb.go` |
+| Relay protocol messages | Implemented | `internal/relay/relaypb/relay.proto`, `internal/relay/relaypb/relay.pb.go`, `internal/relay/relaypb/protocol.go` `ReadFrame`, `WriteFrame`, `RegistrationStatement` |
 | Listener, TLS with the configured certificate and its reload | Not implemented | — |
 | Authentication by relay API key | Not implemented | — |
 | Registration, supersession and keepalive | Not implemented | — |
