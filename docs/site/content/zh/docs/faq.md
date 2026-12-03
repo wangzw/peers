@@ -59,7 +59,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 几个 Broker 用同一个别名时，怎样指定其中一个？
 
-用它指纹开头 8 位或更多的十六进制数字，例如作为 `list_agents` 的 `broker` 筛选；`list_brokers` 给出每个 Broker 的完整指纹。前缀与多个已知指纹的开头相符时会报错，并列出这些 Broker。
+用它指纹开头 8 位或更多的十六进制数字，例如作为 `list_agents` 的 `broker` 筛选；`list_brokers` 给出每个 Broker 的完整指纹。前缀与本 Broker 及其多个对端的指纹开头相符时报错，并列出这些 Broker。
 
 ## 怎样更新 peers？
 

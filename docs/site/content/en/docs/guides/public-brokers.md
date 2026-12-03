@@ -31,7 +31,7 @@ Say “List the Brokers this Broker knows.” (the model calls `list_brokers`), 
 
 A public Broker you have not paired with appears with `is_peer: false` and, normally, status `connectable`.
 
-An alias is not unique. When several Brokers report the same alias, name one by the first 8 or more hex digits of its fingerprint: `list_agents` accepts such a prefix as its `broker` filter, and `list_brokers` gives each Broker's full fingerprint. A prefix that begins more than one of the fingerprints this Broker knows is an error listing them.
+An alias is not unique. When several Brokers report the same alias, name one by the first 8 or more hex digits of its fingerprint: `list_agents` accepts such a prefix as its `broker` filter, and `list_brokers` gives each Broker's full fingerprint. A prefix that begins more than one of this Broker's and its peers' fingerprints is an error listing them.
 
 Public topics appear in `list_topics`, with a name and an optional description. They are visible across the whole connected network, not only to the declaring Broker's peers. A name declared by several publishers appears once, and a declaration whose name or description does not fit the rules is not listed; [Topics]({{< relref "/docs/concepts/topics" >}}) gives the rules.
 

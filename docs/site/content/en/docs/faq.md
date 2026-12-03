@@ -59,7 +59,7 @@ Without `broker.alias` set, a system Broker reports the first segment of the hos
 
 ## How do I name one Broker when several report the same alias?
 
-Use the first 8 or more hex digits of its fingerprint, for example as the `broker` filter of `list_agents`; `list_brokers` gives each Broker's full fingerprint. A prefix that begins more than one of the fingerprints this Broker knows is an error listing them.
+Use the first 8 or more hex digits of its fingerprint, for example as the `broker` filter of `list_agents`; `list_brokers` gives each Broker's full fingerprint. A prefix that begins more than one of this Broker's and its peers' fingerprints is an error listing them.
 
 ## How do I update `peers`?
 

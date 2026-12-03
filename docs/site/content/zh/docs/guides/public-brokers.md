@@ -31,7 +31,7 @@ peers config set broker.public true
 
 尚未配对的公开 Broker 显示为 `is_peer: false`，状态通常是 `connectable`。
 
-别名并不唯一。几个 Broker 报出同一个别名时，用某个 Broker 指纹开头 8 位或更多的十六进制数字来指定它：`list_agents` 的 `broker` 筛选接受这样的前缀，`list_brokers` 给出每个 Broker 的完整指纹。前缀与多个已知指纹的开头相符时会报错，并列出这些 Broker。
+别名并不唯一。几个 Broker 报出同一个别名时，用某个 Broker 指纹开头 8 位或更多的十六进制数字来指定它：`list_agents` 的 `broker` 筛选接受这样的前缀，`list_brokers` 给出每个 Broker 的完整指纹。前缀与本 Broker 及其多个对端的指纹开头相符时报错，并列出这些 Broker。
 
 `list_topics` 会列出公开 topic，带名字和可选的简介。它们对整个连通网络可见，不限于声明方的对端。多个发布者声明同一个名字时只列一项，名字或简介不合规定的声明不会列出；规则见[topic]({{< relref "/docs/concepts/topics" >}})。
 
