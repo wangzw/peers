@@ -811,3 +811,109 @@ func TestUnpairSnapshotsAliasBeforeRemoval(t *testing.T) {
 		t.Fatalf("EffectiveAlias after Unpair = %q", got)
 	}
 }
+
+// TestPairingAddressLookups checks Alias, PeersWithAlias and PeersWithPrefix over
+// committed peers only, including a peer whose self-reported alias is empty and
+// an in-flight reservation.
+func TestPairingAddressLookups(t *testing.T) {
+	t.Parallel()
+	table, _, _ := newPeerTestTable(t)
+	fpA, pubA := peerTestKey(t)
+	fpB, pubB := peerTestKey(t)
+	fpC, pubC := peerTestKey(t)
+
+	entryA := peerTestEntry(fpA, pubA, "hostA", RoleDialer)
+	entryA.localAlias = "local-a"
+	mustPut(t, table, entryA)
+	mustPut(t, table, peerTestEntry(fpB, pubB, "hostB", RoleAcceptor))
+	entryC := peerTestEntry(fpC, pubC, "", RoleAcceptor)
+	entryC.localAlias = "local-c"
+	mustPut(t, table, entryC)
+
+	fpInFlight, _ := peerTestKey(t)
+	if _, ok := table.reserveAlias("hostD", fpInFlight); !ok {
+		t.Fatal("reserveAlias failed")
+	}
+	p := &Pairing{peers: table}
+
+	cases := []struct {
+		fp    Fingerprint
+		want  string
+		found bool
+	}{
+		{fpA, "hostA", true}, // self-reported, not the local alias
+		{fpB, "hostB", true},
+		{fpC, fingerprintHex(fpC)[:renderedPrefixLen], true}, // empty alias shown under the prefix
+		{fpInFlight, "", false},
+	}
+	for _, c := range cases {
+		got, ok := p.Alias(c.fp)
+		if ok != c.found || got != c.want {
+			t.Errorf("Alias(%s) = (%q, %v), want (%q, %v)", fingerprintHex(c.fp), got, ok, c.want, c.found)
+		}
+	}
+
+	aliasCases := []struct {
+		alias string
+		want  []Fingerprint
+	}{
+		{"hostA", []Fingerprint{fpA}},
+		{"local-a", []Fingerprint{}},
+		{fingerprintHex(fpC)[:renderedPrefixLen], []Fingerprint{fpC}},
+		{"hostD", []Fingerprint{}}, // only reserved by an in-flight handshake
+		{"nobody", []Fingerprint{}},
+	}
+	for _, c := range aliasCases {
+		if got := p.PeersWithAlias(c.alias); !fingerprintsEqual(got, c.want) {
+			t.Errorf("PeersWithAlias(%q) = %v, want %v", c.alias, got, c.want)
+		}
+	}
+
+	prefixCases := []struct {
+		prefix string
+		want   []Fingerprint
+	}{
+		{fingerprintHex(fpA)[:renderedPrefixLen], []Fingerprint{fpA}},
+		{strings.ToUpper(fingerprintHex(fpB)[:renderedPrefixLen]), []Fingerprint{fpB}},
+		{fingerprintHex(fpInFlight), []Fingerprint{}},
+	}
+	for _, c := range prefixCases {
+		if got := p.PeersWithPrefix(c.prefix); !fingerprintsEqual(got, c.want) {
+			t.Errorf("PeersWithPrefix(%q) = %v, want %v", c.prefix, got, c.want)
+		}
+	}
+
+	all := p.PeersWithPrefix("")
+	if len(all) != 3 {
+		t.Fatalf("PeersWithPrefix(\"\") returned %d peers, want the 3 committed", len(all))
+	}
+	for i := 1; i < len(all); i++ {
+		if fingerprintHex(all[i-1]) >= fingerprintHex(all[i]) {
+			t.Errorf("PeersWithPrefix is not sorted by fingerprint: %v", all)
+			break
+		}
+	}
+
+	var zero Pairing
+	if _, ok := zero.Alias(fpA); ok {
+		t.Error("zero Pairing Alias returned ok=true")
+	}
+	if got := zero.PeersWithAlias("hostA"); len(got) != 0 {
+		t.Errorf("zero Pairing PeersWithAlias = %v, want empty", got)
+	}
+	if got := zero.PeersWithPrefix(""); len(got) != 0 {
+		t.Errorf("zero Pairing PeersWithPrefix = %v, want empty", got)
+	}
+}
+
+func fingerprintsEqual(got, want []Fingerprint) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}

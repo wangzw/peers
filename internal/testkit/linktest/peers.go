@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -232,6 +233,64 @@ func (p *FakePeers) EffectiveAlias(fp pairing.Fingerprint) string {
 		return peer.alias
 	}
 	return ""
+}
+
+// Alias returns the alias recorded by Add, or the rendered fingerprint prefix
+// when that alias is empty; ok is false when fp is not in the table.
+func (p *FakePeers) Alias(fp pairing.Fingerprint) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	peer, ok := p.peers[fp]
+	if !ok {
+		return "", false
+	}
+	return displayAlias(fp, peer.alias), true
+}
+
+// PeersWithAlias returns the fingerprints whose display alias equals alias,
+// sorted by fingerprint.
+func (p *FakePeers) PeersWithAlias(alias string) []pairing.Fingerprint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]pairing.Fingerprint, 0)
+	for fp, peer := range p.peers {
+		if displayAlias(fp, peer.alias) == alias {
+			out = append(out, fp)
+		}
+	}
+	sortFingerprints(out)
+	return out
+}
+
+// PeersWithPrefix returns the fingerprints that start with prefix, compared
+// without regard to case, sorted by fingerprint.
+func (p *FakePeers) PeersWithPrefix(prefix string) []pairing.Fingerprint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prefix = strings.ToLower(prefix)
+	out := make([]pairing.Fingerprint, 0)
+	for fp := range p.peers {
+		if strings.HasPrefix(fp.String(), prefix) {
+			out = append(out, fp)
+		}
+	}
+	sortFingerprints(out)
+	return out
+}
+
+// displayAlias is the alias a peer is shown and matched under, using the
+// rendered fingerprint prefix when the recorded alias is empty.
+func displayAlias(fp pairing.Fingerprint, alias string) string {
+	if alias != "" {
+		return alias
+	}
+	return fp.String()[:12]
+}
+
+func sortFingerprints(fps []pairing.Fingerprint) {
+	sort.Slice(fps, func(i, j int) bool {
+		return bytes.Compare(fps[i][:], fps[j][:]) < 0
+	})
 }
 
 // Candidates returns the dial addresses for a dialer peer: the direct

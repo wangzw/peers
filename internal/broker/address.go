@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/envelope"
 )
@@ -17,6 +19,14 @@ const MaxAddressRunes = 64
 
 // MaxAddressBytes is the byte limit of a formatted agent address.
 const MaxAddressBytes = 200
+
+// FingerprintPrefixLen is the number of fingerprint hex digits an agent address
+// renders for the Broker part.
+const FingerprintPrefixLen = 12
+
+// MinFingerprintPrefixLen is the shortest fingerprint prefix an agent address
+// accepts as the Broker part.
+const MinFingerprintPrefixLen = 8
 
 // AgentID identifies a local agent: 64 lowercase hexadecimal characters derived
 // from the agent's inbox socket path.
@@ -242,4 +252,228 @@ func validRef(ref string) bool {
 		return false
 	}
 	return true
+}
+
+// BrokerRef is the Broker part of an agent address: an alias, or a fingerprint
+// prefix when Text is 8 to 64 hex digits.
+type BrokerRef struct {
+	// Text is the part as written.
+	Text string
+	// Fingerprint is true when the part can only be a fingerprint prefix.
+	// ParseAgentAddress sets it for the part after "#" and leaves it false for
+	// 25 to 64 hex digits after "@"; ParseBrokerRef sets it when the value is
+	// not a valid alias.
+	Fingerprint bool
+	// CaseInsensitive reports that Text may be read as a fingerprint prefix in
+	// either case; only ParseBrokerRef sets it, because an agent address reads
+	// an uppercase hex part as an alias.
+	CaseInsensitive bool
+}
+
+// Address is the parsed form of any of the three agent address forms.
+type Address struct {
+	// Name is the agent's name, not normalized; the caller normalizes it.
+	Name string
+	// Ref is the disambiguator, empty when the address carries none.
+	Ref string
+	// Alias is the alias between "@" and "#" in a sender field, else empty.
+	Alias string
+	// Broker is what resolution matches.
+	Broker BrokerRef
+}
+
+// AddressError reports that text is not one of the three agent address forms.
+type AddressError struct {
+	// Text is the input as written.
+	Text string
+}
+
+// Error implements error.
+func (e *AddressError) Error() string {
+	return fmt.Sprintf("%q is not an agent address: write name@alias, name [ref]@fingerprint, or copy a message's sender", e.Text)
+}
+
+// Code returns the Local interface error code for an invalid address.
+func (e *AddressError) Code() localpb.ErrorCode {
+	return localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT
+}
+
+// Unwrap exposes the error as a Local interface *Error, so toStatus maps it to
+// INVALID_ARGUMENT.
+func (e *AddressError) Unwrap() error {
+	return &Error{Code: e.Code(), Message: e.Error()}
+}
+
+// ParseAgentAddress reads any of the three agent address forms: name@alias,
+// name [ref]@fingerprint and name [ref]@alias#fingerprint. It splits at the last
+// "@" and, after it, at a "#" followed by 8 to 64 lowercase hex at the end,
+// which makes the input a sender field; a "#" before the last "@" belongs to the
+// name. Otherwise the text after the last "@" is a BrokerRef that may be an
+// alias or a fingerprint prefix, and resolution decides which. A malformed
+// address returns an *AddressError. It performs no normalization; the caller
+// normalizes the name.
+func ParseAgentAddress(s string) (Address, error) {
+	at := strings.LastIndexByte(s, '@')
+	if at < 0 {
+		return Address{}, &AddressError{Text: s}
+	}
+	addr := Address{}
+	addr.Name, addr.Ref = splitNameRef(s[:at])
+	if addr.Name == "" {
+		return Address{}, &AddressError{Text: s}
+	}
+
+	after := s[at+1:]
+	if hash := strings.LastIndexByte(after, '#'); hash >= 0 {
+		alias, prefix := after[:hash], after[hash+1:]
+		if !ValidAlias(alias) || !isFingerprintPrefix(prefix) {
+			return Address{}, &AddressError{Text: s}
+		}
+		addr.Alias = alias
+		addr.Broker = BrokerRef{Text: prefix, Fingerprint: true}
+		return addr, nil
+	}
+	if !isFingerprintPrefix(after) && !ValidAlias(after) {
+		return Address{}, &AddressError{Text: s}
+	}
+	addr.Broker = BrokerRef{Text: after}
+	return addr, nil
+}
+
+// splitNameRef splits a name part into its name and optional trailing
+// " [ref]" disambiguator of 6 to 12 lowercase hex characters.
+func splitNameRef(part string) (name, ref string) {
+	name = part
+	if strings.HasSuffix(name, "]") {
+		if j := strings.LastIndex(name, " ["); j >= 0 {
+			if candidate := name[j+2 : len(name)-1]; validRef(candidate) {
+				return name[:j], candidate
+			}
+		}
+	}
+	return name, ""
+}
+
+// endsWithRef reports whether name ends with a space, "[", 6 to 12 lowercase
+// hex digits and "]", the shape parsing reads as a disambiguator.
+func endsWithRef(name string) bool {
+	_, ref := splitNameRef(name)
+	return ref != ""
+}
+
+func isFingerprintPrefix(s string) bool {
+	if len(s) < MinFingerprintPrefixLen || len(s) > 2*32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			continue
+		}
+		if c >= 'a' && c <= 'f' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// ParseBrokerRef reads a standalone Broker reference: an alias, or 8 to 64 hex
+// digits in either case. A value that is also a valid alias is read as an alias
+// too, so it matches both by alias and by prefix. ok is false for anything else.
+func ParseBrokerRef(s string) (BrokerRef, bool) {
+	if len(s) >= MinFingerprintPrefixLen && len(s) <= 2*32 && isHexEitherCase(s) {
+		return BrokerRef{Text: s, Fingerprint: !ValidAlias(s), CaseInsensitive: true}, true
+	}
+	if ValidAlias(s) {
+		return BrokerRef{Text: s}, true
+	}
+	return BrokerRef{}, false
+}
+
+func isHexEitherCase(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c >= 'a' && c <= 'f':
+		case c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// FingerprintPrefix renders the first 12 lowercase hex digits of fp, the Broker
+// part of a unique address and of a sender field.
+func FingerprintPrefix(fp [32]byte) string {
+	return hex.EncodeToString(fp[:])[:FingerprintPrefixLen]
+}
+
+// FormatDisplay renders name@alias, adding " [ref]" after the name when needRef
+// is set or the name changes under CleanSignature. It is FormatAddress under the
+// name the two-address model uses.
+func FormatDisplay(name, ref, alias string, needRef bool) string {
+	return FormatAddress(name, ref, alias, needRef)
+}
+
+// FormatUnique renders the unique address: the whole name, its always-present
+// disambiguator, "@" and fp's fingerprint prefix. It never cleans or shortens
+// the name; name must already be normalized. It panics on a ref that is not 6 to
+// 12 lowercase hex characters.
+func FormatUnique(name, ref string, fp [32]byte) string {
+	if !validRef(ref) {
+		panic("broker: FormatUnique: ref must be 6 to 12 lowercase hex characters")
+	}
+	return name + " [" + ref + "]@" + FingerprintPrefix(fp)
+}
+
+// FormatSender renders the sender field: the display address, "#" and fp's
+// 12-character fingerprint prefix. Like FormatAddress it cleans the name and,
+// when the result does not fit MaxAddressRunes or MaxAddressBytes, shortens the
+// name from the end and attaches the full ref; the alias and the prefix are
+// never shortened. A caller that may render a shortened name must pass the full
+// twelve-character ref: a shortened field resolves only with that full ref. ok is
+// false where signatureFor is false: an empty cleaned name, an invalid alias or
+// ref, or a result CleanSignature would rewrite.
+func FormatSender(name, ref, alias string, needRef bool, fp [32]byte) (string, bool) {
+	if envelope.CleanSignature(name) == "" {
+		return "", false
+	}
+	if !ValidAlias(alias) {
+		return "", false
+	}
+	if !validRef(ref) {
+		return "", false
+	}
+	clean := envelope.CleanSignature(name)
+	if clean != name || endsWithRef(clean) {
+		needRef = true
+	}
+	suffix := "#" + FingerprintPrefix(fp)
+	render := func(n string, withRef bool) string {
+		if withRef {
+			return n + " [" + ref + "]@" + alias + suffix
+		}
+		return n + "@" + alias + suffix
+	}
+	fits := func(s string) bool {
+		return utf8.RuneCountInString(s) <= MaxAddressRunes && len(s) <= MaxAddressBytes
+	}
+	out := render(clean, needRef)
+	if !fits(out) {
+		runes := []rune(clean)
+		for len(runes) > 0 {
+			runes = runes[:len(runes)-1]
+			out = render(string(runes), true)
+			if fits(out) {
+				break
+			}
+		}
+	}
+	if envelope.CleanSignature(out) != out {
+		return "", false
+	}
+	return out, true
 }

@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"net"
 	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -205,5 +207,58 @@ func TestFakePairAcceptAndRunInterlock(t *testing.T) {
 	}
 	if kind != kindHello {
 		t.Fatalf("unread frame kind = %d, want %d", kind, kindHello)
+	}
+}
+
+// TestFakePeersAddressLookups checks the peer-table lookups the address
+// resolution adds to the fake.
+func TestFakePeersAddressLookups(t *testing.T) {
+	peers := NewFakePeers(t)
+	a := NewIdentity(t).Fingerprint
+	b := NewIdentity(t).Fingerprint
+	empty := NewIdentity(t).Fingerprint
+	c := NewIdentity(t).Fingerprint
+	peers.Add(a, pairing.RoleAcceptor, "hostA")
+	peers.Add(b, pairing.RoleAcceptor, "hostB")
+	peers.Add(empty, pairing.RoleAcceptor, "")
+	peers.Add(c, pairing.RoleAcceptor, "hostB")
+
+	if got, ok := peers.Alias(a); !ok || got != "hostA" {
+		t.Errorf("Alias(a) = (%q, %v), want (hostA, true)", got, ok)
+	}
+	if got, ok := peers.Alias(empty); !ok || got != empty.String()[:12] {
+		t.Errorf("Alias(empty alias) = (%q, %v), want (%q, true)", got, ok, empty.String()[:12])
+	}
+	if _, ok := peers.Alias(pairing.Fingerprint{}); ok {
+		t.Error("Alias(unknown) returned ok=true")
+	}
+
+	wantPeers := []pairing.Fingerprint{b, c}
+	sort.Slice(wantPeers, func(i, j int) bool { return wantPeers[i].String() < wantPeers[j].String() })
+	if got := peers.PeersWithAlias("hostB"); !reflect.DeepEqual(got, wantPeers) {
+		t.Errorf("PeersWithAlias(hostB) = %v, want %v", got, wantPeers)
+	}
+	if got, want := peers.PeersWithAlias(empty.String()[:12]), []pairing.Fingerprint{empty}; !reflect.DeepEqual(got, want) {
+		t.Errorf("PeersWithAlias(prefix) = %v, want %v", got, want)
+	}
+	if got := peers.PeersWithAlias("nobody"); len(got) != 0 {
+		t.Errorf("PeersWithAlias(nobody) = %v, want empty", got)
+	}
+
+	if got, want := peers.PeersWithPrefix(a.String()), []pairing.Fingerprint{a}; !reflect.DeepEqual(got, want) {
+		t.Errorf("PeersWithPrefix(a) = %v, want %v", got, want)
+	}
+	if got, want := peers.PeersWithPrefix(strings.ToUpper(b.String())), []pairing.Fingerprint{b}; !reflect.DeepEqual(got, want) {
+		t.Errorf("PeersWithPrefix(uppercase b) = %v, want %v", got, want)
+	}
+	all := peers.PeersWithPrefix("")
+	if len(all) != 4 {
+		t.Fatalf("PeersWithPrefix(\"\") returned %d peers, want 4", len(all))
+	}
+	for i := 1; i < len(all); i++ {
+		if all[i-1].String() >= all[i].String() {
+			t.Errorf("PeersWithPrefix is not sorted: %v", all)
+			break
+		}
 	}
 }

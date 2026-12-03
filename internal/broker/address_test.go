@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
 )
 
@@ -307,6 +308,353 @@ func TestFormatAddressTruncatesForByteLimit(t *testing.T) {
 	}
 	if !strings.HasPrefix(name, namePart) {
 		t.Errorf("parsed name %q is not a prefix of %q", namePart, name)
+	}
+}
+
+// TestParseAgentAddress checks the grammar of the three address forms,
+// including the "#" split rules and the fingerprint-prefix length bounds.
+func TestParseAgentAddress(t *testing.T) {
+	const (
+		hex7  = "6e604be"
+		hex8  = "6e604bee"
+		hex12 = "6e604bee53a1"
+	)
+	hex64 := strings.Repeat("6e", 32)
+	hex65 := hex64 + "a"
+
+	cases := []struct {
+		what string
+		in   string
+		want Address
+		ok   bool
+	}{
+		{"display form", "api-worker@hostB", Address{Name: "api-worker", Broker: BrokerRef{Text: "hostB"}}, true},
+		{"display form with ref", "api-worker [1a2b3c]@hostB", Address{Name: "api-worker", Ref: "1a2b3c", Broker: BrokerRef{Text: "hostB"}}, true},
+		{"unique form", "api-worker [1a2b3c]@" + hex12, Address{Name: "api-worker", Ref: "1a2b3c", Broker: BrokerRef{Text: hex12}}, true},
+		{"sender form", "api-worker@hostB#" + hex12, Address{Name: "api-worker", Alias: "hostB", Broker: BrokerRef{Text: hex12, Fingerprint: true}}, true},
+		{"sender form with ref", "api-worker [1a2b3c]@hostB#" + hex12, Address{Name: "api-worker", Ref: "1a2b3c", Alias: "hostB", Broker: BrokerRef{Text: hex12, Fingerprint: true}}, true},
+		{"hash in name", "a#b@hostB", Address{Name: "a#b", Broker: BrokerRef{Text: "hostB"}}, true},
+		{"hash before at", "a#b#c@hostB#" + hex12, Address{Name: "a#b#c", Alias: "hostB", Broker: BrokerRef{Text: hex12, Fingerprint: true}}, true},
+		{"last at splits the name", "a@b@hostB", Address{Name: "a@b", Broker: BrokerRef{Text: "hostB"}}, true},
+		{"last at in a sender field", "a@b@hostB#" + hex12, Address{Name: "a@b", Alias: "hostB", Broker: BrokerRef{Text: hex12, Fingerprint: true}}, true},
+		{"7 hex digits after hash", "nv@hostB#" + hex7, Address{}, false},
+		{"8 hex digits after hash", "nv@hostB#" + hex8, Address{Name: "nv", Alias: "hostB", Broker: BrokerRef{Text: hex8, Fingerprint: true}}, true},
+		{"64 hex digits after hash", "nv@hostB#" + hex64, Address{Name: "nv", Alias: "hostB", Broker: BrokerRef{Text: hex64, Fingerprint: true}}, true},
+		{"65 hex digits after hash", "nv@hostB#" + hex65, Address{}, false},
+		{"7 hex digits broker part", "nv@" + hex7, Address{Name: "nv", Broker: BrokerRef{Text: hex7}}, true},
+		{"8 hex digits broker part", "nv@" + hex8, Address{Name: "nv", Broker: BrokerRef{Text: hex8}}, true},
+		{"64 hex digits broker part", "nv@" + hex64, Address{Name: "nv", Broker: BrokerRef{Text: hex64}}, true},
+		{"65 hex digits broker part", "nv@" + hex65, Address{}, false},
+		{"uppercase hex read as alias", "nv@ABCDEF12", Address{Name: "nv", Broker: BrokerRef{Text: "ABCDEF12"}}, true},
+		{"hex alias", "nv@" + hex12, Address{Name: "nv", Broker: BrokerRef{Text: hex12}}, true},
+		{"hex alias with sender suffix", "nv@" + hex8 + "#" + hex12, Address{Name: "nv", Alias: hex8, Broker: BrokerRef{Text: hex12, Fingerprint: true}}, true},
+		{"no at sign", "api-worker", Address{}, false},
+		{"empty name", "@hostB", Address{}, false},
+		{"empty broker part", "api-worker@", Address{}, false},
+		{"invalid alias", "api-worker@bad alias", Address{}, false},
+		{"invalid hash suffix", "api-worker@hostB#xyz", Address{}, false},
+		{"overlong alias", "api-worker@" + strings.Repeat("z", 25), Address{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			got, err := ParseAgentAddress(c.in)
+			if c.ok {
+				if err != nil {
+					t.Fatalf("ParseAgentAddress(%q) error = %v", c.in, err)
+				}
+				if got != c.want {
+					t.Errorf("ParseAgentAddress(%q) = %+v, want %+v", c.in, got, c.want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("ParseAgentAddress(%q) = %+v, want an error", c.in, got)
+			}
+			var addrErr *AddressError
+			if !errors.As(err, &addrErr) {
+				t.Fatalf("ParseAgentAddress(%q) error = %T, want *AddressError", c.in, err)
+			}
+			if addrErr.Text != c.in {
+				t.Errorf("AddressError.Text = %q, want %q", addrErr.Text, c.in)
+			}
+			if code := addrErr.Code(); code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+				t.Errorf("AddressError.Code = %v, want INVALID_ARGUMENT", code)
+			}
+		})
+	}
+}
+
+// TestAddressErrorMessage checks the text ParseAgentAddress reports for a
+// malformed address.
+func TestAddressErrorMessage(t *testing.T) {
+	_, err := ParseAgentAddress("not-an-address")
+	if err == nil {
+		t.Fatal("ParseAgentAddress accepted a string without an @")
+	}
+	want := `"not-an-address" is not an agent address: write name@alias, name [ref]@fingerprint, or copy a message's sender`
+	if got := err.Error(); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+	var brokerErr *Error
+	if !errors.As(err, &brokerErr) {
+		t.Fatalf("errors.As(*Error) = false, want the INVALID_ARGUMENT error")
+	}
+	if brokerErr.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT || brokerErr.Message != want {
+		t.Errorf("unwrapped error = %+v, want INVALID_ARGUMENT with %q", brokerErr, want)
+	}
+}
+
+// TestParseBrokerRef checks a standalone Broker reference: an alias, or 8 to 64
+// hex digits in either case, with a valid alias also read as an alias.
+func TestParseBrokerRef(t *testing.T) {
+	hex64 := strings.Repeat("6e", 32)
+	cases := []struct {
+		in   string
+		want BrokerRef
+		ok   bool
+	}{
+		{"hostB", BrokerRef{Text: "hostB"}, true},
+		{"6e604bee", BrokerRef{Text: "6e604bee", CaseInsensitive: true}, true},
+		{"6E604BEE", BrokerRef{Text: "6E604BEE", CaseInsensitive: true}, true},
+		{hex64, BrokerRef{Text: hex64, Fingerprint: true, CaseInsensitive: true}, true},
+		{strings.ToUpper(hex64), BrokerRef{Text: strings.ToUpper(hex64), Fingerprint: true, CaseInsensitive: true}, true},
+		{"6e604be", BrokerRef{Text: "6e604be"}, true},
+		{hex64 + "a", BrokerRef{}, false},
+		{"bad alias", BrokerRef{}, false},
+		{"", BrokerRef{}, false},
+	}
+	for _, c := range cases {
+		got, ok := ParseBrokerRef(c.in)
+		if ok != c.ok || got != c.want {
+			t.Errorf("ParseBrokerRef(%q) = (%+v, %v), want (%+v, %v)", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// TestAgentAddressRoundTrip checks that parsing each formatter's output recovers
+// the parts that went in.
+func TestAgentAddressRoundTrip(t *testing.T) {
+	fp := [32]byte{0x6e, 0x60, 0x4b, 0xee, 0x53, 0xa1}
+	const prefix = "6e604bee53a1"
+
+	cases := []struct {
+		what string
+		addr string
+		want Address
+	}{
+		{
+			"FormatDisplay",
+			FormatDisplay("api-worker", "1a2b3c", "hostB", true),
+			Address{Name: "api-worker", Ref: "1a2b3c", Broker: BrokerRef{Text: "hostB"}},
+		},
+		{
+			"FormatUnique",
+			FormatUnique("api-worker", "1a2b3c", fp),
+			Address{Name: "api-worker", Ref: "1a2b3c", Broker: BrokerRef{Text: prefix}},
+		},
+		{
+			"FormatDisplay with a name ending like a disambiguator",
+			FormatDisplay("x [abcdef]", "1a2b3c", "hostB", true),
+			Address{Name: "x [abcdef]", Ref: "1a2b3c", Broker: BrokerRef{Text: "hostB"}},
+		},
+		{
+			"FormatUnique with a name ending like a disambiguator",
+			FormatUnique("x [abcdef]", "1a2b3c", fp),
+			Address{Name: "x [abcdef]", Ref: "1a2b3c", Broker: BrokerRef{Text: prefix}},
+		},
+	}
+	senderCases := []struct {
+		what, name string
+		needRef    bool
+		want       Address
+	}{
+		{"FormatSender", "api-worker", true, Address{Name: "api-worker", Ref: "1a2b3c", Alias: "hostB", Broker: BrokerRef{Text: prefix, Fingerprint: true}}},
+		{"FormatSender with a name ending like a disambiguator", "x [abcdef]", false, Address{Name: "x [abcdef]", Ref: "1a2b3c", Alias: "hostB", Broker: BrokerRef{Text: prefix, Fingerprint: true}}},
+	}
+	for _, c := range senderCases {
+		sender, ok := FormatSender(c.name, "1a2b3c", "hostB", c.needRef, fp)
+		if !ok {
+			t.Fatalf("%s: FormatSender returned ok=false", c.what)
+		}
+		cases = append(cases, struct {
+			what string
+			addr string
+			want Address
+		}{c.what, sender, c.want})
+	}
+
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			got, err := ParseAgentAddress(c.addr)
+			if err != nil {
+				t.Fatalf("ParseAgentAddress(%q) error = %v", c.addr, err)
+			}
+			if got != c.want {
+				t.Errorf("ParseAgentAddress(%q) = %+v, want %+v", c.addr, got, c.want)
+			}
+		})
+	}
+}
+
+// TestFormatDisplayEqualsFormatAddress checks that FormatDisplay is FormatAddress
+// under its new name over the cases FormatAddress already covers.
+func TestFormatDisplayEqualsFormatAddress(t *testing.T) {
+	alias24 := strings.Repeat("a", 24)
+	cases := []struct {
+		name, ref, alias string
+		needRef          bool
+	}{
+		{"api-worker", "1a2b3c", "hostB", false},
+		{"api-worker", "1a2b3c", "hostB", true},
+		{"a<b", "1a2b3c", "hostB", false},
+		{strings.Repeat("x", 70), "abcdef012345", alias24, false},
+		{strings.Repeat("\U0001F600", 70), "abcdef012345", alias24, false},
+		{strings.Repeat("\U0001F600", 50), "abcdef", "h", false},
+	}
+	for _, c := range cases {
+		want := FormatAddress(c.name, c.ref, c.alias, c.needRef)
+		got := FormatDisplay(c.name, c.ref, c.alias, c.needRef)
+		if got != want {
+			t.Errorf("FormatDisplay(%q, %q, %q, %v) = %q, want FormatAddress's %q", c.name, c.ref, c.alias, c.needRef, got, want)
+		}
+	}
+}
+
+// TestFormatUnique checks that the unique address carries the whole name, the
+// disambiguator and the fingerprint prefix without shortening.
+func TestFormatUnique(t *testing.T) {
+	fp := [32]byte{0x6e, 0x60, 0x4b, 0xee, 0xf0, 0x0d}
+	if got, want := FingerprintPrefix(fp), "6e604beef00d"; got != want {
+		t.Fatalf("FingerprintPrefix = %q, want %q", got, want)
+	}
+	if got, want := FormatUnique("api-worker", "1a2b3c", fp), "api-worker [1a2b3c]@6e604beef00d"; got != want {
+		t.Errorf("FormatUnique = %q, want %q", got, want)
+	}
+
+	long := strings.Repeat("x", 70)
+	if got := FormatUnique(long, "abcdef", fp); !strings.Contains(got, long+" [abcdef]@") {
+		t.Errorf("FormatUnique shortened a 70-character name: %q", got)
+	}
+}
+
+// TestFormatUniquePanicsOnInvalidRef checks that a ref that is not 6 to 12
+// lowercase hex characters panics.
+func TestFormatUniquePanicsOnInvalidRef(t *testing.T) {
+	for _, ref := range []string{"", "abcde", "ABCDEF"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("FormatUnique(ref %q) did not panic", ref)
+				}
+			}()
+			FormatUnique("api-worker", ref, [32]byte{})
+		}()
+	}
+}
+
+// TestFingerprintPrefix checks that the rendered prefix is the first 12 lowercase
+// hex digits of the fingerprint.
+func TestFingerprintPrefix(t *testing.T) {
+	var fp [32]byte
+	for i := range fp {
+		fp[i] = byte(i)
+	}
+	if got, want := FingerprintPrefix(fp), "000102030405"; got != want {
+		t.Errorf("FingerprintPrefix = %q, want %q", got, want)
+	}
+	if FingerprintPrefixLen != len(FingerprintPrefix(fp)) {
+		t.Errorf("FingerprintPrefixLen = %d, want the rendered length %d", FingerprintPrefixLen, len(FingerprintPrefix(fp)))
+	}
+}
+
+// TestFormatSenderLimits checks that the sender field stays within 64 code
+// points and 200 bytes for the shortest and longest alias, keeping the alias and
+// the fingerprint prefix whole.
+func TestFormatSenderLimits(t *testing.T) {
+	const ref = "abcdef012345"
+	const prefix = "000102030405"
+	fp := [32]byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05}
+
+	cases := []struct {
+		what     string
+		name     string
+		alias    string
+		wantRuns int // the name's rune count in the result; -1 to skip
+	}{
+		{"64 code points, alias length 1", strings.Repeat("x", 100), "a", 64 - (2 + 12 + 1 + 1 + 1 + 1 + 12)},
+		{"64 code points, alias length 24", strings.Repeat("x", 100), strings.Repeat("a", 24), 64 - (2 + 12 + 1 + 1 + 24 + 1 + 12)},
+		{"byte limit, alias length 1", strings.Repeat("\U0001F600", 100), "a", -1},
+		{"byte limit, alias length 24", strings.Repeat("\U0001F600", 100), strings.Repeat("a", 24), -1},
+		{"byte limit before the rune limit", strings.Repeat("\U0001F600", 49), "a", -1},
+	}
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			out, ok := FormatSender(c.name, ref, c.alias, false, fp)
+			if !ok {
+				t.Fatalf("FormatSender(%q, alias %q) returned ok=false", c.name, c.alias)
+			}
+			if runs := utf8.RuneCountInString(out); runs > MaxAddressRunes {
+				t.Errorf("sender field %q has %d runes, want at most %d", out, runs, MaxAddressRunes)
+			}
+			if n := len(out); n > MaxAddressBytes {
+				t.Errorf("sender field %q has %d bytes, want at most %d", out, n, MaxAddressBytes)
+			}
+			if !strings.HasSuffix(out, "]@"+c.alias+"#"+prefix) {
+				t.Errorf("sender field %q does not end with the full ref, alias %q and prefix %q", out, c.alias, prefix)
+			}
+			parsed, err := ParseAgentAddress(out)
+			if err != nil {
+				t.Fatalf("ParseAgentAddress(%q) error = %v", out, err)
+			}
+			if parsed.Ref != ref || parsed.Alias != c.alias || !parsed.Broker.Fingerprint || parsed.Broker.Text != prefix {
+				t.Errorf("parsed %+v, want ref %q, alias %q, fingerprint prefix %q", parsed, ref, c.alias, prefix)
+			}
+			if !strings.HasPrefix(c.name, parsed.Name) {
+				t.Errorf("parsed name %q is not a prefix of %q", parsed.Name, c.name)
+			}
+			if c.wantRuns >= 0 {
+				if got := utf8.RuneCountInString(parsed.Name); got != c.wantRuns {
+					t.Errorf("parsed name has %d runes, want %d so the field is exactly %d code points", got, c.wantRuns, MaxAddressRunes)
+				}
+				if got := utf8.RuneCountInString(out); got != MaxAddressRunes {
+					t.Errorf("sender field has %d runes, want %d", got, MaxAddressRunes)
+				}
+			}
+		})
+	}
+}
+
+// TestFormatSenderCleansNameAndForcesRef checks that a name CleanSignature
+// changes gets the ref and the cleaned spelling.
+func TestFormatSenderCleansNameAndForcesRef(t *testing.T) {
+	fp := [32]byte{0x6e, 0x60, 0x4b, 0xee, 0x53, 0xa1}
+	out, ok := FormatSender("a<b", "1a2b3c", "hostB", false, fp)
+	if !ok {
+		t.Fatal("FormatSender returned ok=false")
+	}
+	if want := "ab [1a2b3c]@hostB#6e604bee53a1"; out != want {
+		t.Errorf("FormatSender = %q, want %q", out, want)
+	}
+}
+
+// TestFormatSenderRejects checks that FormatSender returns ok=false where
+// signatureFor does.
+func TestFormatSenderRejects(t *testing.T) {
+	fp := [32]byte{}
+	cases := []struct {
+		what             string
+		name, ref, alias string
+	}{
+		{"empty clean name", "\u200b", "abcdef", "hostB"},
+		{"invalid alias", "api-worker", "abcdef", "bad alias"},
+		{"short ref", "api-worker", "abcde", "hostB"},
+	}
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			if out, ok := FormatSender(c.name, c.ref, c.alias, false, fp); ok {
+				t.Errorf("FormatSender(%q, %q, %q) = %q, true; want false", c.name, c.ref, c.alias, out)
+			}
+		})
 	}
 }
 

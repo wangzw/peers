@@ -9,11 +9,16 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
 )
+
+// renderedPrefixLen is the number of fingerprint hex digits an agent address
+// renders; an empty self-reported alias is shown and matched under it.
+const renderedPrefixLen = 12
 
 const (
 	peersFileVersion = 1
@@ -410,6 +415,64 @@ func (t *peerTable) effectiveAlias(fp Fingerprint) string {
 		return e.effectiveAlias()
 	}
 	return ""
+}
+
+// displayAlias is the alias a peer shows and is matched under: its normalized
+// self-reported alias, or the rendered fingerprint prefix when that is empty.
+func (e *peerEntry) displayAlias() string {
+	if e.alias != "" {
+		return e.alias
+	}
+	return fingerprintHex(e.fingerprint)[:renderedPrefixLen]
+}
+
+// alias returns fp's display alias from the committed peers; ok is false when fp
+// is not a peer.
+func (t *peerTable) alias(fp Fingerprint) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.peers[fp]
+	if !ok {
+		return "", false
+	}
+	return e.displayAlias(), true
+}
+
+// peersWithAlias returns the committed peers whose display alias equals alias,
+// sorted by fingerprint.
+func (t *peerTable) peersWithAlias(alias string) []Fingerprint {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]Fingerprint, 0)
+	for fp, e := range t.peers {
+		if e.displayAlias() == alias {
+			out = append(out, fp)
+		}
+	}
+	sortFingerprints(out)
+	return out
+}
+
+// peersWithPrefix returns the committed peers whose fingerprint starts with
+// prefix, compared without regard to case, sorted by fingerprint.
+func (t *peerTable) peersWithPrefix(prefix string) []Fingerprint {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	prefix = strings.ToLower(prefix)
+	out := make([]Fingerprint, 0)
+	for fp := range t.peers {
+		if strings.HasPrefix(fingerprintHex(fp), prefix) {
+			out = append(out, fp)
+		}
+	}
+	sortFingerprints(out)
+	return out
+}
+
+func sortFingerprints(fps []Fingerprint) {
+	sort.Slice(fps, func(i, j int) bool {
+		return bytes.Compare(fps[i][:], fps[j][:]) < 0
+	})
 }
 
 func (t *peerTable) resolveAlias(alias string) (Fingerprint, bool) {

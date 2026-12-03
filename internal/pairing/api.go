@@ -203,3 +203,33 @@ func Verify(pub, data, sig []byte) bool {
 // FingerprintOf derives a fingerprint from a raw 32-byte Ed25519 public key or a
 // DER SubjectPublicKeyInfo. Any other length yields the zero Fingerprint.
 func FingerprintOf(pub []byte) Fingerprint { return fingerprintOfPublicKey(pub) }
+
+// Alias returns the alias fp reports for itself, normalized, or its rendered
+// fingerprint prefix when that alias is empty. ok is false when fp is not a
+// committed peer.
+func (p *Pairing) Alias(fp Fingerprint) (string, bool) {
+	if p == nil || p.peers == nil {
+		return "", false
+	}
+	return p.peers.alias(fp)
+}
+
+// PeersWithAlias returns the fingerprints of the committed peers that report
+// alias, or whose rendered fingerprint prefix equals alias when they report
+// none, sorted by fingerprint.
+func (p *Pairing) PeersWithAlias(alias string) []Fingerprint {
+	if p == nil || p.peers == nil {
+		return []Fingerprint{}
+	}
+	return p.peers.peersWithAlias(alias)
+}
+
+// PeersWithPrefix returns the fingerprints of the committed peers whose
+// fingerprint starts with prefix, compared without regard to case, sorted by
+// fingerprint.
+func (p *Pairing) PeersWithPrefix(prefix string) []Fingerprint {
+	if p == nil || p.peers == nil {
+		return []Fingerprint{}
+	}
+	return p.peers.peersWithPrefix(prefix)
+}
