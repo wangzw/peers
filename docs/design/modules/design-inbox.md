@@ -73,8 +73,8 @@ The library is called with these options:
 | `Client.NoAuth` | `true` when the caller gives no token | No auth line; the library's own token discovery, which would fall back to a token the session publishes for other processes, is never reached |
 | `Client.Timeout` | the write deadline the caller gives | The limit of one write; the effective deadline is the earlier of it and the caller's context deadline |
 | send interface | send by socket address | The library does not look the target up in the registry, so it fills in no session identifier |
-| `Message.FromName` | the signature the caller gives | The receiver displays the sender from it |
-| `Message.From` | empty | No reply address and no delivery states ([ADR-inbox-write-is-success](../../adr/adr-inbox-write-is-success.md)) |
+| `Message.FromName` | the sender field the caller gives: the sender's display address, `#` and its Broker's fingerprint prefix | The receiver shows the sender from it, and a reply copies it ([ADR-two-agent-addresses](../../adr/adr-two-agent-addresses.md)) |
+| `Message.From` | empty | No reply address for Claude Code's own session messaging and no delivery states ([ADR-inbox-write-is-success](../../adr/adr-inbox-write-is-success.md), [ADR-two-agent-addresses](../../adr/adr-two-agent-addresses.md)) |
 | `Message.SessionID` | empty | No session identifier: a frame carrying one that differs from the receiver's current identifier is dropped silently, and the identifier changes when a session runs `/clear` |
 | `Message.Priority` | `next` | The message goes to the model at the next point it can be processed |
 | `Message.MsgID` | the message identifier the caller gives | The link's message identifier, a canonical UUID, so logs on both sides correlate |
@@ -100,7 +100,7 @@ The watch is placed on the deepest directory in which registry changes can be ob
 `Deliver` first checks the signature with `envelope.SignatureIntact`: an empty signature, one that cleaning would change, or one over 200 bytes gives `ErrBadSignature` and nothing is written, because the receiver would then deliver the message without a visible sender. It escapes the body with `envelope.EscapeBody`, connects to the socket, writes the auth line when a token was given, writes the frame as one line of JSON, half-closes, and waits for the receiver to close the connection. The body the receiver sees looks like:
 
 ```
-<cross-session-message from-name="api-worker@hostA">
+<cross-session-message from-name="api-worker@hostA#6e604bee53a1">
 body
 </cross-session-message>
 ```

@@ -17,6 +17,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Take the level and the Broker a command acts on from the account that runs it](adr-level-from-account.md) |
 | [Install system files without an ownership check](adr-system-install-without-ownership-check.md) |
 | [Derive the default alias from the hostname and account](adr-default-alias-host-and-account.md) |
+| [Locate agents by Broker fingerprint and show them by Broker alias](adr-two-agent-addresses.md) |
 | [Listen by default and keep the address on conflict](adr-listen-by-default.md) |
 | [Do not exit on a partial startup failure after the account lock](adr-degraded-run.md) |
 | [Own each name by the account that registered it first](adr-name-ownership-by-account.md) |

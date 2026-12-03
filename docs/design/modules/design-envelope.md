@@ -6,13 +6,13 @@
 
 - Normalize a name by the rule Claude Code applies before matching session names, truncating the result to 128 bytes on a character boundary (`REQ-agent-messaging-003`, `REQ-agent-messaging-030`).
 - Decide whether a stated name is compliant and, when it is not, name the first rule it breaks, so the [Broker](../../glossary.md), the [MCP adapter](../../glossary.md) and the [command-line client](../../glossary.md) refuse the same names with the same reason (`REQ-agent-messaging-069`, `REQ-human-channel-013`).
-- Compute the signature a receiving Claude Code session sees after cleaning, so the Broker can tell when an agent address needs its disambiguator in a signature (`REQ-agent-messaging-029`, `REQ-agent-messaging-037`).
+- Compute the signature a receiving Claude Code session sees after cleaning, so the Broker can tell when a display address or sender field needs its disambiguator (`REQ-agent-messaging-029`, `REQ-agent-messaging-037`).
 - Decide whether a signature passes unchanged through the receiver's and the transport library's cleaning, so a signature that would be altered is never written.
 - Escape the envelope tags in a message body, and compute the number of bytes a message and its signature encode to as one inbox frame, so the Broker enforces the 1 000 000-byte cap before any delivery is attempted (`REQ-agent-messaging-023`, `REQ-agent-messaging-026`).
 
 ### Non-Responsibilities
 
-- Does not compose a signature or an agent address; [broker](design-broker.md) composes both from its own view of the sender.
+- Does not compose a sender field or an agent address; [broker](design-broker.md) composes both from the alias and fingerprint of the sender's Broker.
 - Does not write a frame or read the session registry; [inbox](design-inbox.md) owns all I/O against Claude Code's formats.
 - Does not decide whether a name belongs to an account or whether an agent with that name exists; [broker](design-broker.md) owns name ownership and the agent table.
 - Does not validate topic names; [topic](design-topic.md) owns `ValidateName`.
@@ -89,7 +89,7 @@ A name is compliant when `NormalizeName` leaves it unchanged, it is at most 128 
 | 8 | has an empty `CleanSignature` | `has no character a receiver can read` |
 | 9 | still differs from `NormalizeName` of itself | `is not in normalized form` |
 
-Rules 3 to 5 together cover every way normalization can change a name of at most 128 bytes; rule 9 holds the residue so that the compliance definition and `CheckName` never disagree. `@` and `*` are excluded because `@` separates the name from the alias in an agent address and Claude Code's session list hides names containing either. A session name is normalized by the MCP adapter before it is checked, so only rules 1, 6, 7 and 8 can fail for it; a name an adapter states is checked as given and is never rewritten (`REQ-agent-messaging-069`).
+Rules 3 to 5 together cover every way normalization can change a name of at most 128 bytes; rule 9 holds the residue so that the compliance definition and `CheckName` never disagree. `@` and `*` are excluded because `@` separates the name part from the Broker part in an agent address and Claude Code's session list hides names containing either. `#` is allowed: in an address it delimits the fingerprint prefix only after the last `@`, and `CleanSignature` keeps it. A session name is normalized by the MCP adapter before it is checked, so only rules 1, 6, 7 and 8 can fail for it; a name an adapter states is checked as given and is never rewritten (`REQ-agent-messaging-069`).
 
 ### Signature Cleaning
 

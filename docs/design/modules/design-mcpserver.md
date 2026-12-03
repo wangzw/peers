@@ -54,14 +54,14 @@ The MCP server's name is `peer`, and the full tool name the model sees is `mcp__
 
 | Tool | Parameters | Read-only | Permission | Agent | Return | Requirements |
 |---|---|---|---|---|---|---|
-| `list_agents` | `topic?`, `broker?`, `name?` as filters | Yes | none | Yes | The caller's own address; each visible agent's address, shared topics, status and registering account name, with a previous name used within 10 minutes after a rename; an agent's name and address are reported by its Broker and unverified | `REQ-agent-messaging-008` to `REQ-agent-messaging-011`, `REQ-agent-messaging-032`, `REQ-agent-messaging-050`, `REQ-agent-messaging-084` |
-| `send_message` | `to`, `message` | No | none | Yes | Success once the target agent's adapter accepted the message; an error beginning with `Not sent`; an unknown result beginning with `Delivery unknown` | `REQ-agent-messaging-013`, `REQ-agent-messaging-027`, `REQ-agent-messaging-066` |
+| `list_agents` | `topic?`, `broker?`, `name?` as filters | Yes | none | Yes | The caller's own display and unique addresses; each visible agent's display address, unique address, shared topics, status and registering account name, with a previous name used within 10 minutes after a rename; an agent's name and addresses are reported by its Broker and unverified | `REQ-agent-messaging-008` to `REQ-agent-messaging-011`, `REQ-agent-messaging-032`, `REQ-agent-messaging-050`, `REQ-agent-messaging-084`, `REQ-agent-messaging-093`, `REQ-agent-messaging-099` |
+| `send_message` | `to`, a unique address, a display address or a sender field copied from a message; `message` | No | none | Yes | Success once the target agent's adapter accepted the message; an error beginning with `Not sent`; an unknown result beginning with `Delivery unknown` | `REQ-agent-messaging-013`, `REQ-agent-messaging-027`, `REQ-agent-messaging-066`, `REQ-agent-messaging-094` to `REQ-agent-messaging-097`, `REQ-agent-messaging-101` |
 | `list_topics` | none | Yes | none | Yes | Joined topics; known public topics and their descriptions, published by other Brokers and unverified | `REQ-topics-013`, `REQ-agent-messaging-084` |
 | `join_topic` | `name?`, `public?`, `description?` | No | none | Yes | The topic list after joining; an empty `name` joins this session's default topic | `REQ-topics-001`, `REQ-topics-010`, `REQ-topics-023`, `REQ-topics-026` |
 | `leave_topic` | `name?` | No | none | Yes | The topic list after leaving; an empty `name` leaves this session's default topic | `REQ-topics-003`, `REQ-topics-027` |
 | `list_brokers` | none | Yes | none | No | Each known Broker's alias, fingerprint, advertised address list, whether it is a peer, status and status detail; for a peer, whether this side is its dialer or acceptor, and for an established link whether it is direct or relayed and through which relay; every configured relay with its relay state and detail; this Broker's `offline` and `degraded`. Addresses other than this Broker's are told by other Brokers and unverified | `REQ-broker-discovery-012` to `REQ-broker-discovery-014`, `REQ-broker-discovery-019`, `REQ-broker-discovery-020`, `REQ-broker-discovery-022` to `REQ-broker-discovery-026`, `REQ-broker-discovery-028`, `REQ-broker-config-068`, `REQ-agent-messaging-084` |
-| `connect_broker` | `address`, the other side's connection address, written `address:port`, `hostname(address:port)` or as a relay address; `key`, the pairing key; `local_alias?` | No | write | No | The other side's alias and fingerprint, together when `address` carries a hostname; or an error beginning with `Not connected` | `REQ-broker-pairing-010`, `REQ-broker-config-021` |
-| `disconnect_broker` | `broker`, the peer's alias or 64-hex-digit fingerprint | No | write | No | The result of removing the pairing | `REQ-broker-pairing-021`, `REQ-broker-config-021` |
+| `connect_broker` | `address`, the other side's connection address, written `address:port`, `hostname(address:port)` or as a relay address; `key`, the pairing key | No | write | No | The other side's alias and fingerprint, together when `address` carries a hostname; or an error beginning with `Not connected` | `REQ-broker-pairing-010`, `REQ-broker-config-021` |
+| `disconnect_broker` | `broker`, the peer's alias or a fingerprint prefix of 8 to 64 hex digits | No | write | No | The result of removing the pairing | `REQ-broker-pairing-021`, `REQ-broker-config-021`, `REQ-broker-pairing-057` |
 | `create_pairing_key` | none | No | write | No | A one-time pairing key and its expiry; the local Broker's addresses, written `hostname(address:port)`, every item when the advertised address list has several, and when it is empty a note that the user must tell the other side the connection address; a ready-to-paste connection prompt with the address and key. The key and prompt are for the user, who passes them to the other host's user outside peers, never with `send_message` or another message between agents. An error when this Broker's listen address is empty and it holds no relay registration, telling the user to obtain a key from the other host's user outside peers and pair with `connect_broker` | `REQ-broker-pairing-005`, `REQ-broker-pairing-025`, `REQ-broker-pairing-028`, `REQ-broker-pairing-036`, `REQ-broker-pairing-038`, `REQ-broker-config-021` |
 | `get_config` | `key?` | Yes | read | No | Configuration keys and their current values; a secret key gives only whether it is set | `REQ-broker-config-001`, `REQ-broker-config-022`, `REQ-broker-pairing-030` |
 | `set_config` | `key`, `value` | No | write | No | The values before and after the change; changing a secret key always fails | `REQ-broker-config-002`, `REQ-broker-config-021`, `REQ-broker-config-029`, `REQ-broker-pairing-031` |
@@ -71,11 +71,11 @@ A tool whose Permission column is "none" needs no permission on the configuratio
 
 `set_broker_online` calls `SetConfig` with the key `broker.offline` and the negation of `online`, filling the audit record with this session's agent ID when the registration is complete; it declares `readOnlyHint=false` without `destructiveHint`, separately from `set_config`, so Claude Code's permission settings can allow it on its own. Its description says it affects only messages sent from other hosts.
 
-The `list_agents` filters are optional and must all hold when given together. `topic` matches exactly, keeping entries whose shared topics include it; `broker` matches the effective alias after `@` exactly; `name` is normalized by [envelope](design-envelope.md)'s `NormalizeName` and then compared exactly with the agent's current name. Filtering decides only which entries are returned, not the shared topics listed for each. `account` is for display only and takes no part in filtering, addresses or resolution.
+The `list_agents` filters are optional and must all hold when given together. `topic` matches exactly, keeping entries whose shared topics include it; `broker` keeps the entries of every Broker whose alias equals the value and, for 8 to 64 lowercase hex digits, of the Broker whose fingerprint starts with it; a value that starts several Brokers' fingerprints fails as `ambiguous` (`REQ-agent-messaging-099`); `name` is normalized by [envelope](design-envelope.md)'s `NormalizeName` and then compared exactly with the agent's current name. Filtering decides only which entries are returned, not the shared topics listed for each. `account` is for display only and takes no part in filtering, addresses or resolution.
 
 A successful result is a JSON object returned as structured content. Field names are the local interface reply's field names; where it has none, these are used:
 
-- `list_agents`: `self_address`, `agents`; each entry has `address`, `shared_topics`, `status`, `account`, `previous_name`.
+- `list_agents`: `self_address`, `self_unique_address`, `agents`; each entry has `address` (the display address), `unique_address`, `shared_topics`, `status`, `account`, `previous_name`.
 - `send_message`: `result`, `to`.
 - `list_topics`: `joined_topics`, `public_topics`; each entry has `name`, `description`.
 - `join_topic`, `leave_topic`: `topics`.
@@ -93,8 +93,8 @@ A status is written `idle`, `busy`, `waiting` or `shell`, and an unknown status 
 
 The MCP server's usage instructions enter the session context with the tools. These points are required; the instructions may carry other text:
 
-- A sender name containing `@` is an agent address: it is the message's `from-name` attribute, and such a message has no `from` attribute, which is expected. To reply, call `send_message` and copy that address verbatim into `to`, even when a session of the same name appears in Claude Code's built-in session list (`REQ-agent-messaging-025`, `REQ-agent-messaging-053`).
-- An address with the same name but a different disambiguator names another agent; even when the name matches the agent the user means, do not forward messages to it as if it were that agent (`REQ-agent-messaging-051`).
+- A sender name containing `@` is an agent address: the message's `from-name` attribute, the sender field `name@alias#prefix`, whose part after `#` identifies the sender's Broker; such a message has no `from` attribute, and that is expected. To reply, call `send_message` and copy the whole `from-name` verbatim into `to`, the part after `#` included, even when a session of the same name appears in Claude Code's built-in session list ([ADR-two-agent-addresses](../../adr/adr-two-agent-addresses.md), `REQ-agent-messaging-025`, `REQ-agent-messaging-053`, `REQ-agent-messaging-022`).
+- An address with the same name but a different disambiguator, or a different Broker after `#` or after `@`, names another agent; even when the name and alias match the agent the user means, do not forward messages to it as if it were that agent (`REQ-agent-messaging-051`).
 - To start a conversation with an agent whose session appears in Claude Code's built-in session list, use Claude Code's built-in session tools, even when the agent is also registered with peers. Use `send_message` instead when the user names the agent by its agent address, explicitly asks to send with peers, or when the agent's session is not in that list ([ADR-built-in-send-for-listed-sessions](../../adr/adr-built-in-send-for-listed-sessions.md), `REQ-agent-messaging-052`).
 - When the user asks to message every agent or to broadcast without mentioning peers, send only to this host's sessions with Claude Code's built-in session tools, then say in one sentence that peers can also notify agents on other hosts (`REQ-agent-messaging-042`).
 - Only when the user explicitly asks to broadcast through peers, call `send_message` once for each agent `list_agents` returns (`REQ-agent-messaging-043`).
@@ -157,16 +157,16 @@ The actor is the MCP adapter. The states are the adapter's own; `connecting`, `w
 
 ### Worked Example
 
-A Claude Code session named `API Worker` starts in a clone of `github.com/org/repo`, with the MCP adapter registered as `peers mcp --agent-type claude-code`; account `u` runs a user Broker that other hosts call `hostA`.
+A Claude Code session named `API Worker` starts in a clone of `github.com/org/repo`, with the MCP adapter registered as `peers mcp --agent-type claude-code`; account `u` runs a user Broker whose alias is `hostA`.
 
 | Step | Event | Adapter state | Registration statement or report | The Broker's view |
 |---|---|---|---|---|
 | 1 | Claude Code starts the adapter with the socket path `/tmp/cc-socks-1001/s1.sock` and the child token in the environment; the MCP handshake completes at once | no record | — | — |
 | 2 | `Lookup` finds the record: name `API Worker`, status `idle` | connecting | name `api-worker`, stable identifier string and inbox socket path `/tmp/cc-socks-1001/s1.sock`, status idle | — |
-| 3 | The Broker checks that the socket belongs to `u` and answers `registration_complete` with `auto_join` true; the adapter joins `github.com/org/repo` | registered | — | `api-worker@hostA`, idle, in `github.com/org/repo`; the disambiguator is computed from the socket path as Claude Code computes the identifier it shows |
+| 3 | The Broker checks that the socket belongs to `u` and answers `registration_complete` with `auto_join` true; the adapter joins `github.com/org/repo` | registered | — | display address `api-worker@hostA`, unique address `api-worker [3f9c2a]@6e604bee53a1`, idle, in `github.com/org/repo`; the disambiguator is computed from the socket path as Claude Code computes the identifier it shows |
 | 4 | The session starts a long tool call; the registry watch reports the record; the reread gives status `busy` | registered | status report busy | busy |
-| 5 | `bob@hostB` sends `ping`; the adapter receives the delivery, writes the frame into `s1.sock` presenting the child token, the session closes the connection | registered | delivery report accepted | bob's send succeeds |
-| 6 | The user renames the session to `api-v2` | registered | name report `api-v2` | `api-v2@hostA`, previous name `api-worker` for 10 minutes |
+| 5 | `bob` on hostB sends `ping`, which arrives with the sender field `bob@hostB#9f8e7d6c5b4a`; the adapter receives the delivery, writes the frame into `s1.sock` presenting the child token, the session closes the connection | registered | delivery report accepted | bob's send succeeds |
+| 6 | The user renames the session to `api-v2` | registered | name report `api-v2` | display address `api-v2@hostA`, previous name `api-worker` for 10 minutes |
 | 7 | The user exits the session; Claude Code deletes the record and signals the adapter | session ended | the stream is closed | the agent is removed from the list, the topic and the peers' lists |
 
 ### Startup and Registration
@@ -205,13 +205,13 @@ A process that is killed outright ends its stream with its connection, so its ag
 
 ### Writing a Delivery
 
-For each delivery the adapter calls `inbox.Deliver` with the socket path from its environment, the delivery's `sender` as the signature, its `text`, its `message_id`, the child token read at start (empty when there was none), and a deadline of the delivery's time limit. [inbox](design-inbox.md) presents the token on the auth line when it is not empty and sends no auth line otherwise; the library's lookup of a token the session publishes for other processes is never reached (`REQ-agent-messaging-086`). The adapter does not retry: a retry would be a second hand-off the Broker cannot see, and the Broker already retries a delivery that was certainly not written.
+For each delivery the adapter calls `inbox.Deliver` with the socket path from its environment, the delivery's `sender`, the sender field, as `from-name`, its `text`, its `message_id`, the child token read at start (empty when there was none), and a deadline of the delivery's time limit. [inbox](design-inbox.md) presents the token on the auth line when it is not empty and sends no auth line otherwise; the library's lookup of a token the session publishes for other processes is never reached (`REQ-agent-messaging-086`). The adapter does not retry: a retry would be a second hand-off the Broker cannot see, and the Broker already retries a delivery that was certainly not written.
 
 | `Deliver` returns | Report |
 |---|---|
 | nil: the frame was written and the session closed the connection | `ACCEPTED` |
 | `ErrNotWritten`: no byte reached the session | `NOT_ACCEPTED` |
-| `ErrBadSignature`: the Broker composed a signature the receiver would alter; nothing was written | `NOT_ACCEPTED`, logged as an error because it is a defect |
+| `ErrBadSignature`: the Broker composed a sender field the receiver would alter; nothing was written | `NOT_ACCEPTED`, logged as an error because it is a defect |
 | `ErrUncertain`, or any other error | `UNCERTAIN` |
 
 Every message written into one session comes from this one process, so the receiving session counts them as one sender: they share one rate-limit budget, and two identical texts from one agent within 30 seconds lose the second ([ADR-no-broker-rate-limiting](../../adr/adr-no-broker-rate-limiting.md)).
@@ -249,7 +249,7 @@ The timeouts are constants and do not follow configuration. When `send.request_t
 
 ## Error and Failure Semantics
 
-An error the Broker returns becomes a sentence that starts with the result, followed by the error code and, where one helps, an action: candidate addresses with their disambiguators when a name is ambiguous, the current address when the target is a previous name, the missing permission when permission is insufficient. The text has the fixed form `leading phrase: explanation (code: <error code name>)`, with `; reported by Broker <fingerprint>` inside the parentheses when another Broker produced the error and any hint appended at the end. The leading phrase follows from the code and the tool, not from the Broker's text: `Delivery unknown` for `delivery_unknown`, otherwise `Not sent` for `send_message`, `Not connected` for `connect_broker` and `<tool name> failed` for the others; a Broker explanation that already starts with `Not sent: `, `Delivery unknown: ` or `Not connected: ` loses that phrase before the right one is added. The error code name is the lowercase name of the `ErrorCode` value without its prefix.
+An error the Broker returns becomes a sentence that starts with the result, followed by the error code and, where one helps, an action: each candidate's unique address when an address is ambiguous, the current address when the target is a previous name, the missing permission when permission is insufficient. The text has the fixed form `leading phrase: explanation (code: <error code name>)`, with `; reported by Broker <fingerprint>` inside the parentheses when another Broker produced the error and any hint appended at the end. The leading phrase follows from the code and the tool, not from the Broker's text: `Delivery unknown` for `delivery_unknown`, otherwise `Not sent` for `send_message`, `Not connected` for `connect_broker` and `<tool name> failed` for the others; a Broker explanation that already starts with `Not sent: `, `Delivery unknown: ` or `Not connected: ` loses that phrase before the right one is added. The error code name is the lowercase name of the `ErrorCode` value without its prefix.
 
 A tool that needs the agent identity returns, while the registration is not in effect, an error for the adapter's state at once, neither queued nor waiting; the other tools call the Broker as usual:
 
@@ -270,6 +270,8 @@ Other failures a tool call can meet:
 |---|---|
 | The connection drops after a `send_message` request was sent | `Delivery unknown`, saying the message may already have been delivered and resending may deliver it twice |
 | The connection drops after a `connect_broker` request was sent | `Not connected`, saying the pairing may have completed and `list_brokers` shows whether it did |
+| `send_message` to a display address that matches agents on several Brokers | `Not sent: nv@hashdata is ambiguous: nv [a1b2c3]@6e604bee53a1, nv [0f1e2d]@9f8e7d6c5b4a (code: ambiguous)` |
+| `send_message` to an address whose Broker part names several Brokers | `Not sent: "6e604bee" matches several Brokers: hashdata (6e604bee53a1…), build (6e604bee9c07…) (code: ambiguous)`, each fingerprint written in full |
 | `send_message` gets a peer's `broker_offline` | `Not sent: Broker <alias> said: "Broker <peer alias> is offline and refuses messages from other hosts" (code: broker_offline; reported by Broker <fingerprint>)`, with the hint that resending cannot succeed until that Broker is online and the other user can be told another way |
 | `create_pairing_key` while the Broker runs local only | `broker_degraded`, naming the address, `broker.listen` and the fix |
 | The caller's account lacks the required permission | `permission_denied`, naming the missing permission and the configuration file |
@@ -293,7 +295,7 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 |---|---|---|
 | `--agent-type` and its refusals | Not implemented | — |
 | Tool declarations | Partially implemented | `internal/mcpserver/tools.go` `newMCPServer`, `toolSet` |
-| Usage instructions | Implemented | `internal/mcpserver/instructions.go` `instructions` |
+| Usage instructions | Partially implemented | `internal/mcpserver/instructions.go` `instructions` |
 | Pairing connection prompt | Implemented | `internal/mcpserver/pairingprompt` `ConnectPrompt`; `internal/mcpserver/handlers_brokers.go` `CreatePairingKey` |
 | MCP handshake before any Broker | Implemented | `internal/mcpserver/run.go` `Run` |
 | Reading and watching the session's own record | Not implemented | — |

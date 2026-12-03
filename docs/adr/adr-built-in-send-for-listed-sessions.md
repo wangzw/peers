@@ -4,7 +4,7 @@
 
 Claude Code's built-in cross-session send tool reaches the sessions its list shows: this account's sessions on this host and, over Remote Control, the same user's sessions on other machines ([REF-claude-code-cross-session-messaging](../references.md)). A session registered with this system is still a Claude Code session, so an [agent](../glossary.md) can be reachable both through the built-in tool and through this system's `send_message`.
 
-A system [Broker](../glossary.md) serves several accounts on one host, and the sessions of the other accounts are not in this account's list ([ADR-broker-deployment-modes](adr-broker-deployment-modes.md)). Messages this system writes share one sender budget at the receiver and fall outside Claude Code's loop detection ([ADR-no-broker-rate-limiting](adr-no-broker-rate-limiting.md)). A received message names its sender only by the [agent address](../glossary.md) in the signature, with no reply address ([ADR-inbox-write-is-success](adr-inbox-write-is-success.md)). On a system Broker, another account's agent can carry the name of a session of this account ([ADR-name-ownership-by-account](adr-name-ownership-by-account.md)). The model picks the send tool from the MCP server's instructions.
+A system [Broker](../glossary.md) serves several accounts on one host, and the sessions of the other accounts are not in this account's list ([ADR-broker-deployment-modes](adr-broker-deployment-modes.md)). Messages this system writes share one sender budget at the receiver and fall outside Claude Code's loop detection ([ADR-no-broker-rate-limiting](adr-no-broker-rate-limiting.md)). A received message names its sender only by its [sender field](../glossary.md), the display address, `#` and the sending Broker's fingerprint prefix, with no `from` reply address ([ADR-inbox-write-is-success](adr-inbox-write-is-success.md), [ADR-two-agent-addresses](adr-two-agent-addresses.md)). On a system Broker, another account's agent can carry the name of a session of this account ([ADR-name-ownership-by-account](adr-name-ownership-by-account.md)). The model picks the send tool from the MCP server's instructions.
 
 ## Options Considered
 
@@ -22,13 +22,13 @@ Any agent on this host is contacted with the built-in tool, and `send_message` r
 
 ### Prefer the built-in tool for agents whose session the built-in list shows
 
-A conversation with an agent whose session appears in Claude Code's built-in session list starts with the built-in session tools, unless the user names the agent by its agent address or asks for peers; `send_message` starts every other conversation. A reply to a message whose sender is an agent address goes through `send_message` to that address verbatim.
+A conversation with an agent whose session appears in Claude Code's built-in session list starts with the built-in session tools, unless the user names the agent by its agent address or asks for peers; `send_message` starts every other conversation. A reply to a message whose sender is an agent address goes through `send_message` to the whole sender field verbatim.
 
 **Adopted**; see Decision.
 
 ### Map an agent address the user gives to a listed session
 
-When the user names an agent by an agent address whose alias is this Broker's and whose name, without a disambiguator, equals a listed session's name, the conversation starts with the built-in tools, to that session by its name.
+When the user names an agent by a display address whose alias is this Broker's and whose name, without a disambiguator, equals a listed session's name, the conversation starts with the built-in tools, to that session by its name.
 
 **Rejected**: an agent address is the user's explicit choice of the agent and of this system's channel. The match is by name, and on a system Broker another account's agent can own that name, a collision `list_agents` shows only when both agents share a topic with this session.
 
@@ -40,7 +40,7 @@ A reply to a message from an agent address is sent with the built-in tool when a
 
 ## Decision
 
-Adopt Claude Code's built-in session list as the criterion for the send tool. The model starts a conversation with an agent whose session appears in that list through Claude Code's built-in session tools, even when the agent is also registered with this system. `send_message` starts the conversation instead when the user names the agent by its agent address, when the user explicitly asks to send with peers, as for broadcasts, or when the agent's session is not in that list. A reply to a message whose sender is an agent address goes through `send_message` to that address verbatim, even when a session with the same name appears in the list.
+Adopt Claude Code's built-in session list as the criterion for the send tool. The model starts a conversation with an agent whose session appears in that list through Claude Code's built-in session tools, even when the agent is also registered with this system. `send_message` starts the conversation instead when the user names the agent by its agent address, when the user explicitly asks to send with peers, as for broadcasts, or when the agent's session is not in that list. A reply to a message whose sender is an agent address goes through `send_message` to the whole sender field verbatim, even when a session with the same name appears in the list.
 
 ## Consequences
 

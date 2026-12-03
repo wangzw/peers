@@ -79,7 +79,7 @@ enum DeliveryOutcome {
 
 message AgentDown {        // Broker to adapter
   oneof event {
-    RegistrationComplete registration_complete = 1; // agent_id, agent_address, auto_join
+    RegistrationComplete registration_complete = 1; // agent_id, agent_address, agent_unique_address, auto_join
     RegistrationProblem not_registered = 2;         // only broker_degraded
     AgentChangedEvent agent_changed = 3;
     Delivery delivery = 4;
@@ -89,7 +89,7 @@ message AgentDown {        // Broker to adapter
 message Delivery {
   uint64 delivery_id = 1;   // increasing per stream, from 1
   string message_id = 2;    // a canonical UUID
-  string sender = 3;        // the sender's agent address as this Broker sees it
+  string sender = 3;        // the sender field: the sender's display address, "#" and its Broker's fingerprint prefix
   string text = 4;          // the body as sent
   uint32 time_limit_ms = 5; // the time within which the report must arrive
 }
@@ -224,7 +224,7 @@ sequenceDiagram
     participant R as adapter runtime
     participant B as Broker
     R->>B: RegisterAgent: registration{name, stable_id, status?}
-    B-->>R: registration_complete{agent_id, agent_address, auto_join}
+    B-->>R: registration_complete{agent_id, agent_address, agent_unique_address, auto_join}
     R->>H: State(registered)
     R->>B: JoinTopic(agent_id, t1)
     B-->>R: delivery{1, message_id, sender, text, time_limit_ms}
@@ -290,14 +290,14 @@ An empty `topics` list counts as no declaration. A file that cannot be read or d
 
 ### Worked Example
 
-A test adapter process of account `u` (uid 1001) on host B, whose Broker other Brokers call `hostB`, registers one agent `bot` with the stable identifier string `room-7`.
+A test adapter process of account `u` (uid 1001) on host B, whose Broker's alias is `hostB`, registers one agent `bot` with the stable identifier string `room-7`.
 
 | Step | Event | Handle state | Topic memory | The Broker's agent table |
 |---|---|---|---|---|
 | 1 | `Open` with `{name: bot, stable_id: room-7}`; `localclient` selects u's user Broker; the runtime opens a stream and sends the registration | connecting | empty | empty |
-| 2 | The Broker forms the identity input `acct/1001/room-7`, computes the agent ID as the SHA-256 of `session:acct/1001/room-7`, adds the agent with no reported status and answers `registration_complete{agent_id, bot@hostB, auto_join: true}` | registered | empty | `bot`, idle, one registration |
+| 2 | The Broker forms the identity input `acct/1001/room-7`, computes the agent ID as the SHA-256 of `session:acct/1001/room-7`, adds the agent with no reported status and answers `registration_complete{agent_id, bot@hostB, agent_unique_address: bot [<ref>]@<B's fingerprint prefix>, auto_join: true}` | registered | empty | `bot`, idle, one registration |
 | 3 | The adapter calls `Join(t1)`; the Broker adds the agent to `t1` | registered | `t1` | `bot` in `t1` |
-| 4 | `alice@hostA` sends `hi`; the Broker sends `delivery{1, …, sender: alice@hostA, time_limit_ms: 4750}`; the handler records the message and returns `Accepted`; the runtime reports `ACCEPTED` and alice's send succeeds | registered | `t1` | unchanged |
+| 4 | `alice@hostA` sends `hi`; the Broker sends `delivery{1, …, sender: alice@hostA#<A's fingerprint prefix>, time_limit_ms: 4750}`; the handler records the message and returns `Accepted`; the runtime reports `ACCEPTED` and alice's send succeeds | registered | `t1` | unchanged |
 | 5 | The Broker restarts; the stream ends; the new Broker process starts with no agent | connecting | `t1` | empty |
 | 6 | After 250 ms, then 500 ms, the runtime reaches the new Broker and sends the same registration; the same input gives the same agent ID; on `registration_complete` the runtime rejoins `t1` from memory | registered | `t1` | `bot` in `t1`, same agent ID |
 | 7 | The adapter calls `Close`; the stream ends; it was the agent's only registration, so the Broker removes `bot` from `t1` and from every list | — | discarded | empty |

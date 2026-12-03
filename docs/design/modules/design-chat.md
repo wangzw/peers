@@ -8,7 +8,7 @@ A first reader takes Core Concepts, External Interface Contract and the Worked E
 
 A chat session has two halves with different lifetimes. The stored half is the session directory: the session's name, its identifier, the [default topic](../../glossary.md) fixed when the session was created, the topics it is in, and its message record. It persists until `peers chat delete` or a user-level `peers uninstall` that removes the account's peers data directory. The running half is one `peers chat` process that holds the session's run lock and one registration on the Broker; the agent exists exactly while that registration lasts (`REQ-human-channel-007`, `REQ-agent-messaging-056`).
 
-Everything that makes a resumed session the same agent comes from the stored half. The identifier is the [stable identifier string](../../glossary.md) the program states on every registration, so the Broker derives the same [disambiguator](../../glossary.md) and the agent keeps its [agent address](../../glossary.md) (`REQ-agent-messaging-070`, `REQ-human-channel-016`). The stored topic list is the membership the program restores after every registration, so a Broker restart or a resumption in another directory leaves the agent in the topics it chose, including having left its default topic (`REQ-human-channel-023`, `REQ-topics-034`). The Broker keeps none of this: it holds topic membership only in memory and writes no message to disk.
+Everything that makes a resumed session the same agent comes from the stored half. The identifier is the [stable identifier string](../../glossary.md) the program states on every registration, so the Broker derives the same [disambiguator](../../glossary.md) and the agent keeps its [unique address](../../glossary.md) and display address (`REQ-agent-messaging-070`, `REQ-human-channel-016`). The stored topic list is the membership the program restores after every registration, so a Broker restart or a resumption in another directory leaves the agent in the topics it chose, including having left its default topic (`REQ-human-channel-023`, `REQ-topics-034`). The Broker keeps none of this: it holds topic membership only in memory and writes no message to disk.
 
 The run lock makes the two halves line up: one session has at most one running program, and every command that changes a stored session (renaming, deleting) needs the run lock too, so a running session's stored half is written only by the program running it.
 
@@ -100,12 +100,14 @@ Ctrl-D on an empty line and Ctrl-C end the program as `/quit` does; in raw mode 
 
 Output lines:
 
-- An arriving message: `[HH:MM:SS] <sender address>: <text>`, local time; each further line of the text is indented by two spaces.
+- An arriving message: `[HH:MM:SS] <sender field>: <text>`, local time; each further line of the text is indented by two spaces.
 - A send: `Sent to <address>`, or the error text beginning with `Not sent` or `Delivery unknown`.
 - A join or leave: `Topics: <topic>, <topic>, ...` after the change.
 - A listing of agents: the caller's own address first, then one line per agent with its address, status and shared topics.
 - A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`.
 - On resumption, before anything else: every record line in order, each as `[YYYY-MM-DD HH:MM:SS] <peer>: <text>` for a received message and `[YYYY-MM-DD HH:MM:SS] to <peer>: <text> (<result>)` for a send, then `-- resumed chat session <name> (<id>) --`.
+
+`/to` and `/msg` accept the sender field as shown.
 
 Every sender address, message text, topic name, description and Broker text is shown with control and format characters escaped (`\xNN`, `\uNNNN`, `\UNNNNNNNN`), as the terminal commands show Broker-supplied text; a line break inside a message text starts an indented continuation line instead. A message from another agent therefore cannot move the cursor, change the terminal's state or forge a line of the interface.
 
@@ -138,7 +140,7 @@ Output records, each an object with `type`:
 | `result` | `id` (when given), `op`, `ok` (bool), and `data` when `ok` is true or `error` (`code`, `message`) when false | Once per input line, in input order |
 | `message` | `from`, `text`, `at` (UTC, RFC 3339) | Per arriving message |
 
-`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address` and `agents`, each with `address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration; `error.message` is the text the interactive interface would show. Within one `format` value, fields are only added, never removed or renamed.
+`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration; `error.message` is the text the interactive interface would show. Within one `format` value, fields are only added, never removed or renamed.
 
 ## Dependencies
 
@@ -270,7 +272,7 @@ Before reading or writing, `chat` checks the chat directory and the session dire
 |---|---|
 | `at` | UTC, RFC 3339 with milliseconds |
 | `dir` | `in` for a received message, `out` for a send |
-| `peer` | For `in`, the sender's agent address as the Broker delivered it; for `out`, the target address as the person gave it |
+| `peer` | For `in`, the sender field as the Broker delivered it; for `out`, the target address as the person gave it |
 | `text` | The message body |
 | `result` | For `out` only: `sent`, `not_sent` or `unknown` |
 | `error` | For `out` only, when the result is not `sent`: the error text shown |
@@ -290,7 +292,7 @@ A reader skips a line that does not parse as a record (the torn end of a line wr
 
 ### Worked Example
 
-Account `u` (home `/home/u`) runs a user Broker whose alias, as host B sees it, is `hostA`; auto-join is on. The working directory `/home/u/src/repo` has no project configuration file and its `origin` is `https://github.com/org/repo`.
+Account `u` (home `/home/u`) runs a user Broker whose alias is `hostA`; auto-join is on. The working directory `/home/u/src/repo` has no project configuration file and its `origin` is `https://github.com/org/repo`.
 
 | Step | Event | `session.json` after | `messages.jsonl` after |
 |---|---|---|---|
@@ -299,7 +301,7 @@ Account `u` (home `/home/u`) runs a user Broker whose alias, as host B sees it, 
 | 3 | `/join t2` | `topics` `[github.com/org/repo, t2]` | absent |
 | 4 | `/leave` without a name: leaves every topic of `default_topics` | `topics` `[t2]` | absent |
 | 5 | `/msg worker@hostB hello`; the send succeeds | unchanged | one line: `out`, `worker@hostB`, `hello`, `sent` |
-| 6 | `worker@hostB` replies `hi`; shown, then appended, then `ACCEPTED` reported | unchanged | second line: `in`, `worker@hostB`, `hi` |
+| 6 | `worker@hostB` replies `hi`; shown, then appended, then `ACCEPTED` reported | unchanged | second line: `in`, `worker@hostB#9f8e7d6c5b4a`, `hi` |
 | 7 | Ctrl-D: the registration closes and the agent is removed; `run.lock` is released | unchanged | unchanged |
 | 8 | `peers chat resume alice` in `/home/u/src/other` (`origin` `https://github.com/org/other`): the two record lines are shown, then the resumption line; the registration states the same identifier, so the agent is `alice@hostA` again; after `registration_complete` the program rejoins `t2` and nothing else | unchanged | unchanged |
 | 9 | `/join` without a name: joins `github.com/org/repo`, the stored default topic, not `github.com/org/other` | `topics` `[t2, github.com/org/repo]` | unchanged |

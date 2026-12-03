@@ -2,7 +2,7 @@
 
 ## Context
 
-A Broker's [alias](../glossary.md) appears after the `@` in an agent address and is used for display and addressing, not for authentication. When `broker.alias` is not configured, the alias must be derived automatically from the runtime environment. The listen port has nothing to do with a Broker's identity, yet the alias changes with it. A system Broker serves the whole host and a user Broker serves one account, so the two must differ in their default alias; and several Brokers on one host should be recognizable as belonging to the same host when listed.
+A Broker's [alias](../glossary.md) is the name a person reads for it: it follows the `@` in an agent's [display address](../glossary.md) and in the sender field of every message. It locates nothing and authenticates nothing; agents are located by the Broker's fingerprint, and every Broker shows another Broker under that Broker's own alias ([ADR-two-agent-addresses](adr-two-agent-addresses.md)). When `broker.alias` is not configured, the alias must be derived automatically from the runtime environment. The listen port has nothing to do with a Broker's identity, yet the alias changes with it. A system Broker serves the whole host and a user Broker serves one account, so the two must differ in their default alias; and several Brokers on one host should be recognizable as belonging to the same host when listed.
 
 ## Options Considered
 
@@ -10,7 +10,7 @@ A Broker's [alias](../glossary.md) appears after the `@` in an agent address and
 
 When there is a listen address, take the system hostname, `-` and the listen port; when there is none, take only the system hostname.
 
-**Rejected**: the alias changes with the listen port, so changing the port changes the agent address that peers see; the port has nothing to do with the Broker's identity and should not be part of the default alias.
+**Rejected**: the alias changes with the listen port, so changing the port changes the display address that peers show; the port has nothing to do with the Broker's identity and should not be part of the default alias.
 
 ### Omit the default port
 
@@ -42,15 +42,14 @@ When a Broker has no configured alias, the alias for the system form is the firs
 
 ## Consequences
 
-The default alias does not change with the listen port, the listen address or the advertised address. The system Broker on one host and the user Brokers of its accounts get stable aliases distinct from one another, and a user alias also shows the account running it; when sorted by alias, the Brokers on one host are adjacent.
+The default alias does not change with the listen port, the listen address or the advertised address. The system Broker on one host and the user Brokers of its accounts get stable aliases distinct from one another, and a user alias also shows the account running it; when sorted by alias, the Brokers on one host are adjacent. Every Broker shows a Broker under the alias it derives for itself, so a host's default alias is the same in every listing and display address.
 
 **Costs accepted:**
 
-- After upgrading from v0.1.0, the alias and agent address of a Broker with no configured alias change. A peer handles this under its existing alias-change rule (`REQ-broker-pairing-026`); when the alias conflicts with an existing one, a local alias is generated, and existing agent addresses do not thereby point at another Broker.
-- The user alias contains the account name, so an agent address shows the account running the Broker.
-- When the first segment of the system hostname is the same on two hosts, the user Brokers with the same account name on them get the same alias. Aliases are not globally unique, and peers tell them apart by local alias.
+- The user alias contains the account name, so a display address shows the account running the Broker.
+- When the first segment of the system hostname is the same on two hosts, their system Brokers, and their user Brokers of one account name, report the same alias, and every Broker shows both under it. A person tells them apart only by the fingerprint prefix in the sender field or the unique address, and a display address naming a same-named agent on either fails as ambiguous.
 - The system and user forms use different default alias rules, so both must be implemented and tested separately.
 
 ## Invalidation Conditions
 
-The decision no longer holds when the first segment of the system hostname no longer reliably represents one host, or when the default alias must be unique across hosts.
+The decision no longer holds when the first segment of the system hostname no longer reliably represents one host, or when an alias must be unique across hosts.

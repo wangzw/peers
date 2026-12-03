@@ -123,8 +123,8 @@ func (l *Link) State(peer Fingerprint) LinkState
 // interval; it has no effect when this side is peer's acceptor.
 func (l *Link) Kick(peer Fingerprint)
 
-// AnnounceAlias sends PeerInfo on each established link, called by broker when the local
-// alias changes.
+// AnnounceAlias sends PeerInfo on each established link, called by broker when
+// broker.alias changes.
 func (l *Link) AnnounceAlias()
 
 // AnnounceAddresses sends PeerInfo on each established link on which this side is the
@@ -244,7 +244,7 @@ type Peers interface {
     TLSConfig() *tls.Config
     Peers() []pairing.Peer
     Role(fp pairing.Fingerprint) pairing.Role
-    EffectiveAlias(fp pairing.Fingerprint) string
+    Alias(fp pairing.Fingerprint) (string, bool)
     Candidates(fp pairing.Fingerprint) (addresses []string, last string)
     ObserveAlias(fp pairing.Fingerprint, alias string)
     ObserveAcceptorAddresses(fp pairing.Fingerprint, addresses []config.AdvertisedAddr)
@@ -523,7 +523,7 @@ The server's keepalive enforcement policy is a probe interval of at least 5 seco
 | The state-frame queue exceeds 4096 frames or the 64 MiB payload cap | Close the connection; audit `link_down`'s `detail` is `inbound_limit`, run log `link_inbound_limit` with `peer` and `limit` (`state_frames` or `state_bytes`); when this side is the dialer enter backoff, when the acceptor return to waiting |
 | A second `Connect` stream opened on the same connection | The second stream ends with an error, and the link already established on the connection is unaffected |
 
-`link` itself writes four kinds of audit events: `link_up`, `link_down`, `connection_rejected` and `rejected_by_peer`. `link_up` and `link_down` are each written once per delivery of an establishment or teardown notification, `Peer` carrying the peer fingerprint and effective alias, and `link_down`'s `detail` being the name of the teardown reason, `moved_to_direct` for a direct probe's replacement; these two kinds do not fill in `MergeKey` and are not merged. `connection_rejected` is written when a connection with an unknown fingerprint is rejected, `Peer` carrying only the fingerprint, merged by source, with `detail` written `not a peer from <source>` (`REQ-broker-pairing-015`, `REQ-broker-config-069`); `rejected_by_peer` is written on receiving a `Reject` with reason "not a peer" (`REQ-broker-pairing-035`).
+`link` itself writes four kinds of audit events: `link_up`, `link_down`, `connection_rejected` and `rejected_by_peer`. `link_up` and `link_down` are each written once per delivery of an establishment or teardown notification, `Peer` carrying the peer fingerprint and the alias it last reported, and `link_down`'s `detail` being the name of the teardown reason, `moved_to_direct` for a direct probe's replacement; these two kinds do not fill in `MergeKey` and are not merged. `connection_rejected` is written when a connection with an unknown fingerprint is rejected, `Peer` carrying only the fingerprint, merged by source, with `detail` written `not a peer from <source>` (`REQ-broker-pairing-015`, `REQ-broker-config-069`); `rejected_by_peer` is written on receiving a `Reject` with reason "not a peer" (`REQ-broker-pairing-035`).
 
 Relaying adds no frame and no field to the link protocol, and the link protocol version is the same for direct and relayed links; a Broker that does not recognize the relay kind skips relay items (`REQ-broker-discovery-017`). The `broker_offline` in a delivery reply is interpreted by [broker](design-broker.md); this package only forwards the reply frame and is not changed by the new error code; an unupgraded sender treats an unrecognized numeric error code as `internal`, and the message still carries the receiver's explanation. Degradation appears only in the local interface, and link frames gain no new error code. Going offline does not change the link state, and a peer's status in `list_brokers` does not reflect whether the peer is offline. In local-only degraded run this package does not listen on TCP, a peer on which this side is the acceptor stays waiting for whatever reaches it, and a peer on which this side is the dialer dials as usual; whether the relay client runs in a degraded run, and so whether relayed connections arrive and relay candidates are usable, is decided by `broker`'s assembly, and `link` admits whatever `AcceptRelayed` receives under the rules above.
 

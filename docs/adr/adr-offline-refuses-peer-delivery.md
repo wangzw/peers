@@ -34,7 +34,7 @@ On going offline, refuse messages between local agents too.
 
 ## Decision
 
-The Broker adds a boolean `broker.offline` kept in configuration. When it is true, the Broker answers `broker_offline` after receiving a peer's delivery request and before writing the dedup table; the description carries this host's effective alias and the reason for the refusal, with this Broker as the source Broker. The message does not enter the dedup table, no audit is written, and one run log line is recorded at Debug level. Links are established and re-established, topic membership is exchanged, directory reconciliation and new pairings all complete as usual. Sends between local agents and sends to a peer do not check this item. A peer learns that this Broker is offline from `broker_offline` in the send result.
+The Broker adds a boolean `broker.offline` kept in configuration. When it is true, the Broker answers `broker_offline` after receiving a peer's delivery request and before writing the dedup table; the description carries this Broker's alias and the reason for the refusal, with this Broker as the source Broker. The message does not enter the dedup table, no audit is written, and one run log line is recorded at Debug level. Links are established and re-established, topic membership is exchanged, directory reconciliation and new pairings all complete as usual. Sends between local agents and sends to a peer do not check this item. A peer learns that this Broker is offline from `broker_offline` in the send result.
 
 ## Consequences
 
