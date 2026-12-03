@@ -16,6 +16,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func userHomeDir(src func() (string, error)) (string, error) {
+	home, err := src()
+	if err != nil {
+		return "", fmt.Errorf("cannot determine the home directory: %w", err)
+	}
+	if home == "" {
+		return "", errors.New("the account has no home directory")
+	}
+	return home, nil
+}
+
 func (c *core) resolvePaths() (PathSet, error) {
 	euid := c.euid()
 	choice, err := chooseRuntimeDir(euid)
@@ -25,12 +36,9 @@ func (c *core) resolvePaths() (PathSet, error) {
 	runtimeDir := choice.path
 	switch c.mode {
 	case ModeUser:
-		home, err := c.homeDir()
+		home, err := userHomeDir(c.homeDir)
 		if err != nil {
-			return PathSet{}, fmt.Errorf("cannot determine the home directory: %w", err)
-		}
-		if home == "" {
-			return PathSet{}, errors.New("the account has no home directory")
+			return PathSet{}, err
 		}
 		dataDir := filepath.Join(home, ".peers")
 		return PathSet{
