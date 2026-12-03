@@ -16,16 +16,16 @@ import (
 )
 
 type testBroker struct {
-	b        *Broker
-	sock     string
-	conn     *grpc.ClientConn
-	client   localpb.LocalClient
-	clock    *fakeClock
-	cfg      *fakeConfig
-	topics   *fakeTopics
-	dir      *fakeDirectory
-	peers    *fakePeers
-	logs     *syncBuffer
+	b      *Broker
+	sock   string
+	conn   *grpc.ClientConn
+	client localpb.LocalClient
+	clock  *fakeClock
+	cfg    *fakeConfig
+	topics *fakeTopics
+	dir    *fakeDirectory
+	peers  *fakePeers
+	logs   *syncBuffer
 }
 
 func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
@@ -76,16 +76,16 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 	t.Cleanup(func() { _ = cc.Close() })
 
 	return &testBroker{
-		b:        b,
-		sock:     sock,
-		conn:     cc,
-		client:   localpb.NewLocalClient(cc),
-		clock:    clock,
-		cfg:      cfg,
-		topics:   topics,
-		dir:      directory,
-		peers:    peers,
-		logs:     logs,
+		b:      b,
+		sock:   sock,
+		conn:   cc,
+		client: localpb.NewLocalClient(cc),
+		clock:  clock,
+		cfg:    cfg,
+		topics: topics,
+		dir:    directory,
+		peers:  peers,
+		logs:   logs,
 	}
 }
 

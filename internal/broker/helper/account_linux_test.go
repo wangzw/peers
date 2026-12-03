@@ -3,15 +3,14 @@
 package helper
 
 import (
-	"os"
 	"syscall"
 	"testing"
 )
 
-// TestAccountCommandParentDeathSignal checks that the helper child is killed
-// when the parent dies.
-func TestAccountCommandParentDeathSignal(t *testing.T) {
-	cmd := accountCommand("/bin/true", nil, Account{UID: uint32(os.Geteuid())})
+// TestAccessCheckCommandParentDeathSignal checks that the access-check child is
+// killed when the parent dies.
+func TestAccessCheckCommandParentDeathSignal(t *testing.T) {
+	cmd := accessCheckCommand("/bin/true", Account{UID: 1000, GID: 1001})
 	if cmd.SysProcAttr == nil {
 		t.Fatal("SysProcAttr is nil")
 	}

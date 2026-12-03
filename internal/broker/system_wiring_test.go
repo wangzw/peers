@@ -280,4 +280,3 @@ func TestAllowCallerOverridesSameAccount(t *testing.T) {
 		}
 	})
 }
-

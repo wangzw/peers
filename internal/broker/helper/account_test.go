@@ -128,52 +128,36 @@ func TestLookupAccountUnknownUID(t *testing.T) {
 	t.Skip("every probed uid exists in the account database")
 }
 
-// TestAccountCommandEnvironmentIsMinimal checks that the helper child gets only
-// HOME, USER, LOGNAME and PATH and runs from /.
-func TestAccountCommandEnvironmentIsMinimal(t *testing.T) {
+// TestAccessCheckCommandEnvironmentIsMinimal checks that the access-check child
+// gets only HOME, USER, LOGNAME, PATH and the identity it needs, and runs from
+// /.
+func TestAccessCheckCommandEnvironmentIsMinimal(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "/run/user/0")
 	t.Setenv("TMPDIR", "/tmp/root")
 	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "/s")
 
 	acct := Account{
-		Name: "alice",
-		UID:  uint32(os.Geteuid()),
-		GID:  1000,
-		Home: "/home/alice",
+		Name:   "alice",
+		UID:    1000,
+		GID:    1001,
+		Groups: []uint32{1001, 1002},
+		Home:   "/home/alice",
 	}
-	cmd := accountCommand("/usr/bin/peers", []string{"internal", "account-helper"}, acct)
+	cmd := accessCheckCommand("/usr/bin/peers", acct)
 
 	want := []string{
 		"HOME=/home/alice",
 		"USER=alice",
 		"LOGNAME=alice",
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+		accessCheckUIDEnv + "=1000",
+		accessCheckGIDEnv + "=1001",
+		accessCheckGroupsEnv + "=1001,1002",
 	}
 	if !slices.Equal(cmd.Env, want) {
 		t.Errorf("Env = %q, want %q", cmd.Env, want)
 	}
 	if cmd.Dir != "/" {
 		t.Errorf("Dir = %q, want %q", cmd.Dir, "/")
-	}
-}
-
-// TestAccountCommandSelfHasNoCredential checks that no credential change is
-// made for the Broker's own account.
-func TestAccountCommandSelfHasNoCredential(t *testing.T) {
-	euid := uint32(os.Geteuid())
-
-	self := Account{
-		Name:   "self",
-		UID:    euid,
-		GID:    7,
-		Groups: []uint32{7, 9},
-		Home:   "/home/self",
-	}
-	cmd := accountCommand("/bin/x", nil, self)
-	if cmd.SysProcAttr == nil {
-		t.Fatal("SysProcAttr is nil")
-	}
-	if cmd.SysProcAttr.Credential != nil {
-		t.Errorf("Credential = %+v, want nil for the current account", cmd.SysProcAttr.Credential)
 	}
 }

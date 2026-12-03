@@ -232,4 +232,3 @@ func TestSocketPath(t *testing.T) {
 		t.Fatalf("socket directory %q does not start with socktest-", base)
 	}
 }
-

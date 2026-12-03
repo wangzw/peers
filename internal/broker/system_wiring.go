@@ -49,7 +49,7 @@ func newSystemDeps(exe string, logger *slog.Logger) accessChecker {
 // systemAssembler runs first when the run is in system mode, so asm.Access is
 // filled before configWiring reads it.
 type systemAssembler struct {
-	executable func() (string, error)                             // nil: os.Executable
+	executable func() (string, error)                              // nil: os.Executable
 	newDeps    func(exe string, logger *slog.Logger) accessChecker // nil: newSystemDeps
 }
 

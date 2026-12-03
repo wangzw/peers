@@ -216,4 +216,3 @@ func notSent(code localpb.ErrorCode, format string, args ...any) *Error {
 func unknownResult(format string, args ...any) *Error {
 	return Errorf(localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, "Delivery unknown: "+format, args...)
 }
-

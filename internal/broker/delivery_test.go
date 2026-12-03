@@ -64,4 +64,3 @@ func TestNotSentToStatus(t *testing.T) {
 		t.Fatalf("detail fingerprint = %x, want empty", d.OriginatingBrokerFingerprint)
 	}
 }
-
