@@ -497,7 +497,7 @@ func TestListAgentsLongName(t *testing.T) {
 	if len(address) > MaxAddressBytes {
 		t.Fatalf("address %q has more than %d bytes", address, MaxAddressBytes)
 	}
-	name, ref, alias, ok := ParseAddress(address)
+	name, ref, alias, ok := splitAddress(address)
 	if !ok {
 		t.Fatalf("address %q does not parse", address)
 	}
@@ -527,7 +527,7 @@ func TestListAgentsLongNameAddressCarriesFullRef(t *testing.T) {
 		t.Fatalf("agents = %v, want one entry", listAddresses(resp))
 	}
 	address := resp.GetAgents()[0].GetAddress()
-	name, ref, alias, ok := ParseAddress(address)
+	name, ref, alias, ok := splitAddress(address)
 	if !ok {
 		t.Fatalf("address %q does not parse", address)
 	}

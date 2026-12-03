@@ -88,6 +88,8 @@ func newSendFixture(t *testing.T, settings sendSettings, alias string) *sendFixt
 		aliases:   make(map[string]peerID),
 		roles:     make(map[peerID]pairing.Role),
 		effective: make(map[peerID]string),
+		self:      fakenetPeer(90),
+		selfAlias: alias,
 	}
 	cfg := newFakeSettings(settings, alias)
 	buf := &bytes.Buffer{}

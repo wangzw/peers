@@ -92,7 +92,7 @@ func newCollisionDelivery(agents *crossAccountAgents, topics *deliveryTopics, lo
 	return newDelivery(deliveryDeps{
 		Agents:   agents,
 		Topics:   topics,
-		Peers:    &deliveryPeers{aliases: make(map[string]peerID)},
+		Peers:    &deliveryPeers{aliases: make(map[string]peerID), self: fakenetPeer(1), selfAlias: "hostA"},
 		Settings: newFakeSettings(defaultSendSettings(), "hostA"),
 		Log:      runlog.NewLogger(logs, &level),
 	})
@@ -261,7 +261,7 @@ func TestCrossAccountNonOwnerRefIsTwelve(t *testing.T) {
 	if !ok {
 		t.Fatal("the other account left the table")
 	}
-	_, ref, _, ok := ParseAddress(snap.Address)
+	_, ref, _, ok := splitAddress(snap.Address)
 	if !ok {
 		t.Fatalf("the other account's address %q does not parse", snap.Address)
 	}
@@ -383,7 +383,7 @@ func TestCrossAccountTruncatedNameShortRefAtAnyAlias(t *testing.T) {
 	}
 
 	rendered := FormatDisplay(attackerName, attackerRef, alias, true)
-	renderedName, renderedRef, _, ok := ParseAddress(rendered)
+	renderedName, renderedRef, _, ok := splitAddress(rendered)
 	if !ok {
 		t.Fatalf("the attacker's rendered address %q does not parse", rendered)
 	}
@@ -432,7 +432,7 @@ func TestReceiveTruncatedNameFromOtherAliasLength(t *testing.T) {
 		f.net.setUp(f.peer, f.self, true)
 
 		addr := FormatDisplay(longName, target.Ref, senderAlias, true)
-		name, ref, _, ok := ParseAddress(addr)
+		name, ref, _, ok := splitAddress(addr)
 		if !ok {
 			t.Fatalf("the address the caller saw, %q, does not parse", addr)
 		}

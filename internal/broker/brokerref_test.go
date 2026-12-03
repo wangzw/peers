@@ -108,9 +108,9 @@ func TestMatchBrokers(t *testing.T) {
 		lower := mustFP(t, "6e604bee"+strings.Repeat("22", 28))
 		b := newMatchBroker(t, self, "hostA", peerRef("hostB", upper), peerRef("hostC", lower))
 
-		addr, err := ParseAgentAddress("nv@ABCDEF1211")
+		addr, err := ParseAddress("nv@ABCDEF1211")
 		if err != nil {
-			t.Fatalf("ParseAgentAddress(nv@ABCDEF1211): %v", err)
+			t.Fatalf("ParseAddress(nv@ABCDEF1211): %v", err)
 		}
 		if got := b.matchBrokers(addr.Broker); len(got) != 0 {
 			t.Errorf("matchBrokers(%+v) = %+v, want none so an agent address reads uppercase hex as an alias", addr.Broker, got)

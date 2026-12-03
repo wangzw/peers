@@ -211,33 +211,6 @@ func formatDisplay(name, ref, alias string, needRef bool) (string, bool) {
 	return render("", true), true
 }
 
-// ParseAddress splits an address into its name, ref and alias. It splits at the
-// last "@", requires a valid alias and a non-empty name, and recognizes a
-// trailing " [hex]" suffix of 6 to 12 lowercase hexadecimal characters as a
-// ref. It performs no normalization; the caller normalizes the name.
-func ParseAddress(addr string) (name, ref, alias string, ok bool) {
-	at := strings.LastIndexByte(addr, '@')
-	if at < 0 {
-		return "", "", "", false
-	}
-	name, alias = addr[:at], addr[at+1:]
-	if !ValidAlias(alias) {
-		return "", "", "", false
-	}
-	if strings.HasSuffix(name, "]") {
-		if j := strings.LastIndex(name, " ["); j >= 0 {
-			if candidate := name[j+2 : len(name)-1]; validRef(candidate) {
-				name = name[:j]
-				ref = candidate
-			}
-		}
-	}
-	if name == "" {
-		return "", "", "", false
-	}
-	return name, ref, alias, true
-}
-
 func validRef(ref string) bool {
 	if len(ref) < 6 || len(ref) > 12 {
 		return false
@@ -261,7 +234,7 @@ type BrokerRef struct {
 	// Text is the part as written.
 	Text string
 	// Fingerprint is true when the part can only be a fingerprint prefix.
-	// ParseAgentAddress sets it for the part after "#" and leaves it false for
+	// ParseAddress sets it for the part after "#" and leaves it false for
 	// 25 to 64 hex digits after "@"; ParseBrokerRef sets it when the value is
 	// not a valid alias.
 	Fingerprint bool
@@ -305,15 +278,15 @@ func (e *AddressError) Unwrap() error {
 	return &Error{Code: e.Code(), Message: e.Error()}
 }
 
-// ParseAgentAddress reads any of the three agent address forms: name@alias,
+// ParseAddress reads any of the three agent address forms: name@alias,
 // name [ref]@fingerprint and name [ref]@alias#fingerprint. It splits at the last
 // "@" and, after it, at a "#" followed by 8 to 64 lowercase hex at the end,
-// which makes the input a sender field; a "#" before the last "@" belongs to the
-// name. Otherwise the text after the last "@" is a BrokerRef that may be an
-// alias or a fingerprint prefix, and resolution decides which. A malformed
-// address returns an *AddressError. It performs no normalization; the caller
-// normalizes the name.
-func ParseAgentAddress(s string) (Address, error) {
+// which makes the input a sender field. Otherwise the text after the last "@" is
+// a BrokerRef that may be an alias or a fingerprint prefix, and resolution
+// decides which; a "#" whose suffix is not a fingerprint prefix belongs to that
+// BrokerRef text, which then names no Broker. A malformed address returns an
+// *AddressError. It performs no normalization; the caller normalizes the name.
+func ParseAddress(s string) (Address, error) {
 	at := strings.LastIndexByte(s, '@')
 	if at < 0 {
 		return Address{}, &AddressError{Text: s}
@@ -327,11 +300,17 @@ func ParseAgentAddress(s string) (Address, error) {
 	after := s[at+1:]
 	if hash := strings.LastIndexByte(after, '#'); hash >= 0 {
 		alias, prefix := after[:hash], after[hash+1:]
-		if !ValidAlias(alias) || !isFingerprintPrefix(prefix) {
+		if !ValidAlias(alias) {
 			return Address{}, &AddressError{Text: s}
 		}
-		addr.Alias = alias
-		addr.Broker = BrokerRef{Text: prefix, Fingerprint: true}
+		if isFingerprintPrefix(prefix) {
+			addr.Alias = alias
+			addr.Broker = BrokerRef{Text: prefix, Fingerprint: true}
+			return addr, nil
+		}
+		// The "#" is part of the Broker reference text, which is read as an
+		// alias and so names no Broker.
+		addr.Broker = BrokerRef{Text: after}
 		return addr, nil
 	}
 	if !isFingerprintPrefix(after) && !ValidAlias(after) {

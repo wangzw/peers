@@ -53,18 +53,21 @@ func (b *Broker) decoratePeerUnreachable(err error, toAddress string) error {
 	return err
 }
 
+// sendPeerIsAcceptor reports whether the address names exactly one peer and this
+// Broker is that peer's acceptor, the side that runs no listener when local
+// only.
 func (b *Broker) sendPeerIsAcceptor(toAddress string) bool {
-	addr, ok := parseTarget(toAddress)
-	if !ok || addr.Alias == "" || b.deps.Delivery == nil {
+	addr, err := parseTargetAddress(toAddress)
+	if err != nil || b.deps.Delivery == nil {
+		return false
+	}
+	matches := b.matchBrokers(addr.Broker)
+	if len(matches) != 1 || matches[0].Self {
 		return false
 	}
 	peers := b.deps.Delivery.deps.Peers
 	if peers == nil {
 		return false
 	}
-	peer, ok := peers.ResolveAlias(addr.Alias)
-	if !ok {
-		return false
-	}
-	return peers.Role(peer) == pairing.RoleAcceptor
+	return peers.Role(matches[0].Fingerprint) == pairing.RoleAcceptor
 }

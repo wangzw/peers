@@ -183,6 +183,11 @@ func TestPeerUnreachableReasonOnlyForAcceptor(t *testing.T) {
 		return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "Broker %s is unreachable", "hostA.peer")
 	}
 	usePeers := func(role pairing.Role, known bool) {
+		var peers []pairing.Peer
+		if known {
+			peers = []pairing.Peer{{Alias: "hostA.peer", Fingerprint: fp(7), Role: role}}
+		}
+		b.deps.Pairing = &fingerprintPairing{fakePairing: &fakePairing{peers: peers}, fingerprint: fp(1)}
 		b.deps.Delivery = &delivery{deps: deliveryDeps{Peers: fakeSendPeers{alias: "hostA.peer", role: role, known: known}}}
 	}
 

@@ -2,7 +2,6 @@ package broker
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
@@ -137,15 +136,7 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 		// Keep today's empty-alias handling for a peer that is not committed.
 		alias = ""
 	}
-	addr := func(name, ref string, unique bool) string {
-		sig, ok := signatureFor(name, ref, unique, alias)
-		if !ok {
-			// An unpaired peer has an empty alias, so no address can be spelled;
-			// the name part is kept for the error text.
-			return inboxNamePart(name, ref, unique)
-		}
-		return trimAlias(sig)
-	}
+	addr := uniqueAddressFunc(d.deps.Brokers.Self())
 	cands := localCandidates(d.deps.Agents.All(), func(a agentView) bool {
 		return d.deps.Topics.VisibleRemote(a.ID, peer, req.SenderName, req.SenderRef)
 	}, addr)
@@ -180,7 +171,7 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 	}
 	deadline := start.Add(budget)
 
-	name := trimAlias(cands[idx].Address)
+	name := cands[idx].Label
 	target, ok := d.deps.Agents.Lookup(cands[idx].ID)
 	if !ok {
 		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name))
@@ -209,21 +200,6 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 	default:
 		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s did not accept the message", name))
 	}
-}
-
-func inboxNamePart(name, ref string, unique bool) string {
-	s := envelope.CleanSignature(name)
-	if !unique && ref != "" {
-		return s + " [" + ref + "]"
-	}
-	return s
-}
-
-func trimAlias(sig string) string {
-	if i := strings.LastIndex(sig, "@"); i >= 0 {
-		return sig[:i]
-	}
-	return sig
 }
 
 func deliveredRecord() *deliverpb.DeliverResult {

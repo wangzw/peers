@@ -32,6 +32,8 @@ func emptyDeliveryPeerTable() *deliveryPeers {
 		aliases:   make(map[string]peerID),
 		roles:     make(map[peerID]pairing.Role),
 		effective: make(map[peerID]string),
+		self:      fakenetPeer(7),
+		selfAlias: "hostA",
 	}
 }
 

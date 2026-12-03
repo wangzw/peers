@@ -39,7 +39,7 @@ func attachTestDelivery(t *testing.T, tb *testBroker, settings *fakeSettings) *d
 	d := newDelivery(deliveryDeps{
 		Agents:   agents,
 		Topics:   topicVisibility{tb.topics},
-		Peers:    &deliveryPeers{},
+		Peers:    &deliveryPeers{self: fakenetPeer(8), selfAlias: "hostA"},
 		Settings: settings,
 		Clock:    tb.clock.Now,
 		Log:      quietLogger(),
@@ -160,7 +160,7 @@ func TestAdapterDeliveryPeerRequest(t *testing.T) {
 			pid: {{Member: remoteMember{Name: "api-worker", Ref: "abcdef123456"}, Topics: []string{"t1"}}},
 		},
 	}
-	peers := &deliveryPeers{effective: map[peerID]string{pid: "hostA"}}
+	peers := &deliveryPeers{effective: map[peerID]string{pid: "hostA"}, self: fakenetPeer(9), selfAlias: "hostA"}
 	receiver := newDelivery(deliveryDeps{
 		Agents:   agents,
 		Topics:   topics,

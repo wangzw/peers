@@ -81,7 +81,7 @@ func (n *scenarioNetwork) broker(fp peerID, alias string) *scenarioBroker {
 		alias:    alias,
 		agents:   newFakeAgents(),
 		topics:   &deliveryTopics{local: make(map[string][]string), remote: make(map[peerID][]deliveryRemoteEntry)},
-		peers:    &deliveryPeers{aliases: make(map[string]peerID), roles: make(map[peerID]pairing.Role), effective: make(map[peerID]string)},
+		peers:    &deliveryPeers{aliases: make(map[string]peerID), roles: make(map[peerID]pairing.Role), effective: make(map[peerID]string), self: fp, selfAlias: alias},
 		settings: newFakeSettings(defaultScenarioSettings(), alias),
 		log:      logs,
 	}
@@ -388,7 +388,7 @@ func TestScenarioLongNameReply(t *testing.T) {
 	if utf8.RuneCountInString(calls[0].Sig) > MaxAddressRunes {
 		t.Fatalf("signature is %d runes, want at most %d", utf8.RuneCountInString(calls[0].Sig), MaxAddressRunes)
 	}
-	name, ref, alias, ok := ParseAddress(calls[0].Sig)
+	name, ref, alias, ok := splitAddress(calls[0].Sig)
 	if !ok || ref == "" || alias != "hostA" {
 		t.Fatalf("signature = %q, want a truncated name with a ref and @hostA", calls[0].Sig)
 	}
@@ -466,13 +466,13 @@ func TestScenarioSameHostMatchesCrossHost(t *testing.T) {
 
 		local := requireScenarioNotSent(t, "local", a.send(caller, "api-worker@hostA", "hello"),
 			localpb.ErrorCode_ERROR_CODE_NOT_FOUND)
-		if !strings.Contains(local.Message, "api-v2@hostA") {
-			t.Fatalf("local Message = %q, want it to name api-v2@hostA", local.Message)
+		if want := "@" + FingerprintPrefix([32]byte(a.fp)); !strings.Contains(local.Message, "api-v2 [") || !strings.Contains(local.Message, want) {
+			t.Fatalf("local Message = %q, want it to name the unique address of api-v2 under %q", local.Message, want)
 		}
 		remote := requireScenarioNotSent(t, "remote", a.send(caller, "api-worker@hostB", "hello"),
 			localpb.ErrorCode_ERROR_CODE_NOT_FOUND)
-		if !strings.Contains(remote.Message, "api-v2@hostB") {
-			t.Fatalf("remote Message = %q, want it to name api-v2@hostB", remote.Message)
+		if want := "@" + FingerprintPrefix([32]byte(b.fp)); !strings.Contains(remote.Message, "api-v2 [") || !strings.Contains(remote.Message, want) {
+			t.Fatalf("remote Message = %q, want it to name the unique address of api-v2 under %q", remote.Message, want)
 		}
 		if got := len(n.net.requests(a.fp, b.fp)); got != 0 {
 			t.Fatalf("requests = %d, want 0: the rename is decided before sending", got)

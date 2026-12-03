@@ -78,7 +78,7 @@ func TestParseTargetPlain(t *testing.T) {
 	if !ok {
 		t.Fatal("parseTarget rejected a valid address")
 	}
-	want := parsedAddress{Name: "api-worker", Alias: "hostB"}
+	want := parsedAddress{Name: "api-worker", Broker: BrokerRef{Text: "hostB"}}
 	if got != want {
 		t.Fatalf("parseTarget = %+v, want %+v", got, want)
 	}
@@ -90,7 +90,7 @@ func TestParseTargetWithRef(t *testing.T) {
 	if !ok {
 		t.Fatal("parseTarget rejected a valid address")
 	}
-	want := parsedAddress{Name: "ab", Ref: "1a2b3c", Alias: "hostA"}
+	want := parsedAddress{Name: "ab", Ref: "1a2b3c", Broker: BrokerRef{Text: "hostA"}}
 	if got != want {
 		t.Fatalf("parseTarget = %+v, want %+v", got, want)
 	}
@@ -116,7 +116,7 @@ func TestParseTargetRejects(t *testing.T) {
 		"a@",
 		"@h",
 		"a@bad alias",
-		"a@" + strings.Repeat("a", 25),
+		"a@bad alias#abcdef12",
 	}
 	for _, in := range cases {
 		if _, ok := parseTarget(in); ok {
@@ -234,7 +234,7 @@ func TestPickTruncatedNamePrefix(t *testing.T) {
 	long := strings.Repeat("x", 70)
 	agents := []resolveAgent{{name: long, ref: "1a2b3c4d5e6f", visible: true}}
 	resolveBothKinds(t, agents, func(t *testing.T, cands []candidate, refMatch func(candidate, string) bool, where string) {
-		name, ref, alias, ok := ParseAddress(cands[0].Address)
+		name, ref, alias, ok := splitAddress(cands[0].Address)
 		if !ok {
 			t.Fatalf("candidate address %q does not parse", cands[0].Address)
 		}

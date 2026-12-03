@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,7 +19,6 @@ func (d *delivery) Send(ctx context.Context, caller agentView, to, text string) 
 	start := time.Now()
 	cfg := d.deps.Settings.Send()
 	deadline := start.Add(cfg.RequestTimeout)
-	alias := d.deps.Settings.LocalAlias()
 
 	// The log line is written whatever the result, including a validation
 	// failure that never produced a message id or a parsed target.
@@ -41,27 +41,47 @@ func (d *delivery) Send(ctx context.Context, caller agentView, to, text string) 
 			size, envelope.MaxFrameBytes)
 	}
 
-	addr, ok := parseTarget(to)
-	if !ok {
-		return notSent(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-			"%q is not an agent address of the form name@alias or name [ref]@alias", to)
+	addr, parseErr := parseTargetAddress(to)
+	if parseErr != nil {
+		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "%s", parseErr)
 	}
 	target = addr.Name
 
-	if addr.Alias == alias {
-		return d.sendLocal(ctx, caller, addr, alias, text, msgID, deadline)
-	}
+	return d.sendResolved(ctx, caller, addr, text, msgID, deadline)
+}
 
-	peer, ok := d.deps.Peers.ResolveAlias(addr.Alias)
-	if !ok {
-		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no Broker is known as %q", addr.Alias)
+// sendResolved routes a parsed address: it resolves the Broker reference, then
+// the agent part, as the two-address model describes.
+func (d *delivery) sendResolved(ctx context.Context, caller agentView, addr parsedAddress, text, msgID string, deadline time.Time) error {
+	if d.deps.Brokers == nil {
+		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "Broker lookup is not wired")
 	}
+	matches := d.deps.Brokers.Match(addr.Broker)
+	if len(matches) == 0 {
+		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no Broker is known as %q", addr.Broker.Text)
+	}
+	if namesSeveralBrokers(matches) {
+		return notSent(localpb.ErrorCode_ERROR_CODE_AMBIGUOUS, "%q matches several Brokers: %s",
+			addr.Broker.Text, brokerLabels(matches))
+	}
+	if len(matches) == 1 {
+		return d.sendToMatch(ctx, caller, addr, matches[0], text, msgID, deadline)
+	}
+	return d.sendAmongAliases(ctx, caller, addr, matches, text, msgID, deadline)
+}
+
+// sendToMatch sends to the one Broker the reference names.
+func (d *delivery) sendToMatch(ctx context.Context, caller agentView, addr parsedAddress, m brokerMatch, text, msgID string, deadline time.Time) error {
+	if m.Self {
+		return d.sendLocal(ctx, caller, addr, d.deps.Settings.LocalAlias(), text, msgID, deadline)
+	}
+	addr.Alias = m.Alias
 	if d.toPeer == nil {
 		return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "remote delivery is not wired")
 	}
 	return d.toPeer(ctx, peerSend{
 		Caller:    caller,
-		Peer:      peer,
+		Peer:      m.Fingerprint,
 		Addr:      addr,
 		MessageID: msgID,
 		Text:      text,
@@ -69,18 +89,109 @@ func (d *delivery) Send(ctx context.Context, caller agentView, to, text string) 
 	})
 }
 
+// selectedTarget is one agent a display address selects over several Brokers.
+type selectedTarget struct {
+	cand  candidate
+	fp    peerID
+	self  bool
+	alias string
+}
+
+// sendAmongAliases handles a display address whose alias names several Brokers:
+// it selects the agents the agent part names among every Broker's visible
+// candidates and sends to the only one, or reports the ambiguity.
+func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr parsedAddress, matches []brokerMatch, text, msgID string, deadline time.Time) error {
+	var sel []selectedTarget
+	invisible := false
+	selfFP := d.deps.Brokers.Self()
+	for _, m := range matches {
+		var cands []candidate
+		var refMatch func(candidate, string) bool
+		if m.Self {
+			cands = localCandidates(d.deps.Agents.All(),
+				func(a agentView) bool { return d.deps.Topics.VisibleLocal(caller.ID, a.ID) },
+				uniqueAddressFunc(selfFP))
+			refMatch = localRefMatch
+		} else {
+			cands = remoteCandidates(d.deps.Topics.RemoteMembers(m.Fingerprint),
+				func(member remoteMember) bool {
+					return d.deps.Topics.VisibleRemote(caller.ID, m.Fingerprint, member.Name, member.Ref)
+				},
+				uniqueAddressFunc(m.Fingerprint))
+			refMatch = remoteRefMatch
+		}
+		idx, inv := selectAgents(addr, cands, refMatch)
+		invisible = invisible || inv
+		for _, i := range idx {
+			sel = append(sel, selectedTarget{cand: cands[i], fp: m.Fingerprint, self: m.Self, alias: m.Alias})
+		}
+	}
+
+	switch len(sel) {
+	case 0:
+		if invisible {
+			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
+				"%s is not visible on the Brokers known as %q", addr.Name, addr.Broker.Text)
+		}
+		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+			"no agent named %q on the Brokers known as %q: %s",
+			addr.Name, addr.Broker.Text, brokerLabels(matches))
+	case 1:
+		s := sel[0]
+		if s.self {
+			return d.sendLocal(ctx, caller, addr, d.deps.Settings.LocalAlias(), text, msgID, deadline)
+		}
+		addr.Alias = s.alias
+		if d.toPeer == nil {
+			return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "remote delivery is not wired")
+		}
+		return d.toPeer(ctx, peerSend{
+			Caller:    caller,
+			Peer:      s.fp,
+			Addr:      addr,
+			MessageID: msgID,
+			Text:      text,
+			Deadline:  deadline,
+		})
+	default:
+		addrs := make([]string, 0, len(sel))
+		for _, s := range sel {
+			addrs = append(addrs, s.cand.Address)
+		}
+		sort.Strings(addrs)
+		return notSent(localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
+			"%s is ambiguous on the Brokers known as %q: %s",
+			addr.Name, addr.Broker.Text, strings.Join(addrs, ", "))
+	}
+}
+
+// brokerLabels renders the Brokers an error lists, sorted, as alias and full
+// fingerprint.
+func brokerLabels(matches []brokerMatch) string {
+	labels := make([]string, 0, len(matches))
+	for _, m := range matches {
+		labels = append(labels, brokerLabel(m))
+	}
+	sort.Strings(labels)
+	return strings.Join(labels, ", ")
+}
+
+// uniqueAddressFunc renders a candidate's unique address under the hosting
+// Broker's fingerprint.
+func uniqueAddressFunc(fp peerID) func(name, ref string, _ bool) string {
+	return func(name, ref string, _ bool) string {
+		return FormatUnique(name, ref, [32]byte(fp))
+	}
+}
+
 func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedAddress, alias, text, msgID string, deadline time.Time) error {
 	all := d.deps.Agents.All()
+	selfFP := d.deps.Brokers.Self()
 	cands := localCandidates(all,
 		func(a agentView) bool {
 			return d.deps.Topics.VisibleLocal(caller.ID, a.ID)
 		},
-		func(name, ref string, unique bool) string {
-			// A candidate with no valid signature is still listed by name; only
-			// the matched target needs a usable signature.
-			sig, _ := signatureFor(name, ref, unique, alias)
-			return sig
-		})
+		uniqueAddressFunc(selfFP))
 
 	var refusal nameOwnerRefusal
 	idx, perr := pickTargetRecording(addr, cands, localRefMatch, "on "+alias, &refusal)
@@ -90,7 +201,7 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 		}
 		return perr
 	}
-	name := trimAlias(cands[idx].Address)
+	name := cands[idx].Label
 
 	target, ok := d.deps.Agents.Lookup(cands[idx].ID)
 	if !ok {

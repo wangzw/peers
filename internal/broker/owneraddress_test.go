@@ -23,7 +23,7 @@ func TestCrossAccountOwnerAddressKeepsNoRef(t *testing.T) {
 	if !ok {
 		t.Fatal("the other account is not in the table")
 	}
-	_, ref, _, ok := ParseAddress(other.Address)
+	_, ref, _, ok := splitAddress(other.Address)
 	if !ok {
 		t.Fatalf("the other account's address %q does not parse", other.Address)
 	}
@@ -124,7 +124,7 @@ func TestCrossAccountSameAccountDuplicatesCarryRef(t *testing.T) {
 		if !ok {
 			t.Fatalf("agent %s is not in the table", id)
 		}
-		_, ref, _, ok := ParseAddress(snap.Address)
+		_, ref, _, ok := splitAddress(snap.Address)
 		if !ok || ref == "" {
 			t.Fatalf("same-account duplicate %s address = %q, want one carrying a ref", id, snap.Address)
 		}
@@ -143,7 +143,7 @@ func TestCrossAccountOwnershipTransferRemovesRef(t *testing.T) {
 	if !ok {
 		t.Fatal("the other account is not in the table")
 	}
-	if _, ref, _, ok := ParseAddress(snap.Address); !ok || len(ref) != 12 {
+	if _, ref, _, ok := splitAddress(snap.Address); !ok || len(ref) != 12 {
 		t.Fatalf("after the owner leaves, the other account's address = %q, want a 12-character ref", snap.Address)
 	}
 

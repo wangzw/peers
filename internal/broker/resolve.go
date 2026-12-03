@@ -10,21 +10,79 @@ import (
 )
 
 type parsedAddress struct {
-	Name  string
-	Ref   string
-	Alias string
+	Name   string
+	Ref    string
+	Alias  string
+	Broker BrokerRef
 }
 
-func parseTarget(s string) (parsedAddress, bool) {
-	name, ref, alias, ok := ParseAddress(strings.TrimSpace(s))
-	if !ok {
-		return parsedAddress{}, false
+// parseTargetAddress parses and normalizes an address for sending. A text that
+// is not one of the address forms returns an *AddressError; a name that
+// normalizes to empty is treated the same way.
+func parseTargetAddress(s string) (parsedAddress, error) {
+	addr, err := ParseAddress(strings.TrimSpace(s))
+	if err != nil {
+		return parsedAddress{}, err
 	}
-	name = envelope.NormalizeName(name)
+	name := envelope.NormalizeName(addr.Name)
 	if name == "" {
-		return parsedAddress{}, false
+		return parsedAddress{}, &AddressError{Text: s}
 	}
-	return parsedAddress{Name: name, Ref: ref, Alias: alias}, true
+	return parsedAddress{Name: name, Ref: addr.Ref, Alias: addr.Alias, Broker: addr.Broker}, nil
+}
+
+// parseTarget is parseTargetAddress with the failure folded into ok.
+func parseTarget(s string) (parsedAddress, bool) {
+	addr, err := parseTargetAddress(s)
+	return addr, err == nil
+}
+
+// namesSeveralBrokers reports whether a Broker reference names more than one
+// Broker in a way that is ambiguous: several matches by prefix, or an alias and
+// a prefix at once.
+func namesSeveralBrokers(matches []brokerMatch) bool {
+	if len(matches) < 2 {
+		return false
+	}
+	for _, m := range matches {
+		if m.ByPrefix {
+			return true
+		}
+	}
+	return false
+}
+
+// selectAgents returns the indices of the candidates the agent part of addr
+// selects, and whether a candidate matched by shape but was invisible. It
+// applies the same name, ref, ref-required and ownership rules as pickTarget,
+// but reports every selection so a caller can decide across several Brokers.
+func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate, string) bool) (selected []int, invisible bool) {
+	owner, owned := nameOwnerOfCandidates(cands, addr.Name)
+	cleaned := envelope.CleanSignature(addr.Name)
+	for i, c := range cands {
+		if addr.Ref != "" {
+			if !refMatch(c, addr.Ref) || !refNameMatches(c, addr.Ref, cleaned, owner, owned) {
+				continue
+			}
+		} else {
+			if c.Name != addr.Name || c.RefRequired {
+				continue
+			}
+			if owned && c.UID != owner {
+				// Another account's agent is reached only by its full address.
+				if !c.Visible {
+					invisible = true
+				}
+				continue
+			}
+		}
+		if !c.Visible {
+			invisible = true
+			continue
+		}
+		selected = append(selected, i)
+	}
+	return selected, invisible
 }
 
 type candidate struct {
@@ -38,8 +96,11 @@ type candidate struct {
 	PrevNameOwnerUID    uint32
 	PrevNameOwned       bool
 	RefRequired         bool
-	Address             string
-	RefAddress          string
+	// Label is the name part a result error shows: the cleaned name, plus the
+	// ref when the candidate's display address carries one.
+	Label      string
+	Address    string
+	RefAddress string
 }
 
 // nameOwnerRefusal carries details of a by-name resolution refused because the
@@ -240,6 +301,16 @@ func pickTargetByName(addr parsedAddress, cands []candidate, where string, refus
 	}
 }
 
+// displayNamePart renders the name part of a candidate's display address: the
+// cleaned name, plus the ref when that address carries one.
+func displayNamePart(name, ref string, withRef bool) string {
+	clean := envelope.CleanSignature(name)
+	if withRef {
+		return clean + " [" + ref + "]"
+	}
+	return clean
+}
+
 // nameOwnerOfCandidates returns the owner recorded on the candidates; every
 // local candidate for a name carries the same owner and remote candidates none.
 func nameOwnerOfCandidates(cands []candidate, name string) (uint32, bool) {
@@ -304,6 +375,7 @@ func localCandidates(all []agentView, visible func(agentView) bool, addr addrFun
 			NameOwned:        a.NameOwned,
 			PrevNameOwnerUID: a.PrevNameOwnerUID,
 			PrevNameOwned:    a.PrevNameOwned,
+			Label:            displayNamePart(a.Name, a.Ref, a.RefMandatory),
 			Address:          addr(a.Name, a.Ref, !a.RefMandatory),
 			RefAddress:       addr(a.Name, a.Ref, false),
 		})
@@ -318,6 +390,11 @@ func remoteCandidates(members []remoteMember, visible func(remoteMember) bool, a
 	plainRefsByName := make(map[string]map[string]bool)
 	unique := make([]remoteMember, 0, len(members))
 	for _, m := range members {
+		// The ref comes from a peer, so it is untrusted: FormatUnique panics on
+		// a malformed one, so skip the member as listing does.
+		if !validRef(m.Ref) {
+			continue
+		}
 		key := m.Name + "\x00" + m.Ref
 		if seen[key] {
 			continue
@@ -342,6 +419,7 @@ func remoteCandidates(members []remoteMember, visible func(remoteMember) bool, a
 			PrevName:    m.PrevName,
 			Visible:     visible(m),
 			RefRequired: m.RefRequired,
+			Label:       displayNamePart(m.Name, m.Ref, !isUnique),
 			Address:     addr(m.Name, m.Ref, isUnique),
 			RefAddress:  addr(m.Name, m.Ref, false),
 		})

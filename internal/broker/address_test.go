@@ -232,7 +232,7 @@ func TestFormatDisplayNameEndingWithRefRoundTrips(t *testing.T) {
 	if want := "x [abcdef] [1a2b3c]@hostB"; got != want {
 		t.Fatalf("FormatDisplay = %q, want %q", got, want)
 	}
-	name, ref, alias, ok := ParseAddress(got)
+	name, ref, alias, ok := splitAddress(got)
 	if !ok || name != "x [abcdef]" || ref != "1a2b3c" || alias != "hostB" {
 		t.Fatalf("ParseAddress(%q) = (%q, %q, %q, %v), want x [abcdef], 1a2b3c, hostB, true", got, name, ref, alias, ok)
 	}
@@ -260,7 +260,7 @@ func TestFormatDisplayTruncatesLongName(t *testing.T) {
 		if clean := envelope.CleanSignature(addr); clean != addr {
 			t.Errorf("CleanSignature(%q) = %q, want unchanged", addr, clean)
 		}
-		name, gotRef, gotAlias, ok := ParseAddress(addr)
+		name, gotRef, gotAlias, ok := splitAddress(addr)
 		if !ok {
 			t.Fatalf("ParseAddress(%q) failed", addr)
 		}
@@ -313,7 +313,7 @@ func TestFormatDisplayTruncatesForByteLimit(t *testing.T) {
 		t.Errorf("address %q is missing the full ref and alias", addr)
 	}
 
-	namePart, gotRef, gotAlias, ok := ParseAddress(addr)
+	namePart, gotRef, gotAlias, ok := splitAddress(addr)
 	if !ok {
 		t.Fatalf("ParseAddress(%q) failed", addr)
 	}
@@ -325,9 +325,9 @@ func TestFormatDisplayTruncatesForByteLimit(t *testing.T) {
 	}
 }
 
-// TestParseAgentAddress checks the grammar of the three address forms,
+// TestParseAddress checks the grammar of the three address forms,
 // including the "#" split rules and the fingerprint-prefix length bounds.
-func TestParseAgentAddress(t *testing.T) {
+func TestParseAddress(t *testing.T) {
 	const (
 		hex7  = "6e604be"
 		hex8  = "6e604bee"
@@ -351,10 +351,10 @@ func TestParseAgentAddress(t *testing.T) {
 		{"hash before at", "a#b#c@hostB#" + hex12, Address{Name: "a#b#c", Alias: "hostB", Broker: BrokerRef{Text: hex12, Fingerprint: true}}, true},
 		{"last at splits the name", "a@b@hostB", Address{Name: "a@b", Broker: BrokerRef{Text: "hostB"}}, true},
 		{"last at in a sender field", "a@b@hostB#" + hex12, Address{Name: "a@b", Alias: "hostB", Broker: BrokerRef{Text: hex12, Fingerprint: true}}, true},
-		{"7 hex digits after hash", "nv@hostB#" + hex7, Address{}, false},
+		{"7 hex digits after hash", "nv@hostB#" + hex7, Address{Name: "nv", Broker: BrokerRef{Text: "hostB#" + hex7}}, true},
 		{"8 hex digits after hash", "nv@hostB#" + hex8, Address{Name: "nv", Alias: "hostB", Broker: BrokerRef{Text: hex8, Fingerprint: true}}, true},
 		{"64 hex digits after hash", "nv@hostB#" + hex64, Address{Name: "nv", Alias: "hostB", Broker: BrokerRef{Text: hex64, Fingerprint: true}}, true},
-		{"65 hex digits after hash", "nv@hostB#" + hex65, Address{}, false},
+		{"65 hex digits after hash", "nv@hostB#" + hex65, Address{Name: "nv", Broker: BrokerRef{Text: "hostB#" + hex65}}, true},
 		{"7 hex digits broker part", "nv@" + hex7, Address{Name: "nv", Broker: BrokerRef{Text: hex7}}, true},
 		{"8 hex digits broker part", "nv@" + hex8, Address{Name: "nv", Broker: BrokerRef{Text: hex8}}, true},
 		{"64 hex digits broker part", "nv@" + hex64, Address{Name: "nv", Broker: BrokerRef{Text: hex64}}, true},
@@ -366,27 +366,27 @@ func TestParseAgentAddress(t *testing.T) {
 		{"empty name", "@hostB", Address{}, false},
 		{"empty broker part", "api-worker@", Address{}, false},
 		{"invalid alias", "api-worker@bad alias", Address{}, false},
-		{"invalid hash suffix", "api-worker@hostB#xyz", Address{}, false},
+		{"invalid hash suffix", "api-worker@hostB#xyz", Address{Name: "api-worker", Broker: BrokerRef{Text: "hostB#xyz"}}, true},
 		{"overlong alias", "api-worker@" + strings.Repeat("z", 25), Address{}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.what, func(t *testing.T) {
-			got, err := ParseAgentAddress(c.in)
+			got, err := ParseAddress(c.in)
 			if c.ok {
 				if err != nil {
-					t.Fatalf("ParseAgentAddress(%q) error = %v", c.in, err)
+					t.Fatalf("ParseAddress(%q) error = %v", c.in, err)
 				}
 				if got != c.want {
-					t.Errorf("ParseAgentAddress(%q) = %+v, want %+v", c.in, got, c.want)
+					t.Errorf("ParseAddress(%q) = %+v, want %+v", c.in, got, c.want)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("ParseAgentAddress(%q) = %+v, want an error", c.in, got)
+				t.Fatalf("ParseAddress(%q) = %+v, want an error", c.in, got)
 			}
 			var addrErr *AddressError
 			if !errors.As(err, &addrErr) {
-				t.Fatalf("ParseAgentAddress(%q) error = %T, want *AddressError", c.in, err)
+				t.Fatalf("ParseAddress(%q) error = %T, want *AddressError", c.in, err)
 			}
 			if addrErr.Text != c.in {
 				t.Errorf("AddressError.Text = %q, want %q", addrErr.Text, c.in)
@@ -398,12 +398,12 @@ func TestParseAgentAddress(t *testing.T) {
 	}
 }
 
-// TestAddressErrorMessage checks the text ParseAgentAddress reports for a
+// TestAddressErrorMessage checks the text ParseAddress reports for a
 // malformed address.
 func TestAddressErrorMessage(t *testing.T) {
-	_, err := ParseAgentAddress("not-an-address")
+	_, err := ParseAddress("not-an-address")
 	if err == nil {
-		t.Fatal("ParseAgentAddress accepted a string without an @")
+		t.Fatal("ParseAddress accepted a string without an @")
 	}
 	want := `"not-an-address" is not an agent address: write name@alias, name [ref]@fingerprint, or copy a message's sender`
 	if got := err.Error(); got != want {
@@ -499,38 +499,14 @@ func TestAgentAddressRoundTrip(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.what, func(t *testing.T) {
-			got, err := ParseAgentAddress(c.addr)
+			got, err := ParseAddress(c.addr)
 			if err != nil {
-				t.Fatalf("ParseAgentAddress(%q) error = %v", c.addr, err)
+				t.Fatalf("ParseAddress(%q) error = %v", c.addr, err)
 			}
 			if got != c.want {
-				t.Errorf("ParseAgentAddress(%q) = %+v, want %+v", c.addr, got, c.want)
+				t.Errorf("ParseAddress(%q) = %+v, want %+v", c.addr, got, c.want)
 			}
 		})
-	}
-}
-
-// TestFormatDisplayEqualsFormatDisplay checks that FormatDisplay is FormatDisplay
-// under its new name over the cases FormatDisplay already covers.
-func TestFormatDisplayEqualsFormatDisplay(t *testing.T) {
-	alias24 := strings.Repeat("a", 24)
-	cases := []struct {
-		name, ref, alias string
-		needRef          bool
-	}{
-		{"api-worker", "1a2b3c", "hostB", false},
-		{"api-worker", "1a2b3c", "hostB", true},
-		{"a<b", "1a2b3c", "hostB", false},
-		{strings.Repeat("x", 70), "abcdef012345", alias24, false},
-		{strings.Repeat("\U0001F600", 70), "abcdef012345", alias24, false},
-		{strings.Repeat("\U0001F600", 50), "abcdef", "h", false},
-	}
-	for _, c := range cases {
-		want := FormatDisplay(c.name, c.ref, c.alias, c.needRef)
-		got := FormatDisplay(c.name, c.ref, c.alias, c.needRef)
-		if got != want {
-			t.Errorf("FormatDisplay(%q, %q, %q, %v) = %q, want FormatDisplay's %q", c.name, c.ref, c.alias, c.needRef, got, want)
-		}
 	}
 }
 
@@ -616,9 +592,9 @@ func TestFormatSenderLimits(t *testing.T) {
 			if !strings.HasSuffix(out, "]@"+c.alias+"#"+prefix) {
 				t.Errorf("sender field %q does not end with the full ref, alias %q and prefix %q", out, c.alias, prefix)
 			}
-			parsed, err := ParseAgentAddress(out)
+			parsed, err := ParseAddress(out)
 			if err != nil {
-				t.Fatalf("ParseAgentAddress(%q) error = %v", out, err)
+				t.Fatalf("ParseAddress(%q) error = %v", out, err)
 			}
 			if parsed.Ref != ref || parsed.Alias != c.alias || !parsed.Broker.Fingerprint || parsed.Broker.Text != prefix {
 				t.Errorf("parsed %+v, want ref %q, alias %q, fingerprint prefix %q", parsed, ref, c.alias, prefix)
@@ -699,14 +675,29 @@ func TestParseAddressRoundTrip(t *testing.T) {
 		{"@h", "", "", "", false},
 		{"a@", "", "", "", false},
 		{"a@bad alias", "", "", "", false},
-		{"a@" + strings.Repeat("a", 25), "", "", "", false},
+		{"a@" + strings.Repeat("a", 25), "a", "", strings.Repeat("a", 25), true},
 		{"no-at-sign", "", "", "", false},
 	}
 	for _, c := range cases {
-		name, ref, alias, ok := ParseAddress(c.addr)
+		name, ref, alias, ok := splitAddress(c.addr)
 		if ok != c.ok || name != c.name || ref != c.ref || alias != c.alias {
 			t.Errorf("ParseAddress(%q) = (%q, %q, %q, %v), want (%q, %q, %q, %v)",
 				c.addr, name, ref, alias, ok, c.name, c.ref, c.alias, c.ok)
 		}
 	}
+}
+
+// splitAddress is the test-side form of the old four-value ParseAddress: it
+// reports the parts and whether the text parsed. A display or unique address
+// has no Alias field, so the Broker text stands in for it.
+func splitAddress(s string) (name, ref, alias string, ok bool) {
+	a, err := ParseAddress(s)
+	if err != nil {
+		return "", "", "", false
+	}
+	alias = a.Alias
+	if alias == "" {
+		alias = a.Broker.Text
+	}
+	return a.Name, a.Ref, alias, true
 }

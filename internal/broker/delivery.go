@@ -82,8 +82,6 @@ type peerTable interface {
 	// Alias returns the alias p reports for itself, or its rendered fingerprint
 	// prefix when empty; ok is false when p is not a committed peer.
 	Alias(p peerID) (string, bool)
-	// ResolveAlias resolves an alias among committed peers only.
-	ResolveAlias(alias string) (peerID, bool)
 	Role(p peerID) pairing.Role
 }
 
@@ -156,6 +154,14 @@ type delivery struct {
 // newDelivery builds a delivery around deps; the send path is attached later by
 // the assembly.
 func newDelivery(deps deliveryDeps) *delivery {
+	if deps.Brokers == nil {
+		// The component normally attaches the Broker after this call. A peer
+		// table that also answers Broker lookups, as the test fakes do, stands
+		// in until then.
+		if bl, ok := deps.Peers.(brokerLookup); ok {
+			deps.Brokers = bl
+		}
+	}
 	clock := deps.Clock
 	if clock == nil {
 		clock = time.Now
