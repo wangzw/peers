@@ -12,6 +12,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing/pairingpb"
+	"github.com/wangzw/peers/internal/relayaddr"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -23,16 +24,19 @@ const (
 	proofLength     = sha256.Size
 )
 
-// Connect pairs with the Broker at address using key and commits the peer. The
-// handshake has a ten-second deadline that starts after the dial and ends in a
-// *PairingError with ReasonTimeout. shownHost is the display-only host name from
-// the "host(addr:port)" form. It returns ErrNotOpen, ErrInvalidAddress,
-// ErrPeerUnreachable, ErrProtocol, ErrStore, link's ErrClosed, the ctx error or a
-// *PairingError, and leaves the connection to link on success. At a checked
-// address the transport checks inside the TLS handshake that the endpoint
-// presents the fingerprint of a card held for it; a mismatch there is a
-// *PairingError with ReasonCardMismatch. An *EndpointMismatchError from a relay
-// address is returned unchanged.
+// Connect pairs with the Broker at address using key and commits the peer.
+// address is a direct address, a relay address, or either inside the
+// "host(name)" form. The handshake has a ten-second deadline that starts after
+// the dial and ends in a *PairingError with ReasonTimeout. shownHost is the
+// display-only host name from the "host(name)" form. It returns ErrNotOpen,
+// ErrInvalidAddress, ErrPeerUnreachable, ErrProtocol, ErrStore, link's ErrClosed,
+// the ctx error or a *PairingError, and leaves the connection to link on success.
+// At a checked address the transport checks inside the TLS handshake that the
+// endpoint presents the fingerprint of a card held for it; a mismatch there is a
+// *PairingError with ReasonCardMismatch. A failed dial returns an error that
+// matches ErrPeerUnreachable and wraps the dial error, so errors.As reaches the
+// error the transport reported. An *EndpointMismatchError from a relay address
+// is returned unchanged.
 func (p *Pairing) Connect(ctx context.Context, address, key string) (Peer, string, error) {
 	if !p.handshakeReady() {
 		return Peer{}, "", ErrNotOpen
@@ -41,8 +45,10 @@ func (p *Pairing) Connect(ctx context.Context, address, key string) (Peer, strin
 	if err != nil {
 		return Peer{}, "", err
 	}
-	if host, _, splitErr := net.SplitHostPort(dialAddr); splitErr == nil && nonCanonicalNumericHost(host) {
-		return Peer{}, "", ErrInvalidAddress
+	if !isRelayAddress(dialAddr) {
+		if host, _, splitErr := net.SplitHostPort(dialAddr); splitErr == nil && nonCanonicalNumericHost(host) {
+			return Peer{}, "", ErrInvalidAddress
+		}
 	}
 	// The cards held for a globally unique address are the expectation the
 	// endpoint must meet; the lookup happens before the dial and is skipped for
@@ -83,7 +89,7 @@ func (p *Pairing) Connect(ctx context.Context, address, key string) (Peer, strin
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return Peer{}, "", ctxErr
 			}
-			return Peer{}, "", ErrPeerUnreachable
+			return Peer{}, "", fmt.Errorf("%w: %w", ErrPeerUnreachable, err)
 		case errors.As(err, &mismatch):
 			// The transport checks the expectation inside the TLS handshake. A
 			// direct mismatch is the card check, reported exactly as before; a
@@ -634,11 +640,22 @@ func parseConnectAddress(address string) (dialAddr, shownHost string, err error)
 			return "", "", ErrInvalidAddress
 		}
 	}
+	if isRelayAddress(dialAddr) {
+		relay, id, parseErr := relayaddr.Parse(dialAddr)
+		if parseErr != nil {
+			return "", "", ErrInvalidAddress
+		}
+		return relayaddr.Format(relay, id), shownHost, nil
+	}
 	host, port, splitErr := net.SplitHostPort(dialAddr)
 	if splitErr != nil || host == "" || !validDialPort(port) || !config.ValidDialHost(host) {
 		return "", "", ErrInvalidAddress
 	}
 	return dialAddr, shownHost, nil
+}
+
+func isRelayAddress(address string) bool {
+	return len(address) >= len(relayaddr.Scheme) && strings.EqualFold(address[:len(relayaddr.Scheme)], relayaddr.Scheme)
 }
 
 func (p *Pairing) alias() (string, error) {

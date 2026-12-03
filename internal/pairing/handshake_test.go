@@ -322,6 +322,7 @@ type hsTransport struct {
 	beforeRun func()
 	afterRun  func(ctx context.Context, raw PairConn) error
 	dials     int
+	address   string
 	expect    []Fingerprint
 	drops     []Fingerprint
 }
@@ -329,6 +330,7 @@ type hsTransport struct {
 func (t *hsTransport) PairDial(ctx context.Context, address string, expect []Fingerprint, run func(PairConn) error) error {
 	t.mu.Lock()
 	t.dials++
+	t.address = address
 	t.expect = append([]Fingerprint(nil), expect...)
 	dialErr := t.dialErr
 	pairErr := t.pairErr
@@ -846,13 +848,15 @@ func TestConnectDialErrorMapping(t *testing.T) {
 	p := hsNewPairing(t, s, tr, clk)
 	ctx := context.Background()
 
+	dialCause := errors.New("refused")
 	cases := []struct {
-		name string
-		dial error
-		want error
-		time bool
+		name    string
+		dial    error
+		want    error
+		wrapped error
+		time    bool
 	}{
-		{name: "dial failed", dial: fmt.Errorf("%w: refused", ErrDialFailed), want: ErrPeerUnreachable},
+		{name: "dial failed", dial: fmt.Errorf("%w: %w", ErrDialFailed, dialCause), want: ErrPeerUnreachable, wrapped: dialCause},
 		{name: "deadline", dial: context.DeadlineExceeded, time: true},
 		{name: "store", dial: fmt.Errorf("%w: disk", ErrStore), want: ErrStore},
 		{name: "canceled", dial: context.Canceled, want: context.Canceled},
@@ -870,6 +874,9 @@ func TestConnectDialErrorMapping(t *testing.T) {
 			}
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			if tc.wrapped != nil && !errors.Is(err, tc.wrapped) {
+				t.Fatalf("error = %v, want the dial error %v reachable", err, tc.wrapped)
 			}
 		})
 	}

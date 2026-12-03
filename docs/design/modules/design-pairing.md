@@ -386,7 +386,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Creating a pairing key while not listening and holding a relay registration, and showing relay addresses | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`), `internal/pairing/relayreg.go` (`SetRelayRegistered`, `relayRegistered`) |
 | Enabling, replacing and disabling the pre-provisioned static key | Implemented | `internal/pairing/pairkey.go` (`lookupAtRequest`, `verifyAtConfirm`) |
 | Pairing handshake | Implemented | `internal/pairing/handshake.go` (`Connect`, `Accept`, `rejectReasonFromPB`) |
-| Pairing with a relay address and returning the relay's failure reasons | Not implemented | — |
+| Pairing with a relay address and returning the relay's failure reasons | Implemented | `internal/pairing/handshake.go` (`Connect`, `parseConnectAddress`, `dialerEntry`), `internal/relayaddr/relayaddr.go` (`Parse`, `Format`) |
 | Card check inside the TLS handshake | Implemented | `internal/pairing/handshake.go` (`Connect`, `heldCards`, `cardFingerprints`, `cardMismatchError`), `internal/pairing/scope.go` (`checkedPairingAddress`), `internal/link/pairdial.go` (`PairDial`) |
 | Limiting pairing attempts | Implemented | `internal/pairing/pairkey.go` (`attemptWindow`, `lookupAtRequest`, `undoAttempt`) |
 | Counting the connections through one relay as one source | Not implemented | — |
