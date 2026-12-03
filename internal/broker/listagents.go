@@ -12,8 +12,9 @@ import (
 
 type listAgentEntry struct {
 	entry *localpb.AgentEntry
-	alias string
-	name  string
+	// broker is the fingerprint of the Broker that hosts the agent.
+	broker peerID
+	name   string
 }
 
 // ListAgents answers a list_agents request with the caller's own address and
@@ -41,6 +42,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED,
 			"agent %q is not registered for this account", req.GetAgentId()))
 	}
+	selfFP, _ := b.selfFingerprint()
 
 	items := make([]listAgentEntry, 0, len(vis))
 	for _, v := range vis {
@@ -55,28 +57,30 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 			}
 			items = append(items, listAgentEntry{
 				entry: &localpb.AgentEntry{
-					Address:      b.addressOf(ag),
-					SharedTopics: append([]string(nil), v.Shared...),
-					Status:       statusToProto(ag.status),
-					PreviousName: ag.prevName,
-					Account:      callerAccount(ag.caller),
+					Address:       b.addressOf(ag),
+					UniqueAddress: b.uniqueAddressOf(ag),
+					SharedTopics:  append([]string(nil), v.Shared...),
+					Status:        statusToProto(ag.status),
+					PreviousName:  ag.prevName,
+					Account:       callerAccount(ag.caller),
 				},
-				alias: b.localAlias(),
-				name:  ag.name,
+				broker: selfFP,
+				name:   ag.name,
 			})
 			continue
 		}
 
-		// A remote agent is listed only when its peer's alias is known.
-		if b.deps.Peers == nil {
+		// A remote agent is listed only when its peer's self-reported alias is
+		// known.
+		if b.deps.Pairing == nil {
 			continue
 		}
-		alias, ok := b.deps.Peers.EffectiveAlias(v.Peer)
+		alias, ok := b.deps.Pairing.Alias(v.Peer)
 		if !ok {
 			continue
 		}
-		// The ref comes from the peer, so it is untrusted: FormatDisplay panics
-		// on a malformed one, so skip the entry and warn.
+		// The ref comes from the peer, so it is untrusted: FormatDisplay and
+		// FormatUnique panic on a malformed one, so skip the entry and warn.
 		if !validRef(v.Member.Ref) {
 			b.log.Warn(EvRemoteMemberInvalid, "peer", fmt.Sprintf("%x", v.Peer))
 			continue
@@ -93,15 +97,39 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 		needRef := v.Member.RefRequired || plainDuplicates > 1
 		items = append(items, listAgentEntry{
 			entry: &localpb.AgentEntry{
-				Address:      FormatDisplay(v.Member.Name, v.Member.Ref, alias, needRef),
-				SharedTopics: append([]string(nil), v.Shared...),
-				Status:       statusToProto(v.Member.Status),
-				PreviousName: v.Member.PrevName,
-				Account:      v.Member.Account,
+				Address:       FormatDisplay(v.Member.Name, v.Member.Ref, alias, needRef),
+				UniqueAddress: FormatUnique(v.Member.Name, v.Member.Ref, [32]byte(v.Peer)),
+				SharedTopics:  append([]string(nil), v.Shared...),
+				Status:        statusToProto(v.Member.Status),
+				PreviousName:  v.Member.PrevName,
+				Account:       v.Member.Account,
 			},
-			alias: alias,
-			name:  envelope.NormalizeName(v.Member.Name),
+			broker: v.Peer,
+			name:   envelope.NormalizeName(v.Member.Name),
 		})
+	}
+
+	// The Broker filter is a Broker reference read as an alias or a lowercase
+	// fingerprint prefix; a prefix shared by several Brokers is ambiguous, while
+	// an alias several peers share lists all of them.
+	var allowed map[peerID]bool
+	filterBroker := req.GetBroker() != ""
+	if filterBroker {
+		matches := b.matchBrokers(BrokerRef{Text: req.GetBroker()})
+		prefixMatches := 0
+		for _, m := range matches {
+			if m.ByPrefix {
+				prefixMatches++
+			}
+		}
+		if prefixMatches >= 2 {
+			return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
+				"%q matches several Brokers: %s", req.GetBroker(), brokerLabels(matches)))
+		}
+		allowed = make(map[peerID]bool, len(matches))
+		for _, m := range matches {
+			allowed[m.Fingerprint] = true
+		}
 	}
 
 	// The name filter compares normalized names; a field that normalizes to the
@@ -117,7 +145,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 		if topic := req.GetTopic(); topic != "" && !slices.Contains(it.entry.SharedTopics, topic) {
 			continue
 		}
-		if brokerAlias := req.GetBroker(); brokerAlias != "" && it.alias != brokerAlias {
+		if filterBroker && !allowed[it.broker] {
 			continue
 		}
 		if nameFilter && it.name != filterName {
@@ -128,7 +156,8 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 	sort.Slice(agents, func(i, j int) bool { return agents[i].Address < agents[j].Address })
 
 	return &localpb.ListAgentsResponse{
-		SelfAddress: b.addressOf(selfAgent),
-		Agents:      agents,
+		SelfAddress:       b.addressOf(selfAgent),
+		SelfUniqueAddress: b.uniqueAddressOf(selfAgent),
+		Agents:            agents,
 	}, nil
 }

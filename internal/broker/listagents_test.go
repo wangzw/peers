@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/pairing"
 )
 
 func listCall(t *testing.T, client localpb.LocalClient, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
@@ -137,12 +138,12 @@ func TestListAgentsLocalDuplicateNamesGetRefs(t *testing.T) {
 // alias is unknown.
 func TestListAgentsRemote(t *testing.T) {
 	t.Run("alias and shared topics", func(t *testing.T) {
-		tb := newTestBroker(t)
+		var fp [32]byte
+		fp[0] = 0xb1
+		tb := newTestBroker(t, withPairingAlias(fp, "hostB"))
 		self := registerAgentAs(t, tb, nil, "caller").id
 		joinListTopics(t, tb, self, "t1")
 
-		var fp [32]byte
-		fp[0] = 0xb1
 		tb.topics.SetRemote(fp,
 			[]Member{{Name: "api-worker", Ref: "abcdef", Status: "idle"}},
 			map[string][]string{"api-worker": {"t1"}})
@@ -162,12 +163,12 @@ func TestListAgentsRemote(t *testing.T) {
 	})
 
 	t.Run("duplicate names carry refs", func(t *testing.T) {
-		tb := newTestBroker(t)
+		var fp [32]byte
+		fp[0] = 0xb2
+		tb := newTestBroker(t, withPairingAlias(fp, "hostB"))
 		self := registerAgentAs(t, tb, nil, "caller").id
 		joinListTopics(t, tb, self, "t1")
 
-		var fp [32]byte
-		fp[0] = 0xb2
 		tb.topics.SetRemote(fp, []Member{
 			{Name: "dup", Ref: "aaaaaa", Status: "busy"},
 			{Name: "dup", Ref: "bbbbbb"},
@@ -188,12 +189,12 @@ func TestListAgentsRemote(t *testing.T) {
 	})
 
 	t.Run("ref-required collider leaves the owner ref-free", func(t *testing.T) {
-		tb := newTestBroker(t)
+		var fp [32]byte
+		fp[0] = 0xb5
+		tb := newTestBroker(t, withPairingAlias(fp, "hostB"))
 		self := registerAgentAs(t, tb, nil, "caller").id
 		joinListTopics(t, tb, self, "t1")
 
-		var fp [32]byte
-		fp[0] = 0xb5
 		tb.topics.SetRemote(fp, []Member{
 			{Name: "dup", Ref: "aaaaaa"},
 			{Name: "dup", Ref: "bbbbbb", RefRequired: true},
@@ -228,7 +229,9 @@ func TestListAgentsRemote(t *testing.T) {
 // TestListAgentsEntriesCarryAccount checks that every entry names the account
 // that registered the agent, local or remote.
 func TestListAgentsEntriesCarryAccount(t *testing.T) {
-	tb := newTestBroker(t)
+	var fp [32]byte
+	fp[0] = 0xc1
+	tb := newTestBroker(t, withPairingAlias(fp, "hostB"))
 	b := tb.b
 
 	caller := testAgentID("cccccc1")
@@ -251,13 +254,10 @@ func TestListAgentsEntriesCarryAccount(t *testing.T) {
 		joinListTopics(t, tb, id, "t1")
 	}
 
-	var fp [32]byte
-	fp[0] = 0xc1
 	tb.topics.SetRemote(fp,
 		[]Member{{Name: "remote-worker", Ref: "abcdef", Account: "peeracct"}},
 		map[string][]string{"remote-worker": {"t1"}})
 	tb.peers.aliases[fp] = "hostB"
-
 	resp, err := b.ListAgents(accessCallerContext(1003, "acct1003"), &localpb.ListAgentsRequest{AgentId: string(caller)})
 	if err != nil {
 		t.Fatalf("ListAgents: %v", err)
@@ -301,12 +301,12 @@ func TestListAgentsEntriesCarryAccount(t *testing.T) {
 // TestListAgentsSkipsRemoteMemberWithInvalidRef checks that a remote member with
 // an invalid ref is skipped with a warning that does not carry the member's name.
 func TestListAgentsSkipsRemoteMemberWithInvalidRef(t *testing.T) {
-	tb := newTestBroker(t)
+	var fp [32]byte
+	fp[0] = 0xb4
+	tb := newTestBroker(t, withPairingAlias(fp, "hostB"))
 	self := registerAgentAs(t, tb, nil, "caller").id
 	joinListTopics(t, tb, self, "t1")
 
-	var fp [32]byte
-	fp[0] = 0xb4
 	tb.topics.SetRemote(fp, []Member{
 		{Name: "x", Ref: ""},
 		{Name: "good", Ref: "abcdef", Status: "idle"},
@@ -415,7 +415,7 @@ func TestListAgentsPrevName(t *testing.T) {
 // TestListAgentsFilters checks the topic, broker and normalized name filters,
 // alone and combined.
 func TestListAgentsFilters(t *testing.T) {
-	tb := newTestBroker(t)
+	tb := newTestBroker(t, withSelfPairing())
 	self := registerAgentAs(t, tb, nil, "caller").id
 	api := registerAgentAs(t, tb, nil, "api-worker").id
 	other := registerAgentAs(t, tb, nil, "other").id
@@ -591,5 +591,23 @@ func TestListAgentsIncludesAdapterAgents(t *testing.T) {
 	}
 	if !slices.Contains(entry.GetSharedTopics(), "t1") {
 		t.Errorf("shared_topics = %v, want t1", entry.GetSharedTopics())
+	}
+}
+
+// withPairingAlias gives the test Broker a committed peer that reports alias,
+// so remote entries have a hosting alias and fingerprint.
+func withPairingAlias(peerFP [32]byte, alias string) func(*Deps) {
+	return func(d *Deps) {
+		d.Pairing = &fingerprintPairing{
+			fakePairing: &fakePairing{peers: []pairing.Peer{{Fingerprint: pairing.Fingerprint(peerFP), Alias: alias}}},
+			fingerprint: fp(0x01),
+		}
+	}
+}
+
+// withSelfPairing gives the test Broker its own fingerprint and no peers.
+func withSelfPairing() func(*Deps) {
+	return func(d *Deps) {
+		d.Pairing = &fingerprintPairing{fakePairing: &fakePairing{}, fingerprint: fp(0x01)}
 	}
 }

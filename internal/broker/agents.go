@@ -27,7 +27,10 @@ type agent struct {
 	prevNameAt  time.Time
 	prevTimer   Timer
 	lastAddress string
-	public      map[string]string
+	// lastUniqueAddress tracks the unique address announced last, so a change
+	// of either address sends agent_changed.
+	lastUniqueAddress string
+	public            map[string]string
 	// regs holds an agent's open registrations in attachment order.
 	regs []*adapterReg
 
@@ -178,9 +181,19 @@ func (b *Broker) localAlias() string {
 	return v.String
 }
 
-// addressOf renders a's address. Callers must hold Broker.mu.
+// addressOf renders a's display address. Callers must hold Broker.mu.
 func (b *Broker) addressOf(a *agent) string {
 	return b.formatDisplayLocked(a, b.nameNeedsRefLocked(a))
+}
+
+// uniqueAddressOf renders a's unique address under this Broker's fingerprint.
+// Callers must hold Broker.mu.
+func (b *Broker) uniqueAddressOf(a *agent) string {
+	var fp [32]byte
+	if id, ok := b.selfFingerprint(); ok {
+		fp = [32]byte(id)
+	}
+	return FormatUnique(a.name, a.ref, fp)
 }
 
 // formatDisplayLocked renders a's address with the needRef decision already
@@ -262,16 +275,18 @@ func (b *Broker) recomputeRefsLocked() {
 			a.ref = ref
 			a.introduced = true
 			a.lastAddress = b.formatDisplayLocked(a, needRef)
+			a.lastUniqueAddress = b.uniqueAddressOf(a)
 			b.deps.Topics.AgentChanged(id, member)
 			continue
 		}
 		refChanged := a.ref != ref
 		a.ref = ref
 		address := b.formatDisplayLocked(a, needRef)
+		unique := b.uniqueAddressOf(a)
 		if refChanged || mandatoryChanged {
 			b.deps.Topics.AgentChanged(id, member)
 		}
-		if refChanged || mandatoryChanged || address != a.lastAddress {
+		if refChanged || mandatoryChanged || address != a.lastAddress || unique != a.lastUniqueAddress {
 			b.pushAgentChangedLocked(a)
 		}
 	}

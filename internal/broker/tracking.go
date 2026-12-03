@@ -74,12 +74,15 @@ func (b *Broker) expirePrevName(a *agent, at time.Time) {
 // a and records the pushed address. Callers must hold Broker.mu.
 func (b *Broker) pushAgentChangedLocked(a *agent) {
 	address := b.addressOf(a)
+	unique := b.uniqueAddressOf(a)
 	a.lastAddress = address
+	a.lastUniqueAddress = unique
 	changed := &localpb.AgentChangedEvent{
-		AgentId:      string(a.id),
-		AgentAddress: address,
-		Status:       statusToProto(a.status),
-		PreviousName: a.prevName,
+		AgentId:            string(a.id),
+		AgentAddress:       address,
+		AgentUniqueAddress: unique,
+		Status:             statusToProto(a.status),
+		PreviousName:       a.prevName,
 	}
 	down := &localpb.AgentDown{
 		Event: &localpb.AgentDown_AgentChanged{AgentChanged: changed},
