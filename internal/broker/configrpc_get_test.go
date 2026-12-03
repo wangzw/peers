@@ -94,6 +94,27 @@ func TestGetConfigUnknownKey(t *testing.T) {
 	}
 }
 
+// TestGetConfigUnknownRelay checks that a relay key under a name with no entry
+// is invalid-argument with the configuration package's own message.
+func TestGetConfigUnknownRelay(t *testing.T) {
+	tb := newTestBroker(t)
+	relayErr := relayUnknownError{}
+	tb.cfg.getErrs["relays.home.address"] = relayErr
+
+	_, err := tb.b.GetConfig(context.Background(), &localpb.GetConfigRequest{Key: "relays.home.address"})
+	detail := errorDetailOf(t, err)
+	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Errorf("code = %v, want INVALID_ARGUMENT", detail.GetCode())
+	}
+	msg := detail.GetMessage()
+	if msg != relayErr.Error() {
+		t.Errorf("message = %q, want %q", msg, relayErr.Error())
+	}
+	if strings.Contains(msg, "unknown configuration key") {
+		t.Errorf("message %q reports the key as unknown", msg)
+	}
+}
+
 // TestGetConfigOneKey checks that a non-empty key returns exactly that entry.
 func TestGetConfigOneKey(t *testing.T) {
 	tb := newTestBroker(t)

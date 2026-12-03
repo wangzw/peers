@@ -88,6 +88,35 @@ func TestSetConfigSecretRejectedBeforeParse(t *testing.T) {
 	}
 }
 
+// TestSetConfigRelayAPIKeyRejected checks that a relay API key is refused before
+// parsing with the same file-only refusal a static key gets.
+func TestSetConfigRelayAPIKeyRejected(t *testing.T) {
+	tb := newTestBroker(t)
+	const key = "relays.home.api_key"
+	tb.cfg.secretKeys[key] = true
+	tb.cfg.values[key] = config.Value{Kind: config.KindSecret, String: "K1"}
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+
+	_, err := tb.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: key, Value: "K2"})
+	detail := errorDetailOf(t, err)
+	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Errorf("code = %v, want INVALID_ARGUMENT", detail.GetCode())
+	}
+	msg := detail.GetMessage()
+	if !strings.Contains(msg, "can only be set in the configuration file") {
+		t.Errorf("message %q does not say where the key may be set", msg)
+	}
+	if !strings.Contains(msg, "/fake/config.yaml") {
+		t.Errorf("message %q does not name the configuration file", msg)
+	}
+	if tb.cfg.parseCalls != 0 {
+		t.Errorf("ParseValue calls = %d, want 0", tb.cfg.parseCalls)
+	}
+	if len(tb.cfg.setCalls) != 0 {
+		t.Errorf("Set calls = %d, want 0", len(tb.cfg.setCalls))
+	}
+}
+
 // TestSetConfigParseError checks that an unparsable value is invalid-argument
 // and never reaches Set.
 func TestSetConfigParseError(t *testing.T) {
@@ -288,6 +317,38 @@ func TestSetConfigUnknownKey(t *testing.T) {
 			t.Errorf("Set calls = %d, want 0", len(tb.cfg.setCalls))
 		}
 	})
+}
+
+// TestSetConfigUnknownRelay checks that a relay key under a name with no entry
+// is invalid-argument with the configuration package's own message and reaches
+// neither ParseValue nor Set.
+func TestSetConfigUnknownRelay(t *testing.T) {
+	tb := newTestBroker(t)
+	relayErr := relayUnknownError{}
+	tb.cfg.getErrs["relays.home.register"] = relayErr
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+
+	_, err := tb.b.SetConfig(ctx, &localpb.SetConfigRequest{
+		Key:   "relays.home.register",
+		Value: "true",
+	})
+	detail := errorDetailOf(t, err)
+	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Errorf("code = %v, want INVALID_ARGUMENT", detail.GetCode())
+	}
+	msg := detail.GetMessage()
+	if msg != relayErr.Error() {
+		t.Errorf("message = %q, want %q", msg, relayErr.Error())
+	}
+	if strings.Contains(msg, "unknown configuration key") {
+		t.Errorf("message %q reports the key as unknown", msg)
+	}
+	if tb.cfg.parseCalls != 0 {
+		t.Errorf("ParseValue calls = %d, want 0", tb.cfg.parseCalls)
+	}
+	if len(tb.cfg.setCalls) != 0 {
+		t.Errorf("Set calls = %d, want 0", len(tb.cfg.setCalls))
+	}
 }
 
 // TestSetConfigLowPortDenied checks that the privileged-port rule is reported

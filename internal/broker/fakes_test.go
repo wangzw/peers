@@ -142,6 +142,16 @@ type setCall struct {
 	Value config.Value
 }
 
+// relayUnknownError carries the configuration package's unknown-relay message
+// for the entry "home" and matches config.ErrUnknownRelay.
+type relayUnknownError struct{}
+
+func (relayUnknownError) Error() string {
+	return `relay entry "home" does not exist; relay entries are added and removed in the configuration file /fake/config.yaml, where their API key is set`
+}
+
+func (relayUnknownError) Unwrap() error { return config.ErrUnknownRelay }
+
 // fakeConfig implements ConfigSource without touching the process-wide config
 // singleton.
 type fakeConfig struct {
@@ -152,6 +162,7 @@ type fakeConfig struct {
 	lockCandidates  []string
 
 	values         map[string]config.Value
+	getErrs        map[string]error
 	secretKeys     map[string]bool
 	validators     map[string][]func(old, new config.Value) error
 	subscribers    map[string][]func(old, new config.Value)
@@ -182,6 +193,7 @@ func newFakeConfig(runtimeDir string) *fakeConfig {
 		runtime:     runtimeDir,
 		lockPath:    runtimeDir + "/broker.lock",
 		values:      make(map[string]config.Value),
+		getErrs:     make(map[string]error),
 		secretKeys:  make(map[string]bool),
 		validators:  make(map[string][]func(old, new config.Value) error),
 		subscribers: make(map[string][]func(old, new config.Value)),
@@ -262,6 +274,9 @@ func (f *fakeConfig) Paths() config.PathSet {
 func (f *fakeConfig) Get(key string) (config.Value, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err, ok := f.getErrs[key]; ok {
+		return config.Value{}, err
+	}
 	if f.secretKeys[key] {
 		return config.Value{Kind: config.KindSecret, SecretIsSet: f.values[key].String != ""}, nil
 	}

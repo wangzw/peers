@@ -228,6 +228,8 @@ func configReason(err error) string {
 		return "the configuration has an invalid combination of values"
 	case errors.Is(err, config.ErrTooManyAddresses):
 		return "the configuration has too many advertised addresses"
+	case errors.Is(err, config.ErrTooManyRelayAddresses):
+		return "the configuration sets more than 4 relay entries to register"
 	case strings.Contains(err.Error(), "parse error"):
 		return "the configuration file cannot be parsed"
 	default:

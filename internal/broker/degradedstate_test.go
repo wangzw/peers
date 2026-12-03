@@ -134,6 +134,11 @@ func TestDegradedConfigReasonNamesKeyOnly(t *testing.T) {
 			err:  errors.Join(ErrInvalidConfig, config.ErrInvalidCombination, errors.New("config: invalid listen/advertise combination")),
 			want: "the configuration has an invalid combination of values",
 		},
+		{
+			name: "too many relay entries",
+			err:  errors.Join(ErrInvalidConfig, config.ErrTooManyRelayAddresses, errors.New("config: too many relay entries set to register")),
+			want: "the configuration sets more than 4 relay entries to register",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
