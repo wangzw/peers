@@ -37,7 +37,7 @@ Open two sessions in the same project directory and enable the `peers` tools in 
 
 In one session, say “List the agents.” (the model calls `list_agents`). The result gives your own address and the other session as `name@alias`, for example `frontend@workstation.alice`; on a system Broker the address is `frontend@workstation`. Then say “Send hello to `<name>`.” with the other session's Claude Code session name, such as `frontend`: the other session also appears in Claude Code's built-in session list, so `peers` directs the model to send the message with Claude Code's built-in session tools rather than `send_message`. Given its full agent address instead, `peers` directs the model to `send_message`; both reach the session.
 
-A message that arrives through `peers` carries the sender's agent address, and the receiving session replies to it with `send_message`, to that address verbatim. An idle receiving session starts working on a message without user input.
+A message that arrives through `peers` carries the sender's agent address in the envelope's `from-name` attribute, with no `from` attribute, and the receiving session replies to it with `send_message`, to that address verbatim. An idle receiving session starts working on a message without user input.
 
 ## Send a message between two hosts
 

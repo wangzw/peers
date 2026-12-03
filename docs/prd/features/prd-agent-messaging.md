@@ -446,7 +446,7 @@ When this session starts a conversation with an agent that Claude Code's built-i
 
 A reply to a message whose sender is an agent address MUST go through this system's send tool, to that address verbatim, even when a session with the same name appears in Claude Code's built-in session list.
 
-- **Acceptance**: The instructions state that a reply to a message whose sender contains `@` goes through this system's send tool to the sender's address verbatim, even when a session with the same name appears in Claude Code's built-in session list.
+- **Acceptance**: The instructions state that a reply to a message whose sender contains `@` goes through this system's send tool to the sender's address verbatim, even when a session with the same name appears in Claude Code's built-in session list, and that the address is the message's `from-name` attribute and a message without a `from` attribute is answered that way.
 - **Status**: Implemented
 - **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 

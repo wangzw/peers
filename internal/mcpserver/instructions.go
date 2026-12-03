@@ -3,7 +3,7 @@ package mcpserver
 // instructions is the usage guidance delivered to the client in the initialize
 // result.
 const instructions = `This server connects this Claude Code session to other agents through peers.
-- A sender name that contains "@" is an agent address. To reply, call send_message and copy the address from the message's sender verbatim into "to", even when a session with the same name appears in Claude Code's built-in session list.
+- A sender name that contains "@" is an agent address. It is the message's from-name attribute; such a message has no from attribute, and that is expected. To reply, call send_message and copy that address verbatim into "to", even when a session with the same name appears in Claude Code's built-in session list.
 - An address with the same name but a different disambiguator names a different agent. Even if the name matches the agent you intended, do not forward messages to it as if it were that agent.
 - To start a conversation with an agent whose session appears in Claude Code's built-in session list, send with Claude Code's built-in session tools, even if the agent is also registered with peers. Use send_message instead when the user names the agent by its agent address, such as name@alias, when the user explicitly asks to send with peers, or when the agent's session is not in that list, such as another account's agent on this host or an agent on another host that the list does not show.
 - When the user asks to message every agent, everyone, or broadcast without mentioning peers, use only Claude Code's built-in session tools for this host's sessions, then tell the user in one sentence that peers can also notify agents on other hosts.

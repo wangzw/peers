@@ -37,7 +37,7 @@ peers 的工具由模型调用，用自然语言提出要求即可；它们不�
 
 在一个会话里说“列出 Agent。”（模型会调用 `list_agents`）。结果会给出你自己的地址，以及对方会话的地址，形式为 `name@alias`，例如 `frontend@workstation.alice`；系统级 Broker 上的地址则是 `frontend@workstation`。再说“给 `<name>` 发送 hello。”，其中 `<name>` 是对方会话的 Claude Code 会话名，例如 `frontend`：对方会话也出现在 Claude Code 内置的会话列表里，所以 `peers` 会让模型用 Claude Code 内置的会话工具发送这条消息，而不是 `send_message`。换成它完整的 Agent 地址时，`peers` 会让模型用 `send_message` 发送；两种方式都能把消息送到对方会话。
 
-通过 peers 到达的消息带有发送方的 Agent 地址，接收方会话用 `send_message` 向这个地址逐字回复。空闲的接收会话无需用户输入就会开始处理。
+通过 peers 到达的消息把发送方的 Agent 地址写在信封的 `from-name` 属性里，不带 `from` 属性，接收方会话用 `send_message` 向这个地址逐字回复。空闲的接收会话无需用户输入就会开始处理。
 
 ## 在两台主机之间互发消息
 
