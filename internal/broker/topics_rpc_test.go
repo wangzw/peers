@@ -13,7 +13,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 func topicCallContext(t *testing.T) context.Context {
@@ -23,11 +22,10 @@ func topicCallContext(t *testing.T) context.Context {
 	return ctx
 }
 
-func registerTopicAgent(t *testing.T, tb *testBroker, name string) (string, *regStream) {
+func registerTopicAgent(t *testing.T, tb *testBroker, name string) (string, *testAdapter) {
 	t.Helper()
-	fake := fakesession.New(t, fakesession.Options{Name: name})
-	rs := startRegistration(t, tb, fake)
-	return rs.complete(eventTimeout).GetAgentId(), rs
+	a := registerAgentAs(t, tb, nil, name)
+	return string(a.id), a
 }
 
 func topicErrorDetail(t *testing.T, err error) (codes.Code, localpb.ErrorCode, string) {
