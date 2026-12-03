@@ -30,8 +30,9 @@ const brokerOfflineLine = "Broker: offline; messages from other hosts are refuse
 
 // WriteStatus writes resp as the status command's terminal output: the header
 // with the Broker's level and identity, the degraded and offline lines when they
-// apply, the agents table and the update hint when a newer release is known. A
-// Broker running diagnostics only gets the header and the degraded lines.
+// apply, the agents and relays tables and the update hint when a newer release
+// is known. A Broker running diagnostics only gets the header and the degraded
+// lines.
 func WriteStatus(w io.Writer, level localpb.ServiceLevel, resp *localpb.StatusResponse) error {
 	if err := writeStatusHeader(w, level, resp); err != nil {
 		return err
@@ -49,6 +50,13 @@ func WriteStatus(w io.Writer, level localpb.ServiceLevel, resp *localpb.StatusRe
 		return err
 	}
 	if err := writeAgents(w, resp); err != nil {
+		return err
+	}
+
+	if _, err := io.WriteString(w, "\n"); err != nil {
+		return err
+	}
+	if err := writeRelays(w, resp); err != nil {
 		return err
 	}
 
@@ -116,6 +124,30 @@ func writeAgents(w io.Writer, resp *localpb.StatusResponse) error {
 		})
 	}
 	header := []string{"ADDRESS", "ACCOUNT", "STATUS", "TOPICS", "PREVIOUS NAME"}
+	return writeTable(w, header, rows)
+}
+
+// writeRelays writes the relays section: the heading and its table, or
+// "Relays: none".
+func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
+	relays := resp.GetRelays()
+	if len(relays) == 0 {
+		_, err := io.WriteString(w, "Relays: none\n")
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "Relays (%d):\n", len(relays)); err != nil {
+		return err
+	}
+	rows := make([][]string, 0, len(relays))
+	for _, r := range relays {
+		rows = append(rows, []string{
+			cell(r.GetName()),
+			cell(r.GetAddress()),
+			cell(localpb.RelayStateName(r.GetState())),
+			cell(r.GetDetail()),
+		})
+	}
+	header := []string{"NAME", "ADDRESS", "STATE", "DETAIL"}
 	return writeTable(w, header, rows)
 }
 
@@ -280,7 +312,7 @@ func WritePairingKey(w io.Writer, level localpb.ServiceLevel, resp *localpb.Crea
 }
 
 // WriteBrokerList writes brokers as a table in the order given, one row per
-// Broker with its peer flag, status, direction, link, addresses and status
+// Broker with its peer flag, status, direction, link, path, addresses and status
 // detail; with no Brokers it writes "Brokers: none".
 func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo) error {
 	if len(brokers) == 0 {
@@ -301,12 +333,26 @@ func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo) error {
 			brokerStatusName(b.GetStatus()),
 			peerRoleName(b.GetRole()),
 			link,
+			brokerPath(b),
 			formatAddresses(b.GetAdvertisedAddresses()),
 			cell(b.GetStatusDetail()),
 		})
 	}
-	header := []string{"ALIAS", "FINGERPRINT", "PEER", "STATUS", "DIRECTION", "LINK", "ADDRESSES", "DETAIL"}
+	header := []string{"ALIAS", "FINGERPRINT", "PEER", "STATUS", "DIRECTION", "LINK", "PATH", "ADDRESSES", "DETAIL"}
 	return writeTable(w, header, rows)
+}
+
+// brokerPath renders the PATH cell: direct, the relay a peer link goes through,
+// or "-" when no link is established.
+func brokerPath(b *localpb.BrokerInfo) string {
+	switch b.GetLinkPath() {
+	case localpb.LinkPath_LINK_PATH_DIRECT:
+		return "direct"
+	case localpb.LinkPath_LINK_PATH_RELAYED:
+		return "relay " + cell(b.GetRelayAddress())
+	default:
+		return emptyCell
+	}
 }
 
 // WritePairingResult writes the line shown after a successful pairing:

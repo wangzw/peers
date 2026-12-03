@@ -148,7 +148,9 @@ const sampleStatusText = "" +
 	"Agents (2):\n" +
 	"  ADDRESS      ACCOUNT  STATUS  TOPICS                    PREVIOUS NAME\n" +
 	"  alice@hostA  wangzw   idle    project:alpha,topic:beta  -\n" +
-	"  bob@hostA    wangzw   busy    -                         bob-old\n"
+	"  bob@hostA    wangzw   busy    -                         bob-old\n" +
+	"\n" +
+	"Relays: none\n"
 
 // SampleStatusText is the terminal output the status command is expected to
 // print for SampleStatus.

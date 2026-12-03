@@ -3,6 +3,7 @@ package termcmd
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,8 @@ func TestWriteStatusLayout(t *testing.T) {
 				"  alice@h  wangzw   idle    t0,t1   -\n" +
 				"  bob@h    wangzw   busy    t2      -\n" +
 				"\n" +
+				"Relays: none\n" +
+				"\n" +
 				"Update: 0.7.1 available (running 0.7.0); run peers update\n",
 		},
 		{
@@ -87,6 +90,8 @@ func TestWriteStatusLayout(t *testing.T) {
 				"  addresses:    -\n" +
 				"\n" +
 				"Agents: none\n" +
+				"\n" +
+				"Relays: none\n" +
 				"\n" +
 				"Update: 0.7.1 available (running 0.7.0); run sudo peers update\n",
 		},
@@ -105,6 +110,8 @@ func TestWriteStatusLayout(t *testing.T) {
 				"\n" +
 				"Agents: none\n" +
 				"\n" +
+				"Relays: none\n" +
+				"\n" +
 				"Update: 0.7.1 available (running 0.7.0); run peers update\n",
 		},
 		{
@@ -122,6 +129,8 @@ func TestWriteStatusLayout(t *testing.T) {
 				"\n" +
 				"Agents: none\n" +
 				"\n" +
+				"Relays: none\n" +
+				"\n" +
 				"Update: 0.7.1 available (running 0.7.0); run peers update\n",
 		},
 		{
@@ -136,7 +145,9 @@ func TestWriteStatusLayout(t *testing.T) {
 				"  fingerprint:  -\n" +
 				"  addresses:    -\n" +
 				"\n" +
-				"Agents: none\n",
+				"Agents: none\n" +
+				"\n" +
+				"Relays: none\n",
 		},
 	}
 	for _, tc := range cases {
@@ -155,6 +166,81 @@ func TestWriteStatusLayout(t *testing.T) {
 	}
 }
 
+// TestWriteStatusRelays checks the relays table: its position between the agents
+// section and the update line, the four columns in reply order, the state
+// spellings and the empty detail.
+func TestWriteStatusRelays(t *testing.T) {
+	relays := []*localpb.RelayInfo{
+		{Name: "primary", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED},
+		{Name: "backup", Address: "relay2.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: "key rejected"},
+		{Name: "spare", Address: "relay3.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_OFF},
+	}
+	resp := &localpb.StatusResponse{
+		CurrentVersion:   "0.8.0",
+		AvailableVersion: "0.8.1",
+		Fingerprint:      bytes.Repeat([]byte{0xcd}, 32),
+		AdvertisedAddresses: []*localpb.AdvertisedAddress{
+			{Kind: "direct", Addr: "host-a:17443"},
+			{Kind: "relay", Addr: "relay://relay.example.net:17444/zz"},
+		},
+		Agents: []*localpb.AgentStatusEntry{{
+			Address: "alice@host-a",
+			Account: "wangzw",
+			Status:  localpb.AgentStatus_AGENT_STATUS_IDLE,
+		}},
+		Relays: relays,
+	}
+
+	var buf bytes.Buffer
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	out := buf.String()
+
+	if want := "  addresses:    direct host-a:17443, relay relay://relay.example.net:17444/zz\n"; !strings.Contains(out, want) {
+		t.Errorf("WriteStatus output = %q, want it to contain %q", out, want)
+	}
+
+	agentsAt := strings.Index(out, "Agents (1):")
+	relaysAt := strings.Index(out, "Relays (3):")
+	updateAt := strings.Index(out, "Update: ")
+	if agentsAt < 0 || relaysAt < 0 || updateAt < 0 {
+		t.Fatalf("WriteStatus output = %q, want the agents, relays and update sections", out)
+	}
+	if agentsAt >= relaysAt || relaysAt >= updateAt {
+		t.Errorf("section order: agents at %d, relays at %d, update at %d; want agents, relays, update", agentsAt, relaysAt, updateAt)
+	}
+	if !strings.Contains(out, "\n\nRelays (3):\n") {
+		t.Errorf("WriteStatus output = %q, want a blank line before the relays heading", out)
+	}
+
+	lines := strings.Split(out, "\n")
+	headerLine := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "  NAME") {
+			headerLine = i
+			break
+		}
+	}
+	if headerLine < 0 {
+		t.Fatalf("WriteStatus output = %q, want the relays table header", out)
+	}
+	if got, want := strings.Join(tableCells(lines[headerLine]), "|"), "NAME|ADDRESS|STATE|DETAIL"; got != want {
+		t.Errorf("relays header = %q, want %q", got, want)
+	}
+
+	wantRows := []string{
+		"primary|relay.example.net:17444|registered|-",
+		"backup|relay2.example.net:17444|registration failed|key rejected",
+		"spare|relay3.example.net:17444|registration off|-",
+	}
+	for i, want := range wantRows {
+		if got := strings.Join(tableCells(lines[headerLine+1+i]), "|"); got != want {
+			t.Errorf("relays row %d = %q, want %q", i, got, want)
+		}
+	}
+}
+
 // TestWriteStatusBrokerState checks the degraded and offline lines before the
 // agents section for each combination.
 func TestWriteStatusBrokerState(t *testing.T) {
@@ -168,7 +254,7 @@ func TestWriteStatusBrokerState(t *testing.T) {
 	const degradedLocal = "Broker: degraded (local only): " + reason + "\nFix: " + fix + "\n"
 	const degradedDiagnostics = "Broker: degraded (diagnostics only): " + reason + "\nFix: " + fix + "\n"
 	const offline = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them.\n"
-	const agents = "\nAgents: none\n"
+	const agents = "\nAgents: none\n\nRelays: none\n"
 
 	cases := []struct {
 		name string
@@ -605,6 +691,7 @@ func TestWriteBrokerList(t *testing.T) {
 			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
 			Role:        localpb.PeerRole_PEER_ROLE_ACCEPTOR,
 			LinkState:   localpb.LinkState_LINK_STATE_ESTABLISHED,
+			LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
 			AdvertisedAddresses: []*localpb.AdvertisedAddress{
 				{Kind: "direct", Addr: "hostb.example:17443"},
 			},
@@ -635,10 +722,10 @@ func TestWriteBrokerList(t *testing.T) {
 		t.Fatalf("WriteBrokerList: %v", err)
 	}
 
-	want := "  ALIAS  FINGERPRINT" + strings.Repeat(" ", 55) + "PEER  STATUS" + strings.Repeat(" ", 18) + "DIRECTION  LINK" + strings.Repeat(" ", 9) + "ADDRESSES" + strings.Repeat(" ", 19) + "DETAIL\n" +
-		"  hostB  " + strings.Repeat("cd", 32) + "  yes   connectable" + strings.Repeat(" ", 13) + "acceptor" + strings.Repeat(" ", 3) + "established" + strings.Repeat(" ", 2) + "direct hostb.example:17443" + strings.Repeat(" ", 2) + "link reset\n" +
-		"  hostC  " + strings.Repeat("01", 32) + "  no    not_directly_reachable" + strings.Repeat(" ", 2) + "-" + strings.Repeat(" ", 10) + "-" + strings.Repeat(" ", 12) + "-" + strings.Repeat(" ", 27) + "-\n" +
-		"  hostA  " + strings.Repeat("ab", 32) + "  yes   connected" + strings.Repeat(" ", 15) + "dialer" + strings.Repeat(" ", 5) + "backoff" + strings.Repeat(" ", 6) + "direct hosta.example:17443" + strings.Repeat(" ", 2) + "-\n"
+	want := "  ALIAS  FINGERPRINT" + strings.Repeat(" ", 55) + "PEER  STATUS" + strings.Repeat(" ", 18) + "DIRECTION  LINK" + strings.Repeat(" ", 9) + "PATH" + strings.Repeat(" ", 4) + "ADDRESSES" + strings.Repeat(" ", 19) + "DETAIL\n" +
+		"  hostB  " + strings.Repeat("cd", 32) + "  yes   connectable" + strings.Repeat(" ", 13) + "acceptor" + strings.Repeat(" ", 3) + "established" + strings.Repeat(" ", 2) + "direct" + strings.Repeat(" ", 2) + "direct hostb.example:17443" + strings.Repeat(" ", 2) + "link reset\n" +
+		"  hostC  " + strings.Repeat("01", 32) + "  no    not_directly_reachable" + strings.Repeat(" ", 2) + "-" + strings.Repeat(" ", 10) + "-" + strings.Repeat(" ", 12) + "-" + strings.Repeat(" ", 7) + "-" + strings.Repeat(" ", 27) + "-\n" +
+		"  hostA  " + strings.Repeat("ab", 32) + "  yes   connected" + strings.Repeat(" ", 15) + "dialer" + strings.Repeat(" ", 5) + "backoff" + strings.Repeat(" ", 6) + "-" + strings.Repeat(" ", 7) + "direct hosta.example:17443" + strings.Repeat(" ", 2) + "-\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WriteBrokerList output =\n%q\nwant\n%q", got, want)
 	}
@@ -652,6 +739,65 @@ func TestWriteBrokerListEmpty(t *testing.T) {
 	}
 	if got, want := buf.String(), "Brokers: none\n"; got != want {
 		t.Errorf("WriteBrokerList output = %q, want %q", got, want)
+	}
+}
+
+// TestWriteBrokerListPathColumn checks the PATH column between LINK and ADDRESSES
+// and the value for a relayed peer, a direct peer, a peer in backoff and a
+// non-peer.
+func TestWriteBrokerListPathColumn(t *testing.T) {
+	brokers := []*localpb.BrokerInfo{
+		{
+			Alias:        "relayed",
+			IsPeer:       true,
+			LinkState:    localpb.LinkState_LINK_STATE_ESTABLISHED,
+			LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+			RelayAddress: "relay.example.net:17444",
+			StatusDetail: "relay relay.example.net:17444 refused: this relay user exceeded a limit",
+		},
+		{
+			Alias:     "direct",
+			IsPeer:    true,
+			LinkState: localpb.LinkState_LINK_STATE_ESTABLISHED,
+			LinkPath:  localpb.LinkPath_LINK_PATH_DIRECT,
+		},
+		{
+			Alias:     "backoff",
+			IsPeer:    true,
+			LinkState: localpb.LinkState_LINK_STATE_BACKOFF,
+		},
+		{Alias: "plain", IsPeer: false},
+	}
+
+	var buf bytes.Buffer
+	if err := WriteBrokerList(&buf, brokers); err != nil {
+		t.Fatalf("WriteBrokerList: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	header := tableCells(lines[0])
+	linkAt, pathAt, addressesAt := indexOf(header, "LINK"), indexOf(header, "PATH"), indexOf(header, "ADDRESSES")
+	if linkAt < 0 || pathAt != linkAt+1 || addressesAt != pathAt+1 {
+		t.Fatalf("broker list header = %q, want PATH between LINK and ADDRESSES", header)
+	}
+
+	wantPaths := []string{
+		"relay relay.example.net:17444",
+		"direct",
+		"-",
+		"-",
+	}
+	for i, want := range wantPaths {
+		cells := tableCells(lines[i+1])
+		if pathAt >= len(cells) {
+			t.Fatalf("row %d has %d cells, want a PATH cell", i, len(cells))
+		}
+		if got := cells[pathAt]; got != want {
+			t.Errorf("row %d PATH = %q, want %q", i, got, want)
+		}
+	}
+	cells := tableCells(lines[1])
+	if got, want := cells[len(cells)-1], brokers[0].GetStatusDetail(); got != want {
+		t.Errorf("relayed peer DETAIL = %q, want the relay text %q", got, want)
 	}
 }
 
@@ -791,6 +937,8 @@ func TestWriteStatusShowsAvailableUpdate(t *testing.T) {
 		"\n" +
 		"Agents: none\n" +
 		"\n" +
+		"Relays: none\n" +
+		"\n" +
 		"Update: 0.1.2 available (running 0.1.1); run peers update\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WriteStatus output = %q, want %q", got, want)
@@ -853,6 +1001,19 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 		}
 	})
 
+	t.Run("WriteBrokerList relay path", func(t *testing.T) {
+		brokers := []*localpb.BrokerInfo{{
+			Alias:        "peer",
+			LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+			RelayAddress: evil,
+		}}
+		var buf bytes.Buffer
+		if err := WriteBrokerList(&buf, brokers); err != nil {
+			t.Fatalf("WriteBrokerList: %v", err)
+		}
+		assertNoControlCharacters(t, buf.String(), esc, bel, bidi)
+	})
+
 	t.Run("WriteStatus alias and addresses", func(t *testing.T) {
 		resp := &localpb.StatusResponse{
 			Alias:               "host" + string(esc),
@@ -863,6 +1024,24 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 			t.Fatalf("WriteStatus: %v", err)
 		}
 		assertNoControlCharacters(t, buf.String(), esc, bel, bidi)
+	})
+
+	t.Run("WriteStatus relay detail", func(t *testing.T) {
+		resp := &localpb.StatusResponse{Relays: []*localpb.RelayInfo{{
+			Name:    "primary" + evil,
+			Address: "relay.example.net:17444" + evil,
+			State:   localpb.RelayState_RELAY_STATE_REGISTERING,
+			Detail:  "line\nnext\ttab" + string(bidi),
+		}}}
+		var buf bytes.Buffer
+		if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+			t.Fatalf("WriteStatus: %v", err)
+		}
+		out := buf.String()
+		assertNoControlCharacters(t, out, esc, bel, bidi)
+		if want := "line next tab" + escapeForTest(bidi); !strings.Contains(out, want) {
+			t.Errorf("relay detail = %q, want %q", out, want)
+		}
 	})
 
 	t.Run("WriteDegraded", func(t *testing.T) {
@@ -916,6 +1095,24 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 		}
 		t.Fatal("WritePairingKey printed no address line")
 	})
+}
+
+// tableCellGap is the padding writeTable leaves between two cells.
+var tableCellGap = regexp.MustCompile(`\s{2,}`)
+
+// tableCells splits one table line written by writeTable into its cells.
+func tableCells(line string) []string {
+	return tableCellGap.Split(strings.TrimPrefix(line, "  "), -1)
+}
+
+// indexOf returns the position of want in items, or -1.
+func indexOf(items []string, want string) int {
+	for i, item := range items {
+		if item == want {
+			return i
+		}
+	}
+	return -1
 }
 
 // TestSanitizeText checks how sanitizeText renders control, format and invalid
