@@ -110,10 +110,9 @@ func TestServerKeyRejected(t *testing.T) {
 	}
 }
 
-// TestServerBadRequest checks that a ClientHello with no request, a malformed
-// ClientHello and each handler this item does not implement yet are refused
-// BAD_REQUEST, and that an authenticated refusal writes its connection log
-// line.
+// TestServerBadRequest checks that a ClientHello with no request and a
+// malformed ClientHello are refused BAD_REQUEST, and that an authenticated
+// refusal writes its connection log line.
 func TestServerBadRequest(t *testing.T) {
 	r := newTestRelay(t, nil)
 	addr := r.start(t)
@@ -123,16 +122,6 @@ func TestServerBadRequest(t *testing.T) {
 		hello *relaypb.ClientHello
 	}{
 		{"no request", testHello(relaypb.ProtocolVersion, aliceKey)},
-		{"dial", func() *relaypb.ClientHello {
-			h := testHello(relaypb.ProtocolVersion, aliceKey)
-			h.Request = &relaypb.ClientHello_Dial{Dial: &relaypb.Dial{RendezvousId: "rid"}}
-			return h
-		}()},
-		{"accept", func() *relaypb.ClientHello {
-			h := testHello(relaypb.ProtocolVersion, aliceKey)
-			h.Request = &relaypb.ClientHello_Accept{Accept: &relaypb.Accept{JoinId: make([]byte, 16)}}
-			return h
-		}()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

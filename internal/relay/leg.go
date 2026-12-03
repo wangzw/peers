@@ -264,6 +264,10 @@ func (l *leg) closeWith(reason string) {
 		authenticated := l.authenticated
 		silent := l.silent.Load()
 		kind := l.kind
+		if kind == "" {
+			// A leg with no kind is one the relay refused or a sweep closed.
+			kind = connKindRefused
+		}
 		key := l.key
 		rendezvousID := l.rendezvousID
 		s.keys.mu.Unlock()
