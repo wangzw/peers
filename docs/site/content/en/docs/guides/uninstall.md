@@ -23,7 +23,15 @@ The uninstall also removes the shell completion files and man pages that the ins
 
 ## Keep or delete the data
 
-The command asks `Also remove configuration, identity, audit and service logs? [y/N]` and keeps them unless you answer `y`. Without a terminal, add `--yes`: it skips the question and keeps the data, and together with `--purge` it deletes the data. Without `--yes` the command exits with code 1. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) describes `--purge` and the rest of the behavior.
+The account's peers data directory, `~/.peers`, belongs to the account itself, not to its user-level installation: it holds the configuration, identity, audit and service logs, and the chat sessions with their message records. Root is asked `Also remove configuration, identity, audit and service logs? [y/N]`; any other account is asked `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`, where `<data directory>` is the absolute path of the account's `~/.peers`. The command keeps the data unless you answer `y`.
+
+An account other than root that gives `--purge` without `--yes` is asked `Remove <data directory>, including the chat sessions and their message records? [y/N]` before anything is read or removed. Any answer other than `y` prints `Nothing was removed.` and exits with code 0.
+
+An account without a user-level installation removes its data with `peers uninstall --purge` when the data directory exists. When the host also has a system installation, the account removes its data first and the command then asks whether to remove the system installation through `sudo`; a refusal of the data question prints `Nothing was removed.` and asks nothing further.
+
+Without a terminal, add `--yes`: it skips the questions and keeps the data, and together with `--purge` it deletes the data. Without a terminal and without `--yes`, the command exits with code 1. For a purge, an account whose only installation is at the system level is told to run `sudo peers uninstall --purge --yes`, which removes the system installation but not the account's own data; `peers uninstall --purge --yes` run as the account removes both.
+
+A system-level uninstallation removes no path under any account's home directory. Every account's chat sessions, root's included, stay, and are removed only by `peers chat delete`. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) describes `--purge`, `--yes` and the rest of the behavior.
 
 ## Remove the MCP registration of other accounts
 

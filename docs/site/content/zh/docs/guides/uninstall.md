@@ -23,7 +23,15 @@ sudo peers uninstall
 
 ## 保留还是删除数据
 
-命令询问 `Also remove configuration, identity, audit and service logs? [y/N]`，除非回答 `y`，这些数据都会保留。没有终端时要加 `--yes`：它跳过询问并保留数据，与 `--purge` 同用则删除数据；不加 `--yes` 时命令以退出码 1 结束。[`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) 说明 `--purge` 与其余行为。
+账户的 peers 数据目录 `~/.peers` 属于账户本身，而不属于它的用户级安装：配置、身份、审计与服务日志，以及聊天会话与消息记录，都存放在这里。对 root 询问 `Also remove configuration, identity, audit and service logs? [y/N]`；对其他账户询问 `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`，其中 `<data directory>` 是该账户 `~/.peers` 的绝对路径。除非回答 `y`，这些数据都会保留。
+
+root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或删除任何内容之前询问 `Remove <data directory>, including the chat sessions and their message records? [y/N]`。回答其他内容时输出 `Nothing was removed.`，以退出码 0 结束。
+
+没有用户级安装的账户，数据目录存在时可以用 `peers uninstall --purge` 删除自己的数据。主机上还有系统级安装时，账户先删除自己的数据，命令再询问是否经 `sudo` 卸载系统级安装；拒绝删除数据时输出 `Nothing was removed.`，之后不再询问。
+
+没有终端时要加 `--yes`：它跳过询问并保留数据，与 `--purge` 同用则删除数据。没有终端又没有 `--yes` 时命令以退出码 1 结束。要删除数据时，命令对只有系统级安装的账户给出 `sudo peers uninstall --purge --yes`，它移除系统级安装，但不删除账户自己的数据；以该账户运行 `peers uninstall --purge --yes` 则两者都删除。
+
+系统级卸载不删除任何账户主目录下的路径。每个账户的聊天会话都保留，root 的也不例外，只能由 `peers chat delete` 删除。[`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) 说明 `--purge`、`--yes` 与其余行为。
 
 ## 删除其他账户的 MCP 注册
 

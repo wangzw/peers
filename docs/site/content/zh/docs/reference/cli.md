@@ -523,10 +523,13 @@ peers uninstall [flags]
 
 - 以 root 执行时，卸载系统级安装。其他账户卸载自己的用户级安装；主机上同时有系统级安装时，命令先卸载用户级安装，结束后输出 `A system installation is still present; run: sudo peers uninstall --yes`；给过 `--purge` 时命令里也带 `--purge`。
 - 主机上只有系统级安装时，命令询问 `Remove the system installation through sudo? [y/N]`。回答 `y` 时命令经 `sudo` 重新执行；给出 `--yes` 时跳过询问，直接经 `sudo` 执行。回答其他内容时输出 `Run: sudo peers uninstall --yes`，以退出码 0 结束。没有终端又没有 `--yes` 时命令失败，输出可以直接重跑的完整 `sudo peers uninstall --yes` 命令，以退出码 1 结束。给过 `--purge` 时，这两处给出的命令都带 `--purge`，即 `sudo peers uninstall --purge --yes`。
-- 不给 `--purge` 时，命令询问 `Also remove configuration, identity, audit and service logs? [y/N]`，除回答 `y` 外都保留这些数据。
+- 没有用户级安装的账户，只要数据目录存在，就可以用 `peers uninstall --purge` 删除自己的数据，主机上没有系统级安装时也可以。此时命令只删除数据，不输出 `Removing the <level>-level installation.`，也不移除任何安装。主机上还有系统级安装时，账户先删除自己的数据，命令再询问上面那个经 `sudo` 卸载的问题。不给 `--purge` 或数据目录不存在时，行为与此前相同：主机上有系统级安装就提供经 `sudo` 重新执行的途径，否则报告没有安装。
+- 不给 `--purge` 时，命令询问是否删除数据，除回答 `y` 外都保留。对 root 询问 `Also remove configuration, identity, audit and service logs? [y/N]`；对其他账户询问 `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`，其中 `<data directory>` 是该账户 `~/.peers` 的绝对路径。
+- 同时给出 `--purge` 与 `--yes` 时，命令不询问就删除数据。只给 `--purge` 时不询问 root；对其他账户，命令在读取或删除任何内容之前询问 `Remove <data directory>, including the chat sessions and their message records? [y/N]`：回答 `y` 才带着删除数据继续整个卸载，回答其他内容时输出 `Nothing was removed.`，以退出码 0 结束。
 - `--yes`（`-y`）跳过询问。除同时给出 `--purge` 外，配置、身份、审计与服务日志都保留。
-- `--purge` 跳过删除数据的询问，一并删除这些数据。
+- `--purge` 一并删除数据：配置、身份、审计与服务日志，以及 root 以外账户的聊天会话与消息记录。
 - 没有终端时，无论是否给出 `--purge`，命令都需要 `--yes` 才能继续；否则在删除任何内容之前失败，以退出码 1 结束。
+- 系统级卸载不删除任何账户主目录下的路径，因此不改动任何账户的数据目录，也不改动任何聊天会话。每个账户的聊天会话都保留，root 的也不例外，只能由 `peers chat delete` 删除。
 - 系统级安装中，回答 `y` 或给出 `--purge` 时，只有管理组是安装时创建的才会删除它；其余情况，或该组仍在使用时，管理组保留，命令打印手动删除的方法。`--purge` 还会删除 `/var/lib/peers/admin-group`，即这个组的记录，所以保留下来的组只要有成员，之后不带 `--admin-group` 做系统级安装就可能被拒。
 - 其他账户的 MCP 注册会保留，各自由相应账户用 `claude mcp remove -s user peer` 删除。系统级安装删除执行 `sudo` 的账户的注册；以 root 直接运行时只打印命令。
 
@@ -534,7 +537,7 @@ peers uninstall [flags]
 
 中途失败时命令停下，不回滚已完成的步骤；错误写明是哪一步失败，再次执行可以接着完成。两个级别都没有安装服务、但 MCP 注册指向这个二进制时，卸载本账户所属的安装：以 root 执行时卸载系统级安装，其他账户卸载用户级安装；什么都没有安装时，命令报告没有安装，以退出码 0 结束。
 
-退出码：成功、没有安装、拒绝经 sudo 卸载系统级安装都是 0；失败为 1，其中包括没有终端又没有 `--yes`；用法错误为 2。
+退出码：成功、没有安装、拒绝删除数据、拒绝经 sudo 卸载系统级安装都是 0；失败为 1，其中包括没有终端又没有 `--yes`；用法错误为 2。
 
 ## peers completion
 
