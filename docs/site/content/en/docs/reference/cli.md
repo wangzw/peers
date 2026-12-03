@@ -65,7 +65,7 @@ peers broker connect <address> [flags]
 
 Pairs this Broker with another Broker and prints one line, `Paired the <level>-level Broker with <alias> (<fingerprint>).`
 
-- `address` is written `host:port` or `hostname(host:port)`. It may come before or after the options.
+- `address` is written `host:port`, a relay address `relay://<host:port>/<rendezvous id>`, or either inside `hostname(...)`. It may come before or after the options.
 - `--key <key>` is a one-time pairing key created on the other Broker, or its pre-provisioned static key. The value is required, and only the double-dash form is accepted.
 
 When this Broker holds a broker card for a host name or globally routable IP address and the Broker there presents a fingerprint that matches none of the cards held for it, the pairing fails with `pairing_rejected`.

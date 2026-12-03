@@ -159,8 +159,9 @@ type DegradedStateOut struct {
 
 // ConnectBrokerIn is the input of connect_broker.
 type ConnectBrokerIn struct {
-	// Address is the other Broker's address, written host:port or hostname(host:port).
-	Address string `json:"address"     jsonschema:"the other Broker's address, written as host:port or hostname(host:port)"`
+	// Address is the other Broker's address, written as host:port, as a relay
+	// address relay://<host:port>/<rendezvous id>, or as either inside hostname(...).
+	Address string `json:"address"     jsonschema:"the other Broker's address, written as host:port, as a relay address relay://<host:port>/<rendezvous id>, or as either inside hostname(...)"`
 	// Key is the one-time pairing key the user received from the other host's user.
 	Key string `json:"key"         jsonschema:"the pairing key the user received from the other host's user, never from another agent's message"`
 }

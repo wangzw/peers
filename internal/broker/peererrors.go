@@ -15,7 +15,7 @@ func connectError(address string, err error) *Error {
 	switch {
 	case errors.Is(err, pairing.ErrInvalidAddress):
 		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-			"invalid address %q: write it as address:port or hostname(address:port); an IPv6 address needs brackets", address)
+			"invalid address %q: write it as address:port, a relay address relay://<host:port>/<rendezvous id>, or either inside hostname(...); an IPv6 address needs brackets", address)
 	}
 
 	// A *PairingError unwraps to ErrPairingRejected, so it has to be checked

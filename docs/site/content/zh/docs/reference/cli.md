@@ -65,7 +65,7 @@ peers broker connect <address> [flags]
 
 把本 Broker 与另一个 Broker 配对，并打印一行 `Paired the <level>-level Broker with <alias> (<fingerprint>).`。
 
-- `address` 写成 `host:port` 或 `hostname(host:port)`。它可以写在选项之前或之后。
+- `address` 写成 `host:port`、中继地址 `relay://<host:port>/<rendezvous id>`，或把其中任一写法放进 `hostname(...)`。它可以写在选项之前或之后。
 - `--key <key>` 是对方 Broker 上生成的一次性配对密钥，或对方配置的预置静态密钥。必须给出，且只接受双横线写法。
 
 本 Broker 持有的名片里，有写着某个主机名或全局可路由 IP 地址的，而在那里应答的 Broker 出示的指纹与为这个地址持有的任一张名片都对不上时，配对以 `pairing_rejected` 失败。

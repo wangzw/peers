@@ -27,7 +27,7 @@ func TestConnectErrorMapping(t *testing.T) {
 			name:     "invalid address",
 			err:      pairing.ErrInvalidAddress,
 			wantCode: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-			contains: []string{address, "address:port"},
+			contains: []string{address, "address:port", "relay://"},
 		},
 		{
 			name:     "wrapped invalid address",
