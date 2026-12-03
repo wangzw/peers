@@ -525,7 +525,7 @@ func TestRunSurvivesInvalidConfigChange(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	paths := Paths{ConfigFile: cfgPath, UsersFile: usersPath}
+	paths := testPaths(dir, cfgPath, usersPath)
 	go func() { done <- Run(ctx, Options{Paths: paths, Version: "test", Logger: log}) }()
 
 	waitFor(t, 5*time.Second, "the relay to bind", func() bool {

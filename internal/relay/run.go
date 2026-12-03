@@ -35,26 +35,32 @@ type Options struct {
 // keys file is invalid, the certificate or key cannot be used, or the listen
 // address cannot be bound.
 func Run(ctx context.Context, opts Options) error {
+	level := new(slog.LevelVar)
+	level.Set(slog.LevelInfo)
+	log := runLogger(opts.Logger, level)
+
 	cfg, err := LoadConfig(opts.Paths.ConfigFile)
 	if err != nil {
-		return err
+		return failStart(log, err)
 	}
+	level.Set(logLevelValue(cfg.logLevel))
 	cert, err := loadCertificatePair(cfg, opts.Paths.ConfigFile)
 	if err != nil {
-		return err
+		return failStart(log, err)
 	}
+	lock, err := acquireRelayLock(opts.Paths.LockFile)
+	if err != nil {
+		return failStart(log, err)
+	}
+	defer lock.release()
 	users, err := relayusers.Load(opts.Paths.UsersFile)
 	if err != nil {
-		return usersFileError(opts.Paths.UsersFile, err)
+		return failStart(log, usersFileError(opts.Paths.UsersFile, err))
 	}
-
-	level := new(slog.LevelVar)
-	level.Set(logLevelValue(cfg.logLevel))
-	log := runLogger(opts.Logger, level)
 
 	srv, err := startServer(ctx, cfg, &cert, newKeyState(users.KeySet()), log)
 	if err != nil {
-		return fmt.Errorf("relay.listen %s: %w", cfg.listen, err)
+		return failStart(log, fmt.Errorf("relay.listen %s: %w", cfg.listen, err))
 	}
 	if opts.onServer != nil {
 		opts.onServer(srv)
@@ -67,6 +73,13 @@ func Run(ctx context.Context, opts Options) error {
 	srv.wait()
 	w.stop()
 	return nil
+}
+
+// failStart writes the startup_failed record the installation and start
+// commands read, carrying err's text, and returns err.
+func failStart(log *slog.Logger, err error) error {
+	log.Error("startup_failed", "error", err.Error())
+	return err
 }
 
 // loadCertificatePair loads and checks the certificate pair the configuration

@@ -43,7 +43,7 @@ func newWorkedRelay(t *testing.T) (*startedRun, *bytes.Buffer) {
 	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
 	logs := new(bytes.Buffer)
 	run := startTestRun(t, Options{
-		Paths:  Paths{ConfigFile: configPath, UsersFile: usersPath},
+		Paths:  testPaths(dir, configPath, usersPath),
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)),
 	})
 	return run, logs

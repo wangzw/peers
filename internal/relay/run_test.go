@@ -74,6 +74,17 @@ func writeTestConfig(t *testing.T, dir, listen, certPath, keyPath string) string
 	return path
 }
 
+// testPaths returns the paths of a relay started for a test, with the lock and
+// status record files in dir.
+func testPaths(dir, configPath, usersPath string) Paths {
+	return Paths{
+		ConfigFile: configPath,
+		UsersFile:  usersPath,
+		LockFile:   filepath.Join(dir, "relay.lock"),
+		StatusFile: filepath.Join(dir, "relay-status.json"),
+	}
+}
+
 // startedRun is one Run execution in a test.
 type startedRun struct {
 	addr   string
@@ -134,7 +145,7 @@ func TestRunServes(t *testing.T) {
 	logs := new(bytes.Buffer)
 
 	run := startTestRun(t, Options{
-		Paths:  Paths{ConfigFile: configPath, UsersFile: usersPath},
+		Paths:  testPaths(dir, configPath, usersPath),
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)),
 	})
 
@@ -193,7 +204,7 @@ func TestRunStartErrors(t *testing.T) {
 		if err := os.WriteFile(path, []byte("relay:\n  listen: \"127.0.0.1:0\"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := Run(context.Background(), Options{Paths: Paths{ConfigFile: path, UsersFile: usersPath}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), "relay.tls_cert_file is not set") {
 			t.Fatalf("Run = %v, want relay.tls_cert_file is not set", err)
 		}
@@ -213,7 +224,7 @@ func TestRunStartErrors(t *testing.T) {
 
 	t.Run("missing certificate file", func(t *testing.T) {
 		path := writeTestConfig(t, dir, "127.0.0.1:0", filepath.Join(dir, "nope.crt"), keyPath)
-		err := Run(context.Background(), Options{Paths: Paths{ConfigFile: path, UsersFile: usersPath}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), "relay.tls_cert_file") {
 			t.Fatalf("Run = %v, want a relay.tls_cert_file error", err)
 		}
@@ -221,7 +232,7 @@ func TestRunStartErrors(t *testing.T) {
 
 	t.Run("missing key file", func(t *testing.T) {
 		path := writeTestConfig(t, dir, "127.0.0.1:0", certPath, filepath.Join(dir, "nope.key"))
-		err := Run(context.Background(), Options{Paths: Paths{ConfigFile: path, UsersFile: usersPath}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), "relay.tls_key_file") {
 			t.Fatalf("Run = %v, want a relay.tls_key_file error", err)
 		}
@@ -230,17 +241,14 @@ func TestRunStartErrors(t *testing.T) {
 	t.Run("key does not match", func(t *testing.T) {
 		_, _, otherKey := writeTestCertificate(t, t.TempDir())
 		path := writeTestConfig(t, dir, "127.0.0.1:0", certPath, otherKey)
-		err := Run(context.Background(), Options{Paths: Paths{ConfigFile: path, UsersFile: usersPath}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), "does not match") {
 			t.Fatalf("Run = %v, want a does-not-match error", err)
 		}
 	})
 
 	t.Run("missing configuration file", func(t *testing.T) {
-		err := Run(context.Background(), Options{Paths: Paths{
-			ConfigFile: filepath.Join(dir, "nope.yaml"),
-			UsersFile:  usersPath,
-		}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, filepath.Join(dir, "nope.yaml"), usersPath)})
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Run = %v, want os.ErrNotExist", err)
 		}
@@ -251,7 +259,7 @@ func TestRunStartErrors(t *testing.T) {
 		if err := os.WriteFile(path, []byte("bogus: 1\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := Run(context.Background(), Options{Paths: Paths{ConfigFile: path, UsersFile: usersPath}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), path) {
 			t.Fatalf("Run = %v, want the configuration path", err)
 		}
@@ -259,10 +267,7 @@ func TestRunStartErrors(t *testing.T) {
 
 	t.Run("missing users file", func(t *testing.T) {
 		path := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
-		err := Run(context.Background(), Options{Paths: Paths{
-			ConfigFile: path,
-			UsersFile:  filepath.Join(dir, "nope-users.yaml"),
-		}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, filepath.Join(dir, "nope-users.yaml"))})
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Run = %v, want os.ErrNotExist", err)
 		}
@@ -274,7 +279,7 @@ func TestRunStartErrors(t *testing.T) {
 		if err := os.WriteFile(bad, []byte("users: hello\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := Run(context.Background(), Options{Paths: Paths{ConfigFile: path, UsersFile: bad}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, bad)})
 		if err == nil || !strings.Contains(err.Error(), bad) {
 			t.Fatalf("Run = %v, want the users file path", err)
 		}
@@ -284,7 +289,7 @@ func TestRunStartErrors(t *testing.T) {
 		r := newTestRelay(t, nil)
 		addr := r.start(t)
 		path := writeTestConfig(t, dir, addr, certPath, keyPath)
-		err := Run(context.Background(), Options{Paths: Paths{ConfigFile: path, UsersFile: usersPath}})
+		err := Run(context.Background(), Options{Paths: testPaths(dir, path, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), "relay.listen") {
 			t.Fatalf("Run = %v, want a relay.listen error", err)
 		}
@@ -307,7 +312,7 @@ func TestRunNilLogger(t *testing.T) {
 	os.Stderr = writer
 	defer func() { os.Stderr = old }()
 
-	run := startTestRun(t, Options{Paths: Paths{ConfigFile: configPath, UsersFile: usersPath}})
+	run := startTestRun(t, Options{Paths: testPaths(dir, configPath, usersPath)})
 	_ = dialTestClient(t, run.addr)
 	run.stop(t)
 	_ = writer.Close()
