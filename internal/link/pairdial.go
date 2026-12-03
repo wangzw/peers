@@ -2,10 +2,12 @@ package link
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 var _ pairing.Transport = (*Link)(nil)
@@ -38,15 +40,49 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 		}
 	}
 
-	tc, id, err := l.dialTLS(ctx, address, check)
+	relayed := isRelayAddress(address)
+	var relay, rendezvous string
+	if relayed {
+		var err error
+		relay, rendezvous, err = relayaddr.Parse(address)
+		if err != nil {
+			return fmt.Errorf("%w: %w", pairing.ErrDialFailed, err)
+		}
+		if l.relays == nil {
+			return fmt.Errorf("%w: no relay client is available to dial %s", pairing.ErrDialFailed, address)
+		}
+	}
+
+	var (
+		tc     *tls.Conn
+		id     peerIdentity
+		target = address
+		err    error
+	)
+	if relayed {
+		// The endpoint must match the rendezvous id, and expect when given.
+		relayCheck := func(presented Fingerprint) bool {
+			if !relayaddr.Matches(address, presented) {
+				return false
+			}
+			return check == nil || check(presented)
+		}
+		tc, id, err = l.dialRelayTLS(ctx, relay, rendezvous, relayCheck)
+		target = relay
+	} else {
+		tc, id, err = l.dialTLS(ctx, address, check)
+	}
 	if err != nil {
 		var mismatch *identityMismatchError
 		if errors.As(err, &mismatch) {
-			return &pairing.EndpointMismatchError{Presented: mismatch.Presented}
+			return &pairing.EndpointMismatchError{Presented: mismatch.Presented, Relay: relay}
+		}
+		if relayed {
+			return fmt.Errorf("%w: %w", pairing.ErrDialFailed, err)
 		}
 		return fmt.Errorf("%w: %v", pairing.ErrDialFailed, err)
 	}
-	c, err := l.openClientStream(tc, id, address)
+	c, err := l.openClientStream(tc, id, target)
 	if err != nil {
 		return fmt.Errorf("%w: %v", pairing.ErrDialFailed, err)
 	}
