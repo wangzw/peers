@@ -184,10 +184,12 @@ func RemoveRuntimeDir(opts Options) ([]string, error) {
 
 // PurgeData removes the configuration, data, audit log and service log of opts'
 // level, the systemd drop-in directory (peers.service.d), and for the system
-// installation the admin group the installation recorded creating. removed
-// lists the paths removed, "group <name>" for a deleted group and "kept group
-// <name>: <reason>" for a group left in place; a group that does not exist is
-// skipped.
+// installation the admin group the installation recorded creating. The account
+// data directory is removed last, so a purge that fails on an earlier path
+// leaves it for a rerun. removed lists the paths removed, "link <path> (its
+// target <target> is kept)" for a symbolic link whose target was kept, "group
+// <name>" for a deleted group and "kept group <name>: <reason>" for a group
+// left in place; a group that does not exist is skipped.
 func PurgeData(opts Options) (removed []string, err error) {
 	if err := checkPlatform(opts, "purge data"); err != nil {
 		return nil, err
@@ -214,12 +216,12 @@ func PurgeData(opts Options) (removed []string, err error) {
 	}
 
 	for _, path := range purgePaths(opts) {
-		ok, err := removePath(opts, path)
+		entry, ok, err := removePurgePath(opts, path)
 		if err != nil {
 			return removed, err
 		}
 		if ok {
-			removed = append(removed, path)
+			removed = append(removed, entry)
 		}
 	}
 	if opts.GOOS == "linux" && opts.Level == LevelSystem {
@@ -259,13 +261,47 @@ func purgePaths(opts Options) []string {
 		}
 		return paths
 	}
-	paths := []string{filepath.Join(opts.Home, ".peers")}
+	var path string
 	if opts.GOOS == "linux" {
-		paths = append(paths, filepath.Join(configHome(opts), "systemd", "user", UnitName+".d"))
+		path = filepath.Join(configHome(opts), "systemd", "user", UnitName+".d")
 	} else {
-		paths = append(paths, filepath.Join(opts.Home, "Library", "Logs", "peers"))
+		path = filepath.Join(opts.Home, "Library", "Logs", "peers")
 	}
-	return paths
+	// The data directory comes last: it is the path whose existence makes
+	// `peers uninstall --purge` purge again, so a failure on an earlier path
+	// leaves a rerun able to finish the purge.
+	return []string{path, filepath.Join(opts.Home, ".peers")}
+}
+
+// removePurgePath removes one purge target, removing only the link when the
+// target is a symbolic link, and describes what it did: the path, or
+// "link <path> (its target <target> is kept)".
+func removePurgePath(opts Options, path string) (entry string, ok bool, err error) {
+	rootedPath := rooted(opts, path)
+	info, err := os.Lstat(rootedPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("cannot inspect %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(rootedPath)
+		if err != nil {
+			return "", false, fmt.Errorf("cannot read the link %s: %w", path, err)
+		}
+		if err := os.Remove(rootedPath); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return "", false, nil
+			}
+			return "", false, fmt.Errorf("cannot remove %s: %w", path, err)
+		}
+		return "link " + path + " (its target " + target + " is kept)", true, nil
+	}
+	if err := os.RemoveAll(rootedPath); err != nil {
+		return "", false, fmt.Errorf("cannot remove %s: %w", path, err)
+	}
+	return path, true, nil
 }
 
 func removePath(opts Options, path string) (ok bool, err error) {

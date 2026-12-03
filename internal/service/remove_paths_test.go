@@ -503,7 +503,7 @@ func TestPurgeDataReportsRemovePathError(t *testing.T) {
 	writeFileUnder(t, opts.Root, "/home/alice", "not a directory")
 
 	removed, err := PurgeData(opts)
-	if err == nil || !strings.Contains(err.Error(), "cannot inspect /home/alice/.peers") {
+	if err == nil || !strings.Contains(err.Error(), "cannot inspect /home/alice/.config/systemd/user/peers.service.d") {
 		t.Fatalf("PurgeData error = %v, want the inspection failure", err)
 	}
 	if len(removed) != 0 {

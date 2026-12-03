@@ -258,7 +258,7 @@ func TestPurgeDataLinuxUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PurgeData: %v", err)
 	}
-	want := []string{"/home/alice/.peers", "/home/alice/.config/systemd/user/peers.service.d"}
+	want := []string{"/home/alice/.config/systemd/user/peers.service.d", "/home/alice/.peers"}
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed = %q, want %q", removed, want)
 	}
@@ -342,7 +342,7 @@ func TestPurgeDataDarwinUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PurgeData: %v", err)
 	}
-	want := []string{"/Users/alice/.peers", "/Users/alice/Library/Logs/peers"}
+	want := []string{"/Users/alice/Library/Logs/peers", "/Users/alice/.peers"}
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed = %q, want %q", removed, want)
 	}
