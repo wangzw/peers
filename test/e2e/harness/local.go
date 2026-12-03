@@ -264,7 +264,7 @@ func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartBound)
 	defer cancel()
 
-	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: []string{"mcp"}}, spec)
+	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: []string{"mcp", "--agent-type", "claude-code"}}, spec)
 	if err != nil {
 		tb.Fatalf("harness: node %s: starting session %s: %v", l.name, spec.Name, err)
 		return nil
@@ -290,7 +290,7 @@ func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		startErr error
 	)
 	if err := node.Guard(func() {
-		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: []string{"mcp"}}, spec)
+		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: []string{"mcp", "--agent-type", "claude-code"}}, spec)
 	}); err != nil {
 		return nil, fmt.Errorf("harness: node %s: starting session %s: %w", l.name, spec.Name, err)
 	}

@@ -180,7 +180,7 @@ func TestCtlSessionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("locating the test binary: %v", err)
 	}
-	direct, err := node.StartSession(ctx, t, env, node.MCPCommand{Path: executable, Args: []string{"mcp"}}, node.SessionSpec{
+	direct, err := node.StartSession(ctx, t, env, node.MCPCommand{Path: executable, Args: []string{"mcp", "--agent-type", "claude-code"}}, node.SessionSpec{
 		Name:      "direct",
 		ConfigDir: t.TempDir(),
 		StartMCP:  true,

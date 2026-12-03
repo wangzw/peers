@@ -171,7 +171,7 @@ func foreignSessionRejected(t *testing.T, readableRecord bool) {
 func startForeignMCPSession(t *testing.T, account string, env []string) *mcp.ClientSession {
 	t.Helper()
 
-	cmd := syscontainer.Command(account, env, peersBinaryPath, "mcp")
+	cmd := syscontainer.Command(account, env, peersBinaryPath, "mcp", "--agent-type", "claude-code")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

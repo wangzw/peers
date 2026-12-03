@@ -150,7 +150,7 @@ func runOneshotSession(args []string) int {
 
 	session, err := node.StartSession(context.Background(), tb,
 		withCoverage(node.BaseEnv{Home: home, Path: os.Getenv("PATH")}),
-		node.MCPCommand{Path: *binary, Args: []string{"mcp"}},
+		node.MCPCommand{Path: *binary, Args: []string{"mcp", "--agent-type", "claude-code"}},
 		node.SessionSpec{Name: *name, StartMCP: true, Env: env})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e-node: oneshot-session: starting the session: %v\n", err)

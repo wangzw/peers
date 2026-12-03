@@ -36,10 +36,22 @@ type sessionConfig struct {
 	env              []string
 	socket           string
 	withoutConfigDir bool
+	mcpCommand       string
+	mcpArgs          []string
 }
 
 // SessionOption changes how NewSession builds the session.
 type SessionOption func(*sessionConfig)
+
+// WithMCPServer starts the MCP server with command and args instead of the
+// image's peers binary running "mcp --agent-type claude-code". It lets a test
+// start the exact command line an MCP server registration reports.
+func WithMCPServer(command string, args ...string) SessionOption {
+	return func(c *sessionConfig) {
+		c.mcpCommand = command
+		c.mcpArgs = append([]string(nil), args...)
+	}
+}
 
 // WithoutConfigDir leaves CLAUDE_CONFIG_DIR unset, so the MCP server resolves
 // the default $HOME/.claude directory, where NewSession placed the record.
@@ -66,7 +78,8 @@ func WithSocket(path string) SessionOption {
 
 // NewSession creates a fake session for account under /home/<account>/.claude,
 // makes the account own the configuration directory, registry record and
-// socket, then connects an MCP client over the standard streams of "peers mcp"
+// socket, then connects an MCP client over the standard streams of "peers mcp
+// --agent-type claude-code"
 // running as that account.
 func NewSession(t *testing.T, account, name string, opts ...SessionOption) *Session {
 	t.Helper()
@@ -119,7 +132,11 @@ func NewSession(t *testing.T, account, name string, opts ...SessionOption) *Sess
 		env = append(env, "CLAUDE_CONFIG_DIR="+configDir)
 	}
 	env = append(env, cfg.env...)
-	cmd := Command(account, env, peersBinary, "mcp")
+	command, args := peersBinary, []string{"mcp", "--agent-type", "claude-code"}
+	if cfg.mcpCommand != "" {
+		command, args = cfg.mcpCommand, cfg.mcpArgs
+	}
+	cmd := Command(account, env, command, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

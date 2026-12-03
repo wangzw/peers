@@ -5,7 +5,6 @@ package e2e
 import (
 	"context"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +36,7 @@ func TestRegistrationListAgentsAbandonsAStalledCall(t *testing.T) {
 			return &localpb.SendResponse{}, nil
 		},
 	})
-	s, _ := registrationStalledSession(t, srv, "stalled", "agent-under-test", "stalled@test")
+	s, _ := registrationStalledSession(t, srv, "stalled", "agent-under-test", "stalled@test", true)
 
 	// The probe is not read-only, so it goes through CallUntilOK, which retries
 	// only the tool's own error, not a transport error that may have delivered
@@ -89,7 +88,7 @@ func TestWaitRegisteredToleratesASlowUpdateCheck(t *testing.T) {
 			return &localpb.UpdateStatusResponse{}, nil
 		},
 	})
-	s, _ := registrationStalledSession(t, srv, "slow-update", "slow-agent", "slow@test")
+	s, _ := registrationStalledSession(t, srv, "slow-update", "slow-agent", "slow@test", true)
 
 	start := time.Now()
 	harness.WaitRegistered(t, s, harness.EventTimeout)
@@ -113,7 +112,7 @@ func TestWaitRegisteredRetriesAStalledCall(t *testing.T) {
 			return &localpb.ListAgentsResponse{}, nil
 		},
 	})
-	s, _ := registrationStalledSession(t, srv, "stalled-then-registered", "retry-agent", "retry@test")
+	s, _ := registrationStalledSession(t, srv, "stalled-then-registered", "retry-agent", "retry@test", true)
 
 	harness.WaitRegistered(t, s, harness.ToolCallWaitBound)
 
@@ -123,38 +122,13 @@ func TestWaitRegisteredRetriesAStalledCall(t *testing.T) {
 }
 
 // TestRegistrationRejectedRetriesAStalledCall checks that the unusable-name wait
-// retries a stalled list_agents call and then observes the not_registered
-// result.
+// observes the not_registered result the adapter derives from the session's own
+// record.
 func TestRegistrationRejectedRetriesAStalledCall(t *testing.T) {
 	const detail = `the session name contains "@"`
-	var (
-		mu      sync.Mutex
-		starReg *fakelocal.RegisterConn
-		stalled atomic.Bool
-	)
 	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{
-		ListAgents: func(ctx context.Context, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
-			if req.GetAgentId() != "star-agent" {
-				return &localpb.ListAgentsResponse{}, nil
-			}
-			if !stalled.CompareAndSwap(false, true) {
-				return &localpb.ListAgentsResponse{}, nil
-			}
-			<-ctx.Done()
-			mu.Lock()
-			conn := starReg
-			mu.Unlock()
-			if conn != nil {
-				_ = conn.Send(&localpb.RegisterResponse{
-					Event: &localpb.RegisterResponse_NotRegistered{
-						NotRegistered: &localpb.RegistrationProblem{
-							Reason: localpb.NotRegisteredReason_NOT_REGISTERED_REASON_NAME_UNUSABLE,
-							Detail: detail,
-						},
-					},
-				})
-			}
-			return nil, status.Error(codes.DeadlineExceeded, "the first list_agents call stalled")
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{}, nil
 		},
 		// The shared-topic wait reads list_topics, so this fake stands in for a
 		// Broker whose session auto-joined the workspace's default topic.
@@ -162,20 +136,23 @@ func TestRegistrationRejectedRetriesAStalledCall(t *testing.T) {
 			return &localpb.ListTopicsResponse{JoinedTopics: []string{registrationSharedTopic}}, nil
 		},
 	})
-	observer, _ := registrationStalledSession(t, srv, "observer", "observer-agent", "observer@test")
+	observer, _ := registrationStalledSession(t, srv, "observer", "observer-agent", "observer@test", true)
 	harness.WaitRegistered(t, observer, harness.ToolCallWaitBound)
 
-	star, conn := registrationStalledSession(t, srv, "a@b", "star-agent", "a@b@test")
-	mu.Lock()
-	starReg = conn
-	mu.Unlock()
+	// An unusable name never opens a registration stream: the adapter answers
+	// the identity tools from the record's name rule instead.
+	star, _ := registrationStalledSession(t, srv, "a@b", "star-agent", "a@b@test", false)
 
 	registrationRejected(t, star, observer, "a@b", detail, func(addr string) bool {
 		return strings.Contains(addr, "a@b")
 	})
 }
 
-func registrationStalledSession(t *testing.T, srv *fakelocal.Server, name, agentID, address string) (*harness.Session, *fakelocal.RegisterConn) {
+// registrationStalledSession starts a session whose MCP server points at srv.
+// When register is true it waits for the first RegisterAgent frame and
+// completes the registration, returning the stream; a session whose name is
+// unusable opens no stream, and the second result is nil.
+func registrationStalledSession(t *testing.T, srv *fakelocal.Server, name, agentID, address string, register bool) (*harness.Session, *fakelocal.AgentConn) {
 	t.Helper()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "stalled-" + name})
 	s := host.StartSession(t, harness.SessionSpec{
@@ -184,12 +161,15 @@ func registrationStalledSession(t *testing.T, srv *fakelocal.Server, name, agent
 		Env:      map[string]string{"PEERS_TEST_SOCKET": srv.Path()},
 	})
 	t.Cleanup(func() { s.End(t) })
+	if !register {
+		return s, nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), registrationStallSetupBound)
 	defer cancel()
-	conn, err := srv.NextRegister(ctx)
+	conn, err := srv.NextAgent(ctx)
 	if err != nil {
-		t.Fatalf("waiting for the session's Register stream: %v", err)
+		t.Fatalf("waiting for the session's RegisterAgent stream: %v", err)
 	}
 	if err := conn.Complete(agentID, address, false); err != nil {
 		t.Fatalf("completing registration: %v", err)

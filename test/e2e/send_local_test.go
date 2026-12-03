@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -405,6 +406,102 @@ func TestLocalSend(t *testing.T) {
 			t.Fatalf("the signature is %q, want %q", frame.FromName, "p@"+wantAlias)
 		}
 	})
+
+	t.Run("REQ-agent-messaging-058 and 063 token in auth line", func(t *testing.T) {
+		token := "tok-" + slMark("")
+		sender := slSession(t, host, "p", workspace)
+		defer sender.End(t)
+		receiver := host.StartSession(t, harness.SessionSpec{
+			Name:     "q",
+			StartMCP: true,
+			Workdir:  workspace,
+			Env:      map[string]string{"CLAUDE_CODE_MESSAGING_TOKEN": token},
+		})
+		defer receiver.End(t)
+		slWaitRegistered(t, sender, "p")
+		qOut := slWaitRegistered(t, receiver, "q")
+		slWaitVisible(t, sender, "q")
+
+		body := slMark("token-")
+		sender.Call(t, "send_message", map[string]any{"to": qOut.Self, "message": body}).MustOK(t)
+		frame := receiver.WaitFrame(t, slWaitBound)
+		if !frame.Auth {
+			t.Fatal("the frame carries no authentication line although the MCP server holds the token")
+		}
+		if want := `{"type":"auth","token":"` + token + `"}`; string(frame.AuthRaw) != want {
+			t.Fatalf("the authentication line is %q, want %q", frame.AuthRaw, want)
+		}
+		if got := slEnvelopeBody(t, frame.Content); got != body {
+			t.Fatalf("the receiver got %q, want %q", got, body)
+		}
+
+		// Without the variable the frame carries no authentication line.
+		plain := slSession(t, host, "q-plain", workspace)
+		defer plain.End(t)
+		plainOut := slWaitRegistered(t, plain, "q-plain")
+		slWaitVisible(t, sender, "q-plain")
+		sender.Call(t, "send_message", map[string]any{"to": plainOut.Self, "message": slMark("no-token-")}).MustOK(t)
+		plainFrame := plain.WaitFrame(t, slWaitBound)
+		if plainFrame.Auth || plainFrame.AuthRaw != nil {
+			t.Fatalf("a session without the token received an authentication line %q", plainFrame.AuthRaw)
+		}
+
+		if log := string(host.BrokerLog(t)); strings.Contains(log, token) {
+			t.Fatal("the token appears in the Broker's run log")
+		}
+		events, detail := host.Oracle().Audit(t, time.Time{}, 0)
+		if detail != nil {
+			t.Fatalf("reading the Broker's audit log: %s: %s", detail.GetCode(), detail.GetMessage())
+		}
+		for _, event := range events {
+			if text := fmt.Sprint(event); strings.Contains(text, token) {
+				t.Fatalf("the token appears in the Broker's audit log: %s", text)
+			}
+		}
+		if stderr := slMCPStderr(t, host); strings.Contains(stderr, token) {
+			t.Fatal("the token appears in the MCP server's standard error")
+		}
+	})
+
+	t.Run("REQ-agent-messaging-089 adapter gone", func(t *testing.T) {
+		sender := slSession(t, host, "p", workspace)
+		defer sender.End(t)
+		target := slSession(t, host, "q", workspace)
+		defer target.End(t)
+		slWaitRegistered(t, sender, "p")
+		qOut := slWaitRegistered(t, target, "q")
+		slWaitVisible(t, sender, "q")
+
+		const sendLimit = 10 * time.Second
+		r := sender.Call(t, "set_config", map[string]any{"key": "send.request_timeout", "value": sendLimit.String()})
+		r.MustOK(t)
+		old, err := harness.Decode[mcpserver.SetConfigOut](string(r.Structured))
+		if err != nil {
+			t.Fatalf("decoding set_config send.request_timeout: %v", err)
+		}
+		defer func() {
+			restore := sender.Call(t, "set_config", map[string]any{"key": "send.request_timeout", "value": old.Old})
+			restore.MustOK(t)
+		}()
+
+		target.StopMCP(t, syscall.SIGKILL)
+
+		start := time.Now()
+		r, err = sender.CallErrWithin(sendLimit+5*time.Second, "send_message", map[string]any{"to": qOut.Self, "message": slMark("gone-")})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("send_message to the ended adapter: %v", err)
+		}
+		if !r.IsError || !r.HasPrefix("Not sent") {
+			t.Fatalf("the send to the ended adapter returned %q, want an error starting with Not sent", r.Text)
+		}
+		if elapsed > sendLimit+2*time.Second {
+			t.Fatalf("the send returned after %s, want within the %s send time limit plus margin", elapsed, sendLimit)
+		}
+		if frames := target.Fake().Frames(); len(frames) != 0 {
+			t.Fatalf("the message reached the fake session although its MCP adapter was killed: %d frames", len(frames))
+		}
+	})
 }
 
 func slConfig(listen string) string {
@@ -439,6 +536,43 @@ func slSendWithin(t *testing.T, s *harness.Session, to, message string) (harness
 		t.Fatalf("send_message to %s: %v", to, err)
 	}
 	return r, elapsed
+}
+
+// slMCPStderr returns the standard error every MCP server process of the node
+// has written so far, read from the log files the node keeps in each process's
+// home directory.
+func slMCPStderr(t *testing.T, host *harness.Node) string {
+	t.Helper()
+	procs, err := node.ListProcs(func(p node.Proc) bool {
+		return p.Env["PEERS_TEST_HOME"] == host.AccountHome() && len(p.Args) >= 2 && p.Args[1] == "mcp"
+	})
+	if err != nil {
+		t.Fatalf("listing the node's MCP server processes: %v", err)
+	}
+	var out strings.Builder
+	seen := make(map[string]bool)
+	for _, p := range procs {
+		home := p.Env["HOME"]
+		if home == "" {
+			continue
+		}
+		paths, err := filepath.Glob(filepath.Join(home, "mcp-*.log"))
+		if err != nil {
+			t.Fatalf("listing the MCP server logs in %s: %v", home, err)
+		}
+		for _, path := range paths {
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("reading the MCP server log %s: %v", path, err)
+			}
+			out.Write(data)
+		}
+	}
+	return out.String()
 }
 
 func slStartBroker(t *testing.T, host *harness.Node, config string) {

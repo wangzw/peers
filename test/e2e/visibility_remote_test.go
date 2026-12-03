@@ -10,6 +10,7 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -455,6 +456,46 @@ func TestRemoteVisibility(t *testing.T) {
 			}
 			if vrSees(t, b1, "b3") {
 				return false, "B still lists b3"
+			}
+			return true, ""
+		})
+	})
+
+	t.Run("REQ-agent-messaging-056 adapter gone from both lists", func(t *testing.T) {
+		topic := "cross-" + vrRandom()
+		aLocal := vrStartSession(t, aNode, "a-local", topic)
+		defer aLocal.End(t)
+		bLocal := vrStartSession(t, bNode, "b-local", topic)
+		defer bLocal.End(t)
+		fake := vrStartSession(t, bNode, "b-fake", topic)
+		defer fake.End(t)
+
+		harness.Eventually(t, vrWaitBound, "the fake session's agent is visible on both hosts", func() (bool, string) {
+			if !vrSees(t, aLocal, "b-fake") {
+				return false, "hostA does not list b-fake"
+			}
+			if !vrSees(t, bLocal, "b-fake") {
+				return false, "hostB does not list b-fake"
+			}
+			return true, ""
+		})
+
+		fake.StopMCP(t, syscall.SIGKILL)
+
+		// The fake session keeps running, so only its registration ending can
+		// remove the agent from either list.
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "b-fake leaves both lists after its MCP adapter is killed", func(deadline time.Time) (bool, string) {
+			for _, check := range []struct {
+				session *harness.Session
+				host    string
+			}{{aLocal, "hostA"}, {bLocal, "hostB"}} {
+				out, state := vrListAgentsPoll(t, deadline, check.session)
+				if state != "" {
+					return false, state
+				}
+				if _, ok := vrFindAgent(out, "b-fake"); ok {
+					return false, "b-fake is still listed on " + check.host
+				}
 			}
 			return true, ""
 		})

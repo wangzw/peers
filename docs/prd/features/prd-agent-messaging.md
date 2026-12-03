@@ -472,7 +472,7 @@ When an adapter's registration of an agent ends, the system MUST remove that age
 
 - **Acceptance**: A test adapter's agent shares a topic with an agent on the same Broker and with an agent on a connected peer. End the registration; without further action, the agent disappears from the list called locally and from the list called on the peer. A Claude Code session's agent shares the same topics; kill its MCP adapter while the session keeps running: without further action, the session's agent disappears from both lists.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-056 adapter gone from both lists`
 
 ### REQ-agent-messaging-057
 
@@ -488,7 +488,7 @@ The Broker MUST deliver a message for a local agent by handing it to the adapter
 
 - **Acceptance**: Send to a test adapter's agent; the test adapter receives the message over its registration. Send to the agent of a Claude Code session; the session's MCP adapter receives the message over its registration before the message appears in the session.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`
 
 ### REQ-agent-messaging-059
 
@@ -511,8 +511,8 @@ What other agents see of an agent, including its `list_agents` entry, its displa
 The MCP adapter MUST take the agent type through the parameter `--agent-type`, whose value for Claude Code is `claude-code`.
 
 - **Acceptance**: A Claude Code session whose MCP server registration starts `peers mcp --agent-type claude-code` registers as an agent, and another agent in a shared topic lists it, sends a message that appears in the session, and receives the session's reply.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-061 agent type`
 
 ### REQ-agent-messaging-062
 
@@ -527,8 +527,8 @@ A message for an agent of the Claude Code agent type MUST be written into its se
 The MCP adapter MUST NOT send the token Claude Code hands the session's child processes (`REQ-agent-messaging-086`) to the Broker or write it to any log.
 
 - **Acceptance**: Run a session whose MCP adapter has the token in its environment and send it messages; the token value appears in none of the requests the MCP adapter sends to the Broker, the Broker's runtime log and audit log, and the MCP adapter's log.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`
 
 ### REQ-agent-messaging-064
 
@@ -559,8 +559,8 @@ A send call MUST return success only after the target agent's adapter has report
 `peers mcp` started without `--agent-type` MUST fail with an error that names the parameter and the supported values.
 
 - **Acceptance**: Run `peers mcp` without `--agent-type`: it exits with a nonzero status, and its error names `--agent-type` and `claude-code`. Start a Claude Code session whose MCP server registration runs `peers mcp` without the parameter, in a workspace whose default topic another agent is in: that agent's list does not contain the session.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-067 missing agent type`
 
 ### REQ-agent-messaging-068
 
@@ -736,7 +736,7 @@ When the target agent's adapter reports that it did not accept the message, or t
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. A test adapter holds the target agent and reports each message as not accepted; a send to that agent returns an error starting with `Not sent` within 10 seconds. Kill the MCP adapter of a Claude Code session while the session keeps running, then send to that session's agent; the call returns an error starting with `Not sent` within 10 seconds, and the message does not appear in the session.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-089 adapter gone`
 
 ### REQ-agent-messaging-090
 

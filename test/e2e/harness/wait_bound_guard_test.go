@@ -222,7 +222,7 @@ var boundGuardExternDurations = map[string]time.Duration{
 	"FastReconnectMax":        FastReconnectMax,
 	"FastDialTimeout":         FastDialTimeout,
 	"SystemRetryDeadline":     10 * time.Second, // localclient.SystemRetryDeadline
-	"ConnBackoffCap":          5 * time.Second,  // mcpserver.ConnBackoffCap
+	"RegistrationBackoffCap":  5 * time.Second,  // the registration runtime's capped reconnect delay
 }
 
 // boundGuardCheck compares call's bound with the wait bound of each tool in

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -20,7 +19,7 @@ const (
 	// versionLocalRecoveryBudget is the reconnect deadline after the user
 	// starts a compatible Broker; the wait that uses it also covers
 	// ListAgentsWaitBound because it polls list_agents.
-	versionLocalRecoveryBudget = mcpserver.ConnBackoffCap + harness.EventTimeout
+	versionLocalRecoveryBudget = harness.RegistrationBackoffCap + harness.EventTimeout
 )
 
 // versionLocalBrokerProcs lists the node's Broker processes, filtered by the

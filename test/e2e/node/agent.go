@@ -339,7 +339,7 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}
-	session, err := StartSession(context.Background(), a.tb, a.env, MCPCommand{Path: a.binary, Args: []string{"mcp"}}, SessionSpec{
+	session, err := StartSession(context.Background(), a.tb, a.env, MCPCommand{Path: a.binary, Args: []string{"mcp", "--agent-type", "claude-code"}}, SessionSpec{
 		Name:            spec.Name,
 		Status:          spec.Status,
 		ConfigDir:       spec.ConfigDir,

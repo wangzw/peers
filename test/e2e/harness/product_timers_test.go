@@ -26,8 +26,9 @@ func TestMirroredProductTimersMatch(t *testing.T) {
 		{"internal/mcpserver/handlers_messaging.go", "listAgentsRPCTimeout", listAgentsRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_messaging.go", "sendMessageRPCTimeout", sendMessageRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_brokers.go", "connectBrokerRPCTimeout", connectBrokerRPCTimeoutMirror},
-		{"internal/mcpserver/topics.go", "topicRPCTimeout", topicRPCTimeoutMirror},
+		{"internal/mcpserver/handlers_topics.go", "topicRPCTimeout", topicRPCTimeoutMirror},
 		{"internal/mcpserver/updatehint.go", "updateStatusTimeout", updateHintTimeoutMirror},
+		{"internal/adapter/registration.go", "registrationBackoffMax", RegistrationBackoffCap},
 	} {
 		got, ok := sourceDuration(filepath.Join(root, tc.file), tc.name)
 		if !ok {

@@ -15,6 +15,12 @@ const PollInterval = 50 * time.Millisecond
 // and add EventTimeout only as margin.
 const EventTimeout = 30 * time.Second
 
+// RegistrationBackoffCap is the registration runtime's capped reconnect delay
+// (design-adapter "Registering Again After a Lost Stream"). A wait that expects
+// a session to register after its Broker became reachable derives its bound
+// from this value.
+const RegistrationBackoffCap = 5 * time.Second
+
 // RegistrationReportBound is how long a test waits for the Broker's
 // not_registered event when a session name is unusable. It is
 // ListAgentsWaitBound, which leaves room to retry one stalled list_agents poll.

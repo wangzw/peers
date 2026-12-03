@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
@@ -28,8 +27,8 @@ const (
 	sgUsersGID   = 2001
 	sgOtherUID   = 2000
 	// sgRegisterBudget is the reconnect deadline after the user starts a Broker:
-	// mcpserver.ConnBackoffCap plus harness.EventTimeout.
-	sgRegisterBudget = mcpserver.ConnBackoffCap + harness.EventTimeout
+	// harness.RegistrationBackoffCap plus harness.EventTimeout.
+	sgRegisterBudget = harness.RegistrationBackoffCap + harness.EventTimeout
 )
 
 // TestREQBrokerConfig027_GroupRestrictsUse checks that the system socket's group

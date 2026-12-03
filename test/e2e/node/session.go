@@ -30,7 +30,7 @@ const (
 )
 
 // MCPCommand names the MCP server program and its arguments. It is normally
-// the peers binary with the "mcp" argument.
+// the peers binary with the "mcp" argument and the agent type.
 type MCPCommand struct {
 	// Path is the program to run.
 	Path string

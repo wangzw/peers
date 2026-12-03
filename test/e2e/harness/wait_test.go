@@ -519,7 +519,7 @@ func TestWaitConnectedAgainstStartingMCPServer(t *testing.T) {
 	defer session.End(t)
 
 	first := session.Call(t, "create_pairing_key", nil)
-	if !first.IsError || !strings.Contains(first.Text, "still being set up") {
+	if !first.IsError || !strings.Contains(first.Text, "the Broker is unavailable") {
 		t.Fatalf("the first management call did not reproduce the starting race: %+v", first)
 	}
 

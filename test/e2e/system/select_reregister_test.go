@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -33,7 +32,7 @@ const (
 	srSystemService = "peers.service"
 	// srLaunchBudget is the reconnect deadline after a selection round that probed a
 	// stale system socket; waits add harness.EventTimeout as the fallback.
-	srLaunchBudget = localclient.SystemRetryDeadline + mcpserver.ConnBackoffCap + 5*time.Second
+	srLaunchBudget = localclient.SystemRetryDeadline + harness.RegistrationBackoffCap + 5*time.Second
 	// srRestartBudget is systemd's RestartSec=5 plus a small margin; a wait that
 	// uses it adds harness.EventTimeout, and its list_agents waits also cover
 	// ListAgentsWaitBound because one stalled poll can run for
@@ -224,15 +223,17 @@ func srMCPPIDs(t *testing.T, account string) []int {
 }
 
 // srSelectMCPPIDs keeps a process only when launcher is its parent, its uid matches,
-// and its argv is exactly exe and "mcp"; a forked-but-not-yet-exec'd child of the
-// server inherits the server's argv and has the server as its parent, so it is excluded.
+// and its argv is exactly exe and "mcp --agent-type claude-code"; a
+// forked-but-not-yet-exec'd child of the server inherits the server's argv and
+// has the server as its parent, so it is excluded.
 func srSelectMCPPIDs(procs []srProc, uid uint32, launcher int, exe string) []int {
 	var out []int
 	for _, p := range procs {
 		if p.PPID != launcher || p.UID != uid {
 			continue
 		}
-		if len(p.Args) != 2 || p.Args[0] != exe || p.Args[1] != "mcp" {
+		if len(p.Args) != 4 || p.Args[0] != exe || p.Args[1] != "mcp" ||
+			p.Args[2] != "--agent-type" || p.Args[3] != "claude-code" {
 			continue
 		}
 		out = append(out, p.PID)
@@ -251,14 +252,16 @@ func TestSrSelectMCPPIDs(t *testing.T) {
 		uid      = 2000
 	)
 	procs := []srProc{
-		{PID: 101, PPID: launcher, UID: uid, Args: []string{exe, "mcp"}},
-		{PID: 102, PPID: 101, UID: uid, Args: []string{exe, "mcp"}},
-		{PID: 103, PPID: launcher, UID: uid + 1, Args: []string{exe, "mcp"}},
+		{PID: 101, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
+		{PID: 102, PPID: 101, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
+		{PID: 103, PPID: launcher, UID: uid + 1, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
 		{PID: 104, PPID: launcher, UID: uid, Args: []string{exe, "service", "run"}},
-		{PID: 105, PPID: launcher, UID: uid, Args: []string{"/tmp/peers", "mcp"}},
-		{PID: 106, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--verbose"}},
-		{PID: 107, PPID: launcher, UID: uid, Args: []string{"sh", "-c", "peers mcp"}},
-		{PID: 108, PPID: launcher + 1, UID: uid, Args: []string{exe, "mcp"}},
+		{PID: 105, PPID: launcher, UID: uid, Args: []string{"/tmp/peers", "mcp", "--agent-type", "claude-code"}},
+		{PID: 106, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code", "--verbose"}},
+		{PID: 107, PPID: launcher, UID: uid, Args: []string{"sh", "-c", "peers mcp --agent-type claude-code"}},
+		{PID: 108, PPID: launcher + 1, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
+		{PID: 111, PPID: launcher, UID: uid, Args: []string{exe, "mcp"}},
+		{PID: 112, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--agent-type", "opencode"}},
 	}
 	if got, want := srSelectMCPPIDs(procs, uid, launcher, exe), []int{101}; !slices.Equal(got, want) {
 		t.Fatalf("srSelectMCPPIDs = %v, want %v", got, want)
@@ -273,10 +276,10 @@ func TestSrSelectMCPPIDsReconnect(t *testing.T) {
 		launcher = 1000
 		uid      = 2000
 	)
-	before := []srProc{{PID: 101, PPID: launcher, UID: uid, Args: []string{exe, "mcp"}}}
+	before := []srProc{{PID: 101, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}}}
 	after := []srProc{
-		{PID: 109, PPID: launcher, UID: uid, Args: []string{exe, "mcp"}},
-		{PID: 110, PPID: 109, UID: uid, Args: []string{exe, "mcp"}},
+		{PID: 109, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
+		{PID: 110, PPID: 109, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
 	}
 	if got, want := srSelectMCPPIDs(before, uid, launcher, exe), []int{101}; !slices.Equal(got, want) {
 		t.Fatalf("before = %v, want %v", got, want)

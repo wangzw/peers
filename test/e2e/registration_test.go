@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -332,6 +333,112 @@ func TestLocalRegistration(t *testing.T) {
 			t.Fatalf("the message is signed %q, want %q", frame.FromName, mainAddr)
 		}
 	})
+
+	t.Run("REQ-agent-messaging-061 agent type", func(t *testing.T) {
+		api := registrationSession(t, host, "api-worker", workspace)
+		defer api.End(t)
+		observer := registrationSession(t, host, "observer", workspace)
+		defer observer.End(t)
+
+		registrationRequiresAgentType(t, host)
+		apiOut := registrationWaitRegistered(t, api, "api-worker")
+		observerOut := registrationWaitRegistered(t, observer, "observer")
+		observerAddr := observerOut.Self
+
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "observer lists the session in the shared default topic", func(deadline time.Time) (bool, string) {
+			out, state := registrationListAgentsInWait(t, observer, deadline, nil)
+			if state != "" {
+				return false, state
+			}
+			if _, ok := registrationFindAgent(out, "api-worker"); !ok {
+				return false, "api-worker is not listed"
+			}
+			return true, ""
+		})
+
+		body := "hello from observer"
+		r := observer.Call(t, "send_message", map[string]any{"to": apiOut.Self, "message": body})
+		r.MustOK(t)
+		frame := api.WaitFrame(t, harness.EventTimeout)
+		if got := slEnvelopeBody(t, frame.Content); got != body {
+			t.Fatalf("the session received %q, want %q", got, body)
+		}
+		if frame.FromName != observerAddr {
+			t.Fatalf("the message is signed %q, want %q", frame.FromName, observerAddr)
+		}
+
+		reply := "hello back"
+		r = api.Call(t, "send_message", map[string]any{"to": frame.FromName, "message": reply})
+		r.MustOK(t)
+		replyFrame := observer.WaitFrame(t, harness.EventTimeout)
+		if got := slEnvelopeBody(t, replyFrame.Content); got != reply {
+			t.Fatalf("the observer received %q, want %q", got, reply)
+		}
+	})
+
+	t.Run("REQ-agent-messaging-067 missing agent type", func(t *testing.T) {
+		bin := harness.BuildBinary(t, runtime.GOOS, runtime.GOARCH, "peers_testenv")
+		res := host.Exec(t, []string{bin, "mcp"}, nil)
+		registrationRefusesWithoutAgentType(t, res)
+
+		// A session whose MCP command fails to start keeps its record but never
+		// registers, so no agent lists it.
+		ghost := host.StartSession(t, harness.SessionSpec{Name: "no-agent-type", Workdir: workspace})
+		defer ghost.End(t)
+		res = host.Exec(t, []string{bin, "mcp"}, map[string]string{
+			"CLAUDE_CODE_MESSAGING_SOCKET": ghost.Fake().SocketPath(),
+			"CLAUDE_CONFIG_DIR":            ghost.Fake().ConfigDir(),
+		})
+		registrationRefusesWithoutAgentType(t, res)
+
+		observer := registrationSession(t, host, "observer", workspace)
+		defer observer.End(t)
+		registrationWaitRegistered(t, observer, "observer")
+		harness.ConsistentlyPoll(t, 500*time.Millisecond, harness.ListAgentsPollBound, "the session with a failing MCP command is never listed", nil, func(deadline time.Time) harness.Observation {
+			out, state := registrationListAgentsInWait(t, observer, deadline, nil)
+			if state != "" {
+				return harness.Unobservable(state)
+			}
+			if _, ok := registrationFindAgent(out, "no-agent-type"); ok {
+				return harness.Observed(false, "no-agent-type is listed")
+			}
+			return harness.Observed(true, "")
+		})
+	})
+}
+
+// registrationRequiresAgentType checks that every MCP server process the node
+// runs was started as peers mcp --agent-type claude-code.
+func registrationRequiresAgentType(t *testing.T, host *harness.Node) {
+	t.Helper()
+	procs, err := node.ListProcs(func(p node.Proc) bool {
+		return p.Env["PEERS_TEST_HOME"] == host.AccountHome() && len(p.Args) >= 2 && p.Args[1] == "mcp"
+	})
+	if err != nil {
+		t.Fatalf("listing the node's MCP server processes: %v", err)
+	}
+	if len(procs) == 0 {
+		t.Fatal("the node runs no MCP server process")
+	}
+	for _, p := range procs {
+		if len(p.Args) != 4 || p.Args[2] != "--agent-type" || p.Args[3] != "claude-code" {
+			t.Fatalf("an MCP server process runs %v, want %v", p.Args[1:], []string{"mcp", "--agent-type", "claude-code"})
+		}
+	}
+}
+
+// registrationRefusesWithoutAgentType checks that bare peers mcp exits nonzero
+// naming the parameter and its supported value.
+func registrationRefusesWithoutAgentType(t *testing.T, res harness.ExecResult) {
+	t.Helper()
+	if res.ExitCode == 0 {
+		t.Fatalf("peers mcp without --agent-type exited 0; stdout:\n%s", res.Stdout)
+	}
+	for _, want := range []string{"--agent-type", "claude-code"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Fatalf("the error %q does not name %q", res.Stderr, want)
+		}
+	}
 }
 
 func registrationSession(t *testing.T, host *harness.Node, name, workdir string) *harness.Session {
