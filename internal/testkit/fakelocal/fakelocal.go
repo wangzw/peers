@@ -77,8 +77,6 @@ type Handlers struct {
 	Status func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error)
 	// UpdateStatus answers UpdateStatus.
 	UpdateStatus func(context.Context, *localpb.UpdateStatusRequest) (*localpb.UpdateStatusResponse, error)
-	// ApplyUpdate answers ApplyUpdate.
-	ApplyUpdate func(context.Context, *localpb.ApplyUpdateRequest) (*localpb.ApplyUpdateResponse, error)
 	// Audit serves Audit.
 	Audit func(*localpb.AuditRequest, localpb.Local_AuditServer) error
 }
@@ -112,22 +110,6 @@ func AdminHandlers() Handlers {
 		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
 			return &localpb.DisconnectResponse{}, nil
 		},
-	}
-}
-
-// ApplyUpdateAnswer returns an ApplyUpdate handler that reports installing to
-// from toVersion. An empty toVersion means the Broker is up to date.
-func ApplyUpdateAnswer(from, toVersion string, restarting bool) func(context.Context, *localpb.ApplyUpdateRequest) (*localpb.ApplyUpdateResponse, error) {
-	return func(context.Context, *localpb.ApplyUpdateRequest) (*localpb.ApplyUpdateResponse, error) {
-		return &localpb.ApplyUpdateResponse{FromVersion: from, ToVersion: toVersion, Restarting: restarting}, nil
-	}
-}
-
-// ApplyUpdateFailure returns an ApplyUpdate handler that fails with code and
-// message.
-func ApplyUpdateFailure(code codes.Code, message string) func(context.Context, *localpb.ApplyUpdateRequest) (*localpb.ApplyUpdateResponse, error) {
-	return func(context.Context, *localpb.ApplyUpdateRequest) (*localpb.ApplyUpdateResponse, error) {
-		return nil, status.Error(code, message)
 	}
 }
 
@@ -574,14 +556,6 @@ func (svc *service) UpdateStatus(ctx context.Context, req *localpb.UpdateStatusR
 		return h(ctx, req)
 	}
 	return nil, unimplemented("UpdateStatus")
-}
-
-func (svc *service) ApplyUpdate(ctx context.Context, req *localpb.ApplyUpdateRequest) (*localpb.ApplyUpdateResponse, error) {
-	svc.s.record("ApplyUpdate", req)
-	if h := svc.s.handlers.ApplyUpdate; h != nil {
-		return h(ctx, req)
-	}
-	return nil, unimplemented("ApplyUpdate")
 }
 
 func (svc *service) Audit(req *localpb.AuditRequest, stream localpb.Local_AuditServer) error {

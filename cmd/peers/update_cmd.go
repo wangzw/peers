@@ -35,7 +35,7 @@ var (
 	updateNewClient     = func() *http.Client { return &http.Client{Transport: http.DefaultTransport} }
 	updateGOOS          = runtime.GOOS
 	updateGOARCH        = runtime.GOARCH
-	updateSystemOptions = func() (service.Options, error) { return service.DefaultOptions(true) }
+	updateSystemOptions = func() (service.Options, error) { return service.DefaultOptions(service.LevelSystem) }
 )
 
 func newUpdateCommand(a *app) *cobra.Command {

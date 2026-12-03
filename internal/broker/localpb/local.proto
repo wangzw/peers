@@ -25,7 +25,6 @@ service Local {
   rpc SetConfig(SetConfigRequest) returns (SetConfigResponse);
   rpc Status(StatusRequest) returns (StatusResponse);
   rpc UpdateStatus(UpdateStatusRequest) returns (UpdateStatusResponse);
-  rpc ApplyUpdate(ApplyUpdateRequest) returns (ApplyUpdateResponse);
   rpc Audit(AuditRequest) returns (stream AuditEvent);
 }
 
@@ -416,20 +415,6 @@ message UpdateStatusResponse {
   string release_url = 3;
 }
 
-// ApplyUpdateRequest carries no version and no source: the Broker always
-// installs the newest formal release it finds.
-message ApplyUpdateRequest {}
-
-message ApplyUpdateResponse {
-  // from_version is the version the Broker runs now.
-  string from_version = 1;
-  // to_version is empty when no newer release exists, and nothing changed.
-  string to_version = 2;
-  // restarting is true when the new binary is installed and the Broker is
-  // about to exit.
-  bool restarting = 3;
-}
-
 message AgentStatusEntry {
   string agent_id = 1;
   string account = 2;
@@ -501,11 +486,8 @@ enum ErrorCode {
   ERROR_CODE_VERSION_MISMATCH = 13;
   ERROR_CODE_QUOTA_EXCEEDED = 14;
   ERROR_CODE_INTERNAL = 15;
-  // ERROR_CODE_NOT_UNDER_SERVICE_MANAGER answers an update from a Broker that
-  // no service manager supervises.
-  ERROR_CODE_NOT_UNDER_SERVICE_MANAGER = 16;
-  // ERROR_CODE_UPDATE_IN_PROGRESS answers a second update while one runs.
-  ERROR_CODE_UPDATE_IN_PROGRESS = 17;
+  reserved 16, 17;
+  reserved "ERROR_CODE_NOT_UNDER_SERVICE_MANAGER", "ERROR_CODE_UPDATE_IN_PROGRESS";
   // ERROR_CODE_BROKER_OFFLINE answers a peer's delivery while broker.offline
   // is true. It travels back to the sender in DeliverResult.error.
   ERROR_CODE_BROKER_OFFLINE = 18;
