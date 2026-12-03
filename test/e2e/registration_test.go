@@ -245,6 +245,16 @@ func TestLocalRegistration(t *testing.T) {
 		if !registrationSameSet(entry.SharedTopics, want) {
 			t.Fatalf("shared topics after filtering are %v, want %v", entry.SharedTopics, want)
 		}
+		// The local Broker's fingerprint is the one its own self_unique_address
+		// carries; b is hosted by the same Broker.
+		name, ref, fp, ok := uniqueAddressParts(entry.UniqueAddress)
+		if !ok || name != "b" || ref == "" {
+			t.Fatalf("b's unique address is %q, want b [<ref>]@<this Broker's fingerprint>", entry.UniqueAddress)
+		}
+		_, _, selfFP, ok := uniqueAddressParts(out.SelfUniqueAddress)
+		if !ok || fp != selfFP {
+			t.Fatalf("b's fingerprint segment is %q, want this Broker's %q", fp, selfFP)
+		}
 	})
 
 	t.Run("REQ-agent-messaging-011 self entry", func(t *testing.T) {
@@ -253,6 +263,10 @@ func TestLocalRegistration(t *testing.T) {
 		out := registrationWaitRegistered(t, api, "api-worker")
 		if out.Self == "" {
 			t.Fatal("self_address is empty")
+		}
+		name, ref, fp, ok := uniqueAddressParts(out.SelfUniqueAddress)
+		if !ok || name != "api-worker" || ref == "" || len(fp) != 12 {
+			t.Fatalf("self_unique_address is %q, want api-worker [<ref>]@<12 hex digits>", out.SelfUniqueAddress)
 		}
 		for _, agent := range out.Agents {
 			if agent.Address == out.Self {

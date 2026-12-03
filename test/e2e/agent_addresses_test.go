@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -36,14 +37,19 @@ func TestAgentAddresses(t *testing.T) {
 	vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 
 	a1 := vrStartSession(t, aNode, "a1", vrTopic)
+	a2 := vrStartSession(t, aNode, "a2", vrTopic)
 	b1 := vrStartSession(t, bNode, "b1", vrTopic)
+	longName := strings.Repeat("q", 70)
+	longB := vrStartSession(t, bNode, longName, vrTopic)
 	defer a1.End(t)
+	defer a2.End(t)
 	defer b1.End(t)
+	defer longB.End(t)
 
 	var out mcpserver.ListAgentsOut
-	var bEntry mcpserver.AgentOut
+	var bEntry, longEntry mcpserver.AgentOut
 	var selfFP, peerFP string
-	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "both addresses are listed", func(deadline time.Time) (bool, string) {
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "both addresses and the peer fingerprint are listed", func(deadline time.Time) (bool, string) {
 		got, state := slListAgentsPoll(t, deadline, a1, nil)
 		if state != "" {
 			return false, state
@@ -63,7 +69,26 @@ func TestAgentAddresses(t *testing.T) {
 		if !ok || sname != "a1" || sref == "" {
 			return false, "self_unique_address is " + got.SelfUniqueAddress
 		}
-		out, bEntry, selfFP, peerFP = got, entry, sfp, fp
+		long, ok := findAgentByUniqueName(got, longName)
+		if !ok {
+			return false, "the long-named agent is not listed"
+		}
+		lname, _, lfp, ok := uniqueAddressParts(long.UniqueAddress)
+		if !ok || lname != longName || lfp != fp {
+			return false, "the long name's unique address is " + long.UniqueAddress
+		}
+		brokers, state := pairListBrokersPoll(t, deadline, a1)
+		if state != "" {
+			return false, state
+		}
+		peer, ok := pairBrokerByAlias(brokers, "hostB.peer")
+		if !ok || len(peer.Fingerprint) < 12 {
+			return false, "list_brokers does not give hostB.peer's fingerprint"
+		}
+		if fp != peer.Fingerprint[:12] {
+			return false, "b1's fingerprint segment is " + fp + ", want " + peer.Fingerprint[:12]
+		}
+		out, bEntry, longEntry, selfFP, peerFP = got, entry, long, sfp, peer.Fingerprint
 		return true, ""
 	})
 	if !vrSees(t, b1, "a1") {
@@ -71,14 +96,25 @@ func TestAgentAddresses(t *testing.T) {
 	}
 
 	t.Run("REQ-agent-messaging-093 unique_address always routes", func(t *testing.T) {
+		// A 70-code-point name keeps its whole name in the unique address, and
+		// the same address is listed on the hosting Broker.
+		if name, _, _, ok := uniqueAddressParts(longEntry.UniqueAddress); !ok || name != longName {
+			t.Fatalf("the long name's unique address is %q, want the whole name", longEntry.UniqueAddress)
+		}
+		onB, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), longB, nil)
+		if state != "" {
+			t.Fatalf("longB's list_agents failed: %s", state)
+		}
+		selfLong := onB.SelfUniqueAddress
+		if selfLong != longEntry.UniqueAddress {
+			t.Fatalf("B lists %q, A lists %q", selfLong, longEntry.UniqueAddress)
+		}
+
 		marker := vrMark("unique-")
 		a1.Call(t, "send_message", map[string]any{"to": bEntry.UniqueAddress, "message": marker}).MustOK(t)
 		frame := b1.WaitFrame(t, vrWaitBound)
 		if body := vrEnvelopeBody(t, frame.Content); body != marker {
 			t.Fatalf("b1 received %q, want %q", body, marker)
-		}
-		if !senderFieldHas(t, frame.FromName, "a1@hostA.peer") {
-			t.Fatalf("the sender field is %q, want a1@hostA.peer and a fingerprint", frame.FromName)
 		}
 		if got := senderFingerprint(t, frame.FromName); got != selfFP {
 			t.Fatalf("the sender fingerprint is %q, want %q", got, selfFP)
@@ -86,37 +122,77 @@ func TestAgentAddresses(t *testing.T) {
 	})
 
 	t.Run("REQ-agent-messaging-094 a prefix names a Broker", func(t *testing.T) {
-		marker := vrMark("prefix-")
-		a1.Call(t, "send_message", map[string]any{"to": "b1@" + peerFP[:8], "message": marker}).MustOK(t)
-		frame := b1.WaitFrame(t, vrWaitBound)
-		if body := vrEnvelopeBody(t, frame.Content); body != marker {
-			t.Fatalf("b1 received %q, want %q", body, marker)
+		for _, n := range []int{8, 12, 64} {
+			marker := vrMark("prefix-")
+			a1.Call(t, "send_message", map[string]any{"to": "b1@" + peerFP[:n], "message": marker}).MustOK(t)
+			if body := vrEnvelopeBody(t, b1.WaitFrame(t, vrWaitBound).Content); body != marker {
+				t.Fatalf("b1 did not receive the message sent to the %d-digit prefix", n)
+			}
+		}
+		r := a1.Call(t, "send_message", map[string]any{"to": "b1@" + peerFP[:7], "message": "seven"})
+		r.MustCode(t, "not_found")
+		stranger := strings.Repeat("9", 64)
+		r = a1.Call(t, "send_message", map[string]any{"to": "b1@" + stranger[:8], "message": "stranger"})
+		r.MustCode(t, "not_found")
+
+		marker := vrMark("own-")
+		a1.Call(t, "send_message", map[string]any{"to": "a2@" + selfFP, "message": marker}).MustOK(t)
+		if body := vrEnvelopeBody(t, a2.WaitFrame(t, vrWaitBound).Content); body != marker {
+			t.Fatalf("a2 received %q, want %q", body, marker)
 		}
 	})
 
-	t.Run("REQ-agent-messaging-097 a non-prefix after # names no Broker", func(t *testing.T) {
+	t.Run("REQ-agent-messaging-097 the Broker is read after #", func(t *testing.T) {
+		for _, to := range []string{"b1@hostB.peer#" + peerFP, "b1@anything#" + peerFP} {
+			marker := vrMark("hash-")
+			a1.Call(t, "send_message", map[string]any{"to": to, "message": marker}).MustOK(t)
+			if body := vrEnvelopeBody(t, b1.WaitFrame(t, vrWaitBound).Content); body != marker {
+				t.Fatalf("b1 did not receive the message sent to %q", to)
+			}
+		}
+
+		count := len(b1.Fake().Frames())
 		r := a1.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer#hostB.peer", "message": "nowhere"})
 		r.MustCode(t, "not_found")
 		if !strings.Contains(r.Text, `no Broker is known as "hostB.peer#hostB.peer"`) {
 			t.Fatalf("error = %q, want it to name the whole reference text", r.Text)
 		}
+		harness.Consistently(t, vrQuietWindow, "b1 receives nothing for the refused address", func() (bool, string) {
+			return len(b1.Fake().Frames()) == count, "b1 received a frame for the refused address"
+		})
+	})
+
+	t.Run("REQ-agent-messaging-022 the sender field carries A's fingerprint", func(t *testing.T) {
+		marker := vrMark("sender-")
+		a1.Call(t, "send_message", map[string]any{"to": bEntry.UniqueAddress, "message": marker}).MustOK(t)
+		frame := b1.WaitFrame(t, vrWaitBound)
+		if got := senderFingerprint(t, frame.FromName); got != selfFP {
+			t.Fatalf("the sender fingerprint is %q, want A's %q", got, selfFP)
+		}
 	})
 
 	t.Run("REQ-agent-messaging-099 list_agents broker filter", func(t *testing.T) {
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the filter returns b1", func(deadline time.Time) (bool, string) {
-			byPrefix, state := slListAgentsPoll(t, deadline, a1, map[string]any{"broker": peerFP[:8]})
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the filters return the right sets", func(deadline time.Time) (bool, string) {
+			byPrefix, state := slListAgentsPoll(t, deadline, a1, map[string]any{"broker": peerFP[:12]})
 			if state != "" {
 				return false, state
 			}
-			if _, ok := vrFindAgent(byPrefix, "b1"); !ok {
-				return false, "the prefix filter does not list b1"
+			if got, want := agentNames(byPrefix), []string{"b1", longName}; !sameStrings(got, want) {
+				return false, "the 12-digit prefix filter returned " + strings.Join(got, ",")
 			}
 			byAlias, state := slListAgentsPoll(t, deadline, a1, map[string]any{"broker": "hostB.peer"})
 			if state != "" {
 				return false, state
 			}
-			if _, ok := vrFindAgent(byAlias, "b1"); !ok {
-				return false, "the alias filter does not list b1"
+			if got, want := agentNames(byAlias), []string{"b1", longName}; !sameStrings(got, want) {
+				return false, "the alias filter returned " + strings.Join(got, ",")
+			}
+			bySelf, state := slListAgentsPoll(t, deadline, a1, map[string]any{"broker": selfFP[:12]})
+			if state != "" {
+				return false, state
+			}
+			if got, want := agentNames(bySelf), []string{"a2"}; !sameStrings(got, want) {
+				return false, "this Broker's prefix filter returned " + strings.Join(got, ",")
 			}
 			return true, ""
 		})
@@ -166,18 +242,21 @@ func TestAgentAddresses(t *testing.T) {
 		c := harness.Up(t, harness.TopoFlat(3))
 		aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 		vrStartBroker(t, aNode, vrConfig())
-		vrStartBroker(t, bNode, vrConfig("broker:\n  alias: shared"))
-		vrStartBroker(t, cNode, vrConfig("broker:\n  alias: shared"))
+		vrStartBroker(t, bNode, vrConfig("broker:\n  alias: b-side"))
+		vrStartBroker(t, cNode, vrConfig("broker:\n  alias: c-side"))
 		opA, opB, opC := vrOperator(t, aNode), vrOperator(t, bNode), vrOperator(t, cNode)
 
 		keyB := vrCreateKey(t, opB)
 		vrConnect(t, opA, aaShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
 		keyC := vrCreateKey(t, opC)
-		// C reports the same alias, so A needs a local alias to pair; the agent
-		// addresses still use the alias C reports.
-		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key, "c-local").MustOK(t)
-		vrWaitConnected(t, aNode, "shared", vrRelinkBound)
-		vrWaitConnected(t, aNode, "c-local", vrRelinkBound)
+		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key, "").MustOK(t)
+		vrWaitConnected(t, aNode, "b-side", vrRelinkBound)
+		vrWaitConnected(t, aNode, "c-side", vrRelinkBound)
+
+		// Both peers take the same alias after the pairings, so A shows the two
+		// Brokers under one alias and a display address can name either.
+		opB.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "shared"}).MustOK(t)
+		opC.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "shared"}).MustOK(t)
 
 		a1 := vrStartSession(t, aNode, "a1", vrTopic)
 		b1 := vrStartSession(t, bNode, "b1", vrTopic)
@@ -191,11 +270,13 @@ func TestAgentAddresses(t *testing.T) {
 			if state != "" {
 				return false, state
 			}
-			if _, ok := vrFindAgent(out, "b1"); !ok {
-				return false, "b1 is not listed"
+			entry, ok := vrFindAgent(out, "b1")
+			if !ok || entry.Address != "b1@shared" {
+				return false, "b1 is not listed as b1@shared"
 			}
-			if _, ok := vrFindAgent(out, "c1"); !ok {
-				return false, "c1 is not listed"
+			entry, ok = vrFindAgent(out, "c1")
+			if !ok || entry.Address != "c1@shared" {
+				return false, "c1 is not listed as c1@shared"
 			}
 			return true, ""
 		})
@@ -311,11 +392,7 @@ func TestAgentAddresses(t *testing.T) {
 			if body := vrEnvelopeBody(t, b1.WaitFrame(t, vrWaitBound).Content); body != toOld {
 				t.Fatalf("the v0.6.3 session received %q, want %q", body, toOld)
 			}
-			toNew := vrMark("to-new-")
-			b1.Call(t, "send_message", map[string]any{"to": "a1@hostA.peer", "message": toNew}).MustOK(t)
-			if body := vrEnvelopeBody(t, a1.WaitFrame(t, vrWaitBound).Content); body != toNew {
-				t.Fatalf("the 0.7 session received %q, want %q", body, toNew)
-			}
+			aaInteropExchange(t, a1, b1)
 		})
 
 		t.Run("0.7 initiates", func(t *testing.T) {
@@ -352,11 +429,7 @@ func TestAgentAddresses(t *testing.T) {
 			if body := vrEnvelopeBody(t, b1.WaitFrame(t, vrWaitBound).Content); body != toOld {
 				t.Fatalf("the v0.6.3 session received %q, want %q", body, toOld)
 			}
-			toNew := vrMark("old-to-a-")
-			b1.Call(t, "send_message", map[string]any{"to": "a1@hostA.peer", "message": toNew}).MustOK(t)
-			if body := vrEnvelopeBody(t, a1.WaitFrame(t, vrWaitBound).Content); body != toNew {
-				t.Fatalf("the 0.7 session received %q, want %q", body, toNew)
-			}
+			aaInteropExchange(t, a1, b1)
 		})
 	})
 
@@ -458,4 +531,87 @@ func identityFingerprint(t *testing.T, path string) (prefix, full string) {
 	fp := pairing.FingerprintOf(priv.Public().(ed25519.PublicKey))
 	full = hex.EncodeToString(fp[:])
 	return full[:12], full
+}
+
+// findAgentByUniqueName finds an entry by the full name in its unique address,
+// which a long display address cannot carry.
+func findAgentByUniqueName(out mcpserver.ListAgentsOut, name string) (mcpserver.AgentOut, bool) {
+	for _, agent := range out.Agents {
+		if got, _, _, ok := uniqueAddressParts(agent.UniqueAddress); ok && got == name {
+			return agent, true
+		}
+	}
+	return mcpserver.AgentOut{}, false
+}
+
+// agentNames returns the full names of the listed agents, sorted.
+func agentNames(out mcpserver.ListAgentsOut) []string {
+	names := make([]string, 0, len(out.Agents))
+	for _, agent := range out.Agents {
+		if name, _, _, ok := uniqueAddressParts(agent.UniqueAddress); ok {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// aaInteropExchange drives the four interoperation steps: a1 sends to b1's
+// unique address, b1 replies to the arriving sender field, b1 sends to a1 by
+// display address, and a1 replies to the sender field the 0.7 Broker composed.
+func aaInteropExchange(t *testing.T, a1, b1 *harness.Session) {
+	t.Helper()
+	var bUnique string
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "a1 lists b1's unique address", func(deadline time.Time) (bool, string) {
+		out, state := slListAgentsPoll(t, deadline, a1, nil)
+		if state != "" {
+			return false, state
+		}
+		entry, ok := vrFindAgent(out, "b1")
+		if !ok || entry.UniqueAddress == "" {
+			return false, "b1's unique address is not listed"
+		}
+		bUnique = entry.UniqueAddress
+		return true, ""
+	})
+
+	first := vrMark("interop-a-")
+	a1.Call(t, "send_message", map[string]any{"to": bUnique, "message": first}).MustOK(t)
+	arrived := b1.WaitFrame(t, vrWaitBound)
+	if body := vrEnvelopeBody(t, arrived.Content); body != first {
+		t.Fatalf("b1 received %q, want %q", body, first)
+	}
+	reply := vrMark("interop-a-reply-")
+	b1.Call(t, "send_message", map[string]any{"to": arrived.FromName, "message": reply}).MustOK(t)
+	if body := vrEnvelopeBody(t, a1.WaitFrame(t, vrWaitBound).Content); body != reply {
+		t.Fatalf("a1 received %q, want the reply %q", body, reply)
+	}
+
+	back := vrMark("interop-b-")
+	b1.Call(t, "send_message", map[string]any{"to": "a1@hostA.peer", "message": back}).MustOK(t)
+	fromB := a1.WaitFrame(t, vrWaitBound)
+	if body := vrEnvelopeBody(t, fromB.Content); body != back {
+		t.Fatalf("a1 received %q, want %q", body, back)
+	}
+	if !strings.HasPrefix(fromB.FromName, "b1@hostB.peer#") {
+		t.Fatalf("the 0.7 sender field is %q, want b1@hostB.peer and B's fingerprint", fromB.FromName)
+	}
+	senderFingerprint(t, fromB.FromName)
+	backReply := vrMark("interop-b-reply-")
+	a1.Call(t, "send_message", map[string]any{"to": fromB.FromName, "message": backReply}).MustOK(t)
+	if body := vrEnvelopeBody(t, b1.WaitFrame(t, vrWaitBound).Content); body != backReply {
+		t.Fatalf("b1 received %q, want the reply %q", body, backReply)
+	}
 }

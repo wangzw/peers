@@ -389,6 +389,39 @@ func TestRemoteVisibility(t *testing.T) {
 		if body := vrEnvelopeBody(t, frame.Content); body != reply {
 			t.Fatalf("the long-named session received %q, want %q", body, reply)
 		}
+
+		// The longest alias leaves the sender field 13 code points shorter than
+		// the display address; a verbatim reply must still reach the sender.
+		const alias24 = "aaaaaaaaaaaaaaaaaaaaaaaa"
+		opA.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": alias24}).MustOK(t)
+		defer opA.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostA.peer"}).MustOK(t)
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "B lists the long agent under the longest alias", func(deadline time.Time) (bool, string) {
+			out, state := vrListAgentsPoll(t, deadline, b1)
+			if state != "" {
+				return false, state
+			}
+			_, _, alias, ok := vrFindNamePrefix(out, longName)
+			if !ok || alias != alias24 {
+				return false, fmt.Sprintf("the long agent's alias is %q, want %q", alias, alias24)
+			}
+			return true, ""
+		})
+		marker = vrMark("long-alias24-")
+		long.Call(t, "send_message", map[string]any{"to": "b1@hostB.peer", "message": marker}).MustOK(t)
+		frame = b1.WaitFrame(t, vrWaitBound)
+		signature = frame.FromName
+		if got := utf8.RuneCountInString(signature); got > 64 {
+			t.Fatalf("the long alias field is %d runes, want at most 64: %q", got, signature)
+		}
+		if !strings.Contains(signature, "]@"+alias24+"#") {
+			t.Fatalf("the long alias field is %q, want a ref, the full alias and a fingerprint", signature)
+		}
+		reply = vrMark("long-alias24-reply-")
+		b1.Call(t, "send_message", map[string]any{"to": signature, "message": reply}).MustOK(t)
+		frame = long.WaitFrame(t, vrWaitBound)
+		if body := vrEnvelopeBody(t, frame.Content); body != reply {
+			t.Fatalf("the long-named session at the longest alias received %q, want %q", body, reply)
+		}
 	})
 
 	t.Run("REQ-agent-messaging-030 long name is truncated for both sides", func(t *testing.T) {
