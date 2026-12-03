@@ -60,7 +60,7 @@ const (
 // replaces "this session" and "this MCP server", and the clauses about the
 // Claude Code session are dropped.
 const (
-	textNoBrokerCaller = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal"
+	textNoBrokerCaller = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal."
 
 	textSystemBrokerUnresponsiveCaller = "the system Broker is running but is not answering: %s; %s retries in the background, and if this persists, ask the administrator to check it."
 	textSystemBrokerUnreachableCaller  = "cannot reach the system Broker at %s: %s; %s retries in the background."

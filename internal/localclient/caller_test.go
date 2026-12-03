@@ -16,6 +16,10 @@ import (
 
 const testCaller = "peers chat"
 
+// callerNoBrokerText is the no-Broker text with testCaller named, written out
+// so a change to its wording fails the test that shows the Caller form.
+const callerNoBrokerText = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal."
+
 func callerAt(path string, kind Kind) *Connector {
 	return NewConnectorWith(ConnectorOptions{
 		Target: &Target{Path: path, Kind: kind},
@@ -30,7 +34,7 @@ func TestCallerNoBrokerText(t *testing.T) {
 		c := NewConnectorWith(ConnectorOptions{Caller: testCaller})
 		c.find = func(context.Context) (Target, error) { return Target{}, ErrNoBroker }
 		_, err := c.Connect(context.Background())
-		wantUnavailable(t, err, PhaseNoBroker, textNoBrokerCaller, "")
+		wantUnavailable(t, err, PhaseNoBroker, callerNoBrokerText, "")
 		if strings.Contains(err.Error(), "Claude Code session") {
 			t.Fatalf("error = %q, want no Claude Code session clause", err)
 		}
@@ -45,7 +49,7 @@ func TestCallerNoBrokerText(t *testing.T) {
 			return probeInfo{Outcome: probeMissing, PeerKnown: true}
 		}
 		_, err := c.Connect(context.Background())
-		wantUnavailable(t, err, PhaseNoBroker, textNoBrokerCaller, "")
+		wantUnavailable(t, err, PhaseNoBroker, callerNoBrokerText, "")
 	})
 
 	t.Run("system target keeps its text", func(t *testing.T) {
@@ -78,7 +82,7 @@ func TestCallerSystemBrokerText(t *testing.T) {
 			return probeInfo{Outcome: probeOK, PeerKnown: true}
 		}
 		_, err := c.Connect(context.Background())
-		want := fmt.Sprintf(textSystemBrokerUnresponsiveCaller, dialErr, testCaller)
+		want := fmt.Sprintf("the system Broker is running but is not answering: %s; %s retries in the background, and if this persists, ask the administrator to check it.", dialErr, testCaller)
 		wantUnavailable(t, err, PhaseUnavailable, want, "")
 		if strings.Contains(err.Error(), unwanted) {
 			t.Fatalf("error = %q, want the caller's name instead of %q", err, unwanted)
@@ -101,7 +105,7 @@ func TestCallerSystemBrokerText(t *testing.T) {
 				return probeInfo{Outcome: outcome.result, PeerKnown: true}
 			}
 			_, err := c.Connect(context.Background())
-			want := fmt.Sprintf(textSystemBrokerUnreachableCaller, path, dialErr, testCaller)
+			want := fmt.Sprintf("cannot reach the system Broker at %s: %s; %s retries in the background.", path, dialErr, testCaller)
 			wantUnavailable(t, err, PhaseUnavailable, want, "")
 			if strings.Contains(err.Error(), unwanted) {
 				t.Fatalf("error = %q, want the caller's name instead of %q", err, unwanted)
@@ -118,9 +122,15 @@ func TestCallerVersionMismatchText(t *testing.T) {
 		kind   Kind
 		remedy func(path string) string
 	}{
-		{"user", KindUser, func(string) string { return fmt.Sprintf(loopRemedyUserCaller, testCaller, testCaller) }},
-		{"system", KindSystem, func(string) string { return fmt.Sprintf(loopRemedySystemCaller, testCaller, testCaller) }},
-		{"test", kindTest, func(path string) string { return fmt.Sprintf(loopRemedyTestCaller, path, testCaller, testCaller) }},
+		{"user", KindUser, func(string) string {
+			return fmt.Sprintf("restart the Broker of this account with the same peers version as %s, either with `peers service install` or by running `peers service run` in a terminal; %s reconnects by itself", testCaller, testCaller)
+		}},
+		{"system", KindSystem, func(string) string {
+			return fmt.Sprintf("ask the administrator to restart the Broker system service with the same peers version as %s; %s reconnects by itself", testCaller, testCaller)
+		}},
+		{"test", kindTest, func(path string) string {
+			return fmt.Sprintf("restart the Broker at %s with the same peers version as %s; %s reconnects by itself", path, testCaller, testCaller)
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,7 +144,7 @@ func TestCallerVersionMismatchText(t *testing.T) {
 			t.Cleanup(func() { closeMismatch(t, c) })
 
 			_, err := c.Connect(context.Background())
-			want := fmt.Sprintf(versionMismatchDetailCaller, 2, testCaller, localpb.ProtocolVersion)
+			want := fmt.Sprintf("the running Broker speaks local protocol version %d; %s speaks version %d", 2, testCaller, localpb.ProtocolVersion)
 			wantUnavailable(t, err, PhaseVersionMismatch, want, tc.remedy(path))
 			if strings.Contains(err.Error(), "this MCP server") || strings.Contains(err.Error(), "this session") {
 				t.Fatalf("error = %q, want the caller's name", err)
@@ -162,8 +172,9 @@ func TestCallerVersionMismatchWithoutBrokerVersion(t *testing.T) {
 	t.Cleanup(func() { closeMismatch(t, c) })
 
 	_, err := c.Connect(context.Background())
-	want := fmt.Sprintf(versionMismatchNoVersionCaller, testCaller, localpb.ProtocolVersion)
-	wantUnavailable(t, err, PhaseVersionMismatch, want, fmt.Sprintf(loopRemedyUserCaller, testCaller, testCaller))
+	want := fmt.Sprintf("the running Broker speaks a different local protocol version; %s speaks version %d", testCaller, localpb.ProtocolVersion)
+	wantRemedy := fmt.Sprintf("restart the Broker of this account with the same peers version as %s, either with `peers service install` or by running `peers service run` in a terminal; %s reconnects by itself", testCaller, testCaller)
+	wantUnavailable(t, err, PhaseVersionMismatch, want, wantRemedy)
 	if strings.Contains(err.Error(), "version 0") {
 		t.Fatalf("error = %q, must not name version 0", err)
 	}
