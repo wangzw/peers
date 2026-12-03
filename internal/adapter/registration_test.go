@@ -1,0 +1,1463 @@
+package adapter
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
+)
+
+func detailStatus(code codes.Code, detailCode localpb.ErrorCode, message string) error {
+	return fakelocal.ErrorStatus(code, &localpb.ErrorDetail{Code: detailCode, Message: message})
+}
+
+func quotaRefusal() error {
+	return detailStatus(codes.ResourceExhausted, localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, "too many agents")
+}
+
+func wantDetailCode(t *testing.T, err error, want localpb.ErrorCode) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("err = nil, want an error with detail %v", want)
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		t.Fatalf("err = %v, want a gRPC status", err)
+	}
+	for _, d := range st.Details() {
+		if detail, ok := d.(*localpb.ErrorDetail); ok {
+			if detail.GetCode() != want {
+				t.Fatalf("detail code = %v, want %v", detail.GetCode(), want)
+			}
+			return
+		}
+	}
+	t.Fatalf("err = %v carries no ErrorDetail", err)
+}
+
+// TestStateConnectingWithoutBroker checks that a missing Broker is reported as
+// Connecting with the Connector's Unavailable, and that the wait before the
+// first retry is the initial backoff.
+func TestStateConnectingWithoutBroker(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	rec := &waitRecorder{}
+	c := newFakeClient(t, path, rec.record)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	st := wantLastState(t, h, func(s State) bool {
+		return s.Phase == Connecting && s.Unavailable != nil
+	}, "the no-Broker state")
+	if st.Unavailable.Phase != localclient.PhaseNoBroker {
+		t.Fatalf("unavailable phase = %v, want PhaseNoBroker (%+v)", st.Unavailable.Phase, st.Unavailable)
+	}
+	if st.Refusal != nil || st.Problem != nil {
+		t.Errorf("state carries another reason: %+v", st)
+	}
+	waitUntil(t, "the first backoff", func() bool { return len(rec.snapshot()) >= 1 })
+	if got := rec.snapshot()[0]; got != registrationBackoffInitial {
+		t.Errorf("first backoff = %v, want %v", got, registrationBackoffInitial)
+	}
+}
+
+// TestStateVersionMismatchFromHello checks that a Broker speaking another
+// protocol version is reported as Connecting with PhaseVersionMismatch.
+func TestStateVersionMismatchFromHello(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion + 1}, nil
+		},
+	})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	st := wantLastState(t, h, func(s State) bool {
+		return s.Phase == Connecting && s.Unavailable != nil && s.Unavailable.Phase == localclient.PhaseVersionMismatch
+	}, "the version-mismatch state")
+	if st.Unavailable == nil {
+		t.Fatal("no Unavailable in the version-mismatch state")
+	}
+}
+
+// TestStateUnimplementedRefusal checks that a Broker answering Unimplemented
+// with no ErrorDetail is reported as Connecting with the fixed
+// version_mismatch refusal.
+func TestStateUnimplementedRefusal(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	nextAgent(t, s).Refuse(codes.Unimplemented, nil)
+	st := wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && s.Refusal != nil }, "the version-mismatch refusal")
+	if got := st.Refusal.GetCode(); got != localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH {
+		t.Fatalf("refusal code = %v, want version_mismatch", got)
+	}
+	if got := st.Refusal.GetMessage(); got != "the running Broker is an older peers than this adapter; restart it with the installed peers" {
+		t.Fatalf("refusal message = %q", got)
+	}
+}
+
+// TestStateWaitingThenRegistered checks the broker_degraded path: Waiting with
+// the Broker's problem, then Registered with the completion's fields.
+func TestStateWaitingThenRegistered(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.NotRegistered(localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED, "repairing"); err != nil {
+		t.Fatalf("NotRegistered: %v", err)
+	}
+	st := wantLastState(t, h, func(s State) bool { return s.Phase == Waiting }, "the waiting state")
+	if st.Problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED || st.Problem.GetDetail() != "repairing" {
+		t.Fatalf("problem = %+v", st.Problem)
+	}
+
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	st = wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+	if st.AgentID != "agent-1" || st.Address != "bot@hostB" || !st.AutoJoin {
+		t.Fatalf("registered state = %+v", st)
+	}
+	if id, ok := r.AgentID(); !ok || id != "agent-1" {
+		t.Errorf("AgentID = %q, %v, want agent-1, true", id, ok)
+	}
+	if r.Local() == nil {
+		t.Error("Local = nil while registered")
+	}
+}
+
+// TestStateQuotaAndInternalRetried checks that quota_exceeded and internal
+// refusals are reported as Connecting and retried.
+func TestStateQuotaAndInternalRetried(t *testing.T) {
+	cases := []struct {
+		name string
+		code localpb.ErrorCode
+	}{
+		{"quota exceeded", localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED},
+		{"internal", localpb.ErrorCode_ERROR_CODE_INTERNAL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			s := fakelocal.Start(t, path, fakelocal.Handlers{})
+			c := newFakeClient(t, path, fastWait)
+			h := &testHandler{}
+			r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+			t.Cleanup(r.Close)
+
+			nextAgent(t, s).Refuse(codes.FailedPrecondition, &localpb.ErrorDetail{Code: tc.code, Message: "refused"})
+			st := wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && s.Refusal != nil }, "the refusal state")
+			if st.Refusal.GetCode() != tc.code {
+				t.Fatalf("refusal code = %v, want %v", st.Refusal.GetCode(), tc.code)
+			}
+			// The retry opens a second stream.
+			nextAgent(t, s)
+		})
+	}
+}
+
+// TestStateRefusedUntilAnotherName checks that an invalid_argument or
+// permission_denied refusal stays Refused until ReportName gives another name,
+// which opens a new stream at once.
+func TestStateRefusedUntilAnotherName(t *testing.T) {
+	cases := []struct {
+		name string
+		code localpb.ErrorCode
+		grpc codes.Code
+	}{
+		{"invalid argument", localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, codes.InvalidArgument},
+		{"permission denied", localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, codes.PermissionDenied},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			s := fakelocal.Start(t, path, fakelocal.Handlers{})
+			c := newFakeClient(t, path, fastWait)
+			h := &testHandler{}
+			r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+			t.Cleanup(r.Close)
+
+			nextAgent(t, s).Refuse(tc.grpc, &localpb.ErrorDetail{Code: tc.code, Message: "refused"})
+			st := wantLastState(t, h, func(s State) bool { return s.Phase == Refused }, "the refused state")
+			if st.Refusal.GetCode() != tc.code {
+				t.Fatalf("refusal code = %v, want %v", st.Refusal.GetCode(), tc.code)
+			}
+
+			expectNoAgent(t, s)
+			if err := r.ReportName("bot"); err != nil {
+				t.Fatalf("ReportName with the same name: %v", err)
+			}
+			expectNoAgent(t, s)
+
+			if err := r.ReportName("bot2"); err != nil {
+				t.Fatalf("ReportName: %v", err)
+			}
+			conn := nextAgent(t, s)
+			if got := conn.First.GetRegistration().GetName(); got != "bot2" {
+				t.Fatalf("new stream states %q, want bot2", got)
+			}
+		})
+	}
+}
+
+// TestBackoffSequence checks the waits between attempts: 250 ms, 500 ms, 1 s,
+// 2 s, 4 s and then 5 s.
+func TestBackoffSequence(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	rec := &waitRecorder{}
+	c := newFakeClient(t, path, rec.record)
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	t.Cleanup(r.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		for {
+			conn, err := s.NextAgent(ctx)
+			if err != nil {
+				return
+			}
+			conn.Refuse(codes.ResourceExhausted, &localpb.ErrorDetail{
+				Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "refused",
+			})
+		}
+	}()
+
+	want := []time.Duration{
+		250 * time.Millisecond, 500 * time.Millisecond, time.Second,
+		2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second,
+	}
+	waitUntil(t, "the backoff sequence", func() bool { return len(rec.snapshot()) >= len(want) })
+	got := rec.snapshot()[:len(want)]
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("backoff[%d] = %v, want %v (all: %v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+// TestBackoffResetsOnCompletion checks that a registration_complete resets the
+// backoff, so the wait after the next loss is the initial one again.
+func TestBackoffResetsOnCompletion(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	rec := &waitRecorder{}
+	c := newFakeClient(t, path, rec.record)
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	t.Cleanup(r.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		for i := 0; i < 2; i++ {
+			conn, err := s.NextAgent(ctx)
+			if err != nil {
+				return
+			}
+			conn.Refuse(codes.ResourceExhausted, &localpb.ErrorDetail{
+				Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "refused",
+			})
+		}
+		conn, err := s.NextAgent(ctx)
+		if err != nil {
+			return
+		}
+		if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+			return
+		}
+		conn.End()
+		if _, err := s.NextAgent(ctx); err != nil {
+			return
+		}
+	}()
+
+	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 250 * time.Millisecond}
+	waitUntil(t, "the reset backoff", func() bool { return len(rec.snapshot()) >= len(want) })
+	got := rec.snapshot()[:len(want)]
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("backoff[%d] = %v, want %v (all: %v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+type completeCall struct {
+	first    bool
+	autoJoin bool
+}
+
+// TestWorkedExampleBrokerRestart checks that a Broker restart is met with the
+// same statement, the remembered topics are rejoined and OnComplete runs a
+// second time with first false.
+func TestWorkedExampleBrokerRestart(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	var joinMu sync.Mutex
+	var joins []*localpb.JoinTopicRequest
+	s := fakelocal.Start(t, path, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			joinMu.Lock()
+			joins = append(joins, req)
+			joinMu.Unlock()
+			return &localpb.JoinTopicResponse{Topics: []string{"t1"}}, nil
+		},
+	})
+
+	completions := make(chan completeCall, 4)
+	c := newFakeClient(t, path, fastWait)
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{
+		Topics: []Topic{{Name: "t1"}},
+		OnComplete: func(_ context.Context, _ *Registration, first bool, autoJoin bool) {
+			completions <- completeCall{first: first, autoJoin: autoJoin}
+		},
+	})
+	t.Cleanup(r.Close)
+
+	first := nextAgent(t, s)
+	if err := first.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	select {
+	case got := <-completions:
+		if !got.first || !got.autoJoin {
+			t.Fatalf("first OnComplete = %+v, want first true, autoJoin true", got)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("no OnComplete for the first completion")
+	}
+	waitUntil(t, "the first restoration", func() bool {
+		joinMu.Lock()
+		defer joinMu.Unlock()
+		return len(joins) >= 1
+	})
+
+	s.Restart()
+
+	second := nextAgent(t, s)
+	reg := second.First.GetRegistration()
+	if reg.GetName() != "bot" || reg.GetStableId() != "room-7" {
+		t.Fatalf("second statement = %+v, want the same name and stable identifier", reg)
+	}
+	if err := second.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete after restart: %v", err)
+	}
+	select {
+	case got := <-completions:
+		if got.first {
+			t.Fatalf("OnComplete after the restart = %+v, want first false", got)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("no OnComplete after the restart")
+	}
+	waitUntil(t, "the second restoration", func() bool {
+		joinMu.Lock()
+		defer joinMu.Unlock()
+		return len(joins) >= 2
+	})
+	joinMu.Lock()
+	defer joinMu.Unlock()
+	if joins[0].GetAgentId() != "agent-1" || joins[0].GetName() != "t1" {
+		t.Fatalf("first JoinTopic = %+v, want agent-1 in t1", joins[0])
+	}
+}
+
+// TestOnCompleteSerialized checks that two completions never overlap an
+// OnComplete call, and that a new completion ends the previous call's context.
+func TestOnCompleteSerialized(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+
+	var active int32
+	var calls int32
+	firstStarted := make(chan struct{})
+	release := make(chan struct{})
+	firstCtxErr := make(chan error, 1)
+	secondStarted := make(chan struct{})
+	allDone := make(chan struct{}, 4)
+
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{
+		OnComplete: func(ctx context.Context, _ *Registration, first bool, _ bool) {
+			atomic.AddInt32(&calls, 1)
+			if atomic.AddInt32(&active, 1) > 1 {
+				t.Error("two OnComplete calls overlapped")
+			}
+			if first {
+				close(firstStarted)
+				<-release
+				firstCtxErr <- ctx.Err()
+			} else {
+				close(secondStarted)
+			}
+			atomic.AddInt32(&active, -1)
+			allDone <- struct{}{}
+		},
+	})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(testTimeout):
+		t.Fatal("the first OnComplete did not start")
+	}
+
+	// A second completion cancels the first call's context and queues another
+	// call behind it.
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("second Complete: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := atomic.LoadInt32(&active); got != 1 {
+		t.Fatalf("active OnComplete calls = %d, want 1 while the first is blocked", got)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("OnComplete calls = %d, want 1 before the first returns", got)
+	}
+
+	close(release)
+	select {
+	case err := <-firstCtxErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the first call's ctx error = %v, want context.Canceled", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the first OnComplete did not return")
+	}
+	select {
+	case <-secondStarted:
+	case <-time.After(testTimeout):
+		t.Fatal("the second OnComplete did not start after the first returned")
+	}
+	select {
+	case <-allDone:
+	case <-time.After(testTimeout):
+		t.Fatal("the second OnComplete did not return")
+	}
+}
+
+// TestReportNameAndStatusInEachPhase checks the report rules of ReportName and
+// ReportStatus in Connecting, Waiting and Registered.
+func TestReportNameAndStatusInEachPhase(t *testing.T) {
+	t.Run("connecting states the name in the next attempt", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		t.Cleanup(r.Close)
+
+		wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && s.Unavailable != nil }, "the connecting state")
+		if err := r.ReportName("bot2"); err != nil {
+			t.Fatalf("ReportName: %v", err)
+		}
+		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+			t.Fatalf("ReportStatus: %v", err)
+		}
+		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		reg := nextAgent(t, s).First.GetRegistration()
+		if reg.GetName() != "bot2" {
+			t.Errorf("name = %q, want bot2", reg.GetName())
+		}
+		if reg.GetStatus() != localpb.AgentStatus_AGENT_STATUS_BUSY {
+			t.Errorf("status = %v, want busy", reg.GetStatus())
+		}
+	})
+
+	t.Run("waiting sends after completion when the value differs", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		t.Cleanup(r.Close)
+
+		conn := nextAgent(t, s)
+		if err := conn.NotRegistered(localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED, ""); err != nil {
+			t.Fatalf("NotRegistered: %v", err)
+		}
+		wantLastState(t, h, func(s State) bool { return s.Phase == Waiting }, "the waiting state")
+		if err := r.ReportName("bot2"); err != nil {
+			t.Fatalf("ReportName: %v", err)
+		}
+		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_WAITING); err != nil {
+			t.Fatalf("ReportStatus: %v", err)
+		}
+		if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+		var name, stat bool
+		for range 2 {
+			up := recvUp(t, conn)
+			switch evt := up.Event.(type) {
+			case *localpb.AgentUp_NameReport:
+				name = evt.NameReport.GetName() == "bot2"
+			case *localpb.AgentUp_StatusReport:
+				stat = evt.StatusReport.GetStatus() == localpb.AgentStatus_AGENT_STATUS_WAITING
+			}
+		}
+		if !name || !stat {
+			t.Fatalf("name report = %v, status report = %v, want both", name, stat)
+		}
+	})
+
+	t.Run("registered sends at once and refuses a non-compliant name", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		t.Cleanup(r.Close)
+
+		conn := nextAgent(t, s)
+		if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+		var nameErr *envelope.NameError
+		if err := r.ReportName("Bad Name"); !errors.As(err, &nameErr) {
+			t.Fatalf("ReportName(non-compliant) = %v, want *envelope.NameError", err)
+		}
+		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+			t.Fatalf("ReportStatus: %v", err)
+		}
+		if err := r.ReportName("bot2"); err != nil {
+			t.Fatalf("ReportName: %v", err)
+		}
+		if got := recvUp(t, conn).GetStatusReport().GetStatus(); got != localpb.AgentStatus_AGENT_STATUS_BUSY {
+			t.Errorf("first frame after ReportStatus = status %v, want busy", got)
+		}
+		if got := recvUp(t, conn).GetNameReport().GetName(); got != "bot2" {
+			t.Errorf("second frame = name %q, want bot2 (the non-compliant name sent nothing)", got)
+		}
+	})
+
+	t.Run("refused never leaves and sends nothing", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		t.Cleanup(r.Close)
+
+		nextAgent(t, s).Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "refused",
+		})
+		wantLastState(t, h, func(s State) bool { return s.Phase == Refused }, "the refused state")
+		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+			t.Fatalf("ReportStatus: %v", err)
+		}
+		if err := r.ReportName("bot"); err != nil {
+			t.Fatalf("ReportName with the same name: %v", err)
+		}
+		expectNoAgent(t, s)
+		st, _ := h.last()
+		if st.Phase != Refused {
+			t.Fatalf("phase = %v, want Refused", st.Phase)
+		}
+	})
+}
+
+// TestJoinLeaveOutsideRegistered checks that Join and Leave fail with
+// not_registered without reaching the Broker while not registered.
+func TestJoinLeaveOutsideRegistered(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+
+	_, err := r.Join(context.Background(), "t1", false, "")
+	wantDetailCode(t, err, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	if st, ok := status.FromError(err); !ok || st.Code() != codes.FailedPrecondition {
+		t.Fatalf("Join error code = %v, want FailedPrecondition", err)
+	}
+	_, err = r.Leave(context.Background(), "t1")
+	wantDetailCode(t, err, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	for _, call := range s.Calls() {
+		if call.Method == "JoinTopic" || call.Method == "LeaveTopic" {
+			t.Fatalf("a topic call reached the Broker while not registered: %s", call.Method)
+		}
+	}
+
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+	if _, err := r.Join(context.Background(), "t1", false, ""); err != nil {
+		t.Fatalf("Join while registered: %v", err)
+	}
+}
+
+// TestJoinLeaveUpdateMemory checks that Join and Leave reach the Broker with
+// the agent ID and change the memory and OnMembership only on success.
+func TestJoinLeaveUpdateMemory(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	joinErr := error(nil)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			if joinErr != nil {
+				return nil, joinErr
+			}
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(_ context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+
+	memberships := make(chan []Topic, 8)
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{
+		OnMembership: func(topics []Topic) { memberships <- topics },
+	})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+	topics, err := r.Join(context.Background(), "t1", true, "team backend")
+	if err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if len(topics) != 1 || topics[0] != "t1" {
+		t.Fatalf("Join topics = %v, want [t1]", topics)
+	}
+	select {
+	case m := <-memberships:
+		if len(m) != 1 || m[0] != (Topic{Name: "t1", Public: true, Description: "team backend"}) {
+			t.Fatalf("membership = %+v, want t1 public with its description", m)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("OnMembership was not called after a successful join")
+	}
+	var joinReq *localpb.JoinTopicRequest
+	for _, call := range s.Calls() {
+		if call.Method == "JoinTopic" {
+			joinReq = call.Request.(*localpb.JoinTopicRequest)
+		}
+	}
+	if joinReq.GetAgentId() != "agent-1" {
+		t.Errorf("JoinTopic agent id = %q, want agent-1", joinReq.GetAgentId())
+	}
+
+	if _, err := r.Leave(context.Background(), "t1"); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+	select {
+	case m := <-memberships:
+		if len(m) != 0 {
+			t.Fatalf("membership after leave = %+v, want empty", m)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("OnMembership was not called after a successful leave")
+	}
+
+	joinErr = quotaRefusal()
+	if _, err := r.Join(context.Background(), "t2", false, ""); err == nil {
+		t.Fatal("Join succeeded against a refusing Broker")
+	}
+	select {
+	case m := <-memberships:
+		t.Fatalf("OnMembership called after a failed join: %+v", m)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// TestDeliveriesReportedOnArrivedStream checks that a delivery is dispatched
+// and reported on the stream it arrived on.
+func TestDeliveriesReportedOnArrivedStream(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId: 3, MessageId: "m-1", Sender: "alice@hostA", Text: "hi", TimeLimitMs: 1000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	up := recvUp(t, conn)
+	rep := up.GetDeliveryReport()
+	if rep == nil {
+		t.Fatalf("frame = %v, want a delivery report", up)
+	}
+	if rep.GetDeliveryId() != 3 || rep.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+		t.Fatalf("report = %+v, want delivery 3 accepted", rep)
+	}
+}
+
+// TestAgentChangedUpdatesAddress checks that agent_changed replaces the
+// handle's address and is reported.
+func TestAgentChangedUpdatesAddress(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+	if err := conn.Changed(&localpb.AgentChangedEvent{AgentId: "agent-1", AgentAddress: "bot2@hostB"}); err != nil {
+		t.Fatalf("Changed: %v", err)
+	}
+	st := wantLastState(t, h, func(s State) bool {
+		return s.Phase == Registered && s.Address == "bot2@hostB"
+	}, "the changed address")
+	if st.AgentID != "agent-1" {
+		t.Errorf("agent id = %q, want agent-1", st.AgentID)
+	}
+}
+
+// TestStreamLostWithoutDetailClassifiedByLost checks that a stream that ends
+// without an ErrorDetail is classified through Connector.Lost.
+func TestStreamLostWithoutDetailClassifiedByLost(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	nextAgent(t, s).End()
+	st := wantLastState(t, h, func(s State) bool {
+		return s.Phase == Connecting && s.Unavailable != nil
+	}, "the lost-connection state")
+	if st.Unavailable.Phase != localclient.PhaseUnavailable {
+		t.Fatalf("phase = %v, want PhaseUnavailable", st.Unavailable.Phase)
+	}
+}
+
+// TestConnectionClosedWhenLastStreamEnds checks that a connection whose stream
+// ended without an ErrorDetail takes no new stream while another stream keeps
+// it open, and that a new handle opens a second connection.
+func TestConnectionDeadAfterLost(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+
+	ha := &testHandler{}
+	a := c.Open(Statement{Name: "alpha", StableID: "s-alpha"}, ha, Options{})
+	b := c.Open(Statement{Name: "beta", StableID: "s-beta"}, &testHandler{}, Options{})
+	t.Cleanup(a.Close)
+	t.Cleanup(b.Close)
+
+	var connA, connB *fakelocal.AgentConn
+	for range 2 {
+		conn := nextAgent(t, s)
+		if conn.First.GetRegistration().GetName() == "alpha" {
+			connA = conn
+		} else {
+			connB = conn
+		}
+	}
+	if connA == nil || connB == nil {
+		t.Fatal("both streams did not arrive")
+	}
+	if connA.ConnID() != connB.ConnID() {
+		t.Fatalf("the two streams are on different connections (%d, %d)", connA.ConnID(), connB.ConnID())
+	}
+	connA.End()
+	wantLastState(t, ha, func(st State) bool { return st.Phase == Connecting && st.Unavailable != nil }, "the lost-connection state")
+
+	cc := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	t.Cleanup(cc.Close)
+	if got := nextAgent(t, s).ConnID(); got == connA.ConnID() {
+		t.Fatalf("the new stream is on the dead connection %d", got)
+	}
+}
+
+// TestCloseDuringDelivery checks that Close waits for the in-flight delivery's
+// report, reports later deliveries not accepted, ends the stream and makes no
+// further State call.
+func TestCloseDuringDelivery(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	started := make(chan struct{})
+	h := &testHandler{}
+	h.deliver = func(_ context.Context, d Delivery) Outcome {
+		if d.ID == 1 {
+			close(started)
+			time.Sleep(700 * time.Millisecond)
+			return Accepted
+		}
+		return Accepted
+	}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+
+	if err := conn.Deliver(&localpb.Delivery{DeliveryId: 1, MessageId: "m-1", Text: "hi", TimeLimitMs: 400}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(testTimeout):
+		t.Fatal("the handler did not start")
+	}
+
+	var reportsMu sync.Mutex
+	reports := map[uint64]localpb.DeliveryOutcome{}
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		for {
+			up, err := conn.Recv(ctx)
+			if err != nil {
+				return
+			}
+			if rep := up.GetDeliveryReport(); rep != nil {
+				reportsMu.Lock()
+				reports[rep.GetDeliveryId()] = rep.GetOutcome()
+				reportsMu.Unlock()
+			}
+		}
+	}()
+
+	closed := make(chan struct{})
+	startedAt := time.Now()
+	go func() {
+		r.Close()
+		close(closed)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if err := conn.Deliver(&localpb.Delivery{DeliveryId: 2, MessageId: "m-2", Text: "later", TimeLimitMs: 1000}); err != nil {
+		t.Fatalf("second Deliver: %v", err)
+	}
+
+	select {
+	case <-closed:
+	case <-time.After(testTimeout):
+		t.Fatal("Close did not return")
+	}
+	if elapsed := time.Since(startedAt); elapsed < 350*time.Millisecond {
+		t.Fatalf("Close returned after %v, before the delivery's 400 ms time limit", elapsed)
+	}
+	select {
+	case <-conn.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("the stream did not end")
+	}
+	countAfter := h.count()
+	time.Sleep(20 * time.Millisecond)
+	if got := h.count(); got != countAfter {
+		t.Fatalf("State calls after Close = %d, want %d", got-countAfter, countAfter)
+	}
+
+	select {
+	case <-collected:
+	case <-time.After(testTimeout):
+		t.Fatal("the report collector did not finish")
+	}
+	reportsMu.Lock()
+	defer reportsMu.Unlock()
+	if got, ok := reports[1]; !ok || got != localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN {
+		t.Errorf("report for delivery 1 = %v (present %v), want uncertain (%v)", got, ok, reports)
+	}
+	if reports[2] != localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED {
+		t.Errorf("report for delivery 2 = %v, want not accepted (%v)", reports[2], reports)
+	}
+}
+
+// TestCloseIdempotentAndClearsState checks that Close is idempotent, returns
+// after the handle's goroutines end, and clears the agent ID and local client.
+func TestCloseIdempotentAndClearsState(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); r.Close() }()
+	go func() { defer wg.Done(); r.Close() }()
+	wg.Wait()
+
+	if id, ok := r.AgentID(); ok {
+		t.Errorf("AgentID = %q, true after Close", id)
+	}
+	if r.Local() != nil {
+		t.Errorf("Local = %v, want nil after Close", r.Local())
+	}
+	if err := r.ReportName("bot2"); err != nil {
+		t.Errorf("ReportName after Close: %v", err)
+	}
+	if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+		t.Errorf("ReportStatus after Close: %v", err)
+	}
+}
+
+// TestCloseBeforeStreamOpens checks that Close returns promptly while the
+// handle is still connecting.
+func TestCloseBeforeStreamOpens(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	// A target that never answers keeps the handle connecting.
+	c := newFakeClient(t, path, func(ctx context.Context, _ time.Duration) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	done := make(chan struct{})
+	go func() {
+		r.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(testTimeout):
+		t.Fatal("Close did not return")
+	}
+}
+
+// TestReportNameTrimsNothing checks that a non-compliant name is returned as
+// *envelope.NameError and the handle keeps its name.
+func TestReportNameRejectsNonCompliant(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	var nameErr *envelope.NameError
+	if err := r.ReportName(strings.Repeat("a", envelope.MaxNameBytes+1)); !errors.As(err, &nameErr) {
+		t.Fatalf("ReportName = %v, want *envelope.NameError", err)
+	}
+}
+
+// TestRefusedRetriesNameChangedWhileConnecting checks that a name reported
+// before the refusal arrives replaces the refused name, so the handle starts a
+// new attempt with it instead of waiting in Refused.
+func TestRefusedRetriesNameChangedWhileConnecting(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	first := nextAgent(t, s)
+	if got := first.First.GetRegistration().GetName(); got != "bot" {
+		t.Fatalf("the first stream states %q, want bot", got)
+	}
+	if err := r.ReportName("bot2"); err != nil {
+		t.Fatalf("ReportName: %v", err)
+	}
+	first.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+		Message: "refused",
+	})
+
+	second := nextAgent(t, s)
+	if got := second.First.GetRegistration().GetName(); got != "bot2" {
+		t.Fatalf("the retried stream states %q, want bot2", got)
+	}
+}
+
+// TestRefusedSeesNameReportedAtStateStore checks the race the merged critical
+// section in setRefusedOrRenamed closes: a ReportName landing after the refused
+// decision but before the refused state is stored must still start a new attempt
+// with the new name, rather than leave the handle waiting in Refused forever.
+func TestRefusedSeesNameReportedAtStateStore(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	first := nextAgent(t, s)
+	if got := first.First.GetRegistration().GetName(); got != "bot" {
+		t.Fatalf("the first stream states %q, want bot", got)
+	}
+
+	// Report another name exactly between the refused decision and the state
+	// store, where a concurrent ReportName would land in the race.
+	r.beforeRefuseState = func() {
+		if err := r.ReportName("bot2"); err != nil {
+			t.Errorf("ReportName: %v", err)
+		}
+	}
+	first.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+		Message: "refused",
+	})
+
+	second := nextAgent(t, s)
+	if got := second.First.GetRegistration().GetName(); got != "bot2" {
+		t.Fatalf("the retried stream states %q, want bot2", got)
+	}
+}
+
+// TestLeavingRefusedReportsConnecting checks that after ReportName gives another
+// name the handle reports Connecting with no reason before the next attempt.
+func TestLeavingRefusedReportsConnecting(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	nextAgent(t, s).Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+		Message: "refused",
+	})
+	wantLastState(t, h, func(st State) bool { return st.Phase == Refused }, "the refused state")
+
+	if err := r.ReportName("bot2"); err != nil {
+		t.Fatalf("ReportName: %v", err)
+	}
+	nextAgent(t, s)
+	st := wantLastState(t, h, func(st State) bool { return st.Phase == Connecting }, "the connecting state after leaving Refused")
+	if st.Refusal != nil || st.Unavailable != nil {
+		t.Fatalf("state after leaving Refused = %+v, want no reason", st)
+	}
+}
+
+// blockingStateHandler blocks every State call until its gate closes, so the
+// main loop cannot advance past a state report.
+type blockingStateHandler struct {
+	entered chan struct{}
+	gate    chan struct{}
+	hit     chan Delivery
+}
+
+func (h *blockingStateHandler) State(State) {
+	select {
+	case h.entered <- struct{}{}:
+	default:
+	}
+	<-h.gate
+}
+
+func (h *blockingStateHandler) Deliver(_ context.Context, d Delivery) Outcome {
+	h.hit <- d
+	return Accepted
+}
+
+// TestCloseDoesNotDispatchQueuedDeliveries checks that a delivery queued while
+// the main loop is blocked is not handed to the handler once Close begins.
+func TestCloseDoesNotDispatchQueuedDeliveries(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &blockingStateHandler{
+		entered: make(chan struct{}, 1),
+		gate:    make(chan struct{}),
+		hit:     make(chan Delivery, 8),
+	}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+
+	select {
+	case <-h.entered:
+	case <-time.After(testTimeout):
+		t.Fatal("the first State call did not start")
+	}
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	// The main loop blocks sending the registered state while the state loop is
+	// still in the first State call, so the deliveries below stay queued.
+	waitUntil(t, "the registered state to be set", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.state.Phase == Registered
+	})
+	for i := range 4 {
+		if err := conn.Deliver(&localpb.Delivery{DeliveryId: uint64(i + 1), TimeLimitMs: 1000}); err != nil {
+			t.Fatalf("Deliver %d: %v", i+1, err)
+		}
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		r.Close()
+		close(closed)
+	}()
+	waitUntil(t, "Close to begin", func() bool { return r.stop.Err() != nil })
+	close(h.gate)
+
+	select {
+	case <-closed:
+	case <-time.After(testTimeout):
+		t.Fatal("Close did not return")
+	}
+	select {
+	case d := <-h.hit:
+		t.Fatalf("handler called for delivery %d after Close began", d.ID)
+	default:
+	}
+}
+
+// drainableStream builds a stream state whose queued events can be drained
+// without a writer.
+func drainableStream(t *testing.T, deliveries ...*localpb.Delivery) *streamState {
+	t.Helper()
+	s := &streamState{
+		events:        make(chan streamEvent, len(deliveries)),
+		writerErr:     make(chan error, 1),
+		flushReq:      make(chan struct{}),
+		flushed:       make(chan struct{}),
+		writerStopped: make(chan struct{}),
+	}
+	close(s.writerStopped)
+	for _, d := range deliveries {
+		s.events <- streamEvent{ev: &localpb.AgentDown{Event: &localpb.AgentDown_Delivery{Delivery: d}}}
+	}
+	return s
+}
+
+// TestShutdownStreamMarksClosingBeforeDraining checks that a delivery drained
+// while the stream is being closed is reported not accepted, never handed to
+// the handler.
+func TestShutdownStreamMarksClosingBeforeDraining(t *testing.T) {
+	hit := make(chan Delivery, 4)
+	reports := make(chan *localpb.DeliveryReport, 4)
+	d := newDispatcher(
+		func(_ context.Context, dl Delivery) Outcome {
+			hit <- dl
+			return Accepted
+		},
+		func(rep *localpb.DeliveryReport) { reports <- rep },
+		slog.New(slog.DiscardHandler),
+	)
+	deliveries := []*localpb.Delivery{
+		{DeliveryId: 1, TimeLimitMs: 1000},
+		{DeliveryId: 2, TimeLimitMs: 1000},
+		{DeliveryId: 3, TimeLimitMs: 1000},
+		{DeliveryId: 4, TimeLimitMs: 1000},
+	}
+	r := &Registration{log: slog.New(slog.DiscardHandler)}
+	r.shutdownStream(drainableStream(t, deliveries...), d)
+
+	select {
+	case dl := <-hit:
+		t.Fatalf("handler called for delivery %d after Close began", dl.ID)
+	default:
+	}
+	got := drainReports(reports)
+	if len(got) != len(deliveries) {
+		t.Fatalf("reports = %d, want %d", len(got), len(deliveries))
+	}
+	for _, rep := range got {
+		if rep.Outcome != localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED {
+			t.Errorf("delivery %d: outcome = %v, want not accepted", rep.DeliveryId, rep.Outcome)
+		}
+	}
+}
+
+// TestCloseWaitsForDeliveriesOnLostStreams checks that Close returns only after
+// the delivery goroutines of a stream lost earlier have ended.
+func TestCloseWaitsForDeliveriesOnLostStreams(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+
+	base := runtime.NumGoroutine()
+
+	started := make(chan struct{})
+	h := &testHandler{}
+	h.deliver = func(ctx context.Context, _ Delivery) Outcome {
+		close(started)
+		<-ctx.Done()
+		return Uncertain
+	}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+
+	if err := conn.Deliver(&localpb.Delivery{DeliveryId: 1, TimeLimitMs: 2000}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(testTimeout):
+		t.Fatal("the handler did not start")
+	}
+
+	conn.End()
+	wantLastState(t, h, func(st State) bool {
+		return st.Phase == Connecting && st.Unavailable != nil
+	}, "the lost-stream state")
+
+	r.Close()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for runtime.NumGoroutine() > base && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if got := runtime.NumGoroutine(); got > base {
+		t.Fatalf("goroutines after Close = %d, want at most the pre-Open %d", got, base)
+	}
+}
+
+// TestLostStreamReconnectsWhileDeliveriesRun checks that a lost stream enters
+// Connecting and opens the next stream without waiting for the deliveries it
+// already dispatched, and that Close waits for them to report.
+func TestLostStreamReconnectsWhileDeliveriesRun(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+
+	started := make(chan struct{})
+	h := &testHandler{}
+	h.deliver = func(ctx context.Context, _ Delivery) Outcome {
+		close(started)
+		<-ctx.Done()
+		return Uncertain
+	}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+
+	// The lost stream is gone when its report settles, so observe the
+	// dispatcher directly.
+	r.mu.Lock()
+	d := r.dispatchers[0]
+	r.mu.Unlock()
+	reports := make(chan *localpb.DeliveryReport, 1)
+	d.reportMu.Lock()
+	d.report = func(rep *localpb.DeliveryReport) { reports <- rep }
+	d.reportMu.Unlock()
+
+	if err := conn.Deliver(&localpb.Delivery{DeliveryId: 1, TimeLimitMs: 3000}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(testTimeout):
+		t.Fatal("the handler did not start")
+	}
+
+	conn.End()
+
+	reconnectDeadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		if st, ok := h.last(); ok && st.Phase == Connecting && st.Unavailable != nil {
+			break
+		}
+		if time.Now().After(reconnectDeadline) {
+			t.Fatal("no Connecting state within 500ms of the lost stream")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	nextCtx, nextCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer nextCancel()
+	if _, err := s.NextAgent(nextCtx); err != nil {
+		t.Fatalf("no new stream within 500ms of the lost stream: %v", err)
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		r.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("Close returned before the lost stream's delivery reported")
+	case <-time.After(250 * time.Millisecond):
+	}
+	select {
+	case rep := <-reports:
+		if rep.GetDeliveryId() != 1 {
+			t.Errorf("delivery id = %d, want 1", rep.GetDeliveryId())
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the lost stream's delivery did not report")
+	}
+	select {
+	case <-closed:
+	case <-time.After(testTimeout):
+		t.Fatal("Close did not return after the delivery reported")
+	}
+}
+
+// TestEndedStreamDispatchersAreRetired checks that a handle drops a stream's
+// dispatcher once the stream has ended and its deliveries have reported,
+// instead of keeping one per stream it has ever served.
+func TestEndedStreamDispatchersAreRetired(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	t.Cleanup(r.Close)
+
+	for range 100 {
+		nextAgent(t, s).End()
+	}
+
+	waitUntil(t, "ended streams' dispatchers to retire", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.dispatchers) <= 1
+	})
+}
+
+// TestCloseMarksDispatchersBeforeCancel checks that Close marks every
+// dispatcher closing within the critical section that records the close, before
+// it cancels the handle's context.
+func TestCloseMarksDispatchersBeforeCancel(t *testing.T) {
+	report := func(*localpb.DeliveryReport) {}
+	deliver := func(context.Context, Delivery) Outcome { return Accepted }
+	d1 := newDispatcher(deliver, report, slog.New(slog.DiscardHandler))
+	d2 := newDispatcher(deliver, report, slog.New(slog.DiscardHandler))
+
+	r := &Registration{dispatchers: []*dispatcher{d1, d2}}
+	stop, cancel := context.WithCancel(context.Background())
+	r.stop = stop
+	r.stopCancel = func() {
+		r.mu.Lock()
+		dispatchers := append([]*dispatcher(nil), r.dispatchers...)
+		r.mu.Unlock()
+		for _, d := range dispatchers {
+			d.mu.Lock()
+			closing := d.closing
+			d.mu.Unlock()
+			if !closing {
+				t.Errorf("dispatcher not marked closing before the context cancel")
+			}
+		}
+		cancel()
+	}
+	r.Close()
+
+	// A dispatcher added once the handle is closed is marked at once.
+	r2 := &Registration{closed: true}
+	d3 := newDispatcher(deliver, report, slog.New(slog.DiscardHandler))
+	r2.addDispatcher(d3)
+	d3.mu.Lock()
+	closing := d3.closing
+	d3.mu.Unlock()
+	if !closing {
+		t.Fatalf("dispatcher added to a closed handle was not marked closing")
+	}
+}
+
+// TestCloseReturnsWhileAnotherHandleWaitsForVersionMismatch checks that a
+// handle blocked behind another handle's version-mismatch wait still closes
+// within a bounded time.
+func TestCloseReturnsWhileAnotherHandleWaitsForVersionMismatch(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion + 1}, nil
+		},
+	})
+	c := newFakeClient(t, path, fastWait)
+	h1 := &testHandler{}
+	r1 := c.Open(Statement{Name: "one", StableID: "s-1"}, h1, Options{})
+	t.Cleanup(r1.Close)
+
+	wantLastState(t, h1, func(st State) bool {
+		return st.Phase == Connecting && st.Unavailable != nil && st.Unavailable.Phase == localclient.PhaseVersionMismatch
+	}, "the first handle's version mismatch")
+	// Wait until the first handle holds the gate in its mismatch wait, so the
+	// second handle is certain to wait for it rather than take it first.
+	waitUntil(t, "the first handle to hold the gate", func() bool { return len(c.gate) == 1 })
+
+	gateWait := make(chan struct{}, 1)
+	c.onGateWait = func() {
+		select {
+		case gateWait <- struct{}{}:
+		default:
+		}
+	}
+	r2 := c.Open(Statement{Name: "two", StableID: "s-2"}, &testHandler{}, Options{})
+	select {
+	case <-gateWait:
+	case <-time.After(testTimeout):
+		t.Fatal("the second handle did not reach the gate wait")
+	}
+	closed := make(chan struct{})
+	go func() {
+		r2.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close of the handle not waiting for the mismatch blocked")
+	}
+}
