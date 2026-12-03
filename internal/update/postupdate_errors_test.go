@@ -310,7 +310,7 @@ func TestRollBackInstallReportsEachCombination(t *testing.T) {
 			opts := service.Options{GOOS: "windows"}
 			if !tc.badOptions {
 				var optsErr error
-				opts, optsErr = service.PostUpdateOptions(false)
+				opts, optsErr = postUpdateOptions(false)
 				if optsErr != nil {
 					t.Fatalf("service.PostUpdateOptions() error = %v", optsErr)
 				}

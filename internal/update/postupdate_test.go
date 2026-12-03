@@ -389,6 +389,31 @@ func unitGuardFixture(t *testing.T) (unitPath string, commands func() []string) 
 	t.Setenv("PEERS_SYSTEMCTL_LOG", logPath)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	// config.HomeDir reads the account database before HOME, so replace the
+	// package seam to hand the post-update path the fixture home instead of the
+	// account's real one.
+	previousOptions := postUpdateOptions
+	postUpdateOptions = func(system bool) (service.Options, error) {
+		opts, err := service.PostUpdateOptions(system)
+		if err != nil {
+			return opts, err
+		}
+		opts.Home = home
+		return opts, nil
+	}
+	t.Cleanup(func() { postUpdateOptions = previousOptions })
+
+	// The post-update path takes the home from config.HomeDir, so the fixture
+	// checks that the options it uses carry its own home rather than the
+	// account's real one.
+	opts, err := postUpdateOptions(false)
+	if err != nil {
+		t.Fatalf("the fixture post-update options: %v", err)
+	}
+	if opts.Home != home {
+		t.Errorf("the post-update options home = %q, want the fixture home %q", opts.Home, home)
+	}
+
 	switch runtime.GOOS {
 	case "linux":
 		unitPath = filepath.Join(xdg, "systemd", "user", service.UnitName)
