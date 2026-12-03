@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/pairing/pairingpb"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 const kindHello uint32 = 1
@@ -285,9 +286,11 @@ func sortFingerprints(fps []pairing.Fingerprint) {
 
 // Candidates returns the dial addresses for a dialer peer: the direct
 // addresses from the most recent ObserveAcceptorAddresses call first, then the
-// static candidates, de-duplicated and order-preserving. Non-dialer peers have
-// no candidates. The second result is the last connected address when one was
-// observed, otherwise the last address given to SetCandidates.
+// static candidates, then the relay addresses from that call that parse as
+// relay addresses, de-duplicated and order-preserving. Other address kinds are
+// skipped. Non-dialer peers have no candidates. The second result is the last
+// connected address when one was observed, otherwise the last address given to
+// SetCandidates.
 func (p *FakePeers) Candidates(fp pairing.Fingerprint) (addresses []string, last string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -312,6 +315,16 @@ func (p *FakePeers) Candidates(fp pairing.Fingerprint) (addresses []string, last
 	}
 	for _, addr := range peer.candidates {
 		add(addr)
+	}
+	if obs != nil && len(obs.AcceptorAddresses) > 0 {
+		for _, addr := range obs.AcceptorAddresses[len(obs.AcceptorAddresses)-1] {
+			if addr.Kind != config.AdvertisedKindRelay {
+				continue
+			}
+			if _, _, err := relayaddr.Parse(addr.Addr); err == nil {
+				add(addr.Addr)
+			}
+		}
 	}
 	last = peer.last
 	if obs != nil && len(obs.Connected) > 0 {

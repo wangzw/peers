@@ -12,6 +12,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 // TestIdentityFingerprintMatchesPairing checks that a fake identity's
@@ -36,21 +37,26 @@ func TestIdentityFingerprintMatchesPairing(t *testing.T) {
 }
 
 // TestFakePeersCandidatesOrder checks that Candidates orders observed direct
-// addresses before static candidates and deduplicates them.
+// addresses before static candidates and then observed relay addresses,
+// deduplicating them and skipping other kinds and invalid relay addresses.
 func TestFakePeersCandidatesOrder(t *testing.T) {
 	peers := NewFakePeers(t)
 	dialPeer := NewIdentity(t).Fingerprint
 	acceptorPeer := NewIdentity(t).Fingerprint
+	validRelay := relayaddr.Format("r.example:17444", strings.Repeat("a", relayaddr.IDLength))
 
 	peers.Add(dialPeer, pairing.RoleDialer, "acceptor", "a", "b")
 	peers.ObserveAcceptorAddresses(dialPeer, []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "c"},
-		{Kind: "relay", Addr: "x"},
+		{Kind: "future", Addr: "x"},
 		{Kind: config.AdvertisedKindDirect, Addr: "a"},
+		{Kind: config.AdvertisedKindRelay, Addr: validRelay},
+		{Kind: config.AdvertisedKindRelay, Addr: validRelay},
+		{Kind: config.AdvertisedKindRelay, Addr: "relay://not a relay"},
 	})
 
 	got, last := peers.Candidates(dialPeer)
-	want := []string{"c", "a", "b"}
+	want := []string{"c", "a", "b", validRelay}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Candidates() = %v, want %v", got, want)
 	}
