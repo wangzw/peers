@@ -26,6 +26,16 @@ func TestConfigKeyCompletion(t *testing.T) {
 	if !slices.Contains(all, "log.level") {
 		t.Fatalf("broker.ConfigKeys does not contain log.level: %v", all)
 	}
+	patterns := broker.ConfigKeyPatterns()
+	wantPatterns := []string{
+		"relays.<name>.address",
+		"relays.<name>.api_key",
+		"relays.<name>.fingerprint",
+		"relays.<name>.register",
+	}
+	if !slices.Equal(patterns, wantPatterns) {
+		t.Fatalf("broker.ConfigKeyPatterns() = %v, want %v", patterns, wantPatterns)
+	}
 	prefix := all[0][:strings.IndexByte(all[0], '.')+1]
 	var prefixed []string
 	for _, name := range all {
@@ -40,8 +50,9 @@ func TestConfigKeyCompletion(t *testing.T) {
 		toComplete string
 		want       []string
 	}{
-		{"every key", nil, "", all},
+		{"every key", nil, "", slices.Concat(all, patterns)},
 		{"typed prefix", nil, prefix, prefixed},
+		{"relay patterns", nil, "relays.", patterns},
 		{"known key", nil, "log.level", []string{"log.level"}},
 		{"after the key", []string{all[0]}, "", nil},
 		{"after a key and a value", []string{all[0], "x"}, "", nil},

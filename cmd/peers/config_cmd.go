@@ -61,9 +61,10 @@ func completeConfigKey(_ *cobra.Command, args []string, toComplete string) ([]st
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	names := broker.ConfigKeys()
-	matches := make([]string, 0, len(names))
-	for _, name := range names {
+	candidates := broker.ConfigKeys()
+	candidates = append(candidates, broker.ConfigKeyPatterns()...)
+	matches := make([]string, 0, len(candidates))
+	for _, name := range candidates {
 		if strings.HasPrefix(name, toComplete) {
 			matches = append(matches, name)
 		}
