@@ -357,6 +357,7 @@ type backend interface {
 	startSession(t testing.TB, spec SessionSpec) *Session
 	tryStartSession(spec SessionSpec) (*Session, error)
 	startChat(t testing.TB, spec ChatSpec) *Chat
+	startTestAdapter(t testing.TB) *TestAdapter
 	exec(t testing.TB, argv []string, env map[string]string) ExecResult
 	execWithin(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult
 	oracle() *OracleClient
@@ -404,6 +405,13 @@ func (n *Node) StartSession(t testing.TB, spec SessionSpec) *Session {
 // the error on the test goroutine.
 func (n *Node) TryStartSession(spec SessionSpec) (*Session, error) {
 	return n.impl.tryStartSession(spec)
+}
+
+// StartTestAdapter starts a test adapter aimed at the node's Broker socket;
+// the test's cleanup stops it.
+func (n *Node) StartTestAdapter(t testing.TB) *TestAdapter {
+	t.Helper()
+	return n.impl.startTestAdapter(t)
 }
 
 // Exec runs argv once as the node's account and returns its output and exit

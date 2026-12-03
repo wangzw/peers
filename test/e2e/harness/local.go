@@ -36,6 +36,7 @@ type localNode struct {
 	sessions      []*Session
 	oracles       []*OracleClient
 	oracleClient  *OracleClient
+	testAdapters  *node.TestAdapters
 	broker        *node.BrokerProc
 	brokerLogPath string
 	brokers       int
@@ -76,6 +77,7 @@ func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 		},
 		freeAddrs: map[string]bool{},
 	}
+	l.testAdapters = node.NewTestAdapters(node.TestAdapterSpec{BrokerSocket: l.brokerSocket()}, nil)
 	t.Cleanup(l.cleanup)
 	return &Node{impl: l}
 }
@@ -278,6 +280,21 @@ func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 	l.sessions = append(l.sessions, s)
 	l.mu.Unlock()
 	return s
+}
+
+func (l *localNode) startTestAdapter(tb testing.TB) *TestAdapter {
+	tb.Helper()
+	id := l.testAdapters.Start(node.TestAdapterSpec{})
+	if id == "" {
+		tb.Fatalf("harness: node %s: starting a test adapter: the adapter set is closed", l.name)
+		return nil
+	}
+	adapter, err := l.testAdapters.Get(id)
+	if err != nil {
+		tb.Fatalf("harness: node %s: starting a test adapter: %v", l.name, err)
+		return nil
+	}
+	return &TestAdapter{impl: &localTestAdapter{set: l.testAdapters, id: id, adapter: adapter}}
 }
 
 func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {
@@ -502,6 +519,7 @@ func (l *localNode) cleanup() {
 				l.t.Errorf("harness: node %s: ending session %s: %v", l.name, s.name, err)
 			}
 		}
+		l.testAdapters.Close()
 		for _, o := range oracles {
 			o.close()
 		}

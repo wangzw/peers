@@ -23,6 +23,8 @@ func TestMain(m *testing.M) {
 		os.Exit(runStatusClientRole())
 	case updateStatusClientRole:
 		os.Exit(runUpdateStatusClientRole())
+	case syscontainer.TestAdapterRole:
+		os.Exit(syscontainer.RunTestAdapterRole())
 	}
 	os.Exit(syscontainer.RunPair(m, e2ePairOptions))
 }

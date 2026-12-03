@@ -174,6 +174,11 @@ func (r *remoteNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
 	return &Chat{name: "peers chat", impl: &remoteChat{id: res.ID, client: r.client}, pid: res.PID}
 }
 
+func (r *remoteNode) startTestAdapter(tb testing.TB) *TestAdapter {
+	tb.Helper()
+	return ControlTestAdapter(tb, r.client, node.TestAdapterSpec{})
+}
+
 func (r *remoteNode) exec(tb testing.TB, argv []string, env map[string]string) ExecResult {
 	tb.Helper()
 	return r.execWithin(tb, argv, env, 0)

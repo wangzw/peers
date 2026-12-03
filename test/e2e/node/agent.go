@@ -216,25 +216,26 @@ type Agent struct {
 	binary string
 	logDir string
 
-	mu          sync.Mutex
-	brokerSock  string
-	sessions    map[string]*agentSession
-	sessionSeq  int
-	broker      *BrokerProc
-	brokerLog   string
-	brokerLogs  []string
-	brokerSeq   int
-	ports       map[string]net.Listener
-	portSeq     int
-	conns       map[string]net.Conn
-	connSeq     int
-	flood       *floodRun
-	relay       *Relay
-	recorder    *CertRecorder
-	shutdown    chan struct{}
-	shutdownOne sync.Once
-	closeOne    sync.Once
-	closeErr    error
+	mu           sync.Mutex
+	brokerSock   string
+	sessions     map[string]*agentSession
+	sessionSeq   int
+	broker       *BrokerProc
+	brokerLog    string
+	brokerLogs   []string
+	brokerSeq    int
+	ports        map[string]net.Listener
+	portSeq      int
+	conns        map[string]net.Conn
+	connSeq      int
+	testAdapters *TestAdapters
+	flood        *floodRun
+	relay        *Relay
+	recorder     *CertRecorder
+	shutdown     chan struct{}
+	shutdownOne  sync.Once
+	closeOne     sync.Once
+	closeErr     error
 }
 
 // NewAgent returns a node agent that starts sessions and Brokers from binary,
@@ -247,20 +248,25 @@ func NewAgent(tb *TB, env BaseEnv, binary, logDir string) *Agent {
 		socket = filepath.Join(root, uid, "broker.sock")
 	}
 	return &Agent{
-		tb:         tb,
-		env:        env,
-		binary:     binary,
-		logDir:     logDir,
-		brokerSock: socket,
-		sessions:   make(map[string]*agentSession),
-		ports:      make(map[string]net.Listener),
-		conns:      make(map[string]net.Conn),
-		shutdown:   make(chan struct{}),
+		tb:           tb,
+		env:          env,
+		binary:       binary,
+		logDir:       logDir,
+		brokerSock:   socket,
+		sessions:     make(map[string]*agentSession),
+		ports:        make(map[string]net.Listener),
+		conns:        make(map[string]net.Conn),
+		testAdapters: NewTestAdapters(TestAdapterSpec{BrokerSocket: socket}, nil),
+		shutdown:     make(chan struct{}),
 	}
 }
 
 // Done is closed when Shutdown is called.
 func (a *Agent) Done() <-chan struct{} { return a.shutdown }
+
+// TestAdapters returns the test adapters this agent runs; by default they
+// register with the Broker on the agent's socket.
+func (a *Agent) TestAdapters() *TestAdapters { return a.testAdapters }
 
 // Shutdown asks the process that owns the agent to stop. It is idempotent.
 func (a *Agent) Shutdown() {
@@ -297,6 +303,7 @@ func (a *Agent) Close() error {
 				a.closeErr = err
 			}
 		}
+		a.testAdapters.Close()
 		if broker != nil {
 			_ = broker.Signal(syscall.SIGTERM)
 			if _, err := broker.Wait(agentBrokerStopBound); err != nil {

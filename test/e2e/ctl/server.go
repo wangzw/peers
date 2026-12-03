@@ -19,15 +19,20 @@ import (
 const maxRequestBody = 32 << 20
 
 type handler struct {
-	agent *node.Agent
+	agent   *node.Agent
+	adapter http.Handler
 }
 
 // NewHandler returns the control protocol handler for a node agent.
 func NewHandler(a *node.Agent) http.Handler {
-	return &handler{agent: a}
+	return &handler{agent: a, adapter: NewAdapterHandler(a.TestAdapters())}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/v1/adapter/") {
+		h.adapter.ServeHTTP(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "ctl: only POST is allowed", http.StatusMethodNotAllowed)

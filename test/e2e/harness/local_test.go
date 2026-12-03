@@ -17,6 +17,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
+	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -672,6 +673,31 @@ func TestExportedTypeShapes(t *testing.T) {
 	var _ = (func(testing.TB, string, map[string]any) Result)((*Session)(nil).Call)
 	var _ = (func(testing.TB, time.Duration) fakesession.Frame)((*Session)(nil).WaitFrame)
 	var _ = (func(testing.TB))((*Session)(nil).End)
+
+	var _ = AdapterAgentSpec(node.AdapterAgentSpec{})
+	var _ = DeliveryMode(node.DeliveryMode{})
+	var _ = AdapterState(node.AdapterState{})
+	var _ = AdapterStateMatch(node.AdapterStateMatch{})
+	var _ = AdapterDelivery(node.AdapterDelivery{})
+	var _ = AdapterCallResult(node.AdapterCallResult{})
+
+	var _ = (func(testing.TB) *TestAdapter)((*Node)(nil).StartTestAdapter)
+	var _ = (func(testing.TB, *ctl.Client, node.TestAdapterSpec) *TestAdapter)(ControlTestAdapter)
+	var _ = (func(testing.TB, AdapterAgentSpec) *AdapterAgent)((*TestAdapter)(nil).Open)
+	var _ = (func(testing.TB))((*TestAdapter)(nil).Stop)
+	var _ = (func(testing.TB) AdapterState)((*AdapterAgent)(nil).State)
+	var _ = (func(testing.TB, AdapterStateMatch, time.Duration) AdapterState)((*AdapterAgent)(nil).WaitState)
+	var _ = (func(testing.TB, DeliveryMode))((*AdapterAgent)(nil).SetMode)
+	var _ = (func(testing.TB) bool)((*AdapterAgent)(nil).Release)
+	var _ = (func(testing.TB) []AdapterDelivery)((*AdapterAgent)(nil).Deliveries)
+	var _ = (func(testing.TB, int, time.Duration) []AdapterDelivery)((*AdapterAgent)(nil).WaitDeliveries)
+	var _ = (func(testing.TB, string))((*AdapterAgent)(nil).ReportName)
+	var _ = (func(testing.TB, string))((*AdapterAgent)(nil).ReportStatus)
+	var _ = (func(testing.TB, string) AdapterCallResult)((*AdapterAgent)(nil).Join)
+	var _ = (func(testing.TB, string) AdapterCallResult)((*AdapterAgent)(nil).Leave)
+	var _ = (func(testing.TB) AdapterCallResult)((*AdapterAgent)(nil).ListTopics)
+	var _ = (func(testing.TB, string, string) AdapterCallResult)((*AdapterAgent)(nil).Send)
+	var _ = (func(testing.TB))((*AdapterAgent)(nil).Close)
 
 	var _ = (func(string) (struct{}, error))(Decode[struct{}])
 }
