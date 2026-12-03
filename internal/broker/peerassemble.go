@@ -56,9 +56,11 @@ func (a *peerAssembler) Assemble(ctx context.Context, cfg ConfigSource, deps *De
 		return nil, fmt.Errorf("loading identity and peer table: %w", err)
 	}
 
+	relayDialer := &lateRelayDialer{}
 	lk, err := a.newLink(link.Options{
 		Peers:           concrete,
 		Settings:        link.ConfigSettings(),
+		Relays:          relayDialer,
 		Clock:           link.RealClock(),
 		Logger:          deps.Logger,
 		ProtocolVersion: asm.LinkProtocolVersion,
@@ -76,6 +78,7 @@ func (a *peerAssembler) Assemble(ctx context.Context, cfg ConfigSource, deps *De
 	asm.Pairing = concrete
 	asm.Link = lk
 	asm.Runner = runner
+	asm.relayDialer = relayDialer
 
 	return nil, nil
 }

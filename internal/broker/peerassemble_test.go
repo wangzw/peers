@@ -232,6 +232,27 @@ func TestPeerAssemblerPassesProtocolVersion(t *testing.T) {
 	}
 }
 
+// TestPeerAssemblerPassesLateRelayDialer checks that link receives the relay
+// dialer the assembler records on the Assembly.
+func TestPeerAssemblerPassesLateRelayDialer(t *testing.T) {
+	at := newAssembleTest(t)
+	var got link.RelayDialer
+	at.onNewLink = func(opts link.Options) { got = opts.Relays }
+
+	if _, err := at.assemble(); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if got == nil {
+		t.Fatal("link Options.Relays is nil")
+	}
+	if at.asm.relayDialer == nil {
+		t.Fatal("Assembly.relayDialer is nil")
+	}
+	if got != at.asm.relayDialer {
+		t.Fatalf("link Options.Relays = %v, want the dialer recorded on the Assembly", got)
+	}
+}
+
 // TestPeerAssemblerCatalogSetLater checks that the peer view reads the catalog on
 // each call, so a later assembler can supply it.
 func TestPeerAssemblerCatalogSetLater(t *testing.T) {

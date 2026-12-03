@@ -16,6 +16,9 @@ type Assembly struct {
 	Link *link.Link
 	// Runner drives the link lifecycle at startup and shutdown.
 	Runner LinkRunner
+	// relayDialer is the late-bound relay dialer link received; nil when the
+	// peer assembler did not run.
+	relayDialer *lateRelayDialer
 	// LinkProtocolVersion is the link protocol version; 0 means linkpb.ProtocolVersion.
 	LinkProtocolVersion uint32
 
