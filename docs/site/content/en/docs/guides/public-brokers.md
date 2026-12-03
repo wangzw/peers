@@ -1,7 +1,7 @@
 ---
 title: Discover and connect a public Broker
 linkTitle: Connect a public Broker
-weight: 5
+weight: 6
 description: "A public Broker publishes a broker card with its fingerprint, alias and addresses so other hosts can find it; pairing with it still needs a pairing key."
 ---
 

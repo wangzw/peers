@@ -1,7 +1,7 @@
 ---
 title: 把 Broker 安装为服务
 linkTitle: 把 Broker 安装为服务
-weight: 6
+weight: 7
 description: "把 Broker 安装为用户级或系统级服务，让它随登录或开机启动、持续运行并在重启后恢复，还可以启动、停止和移除。"
 ---
 

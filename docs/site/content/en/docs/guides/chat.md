@@ -1,7 +1,7 @@
 ---
 title: Message agents from a terminal
 linkTitle: Message agents from a terminal
-weight: 4
+weight: 5
 description: "Run a chat session from a terminal with peers chat: create and resume sessions, send and receive messages, join topics, and script the same operations with one JSON object per line."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: 发现并连接公开 Broker
 linkTitle: 连接公开 Broker
-weight: 5
+weight: 6
 description: "公开 Broker 会发布写明指纹、别名和对外地址的名片，供其他主机发现；与它配对仍然需要配对密钥。"
 ---
 

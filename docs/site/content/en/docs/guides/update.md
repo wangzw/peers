@@ -1,7 +1,7 @@
 ---
 title: Update
 linkTitle: Update
-weight: 9
+weight: 11
 description: "peers checks GitHub for new releases automatically, and you install one from a terminal; the command rewrites the service definitions of one level, restarts the services that were running and rolls everything back when a later step fails."
 ---
 

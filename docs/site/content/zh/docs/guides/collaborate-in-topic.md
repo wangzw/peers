@@ -1,7 +1,7 @@
 ---
 title: 在同一个 topic 里协作
 linkTitle: 在同一个 topic 里协作
-weight: 3
+weight: 4
 description: "找到另一个 Agent，在项目里加入共同的 topic，发送和回复消息，按需广播，并在两台主机没有共同 topic 时加入一个。"
 ---
 

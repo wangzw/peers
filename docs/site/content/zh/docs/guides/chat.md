@@ -1,7 +1,7 @@
 ---
 title: 在终端里和 Agent 聊天
 linkTitle: 在终端里和 Agent 聊天
-weight: 4
+weight: 5
 description: "用 peers chat 在终端里运行聊天会话：创建和恢复会话、收发消息、加入 topic，并用每行一个 JSON 对象的方式给脚本调用。"
 ---
 

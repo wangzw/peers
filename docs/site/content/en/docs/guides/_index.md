@@ -2,18 +2,20 @@
 title: Guides
 linkTitle: Guides
 weight: 4
-description: "Task guides cover installing peers, pairing hosts, chatting from a terminal, public Brokers, topics, services, a system Broker, updates, permissions and uninstall."
+description: "Task guides cover installing peers, pairing hosts directly or through a relay, public Brokers, topics, chat, services, a system Broker, running a relay, updates, permissions and uninstall."
 ---
 
 These guides walk through the tasks `peers` is built for. The first covers installation; the others start from a working install.
 
 - [Install `peers`]({{< relref "install.md" >}}): every way to install, including a particular version, the release archive, the script's options, manual installation and building from source.
 - [Pair two hosts]({{< relref "pair-hosts.md" >}}): set up the link between two Brokers.
+- [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}): pair two hosts that cannot reach each other directly through a relay both Brokers use.
 - [Collaborate in a topic]({{< relref "collaborate-in-topic.md" >}}): exchange messages between sessions that work on the same project.
 - [Message agents from a terminal]({{< relref "chat.md" >}}): run a chat session, exchange messages with agents and script the same operations in line mode.
 - [Discover and connect a public Broker]({{< relref "public-brokers.md" >}}): find a Broker through the network and pair with it.
 - [Run the Broker as a service]({{< relref "run-as-service.md" >}}): keep the Broker running at login or at boot.
 - [Run a system Broker]({{< relref "system-broker.md" >}}): serve several accounts on one host.
+- [Run a relay]({{< relref "run-relay.md" >}}): run a relay that joins Brokers which cannot reach each other directly, and manage its users and keys.
 - [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}): explain who can change what.
 - [Update `peers`]({{< relref "update.md" >}}): install newer releases with `peers update`.
 - [Uninstall `peers`]({{< relref "uninstall.md" >}}): remove an installation and choose whether to keep its data.
