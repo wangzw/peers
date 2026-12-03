@@ -23,7 +23,7 @@ func TestNoSystemBrokerTextNamesTheRightActor(t *testing.T) {
 			name:    "root runs the command",
 			root:    true,
 			text:    textNoSystemBrokerRoot,
-			wantErr: "list_agents failed: the system Broker is unavailable; start it with `peers service start --system` (code: internal)",
+			wantErr: "list_agents failed: the system Broker is unavailable; start it with `peers service start` (code: internal)",
 		},
 	}
 	for _, tc := range cases {
@@ -40,7 +40,7 @@ func TestNoSystemBrokerTextNamesTheRightActor(t *testing.T) {
 					t.Fatalf("error = %q, must not mention %q", errText, unwanted)
 				}
 			}
-			if tc.root && !strings.Contains(errText, "peers service start --system") {
+			if tc.root && !strings.Contains(errText, "peers service start") {
 				t.Fatalf("error = %q, want it to name the command root runs", errText)
 			}
 			if !tc.root && !strings.Contains(errText, "ask the administrator") {

@@ -185,27 +185,17 @@ func TestProbeDescriptionNamesEveryFailure(t *testing.T) {
 	}
 }
 
-// TestFindFunctionsReportDeadTestSocket reports a dead PEERS_TEST_SOCKET with
-// the path from every finder.
-func TestFindFunctionsReportDeadTestSocket(t *testing.T) {
+// TestFindReportsDeadTestSocket reports a dead PEERS_TEST_SOCKET with the path
+// from the finder.
+func TestFindReportsDeadTestSocket(t *testing.T) {
 	missing := filepath.Join(shortTempDir(t), "absent.sock")
 	t.Setenv("PEERS_TEST_SOCKET", missing)
-	ctx := context.Background()
 
-	errs := map[string]error{}
-	if _, err := Find(ctx); err != nil {
-		errs["Find"] = err
-	} else {
+	_, err := Find(context.Background())
+	if err == nil {
 		t.Fatal("Find returned nil error for a dead test socket")
 	}
-	if _, err := FindForLevel(ctx, false, true); err != nil {
-		errs["FindForLevel"] = err
-	} else {
-		t.Fatal("FindForLevel returned nil error for a dead test socket")
-	}
-	for name, err := range errs {
-		if !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "PEERS_TEST_SOCKET") {
-			t.Fatalf("%s error = %q, want it to name %s and PEERS_TEST_SOCKET", name, err, missing)
-		}
+	if !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "PEERS_TEST_SOCKET") {
+		t.Fatalf("Find error = %q, want it to name %s and PEERS_TEST_SOCKET", err, missing)
 	}
 }

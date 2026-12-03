@@ -89,10 +89,10 @@ func TestPreflight(t *testing.T) {
 		},
 		{
 			name:   "no system Broker as root",
-			status: Status{Phase: PhaseNoBroker, Detail: "the system Broker is unavailable; start it with `peers service start --system`"},
+			status: Status{Phase: PhaseNoBroker, Detail: "the system Broker is unavailable; start it with `peers service start`"},
 			tool:   "list_agents",
 			kind:   callGeneric,
-			want:   "list_agents failed: the system Broker is unavailable; start it with `peers service start --system` (code: internal)",
+			want:   "list_agents failed: the system Broker is unavailable; start it with `peers service start` (code: internal)",
 		},
 		{
 			name: "Broker rejected the registration",

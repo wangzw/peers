@@ -362,6 +362,49 @@ func TestSelectSystemRefusedThenUp(t *testing.T) {
 	wantWaits(t, waits(), 250*time.Millisecond, 500*time.Millisecond)
 }
 
+// TestFindSystemRefusedThenWrongPeerReportsMismatch checks that a peer mismatch
+// during the system retry ends it at once with the peer mismatch error.
+func TestFindSystemRefusedThenWrongPeerReportsMismatch(t *testing.T) {
+	userPath := socktest.Path(t, "user.sock")
+	systemPath := socktest.Path(t, "system.sock")
+	const foreign = uint32(4242)
+	after, waits := recordingAfter()
+
+	systemProbes := 0
+	s := &selector{
+		getenv:       func(string) string { return "" },
+		userSocket:   userPath,
+		systemSocket: systemPath,
+		probe: func(_ context.Context, path string) probeInfo {
+			if path != systemPath {
+				return probeInfo{Outcome: probeMissing}
+			}
+			systemProbes++
+			if systemProbes <= 2 {
+				return probeInfo{Outcome: probeRefused}
+			}
+			return probeInfo{Outcome: probeWrongPeer, PeerUID: foreign, PeerKnown: true}
+		},
+		after: after,
+	}
+
+	_, err := s.Find(context.Background())
+	if err == nil {
+		t.Fatal("Find returned nil error for a system socket served by another account")
+	}
+	want := fmt.Sprintf("the system Broker socket %s is served by uid %d, not root", systemPath, foreign)
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err, want)
+	}
+	if errors.Is(err, ErrNoBroker) {
+		t.Fatalf("error = %v, want the peer mismatch rather than ErrNoBroker", err)
+	}
+	wantWaits(t, waits(), 250*time.Millisecond, 500*time.Millisecond)
+	if systemProbes != 3 {
+		t.Fatalf("system socket probed %d times, want 3 (initial probe and two retries)", systemProbes)
+	}
+}
+
 // TestFindSystemRefusedRetries checks that a refused system socket is retried
 // with the backoff schedule plus the remaining wait, and then reported as no
 // Broker.
