@@ -429,4 +429,4 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Partially implemented | `scripts/install.sh`; the `service install` level flag remains until the level comes from the account |
 | `peers uninstall` of the Broker service level | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallCmd`, `uninstallLevel`, `internal/service/remove.go` `PurgeData` |
 | `peers uninstall` chat session confirmation and data-only purge | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallAsAccount`, `uninstallLevel`, `purgeAccountData`, `purgeLevel` |
-| `peers uninstall` of the relay service | Not implemented | — |
+| `peers uninstall` of the relay service | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallLevel`, `installationBinaries`, `installedAtLevel`, `systemInstallationPresent`; `internal/service/remove.go` `PurgeData`, `ServiceBinary` |

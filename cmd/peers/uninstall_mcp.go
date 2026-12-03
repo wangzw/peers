@@ -20,15 +20,15 @@ type mcpRegistration struct {
 }
 
 // removeMCPRegistration removes account's "peer" registration in Claude Code
-// when its command is binary; an empty account means the running account. A
-// missing claude or a registration pointing elsewhere is reported as an
-// outcome, not an error.
-func removeMCPRegistration(run func(name string, args ...string) ([]byte, error), account, binary string) (outcome string, err error) {
+// when its command is one of binaries; an empty account means the running
+// account. A missing claude or a registration pointing elsewhere is reported as
+// an outcome, not an error.
+func removeMCPRegistration(run func(name string, args ...string) ([]byte, error), account string, binaries []string) (outcome string, err error) {
 	reg := lookupPeerMCP(run, account)
 	if reg.command == "" {
 		return reg.outcome, nil
 	}
-	if reg.command != binary {
+	if !slices.Contains(binaries, reg.command) {
 		return fmt.Sprintf("the peer MCP registration runs %s; left unchanged", reg.command), nil
 	}
 	if _, err := runArgv(run, invocation(reg.prefix, "mcp", "remove", "-s", "user", "peer")); err != nil {

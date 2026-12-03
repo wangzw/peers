@@ -34,7 +34,7 @@ func uninstallPurgePrompt(dataDir string) string {
 // without touching the system.
 var (
 	uninstallOptionsFn            = service.DefaultOptions
-	uninstallInstalledFn          = service.Installed
+	uninstallInstalledFn          = installedAtLevel
 	uninstallServiceFn            = service.Uninstall
 	uninstallServiceBinaryFn      = service.ServiceBinary
 	uninstallRemoveRuntimeDirFn   = service.RemoveRuntimeDir
@@ -47,12 +47,35 @@ var (
 	uninstallGetenvFn             = os.Getenv
 	uninstallFileOwnerFn          = fileOwner
 	uninstallRemoveFileFn         = os.Remove
-	uninstallSystemInstalledCheck = func(opts service.Options) bool {
-		installed, err := service.Installed(opts)
-		return err == nil && installed
-	}
-	uninstallSudoFn = runSudoUninstall
+	uninstallSystemInstalledCheck = systemInstallationPresent
+	uninstallSudoFn               = runSudoUninstall
 )
+
+func kindOptions(opts service.Options, kind service.Kind) service.Options {
+	opts.Kind = kind
+	if kind == service.KindRelay {
+		opts.Ready = service.RelayReady(opts)
+	}
+	return opts
+}
+
+func installedAtLevel(opts service.Options) (bool, error) {
+	for _, kind := range []service.Kind{service.KindBroker, service.KindRelay} {
+		installed, err := service.Installed(kindOptions(opts, kind))
+		if err != nil {
+			return false, err
+		}
+		if installed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func systemInstallationPresent(opts service.Options) bool {
+	installed, err := installedAtLevel(opts)
+	return err == nil && installed
+}
 
 func newUninstallCommand(a *app) *cobra.Command {
 	cmd := &cobra.Command{
@@ -111,8 +134,8 @@ func defaultLookupPeerMCP(account string) mcpRegistration {
 	return lookupPeerMCP(runMCPCommand, account)
 }
 
-func defaultRemoveMCPRegistration(account, binary string) (string, error) {
-	return removeMCPRegistration(runMCPCommand, account, binary)
+func defaultRemoveMCPRegistration(account string, binaries []string) (string, error) {
+	return removeMCPRegistration(runMCPCommand, account, binaries)
 }
 
 func runMCPCommand(name string, args ...string) ([]byte, error) {
@@ -321,7 +344,7 @@ func sudoUninstallCommand(purge bool) string {
 	return command + " --yes"
 }
 
-func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, purge, yes bool, binary string) error {
+func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, purge, yes bool, noServiceBinary string) error {
 	_, _ = fmt.Fprintf(a.stdout, "Removing the %s-level installation.\n", opts.Level)
 
 	account := ""
@@ -353,26 +376,18 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 		}
 	}
 
-	if binary == "" {
-		path, ok, err := uninstallServiceBinaryFn(opts)
-		if err != nil {
-			return uninstallError("cannot read the service definition", err)
-		}
-		if ok {
-			binary = path
-		} else {
-			exe, err := uninstallExecutableFn()
-			if err != nil {
-				return uninstallError("cannot locate the executable", err)
-			}
-			if candidate, ok := installationBinary(opts, account, exe); ok {
-				binary = candidate
-			} else {
-				_, _ = fmt.Fprintf(a.stdout, "kept the running executable %s: it is not the installation binary at %s\n",
-					exe, defaultInstallPath(opts))
-			}
-		}
+	binaries, brokerBinary, err := a.installationBinaries(opts, account, noServiceBinary)
+	if err != nil {
+		return err
 	}
+
+	// The relay service comes first, then the Broker service.
+	relayOpts := kindOptions(opts, service.KindRelay)
+	relayResult, err := uninstallServiceFn(relayOpts)
+	if err != nil {
+		return uninstallError("cannot stop and remove the relay service", err)
+	}
+	a.printServiceRemoval(relayResult, relayOpts)
 
 	result, err := uninstallServiceFn(opts)
 	if err != nil {
@@ -380,12 +395,12 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 	}
 	a.printServiceRemoval(result, opts)
 
-	if binary == "" {
+	if len(binaries) == 0 {
 		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration: the installation's binary is unknown")
 	} else if system && account == "" {
 		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration; run claude mcp remove -s user peer in each account that registered it")
 	} else {
-		outcome, err := uninstallMCPFn(account, binary)
+		outcome, err := uninstallMCPFn(account, binaries)
 		if err != nil {
 			return uninstallError("cannot remove the MCP registration", err)
 		}
@@ -422,15 +437,15 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 		}
 		if len(accounts) > 0 {
 			_, _ = fmt.Fprintf(a.stdout, "Other accounts run a user Broker: %s.\n", strings.Join(accounts, ", "))
-			if binary != "" {
-				_, _ = fmt.Fprintf(a.stdout, "Their Brokers will fail to start after %s is removed.\n", binary)
+			if brokerBinary != "" {
+				_, _ = fmt.Fprintf(a.stdout, "Their Brokers will fail to start after %s is removed.\n", brokerBinary)
 			} else {
 				_, _ = fmt.Fprintln(a.stdout, "Their Brokers may fail to start if the shared binary is removed.")
 			}
 		}
 	}
 
-	if binary != "" {
+	for _, binary := range binaries {
 		if err := a.removeServiceBinary(opts, system, binary); err != nil {
 			return uninstallError("cannot remove the binary", err)
 		}
@@ -440,6 +455,50 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 		_, _ = fmt.Fprintln(a.stdout, "each account that registered the peer MCP server must remove it with: claude mcp remove -s user peer")
 	}
 	return nil
+}
+
+func (a *app) installationBinaries(opts service.Options, account, noServiceBinary string) (binaries []string, brokerBinary string, err error) {
+	if noServiceBinary != "" {
+		return []string{noServiceBinary}, noServiceBinary, nil
+	}
+	for _, kind := range []service.Kind{service.KindBroker, service.KindRelay} {
+		path, ok, err := uninstallServiceBinaryFn(kindOptions(opts, kind))
+		if err != nil {
+			return nil, "", uninstallError("cannot read the service definition", err)
+		}
+		if !ok {
+			continue
+		}
+		if kind == service.KindBroker {
+			brokerBinary = path
+		}
+		binaries = appendUniquePath(binaries, path)
+	}
+	if len(binaries) > 0 {
+		if brokerBinary == "" {
+			brokerBinary = binaries[0]
+		}
+		return binaries, brokerBinary, nil
+	}
+	exe, err := uninstallExecutableFn()
+	if err != nil {
+		return nil, "", uninstallError("cannot locate the executable", err)
+	}
+	if candidate, ok := installationBinary(opts, account, exe); ok {
+		return []string{candidate}, candidate, nil
+	}
+	_, _ = fmt.Fprintf(a.stdout, "kept the running executable %s: it is not the installation binary at %s\n",
+		exe, defaultInstallPath(opts))
+	return nil, "", nil
+}
+
+func appendUniquePath(paths []string, path string) []string {
+	for _, existing := range paths {
+		if existing == path {
+			return paths
+		}
+	}
+	return append(paths, path)
 }
 
 // removeInstallationFiles deletes the shell completion files the install script

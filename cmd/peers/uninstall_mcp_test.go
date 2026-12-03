@@ -34,7 +34,7 @@ func TestRemoveMCPRegistrationRemovesMatchingCommand(t *testing.T) {
 		"claude mcp remove -s user peer": "removed\n",
 	}}
 
-	outcome, err := removeMCPRegistration(fake.run, "", "/usr/local/bin/peers")
+	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
 	if err != nil {
 		t.Fatalf("removeMCPRegistration: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestRemoveMCPRegistrationLeavesAnotherCommand(t *testing.T) {
 	fake := &mcpFakeRun{output: map[string]string{
 		"claude mcp get peer": "peer:\n  Command: /opt/other/peers\n",
 	}}
-	outcome, err := removeMCPRegistration(fake.run, "", "/usr/local/bin/peers")
+	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
 	if err != nil {
 		t.Fatalf("removeMCPRegistration: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestRemoveMCPRegistrationWithoutClaude(t *testing.T) {
 	fake := &mcpFakeRun{errs: map[string]error{
 		"claude mcp get peer": exec.ErrNotFound,
 	}}
-	outcome, err := removeMCPRegistration(fake.run, "", "/usr/local/bin/peers")
+	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
 	if err != nil {
 		t.Fatalf("removeMCPRegistration: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestRemoveMCPRegistrationWithoutCommandLine(t *testing.T) {
 	fake := &mcpFakeRun{output: map[string]string{
 		"claude mcp get peer": "peer:\n  Scope: user\n",
 	}}
-	outcome, err := removeMCPRegistration(fake.run, "", "/usr/local/bin/peers")
+	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
 	if err != nil {
 		t.Fatalf("removeMCPRegistration: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestRemoveMCPRegistrationForAnotherAccount(t *testing.T) {
 			output[get] = "peer:\n  Command: /usr/local/bin/peers\n"
 			output[remove] = "removed\n"
 			fake := &mcpFakeRun{output: output}
-			outcome, err := removeMCPRegistration(fake.run, "bob", "/usr/local/bin/peers")
+			outcome, err := removeMCPRegistration(fake.run, "bob", []string{"/usr/local/bin/peers"})
 			if err != nil {
 				t.Fatalf("removeMCPRegistration: %v", err)
 			}
@@ -155,7 +155,7 @@ func TestRemoveMCPRegistrationForAnotherAccountWithoutClaude(t *testing.T) {
 					"sudo -u bob -H /bin/sh -lc command -v claude": exec.ErrNotFound,
 				},
 			}
-			outcome, err := removeMCPRegistration(fake.run, "bob", "/usr/local/bin/peers")
+			outcome, err := removeMCPRegistration(fake.run, "bob", []string{"/usr/local/bin/peers"})
 			if err != nil {
 				t.Fatalf("removeMCPRegistration: %v", err)
 			}
@@ -172,7 +172,7 @@ func TestRemoveMCPRegistrationReportsUnreadableRegistration(t *testing.T) {
 	fake := &mcpFakeRun{errs: map[string]error{
 		"claude mcp get peer": errors.New("exit status 1"),
 	}}
-	outcome, err := removeMCPRegistration(fake.run, "", "/usr/local/bin/peers")
+	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
 	if err != nil {
 		t.Fatalf("removeMCPRegistration: %v", err)
 	}
@@ -192,7 +192,26 @@ func TestRemoveMCPRegistrationReportsRemoveFailure(t *testing.T) {
 			"claude mcp remove -s user peer": errors.New("denied"),
 		},
 	}
-	if _, err := removeMCPRegistration(fake.run, "", "/usr/local/bin/peers"); err == nil {
+	if _, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"}); err == nil {
 		t.Fatal("removeMCPRegistration succeeded although the removal failed")
+	}
+}
+
+// TestRemoveMCPRegistrationMatchesEitherBinary checks that a registration whose
+// command is any of the installation's binaries is removed.
+func TestRemoveMCPRegistrationMatchesEitherBinary(t *testing.T) {
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer":            "peer:\n  Command: /opt/peers/bin/peers\n",
+		"claude mcp remove -s user peer": "removed\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers", "/opt/peers/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if outcome != "removed the peer MCP registration" {
+		t.Errorf("outcome = %q", outcome)
+	}
+	if !slices.Contains(fake.calls, "claude mcp remove -s user peer") {
+		t.Errorf("calls = %q, want the registration removed", fake.calls)
 	}
 }

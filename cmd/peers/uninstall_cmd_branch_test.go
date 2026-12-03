@@ -30,7 +30,7 @@ func safeUninstallSeams(opts service.Options, installed func(service.Options) (b
 			return "", false, nil
 		},
 		uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -324,7 +324,7 @@ func TestUninstallSystemSkipsTheRegistrationOfUnknownAccounts(t *testing.T) {
 	s.serviceBinary = func(service.Options) (string, bool, error) {
 		return "/usr/local/bin/peers", true, nil
 	}
-	s.removeMCP = func(string, string) (string, error) {
+	s.removeMCP = func(string, []string) (string, error) {
 		t.Error("removed an MCP registration although no account is known")
 		return "", nil
 	}
@@ -388,13 +388,13 @@ func TestUninstallLevelFindsTheInstallationBinary(t *testing.T) {
 	if err := os.WriteFile(full, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	var gotBinary string
+	var gotBinaries []string
 	s := userLevelSeams(uninstallOptions(root, service.LevelUser, 1000))
 	s.executable = func() (string, error) { return full, nil }
 	s.evalSymlinks = func(string) (string, error) { return exe, nil }
 	s.mcpLookup = func(string) mcpRegistration { return mcpRegistration{command: full} }
-	s.removeMCP = func(_ string, binary string) (string, error) {
-		gotBinary = binary
+	s.removeMCP = func(_ string, binaries []string) (string, error) {
+		gotBinaries = binaries
 		return "removed", nil
 	}
 	s.removeFile = func(path string) error { return os.Remove(path) }
@@ -405,8 +405,8 @@ func TestUninstallLevelFindsTheInstallationBinary(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
-	if gotBinary != exe {
-		t.Errorf("MCP removal binary = %q, want the installation binary %q", gotBinary, exe)
+	if !slices.Equal(gotBinaries, []string{exe}) {
+		t.Errorf("MCP removal binaries = %q, want the installation binary %q", gotBinaries, exe)
 	}
 	if !strings.Contains(stdout.String(), "removed the binary "+exe) {
 		t.Errorf("stdout = %q, want the binary removal", stdout.String())
@@ -422,7 +422,7 @@ func TestUninstallMCPRemovalFailure(t *testing.T) {
 	s.serviceBinary = func(service.Options) (string, bool, error) {
 		return "/home/alice/bin/peers", true, nil
 	}
-	s.removeMCP = func(string, string) (string, error) { return "", errors.New("claude failed") }
+	s.removeMCP = func(string, []string) (string, error) { return "", errors.New("claude failed") }
 	withUninstallSeams(t, s)
 
 	a, _, stderr, _ := newDispatchApp("dev")
@@ -882,7 +882,7 @@ func TestUninstallMCPDefaultsRunClaudeFromPath(t *testing.T) {
 	if reg.command != "/opt/peers/bin/peers" {
 		t.Fatalf("defaultLookupPeerMCP command = %q, want the registered command", reg.command)
 	}
-	outcome, err := defaultRemoveMCPRegistration("", "/opt/peers/bin/peers")
+	outcome, err := defaultRemoveMCPRegistration("", []string{"/opt/peers/bin/peers"})
 	if err != nil {
 		t.Fatalf("defaultRemoveMCPRegistration: %v", err)
 	}
@@ -912,6 +912,10 @@ func TestUninstallSystemInstalledCheck(t *testing.T) {
 	}
 	if uninstallSystemInstalledCheck(opts) {
 		t.Error("a missing unit and a failing service manager were reported as installed")
+	}
+	writeUnderRoot(t, root, "/etc/systemd/system/peers-relay.service")
+	if !uninstallSystemInstalledCheck(opts) {
+		t.Error("a relay unit file alone was not reported as installed")
 	}
 }
 
@@ -976,7 +980,7 @@ func TestUninstallPurgeConfirmationReadFailure(t *testing.T) {
 			rec.steps = append(rec.steps, "service")
 			return service.Result{}, nil
 		},
-		removeMCP: func(string, string) (string, error) {
+		removeMCP: func(string, []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
 			return "removed", nil
 		},

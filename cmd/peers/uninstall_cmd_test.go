@@ -21,7 +21,7 @@ type uninstallSeams struct {
 	removeRuntime   func(service.Options) ([]string, error)
 	purgeData       func(service.Options) ([]string, error)
 	otherAccounts   func(service.Options) ([]string, error)
-	removeMCP       func(string, string) (string, error)
+	removeMCP       func(string, []string) (string, error)
 	mcpLookup       func(string) mcpRegistration
 	executable      func() (string, error)
 	evalSymlinks    func(string) (string, error)
@@ -122,9 +122,9 @@ func withUninstallSeams(t *testing.T, s uninstallSeams) {
 }
 
 type uninstallRecorder struct {
-	steps     []string
-	mcpFor    string
-	mcpBinary string
+	steps       []string
+	mcpFor      string
+	mcpBinaries []string
 }
 
 // The prompt texts below are written out instead of taken from the production
@@ -213,13 +213,16 @@ func TestUninstallRootSystemLevel(t *testing.T) {
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
-		uninstallSvc: func(service.Options) (service.Result, error) {
+		uninstallSvc: func(opts service.Options) (service.Result, error) {
+			if opts.Kind == service.KindRelay {
+				return service.Result{}, nil
+			}
 			rec.steps = append(rec.steps, "service")
 			return service.Result{UnitPath: "/etc/systemd/system/peers.service", Removed: true}, nil
 		},
-		removeMCP: func(account, binary string) (string, error) {
+		removeMCP: func(account string, binaries []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
-			rec.mcpFor, rec.mcpBinary = account, binary
+			rec.mcpFor, rec.mcpBinaries = account, binaries
 			return "removed the peer MCP registration for bob", nil
 		},
 		mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
@@ -255,8 +258,8 @@ func TestUninstallRootSystemLevel(t *testing.T) {
 	if want := []string{"service", "mcp", "runtime", "purge", "others", "binary"}; !slices.Equal(rec.steps, want) {
 		t.Errorf("steps = %q, want %q", rec.steps, want)
 	}
-	if rec.mcpFor != "bob" || rec.mcpBinary != binary {
-		t.Errorf("MCP registration %q of %q, want bob of %s", rec.mcpFor, rec.mcpBinary, binary)
+	if rec.mcpFor != "bob" || !slices.Equal(rec.mcpBinaries, []string{binary}) {
+		t.Errorf("MCP registration %q of %q, want bob of %s", rec.mcpFor, rec.mcpBinaries, binary)
 	}
 	if strings.Contains(stderr.String(), rootDataPromptLiteral) {
 		t.Errorf("stderr = %q, want no data question with --purge", stderr)
@@ -293,7 +296,7 @@ func TestUninstallRootPurgeSkipsDataQuestion(t *testing.T) {
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/etc/systemd/system/peers.service", Removed: true}, nil
 		},
-		removeMCP: func(string, string) (string, error) { return "removed", nil },
+		removeMCP: func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) {
 			return []string{"/run/peers"}, nil
@@ -339,7 +342,7 @@ func TestUninstallRootPurgeWithTerminalSkipsDataQuestion(t *testing.T) {
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/etc/systemd/system/peers.service", Removed: true}, nil
 		},
-		removeMCP: func(string, string) (string, error) { return "removed", nil },
+		removeMCP: func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) {
 			return []string{"/run/peers"}, nil
@@ -431,9 +434,9 @@ func TestUninstallRootNoServiceInstallation(t *testing.T) {
 			rec.steps = append(rec.steps, "service")
 			return service.Result{}, nil
 		},
-		removeMCP: func(account, binary string) (string, error) {
+		removeMCP: func(account string, binaries []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
-			rec.mcpFor, rec.mcpBinary = account, binary
+			rec.mcpFor, rec.mcpBinaries = account, binaries
 			return "removed", nil
 		},
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
@@ -456,8 +459,8 @@ func TestUninstallRootNoServiceInstallation(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
-	if rec.mcpBinary != resolved || rec.mcpFor != "bob" {
-		t.Errorf("MCP registration %q of %q, want bob of %s", rec.mcpFor, rec.mcpBinary, resolved)
+	if !slices.Equal(rec.mcpBinaries, []string{resolved}) || rec.mcpFor != "bob" {
+		t.Errorf("MCP registration %q of %q, want bob of %s", rec.mcpFor, rec.mcpBinaries, resolved)
 	}
 	if !slices.Contains(rec.steps, "binary") {
 		t.Errorf("steps = %q, want the no-service binary removed", rec.steps)
@@ -498,9 +501,9 @@ func TestUninstallAccountNoServiceAtDefaultPrefix(t *testing.T) {
 			rec.steps = append(rec.steps, "service")
 			return service.Result{}, nil
 		},
-		removeMCP: func(account, binary string) (string, error) {
+		removeMCP: func(account string, binaries []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
-			rec.mcpFor, rec.mcpBinary = account, binary
+			rec.mcpFor, rec.mcpBinaries = account, binaries
 			return "removed", nil
 		},
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
@@ -520,8 +523,8 @@ func TestUninstallAccountNoServiceAtDefaultPrefix(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
-	if rec.mcpFor != "" || rec.mcpBinary != exe {
-		t.Errorf("MCP registration %q of %q, want the running account of %s", rec.mcpFor, rec.mcpBinary, exe)
+	if rec.mcpFor != "" || !slices.Equal(rec.mcpBinaries, []string{exe}) {
+		t.Errorf("MCP registration %q of %q, want the running account of %s", rec.mcpFor, rec.mcpBinaries, exe)
 	}
 	if !slices.Contains(rec.steps, "binary") {
 		t.Errorf("steps = %q, want the no-service binary removed", rec.steps)
@@ -549,7 +552,7 @@ func TestUninstallNoServiceOutsideTheDefaultPrefix(t *testing.T) {
 			rec.steps = append(rec.steps, "service")
 			return service.Result{}, nil
 		},
-		removeMCP: func(string, string) (string, error) {
+		removeMCP: func(string, []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
 			return "removed", nil
 		},
@@ -600,11 +603,14 @@ func TestUninstallKeepsADownloadedCopyWhenNoUnitFileExists(t *testing.T) {
 		mcpLookup: func(string) mcpRegistration {
 			return mcpRegistration{command: exe}
 		},
-		uninstallSvc: func(service.Options) (service.Result, error) {
+		uninstallSvc: func(opts service.Options) (service.Result, error) {
+			if opts.Kind == service.KindRelay {
+				return service.Result{}, nil
+			}
 			rec.steps = append(rec.steps, "service")
 			return service.Result{UnitPath: "/etc/systemd/system/peers.service", Removed: true}, nil
 		},
-		removeMCP: func(string, string) (string, error) {
+		removeMCP: func(string, []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
 			return "removed", nil
 		},
@@ -663,11 +669,14 @@ func TestUninstallAccountUserLevelKeepsData(t *testing.T) {
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
-		uninstallSvc: func(service.Options) (service.Result, error) {
+		uninstallSvc: func(opts service.Options) (service.Result, error) {
+			if opts.Kind == service.KindRelay {
+				return service.Result{}, nil
+			}
 			rec.steps = append(rec.steps, "service")
 			return service.Result{UnitPath: "/home/alice/.config/systemd/user/peers.service", Removed: true}, nil
 		},
-		removeMCP: func(account, binary string) (string, error) {
+		removeMCP: func(account string, _ []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
 			if account != "" {
 				t.Errorf("account = %q, want the running account", account)
@@ -725,7 +734,7 @@ func TestUninstallAccountHintsAtSystemLevel(t *testing.T) {
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/home/alice/.config/systemd/user/peers.service", Removed: true}, nil
 		},
-		removeMCP:       func(string, string) (string, error) { return "removed", nil },
+		removeMCP:       func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:       func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime:   func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:       func(service.Options) ([]string, error) { return nil, nil },
@@ -816,7 +825,7 @@ func TestUninstallAccountOnlySystemDoesNotRunSudo(t *testing.T) {
 			rec.steps = append(rec.steps, "service")
 			return service.Result{}, nil
 		},
-		removeMCP: func(string, string) (string, error) {
+		removeMCP: func(string, []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
 			return "removed", nil
 		},
@@ -968,7 +977,10 @@ func TestUninstallStopsAfterAFailedStep(t *testing.T) {
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "/home/alice/bin/peers", true, nil
 		},
-		uninstallSvc: func(service.Options) (service.Result, error) {
+		uninstallSvc: func(opts service.Options) (service.Result, error) {
+			if opts.Kind == service.KindRelay {
+				return service.Result{}, nil
+			}
 			return service.Result{}, os.ErrPermission
 		},
 		removeRuntime: func(service.Options) ([]string, error) {
@@ -1018,7 +1030,7 @@ func TestUninstallKeepsABinaryOfAnotherAccount(t *testing.T) {
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/home/alice/.config/systemd/user/peers.service", Removed: true}, nil
 		},
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -1060,7 +1072,7 @@ func TestUninstallReportsPathsRemovedBeforeAPurgeFailure(t *testing.T) {
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/home/alice/.config/systemd/user/peers.service", Removed: true}, nil
 		},
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData: func(service.Options) ([]string, error) {
@@ -1114,7 +1126,7 @@ func TestUninstallRejectsRelativeHomeBeforeAnyStep(t *testing.T) {
 			rec.steps = append(rec.steps, "service")
 			return service.Result{UnitPath: "/home/alice/.config/systemd/user/peers.service", Removed: true}, nil
 		},
-		removeMCP: func(string, string) (string, error) {
+		removeMCP: func(string, []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
 			return "removed", nil
 		},
@@ -1191,7 +1203,7 @@ func runBinaryDeletion(t *testing.T, binary, exe string) (removed bool, output s
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/etc/systemd/system/peers.service", Removed: true}, nil
 		},
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -1285,7 +1297,7 @@ func runBinaryDeletionWithScript(t *testing.T, binary, exe, script string) (remo
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/etc/systemd/system/peers.service", Removed: true}, nil
 		},
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -1332,7 +1344,7 @@ func TestUninstallRemovesTheServiceBinary(t *testing.T) {
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			return service.Result{UnitPath: "/etc/systemd/system/peers.service", Removed: true}, nil
 		},
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -1415,7 +1427,7 @@ func TestUninstallWithoutTerminalNeedsYes(t *testing.T) {
 					rec.steps = append(rec.steps, "service")
 					return service.Result{}, nil
 				},
-				removeMCP: func(string, string) (string, error) {
+				removeMCP: func(string, []string) (string, error) {
 					rec.steps = append(rec.steps, "mcp")
 					return "removed", nil
 				},
@@ -1472,7 +1484,7 @@ func TestUninstallPurgeWithoutTerminalNeedsYes(t *testing.T) {
 					rec.steps = append(rec.steps, "service")
 					return service.Result{}, nil
 				},
-				removeMCP: func(string, string) (string, error) {
+				removeMCP: func(string, []string) (string, error) {
 					rec.steps = append(rec.steps, "mcp")
 					return "removed", nil
 				},
@@ -1516,7 +1528,7 @@ func TestUninstallAnswersYesToTheDataQuestion(t *testing.T) {
 			return "/home/alice/bin/peers", true, nil
 		},
 		uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData: func(service.Options) ([]string, error) {
@@ -1584,7 +1596,7 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 				return "/usr/local/bin/peers", true, nil
 			},
 			uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
-			removeMCP:     func(string, string) (string, error) { return "removed", nil },
+			removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 			mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 			removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 			purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -1633,7 +1645,7 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 				return "/home/alice/bin/peers", true, nil
 			},
 			uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
-			removeMCP:     func(string, string) (string, error) { return "removed", nil },
+			removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 			mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 			removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 			purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -1679,7 +1691,7 @@ func TestUninstallKeepsForeignFilesAtInstallationPaths(t *testing.T) {
 			return "/usr/local/bin/peers", true, nil
 		},
 		uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
@@ -1751,7 +1763,7 @@ func accountDataOnlySeams(root string, systemInstalled bool, rec *uninstallRecor
 			rec.steps = append(rec.steps, "service")
 			return service.Result{}, nil
 		},
-		removeMCP: func(string, string) (string, error) {
+		removeMCP: func(string, []string) (string, error) {
 			rec.steps = append(rec.steps, "mcp")
 			return "removed", nil
 		},
@@ -1787,11 +1799,14 @@ func TestUninstallAccountPurgeConfirmation(t *testing.T) {
 			serviceBinary: func(service.Options) (string, bool, error) {
 				return "/home/alice/bin/peers", true, nil
 			},
-			uninstallSvc: func(service.Options) (service.Result, error) {
+			uninstallSvc: func(opts service.Options) (service.Result, error) {
+				if opts.Kind == service.KindRelay {
+					return service.Result{}, nil
+				}
 				rec.steps = append(rec.steps, "service")
 				return service.Result{}, nil
 			},
-			removeMCP: func(string, string) (string, error) {
+			removeMCP: func(string, []string) (string, error) {
 				rec.steps = append(rec.steps, "mcp")
 				return "removed", nil
 			},
@@ -2267,7 +2282,7 @@ func TestUninstallRootKeepsAccountData(t *testing.T) {
 				return "/usr/local/bin/peers", true, nil
 			},
 			uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
-			removeMCP:     func(string, string) (string, error) { return "removed", nil },
+			removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 			mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 			removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 			purgeData:     purge,
@@ -2363,4 +2378,467 @@ func TestUninstallRootKeepsAccountData(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestUninstallRelayOnly checks that a level with only a relay definition is
+// uninstalled: the relay service is removed, the Broker reports nothing to
+// remove, and the binary the relay definition starts is removed.
+func TestUninstallRelayOnly(t *testing.T) {
+	cases := []struct {
+		name  string
+		euid  int
+		level service.Level
+		home  string
+	}{
+		{"account at the user level", 1000, service.LevelUser, "/home/alice"},
+		{"root at the system level", 0, service.LevelSystem, "/root"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			binary := "/usr/local/bin/peers"
+			if tc.level == service.LevelUser {
+				binary = "/home/alice/.local/bin/peers"
+			}
+			full := filepath.Join(root, binary)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte("binary"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var kinds []service.Kind
+			var removed []string
+			s := uninstallSeams{
+				options: func(level service.Level) (service.Options, error) {
+					opts := uninstallOptions(root, level, tc.euid)
+					opts.Home = tc.home
+					return opts, nil
+				},
+				installed: func(opts service.Options) (bool, error) {
+					return opts.Level == tc.level, nil
+				},
+				serviceBinary: func(opts service.Options) (string, bool, error) {
+					if opts.Kind == service.KindRelay {
+						return binary, true, nil
+					}
+					return "", false, nil
+				},
+				uninstallSvc: func(opts service.Options) (service.Result, error) {
+					kinds = append(kinds, opts.Kind)
+					if opts.Kind == service.KindRelay {
+						return service.Result{Removed: true}, nil
+					}
+					return service.Result{}, nil
+				},
+				removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+				mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+				removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+				purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+				otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+				getenv:        func(string) string { return "" },
+				fileOwner:     func(string) (uint32, error) { return uint32(tc.euid), nil },
+				removeFile: func(path string) error {
+					removed = append(removed, path)
+					return os.Remove(path)
+				},
+				executable:      func() (string, error) { return full, nil },
+				evalSymlinks:    func(path string) (string, error) { return path, nil },
+				systemInstalled: func(service.Options) bool { return false },
+			}
+			withUninstallSeams(t, s)
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			a.deps.euid = func() int { return tc.euid }
+			if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+				t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+			}
+			if want := []service.Kind{service.KindRelay, service.KindBroker}; !slices.Equal(kinds, want) {
+				t.Errorf("removal order = %v, want the relay before the Broker", kinds)
+			}
+			if want := []string{full}; !slices.Equal(removed, want) {
+				t.Errorf("removed binaries = %q, want %q", removed, want)
+			}
+			out := stdout.String()
+			relayLine := "Removed the " + tc.level.String() + "-level relay service (peers-relay.service)."
+			brokerLine := "No Broker service is installed at the " + tc.level.String() + " level; nothing was removed."
+			relayAt, brokerAt := strings.Index(out, relayLine), strings.Index(out, brokerLine)
+			if relayAt < 0 || brokerAt < 0 {
+				t.Errorf("stdout lacks the relay line (%q) or the Broker nothing line (%q):\n%s", relayLine, brokerLine, out)
+			} else if relayAt > brokerAt {
+				t.Errorf("the relay line does not come before the Broker line:\n%s", out)
+			}
+			if _, err := os.Stat(full); !os.IsNotExist(err) {
+				t.Errorf("binary still exists: %v", err)
+			}
+		})
+	}
+}
+
+// TestUninstallRemovesTheRelayBeforeTheBroker checks that both definitions are
+// removed relay first, each with the shared removal line, and that the binary
+// they share is removed once.
+func TestUninstallRemovesTheRelayBeforeTheBroker(t *testing.T) {
+	root := t.TempDir()
+	binary := "/home/alice/.local/bin/peers"
+	full := filepath.Join(root, binary)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []service.Kind
+	removed := 0
+	s := uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed:     func(service.Options) (bool, error) { return true, nil },
+		serviceBinary: func(service.Options) (string, bool, error) { return binary, true, nil },
+		uninstallSvc: func(opts service.Options) (service.Result, error) {
+			kinds = append(kinds, opts.Kind)
+			return service.Result{Removed: true}, nil
+		},
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+		fileOwner:     func(string) (uint32, error) { return 1000, nil },
+		removeFile: func(path string) error {
+			removed++
+			return os.Remove(path)
+		},
+		executable:      func() (string, error) { return full, nil },
+		evalSymlinks:    func(path string) (string, error) { return path, nil },
+		systemInstalled: func(service.Options) bool { return false },
+	}
+	withUninstallSeams(t, s)
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
+	}
+	if want := []service.Kind{service.KindRelay, service.KindBroker}; !slices.Equal(kinds, want) {
+		t.Errorf("removal order = %v, want the relay before the Broker", kinds)
+	}
+	if removed != 1 {
+		t.Errorf("binary removal calls = %d, want one for the shared binary", removed)
+	}
+	out := stdout.String()
+	relayLine := "Removed the user-level relay service (peers-relay.service)."
+	brokerLine := "Removed the user-level Broker service (peers.service)."
+	relayAt, brokerAt := strings.Index(out, relayLine), strings.Index(out, brokerLine)
+	if relayAt < 0 || brokerAt < 0 {
+		t.Errorf("stdout lacks the relay line (%q) or the Broker line (%q):\n%s", relayLine, brokerLine, out)
+	} else if relayAt > brokerAt {
+		t.Errorf("the relay line does not come before the Broker line:\n%s", out)
+	}
+}
+
+// TestUninstallARelayFailureStopsBeforeTheBroker checks that a failed relay
+// removal ends the command before the Broker step.
+func TestUninstallARelayFailureStopsBeforeTheBroker(t *testing.T) {
+	root := t.TempDir()
+	brokerCalls := 0
+	s := uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed:     func(service.Options) (bool, error) { return true, nil },
+		serviceBinary: func(service.Options) (string, bool, error) { return "/home/alice/bin/peers", true, nil },
+		uninstallSvc: func(opts service.Options) (service.Result, error) {
+			if opts.Kind == service.KindRelay {
+				return service.Result{}, os.ErrPermission
+			}
+			brokerCalls++
+			return service.Result{Removed: true}, nil
+		},
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+		executable:    func() (string, error) { return "/usr/local/bin/peers", nil },
+		evalSymlinks:  func(path string) (string, error) { return path, nil },
+		systemInstalled: func(service.Options) bool {
+			return false
+		},
+	}
+	withUninstallSeams(t, s)
+
+	a, _, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
+	}
+	if !strings.Contains(stderr.String(), "cannot stop and remove the relay service: permission denied") {
+		t.Errorf("stderr = %q, want the failed relay step named", stderr)
+	}
+	if brokerCalls != 0 {
+		t.Errorf("the Broker step ran %d times after the relay failed, want none", brokerCalls)
+	}
+}
+
+// TestUninstallAccountOnlyASystemRelayRunsSudo checks that a system relay
+// definition alone sends the account through the sudo flow.
+func TestUninstallAccountOnlyASystemRelayRunsSudo(t *testing.T) {
+	root := t.TempDir()
+	writeUnderRoot(t, root, "/etc/systemd/system/peers-relay.service")
+	var gotArgs []string
+	s := uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			opts := uninstallOptions(root, level, 1000)
+			opts.Run = func(string, ...string) ([]byte, error) { return nil, errors.New("no service manager") }
+			return opts, nil
+		},
+		mcpLookup:  func(string) mcpRegistration { return mcpRegistration{} },
+		executable: func() (string, error) { return "/usr/local/bin/peers", nil },
+		sudo: func(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+			gotArgs = args
+			return nil
+		},
+	}
+	withUninstallSeams(t, s)
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
+	}
+	if want := []string{"uninstall", "--yes"}; !slices.Equal(gotArgs, want) {
+		t.Errorf("sudo args = %q, want %q", gotArgs, want)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+}
+
+// TestUninstallTwoDefinitionsWithDifferentBinaries checks that both definition
+// binaries are considered: the running one is removed and the other kept, and
+// the MCP registration is checked against either.
+func TestUninstallTwoDefinitionsWithDifferentBinaries(t *testing.T) {
+	root := t.TempDir()
+	brokerBinary := "/usr/local/bin/peers"
+	relayBinary := "/opt/peers/bin/peers"
+	brokerFull := filepath.Join(root, brokerBinary)
+	relayFull := filepath.Join(root, relayBinary)
+	for _, path := range []string{brokerFull, relayFull} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var gotBinaries []string
+	s := uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
+		serviceBinary: func(opts service.Options) (string, bool, error) {
+			if opts.Kind == service.KindRelay {
+				return relayBinary, true, nil
+			}
+			return brokerBinary, true, nil
+		},
+		uninstallSvc: func(service.Options) (service.Result, error) {
+			return service.Result{Removed: true}, nil
+		},
+		removeMCP: func(_ string, binaries []string) (string, error) {
+			gotBinaries = binaries
+			return "removed", nil
+		},
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv: func(key string) string {
+			if key == "SUDO_USER" {
+				return "bob"
+			}
+			return ""
+		},
+		removeFile:   func(path string) error { return os.Remove(path) },
+		executable:   func() (string, error) { return brokerFull, nil },
+		evalSymlinks: func(path string) (string, error) { return path, nil },
+	}
+	withUninstallSeams(t, s)
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
+	}
+	if want := []string{brokerBinary, relayBinary}; !slices.Equal(gotBinaries, want) {
+		t.Errorf("MCP registration binaries = %q, want both %q", gotBinaries, want)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "removed the binary "+brokerBinary) {
+		t.Errorf("stdout does not report removing the running binary:\n%s", out)
+	}
+	if !strings.Contains(out, "kept the binary "+relayBinary+": it is not this peers binary") {
+		t.Errorf("stdout does not report keeping the other definition's binary:\n%s", out)
+	}
+	if _, err := os.Stat(brokerFull); !os.IsNotExist(err) {
+		t.Errorf("the running binary still exists: %v", err)
+	}
+	if _, err := os.Stat(relayFull); err != nil {
+		t.Errorf("the kept binary was removed: %v", err)
+	}
+}
+
+// TestUninstallRelayNothingToRemoveAndSecondRun checks the relay's
+// nothing-to-remove line on a level with only a Broker definition, and that a
+// second run reports no installation.
+func TestUninstallRelayNothingToRemoveAndSecondRun(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, "/home/alice/.local/bin/peers")
+	installedNow := true
+	var removeRelayCalls int
+	s := uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed: func(opts service.Options) (bool, error) {
+			if !installedNow {
+				return false, nil
+			}
+			return opts.Level == service.LevelUser, nil
+		},
+		serviceBinary: func(opts service.Options) (string, bool, error) {
+			if opts.Kind == service.KindRelay {
+				removeRelayCalls++
+				return "", false, nil
+			}
+			return "/home/alice/.local/bin/peers", true, nil
+		},
+		uninstallSvc: func(opts service.Options) (service.Result, error) {
+			if opts.Kind == service.KindRelay {
+				return service.Result{}, nil
+			}
+			return service.Result{Removed: true}, nil
+		},
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+		removeFile:    func(string) error { return nil },
+		executable:    func() (string, error) { return exe, nil },
+		evalSymlinks:  func(path string) (string, error) { return path, nil },
+		systemInstalled: func(service.Options) bool {
+			return false
+		},
+	}
+	withUninstallSeams(t, s)
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
+	}
+	if !strings.Contains(stdout.String(), "No relay service is installed at the user level; nothing was removed.") {
+		t.Errorf("stdout = %q, want the relay nothing-to-remove line", stdout)
+	}
+	if removeRelayCalls != 1 {
+		t.Errorf("relay definition reads = %d, want one", removeRelayCalls)
+	}
+
+	installedNow = false
+	stdout.Reset()
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("second run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
+	}
+	if !strings.Contains(stdout.String(), "peers is not installed") {
+		t.Errorf("second run stdout = %q, want no installation reported", stdout)
+	}
+}
+
+// TestUninstallPurgeDataGetsTheLevelOptionsOnce checks that --purge calls
+// PurgeData once with the level's options.
+func TestUninstallPurgeDataGetsTheLevelOptionsOnce(t *testing.T) {
+	root := t.TempDir()
+	var (
+		calls int
+		got   service.Options
+	)
+	s := uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
+		serviceBinary: func(service.Options) (string, bool, error) {
+			return "/home/alice/.local/bin/peers", true, nil
+		},
+		uninstallSvc: func(service.Options) (service.Result, error) {
+			return service.Result{Removed: true}, nil
+		},
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData: func(opts service.Options) ([]string, error) {
+			calls++
+			got = opts
+			return []string{"/home/alice/.peers"}, nil
+		},
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+		fileOwner:     func(string) (uint32, error) { return 1000, nil },
+		removeFile:    func(string) error { return nil },
+		executable:    func() (string, error) { return "/usr/local/bin/peers", nil },
+		evalSymlinks:  func(path string) (string, error) { return path, nil },
+		systemInstalled: func(service.Options) bool {
+			return false
+		},
+	}
+	withUninstallSeams(t, s)
+
+	a, _, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
+	}
+	if calls != 1 {
+		t.Errorf("PurgeData calls = %d, want one", calls)
+	}
+	if got.Kind != service.KindBroker || got.Level != service.LevelUser {
+		t.Errorf("PurgeData options Kind = %v, Level = %v, want the level's Broker options", got.Kind, got.Level)
+	}
+}
+
+// TestInstalledAtLevelCountsEitherKind checks that a relay definition alone
+// counts as an installation of the level.
+func TestInstalledAtLevelCountsEitherKind(t *testing.T) {
+	root := t.TempDir()
+	writeUnderRoot(t, root, "/etc/systemd/system/peers-relay.service")
+	opts := service.Options{
+		Level: service.LevelSystem,
+		GOOS:  "linux",
+		Root:  root,
+		Run:   func(string, ...string) ([]byte, error) { return nil, errors.New("no service manager") },
+	}
+	installed, err := installedAtLevel(opts)
+	if err != nil {
+		t.Fatalf("installedAtLevel: %v", err)
+	}
+	if !installed {
+		t.Error("a relay unit file alone was not reported as installed")
+	}
+	if !systemInstallationPresent(opts) {
+		t.Error("systemInstallationPresent did not count the relay unit file")
+	}
+	if err := os.Remove(filepath.Join(root, "/etc/systemd/system/peers-relay.service")); err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := installedAtLevel(opts); err != nil || installed {
+		t.Errorf("installedAtLevel after removing the relay unit = %v, %v; want false, nil", installed, err)
+	}
 }
