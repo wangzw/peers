@@ -400,7 +400,7 @@ func TestProbeNamesMatchScripts(t *testing.T) {
 		}
 		macOSSeen[name] = true
 	}
-	for _, name := range []string{"preflight", "registry"} {
+	for _, name := range []string{"preflight", "registry", "adapter-lifecycle"} {
 		if !macOSSeen[name] {
 			t.Errorf("the macOS workflow case does not list %q", name)
 		}

@@ -159,6 +159,7 @@ jobs:
           case "$p" in
             preflight) ;;
             registry) ;;
+            adapter-lifecycle) ;;
             *)
               echo "unknown macOS probe: $p" >&2
               exit 1

@@ -11,20 +11,15 @@
 # ending P in exit, session_sigterm, session_sigkill and mcp_disable, the keys
 # <P>_events, <P>_record_removed and <P>_stub_gone_ms.
 #
-# Linux only: the probe is registered in the Linux job only. It reads
-# /proc/<pid>/cmdline before signalling a recorded pid, and converts the
-# stand-in's timestamps with GNU date -d; no step runs on macOS.
+# Both platforms: every step runs on Linux and macOS. It reads a process's
+# command line through rs_proc_cmdline before signalling a recorded pid, and
+# converts the stand-in's timestamps with rs_iso_to_ms.
 #
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 
 mkdir -p "$OUT"
-
-if [[ "$(uname -s)" != Linux ]]; then
-	rs_obs "this probe runs only on Linux"
-	exit 1
-fi
 
 rs_tmux_start
 
@@ -46,7 +41,7 @@ lc_record_pid=""
 lc_record_file=""
 lc_record_existed=unknown
 lc_log=""
-lc_action_ns=0
+lc_action_ms=0
 lc_strict_args=()
 
 lc_write_summary() {
@@ -74,7 +69,7 @@ lc_cleanup_stubs() {
 	local pid cmd
 	for pid in "${lc_stub_pids[@]}"; do
 		[[ -n "$pid" ]] || continue
-		cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+		cmd="$(rs_proc_cmdline "$pid" 2>/dev/null || true)"
 		case "$cmd" in
 		*inboxstub*) kill -KILL "$pid" 2>/dev/null || true ;;
 		esac
@@ -166,27 +161,27 @@ lc_wait_record() {
 	[[ -n "$pid" ]]
 }
 
-lc_epoch_ns() {
-	local ns
-	ns="$(date -d "$1" +%s%N 2>/dev/null)" || return 1
-	printf '%s\n' "$ns"
+lc_epoch_ms() {
+	local ms
+	ms="$(rs_iso_to_ms "$1" 2>/dev/null)" || return 1
+	printf '%s\n' "$ms"
 }
 
 # lc_events_report prints the stand-in's events at or after the action in order,
 # as name+ms comma-separated, with a signal written signal:<name>+ms, or none
 # when nothing followed the action.
 lc_events_report() {
-	local log="$1" action_ns="$2" event t pid sig ev_ns out=""
+	local log="$1" action_ms="$2" event t pid sig ev_ms out=""
 	while IFS=$'\t' read -r event t pid sig; do
 		[[ -n "$event" ]] || continue
-		if ! ev_ns="$(lc_epoch_ns "$t")"; then
+		if ! ev_ms="$(lc_epoch_ms "$t")"; then
 			continue
 		fi
-		if ((ev_ns >= action_ns)); then
+		if ((ev_ms >= action_ms)); then
 			if [[ -n "$sig" ]]; then
-				out+="${event}:${sig}+$(((ev_ns - action_ns) / 1000000)),"
+				out+="${event}:${sig}+$((ev_ms - action_ms)),"
 			else
-				out+="${event}+$(((ev_ns - action_ns) / 1000000)),"
+				out+="${event}+$((ev_ms - action_ms)),"
 			fi
 		fi
 	done < <(lc_event_rows "$log")
@@ -198,17 +193,17 @@ lc_events_report() {
 }
 
 # lc_record_named_after prints the first record event at or after the action
-# whose name is want, as name<TAB>epoch-ns, or nothing. Scanning for the wanted
+# whose name is want, as name<TAB>epoch-ms, or nothing. Scanning for the wanted
 # name, not just the next record event, keeps a status change that arrives
 # first from hiding the rename behind it.
 lc_record_named_after() {
-	local log="$1" action_ns="$2" want="$3" t pid name ev_ns
+	local log="$1" action_ms="$2" want="$3" t pid name ev_ms
 	while IFS=$'\t' read -r t pid name; do
-		if ! ev_ns="$(lc_epoch_ns "$t")"; then
+		if ! ev_ms="$(lc_epoch_ms "$t")"; then
 			continue
 		fi
-		if ((ev_ns >= action_ns)) && [[ "$name" == "$want" ]]; then
-			printf '%s\t%s\n' "$name" "$ev_ns"
+		if ((ev_ms >= action_ms)) && [[ "$name" == "$want" ]]; then
+			printf '%s\t%s\n' "$name" "$ev_ms"
 			return 0
 		fi
 	done < <(lc_record_rows "$log")
@@ -327,13 +322,13 @@ lc_pid_alive() {
 # process disappeared, then reads the events that followed the action and
 # whether the session record file was removed.
 lc_record_ending() {
-	local key="$1" log="$2" action_ns="$3" stub_pid="$4" record_file="$5" record_existed="$6"
-	local deadline gone=still-running now_ns
+	local key="$1" log="$2" action_ms="$3" stub_pid="$4" record_file="$5" record_existed="$6"
+	local deadline gone=still-running now_ms
 	deadline=$((SECONDS + 30))
 	while ((SECONDS < deadline)); do
 		if [[ "$gone" == still-running ]] && ! lc_pid_alive "$stub_pid"; then
-			now_ns="$(date +%s%N)"
-			gone=$(((now_ns - action_ns) / 1000000))
+			now_ms="$(rs_now_ms)"
+			gone=$((now_ms - action_ms))
 			rs_obs "$key: inboxstub pid $stub_pid ceased to exist ${gone} ms after the action"
 		fi
 		sleep 0.05
@@ -342,7 +337,7 @@ lc_record_ending() {
 		rs_obs "$key: inboxstub pid $stub_pid was still running when the 30 s wait ended"
 	fi
 	lc_stub_gone[$key]="$gone"
-	lc_events[$key]="$(lc_events_report "$log" "$action_ns")"
+	lc_events[$key]="$(lc_events_report "$log" "$action_ms")"
 	if [[ "$record_existed" != yes ]]; then
 		lc_record_removed[$key]=unknown
 	elif [[ -e "$record_file" ]]; then
@@ -358,7 +353,7 @@ lc_ending_action() {
 	local key="$1" window="$2"
 	case "$key" in
 	exit)
-		lc_action_ns="$(date +%s%N)"
+		lc_action_ms="$(rs_now_ms)"
 		rs_keys "$window" '/exit' Enter
 		;;
 	session_sigterm)
@@ -366,7 +361,7 @@ lc_ending_action() {
 			rs_obs "$key: the session's claude pid was not found"
 			return 1
 		fi
-		lc_action_ns="$(date +%s%N)"
+		lc_action_ms="$(rs_now_ms)"
 		kill -TERM "$lc_claude_pid"
 		;;
 	session_sigkill)
@@ -374,11 +369,11 @@ lc_ending_action() {
 			rs_obs "$key: the session's claude pid was not found"
 			return 1
 		fi
-		lc_action_ns="$(date +%s%N)"
+		lc_action_ms="$(rs_now_ms)"
 		kill -KILL "$lc_claude_pid"
 		;;
 	mcp_disable)
-		lc_action_ns="$(date +%s%N)"
+		lc_action_ms="$(rs_now_ms)"
 		rs_keys "$window" '/mcp disable standin' Enter
 		;;
 	esac
@@ -423,7 +418,7 @@ lc_run_ending() {
 		lc_stub_gone[$key]=unknown
 		rs_obs "$key: the action was not sent; recorded as unknown"
 	else
-		lc_record_ending "$key" "$log" "$lc_action_ns" "$stub_pid" "$record_file" "$record_existed"
+		lc_record_ending "$key" "$log" "$lc_action_ms" "$stub_pid" "$record_file" "$record_existed"
 		if ! lc_ending_confirmed "$key"; then
 			lc_events[$key]=unknown
 			lc_record_removed[$key]=unknown
@@ -518,7 +513,7 @@ lc_start_session lc-ren "$OUT/step-rename.inboxstub.jsonl" "$WORK/lc-ren.ctl.soc
 rename_log="$lc_log"
 rename_record="$lc_record_file"
 rs_obs "step rename: the stand-in first recorded name $(lc_last_record_name "$rename_log")"
-rename_action_ns="$(date +%s%N)"
+rename_action_ms="$(rs_now_ms)"
 rs_keys lc-ren '/rename lc-renamed' Enter
 rs_obs "step rename: sent /rename lc-renamed"
 rename_confirmed=no
@@ -535,11 +530,11 @@ if [[ "$rename_confirmed" != yes ]]; then
 else
 	rename_deadline=$((SECONDS + 30))
 	while ((SECONDS < rename_deadline)); do
-		if rename_row="$(lc_record_named_after "$rename_log" "$rename_action_ns" lc-renamed)"; then
+		if rename_row="$(lc_record_named_after "$rename_log" "$rename_action_ms" lc-renamed)"; then
 			rename_name="${rename_row%%$'\t'*}"
-			rename_event_ns="${rename_row##*$'\t'}"
+			rename_event_ms="${rename_row##*$'\t'}"
 			rename_seen=yes
-			rename_ms=$(((rename_event_ns - rename_action_ns) / 1000000))
+			rename_ms=$((rename_event_ms - rename_action_ms))
 			break
 		fi
 		sleep 0.2
