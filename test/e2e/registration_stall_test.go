@@ -156,6 +156,11 @@ func TestRegistrationRejectedRetriesAStalledCall(t *testing.T) {
 			}
 			return nil, status.Error(codes.DeadlineExceeded, "the first list_agents call stalled")
 		},
+		// The shared-topic wait reads list_topics, so this fake stands in for a
+		// Broker whose session auto-joined the workspace's default topic.
+		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
+			return &localpb.ListTopicsResponse{JoinedTopics: []string{registrationSharedTopic}}, nil
+		},
 	})
 	observer, _ := registrationStalledSession(t, srv, "observer", "observer-agent", "observer@test")
 	harness.WaitRegistered(t, observer, harness.ToolCallWaitBound)

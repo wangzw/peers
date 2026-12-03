@@ -44,6 +44,7 @@ func TestLocalRegistration(t *testing.T) {
 
 		ghost := host.StartSession(t, harness.SessionSpec{Name: "ghost", Workdir: workspace})
 		defer ghost.End(t)
+		registrationWaitSharedTopic(t, api)
 
 		harness.ConsistentlyPoll(t, 1*time.Second, harness.ListAgentsPollBound, "a session with no MCP server process stays out of the list", nil, func(deadline time.Time) harness.Observation {
 			out, state := registrationListAgentsInWait(t, api, deadline, nil)
@@ -305,6 +306,14 @@ func TestLocalRegistration(t *testing.T) {
 		observerOut := registrationWaitRegistered(t, observer, "observer")
 		observerAddr := observerOut.Self
 
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the observer sees main through the shared topic", func(deadline time.Time) (bool, string) {
+			out, state := registrationListAgentsInWait(t, observer, deadline, nil)
+			if state != "" {
+				return false, state
+			}
+			return registrationExactlyOneMain(out, mainAddr)
+		})
+
 		main.StartExtraMCP(t)
 
 		harness.ConsistentlyPoll(t, 1*time.Second, harness.ListAgentsPollBound, "the extra MCP process does not become a second agent", nil, func(deadline time.Time) harness.Observation {
@@ -312,19 +321,8 @@ func TestLocalRegistration(t *testing.T) {
 			if state != "" {
 				return harness.Unobservable(state)
 			}
-			entries := 0
-			for _, agent := range out.Agents {
-				if name := registrationAddressName(agent.Address); name == "main" {
-					entries++
-					if agent.Address != mainAddr {
-						return harness.Observed(false, fmt.Sprintf("address is %q, want %q", agent.Address, mainAddr))
-					}
-				}
-			}
-			if entries != 1 {
-				return harness.Observed(false, fmt.Sprintf("found %d entries for main, want one", entries))
-			}
-			return harness.Observed(true, "")
+			ok, state := registrationExactlyOneMain(out, mainAddr)
+			return harness.Observed(ok, state)
 		})
 
 		r := main.Call(t, "send_message", map[string]any{"to": observerAddr, "message": "from the main session"})
@@ -385,6 +383,56 @@ func registrationWaitRegistered(t *testing.T, s *harness.Session, name string) m
 	return out
 }
 
+// registrationSharedTopic is the default topic derived from the workspace's
+// git origin.
+const registrationSharedTopic = "github.com/org/repo"
+
+// registrationWaitSharedTopic waits until the session's own joined topics
+// include the workspace's shared topic, so a consistency window that reads
+// list_agents sees a populated view rather than the empty list of a session
+// that has not joined it yet.
+func registrationWaitSharedTopic(t *testing.T, s *harness.Session) {
+	t.Helper()
+	registrationEventually(t, harness.TopicCallWaitBound, "the session has joined the workspace's shared topic", func(deadline time.Time) (bool, string) {
+		r, err := s.PollCallWithin(t, deadline, harness.TopicCallPollBound, "list_topics", nil)
+		if err != nil {
+			return false, err.Error()
+		}
+		if r.IsError {
+			return false, r.Text
+		}
+		out, err := harness.Decode[mcpserver.ListTopicsOut](string(r.Structured))
+		if err != nil {
+			return false, "decoding list_topics: " + err.Error()
+		}
+		for _, name := range out.Joined {
+			if name == registrationSharedTopic {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("joined topics are %v, want %s", out.Joined, registrationSharedTopic)
+	})
+}
+
+// registrationExactlyOneMain reports whether the list holds exactly one entry
+// for main at addr, and otherwise describes what it found.
+func registrationExactlyOneMain(out mcpserver.ListAgentsOut, addr string) (bool, string) {
+	entries := 0
+	for _, agent := range out.Agents {
+		if registrationAddressName(agent.Address) != "main" {
+			continue
+		}
+		entries++
+		if agent.Address != addr {
+			return false, fmt.Sprintf("address is %q, want %q", agent.Address, addr)
+		}
+	}
+	if entries != 1 {
+		return false, fmt.Sprintf("found %d entries for main, want one", entries)
+	}
+	return true, ""
+}
+
 func registrationRejected(t *testing.T, s, observer *harness.Session, name, detail string, listed func(addr string) bool) {
 	t.Helper()
 	registrationEventually(t, harness.RegistrationReportBound, fmt.Sprintf("session name %q is reported unusable", name), func(deadline time.Time) (bool, string) {
@@ -403,6 +451,7 @@ func registrationRejected(t *testing.T, s, observer *harness.Session, name, deta
 		}
 		return true, ""
 	})
+	registrationWaitSharedTopic(t, observer)
 	harness.ConsistentlyPoll(t, 500*time.Millisecond, harness.ListAgentsPollBound, fmt.Sprintf("no agent is listed for the unusable name %q", name), nil, func(deadline time.Time) harness.Observation {
 		out, state := registrationListAgentsInWait(t, observer, deadline, nil)
 		if state != "" {
