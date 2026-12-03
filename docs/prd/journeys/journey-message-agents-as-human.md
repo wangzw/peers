@@ -54,4 +54,6 @@ The person and the agent exchanged a message and a reply, each carrying the send
 
 ## End-to-End Test
 
-Not implemented
+`test/e2e/journey_human_test.go` `TestJourneyMessageAgentsAsHuman`
+
+Among the alternate paths above, "B's session's inbound policy is set to hold for approval" is not covered by this journey's end-to-end test; it depends on a real Claude Code session, and the related verification awaits user approval. The other alternate paths, in which the person ends the program before the reply, resumes the session after the exchange, and works with a worker on the same host, are covered by the test's subtests.
