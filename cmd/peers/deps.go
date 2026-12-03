@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"io"
+	"time"
 
+	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
@@ -92,6 +94,28 @@ type deps struct {
 	chatList   func(stdout, stderr io.Writer) error
 	chatRename func(nameOrID, newName string) error
 	chatDelete func(nameOrID string) error
+
+	// The relay seam: relayUsersFile resolves the users and keys file of the
+	// level the effective uid selects, and the rest edit or read that file.
+	relayUsersFile   func(euid int) (relay.Level, string, error)
+	relayList        func(path string) ([]relayUserRow, []relayKeyRow, error)
+	relayAddUser     func(path, name, note string) error
+	relaySetDisabled func(path, name string, disabled bool) (changed bool, err error)
+	relayRemoveUser  func(path, name string) (removedKeys int, err error)
+	relayIssueKey    func(path, user, note string) (id, key string, err error)
+	relayRevokeKey   func(path, id string) (user string, err error)
+}
+
+type relayUserRow struct {
+	Name     string
+	Disabled bool
+	Note     string
+	Keys     int
+}
+
+type relayKeyRow struct {
+	ID, User, Note string
+	Created        time.Time
 }
 
 // chatIO carries the chat commands' inputs to the wired functions. WorkDir is

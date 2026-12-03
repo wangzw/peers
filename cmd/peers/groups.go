@@ -20,6 +20,10 @@ func addChatCommands(root *cobra.Command, a *app) {
 	root.AddCommand(a.newChatCommand())
 }
 
+func addRelayCommands(root *cobra.Command, a *app) {
+	root.AddCommand(a.newRelayCommand())
+}
+
 func addInstallationCommands(root *cobra.Command, a *app) {
 	root.AddCommand(newUpdateCommand(a), newUninstallCommand(a))
 }

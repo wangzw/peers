@@ -291,7 +291,7 @@ A relayed connection writes one `relayed` line; its two legs do not write lines 
 
 ### `peers relay`
 
-Each command edits the users and keys file of one level and talks to no process: run as root it acts on the system-level file, run as any other account on that account's user-level file (`REQ-relay-064`). No command takes a level parameter. The running relay picks the change up by watching the file.
+Each command edits the users and keys file of one level and talks to no process: run as root it acts on the system-level file, run as any other account on that account's user-level file (`REQ-relay-064`). No command takes a level parameter. The commands appear in the `Relay:` help group. The running relay picks the change up by watching the file.
 
 | Command | Effect |
 |---|---|
@@ -319,7 +319,7 @@ This key is not shown again. Set it as relays.<name>.api_key in the Broker's con
 A command that finds nothing to change (`disable` of a disabled user, `enable` of an enabled one) says so and that the file was not changed. Listings start with one line naming the level and the file. Exit status is 0 on success, 1 on any failure and 2 on a usage error. Failures, each naming the file:
 
 - the file does not exist: `no <level>-level relay is installed for this account: <path> does not exist; install one with [sudo ]peers service install --relay`;
-- the account cannot write the file (changing commands) or read it (listings): `cannot change <path>: permission denied`, with nothing changed (`REQ-relay-042`);
+- the account cannot write the file (changing commands) or read it (listings): `cannot change <path>: permission denied` for a changing command and `cannot read <path>: permission denied` for a listing, with nothing changed (`REQ-relay-042`);
 - the file does not parse or validate: the parse error with its line;
 - an unknown user or key id, a user name that already exists, or a name or note that breaks the rules of the users and keys file.
 

@@ -24,6 +24,9 @@ Local Broker:
 Messaging:
   chat        Message agents from a terminal
 
+Relay:
+  relay       Manage the relay users and relay API keys of this host's relay
+
 Installation:
   completion  Generate the autocompletion script for the specified shell
   uninstall   Remove the peers installation
@@ -438,6 +441,114 @@ peers chat delete <name-or-id> [flags]
 删除未运行的会话及其消息记录，不询问。不需要 Broker。
 
 参数匹配不到任何会话、会话正在运行时的失败文本见上；删除被拒绝时会话保持原样。
+## peers relay
+
+```
+peers relay [flags]
+peers relay [command]
+```
+
+管理本主机 relay 的用户与密钥文件中的 relay 用户和 relay API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：以 root 运行时作用于系统级文件 `/etc/peers/relay-users.yaml`，以其他账户运行时作用于该账户的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的 relay 通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。
+
+命令有 `user add`、`user list`、`user disable`、`user enable`、`user remove`、`key issue`、`key list` 与 `key revoke`。其中没有任何命令启动、停止或监督 relay，这些由 `peers service … --relay` 负责。
+
+用户与密钥文件不存在时失败，输出 `no <level>-level relay is installed for this account: <path> does not exist; install one with peers service install --relay`，系统级的命令在 `peers` 前带 `sudo`。列表命令读不了文件时输出 `cannot read <path>: permission denied`；修改命令写不了文件时输出 `cannot change <path>: permission denied`，且文件保持不变。修改命令发现文件是符号链接时输出 `cannot change <path>: the file is a symbolic link`。其余失败各自打印自己的错误文本：未知用户或密钥 id、名称已存在，或者名称、备注不符合用户与密钥文件的规则。
+
+退出码：成功为 0，包括什么也没改的 `disable` 与 `enable`；任何失败为 1；用法错误为 2。
+
+## peers relay user add
+
+```
+peers relay user add <user> [flags]
+```
+
+创建启用的 relay 用户，不带任何 relay API 密钥，并输出 `Created relay user <user> in the <level>-level relay's users file <path>.`
+
+- `--note <text>` 为用户记录一条备注，由 `peers relay user list` 显示。
+
+用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay user list
+
+```
+peers relay user list [flags]
+```
+
+先输出一行 `Relay users in the <level>-level relay's users file <path>:`，然后输出表格，列为 `NAME`、`STATE`（`enabled` 或 `disabled`）、`KEYS`（relay API 密钥的数量）与 `NOTE`，按名称排序。备注为空时写 `-`。没有任何用户时，在首行之后输出 `Relay users: none`。
+
+除 `-h`/`--help` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay user disable
+
+```
+peers relay user disable <user> [flags]
+```
+
+把 relay 用户的 `disabled` 置位，并输出 `Disabled relay user <user> in the <level>-level relay's users file <path>.` 用户已经禁用时不做改动，输出 `Relay user <user> is already disabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束。
+
+除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay user enable
+
+```
+peers relay user enable <user> [flags]
+```
+
+清除 relay 用户的 `disabled` 标志，并输出 `Enabled relay user <user> in the <level>-level relay's users file <path>.` 用户已经启用时不做改动，输出 `Relay user <user> is already enabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束。
+
+除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay user remove
+
+```
+peers relay user remove <user> [flags]
+```
+
+删除 relay 用户及其全部 relay API 密钥，并输出 `Removed relay user <user> from the <level>-level relay's users file <path>.` 该用户只有一个密钥时，句子为 `Removed relay user <user> and its relay API key from …`；多于一个时，句子为 `Removed relay user <user> and its <n> relay API keys from …`。
+
+除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay key issue
+
+```
+peers relay key issue <user> [flags]
+```
+
+为 relay 用户生成一个 relay API 密钥，把它的哈希存入用户与密钥文件，并输出三行：
+
+```text
+Issued relay API key <id> to relay user <user> in the <level>-level relay's users file <path>.
+prk_…
+This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.
+```
+
+密钥单独占第二行，这是 `peers relay` 唯一会输出密钥的地方。给已禁用的用户签发密钥是允许的。
+
+- `--note <text>` 为密钥记录一条备注，由 `peers relay key list` 显示。
+
+用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay key list
+
+```
+peers relay key list [<user>] [flags]
+```
+
+先输出一行 `Relay API keys in the <level>-level relay's users file <path>:`，带用户时改为 `Relay API keys of relay user <user> in the <level>-level relay's users file <path>:`，然后输出表格，列为 `ID`、`USER`、`NOTE` 与 `CREATED`，依次按用户、创建时间、id 排序。`CREATED` 是签发时间，按秒取整的 RFC 3339 UTC；备注为空或创建时间缺失时写 `-`。没有任何密钥时，在首行之后输出 `Relay API keys: none`。
+
+给出用户时只列出该用户的密钥，文件中没有这个用户则失败。表格中不出现密钥，也不出现哈希。
+
+除 `-h`/`--help` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay key revoke
+
+```
+peers relay key revoke <key id> [flags]
+```
+
+删除一个 relay API 密钥，并输出 `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.` id 先转成小写再比较。参数若是 relay API 密钥的形状则会被拒绝，密钥值不会被回显。
+
+除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers update
 

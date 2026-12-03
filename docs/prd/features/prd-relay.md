@@ -353,8 +353,8 @@ A relay API key's value MUST NOT appear in the relay's log or in any output of `
 `peers relay` MUST NOT offer a command that starts, stops or supervises the relay; the relay service is installed and controlled through `peers service` (`REQ-broker-config-080`, `REQ-broker-config-081`).
 
 - **Acceptance**: `peers relay --help` and the help of each of its subcommands list the relay's administration commands and no command that starts, stops or supervises the relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `cmd/peers/relay_cmd_test.go` `TestRelayCommandTreeAndHelp`
 
 ### REQ-relay-047
 

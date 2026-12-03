@@ -1,0 +1,762 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/wangzw/peers/internal/relay"
+)
+
+const (
+	systemUsersFile = "/etc/peers/relay-users.yaml"
+	userUsersFile   = "/home/alice/.peers/relay-users.yaml"
+)
+
+func newRelayTestApp(euid int, bind func(*deps)) (*app, *bytes.Buffer, *bytes.Buffer) {
+	stdout := new(bytes.Buffer)
+	stderr := new(bytes.Buffer)
+	d := deps{euid: func() int { return euid }}
+	if bind != nil {
+		bind(&d)
+	}
+	return &app{
+		stdin:   strings.NewReader(""),
+		stdout:  stdout,
+		stderr:  stderr,
+		version: "dev",
+		deps:    d,
+	}, stdout, stderr
+}
+
+func relayPathFor(lvl relay.Level) string {
+	if lvl == relay.LevelSystem {
+		return systemUsersFile
+	}
+	return userUsersFile
+}
+
+func TestRelayUserAdd(t *testing.T) {
+	tests := []struct {
+		name string
+		euid int
+		lvl  relay.Level
+		want string
+	}{
+		{
+			name: "system",
+			euid: 0,
+			lvl:  relay.LevelSystem,
+			want: "Created relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.\n",
+		},
+		{
+			name: "user",
+			euid: 1000,
+			lvl:  relay.LevelUser,
+			want: "Created relay user alice in the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			var targetEUID int
+			var gotPath, gotName, gotNote string
+			a, stdout, stderr := newRelayTestApp(tc.euid, func(d *deps) {
+				d.relayUsersFile = func(euid int) (relay.Level, string, error) {
+					targetEUID = euid
+					return tc.lvl, path, nil
+				}
+				d.relayAddUser = func(p, name, note string) error {
+					gotPath, gotName, gotNote = p, name, note
+					return nil
+				}
+			})
+
+			if code := a.run(context.Background(), []string{"relay", "user", "add", "alice", "--note", "home lab"}); code != exitOK {
+				t.Fatalf("run(relay user add) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if got := stdout.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+			if targetEUID != tc.euid {
+				t.Errorf("relayUsersFile received euid %d, want %d", targetEUID, tc.euid)
+			}
+			if gotPath != path || gotName != "alice" || gotNote != "home lab" {
+				t.Errorf("relayAddUser received (%q, %q, %q), want (%q, %q, %q)",
+					gotPath, gotName, gotNote, path, "alice", "home lab")
+			}
+		})
+	}
+}
+
+func TestRelayUserDisableAndEnable(t *testing.T) {
+	tests := []struct {
+		name    string
+		verb    string
+		disable bool
+		changed bool
+		lvl     relay.Level
+		want    string
+	}{
+		{
+			name: "disable system", verb: "disable", disable: true, changed: true, lvl: relay.LevelSystem,
+			want: "Disabled relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.\n",
+		},
+		{
+			name: "disable already user", verb: "disable", disable: true, changed: false, lvl: relay.LevelUser,
+			want: "Relay user alice is already disabled; the user-level relay's users file /home/alice/.peers/relay-users.yaml was not changed.\n",
+		},
+		{
+			name: "enable system", verb: "enable", disable: false, changed: true, lvl: relay.LevelSystem,
+			want: "Enabled relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.\n",
+		},
+		{
+			name: "enable already user", verb: "enable", disable: false, changed: false, lvl: relay.LevelUser,
+			want: "Relay user alice is already enabled; the user-level relay's users file /home/alice/.peers/relay-users.yaml was not changed.\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			var gotDisabled bool
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				d.relaySetDisabled = func(p, name string, disabled bool) (bool, error) {
+					if p != path || name != "alice" {
+						t.Errorf("relaySetDisabled received (%q, %q), want (%q, %q)", p, name, path, "alice")
+					}
+					gotDisabled = disabled
+					return tc.changed, nil
+				}
+			})
+
+			if code := a.run(context.Background(), []string{"relay", "user", tc.verb, "alice"}); code != exitOK {
+				t.Fatalf("run(relay user %s) = %d, want %d (stderr %q)", tc.verb, code, exitOK, stderr.String())
+			}
+			if got := stdout.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+			if gotDisabled != tc.disable {
+				t.Errorf("relaySetDisabled received disabled=%t, want %t", gotDisabled, tc.disable)
+			}
+		})
+	}
+}
+
+func TestRelayUserRemove(t *testing.T) {
+	tests := []struct {
+		name string
+		lvl  relay.Level
+		keys int
+		want string
+	}{
+		{
+			name: "system no key", lvl: relay.LevelSystem, keys: 0,
+			want: "Removed relay user alice from the system-level relay's users file /etc/peers/relay-users.yaml.\n",
+		},
+		{
+			name: "system one key", lvl: relay.LevelSystem, keys: 1,
+			want: "Removed relay user alice and its relay API key from the system-level relay's users file /etc/peers/relay-users.yaml.\n",
+		},
+		{
+			name: "system two keys", lvl: relay.LevelSystem, keys: 2,
+			want: "Removed relay user alice and its 2 relay API keys from the system-level relay's users file /etc/peers/relay-users.yaml.\n",
+		},
+		{
+			name: "user no key", lvl: relay.LevelUser, keys: 0,
+			want: "Removed relay user alice from the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n",
+		},
+		{
+			name: "user one key", lvl: relay.LevelUser, keys: 1,
+			want: "Removed relay user alice and its relay API key from the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n",
+		},
+		{
+			name: "user three keys", lvl: relay.LevelUser, keys: 3,
+			want: "Removed relay user alice and its 3 relay API keys from the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				d.relayRemoveUser = func(string, string) (int, error) { return tc.keys, nil }
+			})
+
+			if code := a.run(context.Background(), []string{"relay", "user", "remove", "alice"}); code != exitOK {
+				t.Fatalf("run(relay user remove) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if got := stdout.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRelayUserList(t *testing.T) {
+	t.Run("sorted table", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{
+					{Name: "carol", Disabled: true, Keys: 0},
+					{Name: "alice", Note: "home lab", Keys: 2},
+				}, nil, nil
+			}
+		})
+
+		if code := a.run(context.Background(), []string{"relay", "user", "list"}); code != exitOK {
+			t.Fatalf("run(relay user list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
+			"  NAME   STATE     KEYS  NOTE\n" +
+			"  alice  enabled   2     home lab\n" +
+			"  carol  disabled  0     -\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, nil }
+		})
+
+		if code := a.run(context.Background(), []string{"relay", "user", "list"}); code != exitOK {
+			t.Fatalf("run(relay user list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := "Relay users in the user-level relay's users file /home/alice/.peers/relay-users.yaml:\n" +
+			"Relay users: none\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRelayKeyIssue(t *testing.T) {
+	tests := []struct {
+		name string
+		lvl  relay.Level
+		want string
+	}{
+		{
+			name: "system",
+			lvl:  relay.LevelSystem,
+			want: "Issued relay API key 7k2m9x4q to relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.\n" +
+				"prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs\n" +
+				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
+		},
+		{
+			name: "user",
+			lvl:  relay.LevelUser,
+			want: "Issued relay API key 7k2m9x4q to relay user alice in the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n" +
+				"prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs\n" +
+				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
+		},
+	}
+	const key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			var gotNote string
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				d.relayIssueKey = func(p, user, note string) (string, string, error) {
+					if p != path || user != "alice" {
+						t.Errorf("relayIssueKey received (%q, %q), want (%q, %q)", p, user, path, "alice")
+					}
+					gotNote = note
+					return "7k2m9x4q", key, nil
+				}
+			})
+
+			if code := a.run(context.Background(), []string{"relay", "key", "issue", "alice", "--note", "laptop"}); code != exitOK {
+				t.Fatalf("run(relay key issue) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if got := stdout.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+			if gotNote != "laptop" {
+				t.Errorf("relayIssueKey received note %q, want %q", gotNote, "laptop")
+			}
+		})
+	}
+}
+
+func TestRelayKeyList(t *testing.T) {
+	t.Run("sorted table", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}, {Name: "bob"}}, []relayKeyRow{
+					{ID: "b2", User: "bob", Note: "desk", Created: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)},
+					{ID: "a2", User: "alice", Note: "", Created: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)},
+					{ID: "a1", User: "alice", Note: "laptop"},
+				}, nil
+			}
+		})
+
+		if code := a.run(context.Background(), []string{"relay", "key", "list"}); code != exitOK {
+			t.Fatalf("run(relay key list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := "Relay API keys in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
+			"  ID  USER   NOTE    CREATED\n" +
+			"  a1  alice  laptop  -\n" +
+			"  a2  alice  -       2026-12-03T10:00:00Z\n" +
+			"  b2  bob    desk    2026-12-04T00:00:00Z\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("filtered by user", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}, {Name: "bob"}}, []relayKeyRow{
+					{ID: "a1", User: "alice", Note: "laptop", Created: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)},
+					{ID: "b1", User: "bob", Note: "desk", Created: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)},
+				}, nil
+			}
+		})
+
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "alice"}); code != exitOK {
+			t.Fatalf("run(relay key list alice) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := "Relay API keys of relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
+			"  ID  USER   NOTE    CREATED\n" +
+			"  a1  alice  laptop  2026-12-03T10:00:00Z\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("unknown user", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}}, nil, nil
+			}
+		})
+
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "bob"}); code != exitFailure {
+			t.Fatalf("run(relay key list bob) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+		}
+		want := "peers relay key list: no relay user bob in /etc/peers/relay-users.yaml\n"
+		if got := stderr.String(); got != want {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+	})
+
+	t.Run("empty user level", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}}, nil, nil
+			}
+		})
+
+		if code := a.run(context.Background(), []string{"relay", "key", "list"}); code != exitOK {
+			t.Fatalf("run(relay key list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := "Relay API keys in the user-level relay's users file /home/alice/.peers/relay-users.yaml:\n" +
+			"Relay API keys: none\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRelayKeyRevoke(t *testing.T) {
+	tests := []struct {
+		name string
+		lvl  relay.Level
+		want string
+	}{
+		{
+			name: "system",
+			lvl:  relay.LevelSystem,
+			want: "Revoked relay API key 7k2m9x4q of relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.\n",
+		},
+		{
+			name: "user",
+			lvl:  relay.LevelUser,
+			want: "Revoked relay API key 7k2m9x4q of relay user alice in the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			var gotID string
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				d.relayRevokeKey = func(p, id string) (string, error) {
+					if p != path {
+						t.Errorf("relayRevokeKey received path %q, want %q", p, path)
+					}
+					gotID = id
+					return "alice", nil
+				}
+			})
+
+			if code := a.run(context.Background(), []string{"relay", "key", "revoke", "7K2M9X4Q"}); code != exitOK {
+				t.Fatalf("run(relay key revoke) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if got := stdout.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+			if gotID != "7k2m9x4q" {
+				t.Errorf("relayRevokeKey received id %q, want the lowercased %q", gotID, "7k2m9x4q")
+			}
+		})
+	}
+}
+
+func TestRelayOpenErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		lvl     relay.Level
+		listing bool
+		err     error
+		want    string
+	}{
+		{
+			name: "missing file changing",
+			args: []string{"relay", "user", "add", "alice"},
+			lvl:  relay.LevelSystem,
+			err:  fmt.Errorf("open: %w", fs.ErrNotExist),
+			want: "peers relay user add: no system-level relay is installed for this account: /etc/peers/relay-users.yaml does not exist; install one with sudo peers service install --relay\n",
+		},
+		{
+			name:    "missing file listing",
+			args:    []string{"relay", "user", "list"},
+			lvl:     relay.LevelUser,
+			listing: true,
+			err:     fmt.Errorf("open: %w", fs.ErrNotExist),
+			want:    "peers relay user list: no user-level relay is installed for this account: /home/alice/.peers/relay-users.yaml does not exist; install one with peers service install --relay\n",
+		},
+		{
+			name: "permission changing",
+			args: []string{"relay", "user", "add", "alice"},
+			lvl:  relay.LevelSystem,
+			err:  fmt.Errorf("open: %w", fs.ErrPermission),
+			want: "peers relay user add: cannot change /etc/peers/relay-users.yaml: permission denied\n",
+		},
+		{
+			name:    "permission listing",
+			args:    []string{"relay", "user", "list"},
+			lvl:     relay.LevelSystem,
+			listing: true,
+			err:     fmt.Errorf("open: %w", fs.ErrPermission),
+			want:    "peers relay user list: cannot read /etc/peers/relay-users.yaml: permission denied\n",
+		},
+		{
+			name: "symbolic link changing",
+			args: []string{"relay", "user", "add", "alice"},
+			lvl:  relay.LevelSystem,
+			err:  fmt.Errorf("open: %w", syscall.ELOOP),
+			want: "peers relay user add: cannot change /etc/peers/relay-users.yaml: the file is a symbolic link\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				if tc.listing {
+					d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, tc.err }
+				} else {
+					d.relayAddUser = func(string, string, string) error { return tc.err }
+				}
+			})
+
+			if code := a.run(context.Background(), tc.args); code != exitFailure {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, code, exitFailure, stderr.String())
+			}
+			if got := stderr.String(); got != tc.want {
+				t.Errorf("stderr = %q, want %q", got, tc.want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
+func TestRelayUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"relay"},
+		{"relay", "user"},
+		{"relay", "key"},
+		{"relay", "user", "add"},
+		{"relay", "key", "list", "a", "b"},
+		{"relay", "--bogus"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			a, stdout, stderr, _ := newDispatchApp("dev")
+
+			if code := a.run(context.Background(), args); code != exitUsage {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, code, exitUsage, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			if stderr.Len() == 0 {
+				t.Error("stderr is empty, want a usage diagnostic")
+			}
+		})
+	}
+}
+
+// TestRelayCommandTreeAndHelp checks that the relay subtree holds exactly the
+// eight administration commands and that no help page offers a command that
+// starts, stops or supervises the relay.
+func TestRelayCommandTreeAndHelp(t *testing.T) {
+	a, _, _, _ := newDispatchApp("dev")
+	root := a.newRootCommand()
+
+	relayCmd, _, err := root.Find([]string{"relay"})
+	if err != nil {
+		t.Fatalf("find relay: %v", err)
+	}
+	if relayCmd.GroupID != groupRelay {
+		t.Errorf("relay group = %q, want %q", relayCmd.GroupID, groupRelay)
+	}
+
+	wantSubtree := map[string][]string{
+		"user": {"add", "disable", "enable", "list", "remove"},
+		"key":  {"issue", "list", "revoke"},
+	}
+	children := relayCmd.Commands()
+	if len(children) != len(wantSubtree) {
+		t.Fatalf("relay has %d subcommands, want %d", len(children), len(wantSubtree))
+	}
+	allowed := map[string]bool{"relay": true}
+	for parent, leaves := range wantSubtree {
+		allowed[parent] = true
+		for _, leaf := range leaves {
+			allowed[leaf] = true
+		}
+	}
+	leafCount := 0
+	for _, child := range children {
+		want, ok := wantSubtree[child.Name()]
+		if !ok {
+			t.Errorf("relay holds unexpected subcommand %q", child.Name())
+			continue
+		}
+		var got []string
+		for _, leaf := range child.Commands() {
+			got = append(got, leaf.Name())
+		}
+		sort.Strings(got)
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("relay %s subcommands = %v, want %v", child.Name(), got, want)
+		}
+		leafCount += len(got)
+	}
+	if leafCount != 8 {
+		t.Errorf("relay holds %d leaf commands, want 8", leafCount)
+	}
+
+	var walk func(*cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if !allowed[cmd.Name()] {
+			t.Errorf("relay subtree holds an unexpected command: %s", cmd.CommandPath())
+		}
+		for _, child := range cmd.Commands() {
+			walk(child)
+		}
+	}
+	walk(relayCmd)
+
+	forbidden := regexp.MustCompile(`(?i)\b(start|stop|restart|install|uninstall|run|supervise)\b`)
+	paths := [][]string{
+		{"relay"},
+		{"relay", "user"},
+		{"relay", "key"},
+	}
+	for parent, leaves := range wantSubtree {
+		for _, leaf := range leaves {
+			paths = append(paths, []string{"relay", parent, leaf})
+		}
+	}
+	for _, path := range paths {
+		app, stdout, stderr, _ := newDispatchApp("dev")
+		args := append(append([]string{}, path...), "--help")
+		if code := app.run(context.Background(), args); code != exitOK {
+			t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, code, exitOK, stderr.String())
+		}
+		if word := forbidden.FindString(stdout.String()); word != "" {
+			t.Errorf("%s --help mentions %q:\n%s", strings.Join(path, " "), word, stdout.String())
+		}
+	}
+}
+
+// TestRelayKeyRevokeRefusesAKeyValue checks that a key given in place of an id
+// fails without echoing it or calling the seam.
+func TestRelayKeyRevokeRefusesAKeyValue(t *testing.T) {
+	key := "prk_" + strings.Repeat("a", 52)
+	called := false
+	a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+		d.relayRevokeKey = func(string, string) (string, error) {
+			called = true
+			return "alice", nil
+		}
+	})
+
+	if code := a.run(context.Background(), []string{"relay", "key", "revoke", key}); code != exitFailure {
+		t.Fatalf("run(relay key revoke <key>) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+	}
+	want := "peers relay key revoke: a relay API key is not a key id; pass the key's id\n"
+	if got := stderr.String(); got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if called {
+		t.Error("relayRevokeKey was called with a key value")
+	}
+}
+
+// TestRelayCommandsRefuseAKeyValueAsUserName checks that every command taking
+// a user name refuses a key-shaped argument before it opens the users file,
+// without echoing the argument.
+func TestRelayCommandsRefuseAKeyValueAsUserName(t *testing.T) {
+	key := "prk_" + strings.Repeat("a", 52)
+	commands := [][]string{
+		{"relay", "user", "add", key},
+		{"relay", "user", "disable", key},
+		{"relay", "user", "enable", key},
+		{"relay", "user", "remove", key},
+		{"relay", "key", "issue", key},
+		{"relay", "key", "list", key},
+	}
+	for _, args := range commands {
+		t.Run(strings.Join(args[1:3], " "), func(t *testing.T) {
+			opened := false
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) {
+					opened = true
+					return relay.LevelUser, userUsersFile, nil
+				}
+				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, nil }
+				d.relayAddUser = func(string, string, string) error { return nil }
+				d.relaySetDisabled = func(string, string, bool) (bool, error) { return true, nil }
+				d.relayRemoveUser = func(string, string) (int, error) { return 0, nil }
+				d.relayIssueKey = func(string, string, string) (string, string, error) { return "7k2m9x4q", "prk_x", nil }
+			})
+
+			if code := a.run(context.Background(), args); code != exitFailure {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, code, exitFailure, stderr.String())
+			}
+			want := "peers " + strings.Join(args[:3], " ") +
+				": a relay API key is not a user name; pass the user's name\n"
+			if got := stderr.String(); got != want {
+				t.Errorf("stderr = %q, want %q", got, want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			if opened {
+				t.Error("the users file was opened for a key-shaped user name")
+			}
+		})
+	}
+}
+
+// TestRelayCommandsUseTheEffectiveUID checks that every relay command passes
+// the effective uid to relayUsersFile.
+func TestRelayCommandsUseTheEffectiveUID(t *testing.T) {
+	const euid = 4242
+	commands := [][]string{
+		{"relay", "user", "add", "alice"},
+		{"relay", "user", "list"},
+		{"relay", "user", "disable", "alice"},
+		{"relay", "user", "enable", "alice"},
+		{"relay", "user", "remove", "alice"},
+		{"relay", "key", "issue", "alice"},
+		{"relay", "key", "list"},
+		{"relay", "key", "revoke", "7k2m9x4q"},
+	}
+	for _, args := range commands {
+		t.Run(strings.Join(args[1:], " "), func(t *testing.T) {
+			var got int
+			a, _, stderr := newRelayTestApp(euid, func(d *deps) {
+				d.relayUsersFile = func(euid int) (relay.Level, string, error) {
+					got = euid
+					return relay.LevelUser, userUsersFile, nil
+				}
+				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, nil }
+				d.relayAddUser = func(string, string, string) error { return nil }
+				d.relaySetDisabled = func(string, string, bool) (bool, error) { return true, nil }
+				d.relayRemoveUser = func(string, string) (int, error) { return 0, nil }
+				d.relayIssueKey = func(string, string, string) (string, string, error) { return "7k2m9x4q", "prk_x", nil }
+				d.relayRevokeKey = func(string, string) (string, error) { return "alice", nil }
+			})
+
+			if code := a.run(context.Background(), args); code != exitOK {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, code, exitOK, stderr.String())
+			}
+			if got != euid {
+				t.Errorf("relayUsersFile received euid %d, want %d", got, euid)
+			}
+		})
+	}
+}
+
+func TestRelayKeyReachesNoListing(t *testing.T) {
+	const key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
+	a, stdout, _ := newRelayTestApp(0, func(d *deps) {
+		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+		d.relayIssueKey = func(string, string, string) (string, string, error) {
+			return "7k2m9x4q", key, nil
+		}
+		d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+			return []relayUserRow{{Name: "alice", Keys: 1}}, []relayKeyRow{
+				{ID: "7k2m9x4q", User: "alice", Created: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)},
+			}, nil
+		}
+	})
+
+	if code := a.run(context.Background(), []string{"relay", "key", "issue", "alice"}); code != exitOK {
+		t.Fatalf("run(relay key issue) = %d, want %d", code, exitOK)
+	}
+	issued := stdout.String()
+	if got := strings.Count(issued, key); got != 1 {
+		t.Fatalf("key issue output contains the key %d times, want once:\n%s", got, issued)
+	}
+	if got := strings.Count(issued, "\n"); got != 3 {
+		t.Errorf("key issue wrote %d lines, want 3:\n%s", got, issued)
+	}
+
+	stdout.Reset()
+	if code := a.run(context.Background(), []string{"relay", "user", "list"}); code != exitOK {
+		t.Fatalf("run(relay user list) = %d, want %d", code, exitOK)
+	}
+	if code := a.run(context.Background(), []string{"relay", "key", "list"}); code != exitOK {
+		t.Fatalf("run(relay key list) = %d, want %d", code, exitOK)
+	}
+	if strings.Contains(stdout.String(), key) {
+		t.Errorf("a listing shows the issued key:\n%s", stdout.String())
+	}
+}

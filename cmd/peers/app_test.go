@@ -136,18 +136,31 @@ func TestHelpPrintsUsageToStdout(t *testing.T) {
 	}
 }
 
-// TestHelpListsTheFourCommandGroups checks that help lists the four groups and
-// the completion command.
-func TestHelpListsTheFourCommandGroups(t *testing.T) {
+// TestHelpListsTheFiveCommandGroups checks that help lists the five groups in
+// order, with the Messaging group before the Relay group, and the completion
+// command.
+func TestHelpListsTheFiveCommandGroups(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
 
 	if got := a.run(context.Background(), []string{"-h"}); got != exitOK {
 		t.Fatalf("run(-h) = %d, want %d", got, exitOK)
 	}
 	out := stdout.String()
-	for _, want := range []string{"Pairing:", "Local Broker:", "Messaging:", "Installation:", "completion", "chat"} {
+	for _, want := range []string{"Pairing:", "Local Broker:", "Messaging:", "Relay:", "Installation:", "completion", "chat"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help does not contain %q:\n%s", want, out)
+		}
+	}
+	for _, ordered := range [][2]string{
+		{"Local Broker:", "Messaging:"},
+		{"Messaging:", "Relay:"},
+		{"Local Broker:", "Relay:"},
+		{"Relay:", "Installation:"},
+	} {
+		first := strings.Index(out, ordered[0])
+		second := strings.Index(out, ordered[1])
+		if first < 0 || second < 0 || first > second {
+			t.Errorf("help does not list %q before %q:\n%s", ordered[0], ordered[1], out)
 		}
 	}
 	if stderr.Len() != 0 {

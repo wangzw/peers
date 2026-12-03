@@ -12,6 +12,7 @@ const (
 	groupPairing   = "pairing"
 	groupLocal     = "local"
 	groupMessaging = "messaging"
+	groupRelay     = "relay"
 	groupInstall   = "install"
 )
 
