@@ -509,7 +509,7 @@ func TestInstallScriptUserInstall(t *testing.T) {
 		t.Errorf("mcp add calls = %d, want 1 with %s; calls: %q", got, binary, claude)
 	}
 
-	mustContain(t, "stdout", stdout, "peers test-version installed (user service, starts at login)")
+	mustContain(t, "stdout", stdout, "peers test-version Broker service installed (user level, starts at login)")
 	mustContain(t, "stdout", stdout, "MCP:        registered")
 	mustContain(t, "stdout", stdout, "Restart any Claude Code session that is already running so it loads the peer MCP server")
 	mustContain(t, "stdout", stdout, binary[:strings.LastIndex(binary, "/")]+" is not on PATH")
@@ -1753,11 +1753,14 @@ func TestInstallScriptAcceptsDegradedService(t *testing.T) {
 
 	// service install printed the summary; the script kept going through the
 	// MCP registration and its own summary.
-	mustContain(t, "stdout", stdout, "installed (user service, starts at login)")
-	mustContain(t, "stdout", stdout, "peers test-version installed")
+	mustContain(t, "stdout", stdout, "Broker service installed (user level, starts at login)")
+	mustContain(t, "stdout", stdout, "peers test-version Broker service installed")
 	mustContain(t, "stdout", stdout, "MCP:        registered")
-	mustContain(t, "stderr", stderr, "Broker: degraded (local only)")
-	mustContain(t, "stderr", stderr, "Fix:")
+	const degraded = "The Broker is running degraded; run peers service status to see why and how to fix it."
+	if got := strings.TrimSpace(stderr); got != degraded {
+		t.Fatalf("stderr = %q, want exactly %q", got, degraded)
+	}
+	mustNotContain(t, "stderr", stderr, "Fix:")
 
 	agent := readLines(t, f.agentLog)
 	if got := countLines(agent, "service install"); got != 1 {
@@ -1810,7 +1813,7 @@ func TestInstallScriptReportsUpgrade(t *testing.T) {
 			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
 		upgraded := strings.Index(stdout, "Upgraded from 0.1.0.")
-		summary := strings.Index(stdout, "peers 0.5.0 installed")
+		summary := strings.Index(stdout, "peers 0.5.0 Broker service installed")
 		if upgraded < 0 || summary < 0 || upgraded > summary {
 			t.Errorf("stdout does not report the upgrade before the service summary:\n%s", stdout)
 		}
@@ -2849,6 +2852,27 @@ func TestInstallScriptSystemPromptWithoutTerminal(t *testing.T) {
 	mustNotContain(t, "stderr", stderr, "/dev/tty")
 }
 
+// TestInstallScriptSystemServiceCallHasNoLevelFlag checks that a system install
+// expresses the level only through the identity that runs service install, never
+// through an option.
+func TestInstallScriptSystemServiceCallHasNoLevelFlag(t *testing.T) {
+	f := newFixture(t)
+	prefix := f.systemPrefix(t)
+	env := f.systemInstallEnv("")
+	stdout, stderr, code := f.runDetached("", env, systemInstallArgs(prefix)...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	agent := readLines(t, f.agentLog)
+	if got := countLines(agent, "service install"); got != 1 {
+		t.Errorf("service install calls = %d, want 1; calls: %q", got, agent)
+	}
+	for _, call := range agent {
+		mustNotContain(t, "peers call", call, "--system")
+		mustNotContain(t, "peers call", call, "--user")
+	}
+}
+
 func TestInstallScriptSystemJoinAdminGroupWithoutPrompt(t *testing.T) {
 	f := newFixture(t)
 	prefix := f.systemPrefix(t)
@@ -2931,7 +2955,7 @@ func TestInstallScriptSystemAcceptsValidAdminGroupName(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("valid --admin-group %q: exit %d\nstdout:\n%s\nstderr:\n%s", name, code, stdout, stderr)
 			}
-			wantCall := "service install --system --admin-group " + name
+			wantCall := "service install --admin-group " + name
 			if got := countLines(readLines(t, f.agentLog), wantCall); got != 1 {
 				t.Errorf("service install calls with %q = %d, want 1; calls: %q", wantCall, got, readLines(t, f.agentLog))
 			}
@@ -3027,7 +3051,7 @@ func TestInstallScriptSystemCustomAdminGroup(t *testing.T) {
 	if calls := readLines(t, f.groupLog); len(calls) != 1 || calls[0] != hostAdminGroupJoinCall("alice", "operators") {
 		t.Fatalf("group command calls = %q, want %q", calls, hostAdminGroupJoinCall("alice", "operators"))
 	}
-	if got := countLines(readLines(t, f.agentLog), "service install --system --admin-group operators"); got != 1 {
+	if got := countLines(readLines(t, f.agentLog), "service install --admin-group operators"); got != 1 {
 		t.Errorf("service install calls with --admin-group = %d, want 1; calls: %q", got, readLines(t, f.agentLog))
 	}
 	mustContain(t, "stdout", stdout, adminGroupHint("alice", "operators"))
@@ -3722,13 +3746,12 @@ completion)
 service)
 	_exit=${FAKE_AGENT_SERVICE_EXIT:-0}
 	if [ "$_exit" = "0" ] || [ "$_exit" = "3" ]; then
-		printf 'peers %s installed (user service, starts at login)\n' "${FAKE_AGENT_VERSION#peers }"
+		printf 'peers %s Broker service installed (user level, starts at login)\n' "${FAKE_AGENT_VERSION#peers }"
 		printf '  binary:     %s\n' "${FAKE_AGENT_BINARY:-/usr/local/bin/peers}"
 		printf '  uninstall:  peers uninstall\n'
 	fi
 	if [ "$_exit" = "3" ]; then
-		printf 'Broker: degraded (local only): cannot bind 127.0.0.1:17443\n' >&2
-		printf 'Fix: change broker.listen in the configuration\n' >&2
+		printf 'The Broker is running degraded; run peers service status to see why and how to fix it.\n' >&2
 	fi
 	if [ "$_exit" != "0" ]; then
 		exit "$_exit"

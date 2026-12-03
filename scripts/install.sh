@@ -27,7 +27,7 @@
 #   --admin-group <name>
 #                   manage the system Broker through <name> instead of
 #                   the default peers group; passed to
-#                   "service install --system".
+#                   "peers service install".
 #   --join-admin-group
 #                   add the account that ran sudo to the admin group without
 #                   asking.
@@ -228,7 +228,7 @@ Install peers from the extracted release archive.
   --admin-group <name>
                   manage the system Broker through <name> instead of
                   the default peers group; passed to
-                  "service install --system"
+                  "peers service install"
   --join-admin-group
                   add the account that ran sudo to the admin group without
                   asking
@@ -844,9 +844,9 @@ if [ "$install_service" -eq 1 ]; then
 	if [ "$system" -eq 1 ]; then
 		_service_level="system"
 		if [ "$admin_group_set" -eq 1 ]; then
-			"$prefix/peers" service install --system --admin-group "$admin_group" || _service_status=$?
+			"$prefix/peers" service install --admin-group "$admin_group" || _service_status=$?
 		else
-			"$prefix/peers" service install --system || _service_status=$?
+			"$prefix/peers" service install || _service_status=$?
 		fi
 	else
 		"$prefix/peers" service install || _service_status=$?
