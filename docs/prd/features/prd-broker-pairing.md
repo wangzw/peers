@@ -335,8 +335,8 @@ An agent MUST be able to have the local Broker initiate pairing with a [relay ad
 In its limits on unauthenticated connections and on pairing attempts, a Broker MUST count the connections that arrive through a relay as one source per relay, separate from every direct source and from every other relay.
 
 - **Acceptance**: Broker B is registered at relays R1 and R2. Keep many unauthenticated connections arriving at B through R1 open, beyond B's limit for one source; during this time a peer that reaches B directly re-establishes its link, a Broker reaching B through R2 pairs with B, and a Broker connecting from a direct source pairs with B, each succeeding. Then keep many unauthenticated connections from one direct source open beyond the same limit; during this time a Broker pairs with B through R1 and succeeds.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_admission_test.go` `TestRelaySourcesPerRelay`
 
 ### REQ-broker-pairing-044
 

@@ -28,13 +28,31 @@ import (
 // A stream that ends, or a ctx that expires, before a Reject arrives is an
 // error.
 func ProbeHello(ctx context.Context, addr string) (linkpb.RejectReason, error) {
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: dial %s: %w", addr, err)
+	}
+	defer func() { _ = raw.Close() }()
+	reason, _, err := linkHelloOver(ctx, raw)
+	return reason, err
+}
+
+// linkHelloOver runs the link's client side over an established connection: TLS
+// 1.3 with a fresh certificate, then a Hello, and returns the Reject reason and
+// the SubjectPublicKeyInfo fingerprint of the certificate it presented. It does
+// not close raw.
+func linkHelloOver(ctx context.Context, raw net.Conn) (linkpb.RejectReason, string, error) {
 	cert, err := NewSelfSignedCert()
 	if err != nil {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, err
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, "", err
+	}
+	fingerprint := ""
+	if cert.Leaf != nil {
+		fingerprint = relayProbeSPKIFingerprint(cert.Leaf)
 	}
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: generate nonce: %w", err)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: generate nonce: %w", err)
 	}
 	payload, err := proto.Marshal(&linkpb.Hello{
 		ProtocolVersion: linkpb.ProtocolVersion,
@@ -42,25 +60,20 @@ func ProbeHello(ctx context.Context, addr string) (linkpb.RejectReason, error) {
 		Nonce:           nonce,
 	})
 	if err != nil {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: encode hello: %w", err)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: encode hello: %w", err)
 	}
 
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: dial %s: %w", addr, err)
-	}
 	tc := tls.Client(raw, &tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true, // A peer is identified by its pairing key, not by a trusted chain.
 		Certificates:       []tls.Certificate{cert},
 	})
 	if err := tc.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: TLS handshake with %s: %w", addr, err)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: TLS handshake: %w", err)
 	}
 
 	var used atomic.Bool
-	conn, err := grpc.NewClient("passthrough:///"+addr,
+	conn, err := grpc.NewClient("passthrough:///link-hello",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
 			if !used.CompareAndSwap(false, true) {
 				return nil, errors.New("node: probe hello: transport already used")
@@ -72,7 +85,7 @@ func ProbeHello(ctx context.Context, addr string) (linkpb.RejectReason, error) {
 	)
 	if err != nil {
 		_ = tc.Close()
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: dial %s: %w", addr, err)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: dial: %w", err)
 	}
 	defer func() {
 		_ = conn.Close()
@@ -81,28 +94,28 @@ func ProbeHello(ctx context.Context, addr string) (linkpb.RejectReason, error) {
 
 	stream, err := linkpb.NewLinkClient(conn).Connect(ctx)
 	if err != nil {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: open stream: %w", err)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: open stream: %w", err)
 	}
 	if err := stream.Send(&linkpb.Frame{Kind: linkpb.KindHello, Payload: payload}); err != nil {
-		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: send hello: %w", err)
+		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: send hello: %w", err)
 	}
 
 	for {
 		frame, err := stream.Recv()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: stream ended before a reject: %w", err)
+				return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: stream ended before a reject: %w", err)
 			}
-			return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: no reject: %w", err)
+			return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: no reject: %w", err)
 		}
 		if frame.GetKind() != linkpb.KindReject {
 			continue
 		}
 		var reject linkpb.Reject
 		if err := proto.Unmarshal(frame.GetPayload(), &reject); err != nil {
-			return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: decode reject: %w", err)
+			return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fingerprint, fmt.Errorf("node: probe hello: decode reject: %w", err)
 		}
-		return reject.GetReason(), nil
+		return reject.GetReason(), fingerprint, nil
 	}
 }
 

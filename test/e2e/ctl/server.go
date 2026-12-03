@@ -602,6 +602,50 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return struct{}{}, nil
 
+	case "/v1/relaydialer/start":
+		req, err := decode[RelayDialerStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.StartRelayDialer(node.RelayDialerSpec{
+			Relay:       req.Relay,
+			Name:        req.Name,
+			APIKey:      req.APIKey,
+			Fingerprint: req.Fingerprint,
+			ID:          req.ID,
+			Mode:        req.Mode,
+			Hold:        req.Hold,
+			Timeout:     time.Duration(req.TimeoutMS) * time.Millisecond,
+		}); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relaydialer/status":
+		if _, err := decode[struct{}](body); err != nil {
+			return nil, err
+		}
+		status, err := h.agent.RelayDialerStatus()
+		if err != nil {
+			return nil, err
+		}
+		return RelayDialerStatusResult{
+			Open:        status.Open,
+			Reject:      status.Reject,
+			Fingerprint: status.Fingerprint,
+			Done:        status.Done,
+			Error:       status.Error,
+		}, nil
+
+	case "/v1/relaydialer/stop":
+		if _, err := decode[struct{}](body); err != nil {
+			return nil, err
+		}
+		if err := h.agent.StopRelayDialer(); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
 	case "/v1/exec":
 		req, err := decode[ExecRequest](body)
 		if err != nil {

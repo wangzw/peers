@@ -73,8 +73,8 @@ When it re-establishes a link with a known peer through a relay, the dialer MUST
 A connection arriving at a Broker through a relay MUST be admitted under the same rules as a direct connection (`REQ-broker-pairing-015`), whatever relay API key the other Broker holds.
 
 - **Acceptance**: A Broker that holds a valid relay API key, is not a peer of A and holds no pairing key connects to A through the relay. The connection is rejected, and A's result of listing peers does not contain it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_admission_test.go` `TestRelayAdmission`
 
 ### REQ-relay-006
 

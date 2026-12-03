@@ -344,6 +344,23 @@ func (c *Client) StopFaultyRelay(ctx context.Context) error {
 	return c.do(ctx, "/v1/faultyrelay/stop", struct{}{}, nil)
 }
 
+// StartRelayDialer starts the test relay dialer on the node.
+func (c *Client) StartRelayDialer(ctx context.Context, req RelayDialerStartRequest) error {
+	return c.do(ctx, "/v1/relaydialer/start", req, nil)
+}
+
+// RelayDialerStatus reports the test relay dialer's counters and result.
+func (c *Client) RelayDialerStatus(ctx context.Context, req struct{}) (RelayDialerStatusResult, error) {
+	var out RelayDialerStatusResult
+	err := c.do(ctx, "/v1/relaydialer/status", req, &out)
+	return out, err
+}
+
+// StopRelayDialer stops the test relay dialer.
+func (c *Client) StopRelayDialer(ctx context.Context, req struct{}) error {
+	return c.do(ctx, "/v1/relaydialer/stop", req, nil)
+}
+
 // Exec runs a one-off command as the node account.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	var out ExecResult

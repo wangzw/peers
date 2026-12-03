@@ -656,6 +656,40 @@ type FaultyRelayLegsResult struct {
 	Legs []FaultyRelayLeg `json:"legs"`
 }
 
+// RelayDialerStartRequest starts the test relay dialer on a node.
+type RelayDialerStartRequest struct {
+	// Relay is the relay's host:port.
+	Relay string `json:"relay"`
+	// Name is the configuration entry name; empty uses "dialer".
+	Name string `json:"name,omitempty"`
+	// APIKey is the relay user's key.
+	APIKey string `json:"api_key,omitempty"`
+	// Fingerprint pins the relay certificate; empty verifies system roots.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// ID is the rendezvous id to dial.
+	ID string `json:"id"`
+	// Mode is "hold" or "hello".
+	Mode string `json:"mode"`
+	// Hold is how many connections hold mode keeps at once.
+	Hold int `json:"hold,omitempty"`
+	// TimeoutMS bounds one hello-mode run; zero uses 20 seconds.
+	TimeoutMS int64 `json:"timeout_ms,omitempty"`
+}
+
+// RelayDialerStatusResult reports what the test relay dialer holds.
+type RelayDialerStatusResult struct {
+	// Open is the number of connections hold mode holds.
+	Open int `json:"open"`
+	// Reject is the Reject reason name hello mode received.
+	Reject string `json:"reject,omitempty"`
+	// Fingerprint is the certificate fingerprint hello mode presented.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Done reports that hello mode finished.
+	Done bool `json:"done,omitempty"`
+	// Error is the failure hello mode ended with, if any.
+	Error string `json:"error,omitempty"`
+}
+
 // ExecRequest runs a one-off command as the node account.
 type ExecRequest struct {
 	// Argv is the command and its arguments.

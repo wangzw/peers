@@ -259,6 +259,7 @@ type Agent struct {
 	recorder      *CertRecorder
 	faultyRelay   *FaultyRelay
 	faultySeq     int
+	relayDialer   *relayDialer
 	shutdown      chan struct{}
 	shutdownOne   sync.Once
 	closeOne      sync.Once
@@ -340,6 +341,8 @@ func (a *Agent) Close() error {
 		a.recorder = nil
 		faulty := a.faultyRelay
 		a.faultyRelay = nil
+		relayDialer := a.relayDialer
+		a.relayDialer = nil
 		flood := a.flood
 		a.flood = nil
 		ports := a.ports
@@ -376,6 +379,9 @@ func (a *Agent) Close() error {
 		}
 		if faulty != nil {
 			_ = faulty.Close()
+		}
+		if relayDialer != nil {
+			relayDialer.Close()
 		}
 		if flood != nil {
 			flood.stop()
