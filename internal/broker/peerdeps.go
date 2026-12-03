@@ -103,9 +103,12 @@ type PeerLinks interface {
 
 // BrokerCatalog supplies directory knowledge to ListBrokers. nil means no directory.
 type BrokerCatalog interface {
-	// CardAddresses returns the addresses of known kinds on fp's card, or nil
-	// without a card.
+	// CardAddresses returns the advertised address list the directory holds for
+	// fp, kinds and order as listed, or nil when the directory does not list it.
 	CardAddresses(fp pairing.Fingerprint) []config.AdvertisedAddr
+	// UsableAddress reports whether this Broker can reach addr: a legally spelled
+	// direct item, or a relay item whose relay this Broker holds an API key for.
+	UsableAddress(addr config.AdvertisedAddr) bool
 	// NonPeers returns the brokers with a card that are not peers.
 	NonPeers() []*localpb.BrokerInfo
 }

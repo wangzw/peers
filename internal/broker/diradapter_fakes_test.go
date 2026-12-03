@@ -21,6 +21,8 @@ type discoveryDir struct {
 	brokers []directory.KnownBroker
 	topics  []directory.PublicTopic
 
+	usable func(config.AdvertisedAddr) bool
+
 	cards map[string][]pairing.CardRef
 
 	startErr error
@@ -67,6 +69,15 @@ func (d *discoveryDir) Brokers() []directory.KnownBroker {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.brokers
+}
+
+func (d *discoveryDir) UsableAddress(addr config.AdvertisedAddr) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.usable == nil {
+		return false
+	}
+	return d.usable(addr)
 }
 
 func (d *discoveryDir) CardsByAddress(address string) []pairing.CardRef {

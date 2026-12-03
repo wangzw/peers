@@ -162,11 +162,25 @@ func (f *fakePeerLinks) Status(fp pairing.Fingerprint) PeerLinkStatus {
 
 type fakeCatalog struct {
 	cards    map[pairing.Fingerprint][]config.AdvertisedAddr
+	usable   func(config.AdvertisedAddr) bool
 	nonPeers []*localpb.BrokerInfo
 }
 
 func (f *fakeCatalog) CardAddresses(fp pairing.Fingerprint) []config.AdvertisedAddr {
-	return append([]config.AdvertisedAddr(nil), f.cards[fp]...)
+	addrs, ok := f.cards[fp]
+	if !ok {
+		return nil
+	}
+	return append([]config.AdvertisedAddr{}, addrs...)
+}
+
+// UsableAddress reports what usable says. Without one it counts a direct item
+// usable and a relay item not, like a directory with no relay API key.
+func (f *fakeCatalog) UsableAddress(addr config.AdvertisedAddr) bool {
+	if f.usable != nil {
+		return f.usable(addr)
+	}
+	return addr.Kind == config.AdvertisedKindDirect
 }
 
 func (f *fakeCatalog) NonPeers() []*localpb.BrokerInfo {

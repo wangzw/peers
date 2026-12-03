@@ -15,6 +15,7 @@ type directoryOps interface {
 	RetirePublicTopic(name string)
 	PublicTopics() []directory.PublicTopic
 	Brokers() []directory.KnownBroker
+	UsableAddress(addr config.AdvertisedAddr) bool
 	CardsByAddress(address string) []pairing.CardRef
 	Reissue()
 }
@@ -66,6 +67,10 @@ func (a *directoryAdapter) Reissue() {
 
 func (a *directoryAdapter) CardsByAddress(address string) []pairing.CardRef {
 	return a.d.CardsByAddress(address)
+}
+
+func (a *directoryAdapter) UsableAddress(addr config.AdvertisedAddr) bool {
+	return a.d.UsableAddress(addr)
 }
 
 func (a *directoryAdapter) PublicTopics() []PublicTopic {

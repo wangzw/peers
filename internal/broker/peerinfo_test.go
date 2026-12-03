@@ -30,7 +30,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 			{Source: pairing.SourceAcceptor, Addr: "10.0.0.5:17443"},
 		},
 	}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, nil)
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, nil, nil)
 	want := &localpb.BrokerInfo{
 		Alias:       "hostB",
 		Fingerprint: fingerprintBytes(1),
@@ -56,7 +56,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 				{Source: pairing.SourceCard, Addr: "198.51.100.7:17443"},
 			},
 		}
-		got := peerBrokerInfo(withCard, PeerLinkStatus{Phase: LinkEstablished}, nil)
+		got := peerBrokerInfo(withCard, PeerLinkStatus{Phase: LinkEstablished}, nil, nil)
 		if len(got.AdvertisedAddresses) != 0 {
 			t.Fatalf("advertised addresses = %v, want none from a SourceCard candidate", got.AdvertisedAddresses)
 		}
@@ -65,12 +65,13 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 		}
 	})
 
-	t.Run("card merges and dedupes", func(t *testing.T) {
-		card := []config.AdvertisedAddr{
+	t.Run("directory list taken as is", func(t *testing.T) {
+		dirList := []config.AdvertisedAddr{
 			{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.5:17443"},
+			{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.5:17443"},
 			{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.8:17443"},
 		}
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, card)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, dirList, nil)
 		want := []*localpb.AdvertisedAddress{
 			{Kind: "direct", Addr: "203.0.113.5:17443"},
 			{Kind: "direct", Addr: "10.0.0.5:17443"},
@@ -87,7 +88,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 // addresses and is not directly reachable.
 func TestPeerInfoAcceptorWithoutCard(t *testing.T) {
 	p := pairing.Peer{Fingerprint: fp(2), Alias: "hostC", Role: pairing.RoleAcceptor}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil)
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil)
 	want := &localpb.BrokerInfo{
 		Alias:               "hostC",
 		Fingerprint:         fingerprintBytes(2),
@@ -105,8 +106,16 @@ func TestPeerInfoAcceptorWithoutCard(t *testing.T) {
 	}
 }
 
-// TestPeerInfoAcceptorWithCard checks that an acceptor with a card uses the
-// card's direct addresses and is connectable.
+const testRelayAddr = "relay://relay.example:443/0123456789abcdefghjkmnpqrstvwxyz"
+
+// directUsable reports a direct address usable and a relay address not.
+func directUsable(a config.AdvertisedAddr) bool {
+	return a.Kind == config.AdvertisedKindDirect
+}
+
+// TestPeerInfoAcceptorWithCard checks that an acceptor's list is the one the
+// directory holds for it, relay items included with their kind, and that a
+// usable direct item makes it connectable.
 func TestPeerInfoAcceptorWithCard(t *testing.T) {
 	p := pairing.Peer{
 		Fingerprint: fp(3),
@@ -114,12 +123,15 @@ func TestPeerInfoAcceptorWithCard(t *testing.T) {
 		Role:        pairing.RoleAcceptor,
 		Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: "192.0.2.99:17443"}},
 	}
-	card := []config.AdvertisedAddr{
+	dirList := []config.AdvertisedAddr{
 		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
-		{Kind: "relay", Addr: "r:1"},
+		{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
 	}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, card)
-	want := []*localpb.AdvertisedAddress{{Kind: "direct", Addr: "198.51.100.4:17443"}}
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, dirList, directUsable)
+	want := []*localpb.AdvertisedAddress{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+		{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
+	}
 	if !proto.Equal(&localpb.BrokerInfo{AdvertisedAddresses: got.AdvertisedAddresses},
 		&localpb.BrokerInfo{AdvertisedAddresses: want}) {
 		t.Fatalf("advertised addresses = %v, want %v", got.AdvertisedAddresses, want)
@@ -130,6 +142,116 @@ func TestPeerInfoAcceptorWithCard(t *testing.T) {
 	if got.Role != localpb.PeerRole_PEER_ROLE_ACCEPTOR {
 		t.Fatalf("role = %v, want ACCEPTOR", got.Role)
 	}
+}
+
+// TestPeerInfoDirectoryListStatus checks the status of a peer the directory
+// lists: a usable address makes it connectable, an unusable list does not, and
+// an established link is connected whatever the usability.
+func TestPeerInfoDirectoryListStatus(t *testing.T) {
+	p := pairing.Peer{Fingerprint: fp(5), Alias: "hostE", Role: pairing.RoleAcceptor}
+	relayOnly := []config.AdvertisedAddr{{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr}}
+
+	t.Run("relay usable", func(t *testing.T) {
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, relayOnly, func(config.AdvertisedAddr) bool { return true })
+		if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
+			t.Fatalf("status = %v, want CONNECTABLE", got.Status)
+		}
+		want := []*localpb.AdvertisedAddress{{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr}}
+		if !proto.Equal(&localpb.BrokerInfo{AdvertisedAddresses: got.AdvertisedAddresses},
+			&localpb.BrokerInfo{AdvertisedAddresses: want}) {
+			t.Fatalf("advertised addresses = %v, want %v", got.AdvertisedAddresses, want)
+		}
+	})
+
+	t.Run("relay unusable", func(t *testing.T) {
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, relayOnly, directUsable)
+		if got.Status != localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE {
+			t.Fatalf("status = %v, want NOT_DIRECTLY_REACHABLE", got.Status)
+		}
+		if len(got.AdvertisedAddresses) != 1 || got.AdvertisedAddresses[0].Kind != config.AdvertisedKindRelay {
+			t.Fatalf("advertised addresses = %v, want the relay item", got.AdvertisedAddresses)
+		}
+	})
+
+	t.Run("established whatever the usability", func(t *testing.T) {
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, relayOnly, directUsable)
+		if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
+			t.Fatalf("status = %v, want CONNECTED", got.Status)
+		}
+	})
+}
+
+// TestPeerInfoFallbackRelayCandidate checks the directory-less fallback: an
+// acceptor-source relay candidate is listed after the direct items with kind
+// relay in canonical spelling, and only a usable one makes the peer connectable.
+func TestPeerInfoFallbackRelayCandidate(t *testing.T) {
+	const nonCanonical = "RELAY://RELAY.EXAMPLE:443/0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+	t.Run("direct first then canonical relay", func(t *testing.T) {
+		p := pairing.Peer{
+			Fingerprint: fp(6),
+			Alias:       "hostF",
+			Role:        pairing.RoleDialer,
+			Candidates: []pairing.Candidate{
+				{Source: pairing.SourceAcceptor, Addr: nonCanonical},
+				{Source: pairing.SourceAcceptor, Addr: "203.0.113.7:17443"},
+			},
+		}
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil)
+		want := []*localpb.AdvertisedAddress{
+			{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.7:17443"},
+			{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
+		}
+		if !proto.Equal(&localpb.BrokerInfo{AdvertisedAddresses: got.AdvertisedAddresses},
+			&localpb.BrokerInfo{AdvertisedAddresses: want}) {
+			t.Fatalf("advertised addresses = %v, want %v", got.AdvertisedAddresses, want)
+		}
+		if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
+			t.Fatalf("status = %v, want CONNECTABLE from the direct item", got.Status)
+		}
+	})
+
+	t.Run("relay only without a directory", func(t *testing.T) {
+		p := pairing.Peer{
+			Fingerprint: fp(7),
+			Alias:       "hostG",
+			Role:        pairing.RoleDialer,
+			Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: nonCanonical}},
+		}
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil)
+		if got.Status != localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE {
+			t.Fatalf("status = %v, want NOT_DIRECTLY_REACHABLE without a relay API key", got.Status)
+		}
+		if len(got.AdvertisedAddresses) != 1 || got.AdvertisedAddresses[0].Addr != testRelayAddr {
+			t.Fatalf("advertised addresses = %v, want the canonical relay address", got.AdvertisedAddresses)
+		}
+	})
+
+	t.Run("relay only with a usable directory", func(t *testing.T) {
+		p := pairing.Peer{
+			Fingerprint: fp(8),
+			Alias:       "hostH",
+			Role:        pairing.RoleDialer,
+			Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: nonCanonical}},
+		}
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, func(config.AdvertisedAddr) bool { return true })
+		if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
+			t.Fatalf("status = %v, want CONNECTABLE with a usable relay", got.Status)
+		}
+	})
+
+	t.Run("hostport candidate stays direct", func(t *testing.T) {
+		p := pairing.Peer{
+			Fingerprint: fp(9),
+			Alias:       "hostI",
+			Role:        pairing.RoleDialer,
+			Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: "203.0.113.9:17443"}},
+		}
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil)
+		if len(got.AdvertisedAddresses) != 1 || got.AdvertisedAddresses[0].Kind != config.AdvertisedKindDirect {
+			t.Fatalf("advertised addresses = %v, want one direct item", got.AdvertisedAddresses)
+		}
+	})
 }
 
 // TestPeerInfoDialerBackoffConnectable checks that a dialer in backoff with a
@@ -143,7 +265,7 @@ func TestPeerInfoDialerBackoffConnectable(t *testing.T) {
 			{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
 		},
 	}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkBackoff}, nil)
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkBackoff}, nil, nil)
 	if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
 		t.Fatalf("status = %v, want CONNECTABLE", got.Status)
 	}
@@ -305,6 +427,84 @@ func TestPeerViewInfosReadsCatalogEachTime(t *testing.T) {
 	}
 }
 
+// TestPeerViewRelayStatus checks that the peer view takes a listed peer's
+// addresses from the directory and its status from the directory's usability,
+// and recognizes a relay candidate in the directory-less fallback.
+func TestPeerViewRelayStatus(t *testing.T) {
+	p := pairing.Peer{Fingerprint: fp(6), Alias: "hostF", Role: pairing.RoleAcceptor}
+	relayOnly := []config.AdvertisedAddr{{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr}}
+
+	tests := []struct {
+		name    string
+		catalog *fakeCatalog
+		status  PeerLinkStatus
+		want    localpb.BrokerStatus
+	}{
+		{
+			name:    "listed relay usable",
+			catalog: &fakeCatalog{cards: map[pairing.Fingerprint][]config.AdvertisedAddr{fp(6): relayOnly}, usable: func(config.AdvertisedAddr) bool { return true }},
+			status:  PeerLinkStatus{Phase: LinkWaiting},
+			want:    localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
+		},
+		{
+			name:    "listed relay unusable",
+			catalog: &fakeCatalog{cards: map[pairing.Fingerprint][]config.AdvertisedAddr{fp(6): relayOnly}, usable: directUsable},
+			status:  PeerLinkStatus{Phase: LinkWaiting},
+			want:    localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE,
+		},
+		{
+			name:    "listed relay established",
+			catalog: &fakeCatalog{cards: map[pairing.Fingerprint][]config.AdvertisedAddr{fp(6): relayOnly}, usable: directUsable},
+			status:  PeerLinkStatus{Phase: LinkEstablished},
+			want:    localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := &fakePairing{peers: []pairing.Peer{p}}
+			l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{fp(6): tc.status}}
+			v := newPeerView(pr, l, tc.catalog)
+
+			infos := v.infos()
+			if len(infos) != 1 {
+				t.Fatalf("peers = %d, want 1", len(infos))
+			}
+			if infos[0].GetStatus() != tc.want {
+				t.Fatalf("status = %v, want %v", infos[0].GetStatus(), tc.want)
+			}
+			addrs := infos[0].GetAdvertisedAddresses()
+			if len(addrs) != 1 || addrs[0].GetKind() != config.AdvertisedKindRelay || addrs[0].GetAddr() != testRelayAddr {
+				t.Fatalf("advertised addresses = %v, want the relay item", addrs)
+			}
+		})
+	}
+
+	t.Run("fallback relay candidate", func(t *testing.T) {
+		dialer := pairing.Peer{
+			Fingerprint: fp(7),
+			Alias:       "hostG",
+			Role:        pairing.RoleDialer,
+			Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: testRelayAddr}},
+		}
+		pr := &fakePairing{peers: []pairing.Peer{dialer}}
+		l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{fp(7): {Phase: LinkWaiting}}}
+		catalog := &fakeCatalog{usable: func(config.AdvertisedAddr) bool { return true }}
+		v := newPeerView(pr, l, catalog)
+
+		infos := v.infos()
+		if len(infos) != 1 {
+			t.Fatalf("peers = %d, want 1", len(infos))
+		}
+		if infos[0].GetStatus() != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
+			t.Fatalf("status = %v, want CONNECTABLE with a usable relay", infos[0].GetStatus())
+		}
+		addrs := infos[0].GetAdvertisedAddresses()
+		if len(addrs) != 1 || addrs[0].GetKind() != config.AdvertisedKindRelay {
+			t.Fatalf("advertised addresses = %v, want one relay item", addrs)
+		}
+	})
+}
+
 // TestSortBrokerInfos checks that peers sort first, then alias, then fingerprint
 // bytes.
 func TestSortBrokerInfos(t *testing.T) {
@@ -333,4 +533,8 @@ func aliasesOf(infos []*localpb.BrokerInfo) []string {
 		out[i] = info.GetAlias()
 	}
 	return out
+}
+
+func newPeerView(p PairingOps, l PeerLinks, c BrokerCatalog) peerView {
+	return peerView{p: p, l: l, catalog: func() BrokerCatalog { return c }}
 }

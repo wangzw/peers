@@ -188,6 +188,22 @@ func TestAdapterCardAddresses(t *testing.T) {
 	}
 }
 
+// TestAdapterForwardsUsableAddress checks that the adapter asks the directory
+// whether an address is usable.
+func TestAdapterForwardsUsableAddress(t *testing.T) {
+	usable := config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr}
+	unusable := config.AdvertisedAddr{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.9:17443"}
+	d := &discoveryDir{usable: func(a config.AdvertisedAddr) bool { return a == usable }}
+	ad := newDirectoryAdapter(d)
+
+	if !ad.UsableAddress(usable) {
+		t.Fatalf("UsableAddress(%v) = false, want true", usable)
+	}
+	if ad.UsableAddress(unusable) {
+		t.Fatalf("UsableAddress(%v) = true, want false", unusable)
+	}
+}
+
 // TestAdapterPublicTopicsConverts checks that directory public topics are
 // converted field for field.
 func TestAdapterPublicTopicsConverts(t *testing.T) {

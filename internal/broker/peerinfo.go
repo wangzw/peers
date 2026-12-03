@@ -6,21 +6,39 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
 )
 
-// peerAddresses lists the addresses a peer Broker is known to listen on.
-// SourceCard candidates are skipped because they can come from a withdrawn or
-// expired card; a valid card's addresses arrive through cardAddrs.
-func peerAddresses(p pairing.Peer, cardAddrs []config.AdvertisedAddr) []*localpb.AdvertisedAddress {
-	out := make([]*localpb.AdvertisedAddress, 0, len(p.Candidates)+len(cardAddrs))
-	seen := make(map[string]bool, len(p.Candidates)+len(cardAddrs))
+func advertisedAddresses(addrs []config.AdvertisedAddr) []*localpb.AdvertisedAddress {
+	out := make([]*localpb.AdvertisedAddress, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, &localpb.AdvertisedAddress{Kind: a.Kind, Addr: a.Addr})
+	}
+	return out
+}
+
+// SourceCard candidates are skipped: they can come from a withdrawn or expired
+// card.
+func peerAddresses(p pairing.Peer) []*localpb.AdvertisedAddress {
+	direct := make([]*localpb.AdvertisedAddress, 0, len(p.Candidates))
+	relay := make([]*localpb.AdvertisedAddress, 0, len(p.Candidates))
+	seenDirect := make(map[string]bool, len(p.Candidates))
+	seenRelay := make(map[string]bool, len(p.Candidates))
 	add := func(addr string) {
-		if addr == "" || seen[addr] {
+		if canonical, _, ok := directory.RecognizeRelay(addr); ok {
+			if seenRelay[canonical] {
+				return
+			}
+			seenRelay[canonical] = true
+			relay = append(relay, &localpb.AdvertisedAddress{Kind: config.AdvertisedKindRelay, Addr: canonical})
 			return
 		}
-		seen[addr] = true
-		out = append(out, &localpb.AdvertisedAddress{Kind: config.AdvertisedKindDirect, Addr: addr})
+		if addr == "" || seenDirect[addr] {
+			return
+		}
+		seenDirect[addr] = true
+		direct = append(direct, &localpb.AdvertisedAddress{Kind: config.AdvertisedKindDirect, Addr: addr})
 	}
 	if p.Role == pairing.RoleDialer {
 		for _, c := range p.Candidates {
@@ -29,12 +47,31 @@ func peerAddresses(p pairing.Peer, cardAddrs []config.AdvertisedAddr) []*localpb
 			}
 		}
 	}
-	for _, a := range cardAddrs {
+	return append(direct, relay...)
+}
+
+func fallbackUsable(addrs []*localpb.AdvertisedAddress, usable func(config.AdvertisedAddr) bool) bool {
+	for _, a := range addrs {
 		if a.Kind == config.AdvertisedKindDirect {
-			add(a.Addr)
+			return true
+		}
+		if usable != nil && usable(config.AdvertisedAddr{Kind: a.Kind, Addr: a.Addr}) {
+			return true
 		}
 	}
-	return out
+	return false
+}
+
+func directoryUsable(addrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool) bool {
+	if usable == nil {
+		return false
+	}
+	for _, a := range addrs {
+		if usable(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func linkStateToProto(ph LinkPhase) localpb.LinkState {
@@ -89,15 +126,26 @@ func displayPeerAlias(p pairing.Peer) string {
 	return FingerprintPrefix(p.Fingerprint)
 }
 
-func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, cardAddrs []config.AdvertisedAddr) *localpb.BrokerInfo {
+// peerBrokerInfo builds a peer's entry. dirAddrs is the directory's list for
+// the peer, or nil when it does not list the peer; usable is nil without a
+// directory.
+func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool) *localpb.BrokerInfo {
 	alias := displayPeerAlias(p)
-	addrs := peerAddresses(p, cardAddrs)
+	var addrs []*localpb.AdvertisedAddress
+	var reachable bool
+	if dirAddrs != nil {
+		addrs = advertisedAddresses(dirAddrs)
+		reachable = directoryUsable(dirAddrs, usable)
+	} else {
+		addrs = peerAddresses(p)
+		reachable = fallbackUsable(addrs, usable)
+	}
 
 	status := localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE
 	switch {
 	case st.Phase == LinkEstablished:
 		status = localpb.BrokerStatus_BROKER_STATUS_CONNECTED
-	case len(addrs) > 0:
+	case reachable:
 		status = localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE
 	}
 
@@ -156,11 +204,13 @@ func (v peerView) infos() []*localpb.BrokerInfo {
 	peers := v.p.Peers()
 	out := make([]*localpb.BrokerInfo, 0, len(peers))
 	for _, peer := range peers {
-		var card []config.AdvertisedAddr
+		var dirAddrs []config.AdvertisedAddr
+		var usable func(config.AdvertisedAddr) bool
 		if catalog != nil {
-			card = catalog.CardAddresses(peer.Fingerprint)
+			dirAddrs = catalog.CardAddresses(peer.Fingerprint)
+			usable = catalog.UsableAddress
 		}
-		out = append(out, peerBrokerInfo(peer, v.l.Status(peer.Fingerprint), card))
+		out = append(out, peerBrokerInfo(peer, v.l.Status(peer.Fingerprint), dirAddrs, usable))
 	}
 	sortBrokerInfos(out)
 	return out
