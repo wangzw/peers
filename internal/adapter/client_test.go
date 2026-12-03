@@ -157,10 +157,28 @@ func TestOpenReportsConnectingWithoutBlocking(t *testing.T) {
 	s := fakelocal.Start(t, path, fakelocal.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
+	// Hold the Connector gate so the run goroutine stops before opening a
+	// stream; it reports Connecting before it waits on the gate. The checks
+	// below then run while no stream can have opened, instead of racing the run
+	// goroutine to the first frame.
+	c.gate <- struct{}{}
+	atGate := make(chan struct{}, 1)
+	c.onGateWait = func() {
+		select {
+		case atGate <- struct{}{}:
+		default:
+		}
+	}
+
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
 	t.Cleanup(r.Close)
 
+	select {
+	case <-atGate:
+	case <-time.After(testTimeout):
+		t.Fatal("the handle did not reach the gate before opening a stream")
+	}
 	got := wantLastState(t, h, func(st State) bool { return st.Phase == Connecting }, "the connecting state")
 	if got.Unavailable != nil || got.Refusal != nil || got.Problem != nil {
 		t.Errorf("first connecting state carries a reason: %+v", got)
@@ -171,6 +189,7 @@ func TestOpenReportsConnectingWithoutBlocking(t *testing.T) {
 	if r.Local() != nil {
 		t.Errorf("Local = %v, want nil before a stream opens", r.Local())
 	}
+	<-c.gate
 	_ = nextAgent(t, s)
 }
 
