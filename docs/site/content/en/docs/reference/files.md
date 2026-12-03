@@ -1,7 +1,7 @@
 ---
 title: Files and paths
 weight: 4
-description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, and the chat client keeps its sessions in the account's home directory."
+description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, and the chat client keeps its sessions in the account's home directory. The relay service keeps its configuration, users and keys, data and status in fixed locations of its own."
 ---
 
 The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the deployment form: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host.
@@ -60,6 +60,42 @@ The chat directory is `~/.peers/chat/` in the home directory of the account that
 | `<id>/run.lock` | Empty; locked by the program running the session and by `rename` and `delete` while they act, mode `0600`. |
 
 A session being created or deleted also has a `.creating-<id>/` or `.deleting-<id>/` directory, mode `0700`; it is never listed, and the next `new` or `delete` removes a leftover one.
+## Relay service
+
+The relay service keeps its own files, with no path shared with the Broker service. The installer writes the configuration file and the users and keys file from templates when they do not exist and never changes an existing one; the relay creates the runtime files.
+
+| File | User level | System level | Owner and mode |
+|---|---|---|---|
+| Configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | The account that runs the user-level relay, or root at the system level; `0600`. |
+| Users and keys file | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | As the configuration file. |
+| Data directory | `~/.peers/relay/` | `/var/lib/peers/relay/` | As the configuration file; `0700`. |
+| Lock file | `<runtime dir>/relay.lock` | `/run/peers/relay.lock` (`/var/run/peers/relay.lock` on macOS) | The service's account; `0600`. |
+| Status record file | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS) | The service's account; `0600`. |
+
+`<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. No admin group is created for the relay, and none is given access to its files. The data directory is the service's own; it holds no file the relay needs, and `peers uninstall --purge` removes it with its data.
+
+The lock file allows one relay at a level to run; the running relay holds it and leaves it in place when it exits.
+
+### Status record file
+
+The relay writes the status record file once its listener is bound and removes it on an orderly stop. Local commands read it and never write it; the running relay is its only writer. The file is one JSON object:
+
+| Field | Meaning |
+|---|---|
+| `pid` | The relay's process id. |
+| `version` | The version of peers the process runs. |
+| `available_version` | The newer official release the version check found; empty when there is none or when the check is off. |
+| `level` | `user` or `system`. |
+| `started_at`, `updated_at` | When the process started; when this record was written. |
+| `listen` | The bound listen address. |
+| `certificate_fingerprint` | The fingerprint of the certificate presented now, as [Relay configuration keys]({{< relref "docs/reference/relay-configuration" >}}#certificate-fingerprint) defines it. |
+| `certificate_not_after` | The certificate's expiry. |
+| `users`, `keys` | Relay users and relay API keys in the adopted users and keys file. |
+| `registrations` | Relay registrations held. |
+| `relayed_connections` | Relayed connections joined and open. |
+| `throttled_connections` | Relayed connections waiting for bandwidth now. |
+
+The record carries no user name, key, key id or rendezvous id, and its times are UTC. Each write goes to a temporary file in the same directory, is synced and renamed over the record, so a reader never sees a partial record. The relay rewrites the record when a field other than `updated_at` changes, at most once per second, and at least every 10 seconds; a record whose `updated_at` is more than 30 seconds old is stale.
 
 ## Service definitions
 

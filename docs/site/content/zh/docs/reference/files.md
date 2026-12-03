@@ -1,7 +1,7 @@
 ---
 title: 文件与路径
 weight: 4
-description: "用户级和系统级 Broker 把配置、身份、对端表、名录、审计日志、服务定义、补全脚本和日志放在固定位置，聊天客户端把聊天会话放在账户的主目录下。"
+description: "用户级和系统级 Broker 把配置、身份、对端表、名录、审计日志、服务定义、补全脚本和日志放在固定位置，聊天客户端把聊天会话放在账户的主目录下；中继服务则把配置、用户与密钥、数据和状态放在自己的固定位置。"
 ---
 
 Broker 把配置、身份、对端表、名录和审计日志放在固定位置；命令行聊天客户端把聊天会话放在账户的主目录下。Broker 的位置取决于部署形态：用户级 Broker 只服务一个账户；系统级 Broker 以 root 运行，服务本机上获准使用它的各个账户。
@@ -60,6 +60,42 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `<id>/run.lock` | 空文件；运行会话的程序持有它，`rename` 和 `delete` 执行期间也持有它，权限 `0600`。 |
 
 正在创建或删除的会话还会有一个 `.creating-<id>/` 或 `.deleting-<id>/` 目录，权限 `0700`；它从不列出，下次 `new` 或 `delete` 会清掉遗留的目录。
+## 中继服务
+
+中继服务的文件与 Broker 服务的任何文件都不共用路径。配置文件以及用户与密钥文件不存在时，安装程序按模板写入，已存在的文件从不改动；运行时文件由中继创建。
+
+| 文件 | 用户级 | 系统级 | 属主与权限 |
+|---|---|---|---|
+| 配置文件 | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | 运行用户级中继的账户，系统级为 root；`0600`。 |
+| 用户与密钥文件 | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | 同配置文件。 |
+| 数据目录 | `~/.peers/relay/` | `/var/lib/peers/relay/` | 同配置文件；`0700`。 |
+| 锁文件 | `<runtime dir>/relay.lock` | `/run/peers/relay.lock`（macOS 上为 `/var/run/peers/relay.lock`） | 服务的账户；`0600`。 |
+| 状态记录文件 | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`） | 服务的账户；`0600`。 |
+
+`<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。中继不创建管理组，也没有管理组能访问它的文件。数据目录属于这个服务自己，不存放中继需要的文件；`peers uninstall --purge` 会连同数据一起删除它。
+
+锁文件保证同一级别只有一个中继运行；运行中的中继持有它，退出时把它留在原处。
+
+### 状态记录文件
+
+中继在绑定监听地址后写入状态记录文件，正常停止时删除它。本机命令只读取它，写入的只有运行中的中继。文件是一个 JSON 对象：
+
+| 字段 | 含义 |
+|---|---|
+| `pid` | 中继的进程 ID。 |
+| `version` | 进程运行的 peers 版本。 |
+| `available_version` | 版本检查找到的更新的正式发布版本；没有这样的版本或检查关闭时为空。 |
+| `level` | `user` 或 `system`。 |
+| `started_at`、`updated_at` | 进程启动的时间；写入这条记录的时间。 |
+| `listen` | 绑定的监听地址。 |
+| `certificate_fingerprint` | 当前出示证书的指纹，按[中继配置键]({{< relref "docs/reference/relay-configuration" >}}#证书指纹)的定义计算。 |
+| `certificate_not_after` | 证书的到期时间。 |
+| `users`、`keys` | 采用的用户与密钥文件中的中继用户数与中继 API 密钥数。 |
+| `registrations` | 持有的中继注册数。 |
+| `relayed_connections` | 已加入并打开的中继连接数。 |
+| `throttled_connections` | 当前等待带宽的中继连接数。 |
+
+记录不含用户名、密钥、密钥 ID 或 rendezvous ID，时间都是 UTC。每次写入先在同目录写临时文件，同步后改名覆盖记录，所以读者不会读到半条记录。中继在除 `updated_at` 以外的字段变化时重写记录，每秒至多一次，并且至少每 10 秒写一次；`updated_at` 超过 30 秒未更新的记录已过期。
 
 ## 服务定义
 
