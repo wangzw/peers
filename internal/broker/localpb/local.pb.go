@@ -464,17 +464,19 @@ func (DegradedLevel) EnumDescriptor() ([]byte, []int) {
 type AuditEventKind int32
 
 const (
-	AuditEventKind_AUDIT_EVENT_KIND_UNSPECIFIED          AuditEventKind = 0
-	AuditEventKind_AUDIT_EVENT_KIND_CONFIG_SET           AuditEventKind = 1
-	AuditEventKind_AUDIT_EVENT_KIND_CONFIG_FILE_CHANGED  AuditEventKind = 2
-	AuditEventKind_AUDIT_EVENT_KIND_PAIRING_KEY_CREATED  AuditEventKind = 3
-	AuditEventKind_AUDIT_EVENT_KIND_PAIRING_SUCCEEDED    AuditEventKind = 4
-	AuditEventKind_AUDIT_EVENT_KIND_PAIRING_FAILED       AuditEventKind = 5
-	AuditEventKind_AUDIT_EVENT_KIND_LINK_UP              AuditEventKind = 6
-	AuditEventKind_AUDIT_EVENT_KIND_LINK_DOWN            AuditEventKind = 7
-	AuditEventKind_AUDIT_EVENT_KIND_UNPAIRED             AuditEventKind = 8
-	AuditEventKind_AUDIT_EVENT_KIND_CONNECTION_REJECTED  AuditEventKind = 9
-	AuditEventKind_AUDIT_EVENT_KIND_REJECTED_BY_PEER     AuditEventKind = 10
+	AuditEventKind_AUDIT_EVENT_KIND_UNSPECIFIED         AuditEventKind = 0
+	AuditEventKind_AUDIT_EVENT_KIND_CONFIG_SET          AuditEventKind = 1
+	AuditEventKind_AUDIT_EVENT_KIND_CONFIG_FILE_CHANGED AuditEventKind = 2
+	AuditEventKind_AUDIT_EVENT_KIND_PAIRING_KEY_CREATED AuditEventKind = 3
+	AuditEventKind_AUDIT_EVENT_KIND_PAIRING_SUCCEEDED   AuditEventKind = 4
+	AuditEventKind_AUDIT_EVENT_KIND_PAIRING_FAILED      AuditEventKind = 5
+	AuditEventKind_AUDIT_EVENT_KIND_LINK_UP             AuditEventKind = 6
+	AuditEventKind_AUDIT_EVENT_KIND_LINK_DOWN           AuditEventKind = 7
+	AuditEventKind_AUDIT_EVENT_KIND_UNPAIRED            AuditEventKind = 8
+	AuditEventKind_AUDIT_EVENT_KIND_CONNECTION_REJECTED AuditEventKind = 9
+	AuditEventKind_AUDIT_EVENT_KIND_REJECTED_BY_PEER    AuditEventKind = 10
+	// AUDIT_EVENT_KIND_LOCAL_ALIAS_ASSIGNED is not written since 0.7.0; older
+	// audit logs hold it.
 	AuditEventKind_AUDIT_EVENT_KIND_LOCAL_ALIAS_ASSIGNED AuditEventKind = 11
 	AuditEventKind_AUDIT_EVENT_KIND_CONFIG_REJECTED      AuditEventKind = 12
 	AuditEventKind_AUDIT_EVENT_KIND_UPDATE_APPLIED       AuditEventKind = 13
@@ -565,7 +567,6 @@ const (
 	ErrorCode_ERROR_CODE_INBOX_UNWRITABLE  ErrorCode = 7
 	ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN  ErrorCode = 8
 	ErrorCode_ERROR_CODE_PAIRING_REJECTED  ErrorCode = 9
-	ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS ErrorCode = 10
 	ErrorCode_ERROR_CODE_PERMISSION_DENIED ErrorCode = 11
 	ErrorCode_ERROR_CODE_NOT_REGISTERED    ErrorCode = 12
 	ErrorCode_ERROR_CODE_VERSION_MISMATCH  ErrorCode = 13
@@ -593,7 +594,6 @@ var (
 		7:  "ERROR_CODE_INBOX_UNWRITABLE",
 		8:  "ERROR_CODE_DELIVERY_UNKNOWN",
 		9:  "ERROR_CODE_PAIRING_REJECTED",
-		10: "ERROR_CODE_NEEDS_LOCAL_ALIAS",
 		11: "ERROR_CODE_PERMISSION_DENIED",
 		12: "ERROR_CODE_NOT_REGISTERED",
 		13: "ERROR_CODE_VERSION_MISMATCH",
@@ -613,7 +613,6 @@ var (
 		"ERROR_CODE_INBOX_UNWRITABLE":  7,
 		"ERROR_CODE_DELIVERY_UNKNOWN":  8,
 		"ERROR_CODE_PAIRING_REJECTED":  9,
-		"ERROR_CODE_NEEDS_LOCAL_ALIAS": 10,
 		"ERROR_CODE_PERMISSION_DENIED": 11,
 		"ERROR_CODE_NOT_REGISTERED":    12,
 		"ERROR_CODE_VERSION_MISMATCH":  13,
@@ -2256,7 +2255,7 @@ type PublicTopic struct {
 	// publisher_fingerprint is the 64 lowercase hexadecimal digit fingerprint of
 	// the Broker whose declaration supplied description.
 	PublisherFingerprint string `protobuf:"bytes,3,opt,name=publisher_fingerprint,json=publisherFingerprint,proto3" json:"publisher_fingerprint,omitempty"`
-	// publisher_alias is the alias known for publisher, empty when none is.
+	// publisher_alias is the publisher Broker's own alias, empty when none is.
 	PublisherAlias string `protobuf:"bytes,4,opt,name=publisher_alias,json=publisherAlias,proto3" json:"publisher_alias,omitempty"`
 	// declarers is the number of Brokers declaring name.
 	Declarers     uint32 `protobuf:"varint,5,opt,name=declarers,proto3" json:"declarers,omitempty"`
@@ -2476,15 +2475,17 @@ func (x *LocalBrokerState) GetDegraded() *DegradedState {
 }
 
 type BrokerInfo struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Alias               string                 `protobuf:"bytes,1,opt,name=alias,proto3" json:"alias,omitempty"`
-	Fingerprint         []byte                 `protobuf:"bytes,2,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
-	AdvertisedAddresses []*AdvertisedAddress   `protobuf:"bytes,3,rep,name=advertised_addresses,json=advertisedAddresses,proto3" json:"advertised_addresses,omitempty"`
-	IsPeer              bool                   `protobuf:"varint,4,opt,name=is_peer,json=isPeer,proto3" json:"is_peer,omitempty"`
-	Status              BrokerStatus           `protobuf:"varint,5,opt,name=status,proto3,enum=internal.broker.localpb.BrokerStatus" json:"status,omitempty"`
-	Role                PeerRole               `protobuf:"varint,6,opt,name=role,proto3,enum=internal.broker.localpb.PeerRole" json:"role,omitempty"`
-	StatusDetail        string                 `protobuf:"bytes,7,opt,name=status_detail,json=statusDetail,proto3" json:"status_detail,omitempty"`
-	LinkState           LinkState              `protobuf:"varint,8,opt,name=link_state,json=linkState,proto3,enum=internal.broker.localpb.LinkState" json:"link_state,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// alias is the Broker's own alias; for a peer reporting none it is the
+	// rendered fingerprint prefix.
+	Alias               string               `protobuf:"bytes,1,opt,name=alias,proto3" json:"alias,omitempty"`
+	Fingerprint         []byte               `protobuf:"bytes,2,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	AdvertisedAddresses []*AdvertisedAddress `protobuf:"bytes,3,rep,name=advertised_addresses,json=advertisedAddresses,proto3" json:"advertised_addresses,omitempty"`
+	IsPeer              bool                 `protobuf:"varint,4,opt,name=is_peer,json=isPeer,proto3" json:"is_peer,omitempty"`
+	Status              BrokerStatus         `protobuf:"varint,5,opt,name=status,proto3,enum=internal.broker.localpb.BrokerStatus" json:"status,omitempty"`
+	Role                PeerRole             `protobuf:"varint,6,opt,name=role,proto3,enum=internal.broker.localpb.PeerRole" json:"role,omitempty"`
+	StatusDetail        string               `protobuf:"bytes,7,opt,name=status_detail,json=statusDetail,proto3" json:"status_detail,omitempty"`
+	LinkState           LinkState            `protobuf:"varint,8,opt,name=link_state,json=linkState,proto3,enum=internal.broker.localpb.LinkState" json:"link_state,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2579,7 +2580,6 @@ type ConnectRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Address       string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
 	Key           string                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
-	LocalAlias    string                 `protobuf:"bytes,3,opt,name=local_alias,json=localAlias,proto3" json:"local_alias,omitempty"`
 	AgentId       string                 `protobuf:"bytes,4,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2629,13 +2629,6 @@ func (x *ConnectRequest) GetKey() string {
 	return ""
 }
 
-func (x *ConnectRequest) GetLocalAlias() string {
-	if x != nil {
-		return x.LocalAlias
-	}
-	return ""
-}
-
 func (x *ConnectRequest) GetAgentId() string {
 	if x != nil {
 		return x.AgentId
@@ -2644,10 +2637,11 @@ func (x *ConnectRequest) GetAgentId() string {
 }
 
 type ConnectResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Alias         string                 `protobuf:"bytes,1,opt,name=alias,proto3" json:"alias,omitempty"`
-	Fingerprint   []byte                 `protobuf:"bytes,2,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
-	ShownHost     string                 `protobuf:"bytes,3,opt,name=shown_host,json=shownHost,proto3" json:"shown_host,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// alias is the peer Broker's own alias.
+	Alias         string `protobuf:"bytes,1,opt,name=alias,proto3" json:"alias,omitempty"`
+	Fingerprint   []byte `protobuf:"bytes,2,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	ShownHost     string `protobuf:"bytes,3,opt,name=shown_host,json=shownHost,proto3" json:"shown_host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2704,9 +2698,11 @@ func (x *ConnectResponse) GetShownHost() string {
 }
 
 type DisconnectRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Broker        string                 `protobuf:"bytes,1,opt,name=broker,proto3" json:"broker,omitempty"`
-	AgentId       string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// broker names a peer Broker: its alias when no other peer reports it, or 8
+	// or more hex digits of its fingerprint. It must match exactly one peer.
+	Broker        string `protobuf:"bytes,1,opt,name=broker,proto3" json:"broker,omitempty"`
+	AgentId       string `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3910,9 +3906,11 @@ func (x *AuditEvent) GetDetail() string {
 }
 
 type PeerRef struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Fingerprint   []byte                 `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
-	Alias         string                 `protobuf:"bytes,2,opt,name=alias,proto3" json:"alias,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Fingerprint []byte                 `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	// alias is the peer's own alias, or its rendered fingerprint prefix when it
+	// reports none.
+	Alias         string `protobuf:"bytes,2,opt,name=alias,proto3" json:"alias,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4204,13 +4202,11 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x04role\x18\x06 \x01(\x0e2!.internal.broker.localpb.PeerRoleR\x04role\x12#\n" +
 	"\rstatus_detail\x18\a \x01(\tR\fstatusDetail\x12A\n" +
 	"\n" +
-	"link_state\x18\b \x01(\x0e2\".internal.broker.localpb.LinkStateR\tlinkState\"x\n" +
+	"link_state\x18\b \x01(\x0e2\".internal.broker.localpb.LinkStateR\tlinkState\"j\n" +
 	"\x0eConnectRequest\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x10\n" +
-	"\x03key\x18\x02 \x01(\tR\x03key\x12\x1f\n" +
-	"\vlocal_alias\x18\x03 \x01(\tR\n" +
-	"localAlias\x12\x19\n" +
-	"\bagent_id\x18\x04 \x01(\tR\aagentId\"x\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\x12\x19\n" +
+	"\bagent_id\x18\x04 \x01(\tR\aagentIdJ\x04\b\x03\x10\x04R\vlocal_alias\"x\n" +
 	"\x0fConnectResponse\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\x12 \n" +
 	"\vfingerprint\x18\x02 \x01(\fR\vfingerprint\x12\x1d\n" +
@@ -4369,7 +4365,7 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x1fAUDIT_EVENT_KIND_UPDATE_APPLIED\x10\r\x12\"\n" +
 	"\x1eAUDIT_EVENT_KIND_UPDATE_FAILED\x10\x0e\x12)\n" +
 	"%AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED\x10\x0f\x12!\n" +
-	"\x1dAUDIT_EVENT_KIND_CARD_INVALID\x10\x10*\x82\x05\n" +
+	"\x1dAUDIT_EVENT_KIND_CARD_INVALID\x10\x10*\x84\x05\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bERROR_CODE_INVALID_ARGUMENT\x10\x01\x12\x18\n" +
@@ -4381,15 +4377,15 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x1bERROR_CODE_INBOX_UNWRITABLE\x10\a\x12\x1f\n" +
 	"\x1bERROR_CODE_DELIVERY_UNKNOWN\x10\b\x12\x1f\n" +
 	"\x1bERROR_CODE_PAIRING_REJECTED\x10\t\x12 \n" +
-	"\x1cERROR_CODE_NEEDS_LOCAL_ALIAS\x10\n" +
-	"\x12 \n" +
 	"\x1cERROR_CODE_PERMISSION_DENIED\x10\v\x12\x1d\n" +
 	"\x19ERROR_CODE_NOT_REGISTERED\x10\f\x12\x1f\n" +
 	"\x1bERROR_CODE_VERSION_MISMATCH\x10\r\x12\x1d\n" +
 	"\x19ERROR_CODE_QUOTA_EXCEEDED\x10\x0e\x12\x17\n" +
 	"\x13ERROR_CODE_INTERNAL\x10\x0f\x12\x1d\n" +
 	"\x19ERROR_CODE_BROKER_OFFLINE\x10\x12\x12\x1e\n" +
-	"\x1aERROR_CODE_BROKER_DEGRADED\x10\x13\"\x04\b\x10\x10\x10\"\x04\b\x11\x10\x11*$ERROR_CODE_NOT_UNDER_SERVICE_MANAGER*\x1dERROR_CODE_UPDATE_IN_PROGRESS2\x9c\r\n" +
+	"\x1aERROR_CODE_BROKER_DEGRADED\x10\x13\"\x04\b\n" +
+	"\x10\n" +
+	"\"\x04\b\x10\x10\x10\"\x04\b\x11\x10\x11*\x1cERROR_CODE_NEEDS_LOCAL_ALIAS*$ERROR_CODE_NOT_UNDER_SERVICE_MANAGER*\x1dERROR_CODE_UPDATE_IN_PROGRESS2\x9c\r\n" +
 	"\x05Local\x12V\n" +
 	"\x05Hello\x12%.internal.broker.localpb.HelloRequest\x1a&.internal.broker.localpb.HelloResponse\x12Y\n" +
 	"\rRegisterAgent\x12 .internal.broker.localpb.AgentUp\x1a\".internal.broker.localpb.AgentDown(\x010\x01\x12c\n" +

@@ -111,6 +111,8 @@ const (
 	EventUnpaired           EventKind = "unpaired"
 	EventConnectionRejected EventKind = "connection_rejected"
 	EventRejectedByPeer     EventKind = "rejected_by_peer"
+	// EventLocalAliasAssigned is kept readable for audit logs written before
+	// 0.7.0; it is never written.
 	EventLocalAliasAssigned EventKind = "local_alias_assigned"
 	EventConfigRejected     EventKind = "config_rejected"
 	EventUpdateApplied      EventKind = "update_applied"

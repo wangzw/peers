@@ -252,7 +252,7 @@ message PublicTopic {
   // publisher_fingerprint is the 64 lowercase hexadecimal digit fingerprint of
   // the Broker whose declaration supplied description.
   string publisher_fingerprint = 3;
-  // publisher_alias is the alias known for publisher, empty when none is.
+  // publisher_alias is the publisher Broker's own alias, empty when none is.
   string publisher_alias = 4;
   // declarers is the number of Brokers declaring name.
   uint32 declarers = 5;
@@ -277,6 +277,8 @@ message LocalBrokerState {
 }
 
 message BrokerInfo {
+  // alias is the Broker's own alias; for a peer reporting none it is the
+  // rendered fingerprint prefix.
   string alias = 1;
   bytes fingerprint = 2;
   repeated AdvertisedAddress advertised_addresses = 3;
@@ -313,11 +315,13 @@ enum LinkState {
 message ConnectRequest {
   string address = 1;
   string key = 2;
-  string local_alias = 3;
   string agent_id = 4;
+  reserved 3;
+  reserved "local_alias";
 }
 
 message ConnectResponse {
+  // alias is the peer Broker's own alias.
   string alias = 1;
   bytes fingerprint = 2;
   string shown_host = 3;
@@ -326,6 +330,8 @@ message ConnectResponse {
 }
 
 message DisconnectRequest {
+  // broker names a peer Broker: its alias when no other peer reports it, or 8
+  // or more hex digits of its fingerprint. It must match exactly one peer.
   string broker = 1;
   string agent_id = 2;
 }
@@ -480,6 +486,8 @@ enum AuditEventKind {
   AUDIT_EVENT_KIND_UNPAIRED = 8;
   AUDIT_EVENT_KIND_CONNECTION_REJECTED = 9;
   AUDIT_EVENT_KIND_REJECTED_BY_PEER = 10;
+  // AUDIT_EVENT_KIND_LOCAL_ALIAS_ASSIGNED is not written since 0.7.0; older
+  // audit logs hold it.
   AUDIT_EVENT_KIND_LOCAL_ALIAS_ASSIGNED = 11;
   AUDIT_EVENT_KIND_CONFIG_REJECTED = 12;
   AUDIT_EVENT_KIND_UPDATE_APPLIED = 13;
@@ -490,6 +498,8 @@ enum AuditEventKind {
 
 message PeerRef {
   bytes fingerprint = 1;
+  // alias is the peer's own alias, or its rendered fingerprint prefix when it
+  // reports none.
   string alias = 2;
 }
 
@@ -504,7 +514,8 @@ enum ErrorCode {
   ERROR_CODE_INBOX_UNWRITABLE = 7;
   ERROR_CODE_DELIVERY_UNKNOWN = 8;
   ERROR_CODE_PAIRING_REJECTED = 9;
-  ERROR_CODE_NEEDS_LOCAL_ALIAS = 10;
+  reserved 10;
+  reserved "ERROR_CODE_NEEDS_LOCAL_ALIAS";
   ERROR_CODE_PERMISSION_DENIED = 11;
   ERROR_CODE_NOT_REGISTERED = 12;
   ERROR_CODE_VERSION_MISMATCH = 13;
