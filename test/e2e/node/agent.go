@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -163,6 +164,15 @@ type AgentBrokerSpec struct {
 	Bound time.Duration
 }
 
+// AgentFaultyRelaySpec describes a faulty relay to start through the node
+// agent.
+type AgentFaultyRelaySpec struct {
+	// Listen is the TCP address the faulty relay accepts connections on.
+	Listen string
+	// CertPEM and KeyPEM are the certificate the faulty relay presents.
+	CertPEM, KeyPEM []byte
+}
+
 // AgentLocalRequest is one call of the local interface probe.
 type AgentLocalRequest struct {
 	// RPC is the local interface method: hello, list_brokers, status,
@@ -247,6 +257,8 @@ type Agent struct {
 	flood         *floodRun
 	relay         *Relay
 	recorder      *CertRecorder
+	faultyRelay   *FaultyRelay
+	faultySeq     int
 	shutdown      chan struct{}
 	shutdownOne   sync.Once
 	closeOne      sync.Once
@@ -326,6 +338,8 @@ func (a *Agent) Close() error {
 		a.relay = nil
 		recorder := a.recorder
 		a.recorder = nil
+		faulty := a.faultyRelay
+		a.faultyRelay = nil
 		flood := a.flood
 		a.flood = nil
 		ports := a.ports
@@ -359,6 +373,9 @@ func (a *Agent) Close() error {
 		}
 		if recorder != nil {
 			_ = recorder.Close()
+		}
+		if faulty != nil {
+			_ = faulty.Close()
 		}
 		if flood != nil {
 			flood.stop()
@@ -1321,6 +1338,91 @@ func (a *Agent) CertRecorderStats() (CertRecorderStats, error) {
 		stats = recorder.Stats()
 	})
 	return stats, err
+}
+
+// StartFaultyRelay starts the faulty relay and returns its listen address.
+func (a *Agent) StartFaultyRelay(spec AgentFaultyRelaySpec) (string, error) {
+	var addr string
+	err := Guard(func() {
+		cert, err := tls.X509KeyPair(spec.CertPEM, spec.KeyPEM)
+		if err != nil {
+			a.tb.Fatalf("node: parsing the faulty relay certificate: %v", err)
+		}
+
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.faultyRelay != nil {
+			a.tb.Fatalf("node: a faulty relay is already running")
+		}
+		a.faultySeq++
+		logPath := filepath.Join(a.logDir, fmt.Sprintf("faultyrelay-%d.log", a.faultySeq))
+		relay, err := StartFaultyRelay(FaultyRelaySpec{Listen: spec.Listen, Cert: cert, LogPath: logPath})
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+		a.faultyRelay = relay
+		addr = relay.Addr()
+	})
+	if err != nil {
+		return "", err
+	}
+	return addr, nil
+}
+
+// FaultyRelayControl applies one control to the running faulty relay.
+func (a *Agent) FaultyRelayControl(req FaultyRelayControl) (bool, error) {
+	var result bool
+	err := Guard(func() {
+		a.mu.Lock()
+		relay := a.faultyRelay
+		a.mu.Unlock()
+		if relay == nil {
+			a.tb.Fatalf("node: no faulty relay has been started")
+		}
+		ok, err := relay.Control(req)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+		result = ok
+	})
+	if err != nil {
+		return false, err
+	}
+	return result, nil
+}
+
+// FaultyRelayLegs lists the connections the running faulty relay accepted.
+func (a *Agent) FaultyRelayLegs() ([]FaultyRelayLeg, error) {
+	var legs []FaultyRelayLeg
+	err := Guard(func() {
+		a.mu.Lock()
+		relay := a.faultyRelay
+		a.mu.Unlock()
+		if relay == nil {
+			a.tb.Fatalf("node: no faulty relay has been started")
+		}
+		legs = relay.Legs()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return legs, nil
+}
+
+// StopFaultyRelay stops the faulty relay. It is a no-op when none runs.
+func (a *Agent) StopFaultyRelay() error {
+	return Guard(func() {
+		a.mu.Lock()
+		relay := a.faultyRelay
+		a.faultyRelay = nil
+		a.mu.Unlock()
+		if relay == nil {
+			return
+		}
+		if err := relay.Close(); err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+	})
 }
 
 // Exec runs a one-off command as the node account.

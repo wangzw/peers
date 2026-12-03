@@ -5,6 +5,7 @@ package ctl
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -588,6 +589,71 @@ type RelayProbeResult struct {
 	Answer string `json:"answer,omitempty"`
 	// RetryAfterMS is the refusal's retry_after_ms.
 	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
+}
+
+// FaultyRelayStartRequest starts the faulty relay on a node.
+type FaultyRelayStartRequest struct {
+	// Listen is the TCP address the faulty relay accepts connections on.
+	Listen string `json:"listen"`
+	// CertPEM and KeyPEM are the certificate the faulty relay presents.
+	CertPEM []byte `json:"cert_pem"`
+	KeyPEM  []byte `json:"key_pem"`
+}
+
+// FaultyRelayStartResult reports the faulty relay's listen address.
+type FaultyRelayStartResult struct {
+	// Addr is the address the faulty relay listens on.
+	Addr string `json:"addr"`
+}
+
+// FaultyRelayControlRequest applies one control to the faulty relay.
+type FaultyRelayControlRequest struct {
+	// Op names the control: join_to, tamper, refuse, close_at_accept,
+	// supersede or registered.
+	Op string `json:"op"`
+	// DialID and TargetID are the ids of a join_to rule.
+	DialID   string `json:"dial_id,omitempty"`
+	TargetID string `json:"target_id,omitempty"`
+	// Offset is the tamper offset; a negative value turns tampering off.
+	Offset int64 `json:"offset,omitempty"`
+	// Kind is the leg kind a refuse rule applies to.
+	Kind string `json:"kind,omitempty"`
+	// Reason is the refusal reason number.
+	Reason int32 `json:"reason,omitempty"`
+	// RetryAfterMS is the wait a refusal states, in milliseconds.
+	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
+	// On turns close_at_accept on or off.
+	On bool `json:"on,omitempty"`
+	// ID names the registration supersede and registered act on.
+	ID string `json:"id,omitempty"`
+}
+
+// FaultyRelayControlResult reports the answer of supersede and registered.
+type FaultyRelayControlResult struct {
+	// OK is the answer of the control.
+	OK bool `json:"ok"`
+}
+
+// FaultyRelayLeg is one connection the faulty relay accepted.
+type FaultyRelayLeg struct {
+	// At is the TCP accept time.
+	At time.Time `json:"at"`
+	// Remote is the peer's address.
+	Remote string `json:"remote"`
+	// Kind is "none", "register", "dial" or "accept".
+	Kind string `json:"kind"`
+	// APIKey is the relay API key the ClientHello carried.
+	APIKey string `json:"api_key,omitempty"`
+	// RendezvousID is the id a Register or Dial named.
+	RendezvousID string `json:"rendezvous_id,omitempty"`
+	// Answer is the relay's answer.
+	Answer string `json:"answer,omitempty"`
+}
+
+// FaultyRelayLegsResult lists the connections the faulty relay accepted.
+type FaultyRelayLegsResult struct {
+	// Legs are the accepted connections in arrival order.
+	Legs []FaultyRelayLeg `json:"legs"`
 }
 
 // ExecRequest runs a one-off command as the node account.

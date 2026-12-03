@@ -547,6 +547,61 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			RetryAfterMS: result.RetryAfter.Milliseconds(),
 		}, nil
 
+	case "/v1/faultyrelay/start":
+		req, err := decode[FaultyRelayStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		addr, err := h.agent.StartFaultyRelay(node.AgentFaultyRelaySpec{
+			Listen:  req.Listen,
+			CertPEM: req.CertPEM,
+			KeyPEM:  req.KeyPEM,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return FaultyRelayStartResult{Addr: addr}, nil
+
+	case "/v1/faultyrelay/control":
+		req, err := decode[FaultyRelayControlRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		ok, err := h.agent.FaultyRelayControl(node.FaultyRelayControl{
+			Op:         req.Op,
+			DialID:     req.DialID,
+			TargetID:   req.TargetID,
+			Offset:     req.Offset,
+			Kind:       req.Kind,
+			Reason:     req.Reason,
+			RetryAfter: time.Duration(req.RetryAfterMS) * time.Millisecond,
+			On:         req.On,
+			ID:         req.ID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return FaultyRelayControlResult{OK: ok}, nil
+
+	case "/v1/faultyrelay/legs":
+		if _, err := decode[struct{}](body); err != nil {
+			return nil, err
+		}
+		legs, err := h.agent.FaultyRelayLegs()
+		if err != nil {
+			return nil, err
+		}
+		return faultyRelayLegsResult(legs), nil
+
+	case "/v1/faultyrelay/stop":
+		if _, err := decode[struct{}](body); err != nil {
+			return nil, err
+		}
+		if err := h.agent.StopFaultyRelay(); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
 	case "/v1/exec":
 		req, err := decode[ExecRequest](body)
 		if err != nil {
@@ -746,4 +801,19 @@ func localResult(result node.AgentLocalResult) LocalResult {
 		}
 	}
 	return out
+}
+
+func faultyRelayLegsResult(legs []node.FaultyRelayLeg) FaultyRelayLegsResult {
+	out := make([]FaultyRelayLeg, 0, len(legs))
+	for _, leg := range legs {
+		out = append(out, FaultyRelayLeg{
+			At:           leg.At,
+			Remote:       leg.Remote,
+			Kind:         leg.Kind,
+			APIKey:       leg.APIKey,
+			RendezvousID: leg.RendezvousID,
+			Answer:       leg.Answer,
+		})
+	}
+	return FaultyRelayLegsResult{Legs: out}
 }

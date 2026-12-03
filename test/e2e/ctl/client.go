@@ -318,6 +318,32 @@ func (c *Client) ProbeRelay(ctx context.Context, req RelayProbeRequest) (RelayPr
 	return out, err
 }
 
+// StartFaultyRelay starts the faulty relay and returns its listen address.
+func (c *Client) StartFaultyRelay(ctx context.Context, req FaultyRelayStartRequest) (FaultyRelayStartResult, error) {
+	var out FaultyRelayStartResult
+	err := c.do(ctx, "/v1/faultyrelay/start", req, &out)
+	return out, err
+}
+
+// FaultyRelayControl applies one control to the faulty relay.
+func (c *Client) FaultyRelayControl(ctx context.Context, req FaultyRelayControlRequest) (FaultyRelayControlResult, error) {
+	var out FaultyRelayControlResult
+	err := c.do(ctx, "/v1/faultyrelay/control", req, &out)
+	return out, err
+}
+
+// FaultyRelayLegs lists the connections the faulty relay accepted.
+func (c *Client) FaultyRelayLegs(ctx context.Context) (FaultyRelayLegsResult, error) {
+	var out FaultyRelayLegsResult
+	err := c.do(ctx, "/v1/faultyrelay/legs", struct{}{}, &out)
+	return out, err
+}
+
+// StopFaultyRelay stops the faulty relay.
+func (c *Client) StopFaultyRelay(ctx context.Context) error {
+	return c.do(ctx, "/v1/faultyrelay/stop", struct{}{}, nil)
+}
+
 // Exec runs a one-off command as the node account.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	var out ExecResult
