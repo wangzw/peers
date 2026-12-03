@@ -547,5 +547,5 @@ The locks of `config` and `pairing` have a fixed order: take `config`'s lock fir
 | The `link.direct_probe_interval` configuration key | Not implemented | — |
 | The `broker.max_agents_per_account` configuration key | Implemented | `internal/config/keys.go` (`keyTable`) |
 | The chat session directory location | Implemented | `internal/config/chatdir.go` (`ChatDir`) |
-| Merging `address_list_refused` and `card_invalid` audit records | Not implemented | — |
+| Merging `address_list_refused` and `card_invalid` audit records | Implemented | `internal/config/audit.go` (`auditMergeKey`) |
 | Classifying `Load` failures and the low-port check before binding | Implemented | `internal/config/api.go` (`ErrDataUnavailable`, `DataUnavailableError`), `internal/config/lowport.go` (`CheckLowPort`, `checkLowPortAtStartup`) |

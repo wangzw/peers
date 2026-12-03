@@ -504,6 +504,14 @@ func auditMergeKey(e Event) (string, bool) {
 			return "", false
 		}
 		return "pairing_failed:" + e.MergeKey + ":" + e.Detail, true
+	case EventAddressListRefused, EventCardInvalid:
+		// The caller names the source: peer:<fingerprint> for a refused list,
+		// publisher:<fingerprint> for an invalid card. An event without one is
+		// written as it arrives.
+		if e.MergeKey == "" {
+			return "", false
+		}
+		return string(e.Event) + ":" + e.MergeKey + ":" + e.Detail, true
 	default:
 		return "", false
 	}

@@ -606,6 +606,293 @@ func TestConfigAuditMergeKeyNotPersisted(t *testing.T) {
 	}
 }
 
+// auditRefusalCase names one refusal event kind and the merge key its writer
+// supplies.
+type auditRefusalCase struct {
+	kind     EventKind
+	mergeKey string
+	detail   string
+}
+
+func auditRefusalCases() []auditRefusalCase {
+	return []auditRefusalCase{
+		{
+			kind:     EventAddressListRefused,
+			mergeKey: "peer:" + strings.Repeat("ab", 32),
+			detail:   "advertised address list exceeds 8 direct or 4 relay items",
+		},
+		{
+			kind:     EventCardInvalid,
+			mergeKey: "publisher:" + strings.Repeat("cd", 32),
+			detail:   "card advertised address list exceeds 8 direct or 4 relay items",
+		},
+	}
+}
+
+// TestConfigAuditMergeRefusalEventsBySource checks that many refusals from one
+// peer or many invalid cards of one publisher read back as one counted record,
+// both while the window is open and after it is flushed.
+func TestConfigAuditMergeRefusalEventsBySource(t *testing.T) {
+	for _, spec := range auditRefusalCases() {
+		t.Run(string(spec.kind), func(t *testing.T) {
+			log, path, clock, timers, _ := newAuditTestLogAt(t)
+			base := auditTestClock(t)
+			const total = 100
+			for index := 0; index < total; index++ {
+				if err := log.append(Event{
+					Time:     base.Add(time.Duration(index) * time.Second),
+					Event:    spec.kind,
+					MergeKey: spec.mergeKey,
+					Detail:   spec.detail,
+					Peer:     &PeerRef{Fingerprint: testFingerprint(0x40)},
+				}); err != nil {
+					t.Fatalf("append event %d: %v", index, err)
+				}
+			}
+
+			pending, err := log.read(time.Time{})
+			if err != nil {
+				t.Fatalf("read the open window: %v", err)
+			}
+			if len(pending) != 1 || pending[0].Count != total {
+				t.Fatalf("open window = %+v, want one record with count %d", pending, total)
+			}
+			if pending[0].Event != spec.kind {
+				t.Errorf("open window kind = %q, want %q", pending[0].Event, spec.kind)
+			}
+
+			clock.Advance(auditMergeWindow)
+			timers.fireAll()
+
+			records := auditFileRecords(t, path)
+			if len(records) != 1 {
+				t.Fatalf("file has %d records, want one flushed record", len(records))
+			}
+			if records[0].Count != total {
+				t.Errorf("flushed count = %d, want %d", records[0].Count, total)
+			}
+			if !records[0].Time.Equal(base) {
+				t.Errorf("flushed time = %s, want the first event's time %s", records[0].Time, base)
+			}
+			if records[0].Event != spec.kind {
+				t.Errorf("flushed kind = %q, want %q", records[0].Event, spec.kind)
+			}
+		})
+	}
+}
+
+// TestConfigAuditMergeRefusalSeparatesKeys checks that two peers or two
+// publishers get a record each and a single event gets no count.
+func TestConfigAuditMergeRefusalSeparatesKeys(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	for _, spec := range auditRefusalCases() {
+		for _, suffix := range []string{":one", ":two"} {
+			if err := log.append(Event{
+				Time:     base,
+				Event:    spec.kind,
+				MergeKey: spec.mergeKey + suffix,
+				Detail:   spec.detail,
+			}); err != nil {
+				t.Fatalf("append %s: %v", spec.kind, err)
+			}
+		}
+	}
+	clock.Advance(auditMergeWindow)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	if len(records) != 4 {
+		t.Fatalf("file has %d records, want four separate windows", len(records))
+	}
+	for _, record := range records {
+		if record.Count != 0 {
+			t.Errorf("record %+v has count %d, want a single event without a count", record, record.Count)
+		}
+	}
+}
+
+// TestConfigAuditMergeRefusalSeparatesKinds checks that the event kind takes
+// part in the merge key, so one key string under both kinds stays two records.
+func TestConfigAuditMergeRefusalSeparatesKinds(t *testing.T) {
+	log, _, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	shared := "peer:" + strings.Repeat("ab", 32)
+	for _, spec := range auditRefusalCases() {
+		if err := log.append(Event{
+			Time:     base,
+			Event:    spec.kind,
+			MergeKey: shared,
+			Detail:   spec.detail,
+		}); err != nil {
+			t.Fatalf("append %s: %v", spec.kind, err)
+		}
+	}
+	clock.Advance(auditMergeWindow)
+	timers.fireAll()
+
+	events, err := log.read(time.Time{})
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("got %d records, want one per kind: %+v", len(events), events)
+	}
+}
+
+// TestConfigAuditMergeRefusalWindowDoesNotSlide checks that later refusals do
+// not extend the window past ten minutes from its first event.
+func TestConfigAuditMergeRefusalWindowDoesNotSlide(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	spec := auditRefusalCases()[0]
+	for _, offset := range []time.Duration{0, 6 * time.Minute, 11 * time.Minute} {
+		if err := log.append(Event{
+			Time:     base.Add(offset),
+			Event:    spec.kind,
+			MergeKey: spec.mergeKey,
+			Detail:   spec.detail,
+		}); err != nil {
+			t.Fatalf("append at %s: %v", offset, err)
+		}
+	}
+	clock.Advance(2*auditMergeWindow + time.Minute)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	if len(records) != 2 {
+		t.Fatalf("file has %d records, want the first window and a new one", len(records))
+	}
+	if records[0].Count != 2 || !records[0].Time.Equal(base) {
+		t.Errorf("first record = time %s count %d, want time %s count 2",
+			records[0].Time, records[0].Count, base)
+	}
+	if records[1].Count != 0 || !records[1].Time.Equal(base.Add(11*time.Minute)) {
+		t.Errorf("second record = time %s count %d, want time %s count 0",
+			records[1].Time, records[1].Count, base.Add(11*time.Minute))
+	}
+}
+
+// TestConfigAuditMergeRefusalSummaryPerKind checks that each refusal kind past
+// the ordinary-window cap gets its own counted "other sources" summary.
+func TestConfigAuditMergeRefusalSummaryPerKind(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	for index := 0; index < auditMaxPendingWindows; index++ {
+		if err := log.append(Event{
+			Time:     base,
+			Event:    EventConnectionRejected,
+			MergeKey: fmt.Sprintf("source:203.0.113.%d/32", index),
+		}); err != nil {
+			t.Fatalf("append window %d: %v", index, err)
+		}
+	}
+	for _, spec := range auditRefusalCases() {
+		for index := 0; index < 2; index++ {
+			if err := log.append(Event{
+				Time:     base,
+				Event:    spec.kind,
+				MergeKey: fmt.Sprintf("%s:%d", spec.mergeKey, index),
+				Detail:   spec.detail,
+			}); err != nil {
+				t.Fatalf("append %s: %v", spec.kind, err)
+			}
+		}
+	}
+	clock.Advance(auditMergeWindow)
+	timers.fireAll()
+
+	records := auditFileRecords(t, path)
+	if len(records) != auditMaxPendingWindows+2 {
+		t.Fatalf("file has %d records, want %d ordinary windows and two summaries",
+			len(records), auditMaxPendingWindows)
+	}
+	summaries := make(map[EventKind]uint64, 2)
+	for _, record := range records {
+		if record.Detail != auditOverflowDetail {
+			continue
+		}
+		if record.Peer != nil {
+			t.Errorf("%q summary peer = %+v, want no peer", record.Event, record.Peer)
+		}
+		summaries[record.Event] = record.Count
+	}
+	for _, spec := range auditRefusalCases() {
+		if got := summaries[spec.kind]; got != 2 {
+			t.Errorf("%q summary count = %d, want 2", spec.kind, got)
+		}
+	}
+}
+
+// TestConfigAuditMergeRefusalEmptyKeyUnmerged checks that a refusal event
+// without a merge key is written as it arrives.
+func TestConfigAuditMergeRefusalEmptyKeyUnmerged(t *testing.T) {
+	log, path, _, _, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	for _, spec := range auditRefusalCases() {
+		for _, offset := range []time.Duration{0, time.Minute} {
+			if err := log.append(Event{
+				Time:   base.Add(offset),
+				Event:  spec.kind,
+				Detail: spec.detail,
+			}); err != nil {
+				t.Fatalf("append %s: %v", spec.kind, err)
+			}
+		}
+	}
+
+	records := auditFileRecords(t, path)
+	if len(records) != 4 {
+		t.Fatalf("file has %d records, want four written immediately", len(records))
+	}
+	for _, record := range records {
+		if record.Count != 0 {
+			t.Errorf("record %+v has count %d, want no count", record, record.Count)
+		}
+	}
+}
+
+// TestConfigAuditMergeRefusalKeyNotPersisted checks that a refusal merge key
+// reaches neither the audit file nor a returned record.
+func TestConfigAuditMergeRefusalKeyNotPersisted(t *testing.T) {
+	log, path, clock, timers, _ := newAuditTestLogAt(t)
+	base := auditTestClock(t)
+	for _, spec := range auditRefusalCases() {
+		for _, offset := range []time.Duration{0, time.Minute} {
+			if err := log.append(Event{
+				Time:     base.Add(offset),
+				Event:    spec.kind,
+				MergeKey: spec.mergeKey,
+				Detail:   spec.detail,
+			}); err != nil {
+				t.Fatalf("append %s: %v", spec.kind, err)
+			}
+		}
+	}
+
+	events, err := log.read(time.Time{})
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	for _, event := range events {
+		if event.MergeKey != "" {
+			t.Errorf("ReadAudit returned the internal merge key %q", event.MergeKey)
+		}
+	}
+
+	clock.Advance(auditMergeWindow)
+	timers.fireAll()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	for _, spec := range auditRefusalCases() {
+		if bytes.Contains(data, []byte(spec.mergeKey)) {
+			t.Fatalf("%q merge key was persisted to the audit file: %s", spec.kind, data)
+		}
+	}
+}
+
 // TestConfigAuditConnectionRejectedBySource checks that rejected connections
 // sharing a source merge key become one record counting all three.
 func TestConfigAuditConnectionRejectedBySource(t *testing.T) {
