@@ -59,20 +59,20 @@ func SaveDefinitions(opts Options) (Saved, error) {
 	if err := checkPlatform(opts, "save the service definitions"); err != nil {
 		return Saved{}, err
 	}
-	paths, err := definitionPaths(opts)
+	slots, err := definitionSlots(opts)
 	if err != nil {
 		return Saved{}, err
 	}
 	saved := Saved{opts: opts}
-	for _, path := range paths {
-		unit, err := saveUnit(opts, path)
+	for _, slot := range slots {
+		unit, err := saveUnit(opts, slot.path)
 		if err != nil {
 			return Saved{}, err
 		}
 		if !unit.exists {
 			continue
 		}
-		saved.files = append(saved.files, savedDefinition{path: path, content: unit.content, mode: unit.mode})
+		saved.files = append(saved.files, savedDefinition{path: slot.path, content: unit.content, mode: unit.mode})
 	}
 	return saved, nil
 }
@@ -139,28 +139,28 @@ func RewriteDefinitions(opts Options) error {
 	if err := checkPlatform(opts, "rewrite the service definition"); err != nil {
 		return err
 	}
-	paths, err := definitionPaths(opts)
+	slots, err := definitionSlots(opts)
 	if err != nil {
 		return err
 	}
 
 	var rewritten []savedDefinition
-	for _, path := range paths {
-		unit, err := saveUnit(opts, path)
+	for _, slot := range slots {
+		unit, err := saveUnit(opts, slot.path)
 		if err != nil {
-			return err
+			return rollBackRewrite(opts, rewritten, err)
 		}
 		if !unit.exists {
 			continue
 		}
-		content, err := definitionContent(opts, path)
+		content, err := renderDefinition(opts, slot.kind, slot.path)
 		if err != nil {
 			return rollBackRewrite(opts, rewritten, err)
 		}
-		if err := writeFileAtomic(rooted(opts, path), content, unit.mode); err != nil {
+		if err := writeFileAtomic(rooted(opts, slot.path), content, unit.mode); err != nil {
 			return rollBackRewrite(opts, rewritten, err)
 		}
-		rewritten = append(rewritten, savedDefinition{path: path, content: unit.content, mode: unit.mode})
+		rewritten = append(rewritten, savedDefinition{path: slot.path, content: unit.content, mode: unit.mode})
 	}
 
 	if opts.GOOS == "linux" {
@@ -205,33 +205,36 @@ func DefinitionsLoaded(opts Options) error {
 	if opts.GOOS != "linux" {
 		return nil
 	}
-	paths, err := definitionPaths(opts)
+	slots, err := definitionSlots(opts)
 	if err != nil {
 		return err
 	}
-	for _, path := range paths {
-		exists, err := serviceFileExists(opts, path)
+	for _, slot := range slots {
+		exists, err := serviceFileExists(opts, slot.path)
 		if err != nil {
 			return err
 		}
 		if !exists {
 			continue
 		}
-		want, err := declaredUnit(opts, path)
+		slotOpts := opts
+		slotOpts.Kind = slot.kind
+		name := DefinitionName(slotOpts)
+		want, err := declaredUnit(slotOpts, slot.path)
 		if err != nil {
 			return err
 		}
-		args := systemdArgs(opts, "show", UnitName, "-p", "ExecStart", "-p", "Environment")
+		args := systemdArgs(opts, "show", name, "-p", "ExecStart", "-p", "Environment")
 		out, err := opts.Run("systemctl", args...)
 		if err != nil {
 			return commandError("cannot run systemctl "+strings.Join(args, " "), out, err)
 		}
 		got := loadedUnit(string(out))
 		if !slices.Equal(got.execStart, want.execStart) {
-			return fmt.Errorf("the service manager has not loaded the rewritten definition of %s: ExecStart is %q, want %q", UnitName, strings.Join(got.execStart, " "), strings.Join(want.execStart, " "))
+			return fmt.Errorf("the service manager has not loaded the rewritten definition of %s: ExecStart is %q, want %q", name, strings.Join(got.execStart, " "), strings.Join(want.execStart, " "))
 		}
 		if !maps.Equal(got.environment, want.environment) {
-			return fmt.Errorf("the service manager has not loaded the rewritten definition of %s: Environment is %q, want %q", UnitName, formatEnvironment(got.environment), formatEnvironment(want.environment))
+			return fmt.Errorf("the service manager has not loaded the rewritten definition of %s: Environment is %q, want %q", name, formatEnvironment(got.environment), formatEnvironment(want.environment))
 		}
 	}
 	return nil
@@ -257,7 +260,7 @@ func declaredUnit(opts Options, path string) (unitDefinition, error) {
 	declared.execStart = declaredExecStart(string(base))
 	declared.applyEnvironment(string(base))
 
-	dropinDir := filepath.Join(filepath.Dir(path), UnitName+".d")
+	dropinDir := filepath.Join(filepath.Dir(path), DefinitionName(opts)+".d")
 	entries, err := os.ReadDir(rooted(opts, dropinDir))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return unitDefinition{}, fmt.Errorf("cannot read the drop-ins of %s: %w", path, err)
@@ -447,33 +450,55 @@ func formatEnvironment(environment map[string]string) string {
 	return strings.Join(fields, " ")
 }
 
-// definitionPaths lists the definition files of the kinds installed at opts'
-// level.
-func definitionPaths(opts Options) ([]string, error) {
-	path, err := unitPath(opts)
-	if err != nil {
-		return nil, err
+// definitionSlot is one kind's definition path at a level.
+type definitionSlot struct {
+	kind Kind
+	path string
+}
+
+// definitionSlots lists each kind's definition path at opts' level, the
+// Broker's first. A slot whose file does not exist is still listed; callers
+// skip it.
+func definitionSlots(opts Options) ([]definitionSlot, error) {
+	kinds := []Kind{KindBroker, KindRelay}
+	slots := make([]definitionSlot, 0, len(kinds))
+	for _, kind := range kinds {
+		kindOpts := opts
+		kindOpts.Kind = kind
+		path, err := unitPath(kindOpts)
+		if err != nil {
+			return nil, err
+		}
+		slots = append(slots, definitionSlot{kind: kind, path: path})
 	}
-	return []string{path}, nil
+	return slots, nil
 }
 
 // definitionContent renders this binary's definition for the kind whose file
 // is at path, carrying over a plist's EnvironmentVariables.
 func definitionContent(opts Options, path string) (string, error) {
+	return renderDefinition(opts, opts.Kind, path)
+}
+
+// renderDefinition renders this binary's definition of kind for the level,
+// carrying over a plist's EnvironmentVariables.
+func renderDefinition(opts Options, kind Kind, path string) (string, error) {
+	renderOpts := opts
+	renderOpts.Kind = kind
 	var (
 		content string
 		err     error
 	)
 	switch {
 	case opts.GOOS == "linux" && opts.Level != LevelSystem:
-		content, err = renderUserUnit(opts.Kind, opts.Exe)
+		content, err = renderUserUnit(kind, opts.Exe)
 	case opts.GOOS == "linux" && opts.Level == LevelSystem:
-		content, err = renderSystemUnit(opts.Kind, opts.Exe)
+		content, err = renderSystemUnit(kind, opts.Exe)
 	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
-		logPath := filepath.Join(opts.Home, "Library", "Logs", "peers", runLogName(opts))
-		content, err = renderLaunchAgent(opts.Kind, opts.Exe, logPath)
+		logPath := filepath.Join(opts.Home, "Library", "Logs", "peers", runLogName(renderOpts))
+		content, err = renderLaunchAgent(kind, opts.Exe, logPath)
 	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
-		content, err = renderLaunchDaemon(opts.Kind, opts.Exe)
+		content, err = renderLaunchDaemon(kind, opts.Exe)
 	default:
 		return "", fmt.Errorf("cannot render the service definition on platform %q", opts.GOOS)
 	}

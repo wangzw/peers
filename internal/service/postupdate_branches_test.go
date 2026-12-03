@@ -461,3 +461,42 @@ func TestRemovePlistEnvironmentLeavesUnreadableContentAlone(t *testing.T) {
 		}
 	})
 }
+
+// TestRewriteDefinitionsRestoresTheFirstDefinitionWhenTheSecondFails checks
+// that a failure on the second definition of the set puts the first back with
+// its saved bytes and mode and reloads the unit database again.
+func TestRewriteDefinitionsRestoresTheFirstDefinitionWhenTheSecondFails(t *testing.T) {
+	opts := baseOptions(t)
+	reloads := 0
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "daemon-reload") {
+			reloads++
+		}
+		return nil, nil
+	}
+	brokerPath := filepath.Join("/home/alice/.config/systemd/user", UnitName)
+	relayPath := filepath.Join("/home/alice/.config/systemd/user", RelayUnitName)
+	brokerFS := writeRootedFile(t, opts, brokerPath, "old broker\n", 0o640)
+	if err := os.MkdirAll(rooted(opts, relayPath), 0o755); err != nil {
+		t.Fatalf("create a directory at the relay definition path: %v", err)
+	}
+
+	err := RewriteDefinitions(opts)
+	if err == nil {
+		t.Fatal("RewriteDefinitions succeeded although the relay definition cannot be rewritten")
+	}
+	for _, want := range []string{"previous service definition was restored"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to say %q", err, want)
+		}
+	}
+	if got := mustReadFile(t, brokerFS); got != "old broker\n" {
+		t.Errorf("Broker definition = %q, want the previous bytes %q", got, "old broker\n")
+	}
+	assertMode(t, brokerFS, 0o640)
+	// The set's reload runs only after both files, so a failure inside the
+	// loop has not reloaded yet; the restore reloads once.
+	if reloads != 1 {
+		t.Errorf("daemon-reload calls = %d, want the restore's single reload", reloads)
+	}
+}

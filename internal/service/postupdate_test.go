@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -122,6 +123,363 @@ func TestRewriteDefinitions(t *testing.T) {
 				t.Errorf("commands = %q, want %q", cmds, wantCmds)
 			}
 			assertNoInstallTempFiles(t, filepath.Dir(fsPath))
+		})
+	}
+}
+
+// TestRewriteDefinitionsCoversBothKinds checks that a level's Broker and relay
+// definitions are each rewritten in their own kind's format, keep their mode,
+// leave a drop-in beside either unit untouched, and that only Linux reloads the
+// unit database.
+func TestRewriteDefinitionsCoversBothKinds(t *testing.T) {
+	cases := []struct {
+		name       string
+		darwin     bool
+		system     bool
+		brokerPath string
+		relayPath  string
+		broker     func(Options) (string, error)
+		relay      func(Options) (string, error)
+		wantCmd    string
+	}{
+		{
+			name:       "linux user",
+			brokerPath: "home/alice/.config/systemd/user/peers.service",
+			relayPath:  "home/alice/.config/systemd/user/peers-relay.service",
+			broker:     func(opts Options) (string, error) { return SystemdUserUnit(opts.Exe) },
+			relay:      func(opts Options) (string, error) { return RelaySystemdUserUnit(opts.Exe) },
+			wantCmd:    "systemctl --user daemon-reload",
+		},
+		{
+			name:       "linux system",
+			system:     true,
+			brokerPath: "etc/systemd/system/peers.service",
+			relayPath:  "etc/systemd/system/peers-relay.service",
+			broker:     func(opts Options) (string, error) { return SystemdSystemUnit(opts.Exe) },
+			relay:      func(opts Options) (string, error) { return RelaySystemdSystemUnit(opts.Exe) },
+			wantCmd:    "systemctl daemon-reload",
+		},
+		{
+			name:       "darwin user",
+			darwin:     true,
+			brokerPath: "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist",
+			relayPath:  "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.relay.plist",
+			broker: func(opts Options) (string, error) {
+				return LaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/broker.log")
+			},
+			relay: func(opts Options) (string, error) {
+				return RelayLaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/relay.log")
+			},
+		},
+		{
+			name:       "darwin system",
+			darwin:     true,
+			system:     true,
+			brokerPath: "Library/LaunchDaemons/io.github.wangzw.peers.plist",
+			relayPath:  "Library/LaunchDaemons/io.github.wangzw.peers.relay.plist",
+			broker:     func(opts Options) (string, error) { return LaunchDaemonPlist(opts.Exe) },
+			relay:      func(opts Options) (string, error) { return RelayLaunchDaemonPlist(opts.Exe) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			if tc.darwin {
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.UID = 501
+				opts.EUID = 501
+			}
+			if tc.system {
+				opts.Level = LevelSystem
+				opts.EUID = 0
+			}
+			var cmds []string
+			opts.Run = recordCommands(&cmds)
+
+			brokerRendered, err := tc.broker(opts)
+			if err != nil {
+				t.Fatalf("render the Broker definition: %v", err)
+			}
+			relayRendered, err := tc.relay(opts)
+			if err != nil {
+				t.Fatalf("render the relay definition: %v", err)
+			}
+			brokerWant, relayWant := brokerRendered, relayRendered
+			brokerOld, relayOld := "stale broker\n", "stale relay\n"
+			if tc.darwin {
+				brokerEnv := []plistEnvironmentEntry{{Name: "HTTPS_PROXY", Value: "http://proxy.example:8080"}}
+				relayEnv := []plistEnvironmentEntry{{Name: "NO_PROXY", Value: "localhost"}}
+				brokerOld = plistWithEnvironment(brokerRendered, brokerEnv)
+				relayOld = plistWithEnvironment(relayRendered, relayEnv)
+				brokerWant = withPlistEnvironment(brokerRendered, brokerEnv)
+				relayWant = withPlistEnvironment(relayRendered, relayEnv)
+			}
+			brokerFS := writeRootedFile(t, opts, tc.brokerPath, brokerOld, 0o640)
+			relayFS := writeRootedFile(t, opts, tc.relayPath, relayOld, 0o600)
+
+			dropIns := map[string]string{}
+			if !tc.darwin {
+				for _, path := range []string{tc.brokerPath, tc.relayPath} {
+					name := filepath.Base(path) + ".d"
+					dropInPath := filepath.Join(filepath.Dir(rooted(opts, path)), name, "proxy.conf")
+					if err := os.MkdirAll(filepath.Dir(dropInPath), 0o755); err != nil {
+						t.Fatalf("create the drop-in directory: %v", err)
+					}
+					if err := os.WriteFile(dropInPath, []byte("drop in\n"), 0o644); err != nil {
+						t.Fatalf("write the drop-in: %v", err)
+					}
+					dropIns[dropInPath] = "drop in\n"
+				}
+			}
+
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("RewriteDefinitions: %v", err)
+			}
+
+			if got := mustReadFile(t, brokerFS); got != brokerWant {
+				t.Errorf("Broker definition = %q, want %q", got, brokerWant)
+			}
+			if got := mustReadFile(t, relayFS); got != relayWant {
+				t.Errorf("relay definition = %q, want %q", got, relayWant)
+			}
+			assertMode(t, brokerFS, 0o640)
+			assertMode(t, relayFS, 0o600)
+			for path, want := range dropIns {
+				if got := mustReadFile(t, path); got != want {
+					t.Errorf("drop-in %s = %q, want it left untouched as %q", path, got, want)
+				}
+			}
+			if tc.darwin {
+				if len(cmds) != 0 {
+					t.Errorf("commands = %q, want none on macOS", cmds)
+				}
+			} else if want := []string{tc.wantCmd}; !slices.Equal(cmds, want) {
+				t.Errorf("commands = %q, want %q once", cmds, want)
+			}
+			assertNoInstallTempFiles(t, filepath.Dir(brokerFS))
+		})
+	}
+}
+
+// TestRewriteDefinitionsRewritesOnlyTheRelayDefinition checks that a level with
+// only a relay definition rewrites it and creates no Broker file.
+func TestRewriteDefinitionsRewritesOnlyTheRelayDefinition(t *testing.T) {
+	cases := []struct {
+		name      string
+		darwin    bool
+		relayPath string
+		relay     func(Options) (string, error)
+		wantCmds  []string
+	}{
+		{
+			name:      "linux user",
+			relayPath: "home/alice/.config/systemd/user/peers-relay.service",
+			relay:     func(opts Options) (string, error) { return RelaySystemdUserUnit(opts.Exe) },
+			wantCmds:  []string{"systemctl --user daemon-reload"},
+		},
+		{
+			name:      "darwin user",
+			darwin:    true,
+			relayPath: "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.relay.plist",
+			relay: func(opts Options) (string, error) {
+				return RelayLaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/relay.log")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			if tc.darwin {
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.UID = 501
+				opts.EUID = 501
+			}
+			var cmds []string
+			opts.Run = recordCommands(&cmds)
+			relayFS := writeRootedFile(t, opts, tc.relayPath, "stale relay\n", 0o600)
+
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("RewriteDefinitions: %v", err)
+			}
+			want, err := tc.relay(opts)
+			if err != nil {
+				t.Fatalf("render the relay definition: %v", err)
+			}
+			if got := mustReadFile(t, relayFS); got != want {
+				t.Errorf("relay definition = %q, want %q", got, want)
+			}
+			assertMode(t, relayFS, 0o600)
+			brokerOpts := opts
+			brokerOpts.Kind = KindBroker
+			brokerPath, err := unitPath(brokerOpts)
+			if err != nil {
+				t.Fatalf("Broker unitPath: %v", err)
+			}
+			if _, statErr := os.Stat(rooted(opts, brokerPath)); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Errorf("RewriteDefinitions created a Broker definition: %v", statErr)
+			}
+			if !slices.Equal(cmds, tc.wantCmds) {
+				t.Errorf("commands = %q, want %q", cmds, tc.wantCmds)
+			}
+		})
+	}
+}
+
+// plistWithEnvironment inserts an EnvironmentVariables dictionary before the
+// closing dictionary of a rendered plist.
+func plistWithEnvironment(rendered string, entries []plistEnvironmentEntry) string {
+	var block strings.Builder
+	block.WriteString("\t<key>EnvironmentVariables</key>\n\t<dict>\n")
+	for _, entry := range entries {
+		fmt.Fprintf(&block, "\t\t<key>%s</key>\n\t\t<string>%s</string>\n", entry.Name, entry.Value)
+	}
+	block.WriteString("\t</dict>\n")
+	return strings.Replace(rendered, "</dict>\n</plist>", block.String()+"</dict>\n</plist>", 1)
+}
+
+// TestSaveDefinitionsAndRestoreCoversBothKinds checks that saving and restoring
+// a level brings back the Broker and relay definitions byte for byte with their
+// modes, and that Linux reloads the unit database once.
+func TestSaveDefinitionsAndRestoreCoversBothKinds(t *testing.T) {
+	cases := []struct {
+		name       string
+		darwin     bool
+		wantCmds   []string
+		brokerPath string
+		relayPath  string
+	}{
+		{
+			name:       "linux user",
+			brokerPath: "home/alice/.config/systemd/user/peers.service",
+			relayPath:  "home/alice/.config/systemd/user/peers-relay.service",
+			wantCmds:   []string{"systemctl --user daemon-reload", "systemctl --user daemon-reload"},
+		},
+		{
+			name:       "darwin user",
+			darwin:     true,
+			brokerPath: "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist",
+			relayPath:  "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.relay.plist",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			if tc.darwin {
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.UID = 501
+				opts.EUID = 501
+			}
+			var cmds []string
+			opts.Run = recordCommands(&cmds)
+			brokerFS := writeRootedFile(t, opts, tc.brokerPath, "old broker\n", 0o640)
+			relayFS := writeRootedFile(t, opts, tc.relayPath, "old relay\n", 0o600)
+
+			saved, err := SaveDefinitions(opts)
+			if err != nil {
+				t.Fatalf("SaveDefinitions: %v", err)
+			}
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("RewriteDefinitions: %v", err)
+			}
+			if err := saved.Restore(); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+			if got := mustReadFile(t, brokerFS); got != "old broker\n" {
+				t.Errorf("restored Broker definition = %q, want %q", got, "old broker\n")
+			}
+			if got := mustReadFile(t, relayFS); got != "old relay\n" {
+				t.Errorf("restored relay definition = %q, want %q", got, "old relay\n")
+			}
+			assertMode(t, brokerFS, 0o640)
+			assertMode(t, relayFS, 0o600)
+			if !slices.Equal(cmds, tc.wantCmds) {
+				t.Errorf("commands = %q, want %q", cmds, tc.wantCmds)
+			}
+		})
+	}
+}
+
+// TestDefinitionsLoadedCoversBothKinds checks that the loaded check queries each
+// installed unit by its own name, reads the Broker's drop-in directory without
+// applying it to the relay, and fails naming the relay unit when its loaded
+// command or environment differs.
+func TestDefinitionsLoadedCoversBothKinds(t *testing.T) {
+	brokerPath := "/home/alice/.config/systemd/user/" + UnitName
+	relayPath := "/home/alice/.config/systemd/user/" + RelayUnitName
+	brokerCmd := "systemctl --user show " + UnitName + " -p ExecStart -p Environment"
+	relayCmd := "systemctl --user show " + RelayUnitName + " -p ExecStart -p Environment"
+
+	cases := []struct {
+		name        string
+		relayLoaded string
+		wantCmds    []string
+		wantErr     []string
+	}{
+		{
+			name:     "both loaded",
+			wantCmds: []string{brokerCmd, relayCmd},
+		},
+		{
+			name:        "relay exec start differs",
+			relayLoaded: "ExecStart={ path=/usr/local/bin/other ; argv[]=/usr/local/bin/other service run --relay ; }\n",
+			wantErr:     []string{RelayUnitName, "ExecStart"},
+		},
+		{
+			name:        "relay environment differs",
+			relayLoaded: "Environment=PEERS_E2E=next\n",
+			wantErr:     []string{RelayUnitName, "Environment"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			writeRootedFile(t, opts, brokerPath, "unit\n", 0o644)
+			writeRootedFile(t, opts, relayPath, "unit\n", 0o644)
+			// Only the Broker has a drop-in that declares an environment
+			// variable. The relay's own directory is absent, so the relay's
+			// declared environment stays empty and must be compared with an
+			// empty loaded one.
+			brokerDropIn := filepath.Join(filepath.Dir(brokerPath), UnitName+".d", "10-extra.conf")
+			writeRootedFile(t, opts, brokerDropIn, "[Service]\nEnvironment=ONLY_BROKER=one\n", 0o644)
+			var cmds []string
+			opts.Run = func(name string, args ...string) ([]byte, error) {
+				cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+				unit := ""
+				for i, arg := range args {
+					if arg == "show" && i+1 < len(args) {
+						unit = args[i+1]
+					}
+				}
+				switch unit {
+				case UnitName:
+					return []byte("Environment=ONLY_BROKER=one\n"), nil
+				case RelayUnitName:
+					return []byte(tc.relayLoaded), nil
+				}
+				return nil, nil
+			}
+
+			err := DefinitionsLoaded(opts)
+			if len(tc.wantErr) == 0 {
+				if err != nil {
+					t.Fatalf("DefinitionsLoaded: %v", err)
+				}
+				if !slices.Equal(cmds, tc.wantCmds) {
+					t.Errorf("commands = %q, want %q", cmds, tc.wantCmds)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("DefinitionsLoaded succeeded although the relay unit is not loaded as on disk")
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to name %q", err, want)
+				}
+			}
 		})
 	}
 }

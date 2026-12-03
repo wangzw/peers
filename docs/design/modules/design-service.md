@@ -413,8 +413,8 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Relay service kind: definitions, install, install without certificate, control, removal | Implemented | `internal/service/units.go` (relay renderers), `internal/service/install_relay.go`, `internal/service/control.go`, `cmd/peers/service_cmd.go` |
 | `peers service status --relay` | Implemented | `internal/service/relay.go` `DescribeRelay`, `cmd/peers/relay_status_cmd.go` |
 | Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Implemented | `internal/service` `NotInstalledError`, `cmd/peers/service_cmd.go`, `cmd/peers/uninstall_cmd.go` |
-| Post-update step without arguments, rewriting every installed definition of the level | Partially implemented | `internal/service/postupdate.go` `RewriteDefinitions` |
-| Saving and restoring the definitions of a level, loaded check | Partially implemented | `SaveDefinitions`, `Saved.Restore`, `DefinitionsLoaded` |
+| Post-update step without arguments, rewriting every installed definition of the level | Implemented | `internal/service/postupdate.go` `RewriteDefinitions` |
+| Saving and restoring the definitions of a level, loaded check | Implemented | `internal/service/postupdate.go` `SaveDefinitions`, `Saved.Restore`, `DefinitionsLoaded` |
 | Install script: level choice, `sudo` re-execution, binary directory, completions and man pages | Implemented | `scripts/install.sh` `service_binary_directory`, `ensure_install_dir`, `install_completion` |
 | Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Partially implemented | `scripts/install.sh`; the `service install` level flag remains until the level comes from the account |
 | `peers uninstall` of the Broker service level | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallCmd`, `uninstallLevel`, `internal/service/remove.go` `PurgeData` |
