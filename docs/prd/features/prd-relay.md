@@ -489,8 +489,8 @@ A user-level relay's configuration file and users and keys file MUST be owned by
 `peers relay` MUST act on the system-level relay's users and keys file when run as root and, run as any other account, on that account's user-level relay's users and keys file.
 
 - **Acceptance**: On a host with a system-level relay and account A's user-level relay, root creates relay user U1 and A creates relay user U2 through `peers relay`. Listing users as root shows U1 and not U2; listing as A shows U2 and not U1. A key issued to U1 registers a Broker at the system-level relay and is refused at A's relay with "relay rejected the API key" (`REQ-relay-016`), and a key issued to U2 the other way round. An account in the Broker's admin group that is not root and has no user-level relay changes nothing at the system-level relay through `peers relay`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_admin_test.go` `TestRelayAdminByLevel/REQ-relay-064`
 
 ### REQ-relay-065
 
@@ -498,7 +498,7 @@ Every `peers relay` command that changes relay users or relay API keys MUST stat
 
 - **Acceptance**: Run each command that creates, disables, enables or removes a relay user and each that issues or revokes a relay API key, once as root and once as an ordinary account with a user-level relay: each output names the level, system or user, and the path of the users and keys file whose content changed.
 - **Status**: Implemented
-- **E2E test**: `cmd/peers/relay_wire_test.go` `TestRelayWireCommandsOnTheFile`
+- **E2E test**: `cmd/peers/relay_wire_test.go` `TestRelayWireCommandsOnTheFile`; `test/e2e/system/relay_service_admin_test.go` `TestRelayAdminByLevel/REQ-relay-065`
 
 ### REQ-relay-066
 

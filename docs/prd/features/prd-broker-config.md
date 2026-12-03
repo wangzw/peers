@@ -816,8 +816,8 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 `peers` commands MUST NOT accept a parameter that selects the level of a peers service.
 
 - **Acceptance**: Run every `peers service` subcommand, `peers service run` with and without the parameter that selects the relay service included, and every subcommand of `peers` that its help does not list, with `--system` and again with `--user`: each fails with a usage error, and no service, configuration or offline state changes. The help of `peers` and of each of its subcommands lists no parameter that selects a level. The parameter that selects the relay service and the install script's own `--system` option are not affected.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand, the hidden `mcp` subtest, and the hidden `internal`, `internal post-update`, `internal account-helper`, `internal access-check`, `help`, `__complete` and `__completeNoDesc` subcommands with each level flag)
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand, the hidden `mcp` subtest, and the hidden `internal`, `internal post-update`, `internal account-helper`, `internal access-check`, `help`, `__complete` and `__completeNoDesc` subcommands with each level flag); `test/e2e/system/relay_service_admin_test.go` `TestRelayLevelFlagsRefused/REQ-broker-config-097` (the relay half)
 
 ### REQ-broker-config-098
 
@@ -960,8 +960,8 @@ The output of `peers service install`, `start` and `restart` MUST NOT state whet
 `peers service run` with the parameter that selects the relay service MUST run the relay as the system-level relay service when run as root and, run as any other account, as that account's user-level relay service.
 
 - **Acceptance**: On a host where relay API key K1 is issued in the system level's users and keys file and K2 in account A's, run `peers service run` with the parameter that selects the relay service as root: a Broker registers at the relay with K1, and a Broker using K2 is refused with "relay rejected the API key" (`REQ-relay-016`). Stop it and run the same command as A: a Broker registers with K2, and a Broker using K1 is refused the same way.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_admin_test.go` `TestRelayServiceRunByAccount/REQ-broker-config-119`
 
 ### REQ-broker-config-120
 
