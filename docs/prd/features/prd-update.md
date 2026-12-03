@@ -204,24 +204,24 @@ The user MUST be able to change the interval of the relay service's version chec
 `peers update` MUST report success only when every peers service it restarted runs the new version, waiting for that up to a time limit; running out of the time limit is a failure of the update, rolled back as `REQ-update-011` specifies.
 
 - **Acceptance**: At user level, and at system level run as root, with the Broker service and the relay service running, update to a new version under which both services come up on the new version within the time limit: the command reports success, and at the moment it does, both services report the new version. With the time limit shortened by a means available to tests, update to a new version under which the relay service keeps reporting the old version after its restart: the command does not report success, fails when the shortened time limit runs out with output stating the reason, and is rolled back (`REQ-update-011`, `REQ-update-036`).
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate035_WaitTimeoutRollsBack`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate035_WaitTimeoutRollsBack`, `test/e2e/system/relay_service_update_rollback_test.go` `TestRelayUpdate035WaitTimeout`
 
 ### REQ-update-036
 
 After a failure that `REQ-update-011` covers, every peers service of the level that was running when the update started MUST run the old version when `peers update` exits, also a service whose restart on the new version succeeded.
 
 - **Acceptance**: At user level, and at system level run as root, with the Broker service and the relay service running, update to a new version under which the Broker service restarts on the new version and the relay service fails to start: when the command exits, both services run the old version. Update to a new version whose post-update step fails before any service is restarted: when the command exits, both services run the old version. With the relay service stopped when the update starts, update to a new version on which the Broker service fails to start: when the command exits, the Broker service runs the old version and the relay service is still stopped (`REQ-update-030`).
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate036_BrokerThatDoesNotStartRollsBack`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate036_BrokerThatDoesNotStartRollsBack`, `test/e2e/system/relay_service_update_rollback_test.go` `TestRelayUpdate036RunningServicesBackOnOldVersion`
 
 ### REQ-update-037
 
 When the rollback of `REQ-update-011` itself fails, `peers update` MUST report both failures and the actual state, naming the version of the binary on disk and each peers service of the level that is not running.
 
 - **Acceptance**: With the Broker service and the relay service running, induce a failed restart of a service on the new version and then a failed restore, for example the old binary cannot be put back: the command's output contains the reasons of both failures, the version of the binary on disk and each peers service of the level that is not running.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`, `test/e2e/system/relay_service_update_rollback_test.go` `TestRelayUpdate037RollbackFailureReportsState`
 
 ### REQ-update-038
 
@@ -236,24 +236,24 @@ When the rollback of `REQ-update-011` itself fails, `peers update` MUST report b
 When the downloaded release package's checksum does not match, extraction fails, or the new binary cannot run with the expected version, `peers update` MUST leave a running relay service unchanged and, at system level, MUST also leave the existing binary and the running Broker service unchanged.
 
 - **Acceptance**: Induce the three cases of `REQ-update-005` at user level with the Broker service and the relay service running: in each case `peers update` reports an error and the relay service keeps running the original version with the same process id. Induce them at system level, run as root, with both services running: in each case `peers update` reports an error, `peers --version` still prints the original version, and both services keep running the original version with the same process ids.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate039_SystemStagingFailuresChangeNothing`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate039_SystemStagingFailuresChangeNothing`, `test/e2e/system/relay_service_update_rollback_test.go` `TestRelayUpdate039StagingFailuresChangeNothing`
 
 ### REQ-update-040
 
 When the rollback of `REQ-update-011` itself fails, `peers update` MUST NOT report success.
 
 - **Acceptance**: In the setup of `REQ-update-037`, the command exits with a nonzero exit code and its output contains no statement that the update succeeded.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`, `test/e2e/system/relay_service_update_rollback_test.go` `TestRelayUpdate037RollbackFailureReportsState`
 
 ### REQ-update-041
 
 When the rollback of `REQ-update-011` itself fails, `peers update` MUST NOT retry the rollback in a loop.
 
 - **Acceptance**: In the setup of `REQ-update-037`, with the restore failing on every attempt, the command exits and reports the failure instead of repeating the restore until it succeeds.
-- **Status**: Not implemented
-- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate037_RollbackFailureReportsState`, `test/e2e/system/relay_service_update_rollback_test.go` `TestRelayUpdate037RollbackFailureReportsState`
 
 ## Assumptions and Dependencies
 
