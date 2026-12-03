@@ -1,28 +1,32 @@
 #!/bin/sh
-# hosta-init.sh prepares the peer host container: it writes the Broker and
-# simulated Agent configuration, starts the Broker, and prints the container IP.
+# hosta-init.sh prepares the peer host container: it writes the system Broker
+# and simulated Agent configuration, starts the system Broker, and prints the
+# container IP.
 set -eu
 
-# The container runs as root, so the Broker's runtime directory is /run/peers,
-# not the per-uid /tmp/peers-<uid>.
+# The container runs as root, so `peers service run` starts the system Broker.
+# It reads /etc/peers/config.yaml and keeps its runtime directory at /run/peers,
+# not the per-uid ~/.peers and /tmp/peers-<uid> of a user Broker.
 BROKER_SOCKET=/run/peers/broker.sock
 
-mkdir -p /root/.peers /rs/cfg/sessions /rs/work
-# The Broker refuses a data directory that is accessible by group or other.
-chmod 700 /root/.peers /rs/cfg/sessions
+mkdir -p /etc/peers /rs/cfg/sessions /rs/work
+# The Broker refuses a configuration directory writable by group or other, and
+# the simulated Agent session directory stays private to the account.
+chmod 755 /etc/peers
+chmod 700 /rs/cfg/sessions
 
-cat >/root/.peers/config.yaml <<'EOF'
+cat >/etc/peers/config.yaml <<'EOF'
 broker:
   listen: 0.0.0.0:17443
   alias: hostA
 EOF
-chmod 600 /root/.peers/config.yaml
+chmod 600 /etc/peers/config.yaml
 
 cat >/rs/work/.peers.yaml <<'EOF'
 topics: [rs-probe]
 EOF
 
-peers service run --user >/rs/broker.log 2>&1 &
+peers service run >/rs/broker.log 2>&1 &
 broker_pid=$!
 
 # Wait for the socket: the Broker announces readiness only on standard error,

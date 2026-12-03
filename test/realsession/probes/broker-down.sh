@@ -161,7 +161,7 @@ rs_obs "port $PORT is held by pid $occupier_pid"
 
 # The config names 127.0.0.1:27443, so holding that port makes the start fail.
 terminal_rc=0
-"$R/run" peers service run --user >"$OUT/terminal-start.stdout" 2>"$OUT/terminal-start.stderr" || terminal_rc=$?
+"$R/run" peers service run >"$OUT/terminal-start.stdout" 2>"$OUT/terminal-start.stderr" || terminal_rc=$?
 printf '%s\n' "$terminal_rc" >"$OUT/terminal-start.exit"
 if ((terminal_rc != 4)); then
 	rs_obs "the terminal Broker start exited $terminal_rc, want 4"

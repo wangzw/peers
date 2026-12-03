@@ -202,7 +202,7 @@ stop_headless() {
 
 
 # Start the Broker explicitly so its stderr lands in broker.log as raw evidence; the checks do not read that log.
-"$R/run" peers service run --user 2>"$OUT/broker.log" &
+"$R/run" peers service run 2>"$OUT/broker.log" &
 if ! rs_wait_file "$BROKER_SOCK" 15; then
 	echo "binding: the Broker socket $BROKER_SOCK did not appear (see $OUT/broker.log)" >&2
 	exit 1
