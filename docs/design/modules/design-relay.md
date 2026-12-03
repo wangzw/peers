@@ -246,8 +246,9 @@ users:
 - `hash` is `sha256:` and the lowercase hexadecimal SHA-256 of the whole key text, `prk_` included ([ADR-relay-api-key-plain-hash](../../adr/adr-relay-api-key-plain-hash.md)). The file never holds a key (`REQ-relay-023`).
 - `id` is 8 random lowercase Crockford Base32 characters, unique in the file; it names a key in listings, in `revoke` and in the connection log. Key hashes are unique in the file.
 - `created` is the issue time in RFC 3339 UTC.
+- The file follows the structural rules of the configuration file: one document, no anchors, aliases or merge keys. The top level holds only `users`; a user holds only `disabled`, `note` and `keys`; a key holds `id` and `hash`, which are required, and optionally `note` and `created`. Any other key makes the file invalid, so a misspelt `disabled` cannot leave a user enabled.
 
-A file that does not parse or validate (no `users` mapping, a bad name, a duplicate id or hash, a malformed hash) is not adopted. An empty file is invalid, not an empty set of users.
+A file that does not parse or validate (no `users` mapping, a bad name, a duplicate id or hash, a malformed hash, an unknown key) is not adopted. An empty file is invalid, not an empty set of users.
 
 ### Status Record File
 
@@ -564,7 +565,7 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Dialing, joining and splicing | Not implemented | — |
 | Per-user, per-connection and relay-wide limits | Not implemented | — |
 | Configuration file and its reload | Not implemented | — |
-| Users and keys file and its reload | Not implemented | — |
+| Users and keys file and its reload | Partially implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet` |
 | Connection log | Not implemented | — |
 | Status record file and version check | Not implemented | — |
 | `peers relay` commands | Not implemented | — |
