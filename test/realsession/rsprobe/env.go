@@ -40,6 +40,7 @@ var probeNames = []string{
 	"adapter-token",
 	"adapter-lifecycle",
 	"registry-status",
+	"mcp-adapter-delivery",
 }
 
 const pinnedClaudeVersion = "2.1.311"
