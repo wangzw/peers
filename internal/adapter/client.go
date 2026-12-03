@@ -24,10 +24,9 @@ type Client struct {
 	mu    sync.Mutex
 	conns []*clientConn
 
-	// gate serializes the Connector calls. A wait that cannot be interrupted,
-	// such as the version-mismatch wait, holds the gate, so a second handle
-	// waits for the gate in a way its own ctx can end instead of blocking on
-	// the Connector's mutex.
+	// gate serializes the Connector calls. A call such as the version-mismatch
+	// wait can last until the Broker goes away, so a second handle waits for the
+	// gate in a way its own ctx can end instead of queueing behind that call.
 	gate chan struct{}
 	// onGateWait, when set, runs just before a caller waits for the gate; tests
 	// use it to know the wait has begun.
@@ -126,7 +125,7 @@ func (c *Client) waitMismatch(ctx context.Context) {
 		return
 	}
 	defer c.leaveGate()
-	c.conn.WaitMismatchEnd(ctx)
+	_ = c.conn.WaitMismatchEnd(ctx)
 }
 
 // lost classifies a connection that ended without an ErrorDetail. It holds the

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -162,6 +163,128 @@ func TestMismatchRejectionNamesNoBrokerVersion(t *testing.T) {
 	}
 	if !strings.HasSuffix(text, " (code: version_mismatch)") {
 		t.Errorf("list_agents error = %q, want the version_mismatch code suffix", text)
+	}
+}
+
+// TestMismatchOnDemandDoesNotBlock checks that a second on-demand connection
+// opening while a mismatched connection is held returns the version-mismatch
+// error at once instead of waiting for the mismatch to end.
+func TestMismatchOnDemandDoesNotBlock(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	var hellos atomic.Int64
+	srv := fakelocal.Start(t, sock, versionMismatchRejecter(&hellos))
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	o := &onDemandConn{connector: connector}
+	t.Cleanup(func() {
+		srv.Stop()
+		_ = connector.WaitMismatchEnd(context.Background())
+	})
+
+	if _, err := o.client(context.Background()); err == nil {
+		t.Fatal("the on-demand connection succeeded against a mismatched Broker")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := o.client(ctx)
+	elapsed := time.Since(start)
+
+	var u *localclient.Unavailable
+	if !errors.As(err, &u) || u.Phase != localclient.PhaseVersionMismatch {
+		t.Fatalf("second on-demand call error = %v, want the version mismatch", err)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("second on-demand call waited %s for the mismatch to end, want it at once", elapsed)
+	}
+	if got := hellos.Load(); got != 1 {
+		t.Fatalf("Hello calls while the mismatch is held = %d, want 1", got)
+	}
+}
+
+// blockingAccess fails every connection request with its context's error and
+// records the deadline it was given.
+type blockingAccess struct {
+	deadlineSet atomic.Bool
+	remaining   atomic.Int64
+}
+
+func (a *blockingAccess) Refresh() {}
+
+func (a *blockingAccess) Client(ctx context.Context) (localpb.LocalClient, error) {
+	if d, ok := ctx.Deadline(); ok {
+		a.deadlineSet.Store(true)
+		a.remaining.Store(int64(time.Until(d)))
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (a *blockingAccess) Join(context.Context, string, bool, string) ([]string, error) {
+	return nil, errors.New("unexpected Join")
+}
+
+func (a *blockingAccess) Leave(context.Context, string) ([]string, error) {
+	return nil, errors.New("unexpected Leave")
+}
+
+// TestToolCallBoundsOnDemandConnect checks that every tool that opens the
+// on-demand connection applies its RPC time limit before connecting.
+func TestToolCallBoundsOnDemandConnect(t *testing.T) {
+	cases := []struct {
+		name string
+		call func(*handlers) error
+	}{
+		{"list_brokers", func(h *handlers) error {
+			_, err := h.ListBrokers(context.Background(), NoArgs{})
+			return err
+		}},
+		{"connect_broker", func(h *handlers) error {
+			_, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{})
+			return err
+		}},
+		{"disconnect_broker", func(h *handlers) error {
+			_, err := h.DisconnectBroker(context.Background(), DisconnectBrokerIn{})
+			return err
+		}},
+		{"create_pairing_key", func(h *handlers) error {
+			_, err := h.CreatePairingKey(context.Background(), NoArgs{})
+			return err
+		}},
+		{"get_config", func(h *handlers) error {
+			_, err := h.GetConfig(context.Background(), GetConfigIn{})
+			return err
+		}},
+		{"set_config", func(h *handlers) error {
+			_, err := h.SetConfig(context.Background(), SetConfigIn{})
+			return err
+		}},
+		{"set_broker_online", func(h *handlers) error {
+			_, err := h.SetBrokerOnline(context.Background(), SetBrokerOnlineIn{})
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			access := &blockingAccess{}
+			h := &handlers{
+				st:             &statusStore{},
+				access:         access,
+				log:            runTestLogger(),
+				rpcTimeout:     handlerTimeoutSeam,
+				connectTimeout: handlerTimeoutSeam,
+			}
+			elapsed, err := waitBoundedCall(t, tc.name, func() error { return tc.call(h) })
+			checkBoundedError(t, tc.name, err, elapsed)
+			if !access.deadlineSet.Load() {
+				t.Fatal("the on-demand connection request had no deadline")
+			}
+			if remaining := time.Duration(access.remaining.Load()); remaining > handlerTimeoutSeam {
+				t.Fatalf("the connection deadline was %s away, want at most %s", remaining, handlerTimeoutSeam)
+			}
+		})
 	}
 }
 

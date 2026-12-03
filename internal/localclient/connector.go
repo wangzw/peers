@@ -71,6 +71,10 @@ type ConnectorOptions struct {
 // Connector selects a Broker once and dials only that target afterwards. It
 // holds no backoff: the caller waits between Connect calls.
 type Connector struct {
+	// gate serializes Broker selection, dial and Hello. A caller waiting for it
+	// leaves when its context ends.
+	gate chan struct{}
+
 	mu sync.Mutex
 
 	find         func(context.Context) (Target, error)
@@ -81,8 +85,12 @@ type Connector struct {
 
 	protocolVersion uint32
 	target          *Target
-	mismatchCC      *grpc.ClientConn
-	texts           callerTexts
+	// mismatchCC is the connection kept after a version mismatch and
+	// mismatchUnavailable the error it produced, both until WaitMismatchEnd ends
+	// the wait or a Connect finds the connection no longer READY.
+	mismatchCC          *grpc.ClientConn
+	mismatchUnavailable *Unavailable
+	texts               callerTexts
 }
 
 // NewConnector returns a Connector that selects the Broker with Find.
@@ -97,6 +105,7 @@ func NewConnectorWith(o ConnectorOptions) *Connector {
 		version = localpb.ProtocolVersion
 	}
 	c := &Connector{
+		gate:            make(chan struct{}, 1),
 		find:            Find,
 		probe:           inspectSocket,
 		dial:            Dial,
@@ -125,21 +134,45 @@ func (c *Connector) Target() (Target, bool) {
 
 // Connect returns a connection whose Hello succeeded and was compatible, or an
 // *Unavailable describing why there is none. It returns ctx.Err() when ctx
-// ends. When a connection from a version mismatch is still kept, Connect first
-// waits for it to leave READY.
+// ends. While a connection kept after a version mismatch is still held and
+// READY, Connect returns that error without dialing again; once it has left
+// READY, Connect drops it and dials again.
 func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err := c.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer c.release()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	held := c.mismatchUnavailable
+	if held != nil {
+		// Only WaitMismatchEnd clears a held mismatch, and a Connector that is
+		// not running a Connect loop never calls it. The kept connection left
+		// READY, so the Broker is gone: drop it and dial again.
+		if cc := c.mismatchCC; cc == nil || cc.GetState() != connectivity.Ready {
+			if cc != nil {
+				_ = cc.Close()
+			}
+			c.mismatchCC = nil
+			c.mismatchUnavailable = nil
+			held = nil
+		}
 	}
-	c.waitMismatchEndLocked(ctx)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	c.mu.Unlock()
+	if held != nil {
+		return nil, held
 	}
 
-	if c.target == nil {
+	c.mu.Lock()
+	target := c.target
+	c.mu.Unlock()
+	if target == nil {
 		t, err := c.find(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -147,9 +180,12 @@ func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
 			}
 			return nil, c.selectionUnavailable(err)
 		}
+		c.mu.Lock()
 		c.target = &t
+		c.mu.Unlock()
+		target = &t
 	}
-	t := *c.target
+	t := *target
 
 	cc, client, err := c.dial(t)
 	if err != nil {
@@ -185,13 +221,17 @@ func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
 
 	if !res.Compatible {
 		// The Broker keeps the connection open on a version mismatch, so keep it
-		// and wait for it to leave READY before connecting again.
-		c.mismatchCC = cc
-		return nil, &Unavailable{
+		// until WaitMismatchEnd sees it leave READY.
+		u := &Unavailable{
 			Phase:  PhaseVersionMismatch,
 			Detail: c.texts.versionMismatchDetail(res.BrokerVersion, c.protocolVersion),
 			Remedy: c.texts.loopRemedy(t),
 		}
+		c.mu.Lock()
+		c.mismatchCC = cc
+		c.mismatchUnavailable = u
+		c.mu.Unlock()
+		return nil, u
 	}
 
 	return &Conn{CC: cc, Client: client, Target: t, Hello: res}, nil
@@ -207,33 +247,53 @@ func (c *Connector) helloAfterReady(ctx context.Context, cc *grpc.ClientConn, cl
 	return c.hello(ctx, client, c.protocolVersion)
 }
 
+func (c *Connector) acquire(ctx context.Context) error {
+	select {
+	case c.gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Connector) release() { <-c.gate }
+
 // Lost classifies, by probing the selected target, a connection from Connect
 // that ended without an ErrorDetail from the Broker; it is never nil.
 func (c *Connector) Lost(ctx context.Context) *Unavailable {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.target == nil {
+	target := c.target
+	c.mu.Unlock()
+	if target == nil {
 		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(loopLostText)}
 	}
-	return c.failureStatus(ctx, *c.target, loopLostText)
+	return c.failureStatus(ctx, *target, loopLostText)
 }
 
 // WaitMismatchEnd blocks until the connection kept after a PhaseVersionMismatch
-// leaves READY or ctx ends, then closes it; it returns at once when none is
-// kept.
-func (c *Connector) WaitMismatchEnd(ctx context.Context) {
+// leaves READY or ctx ends, then closes it. It returns nil when none is kept and
+// ctx.Err() when ctx ends. The wait holds no Connector lock, so a Connect made
+// meanwhile returns at once instead of waiting for it.
+func (c *Connector) WaitMismatchEnd(ctx context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.waitMismatchEndLocked(ctx)
-}
-
-func (c *Connector) waitMismatchEndLocked(ctx context.Context) {
-	if c.mismatchCC == nil {
-		return
+	cc := c.mismatchCC
+	c.mu.Unlock()
+	if cc == nil {
+		return nil
 	}
-	c.waitNotReady(ctx, c.mismatchCC)
-	_ = c.mismatchCC.Close()
-	c.mismatchCC = nil
+	c.waitNotReady(ctx, cc)
+
+	c.mu.Lock()
+	held := c.mismatchCC == cc
+	if held {
+		c.mismatchCC = nil
+		c.mismatchUnavailable = nil
+	}
+	c.mu.Unlock()
+	if held {
+		_ = cc.Close()
+	}
+	return ctx.Err()
 }
 
 func (c *Connector) selectionUnavailable(err error) *Unavailable {

@@ -38,7 +38,7 @@ func closeMismatch(t *testing.T, c *Connector) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	c.WaitMismatchEnd(ctx)
+	_ = c.WaitMismatchEnd(ctx)
 }
 
 func wantUnavailable(t *testing.T, err error, phase Phase, detail, remedy string) {
@@ -340,7 +340,7 @@ func TestConnectorMismatchDoesNotSwitch(t *testing.T) {
 	userSrv.Stop()
 	ctx, cancel := context.WithTimeout(context.Background(), connectorWaitLimit)
 	defer cancel()
-	c.WaitMismatchEnd(ctx)
+	_ = c.WaitMismatchEnd(ctx)
 	fakelocal.Start(t, userPath, fakelocal.Handlers{})
 
 	conn, err := c.Connect(context.Background())
@@ -359,9 +359,11 @@ func TestConnectorMismatchDoesNotSwitch(t *testing.T) {
 	}
 }
 
-// TestConnectorConnectWaitsForMismatchEnd checks that Connect does not dial
-// again while the kept mismatched connection is still READY.
-func TestConnectorConnectWaitsForMismatchEnd(t *testing.T) {
+// TestConnectorDropsHeldMismatchAfterBrokerRestart checks that a Connect made
+// after the held mismatched connection left READY drops it and dials again
+// instead of reporting the mismatch until WaitMismatchEnd runs, which a
+// Connector without a Connect loop never calls.
+func TestConnectorDropsHeldMismatchAfterBrokerRestart(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, path, fakelocal.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
@@ -369,8 +371,94 @@ func TestConnectorConnectWaitsForMismatchEnd(t *testing.T) {
 		},
 	})
 	c := connectorAt(path, KindUser)
-	t.Cleanup(func() { closeMismatch(t, c) })
+	if _, err := c.Connect(context.Background()); err == nil {
+		t.Fatal("Connect succeeded against a mismatched Broker")
+	}
 
+	c.mu.Lock()
+	held := c.mismatchCC
+	c.mu.Unlock()
+	if held == nil {
+		t.Fatal("Connect kept no mismatched connection")
+	}
+
+	srv.Stop()
+	fakelocal.Start(t, path, fakelocal.Handlers{})
+
+	deadline := time.Now().Add(connectorWaitLimit)
+	for held.GetState() == connectivity.Ready {
+		if time.Now().After(deadline) {
+			t.Fatal("the held connection stayed READY after the Broker restarted")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), connectorWaitLimit)
+	defer cancel()
+	conn, err := c.Connect(ctx)
+	if err != nil {
+		t.Fatalf("Connect after the Broker restarted with a compatible version = %v, want a connection", err)
+	}
+	defer closeConn(t, conn)
+}
+
+// TestConnectorConnectReturnsHeldMismatchAtOnce checks that a Connect made
+// while a mismatched connection is held returns the version-mismatch error at
+// once instead of waiting for the connection to leave READY.
+func TestConnectorConnectReturnsHeldMismatchAtOnce(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+		},
+	})
+	c := connectorAt(path, KindUser)
+	t.Cleanup(func() {
+		srv.Stop()
+		closeMismatch(t, c)
+	})
+
+	if _, err := c.Connect(context.Background()); err == nil {
+		t.Fatal("Connect succeeded against a mismatched Broker")
+	}
+
+	var waited atomic.Int32
+	orig := c.waitNotReady
+	c.waitNotReady = func(context.Context, *grpc.ClientConn) { waited.Add(1) }
+	defer func() { c.waitNotReady = orig }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), connectorWaitLimit)
+	defer cancel()
+	start := time.Now()
+	_, err := c.Connect(ctx)
+	elapsed := time.Since(start)
+
+	var u *Unavailable
+	if !errors.As(err, &u) || u.Phase != PhaseVersionMismatch {
+		t.Fatalf("second Connect error = %v, want the version mismatch", err)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("second Connect returned after %s, want it at once", elapsed)
+	}
+	if got := waited.Load(); got != 0 {
+		t.Fatalf("Connect waited for the mismatch to end %d times, want 0", got)
+	}
+	if got := connectorCountCalls(srv, "Hello"); got != 1 {
+		t.Fatalf("Hello calls while the mismatch is held = %d, want 1", got)
+	}
+}
+
+// TestConnectorConnectReturnsHeldMismatchWhileWaitMismatchEndWaits checks that
+// a Connect made while WaitMismatchEnd is waiting for the connection to leave
+// READY returns the held mismatch at once instead of waiting behind that wait.
+func TestConnectorConnectReturnsHeldMismatchWhileWaitMismatchEndWaits(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+		},
+	})
+	c := connectorAt(path, KindUser)
 	if _, err := c.Connect(context.Background()); err == nil {
 		t.Fatal("Connect succeeded against a mismatched Broker")
 	}
@@ -382,31 +470,124 @@ func TestConnectorConnectWaitsForMismatchEnd(t *testing.T) {
 		once.Do(func() { close(entered) })
 		<-release
 	}
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
 
-	done := make(chan error, 1)
+	waitDone := make(chan struct{})
 	go func() {
-		_, err := c.Connect(context.Background())
-		done <- err
+		_ = c.WaitMismatchEnd(context.Background())
+		close(waitDone)
 	}()
 	select {
 	case <-entered:
 	case <-time.After(connectorWaitLimit):
-		t.Fatal("the second Connect never waited for the mismatched connection")
+		t.Fatal("WaitMismatchEnd never entered its wait")
 	}
-	if got := connectorCountCalls(srv, "Hello"); got != 1 {
-		t.Fatalf("Hello calls while the mismatch is kept = %d, want 1", got)
-	}
-	close(release)
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("the second Connect succeeded, want another mismatch")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	connectFinished := make(chan struct{})
+	connectErr := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := c.Connect(ctx)
+		connectErr <- err
+		close(connectFinished)
+	}()
+	t.Cleanup(func() {
+		unblock()
+		select {
+		case <-waitDone:
+		case <-time.After(eventTimeout):
 		}
-	case <-time.After(connectorWaitLimit):
-		t.Fatal("the second Connect did not return after the wait ended")
+		select {
+		case <-connectFinished:
+		case <-time.After(eventTimeout):
+		}
+		srv.Stop()
+	})
+
+	select {
+	case <-connectFinished:
+		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+			t.Fatalf("Connect returned after %s, want within 100ms", elapsed)
+		}
+		var u *Unavailable
+		if err := <-connectErr; !errors.As(err, &u) || u.Phase != PhaseVersionMismatch {
+			t.Fatalf("Connect during the mismatch wait = %v, want the version mismatch", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Connect blocked on the held mismatched connection")
 	}
-	if got := connectorCountCalls(srv, "Hello"); got != 2 {
-		t.Fatalf("Hello calls after the wait = %d, want 2", got)
+}
+
+// TestConnectorConnectEndsWithContextWhileGateHeld checks that a Connect made
+// while another Connect is blocked in Hello returns ctx.Err() within 100ms
+// instead of waiting for the gate.
+func TestConnectorConnectEndsWithContextWhileGateHeld(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := connectorAt(path, KindUser)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	c.hello = func(context.Context, localpb.LocalClient, uint32) (HelloResult, error) {
+		enteredOnce.Do(func() { close(entered) })
+		<-release
+		return HelloResult{Compatible: true, BrokerVersion: localpb.ProtocolVersion}, nil
+	}
+	t.Cleanup(unblock)
+
+	type result struct {
+		conn *Conn
+		err  error
+	}
+	first := make(chan result, 1)
+	go func() {
+		conn, err := c.Connect(context.Background())
+		first <- result{conn, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(connectorWaitLimit):
+		t.Fatal("the first Connect never entered Hello")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	second := make(chan result, 1)
+	go func() {
+		conn, err := c.Connect(ctx)
+		second <- result{conn, err}
+	}()
+	select {
+	case res := <-second:
+		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+			t.Fatalf("the second Connect returned after %s, want within 100ms", elapsed)
+		}
+		if !errors.Is(res.err, context.DeadlineExceeded) {
+			t.Fatalf("the second Connect error = %v, want context.DeadlineExceeded", res.err)
+		}
+		if res.conn != nil {
+			closeConn(t, res.conn)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second Connect waited for the gate although its context ended")
+	}
+
+	unblock()
+	select {
+	case res := <-first:
+		if res.err != nil {
+			t.Fatalf("the first Connect: %v", res.err)
+		}
+		closeConn(t, res.conn)
+	case <-time.After(connectorWaitLimit):
+		t.Fatal("the first Connect did not return after Hello was released")
 	}
 }
 
@@ -417,7 +598,7 @@ func TestConnectorWaitMismatchEnd(t *testing.T) {
 		c := NewConnector()
 		done := make(chan struct{})
 		go func() {
-			c.WaitMismatchEnd(context.Background())
+			_ = c.WaitMismatchEnd(context.Background())
 			close(done)
 		}()
 		select {
@@ -443,14 +624,18 @@ func TestConnectorWaitMismatchEnd(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		done := make(chan struct{})
+		var waitErr error
 		go func() {
-			c.WaitMismatchEnd(ctx)
+			waitErr = c.WaitMismatchEnd(ctx)
 			close(done)
 		}()
 		select {
 		case <-done:
 		case <-time.After(connectorWaitLimit):
 			t.Fatal("WaitMismatchEnd ignored its ending context")
+		}
+		if !errors.Is(waitErr, context.Canceled) {
+			t.Fatalf("WaitMismatchEnd error = %v, want context.Canceled", waitErr)
 		}
 
 		if _, err := c.Connect(context.Background()); err == nil {
@@ -904,9 +1089,10 @@ func TestConnectorMismatchErrorText(t *testing.T) {
 	}
 }
 
-// TestConnectorConnectDoesNotPollWithoutANewCall checks that a kept mismatch
-// connection is not polled by the Connector on its own.
-func TestConnectorConnectDoesNotPollWithoutANewCall(t *testing.T) {
+// TestConnectorConnectKeepsTheHeldMismatch checks that a Connect made while a
+// mismatched connection is held returns the stored mismatch error and does not
+// poll the Broker.
+func TestConnectorConnectKeepsTheHeldMismatch(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, path, fakelocal.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
@@ -914,6 +1100,10 @@ func TestConnectorConnectDoesNotPollWithoutANewCall(t *testing.T) {
 		},
 	})
 	c := connectorAt(path, KindUser)
+	t.Cleanup(func() {
+		srv.Stop()
+		closeMismatch(t, c)
+	})
 	if _, err := c.Connect(context.Background()); err == nil {
 		t.Fatal("Connect succeeded against a mismatched Broker")
 	}
@@ -923,8 +1113,15 @@ func TestConnectorConnectDoesNotPollWithoutANewCall(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	if _, err := c.Connect(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Connect during the mismatch = %v, want the context deadline", err)
+	start := time.Now()
+	_, err := c.Connect(ctx)
+
+	var u *Unavailable
+	if !errors.As(err, &u) || u.Phase != PhaseVersionMismatch {
+		t.Fatalf("Connect during the mismatch = %v, want the version mismatch", err)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("Connect during the mismatch returned after %s, want at once", elapsed)
 	}
 	if got := connectorCountCalls(srv, "Hello"); got != 1 {
 		t.Fatalf("Hello calls while the mismatch was kept = %d, want 1", got)

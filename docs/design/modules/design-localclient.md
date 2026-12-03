@@ -116,8 +116,9 @@ func (u *Unavailable) Error() string
 func (c *Connector) Lost(ctx context.Context) *Unavailable
 
 // WaitMismatchEnd blocks until the connection kept after a PhaseVersionMismatch
-// leaves READY or ctx ends, then closes it; it returns at once when none is kept.
-func (c *Connector) WaitMismatchEnd(ctx context.Context)
+// leaves READY or ctx ends, then closes it; it returns nil at once when none is
+// kept, and ctx's error when ctx ends first.
+func (c *Connector) WaitMismatchEnd(ctx context.Context) error
 
 // UserSocketPath returns the calling account's user Broker socket; for root it
 // is the system socket.
@@ -204,7 +205,7 @@ When a socket is missing or refuses the connection, the text never states that a
 
 ## Concurrency and Transaction Boundaries
 
-`Find`, `Dial` and `Hello` hold no shared state and may run concurrently. A `Connector` serializes its `Connect`, `Lost` and `WaitMismatchEnd` calls; the selected target is fixed after the first successful selection and is never changed by a later call.
+`Find`, `Dial` and `Hello` hold no shared state and may run concurrently. A `Connector` serializes its `Connect` calls; the selected target is fixed after the first successful selection and is never changed by a later call.
 
 ## Implementation Status
 

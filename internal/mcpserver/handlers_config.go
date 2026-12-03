@@ -13,12 +13,12 @@ import (
 // GetConfig forwards get_config to the Broker and renders every value as text;
 // it needs read permission but no agent identity.
 func (h *handlers) GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut, error) {
+	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
+	defer cancel()
 	st, err := h.preflight(ctx, "get_config", callGeneric, false)
 	if err != nil {
 		return GetConfigOut{}, err
 	}
-	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
-	defer cancel()
 	resp, err := st.Client.GetConfig(ctx, &localpb.GetConfigRequest{Key: in.Key})
 	if err != nil {
 		return GetConfigOut{}, rpcError("get_config", callGeneric, permRead, err)
@@ -33,12 +33,12 @@ func (h *handlers) GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut,
 // SetConfig forwards set_config to the Broker; Value is the raw text the model
 // gave, which the Broker parses according to the key's type.
 func (h *handlers) SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut, error) {
+	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
+	defer cancel()
 	st, err := h.preflight(ctx, "set_config", callGeneric, false)
 	if err != nil {
 		return SetConfigOut{}, err
 	}
-	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
-	defer cancel()
 	resp, err := st.Client.SetConfig(ctx, &localpb.SetConfigRequest{
 		Key:     in.Key,
 		Value:   in.Value,
@@ -58,6 +58,8 @@ func (h *handlers) SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut,
 // broker.offline; Changed compares the values the Broker reports before and
 // after the write.
 func (h *handlers) SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (SetBrokerOnlineOut, error) {
+	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
+	defer cancel()
 	st, err := h.preflight(ctx, "set_broker_online", callGeneric, false)
 	if err != nil {
 		return SetBrokerOnlineOut{}, err
@@ -66,8 +68,6 @@ func (h *handlers) SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (S
 	if in.Online {
 		value = "false"
 	}
-	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
-	defer cancel()
 	resp, err := st.Client.SetConfig(ctx, &localpb.SetConfigRequest{
 		Key:     "broker.offline",
 		Value:   value,

@@ -542,9 +542,8 @@ func (c *registrationController) Client(ctx context.Context) (localpb.LocalClien
 			return local, nil
 		}
 	}
-	// While the adapter waits for a mismatched connection to end, the Connector
-	// holds its lock and a further Connect would block until the process stops.
-	// Report the mismatch instead of dialing.
+	// While the adapter waits for a mismatched connection to end, report the
+	// mismatch from the recorded state instead of opening a connection.
 	if st := c.st.Get(); st.Phase == PhaseVersionMismatch {
 		return nil, &localclient.Unavailable{
 			Phase:  localclient.PhaseVersionMismatch,
@@ -620,34 +619,67 @@ func (h *registrationHandler) setRegistration(reg *adapter.Registration) {
 type onDemandConn struct {
 	connector *localclient.Connector
 
-	mu       sync.Mutex
-	conn     *localclient.Conn
-	inflight int
-	closing  bool
-	shutdown bool
+	mu         sync.Mutex
+	conn       *localclient.Conn
+	connecting chan struct{} // closed when the dialing caller finishes
+	inflight   int
+	closing    bool
+	shutdown   bool
 }
 
 // errOnDemandClosed reports a request that outlived the connection it was
 // given: the connection was released after the borrow and before the call.
 var errOnDemandClosed = status.Error(codes.Unavailable, "the on-demand Broker connection was closed")
 
-// client returns the connection. A call takes its borrow in begin, so a
-// connection borrowed and never called does not keep release from closing it.
+// client returns the connection, dialing it outside the lock. A caller that
+// finds another caller dialing waits on that dial or on its own context, so a
+// Connect still waiting for Hello cannot hold a later caller past its deadline.
+// A call takes its borrow in begin, so a connection borrowed and never called
+// does not keep release from closing it.
 func (o *onDemandConn) client(ctx context.Context) (localpb.LocalClient, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.shutdown {
-		return nil, errors.New("the MCP server is stopping")
-	}
-	if o.conn == nil {
+	for {
+		o.mu.Lock()
+		if o.shutdown {
+			o.mu.Unlock()
+			return nil, errors.New("the MCP server is stopping")
+		}
+		if o.conn != nil {
+			conn := o.conn
+			o.closing = false
+			o.mu.Unlock()
+			return &onDemandClient{LocalClient: conn.Client, o: o, conn: conn}, nil
+		}
+		if dialing := o.connecting; dialing != nil {
+			o.mu.Unlock()
+			select {
+			case <-dialing:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		o.connecting = done
+		o.mu.Unlock()
+
 		conn, err := o.connector.Connect(ctx)
+
+		o.mu.Lock()
+		o.connecting = nil
+		close(done)
 		if err != nil {
+			o.mu.Unlock()
 			return nil, err
 		}
+		if o.shutdown {
+			o.mu.Unlock()
+			_ = conn.CC.Close()
+			return nil, errors.New("the MCP server is stopping")
+		}
 		o.conn = conn
-		o.closing = false
+		o.mu.Unlock()
+		return &onDemandClient{LocalClient: conn.Client, o: o, conn: conn}, nil
 	}
-	return &onDemandClient{LocalClient: o.conn.Client, o: o, conn: o.conn}, nil
 }
 
 // release closes the on-demand connection but allows opening it again later.

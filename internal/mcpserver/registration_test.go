@@ -1101,6 +1101,65 @@ func TestOnDemandBorrowWithoutCallCloses(t *testing.T) {
 	}
 }
 
+// TestOnDemandConnectHonorsALaterCallersDeadline checks that a Connect waiting
+// for Hello does not make a later caller wait past its own deadline.
+func TestOnDemandConnectHonorsALaterCallersDeadline(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	fakelocal.Start(t, sock, fakelocal.Handlers{
+		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			close(entered)
+			select {
+			case <-release:
+				return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	o := &onDemandConn{connector: connector}
+	t.Cleanup(unblock)
+	t.Cleanup(o.close)
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := o.client(context.Background())
+		first <- err
+	}()
+	<-entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	second := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := o.client(ctx)
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		if err != context.DeadlineExceeded {
+			t.Fatalf("the second call returned %v, want its context's deadline", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second call did not return on its own deadline")
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("the second call took %s, want at most 100ms", elapsed)
+	}
+
+	unblock()
+	if err := <-first; err != nil {
+		t.Fatalf("the first call failed after Hello answered: %v", err)
+	}
+}
+
 func TestRegistrationTransportEndClosesStream(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
