@@ -19,6 +19,7 @@ Broker 把配置、身份、对端表、名录和审计日志放在固定位置�
 | `~/.peers/audit.log` | 审计日志，权限 `0600`。 |
 | `/tmp/peers-<uid>/broker.sock` | 本机 socket，权限 `0600`。 |
 | `/tmp/peers-<uid>/broker.lock` | 账户锁，保证每个账户至多一个 Broker。 |
+| `/tmp/peers-<uid>/update.lock` | 更新锁，`peers update` 更新本账户的用户级时持有。 |
 
 `<uid>` 是账户的数字 ID。运行时目录权限为 `0700`。身份文件在 Broker 第一次启动时创建；`peers.json` 和 `directory.json` 在第一次有内容需要保存时出现。以 root 运行的 Broker 就是系统级 Broker，所以它用 Linux 上的 `/run/peers`、macOS 上的 `/var/run/peers`。不经 `service install` 直接运行 Broker 时不会生成配置文件；文件不存在时，全部键都取默认值。
 
@@ -41,6 +42,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `/run/peers/broker.sock` | 本机 socket，Linux。 |
 | `/var/run/peers/broker.sock` | 本机 socket，macOS。 |
 | `/run/peers/broker.lock` 或 `/var/run/peers/broker.lock` | 账户锁，与 socket 在同一目录。 |
+| `/run/peers/update.lock` 或 `/var/run/peers/update.lock` | 更新锁，`peers update` 更新系统级时持有。 |
 
 运行时目录权限为 `0755`。socket 的属组与权限取自 `broker.local_socket_group` 和 `broker.local_socket_mode`；权限默认为 `0666`，本机任何账户都能连接，随后由配置文件的权限决定各账户能做什么。
 
@@ -56,6 +58,13 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | macOS | 系统级 | `/Library/LaunchDaemons/io.github.wangzw.peers.plist` |
 
 每个定义都以 `service run --allow-degraded` 启动二进制。级别由服务管理器运行它时的账户决定，所以定义里不带级别选项。
+
+## 更新相关文件
+
+更新一个级别时，命令在运行期间保留两个文件。
+
+- 该级别运行时目录里的 `update.lock` 是更新锁，保证同一级别一次只跑一个更新。`peers update` 以权限 `0600` 创建它，命令退出时由内核释放，所以被杀掉的命令不会留下失效的锁。上面两级的文件表都列出了这个锁。
+- 二进制旁的 `.peers-rollback-<random>` 是指向被替换二进制的硬链接，从下载之前一直保留到更新结束。它不占额外副本。更新成功时删除它；更新失败时用它把二进制改回旧文件。被 `SIGKILL` 杀掉的命令可能把它留在二进制旁；下一次该级别运行 `peers update` 时会报告它，并原样保留。
 
 ## 补全与 man 页
 

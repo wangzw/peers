@@ -2,10 +2,10 @@
 title: 更新
 linkTitle: 更新
 weight: 8
-description: "peers 自动检查 GitHub 上的新版本，由你在终端安装更新；正在运行的 Broker 要重启之后才会用上新版本。"
+description: "peers 自动检查 GitHub 上的新版本，由你在终端安装；命令按新格式重写一个级别的服务定义，重启正在运行的服务，后面的步骤失败时整体回滚。"
 ---
 
-peers 会检查自己有没有新版本，由你在终端安装。检查是自动的；`peers update` 默认先请你确认，除非加 `--yes`，并且由命令自己的进程替换二进制。
+peers 会检查自己有没有新版本，由你在终端安装。检查是自动的；`peers update` 默认先请你确认，除非加 `--yes`；整个更新由命令在自己的进程里完成，作用于执行命令的账户所属的级别。
 
 ## 检查新版本
 
@@ -23,7 +23,7 @@ Update: <latest> available (current <installed>); run peers update
 peers <latest> is available (this Broker runs <installed>). To update, the user runs `peers update` in a terminal.
 ```
 
-系统级 Broker 的提示里写的是 `sudo peers update`。提示只给出命令，不给出任何工具。
+系统级 Broker 的提示改为给出 `sudo peers update`。提示只给命令，不提任何工具。
 
 同一个版本在一个会话中只提示一次；会话开着期间出了新版本，之后的工具调用会再提示一次。MCP 服务在第一次工具调用时向 Broker 查询更新状态，此后最多每 10 分钟查询一次。不是正式发布版本的构建，例如不带 `-ldflags` 从源码构建的二进制，不检查，也不会出现这两行。
 
@@ -39,24 +39,34 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 peers update
 ```
 
-命令先拒绝不是正式发布版本的二进制。随后，调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行。之后才在改动任何东西之前询问。回答 `y` 或 `yes` 才会继续；其他回答会取消更新，二进制保持原样。确认之后，命令才查询最新发布版本并替换二进制。
+命令作用于执行它的账户所属的级别：root 更新系统级，其他账户更新自己的用户级。更新系统级安装时运行 `sudo peers update`。
 
-加 `--yes` 可以跳过询问。标准输入不是终端时，例如在脚本或计划任务里，命令要求带 `--yes`，否则拒绝执行，并给出 `standard input is not a terminal; pass --yes to proceed without asking`。已经是最新版本时，命令打印 `peers {{< release >}} is up to date`，直接退出，不做任何改动。
+整个更新由命令在自己的进程里完成。它先在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；已安装的某个定义启动的是另一个二进制；目标目录不接受新建文件；该级别的更新锁被占用。然后它查询最新的正式发布版本，在改动任何东西之前询问；回答 `y` 或 `yes` 才会继续，其他回答会取消更新，什么都不改。已经是最新版本时，命令输出 `peers {{< release >}} is up to date`，直接退出，不做任何改动。
+
+你确认之后，命令在旧二进制旁保存一个硬链接，并保存该级别每个已安装定义的字节与权限模式。它下载适用于本平台与架构的发布包，与 `checksums.txt` 比对，再运行新二进制确认它报出的版本符合预期。然后它替换二进制，并运行新二进制里隐藏的 post-update 步骤，由这一步把该级别的每个已安装定义按新格式重写。systemd 的 drop-in 与 macOS plist 里的 `EnvironmentVariables` 都保留。已停止服务的定义也会重写，服务仍然停止：下次启动它时才运行新版本。Linux 上，命令随后检查服务管理器已加载重写后的定义。最后它重启开始时正在运行的每个服务，并最多等 60 秒，让每个服务报出新版本。确认的提问写到标准错误。
+
+输出如下：
+
+```text
+peers <current> is installed at the <level> level; <latest> is available.
+Release: <release page URL>
+Update? [y/N] y
+Installed peers <latest> at <binary path>.
+Restarted the <level>-level Broker service; it runs peers <latest>.
+Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.
+```
+
+加 `--yes` 可以跳过询问。标准输入不是终端时，例如在脚本或计划任务里，命令要求带 `--yes`，否则失败，并给出 `standard input is not a terminal; pass --yes to proceed without asking`。命令输出的版本都不带前导 `v`。
+
+每个已安装的服务占一行，说明是重启到了新版本，还是保持停止。该级别没有安装任何服务时，提问之后只有二进制那一行。Broker 服务被重启时才有会话提示行。你手动在服务管理器之外启动的 Broker 不算服务：命令不会重启它，会再加一行 `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.`
+
+`peers update` 只更新一个级别，不会停止、重启或重写另一级的服务，即使那个服务启动的是同一个二进制；这样的服务会一直运行旧代码，直到下次重启。命令在该级别的运行时目录里持有一把排他锁，所以同一级别一次只跑一个更新：第二个会失败，并给出 `another peers update of the <level> level is running`，什么都不改。
 
 命令的完整说明见[命令行]({{< relref "/docs/reference/cli" >}})。
 
 ### 更新用户级安装
 
-以拥有该安装的账户运行 `peers update`。你确认之后，如果查到更新的发布版本，命令打印已安装版本、可用版本与发布页面，下载适用于本平台与架构的发布包，并与 `checksums.txt` 比对。它运行新二进制核对报出的版本是否符合预期，然后在保留原有权限模式与属主的前提下替换二进制。它输出：
-
-```text
-peers <installed> is installed. Update to the latest release? [y/N] y
-peers <installed> is installed; version <latest> is available.
-Release: https://github.com/wangzw/peers/releases/tag/v<latest>
-The new binary takes effect the next time the Broker starts.
-```
-
-命令不启动也不重启任何服务，因为服务可能是有意停掉的。正在运行的 Broker 会一直用旧版本，直到重启；没有在运行的 Broker 在下次启动时用上新版本。
+以拥有该安装的账户运行 `peers update`。正在运行的用户级 Broker 服务会重启到新版本；已停止的服务保持停止，下次启动时才运行新版本。更新不会改动系统级的任何服务。
 
 ### 更新系统级安装
 
@@ -66,19 +76,27 @@ The new binary takes effect the next time the Broker starts.
 sudo peers update
 ```
 
-调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行，并给出 `the system-level installation is updated as root; run sudo peers update`；这一步在提问之前、在任何下载之前。二进制是另一个文件的账户，或主机上没有系统级服务定义时，不受这条规则拒绝。
-
-命令做的工作与用户级安装相同，不启动也不重启任何服务。新二进制在系统级 Broker 下次重启时生效。
+执行者不是 root，而二进制正是系统级服务定义启动的文件时，命令会拒绝，给出 `the system-level installation is updated as root; run sudo peers update`，这发生在提问之前、任何下载之前。正在运行的系统级 Broker 服务会重启到新版本；已停止的服务保持停止。更新不会改动用户级的任何服务，即使那个服务启动的是同一个二进制。
 
 下载使用运行 `peers update` 的进程的代理环境变量。
 
-### 没有正在运行的 Broker
+### 没有 Broker 服务时
 
-每次更新都由命令自己执行，不需要正在运行的 Broker。命令检查二进制所在目录是否可写，不可写时在任何下载之前停下，并提示系统级安装改用 `sudo peers update`。
+该级别没有安装 Broker 服务时，命令只替换二进制，不启动任何东西。提问之后只有二进制那一行；手动启动的 Broker 一直运行旧版本，直到你重启它。
+
+## 回滚与中断
+
+替换二进制之后的任何一步失败，命令都会恢复旧二进制与保存的定义，重启这次更新重启过的服务，并最多等 60 秒让它们报出旧版本。随后它输出原因与 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，以退出码 1 结束。该级别回到更新前的版本。
+
+回滚步骤本身失败时，命令不重试。它输出 `Rollback failed: <reason>` 以及实际状态：磁盘上二进制的版本；每个恢复不了的定义及其路径；原来在运行的服务现在是否在运行。命令以退出码 1 结束，不输出成功字样；再次更新之前，先用 `peers --version` 与 `peers service status` 核对。
+
+替换二进制之前，`SIGINT`、`SIGTERM` 与 `SIGHUP` 会取消更新，什么都不改。替换之后，其中第一个信号会触发回滚；其后的信号，包括回滚期间的信号，一律忽略。`SIGKILL` 可能让更新停在半途；备份链接留在二进制旁边，下一次该级别运行 `peers update` 时会报告它，并原样保留。
+
+更新运行期间，命令在二进制旁保留一个名为 `.peers-rollback-<random>` 的硬链接。更新成功时删除它；更新失败时用它把二进制改回旧文件。被 `SIGKILL` 杀掉的命令可能把它留下；下一次该级别运行 `peers update` 时会报告它，并原样保留。这个链接是旧二进制的另一个名字，不是副本，所以占着磁盘空间，直到被删除。确认安装运行的是你期望的版本后，可以手动删掉它。[文件与路径]({{< relref "/docs/reference/files" >}}#更新相关文件)列出这个链接和更新锁。
 
 ## 重连已打开的会话
 
-替换二进制不会改变任何正在运行的进程。正在运行的 Broker 会一直用旧版本，直到重启；连到它的会话也一直运行旧的 MCP 服务，直到 Broker 重启、每个会话用 `/mcp` 重连或重开。没有在运行的 Broker 在下次启动、会话连上它之后就会用上新版本。
+更新会重启原来在运行的服务，所以正在运行的 Broker 会重启到新版本，连接自动恢复。已经打开的会话仍在运行旧的 MCP 服务，每个会话都要用 `/mcp` 重连或重开，才会用上新版本。已停止的服务不会被启动；你启动它、会话连上之后，才会用上新版本。
 
 更新也可能改变链路协议版本。已配对的 Broker 只有使用同一个版本才能建立链路，所以遇到这种更新时，与本机配对的主机也要更新到同一版本，链路才会恢复；配对关系保留，对方更新后拨号方会自动重新建立链路。
 
@@ -86,9 +104,9 @@ sudo peers update
 
 | 安装方式 | 命令 | 处理方式 |
 |---|---|---|
-| 用户级：未安装系统级服务，由以下任一方式安装：对 `Install for every account on this host? [y/N]` 回答 n 或直接回车、以非 root 账户在没有终端时运行、带 `--user`，或手工把二进制放进 `~/.local/bin` | `peers update` | 命令替换二进制，下次启动时生效。 |
-| 系统级：带 `--system` 或对级别询问回答 y 的安装命令，或以 root 运行，或手工 `sudo install` 到 `/usr/local/bin` | `sudo peers update` | 命令以 root 替换二进制，下次重启时生效。 |
-| 没有正在运行的 Broker | 用户级用 `peers update`，系统级用 `sudo peers update` | 命令替换二进制，不启动也不重启任何服务。 |
+| 用户级：未安装系统级服务，由以下任一方式安装：对 `Install for every account on this host? [y/N]` 回答 n 或直接回车、以非 root 账户在没有终端时运行、带 `--user`，或手工把二进制放进 `~/.local/bin` | `peers update` | 正在运行的用户级 Broker 服务重启到新版本；已停止的服务保持停止，下次启动时才运行新版本。 |
+| 系统级：带 `--system` 或对级别询问回答 y 的安装命令，或以 root 运行，或手工 `sudo install` 到 `/usr/local/bin` | `sudo peers update` | 正在运行的系统级 Broker 服务重启到新版本；已停止的服务保持停止，下次启动时才运行新版本。 |
+| 没有 Broker 服务 | 用户级安装用 `peers update`，系统级安装用 `sudo peers update` | 命令替换二进制，不启动也不重启任何东西。 |
 
 用 `-ldflags` 以发布版本号从源码构建的二进制，按它所属安装方式对应的一行处理。不带 `-ldflags` 从源码构建的二进制报出的版本是 `dev`；它不是正式发布版本，命令会拒绝执行，并给出 `version "dev" is not a release build; only release builds can update themselves`。要就地更新，请安装正式发布版本。
 

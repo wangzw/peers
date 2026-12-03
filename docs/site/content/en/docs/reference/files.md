@@ -19,10 +19,11 @@ The Broker keeps its configuration, identity, peer table, directory and audit lo
 | `~/.peers/audit.log` | Audit log, mode `0600`. |
 | `/tmp/peers-<uid>/broker.sock` | Local socket, mode `0600`. |
 | `/tmp/peers-<uid>/broker.lock` | Account lock that allows one Broker per account. |
+| `/tmp/peers-<uid>/update.lock` | The update lock, held while `peers update` updates this account's user level. |
 
 `<uid>` is the numeric account ID. The runtime directory is mode `0700`. The identity files are created at the Broker's first start; `peers.json` and `directory.json` appear when the Broker first has something to store. A Broker run as root is the system Broker, so it uses `/run/peers` on Linux or `/var/run/peers` on macOS. Running the Broker directly without `service install` does not generate the configuration file; when the file does not exist, every key takes its default value.
 
-The runtime directory is normally `/tmp/peers-<uid>`. When another account has taken that path (it is a symbolic link, it is not a directory or it is a directory owned by another account), the Broker uses a fallback directory: `/run/user/<uid>/peers/` on Linux, or `peers/` under the per-user temporary directory that `getconf DARWIN_USER_TEMP_DIR` reports on macOS. The socket and the lock file keep their names inside it. The Broker, sessions and the terminal commands look in both places. The fallback's parent directory must belong to the account, be a directory rather than a symbolic link and give no access to group or others; when neither location is usable, the Broker refuses to start and names the occupant. The runtime directory for root does not change.
+The runtime directory is normally `/tmp/peers-<uid>`. When another account has taken that path (it is a symbolic link, it is not a directory or it is a directory owned by another account), the Broker uses a fallback directory: `/run/user/<uid>/peers/` on Linux, or `peers/` under the per-user temporary directory that `getconf DARWIN_USER_TEMP_DIR` reports on macOS. The socket and the lock files keep their names inside it. The Broker, sessions and the terminal commands look in both places. The fallback's parent directory must belong to the account, be a directory rather than a symbolic link and give no access to group or others; when neither location is usable, the Broker refuses to start and names the occupant. The runtime directory for root does not change.
 
 Every minute, the Broker sets the account lock, the runtime directory and the local socket to the same timestamp, without following symbolic links, so a `/tmp` cleanup rule that deletes old files does not remove them.
 
@@ -41,6 +42,7 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/run/peers/broker.sock` | Local socket, on Linux. |
 | `/var/run/peers/broker.sock` | Local socket, on macOS. |
 | `/run/peers/broker.lock` or `/var/run/peers/broker.lock` | Account lock, in the same directory as the socket. |
+| `/run/peers/update.lock` or `/var/run/peers/update.lock` | The update lock, held while `peers update` updates the system level. |
 
 The runtime directory is mode `0755`. The socket's group and mode come from `broker.local_socket_group` and `broker.local_socket_mode`; the mode defaults to `0666`, which lets every local account connect, and the file permission on the configuration then decides what each account may do.
 
@@ -56,6 +58,13 @@ The runtime directory is mode `0755`. The socket's group and mode come from `bro
 | macOS | system | `/Library/LaunchDaemons/io.github.wangzw.peers.plist` |
 
 Every definition starts the binary with `service run --allow-degraded`. The level comes from the account the service manager runs it as, so the definition carries no level option.
+
+## Update files
+
+An update of a level keeps two files while it runs.
+
+- `update.lock` in the level's runtime directory is the lock that allows one update of the level at a time. `peers update` creates it with mode `0600` and the kernel releases it when the command exits, so a killed command leaves no stale lock. The lock is listed with the other files of each level above.
+- `.peers-rollback-<random>` beside the binary is a hard link to the binary being replaced, kept from before the download until the update finishes. It costs no copy. A successful update removes it, and a failed one renames it back over the binary. A command killed with `SIGKILL` can leave it beside the binary; the next `peers update` of the level reports it and leaves it in place.
 
 ## Shell completions and man pages
 

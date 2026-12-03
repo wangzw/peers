@@ -2,10 +2,10 @@
 title: Update
 linkTitle: Update
 weight: 8
-description: "peers checks GitHub for new releases automatically, and you install an update from a terminal; a running Broker keeps the old version until it restarts."
+description: "peers checks GitHub for new releases automatically, and you install one from a terminal; the command rewrites the service definitions of one level, restarts the services that were running and rolls everything back when a later step fails."
 ---
 
-`peers` checks for newer releases of itself, and you install them from a terminal. The check is automatic; `peers update` asks for confirmation unless you pass `--yes`, and the command replaces the binary in its own process.
+`peers` checks for newer releases of itself, and you install them from a terminal. The check is automatic; `peers update` asks for confirmation unless you pass `--yes`, and the command performs the whole update of the caller's level in its own process.
 
 ## Check for new releases
 
@@ -39,24 +39,34 @@ Run the command in a terminal:
 peers update
 ```
 
-It first refuses a binary that is not a release build. It then refuses a caller other than root whose binary is the one the system-level service definition starts. After that it asks before changing anything; answering `y` or `yes` goes ahead, and any other answer cancels the update and leaves the binary as it was. Only after you confirm does it look up the latest release and replace the binary.
+It acts on the level of the account that runs it: root updates the system level, and any other account its own user level. Run `sudo peers update` to update the system installation.
 
-Add `--yes` to skip the question. When standard input is not a terminal, as in a script or a scheduled job, the command requires `--yes` and otherwise fails with `standard input is not a terminal; pass --yes to proceed without asking`. When the installed version is already the latest, the command prints `peers {{< release >}} is up to date` and exits without changing anything.
+The command performs the update in its own process. It first refuses, before downloading anything, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition that starts another binary, a directory that does not accept a new file, and a level whose update lock is held. It then looks up the latest formal release and asks before changing anything; answering `y` or `yes` goes ahead, and any other answer cancels the update and leaves everything as it was. When the installed version is already the latest, the command prints `peers {{< release >}} is up to date` and exits without changing anything.
+
+After you confirm, the command saves a hard link to the old binary and the bytes and mode of every installed definition of the level. It downloads the archive for this platform and architecture, checks it against `checksums.txt`, and runs the new binary to confirm that it reports the expected version. It then replaces the binary and runs the new binary's hidden post-update step, which rewrites every installed definition of the level in the new format. A systemd drop-in and a macOS plist's `EnvironmentVariables` are kept. A definition of a stopped service is rewritten too, and the service stays stopped: it runs the new version when you next start it. On Linux the command then checks that the service manager loaded the rewritten definitions. Finally it restarts every service that was running at the start and waits up to 60 seconds for each one to report the new version. The question is written to standard error.
+
+The output looks like this:
+
+```text
+peers <current> is installed at the <level> level; <latest> is available.
+Release: <release page URL>
+Update? [y/N] y
+Installed peers <latest> at <binary path>.
+Restarted the <level>-level Broker service; it runs peers <latest>.
+Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.
+```
+
+Add `--yes` to skip the question. When standard input is not a terminal, as in a script or a scheduled job, the command requires `--yes` and otherwise fails with `standard input is not a terminal; pass --yes to proceed without asking`. The command prints versions without the leading `v`.
+
+A line per installed service says whether it was restarted onto the new version or left stopped. With no service installed at the level, the binary line is the only one after the question. The session line appears when the Broker service was restarted. A Broker that you started by hand, outside the service manager, is not a service: the command does not restart it, and adds `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.`
+
+`peers update` updates one level only. It never stops, restarts or rewrites a service of the other level, even when that service starts the same binary; such a service keeps running the old code until it next restarts. The command holds an exclusive lock in the level's runtime directory, so one update of a level runs at a time: a second one fails with `another peers update of the <level> level is running` and changes nothing.
 
 [Command line]({{< relref "/docs/reference/cli" >}}) gives the full description of the command.
 
 ### Update a user installation
 
-Run `peers update` as the account that owns the installation. After you confirm and it finds a newer release, the command prints the installed and available versions and the release page, downloads the archive for this platform and architecture, and checks it against `checksums.txt`. It runs the new binary to confirm that it reports the expected version, then replaces the binary while keeping the original mode and owner. It prints:
-
-```text
-peers <installed> is installed. Update to the latest release? [y/N] y
-peers <installed> is installed; version <latest> is available.
-Release: https://github.com/wangzw/peers/releases/tag/v<latest>
-The new binary takes effect the next time the Broker starts.
-```
-
-The command starts or restarts no service, because the service may have been stopped on purpose. A running Broker keeps the old version until it restarts; a Broker that is not running picks up the new version at its next start.
+Run `peers update` as the account that owns the installation. A running user-level Broker service is restarted onto the new version. A stopped one is left stopped, and runs the new version when you next start it. The update changes no service of the system level.
 
 ### Update the system installation
 
@@ -66,19 +76,27 @@ The system-level installation is updated as root. Run:
 sudo peers update
 ```
 
-A caller other than root whose binary is the one the system-level service definition starts is refused with `the system-level installation is updated as root; run sudo peers update`, before the question and before anything is downloaded. An account whose binary is a different file, or a host with no system-level definition, is not refused by this rule.
-
-The command does the same work as for a user installation and starts or restarts no service. The new binary takes effect the next time the system-level Broker restarts.
+A caller other than root whose binary is the one the system-level service definition starts is refused with `the system-level installation is updated as root; run sudo peers update`, before the question and before anything is downloaded. A running system-level Broker service is restarted onto the new version, and a stopped one is left stopped. The update changes no user-level service, even one that starts the same binary.
 
 Downloads use the proxy environment variables of the process that runs `peers update`.
 
-### Update with no running Broker
+### Update with no Broker service
 
-Every update is performed by the command itself, so no running Broker is needed. The command checks that the directory holding the binary is writable and stops before any download when it is not, telling you to run `sudo peers update` for a system installation.
+With no Broker service at the level, the command replaces the binary and starts nothing. The binary line is the only line after the question, and a running Broker that was started by hand keeps the old version until you restart it.
+
+## Rollback and interruption
+
+Any failure after the binary is replaced restores the old binary and the saved definitions, restarts the services the update restarted, and waits up to 60 seconds for them to report the old version. The command then prints the reason and `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`, and exits with code 1. The level is back on the version it had before the update.
+
+When a rollback step itself fails, the command does not retry. It prints `Rollback failed: <reason>` and the actual state: the version of the binary on disk, each definition it could not restore with its path, and whether the services that were running are running. It exits with code 1 and prints no success statement; check `peers --version` and `peers service status` before running the update again.
+
+Before the binary is replaced, `SIGINT`, `SIGTERM` and `SIGHUP` cancel the update with nothing changed. After the replacement, the first of them rolls the update back, and later signals, during the rollback included, are ignored. `SIGKILL` can leave the update half done; the backup link stays beside the binary, and the next `peers update` of the level reports it and leaves it in place.
+
+An update keeps a hard link named `.peers-rollback-<random>` beside the binary while it runs. A successful update removes it, and a failed one renames it back over the binary. A command killed with `SIGKILL` can leave it behind; the next `peers update` of the level reports it and leaves it in place. The link is a second name for the old binary, not a copy, so it takes disk space until it is removed. You can remove it by hand once the installation runs the version you expect. [Files and paths]({{< relref "/docs/reference/files" >}}#update-files) lists the link and the update lock.
 
 ## Reconnect open sessions
 
-Replacing the binary changes no running process. A running Broker keeps the old version until it restarts, and the sessions connected to it keep the old MCP server until the Broker restarts and each one reconnects with `/mcp` or is reopened. A Broker that is not running uses the new version when it next starts and the sessions connect to it.
+The update restarts the services that were running, so a running Broker restarts onto the new version and its connections recover automatically. Sessions that are already open keep the old MCP server, so each one must reconnect with `/mcp` or be reopened before it uses the new version. A stopped service is not started; sessions use the new version once you start it and they connect to it.
 
 An update can also change the link protocol version. Paired Brokers link only when they speak the same version, so when an update changes it, every host paired with this one must reach the same version before the link comes back; the pairing is kept, and the dialer re-establishes the link once the other host is updated.
 
@@ -86,9 +104,9 @@ An update can also change the link protocol version. Paired Brokers link only wh
 
 | Installation | Command | What happens |
 |---|---|---|
-| User installation: installed without the system service, by answering n or pressing Enter at `Install for every account on this host? [y/N]`, by running without a terminal as a non-root account, by running with `--user` or by placing the binary in `~/.local/bin` yourself | `peers update` | The command replaces the binary, and it takes effect at the next start. |
-| System installation: installed with `--system`, by answering y at the level question, as root or by a manual `sudo install` into `/usr/local/bin` | `sudo peers update` | The command replaces the binary as root, and it takes effect at the next restart. |
-| No running Broker | `peers update` for a user installation, or `sudo peers update` for a system installation | The command replaces the binary, and nothing is started or restarted. |
+| User installation: installed without the system service, by answering n or pressing Enter at `Install for every account on this host? [y/N]`, by running without a terminal as a non-root account, by running with `--user` or by placing the binary in `~/.local/bin` yourself | `peers update` | The running user-level Broker service is restarted onto the new version; a stopped one is left stopped and runs it when next started. |
+| System installation: installed with `--system`, by answering y at the level question, as root or by a manual `sudo install` into `/usr/local/bin` | `sudo peers update` | The running system-level Broker service is restarted onto the new version; a stopped one is left stopped and runs it when next started. |
+| No Broker service | `peers update` for a user installation, or `sudo peers update` for a system installation | The command replaces the binary, and nothing is started or restarted. |
 
 A binary built from source with the release version in `-ldflags` follows the row for the installation it belongs to. A binary built without `-ldflags` reports the version `dev`; it is not a release build, and the command fails with `version "dev" is not a release build; only release builds can update themselves`. Install a release to update in place.
 

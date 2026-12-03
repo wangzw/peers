@@ -74,11 +74,11 @@ For an existing installation, make the group the owner of the configuration file
 peers update
 ```
 
-The command asks for confirmation, then downloads, checks and replaces the binary in its own process. It starts or restarts no service, because the service may have been stopped on purpose, and prints that the new binary takes effect the next time the Broker starts. It checks write permission on the binary's directory first and suggests `sudo` when that permission is missing.
+The command asks for confirmation, then updates the level of the account that runs it in its own process: root updates the system level, and any other account its own user level, so the system installation is updated with `sudo peers update`. It rewrites the service definitions of that level in the new format, restarts the services that were running, and waits up to 60 seconds for each one to report the new version. A stopped service is left stopped and runs the new version when you next start it; services of the other level are untouched.
 
-The system installation is updated as root: run `sudo peers update`. A caller other than root whose binary is the one the system-level service definition starts is refused with `the system-level installation is updated as root; run sudo peers update`, before the question and before anything is downloaded.
+Any failure after the binary is replaced restores the binary and the definitions and restarts the services the update restarted. A rollback that itself fails is reported with the actual state. Before the replacement, a signal cancels the update with nothing changed; after it, the first signal rolls the update back. One update of a level runs at a time, and a backup link `.peers-rollback-*` left by a killed update is reported by the next one and left in place. Downloads use the proxy environment variables of the command.
 
-A running Broker keeps the old version until it restarts. The MCP server inside an already open session keeps running the old binary until you reconnect it with `/mcp` or restart the session. A local replacement starts no service; the new binary takes effect the next time the Broker starts.
+A restarted Broker recovers its connections automatically. The MCP server inside an already open session keeps running the old binary until you reconnect it with `/mcp` or restart the session.
 
 ## Uninstall
 

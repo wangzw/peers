@@ -320,39 +320,69 @@ peers service audit [flags]
 peers update [flags]
 ```
 
-在本进程内替换二进制来安装最新的正式发布版本，没有 Broker 或会话参与更新。
+安装最新的正式发布版本，并更新执行命令的账户所属的级别：root 更新系统级，其他账户更新自己的用户级。命令按新格式重写该级别的服务定义，重启开始时正在运行的服务；后面的步骤失败时，把二进制与服务定义一起回滚。
 
 命令只安装比当前版本更新的正式发布版本：草稿与预发布一律忽略，不能指定版本，也不会降级。要安装指定版本，可以给安装脚本加上 `--version`；见[用一条命令安装]({{< relref "install.md" >}}#用一条命令安装)。
 
-- `--yes`（`-y`）跳过确认问题。不给时，命令询问 `peers <installed> is installed. Update to the latest release? [y/N]`（`<installed>` 是已安装版本），输入 `y` 或 `yes`（不区分大小写）即确认。标准输入不是终端时，没有 `--yes` 命令就失败，以退出码 1 结束。用户回答 `n` 时，命令输出 `Update canceled; nothing was changed.`，以退出码 0 结束。
-- 用法错误以退出码 2 结束，其余失败以退出码 1 结束。更新成功、已是最新与取消更新都以退出码 0 结束。
+- `--yes`（`-y`）跳过确认问题。不给时，命令在标准错误上问 `Update? [y/N] `，输入 `y` 或 `yes`（不区分大小写）就继续；其他回答会输出 `Update canceled; nothing was changed.`，以退出码 0 结束。标准输入不是终端时，没有 `--yes` 命令就失败，以退出码 1 结束。
+- 用法错误以退出码 2 结束，其余失败以退出码 1 结束。更新成功、已是最新与取消更新以退出码 0 结束。更新后重启的 Broker 处于降级运行时，以退出码 3 结束，并输出 `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.`
 
-命令先检查本二进制是不是正式发布版本。随后，调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行；未给 `--yes` 时再请求确认。这些都通过之后才查询最新发布版本。
+命令输出的版本都不带前导 `v`。命令只作用于一个级别，不会停止、重启或重写另一级的服务，即使那个服务启动的是同一个二进制。
 
-1. 定位正在运行的可执行文件，并解析符号链接。只替换它们指向的文件。
-2. 检查能否写入目标所在的目录，这一步先于任何下载。没有写权限时输出 `cannot write to <dir>: ...`，随后输出 `run "sudo peers update" to update a system installation`，以退出码 1 结束。
-3. 向 GitHub 查询最新的正式发布版本。已经是最新版本时输出 `peers <installed> is up to date`，以退出码 0 结束。
-4. 先输出 `peers <installed> is installed; version <latest> is available.`；发布填了地址时再输出 `Release: <url>`。然后下载本平台与架构的发布包和 `checksums.txt`，核对发布包的 SHA-256，取出其中名为 `peers` 的普通文件，并运行新二进制的 `--version`，确认它报告的版本符合预期。
-5. 在目标所在的目录写入新二进制，把属主与权限改成与原文件相同，再改名到目标路径。旧版本不保留。
-6. 不启动也不重启任何服务，因为服务可能是有意停掉的。它输出 `The new binary takes effect the next time the Broker starts.`。
+步骤依次为：
 
-更新成功的输出如下。只有发布填了地址时才出现 `Release:` 一行。
+1. 在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；该级别已安装的某个定义启动的是另一个二进制；目标目录不接受执行者新建文件；该级别的更新锁被占用。
+2. 取得该级别的更新锁。
+3. 查询最新的正式发布版本。不比当前版本新时，输出 `peers <current> is up to date`，以退出码 0 结束；该级别有正在运行的服务报告的版本比磁盘上的二进制旧时，再输出 `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers service restart.`
+4. 询问确认，除非给了 `--yes`。
+5. 在二进制旁保存一个硬链接，并在内存中保存该级别每个已安装定义的字节与权限模式。
+6. 下载发布包与 `checksums.txt`，校验发布包，取出二进制并运行它的 `--version`。
+7. 把新二进制改名覆盖目标文件。
+8. 运行 `<target> internal post-update`，把该级别每个已安装的定义按新格式重写；已停止服务的定义也会重写，服务仍旧停止。systemd 的 drop-in 保留，plist 的 `EnvironmentVariables` 带过去。这一步最长 30 秒。
+9. Linux 上检查服务管理器已加载每个重写后的定义。
+10. 重启开始时正在运行的每个服务，彼此之间不等待。
+11. 从最后一次重启返回起最多等 60 秒，直到每个重启过的服务报出新版本。
+12. 删除备份链接，输出结果。
+
+替换之后的任何一步失败时，命令回滚二进制、定义以及它重启过的服务，见下文。
 
 ```text
-peers <installed> is installed. Update to the latest release? [y/N] y
-peers <installed> is installed; version <latest> is available.
-Release: https://github.com/wangzw/peers/releases/tag/v<latest>
-The new binary takes effect the next time the Broker starts.
+peers <current> is installed at the <level> level; <latest> is available.
+Release: <release page URL>
+Update? [y/N] y
+Installed peers <latest> at <binary path>.
+Restarted the <level>-level Broker service; it runs peers <latest>.
+Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.
 ```
 
-失败信息写到标准错误，前缀为 `peers update: `，包括：
+提问写到标准错误；只有发布填了地址时才出现 `Release:`。每个已安装的服务占一行，说明是重启到了新版本，还是保持停止：`The <level>-level Broker service is not running and was not started; it runs peers <latest> when next started.` 该级别没有安装任何服务时，提问之后只有二进制那一行。Broker 服务被重启时才有会话提示行。服务管理器之外启动的 Broker 在该级别的本机 socket 上应答时，随后输出 `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.`
 
-- `version "dev" is not a release build; only release builds can update themselves`
-- `the system-level installation is updated as root; run sudo peers update`
-- `cannot write to <dir>: ...`，随后是 `run "sudo peers update" to update a system installation`
-- `standard input is not a terminal; pass --yes to proceed without asking`
-- `checksum mismatch for <archive>`
-- `downloaded binary reported "<x>", want "peers <latest>"`
+替换之后的任何一步失败，命令都会恢复二进制与定义，重启它重启过的服务，并最多等 60 秒让它们报出旧版本。它先输出原因，再输出 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，以退出码 1 结束。`<services>` 是 `the <level>-level Broker service`，一个服务用 `runs`，多个用 `run`；重启集合为空时，这句到 `were restored.` 为止。
+
+回滚步骤失败时，命令不重试。它输出 `Rollback failed: <reason>`，然后输出实际状态：运行二进制 `--version`（最多 5 秒）得到的 `The binary at <path> is peers <v>.`，或 `The version of the binary at <path> cannot be determined: <reason>.`；每个恢复不了的定义各一行 `The service definition at <path> could not be restored.`；重新加载失败时输出 `The service manager did not reload the restored service definitions: <error>.`；以及 `Not running: the <level>-level Broker service.` 或 `Every peers service of the <level> level that was running when the update started is running.`。命令以退出码 1 结束，不输出任何成功字样。
+
+替换之前，`SIGINT`、`SIGTERM` 与 `SIGHUP` 会停下命令，什么都不改。替换之后，其中第一个信号会在当前步骤返回后立即回滚；其后的信号，包括回滚期间的信号，一律忽略。`SIGKILL` 可能让更新停在半途；备份链接留在二进制旁边，下一次该级别运行 `peers update` 时会用 `peers update: <path> is left from an earlier peers update that did not finish; it was left in place` 报告它，并原样保留。
+
+拒绝情形都在任何下载之前发生，且什么都不改：
+
+| 情形 | 消息 |
+|---|---|
+| 运行的二进制不是正式发布版本 | `version "<v>" is not a release build; only release builds can update themselves` |
+| 执行者不是 root，而二进制正是系统级定义启动的文件 | `the system-level installation is updated as root; run sudo peers update` |
+| 该级别已安装的某个定义启动的是另一个二进制 | `the <level>-level Broker service starts <path>, not <binary>; run <path> update` |
+| 二进制所在目录不接受执行者新建文件 | `cannot write to <dir>: <reason>; run peers update as an account that can write it` |
+| 该级别的另一个 `peers update` 持有锁 | `another peers update of the <level> level is running` |
+
+替换之后的失败，都会回滚：
+
+- `the post-update step failed: <error>`，这一步写了标准错误时在后面加上 ` (stderr: <text>)`
+- `the post-update step did not finish within 30 seconds`
+- `the service manager did not load the rewritten definition: <error>`
+- `restarting the <level>-level Broker service failed: <error>`
+- `the <level>-level Broker service started peers <v>, not peers <latest>`
+- `the <level>-level Broker service is not running after its restart`
+- `the <level>-level Broker service did not report peers <latest> within <seconds> seconds`
+- `interrupted by <SIGINT, SIGTERM or SIGHUP>`
 
 ## peers uninstall
 
@@ -403,3 +433,9 @@ peers mcp
 在进程的标准输入与标准输出上为一个 Claude Code 会话运行 MCP 服务。Claude Code 按 MCP 注册启动这个进程，通常不必手动运行。这个命令不出现在帮助列表里。本账户有用户级 Broker 在运行时，会话使用这个用户级 Broker；否则，本账户有权连接系统级 Broker 时，会话使用系统级 Broker。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。正在运行的用户级 Broker 优先于系统级 Broker；在能使用系统级 Broker 的账户上安装用户级服务，这些账户的会话就会改连用户级 Broker，不再使用系统级 Broker。没有 Broker 可用时，工具调用返回说明下一步怎么做的错误，详见 [FAQ 的没有 Broker 一问]({{< relref "/docs/faq" >}}#没有-broker-在运行时会怎样)。
 
 用法错误以退出码 2 结束；运行服务失败以退出码 1 结束。
+
+## 隐藏命令
+
+二进制里还有一些 `peers -h` 不列出的命令。它们服务于安装过程，不供使用，不要手动运行。
+
+`peers internal post-update` 是 `peers update` 替换自身之后，在新二进制里运行的那一步。它不带参数，作用于执行它的账户所属的级别，按本二进制的格式重写该级别每个已安装的服务定义。它拒绝 `--system` 与 `--user`，无论单独给出还是用 `=` 附值；其他写成 `--name=value` 的选项一律忽略；位置参数是用法错误。用法错误时它退出码为 1，与其余命令的 2 不同。没有这个子命令的二进制以退出码 2 结束，`peers update` 会把它当作没有 post-update 步骤。

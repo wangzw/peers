@@ -320,39 +320,69 @@ Reading the audit log requires read permission on the Broker's configuration fil
 peers update [flags]
 ```
 
-Installs the latest formal release by replacing the binary in its own process. No Broker or session takes part in an update.
+Installs the latest formal release and updates the level of the account that runs it: root updates the system level, and any other account its own user level. The command rewrites that level's service definitions in the new format, restarts the services that were running at the start, and rolls the binary and the definitions back when a later step fails.
 
 The command installs only a newer formal release: drafts and prereleases are ignored, there is no option to choose a version and it never downgrades. To install a particular version, run the install script with `--version`; see [Install with one command]({{< relref "install.md" >}}#install-with-one-command).
 
-- `--yes` (`-y`) skips the confirmation question. Without it the command asks `peers <installed> is installed. Update to the latest release? [y/N]`, where `<installed>` is the installed version, and accepts `y` or `yes`, in any case, as confirmation. When standard input is not a terminal, the command fails without `--yes` and exits with code 1. When the user answers `n`, it prints `Update canceled; nothing was changed.` and exits with code 0.
-- A usage error exits with code 2. Any other failure exits with code 1. A successful update, an up-to-date result and a canceled update all exit with code 0.
+- `--yes` (`-y`) skips the confirmation question. Without it the command asks `Update? [y/N] ` on standard error and goes ahead on `y` or `yes`, in any case; any other answer prints `Update canceled; nothing was changed.` and exits with code 0. When standard input is not a terminal, the command fails without `--yes` and exits with code 1.
+- A usage error exits with code 2. Any other failure exits with code 1. A successful update, an up-to-date result and a canceled update exit with code 0. An update after which the restarted Broker runs degraded exits with code 3 and prints `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.`
 
-The command first checks that this binary is a formal release build. It then refuses a caller other than root whose binary is the one the system-level service definition starts, and asks for confirmation unless `--yes` is given. Only after that does it look up the latest release.
+The command prints every version without the leading `v`. It acts on one level only and never stops, restarts or rewrites a service of the other level, even when that service starts the same binary.
 
-1. Locates the running executable and resolves symbolic links. Only the file they point at is replaced.
-2. Checks that it can write in the target's directory, before any download. Without permission it prints `cannot write to <dir>: ...`, then `run "sudo peers update" to update a system installation` and exits with code 1.
-3. Queries GitHub for the latest formal release. When the current version is already the latest, it prints `peers <installed> is up to date` and exits with code 0.
-4. Prints `peers <installed> is installed; version <latest> is available.` and, when the release has a URL, `Release: <url>`. It then downloads the archive for this platform and `checksums.txt`, verifies the archive's SHA-256, extracts the regular file named `peers` and runs the new binary's `--version` to confirm that it reports the expected version.
-5. Writes the new binary next to the target, gives it the same owner and mode as the old one and renames it into place. The old version is not kept.
-6. Starts no service and restarts none, because the service may have been stopped on purpose. It prints `The new binary takes effect the next time the Broker starts.`
+The steps, in order:
 
-The output of a successful update looks like this. `Release:` appears only when the release has a URL.
+1. Refuses, before any download, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition of the level that starts another binary, a directory that does not accept a new file, and a level whose update lock is held.
+2. Takes the level's update lock.
+3. Looks up the latest formal release. When it is not newer, the command prints `peers <current> is up to date` and exits with code 0; when a running service of the level reports an older version than the binary on disk, it adds `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers service restart.`
+4. Asks the question, unless `--yes` is given.
+5. Saves a hard link to the binary beside it and the bytes and mode of every installed definition of the level.
+6. Downloads the archive and `checksums.txt`, verifies the archive, extracts the binary and runs its `--version`.
+7. Renames the new binary over the target.
+8. Runs `<target> internal post-update`, which rewrites every installed definition of the level in the new format; a definition of a stopped service is rewritten too, and the service stays stopped. A systemd drop-in is kept, and a plist's `EnvironmentVariables` is carried over. The step is limited to 30 seconds.
+9. On Linux, checks that the service manager loaded every rewritten definition.
+10. Restarts every service that was running at the start, without waiting between them.
+11. Waits up to 60 seconds from the return of the last restart until each restarted service reports the new version.
+12. Removes the backup link and prints the result.
+
+If a step after the replacement fails, the command rolls back the binary, the definitions and the services it restarted, as described below.
 
 ```text
-peers <installed> is installed. Update to the latest release? [y/N] y
-peers <installed> is installed; version <latest> is available.
-Release: https://github.com/wangzw/peers/releases/tag/v<latest>
-The new binary takes effect the next time the Broker starts.
+peers <current> is installed at the <level> level; <latest> is available.
+Release: <release page URL>
+Update? [y/N] y
+Installed peers <latest> at <binary path>.
+Restarted the <level>-level Broker service; it runs peers <latest>.
+Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.
 ```
 
-Failures are written to standard error with the prefix `peers update: `. The messages include:
+The question is written to standard error, and `Release:` appears only when the release has a URL. A line per installed service says whether it was restarted onto the new version or left stopped: `The <level>-level Broker service is not running and was not started; it runs peers <latest> when next started.` With no service installed at the level, the binary line is the only one after the question. The session line appears when the Broker service was restarted. When a Broker that no service manager started answers on the level's local socket, the line `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.` follows.
 
-- `version "dev" is not a release build; only release builds can update themselves`
-- `the system-level installation is updated as root; run sudo peers update`
-- `cannot write to <dir>: ...`, followed by `run "sudo peers update" to update a system installation`
-- `standard input is not a terminal; pass --yes to proceed without asking`
-- `checksum mismatch for <archive>`
-- `downloaded binary reported "<x>", want "peers <latest>"`
+When any step after the replacement fails, the command restores the binary and the definitions and restarts the services it restarted, and waits up to 60 seconds for them to report the old version. It prints the reason, then `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.` and exits with code 1. `<services>` is `the <level>-level Broker service`, with `runs` for one service and `run` for more; with no service in the restart set, the line ends at `were restored.`
+
+When a rollback step fails, the command does not retry. It prints `Rollback failed: <reason>` and then the actual state: `The binary at <path> is peers <v>.`, from running the binary with `--version` for at most 5 seconds, or `The version of the binary at <path> cannot be determined: <reason>.`; one `The service definition at <path> could not be restored.` line for each definition; `The service manager did not reload the restored service definitions: <error>.` when the reload failed; and `Not running: the <level>-level Broker service.` or `Every peers service of the <level> level that was running when the update started is running.` It exits with code 1 and prints no success line.
+
+Before the replacement, `SIGINT`, `SIGTERM` and `SIGHUP` stop the command with nothing changed. After it, the first of them rolls the update back as soon as the step in progress returns, and later signals, those during the rollback included, are ignored. `SIGKILL` can leave the update half done; the backup link stays beside the binary, and the next `peers update` of the level reports it with `peers update: <path> is left from an earlier peers update that did not finish; it was left in place` and leaves it in place.
+
+Refusals, each before any download and with nothing changed:
+
+| Condition | Message |
+|---|---|
+| The running binary is not a release build | `version "<v>" is not a release build; only release builds can update themselves` |
+| The caller is not root and the binary is one a system-level definition starts | `the system-level installation is updated as root; run sudo peers update` |
+| An installed definition of the level starts another binary | `the <level>-level Broker service starts <path>, not <binary>; run <path> update` |
+| The binary's directory does not accept a new file from the caller | `cannot write to <dir>: <reason>; run peers update as an account that can write it` |
+| Another `peers update` of the level holds the lock | `another peers update of the <level> level is running` |
+
+Failures after the replacement, each of which rolls back:
+
+- `the post-update step failed: <error>`, with ` (stderr: <text>)` appended when the step wrote anything
+- `the post-update step did not finish within 30 seconds`
+- `the service manager did not load the rewritten definition: <error>`
+- `restarting the <level>-level Broker service failed: <error>`
+- `the <level>-level Broker service started peers <v>, not peers <latest>`
+- `the <level>-level Broker service is not running after its restart`
+- `the <level>-level Broker service did not report peers <latest> within <seconds> seconds`
+- `interrupted by <SIGINT, SIGTERM or SIGHUP>`
 
 ## peers uninstall
 
@@ -403,3 +433,9 @@ peers mcp
 Runs the MCP server for one Claude Code session over the process's standard input and standard output. Claude Code starts this process from the MCP registration, so there is normally no reason to run it by hand. The command is hidden from the help listing. The session uses this account's user Broker when one is running; otherwise it uses the system Broker if this account may connect to it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings. A running user Broker takes precedence over the system Broker; on an account that can use the system Broker, installing the user service makes its sessions use the user Broker instead of the system Broker. When no Broker is available, tool calls return an error that says what to do; [the no-Broker question in the FAQ]({{< relref "/docs/faq" >}}#what-happens-when-no-broker-is-running) has the details.
 
 A usage error exits with code 2; a failure to run the server exits with code 1.
+
+## Hidden commands
+
+The binary also carries commands that `peers -h` does not list. They support the installation and are not for use; do not run them by hand.
+
+`peers internal post-update` is the step `peers update` runs in the new binary after it replaces itself. It takes no argument and acts on the level of the account that runs it. It rewrites every installed service definition of that level in the binary's format. It refuses `--system` and `--user`, alone or with a value attached by `=`, and ignores any other option written `--name=value`; a positional argument is a usage error. A usage error makes it exit with code 1, unlike every other command's code 2. A binary without the subcommand exits with code 2, which `peers update` reads as no post-update step.
