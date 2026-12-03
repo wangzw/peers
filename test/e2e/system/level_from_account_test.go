@@ -296,13 +296,35 @@ func TestLevelFromAccount(t *testing.T) {
 			t.Errorf("the user configuration changed:\n%s", got)
 		}
 
-		// The hidden internal subcommands still take their own options until the
-		// terminal-update unit changes them; their behaviour is recorded, not
-		// asserted.
-		for _, command := range []string{"post-update", "launchd-reload", "account-helper", "access-check"} {
-			res := levelTestPeers(t, "root", nil, "internal", command, "--system")
-			t.Logf("peers internal %s --system: exit %d stdout=%q stderr=%q",
-				command, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		// Standard input stays at the null device, so a helper cannot wait for
+		// input.
+		hiddenState := levelTestCaptureServiceState(t, userEnv)
+		for _, account := range []string{levelTestUserAccount, "root"} {
+			var env []string
+			if account == levelTestUserAccount {
+				env = userEnv
+			}
+			levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal")
+			for _, flag := range []string{"--system", "--user"} {
+				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 1, "internal", "post-update", flag)
+				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", flag)
+				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", "account-helper", flag)
+				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", "access-check", flag)
+				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "help", flag)
+			}
+		}
+
+		// A completion command treats the flag as a word to complete, so its exit
+		// status is not asserted.
+		for _, account := range []string{levelTestUserAccount, "root"} {
+			var env []string
+			if account == levelTestUserAccount {
+				env = userEnv
+			}
+			for _, flag := range []string{"--system", "--user"} {
+				levelTestCompletionCommand(t, account, env, userEnv, hiddenState, "__complete", flag)
+				levelTestCompletionCommand(t, account, env, userEnv, hiddenState, "__completeNoDesc", flag)
+			}
 		}
 	})
 
@@ -395,6 +417,70 @@ func levelTestRemovalLine(t *testing.T, stdout string) string {
 	}
 	t.Fatalf("no service removal line in stdout %q", stdout)
 	return ""
+}
+
+// broker.offline is a key in the configuration files, so their bytes cover it.
+type levelTestServiceState struct {
+	systemUnit   string
+	userUnit     string
+	systemConfig string
+	userConfig   string
+	systemPID    int
+	userPID      int
+}
+
+func levelTestCaptureServiceState(t *testing.T, userEnv []string) levelTestServiceState {
+	t.Helper()
+	return levelTestServiceState{
+		systemUnit:   levelTestRead(t, levelTestSystemUnit),
+		userUnit:     levelTestRead(t, levelTestUserUnit),
+		systemConfig: levelTestRead(t, levelTestSystemConfig),
+		userConfig:   levelTestRead(t, levelTestUserConfig),
+		systemPID:    levelTestSystemPID(t),
+		userPID:      levelTestUserPID(t, userEnv),
+	}
+}
+
+func levelTestRequireServiceStateUnchanged(t *testing.T, userEnv []string, before levelTestServiceState, what string) {
+	t.Helper()
+	after := levelTestCaptureServiceState(t, userEnv)
+	if after.systemUnit != before.systemUnit {
+		t.Errorf("%s changed the system definition:\n%s", what, after.systemUnit)
+	}
+	if after.userUnit != before.userUnit {
+		t.Errorf("%s changed the user definition:\n%s", what, after.userUnit)
+	}
+	if after.systemConfig != before.systemConfig {
+		t.Errorf("%s changed the system configuration:\n%s", what, after.systemConfig)
+	}
+	if after.userConfig != before.userConfig {
+		t.Errorf("%s changed the user configuration:\n%s", what, after.userConfig)
+	}
+	if after.systemPID != before.systemPID {
+		t.Errorf("%s changed the system service MainPID from %d to %d", what, before.systemPID, after.systemPID)
+	}
+	if after.userPID != before.userPID {
+		t.Errorf("%s changed the user service MainPID from %d to %d", what, before.userPID, after.userPID)
+	}
+}
+
+func levelTestHiddenCommand(t *testing.T, account string, env, userEnv []string, before levelTestServiceState, wantExit int, args ...string) {
+	t.Helper()
+	command := "peers " + strings.Join(args, " ")
+	res := levelTestPeers(t, account, env, args...)
+	if res.ExitCode != wantExit {
+		t.Errorf("%s as %s: exit %d, want %d\nstdout: %s\nstderr: %s",
+			command, account, res.ExitCode, wantExit,
+			strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	levelTestRequireServiceStateUnchanged(t, userEnv, before, command+" as "+account)
+}
+
+func levelTestCompletionCommand(t *testing.T, account string, env, userEnv []string, before levelTestServiceState, args ...string) {
+	t.Helper()
+	_ = levelTestPeers(t, account, env, args...)
+	command := "peers " + strings.Join(args, " ")
+	levelTestRequireServiceStateUnchanged(t, userEnv, before, command+" as "+account)
 }
 
 // levelTestPlantUserInstallation gives the account a runnable installation

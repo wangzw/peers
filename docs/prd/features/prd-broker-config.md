@@ -817,7 +817,7 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 
 - **Acceptance**: Run every `peers service` subcommand, `peers service run` with and without the parameter that selects the relay service included, and every subcommand of `peers` that its help does not list, with `--system` and again with `--user`: each fails with a usage error, and no service, configuration or offline state changes. The help of `peers` and of each of its subcommands lists no parameter that selects a level. The parameter that selects the relay service and the install script's own `--system` option are not affected.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand and the hidden `mcp` subtest)
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand, the hidden `mcp` subtest, and the hidden `internal`, `internal post-update`, `internal account-helper`, `internal access-check`, `help`, `__complete` and `__completeNoDesc` subcommands with each level flag)
 
 ### REQ-broker-config-098
 
