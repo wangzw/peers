@@ -127,6 +127,7 @@ func TestMethodAccessCoversServiceDesc(t *testing.T) {
 func TestAccessRulesMatchDesign(t *testing.T) {
 	want := map[string]accessRule{
 		localpb.Local_Hello_FullMethodName:            {need: AccessNone},
+		localpb.Local_RegisterAgent_FullMethodName:    {need: AccessNone},
 		localpb.Local_Register_FullMethodName:         {need: AccessNone},
 		localpb.Local_ListAgents_FullMethodName:       {need: AccessNone},
 		localpb.Local_Send_FullMethodName:             {need: AccessNone},
@@ -164,6 +165,7 @@ func TestAccessRulesMatchDesign(t *testing.T) {
 func TestNoneMethodsSkipChecker(t *testing.T) {
 	none := []string{
 		localpb.Local_Hello_FullMethodName,
+		localpb.Local_RegisterAgent_FullMethodName,
 		localpb.Local_Register_FullMethodName,
 		localpb.Local_ListAgents_FullMethodName,
 		localpb.Local_Send_FullMethodName,
@@ -172,6 +174,10 @@ func TestNoneMethodsSkipChecker(t *testing.T) {
 		localpb.Local_ListTopics_FullMethodName,
 		localpb.Local_ListBrokers_FullMethodName,
 		localpb.Local_UpdateStatus_FullMethodName,
+	}
+	streams := map[string]bool{
+		localpb.Local_RegisterAgent_FullMethodName: true,
+		localpb.Local_Register_FullMethodName:      true,
 	}
 	checker := &fakeAccessChecker{err: errors.New("checker must not run")}
 	handled := 0
@@ -187,7 +193,7 @@ func TestNoneMethodsSkipChecker(t *testing.T) {
 	for _, method := range none {
 		handled = 0
 		var err error
-		if method == localpb.Local_Register_FullMethodName {
+		if streams[method] {
 			err = runAccessStream(accessStreamInterceptor(checker, accessPath), context.Background(), method, streamHandler)
 		} else {
 			err = runAccessUnary(accessUnaryInterceptor(checker, accessPath), context.Background(), method, unaryHandler)

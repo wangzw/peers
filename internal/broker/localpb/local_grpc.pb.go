@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	Local_Hello_FullMethodName            = "/internal.broker.localpb.Local/Hello"
+	Local_RegisterAgent_FullMethodName    = "/internal.broker.localpb.Local/RegisterAgent"
 	Local_Register_FullMethodName         = "/internal.broker.localpb.Local/Register"
 	Local_ListAgents_FullMethodName       = "/internal.broker.localpb.Local/ListAgents"
 	Local_Send_FullMethodName             = "/internal.broker.localpb.Local/Send"
@@ -43,6 +44,8 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type LocalClient interface {
 	Hello(ctx context.Context, in *HelloRequest, opts ...grpc.CallOption) (*HelloResponse, error)
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	RegisterAgent(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentUp, AgentDown], error)
 	Register(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RegisterRequest, RegisterResponse], error)
 	ListAgents(ctx context.Context, in *ListAgentsRequest, opts ...grpc.CallOption) (*ListAgentsResponse, error)
 	Send(ctx context.Context, in *SendRequest, opts ...grpc.CallOption) (*SendResponse, error)
@@ -79,9 +82,22 @@ func (c *localClient) Hello(ctx context.Context, in *HelloRequest, opts ...grpc.
 	return out, nil
 }
 
+func (c *localClient) RegisterAgent(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentUp, AgentDown], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Local_ServiceDesc.Streams[0], Local_RegisterAgent_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[AgentUp, AgentDown]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Local_RegisterAgentClient = grpc.BidiStreamingClient[AgentUp, AgentDown]
+
 func (c *localClient) Register(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RegisterRequest, RegisterResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Local_ServiceDesc.Streams[0], Local_Register_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Local_ServiceDesc.Streams[1], Local_Register_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +250,7 @@ func (c *localClient) ApplyUpdate(ctx context.Context, in *ApplyUpdateRequest, o
 
 func (c *localClient) Audit(ctx context.Context, in *AuditRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[AuditEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Local_ServiceDesc.Streams[1], Local_Audit_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Local_ServiceDesc.Streams[2], Local_Audit_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +272,8 @@ type Local_AuditClient = grpc.ServerStreamingClient[AuditEvent]
 // for forward compatibility.
 type LocalServer interface {
 	Hello(context.Context, *HelloRequest) (*HelloResponse, error)
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	RegisterAgent(grpc.BidiStreamingServer[AgentUp, AgentDown]) error
 	Register(grpc.BidiStreamingServer[RegisterRequest, RegisterResponse]) error
 	ListAgents(context.Context, *ListAgentsRequest) (*ListAgentsResponse, error)
 	Send(context.Context, *SendRequest) (*SendResponse, error)
@@ -284,6 +302,9 @@ type UnimplementedLocalServer struct{}
 
 func (UnimplementedLocalServer) Hello(context.Context, *HelloRequest) (*HelloResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Hello not implemented")
+}
+func (UnimplementedLocalServer) RegisterAgent(grpc.BidiStreamingServer[AgentUp, AgentDown]) error {
+	return status.Error(codes.Unimplemented, "method RegisterAgent not implemented")
 }
 func (UnimplementedLocalServer) Register(grpc.BidiStreamingServer[RegisterRequest, RegisterResponse]) error {
 	return status.Error(codes.Unimplemented, "method Register not implemented")
@@ -371,6 +392,13 @@ func _Local_Hello_Handler(srv interface{}, ctx context.Context, dec func(interfa
 	}
 	return interceptor(ctx, in, info, handler)
 }
+
+func _Local_RegisterAgent_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(LocalServer).RegisterAgent(&grpc.GenericServerStream[AgentUp, AgentDown]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Local_RegisterAgentServer = grpc.BidiStreamingServer[AgentUp, AgentDown]
 
 func _Local_Register_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(LocalServer).Register(&grpc.GenericServerStream[RegisterRequest, RegisterResponse]{ServerStream: stream})
@@ -711,6 +739,12 @@ var Local_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "RegisterAgent",
+			Handler:       _Local_RegisterAgent_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
 		{
 			StreamName:    "Register",
 			Handler:       _Local_Register_Handler,

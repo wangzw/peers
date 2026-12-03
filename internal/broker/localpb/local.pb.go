@@ -23,6 +23,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DeliveryOutcome int32
+
+const (
+	DeliveryOutcome_DELIVERY_OUTCOME_UNSPECIFIED  DeliveryOutcome = 0 // treated as uncertain
+	DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED     DeliveryOutcome = 1
+	DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED DeliveryOutcome = 2
+	DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN    DeliveryOutcome = 3
+)
+
+// Enum value maps for DeliveryOutcome.
+var (
+	DeliveryOutcome_name = map[int32]string{
+		0: "DELIVERY_OUTCOME_UNSPECIFIED",
+		1: "DELIVERY_OUTCOME_ACCEPTED",
+		2: "DELIVERY_OUTCOME_NOT_ACCEPTED",
+		3: "DELIVERY_OUTCOME_UNCERTAIN",
+	}
+	DeliveryOutcome_value = map[string]int32{
+		"DELIVERY_OUTCOME_UNSPECIFIED":  0,
+		"DELIVERY_OUTCOME_ACCEPTED":     1,
+		"DELIVERY_OUTCOME_NOT_ACCEPTED": 2,
+		"DELIVERY_OUTCOME_UNCERTAIN":    3,
+	}
+)
+
+func (x DeliveryOutcome) Enum() *DeliveryOutcome {
+	p := new(DeliveryOutcome)
+	*p = x
+	return p
+}
+
+func (x DeliveryOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DeliveryOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_internal_broker_localpb_local_proto_enumTypes[0].Descriptor()
+}
+
+func (DeliveryOutcome) Type() protoreflect.EnumType {
+	return &file_internal_broker_localpb_local_proto_enumTypes[0]
+}
+
+func (x DeliveryOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DeliveryOutcome.Descriptor instead.
+func (DeliveryOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{0}
+}
+
 type NotRegisteredReason int32
 
 const (
@@ -75,11 +127,11 @@ func (x NotRegisteredReason) String() string {
 }
 
 func (NotRegisteredReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[0].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[1].Descriptor()
 }
 
 func (NotRegisteredReason) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[0]
+	return &file_internal_broker_localpb_local_proto_enumTypes[1]
 }
 
 func (x NotRegisteredReason) Number() protoreflect.EnumNumber {
@@ -88,7 +140,7 @@ func (x NotRegisteredReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use NotRegisteredReason.Descriptor instead.
 func (NotRegisteredReason) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{0}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{1}
 }
 
 type AgentStatus int32
@@ -131,11 +183,11 @@ func (x AgentStatus) String() string {
 }
 
 func (AgentStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[1].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[2].Descriptor()
 }
 
 func (AgentStatus) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[1]
+	return &file_internal_broker_localpb_local_proto_enumTypes[2]
 }
 
 func (x AgentStatus) Number() protoreflect.EnumNumber {
@@ -144,7 +196,7 @@ func (x AgentStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AgentStatus.Descriptor instead.
 func (AgentStatus) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{1}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{2}
 }
 
 type BrokerStatus int32
@@ -183,11 +235,11 @@ func (x BrokerStatus) String() string {
 }
 
 func (BrokerStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[2].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[3].Descriptor()
 }
 
 func (BrokerStatus) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[2]
+	return &file_internal_broker_localpb_local_proto_enumTypes[3]
 }
 
 func (x BrokerStatus) Number() protoreflect.EnumNumber {
@@ -196,7 +248,7 @@ func (x BrokerStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use BrokerStatus.Descriptor instead.
 func (BrokerStatus) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{2}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{3}
 }
 
 type PeerRole int32
@@ -232,11 +284,11 @@ func (x PeerRole) String() string {
 }
 
 func (PeerRole) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[3].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[4].Descriptor()
 }
 
 func (PeerRole) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[3]
+	return &file_internal_broker_localpb_local_proto_enumTypes[4]
 }
 
 func (x PeerRole) Number() protoreflect.EnumNumber {
@@ -245,7 +297,7 @@ func (x PeerRole) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PeerRole.Descriptor instead.
 func (PeerRole) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{3}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{4}
 }
 
 type LinkState int32
@@ -293,11 +345,11 @@ func (x LinkState) String() string {
 }
 
 func (LinkState) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[4].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[5].Descriptor()
 }
 
 func (LinkState) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[4]
+	return &file_internal_broker_localpb_local_proto_enumTypes[5]
 }
 
 func (x LinkState) Number() protoreflect.EnumNumber {
@@ -306,7 +358,7 @@ func (x LinkState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use LinkState.Descriptor instead.
 func (LinkState) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{4}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{5}
 }
 
 type DegradedLevel int32
@@ -346,11 +398,11 @@ func (x DegradedLevel) String() string {
 }
 
 func (DegradedLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[5].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[6].Descriptor()
 }
 
 func (DegradedLevel) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[5]
+	return &file_internal_broker_localpb_local_proto_enumTypes[6]
 }
 
 func (x DegradedLevel) Number() protoreflect.EnumNumber {
@@ -359,7 +411,7 @@ func (x DegradedLevel) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DegradedLevel.Descriptor instead.
 func (DegradedLevel) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{5}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{6}
 }
 
 type AuditEventKind int32
@@ -431,11 +483,11 @@ func (x AuditEventKind) String() string {
 }
 
 func (AuditEventKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[6].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[7].Descriptor()
 }
 
 func (AuditEventKind) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[6]
+	return &file_internal_broker_localpb_local_proto_enumTypes[7]
 }
 
 func (x AuditEventKind) Number() protoreflect.EnumNumber {
@@ -444,7 +496,7 @@ func (x AuditEventKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AuditEventKind.Descriptor instead.
 func (AuditEventKind) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{6}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{7}
 }
 
 type ErrorCode int32
@@ -539,11 +591,11 @@ func (x ErrorCode) String() string {
 }
 
 func (ErrorCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[7].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[8].Descriptor()
 }
 
 func (ErrorCode) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[7]
+	return &file_internal_broker_localpb_local_proto_enumTypes[8]
 }
 
 func (x ErrorCode) Number() protoreflect.EnumNumber {
@@ -552,7 +604,7 @@ func (x ErrorCode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ErrorCode.Descriptor instead.
 func (ErrorCode) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{7}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{8}
 }
 
 type HelloRequest struct {
@@ -793,6 +845,538 @@ func (*RegisterResponse_NotRegistered) isRegisterResponse_Event() {}
 
 func (*RegisterResponse_AgentChanged) isRegisterResponse_Event() {}
 
+// AgentUp carries an adapter's statement and its later reports.
+type AgentUp struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Event:
+	//
+	//	*AgentUp_Registration
+	//	*AgentUp_NameReport
+	//	*AgentUp_StatusReport
+	//	*AgentUp_DeliveryReport
+	Event         isAgentUp_Event `protobuf_oneof:"event"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentUp) Reset() {
+	*x = AgentUp{}
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentUp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentUp) ProtoMessage() {}
+
+func (x *AgentUp) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentUp.ProtoReflect.Descriptor instead.
+func (*AgentUp) Descriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *AgentUp) GetEvent() isAgentUp_Event {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
+func (x *AgentUp) GetRegistration() *Registration {
+	if x != nil {
+		if x, ok := x.Event.(*AgentUp_Registration); ok {
+			return x.Registration
+		}
+	}
+	return nil
+}
+
+func (x *AgentUp) GetNameReport() *NameReport {
+	if x != nil {
+		if x, ok := x.Event.(*AgentUp_NameReport); ok {
+			return x.NameReport
+		}
+	}
+	return nil
+}
+
+func (x *AgentUp) GetStatusReport() *StatusReport {
+	if x != nil {
+		if x, ok := x.Event.(*AgentUp_StatusReport); ok {
+			return x.StatusReport
+		}
+	}
+	return nil
+}
+
+func (x *AgentUp) GetDeliveryReport() *DeliveryReport {
+	if x != nil {
+		if x, ok := x.Event.(*AgentUp_DeliveryReport); ok {
+			return x.DeliveryReport
+		}
+	}
+	return nil
+}
+
+type isAgentUp_Event interface {
+	isAgentUp_Event()
+}
+
+type AgentUp_Registration struct {
+	Registration *Registration `protobuf:"bytes,1,opt,name=registration,proto3,oneof"` // the first frame, sent exactly once
+}
+
+type AgentUp_NameReport struct {
+	NameReport *NameReport `protobuf:"bytes,2,opt,name=name_report,json=nameReport,proto3,oneof"` // after registration_complete
+}
+
+type AgentUp_StatusReport struct {
+	StatusReport *StatusReport `protobuf:"bytes,3,opt,name=status_report,json=statusReport,proto3,oneof"` // after registration_complete
+}
+
+type AgentUp_DeliveryReport struct {
+	DeliveryReport *DeliveryReport `protobuf:"bytes,4,opt,name=delivery_report,json=deliveryReport,proto3,oneof"` // once per delivery
+}
+
+func (*AgentUp_Registration) isAgentUp_Event() {}
+
+func (*AgentUp_NameReport) isAgentUp_Event() {}
+
+func (*AgentUp_StatusReport) isAgentUp_Event() {}
+
+func (*AgentUp_DeliveryReport) isAgentUp_Event() {}
+
+type Registration struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Name     string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	StableId string                 `protobuf:"bytes,2,opt,name=stable_id,json=stableId,proto3" json:"stable_id,omitempty"`
+	// inbox_socket_path is empty unless the agent receives on a socket the
+	// adapter owns.
+	InboxSocketPath string `protobuf:"bytes,3,opt,name=inbox_socket_path,json=inboxSocketPath,proto3" json:"inbox_socket_path,omitempty"`
+	// status is absent when the adapter reports no status.
+	Status        *AgentStatus `protobuf:"varint,4,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus,oneof" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Registration) Reset() {
+	*x = Registration{}
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Registration) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Registration) ProtoMessage() {}
+
+func (x *Registration) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Registration.ProtoReflect.Descriptor instead.
+func (*Registration) Descriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Registration) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Registration) GetStableId() string {
+	if x != nil {
+		return x.StableId
+	}
+	return ""
+}
+
+func (x *Registration) GetInboxSocketPath() string {
+	if x != nil {
+		return x.InboxSocketPath
+	}
+	return ""
+}
+
+func (x *Registration) GetStatus() AgentStatus {
+	if x != nil && x.Status != nil {
+		return *x.Status
+	}
+	return AgentStatus_AGENT_STATUS_UNSPECIFIED
+}
+
+type NameReport struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NameReport) Reset() {
+	*x = NameReport{}
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NameReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NameReport) ProtoMessage() {}
+
+func (x *NameReport) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NameReport.ProtoReflect.Descriptor instead.
+func (*NameReport) Descriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *NameReport) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type StatusReport struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        AgentStatus            `protobuf:"varint,1,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StatusReport) Reset() {
+	*x = StatusReport{}
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StatusReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StatusReport) ProtoMessage() {}
+
+func (x *StatusReport) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StatusReport.ProtoReflect.Descriptor instead.
+func (*StatusReport) Descriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *StatusReport) GetStatus() AgentStatus {
+	if x != nil {
+		return x.Status
+	}
+	return AgentStatus_AGENT_STATUS_UNSPECIFIED
+}
+
+type DeliveryReport struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	DeliveryId uint64                 `protobuf:"varint,1,opt,name=delivery_id,json=deliveryId,proto3" json:"delivery_id,omitempty"`
+	Outcome    DeliveryOutcome        `protobuf:"varint,2,opt,name=outcome,proto3,enum=internal.broker.localpb.DeliveryOutcome" json:"outcome,omitempty"`
+	// detail goes to the Broker's debug log only.
+	Detail        string `protobuf:"bytes,3,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeliveryReport) Reset() {
+	*x = DeliveryReport{}
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeliveryReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeliveryReport) ProtoMessage() {}
+
+func (x *DeliveryReport) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeliveryReport.ProtoReflect.Descriptor instead.
+func (*DeliveryReport) Descriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *DeliveryReport) GetDeliveryId() uint64 {
+	if x != nil {
+		return x.DeliveryId
+	}
+	return 0
+}
+
+func (x *DeliveryReport) GetOutcome() DeliveryOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return DeliveryOutcome_DELIVERY_OUTCOME_UNSPECIFIED
+}
+
+func (x *DeliveryReport) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+// AgentDown carries the Broker's events and deliveries to one adapter.
+type AgentDown struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Event:
+	//
+	//	*AgentDown_RegistrationComplete
+	//	*AgentDown_NotRegistered
+	//	*AgentDown_AgentChanged
+	//	*AgentDown_Delivery
+	Event         isAgentDown_Event `protobuf_oneof:"event"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentDown) Reset() {
+	*x = AgentDown{}
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentDown) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentDown) ProtoMessage() {}
+
+func (x *AgentDown) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentDown.ProtoReflect.Descriptor instead.
+func (*AgentDown) Descriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AgentDown) GetEvent() isAgentDown_Event {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
+func (x *AgentDown) GetRegistrationComplete() *RegistrationComplete {
+	if x != nil {
+		if x, ok := x.Event.(*AgentDown_RegistrationComplete); ok {
+			return x.RegistrationComplete
+		}
+	}
+	return nil
+}
+
+func (x *AgentDown) GetNotRegistered() *RegistrationProblem {
+	if x != nil {
+		if x, ok := x.Event.(*AgentDown_NotRegistered); ok {
+			return x.NotRegistered
+		}
+	}
+	return nil
+}
+
+func (x *AgentDown) GetAgentChanged() *AgentChangedEvent {
+	if x != nil {
+		if x, ok := x.Event.(*AgentDown_AgentChanged); ok {
+			return x.AgentChanged
+		}
+	}
+	return nil
+}
+
+func (x *AgentDown) GetDelivery() *Delivery {
+	if x != nil {
+		if x, ok := x.Event.(*AgentDown_Delivery); ok {
+			return x.Delivery
+		}
+	}
+	return nil
+}
+
+type isAgentDown_Event interface {
+	isAgentDown_Event()
+}
+
+type AgentDown_RegistrationComplete struct {
+	RegistrationComplete *RegistrationComplete `protobuf:"bytes,1,opt,name=registration_complete,json=registrationComplete,proto3,oneof"`
+}
+
+type AgentDown_NotRegistered struct {
+	// not_registered is sent only with reason broker_degraded.
+	NotRegistered *RegistrationProblem `protobuf:"bytes,2,opt,name=not_registered,json=notRegistered,proto3,oneof"`
+}
+
+type AgentDown_AgentChanged struct {
+	AgentChanged *AgentChangedEvent `protobuf:"bytes,3,opt,name=agent_changed,json=agentChanged,proto3,oneof"`
+}
+
+type AgentDown_Delivery struct {
+	Delivery *Delivery `protobuf:"bytes,4,opt,name=delivery,proto3,oneof"`
+}
+
+func (*AgentDown_RegistrationComplete) isAgentDown_Event() {}
+
+func (*AgentDown_NotRegistered) isAgentDown_Event() {}
+
+func (*AgentDown_AgentChanged) isAgentDown_Event() {}
+
+func (*AgentDown_Delivery) isAgentDown_Event() {}
+
+type Delivery struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// delivery_id increases per stream, from 1.
+	DeliveryId uint64 `protobuf:"varint,1,opt,name=delivery_id,json=deliveryId,proto3" json:"delivery_id,omitempty"`
+	// message_id is a canonical UUID.
+	MessageId string `protobuf:"bytes,2,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	// sender is the sender's agent address as this Broker sees it.
+	Sender string `protobuf:"bytes,3,opt,name=sender,proto3" json:"sender,omitempty"`
+	// text is the body as sent.
+	Text string `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
+	// time_limit_ms is the time within which the report must arrive.
+	TimeLimitMs   uint32 `protobuf:"varint,5,opt,name=time_limit_ms,json=timeLimitMs,proto3" json:"time_limit_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Delivery) Reset() {
+	*x = Delivery{}
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Delivery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Delivery) ProtoMessage() {}
+
+func (x *Delivery) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Delivery.ProtoReflect.Descriptor instead.
+func (*Delivery) Descriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *Delivery) GetDeliveryId() uint64 {
+	if x != nil {
+		return x.DeliveryId
+	}
+	return 0
+}
+
+func (x *Delivery) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *Delivery) GetSender() string {
+	if x != nil {
+		return x.Sender
+	}
+	return ""
+}
+
+func (x *Delivery) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *Delivery) GetTimeLimitMs() uint32 {
+	if x != nil {
+		return x.TimeLimitMs
+	}
+	return 0
+}
+
 type RegistrationComplete struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
@@ -804,7 +1388,7 @@ type RegistrationComplete struct {
 
 func (x *RegistrationComplete) Reset() {
 	*x = RegistrationComplete{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[4]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -816,7 +1400,7 @@ func (x *RegistrationComplete) String() string {
 func (*RegistrationComplete) ProtoMessage() {}
 
 func (x *RegistrationComplete) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[4]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -829,7 +1413,7 @@ func (x *RegistrationComplete) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegistrationComplete.ProtoReflect.Descriptor instead.
 func (*RegistrationComplete) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{4}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RegistrationComplete) GetAgentId() string {
@@ -866,7 +1450,7 @@ type RegistrationProblem struct {
 
 func (x *RegistrationProblem) Reset() {
 	*x = RegistrationProblem{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[5]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -878,7 +1462,7 @@ func (x *RegistrationProblem) String() string {
 func (*RegistrationProblem) ProtoMessage() {}
 
 func (x *RegistrationProblem) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[5]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -891,7 +1475,7 @@ func (x *RegistrationProblem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegistrationProblem.ProtoReflect.Descriptor instead.
 func (*RegistrationProblem) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{5}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RegistrationProblem) GetReason() NotRegisteredReason {
@@ -920,7 +1504,7 @@ type AgentChangedEvent struct {
 
 func (x *AgentChangedEvent) Reset() {
 	*x = AgentChangedEvent{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[6]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -932,7 +1516,7 @@ func (x *AgentChangedEvent) String() string {
 func (*AgentChangedEvent) ProtoMessage() {}
 
 func (x *AgentChangedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[6]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -945,7 +1529,7 @@ func (x *AgentChangedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentChangedEvent.ProtoReflect.Descriptor instead.
 func (*AgentChangedEvent) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{6}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *AgentChangedEvent) GetAgentId() string {
@@ -988,7 +1572,7 @@ type ListAgentsRequest struct {
 
 func (x *ListAgentsRequest) Reset() {
 	*x = ListAgentsRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[7]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1000,7 +1584,7 @@ func (x *ListAgentsRequest) String() string {
 func (*ListAgentsRequest) ProtoMessage() {}
 
 func (x *ListAgentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[7]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1013,7 +1597,7 @@ func (x *ListAgentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAgentsRequest.ProtoReflect.Descriptor instead.
 func (*ListAgentsRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{7}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListAgentsRequest) GetAgentId() string {
@@ -1054,7 +1638,7 @@ type ListAgentsResponse struct {
 
 func (x *ListAgentsResponse) Reset() {
 	*x = ListAgentsResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[8]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1066,7 +1650,7 @@ func (x *ListAgentsResponse) String() string {
 func (*ListAgentsResponse) ProtoMessage() {}
 
 func (x *ListAgentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[8]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1079,7 +1663,7 @@ func (x *ListAgentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAgentsResponse.ProtoReflect.Descriptor instead.
 func (*ListAgentsResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{8}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListAgentsResponse) GetSelfAddress() string {
@@ -1111,7 +1695,7 @@ type AgentEntry struct {
 
 func (x *AgentEntry) Reset() {
 	*x = AgentEntry{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[9]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1123,7 +1707,7 @@ func (x *AgentEntry) String() string {
 func (*AgentEntry) ProtoMessage() {}
 
 func (x *AgentEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[9]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1136,7 +1720,7 @@ func (x *AgentEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentEntry.ProtoReflect.Descriptor instead.
 func (*AgentEntry) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{9}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AgentEntry) GetAddress() string {
@@ -1185,7 +1769,7 @@ type SendRequest struct {
 
 func (x *SendRequest) Reset() {
 	*x = SendRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[10]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1197,7 +1781,7 @@ func (x *SendRequest) String() string {
 func (*SendRequest) ProtoMessage() {}
 
 func (x *SendRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[10]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1210,7 +1794,7 @@ func (x *SendRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendRequest.ProtoReflect.Descriptor instead.
 func (*SendRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{10}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SendRequest) GetAgentId() string {
@@ -1242,7 +1826,7 @@ type SendResponse struct {
 
 func (x *SendResponse) Reset() {
 	*x = SendResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[11]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1254,7 +1838,7 @@ func (x *SendResponse) String() string {
 func (*SendResponse) ProtoMessage() {}
 
 func (x *SendResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[11]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1267,7 +1851,7 @@ func (x *SendResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendResponse.ProtoReflect.Descriptor instead.
 func (*SendResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{11}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{18}
 }
 
 type JoinTopicRequest struct {
@@ -1282,7 +1866,7 @@ type JoinTopicRequest struct {
 
 func (x *JoinTopicRequest) Reset() {
 	*x = JoinTopicRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[12]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1294,7 +1878,7 @@ func (x *JoinTopicRequest) String() string {
 func (*JoinTopicRequest) ProtoMessage() {}
 
 func (x *JoinTopicRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[12]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1307,7 +1891,7 @@ func (x *JoinTopicRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinTopicRequest.ProtoReflect.Descriptor instead.
 func (*JoinTopicRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{12}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *JoinTopicRequest) GetAgentId() string {
@@ -1347,7 +1931,7 @@ type JoinTopicResponse struct {
 
 func (x *JoinTopicResponse) Reset() {
 	*x = JoinTopicResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[13]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1359,7 +1943,7 @@ func (x *JoinTopicResponse) String() string {
 func (*JoinTopicResponse) ProtoMessage() {}
 
 func (x *JoinTopicResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[13]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1372,7 +1956,7 @@ func (x *JoinTopicResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinTopicResponse.ProtoReflect.Descriptor instead.
 func (*JoinTopicResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{13}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *JoinTopicResponse) GetTopics() []string {
@@ -1392,7 +1976,7 @@ type LeaveTopicRequest struct {
 
 func (x *LeaveTopicRequest) Reset() {
 	*x = LeaveTopicRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[14]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1404,7 +1988,7 @@ func (x *LeaveTopicRequest) String() string {
 func (*LeaveTopicRequest) ProtoMessage() {}
 
 func (x *LeaveTopicRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[14]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1417,7 +2001,7 @@ func (x *LeaveTopicRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveTopicRequest.ProtoReflect.Descriptor instead.
 func (*LeaveTopicRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{14}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *LeaveTopicRequest) GetAgentId() string {
@@ -1443,7 +2027,7 @@ type LeaveTopicResponse struct {
 
 func (x *LeaveTopicResponse) Reset() {
 	*x = LeaveTopicResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[15]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1455,7 +2039,7 @@ func (x *LeaveTopicResponse) String() string {
 func (*LeaveTopicResponse) ProtoMessage() {}
 
 func (x *LeaveTopicResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[15]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1468,7 +2052,7 @@ func (x *LeaveTopicResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveTopicResponse.ProtoReflect.Descriptor instead.
 func (*LeaveTopicResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{15}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *LeaveTopicResponse) GetTopics() []string {
@@ -1487,7 +2071,7 @@ type ListTopicsRequest struct {
 
 func (x *ListTopicsRequest) Reset() {
 	*x = ListTopicsRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[16]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1499,7 +2083,7 @@ func (x *ListTopicsRequest) String() string {
 func (*ListTopicsRequest) ProtoMessage() {}
 
 func (x *ListTopicsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[16]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1512,7 +2096,7 @@ func (x *ListTopicsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTopicsRequest.ProtoReflect.Descriptor instead.
 func (*ListTopicsRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{16}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListTopicsRequest) GetAgentId() string {
@@ -1532,7 +2116,7 @@ type ListTopicsResponse struct {
 
 func (x *ListTopicsResponse) Reset() {
 	*x = ListTopicsResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[17]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1544,7 +2128,7 @@ func (x *ListTopicsResponse) String() string {
 func (*ListTopicsResponse) ProtoMessage() {}
 
 func (x *ListTopicsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[17]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1557,7 +2141,7 @@ func (x *ListTopicsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTopicsResponse.ProtoReflect.Descriptor instead.
 func (*ListTopicsResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{17}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ListTopicsResponse) GetJoinedTopics() []string {
@@ -1591,7 +2175,7 @@ type PublicTopic struct {
 
 func (x *PublicTopic) Reset() {
 	*x = PublicTopic{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[18]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1603,7 +2187,7 @@ func (x *PublicTopic) String() string {
 func (*PublicTopic) ProtoMessage() {}
 
 func (x *PublicTopic) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[18]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1616,7 +2200,7 @@ func (x *PublicTopic) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublicTopic.ProtoReflect.Descriptor instead.
 func (*PublicTopic) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{18}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *PublicTopic) GetName() string {
@@ -1662,7 +2246,7 @@ type ListBrokersRequest struct {
 
 func (x *ListBrokersRequest) Reset() {
 	*x = ListBrokersRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[19]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1674,7 +2258,7 @@ func (x *ListBrokersRequest) String() string {
 func (*ListBrokersRequest) ProtoMessage() {}
 
 func (x *ListBrokersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[19]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1687,7 +2271,7 @@ func (x *ListBrokersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBrokersRequest.ProtoReflect.Descriptor instead.
 func (*ListBrokersRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{19}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{26}
 }
 
 type ListBrokersResponse struct {
@@ -1701,7 +2285,7 @@ type ListBrokersResponse struct {
 
 func (x *ListBrokersResponse) Reset() {
 	*x = ListBrokersResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[20]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1713,7 +2297,7 @@ func (x *ListBrokersResponse) String() string {
 func (*ListBrokersResponse) ProtoMessage() {}
 
 func (x *ListBrokersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[20]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1726,7 +2310,7 @@ func (x *ListBrokersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBrokersResponse.ProtoReflect.Descriptor instead.
 func (*ListBrokersResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{20}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListBrokersResponse) GetBrokers() []*BrokerInfo {
@@ -1758,7 +2342,7 @@ type LocalBrokerState struct {
 
 func (x *LocalBrokerState) Reset() {
 	*x = LocalBrokerState{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[21]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1770,7 +2354,7 @@ func (x *LocalBrokerState) String() string {
 func (*LocalBrokerState) ProtoMessage() {}
 
 func (x *LocalBrokerState) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[21]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1783,7 +2367,7 @@ func (x *LocalBrokerState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalBrokerState.ProtoReflect.Descriptor instead.
 func (*LocalBrokerState) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{21}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *LocalBrokerState) GetOffline() bool {
@@ -1816,7 +2400,7 @@ type BrokerInfo struct {
 
 func (x *BrokerInfo) Reset() {
 	*x = BrokerInfo{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[22]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1828,7 +2412,7 @@ func (x *BrokerInfo) String() string {
 func (*BrokerInfo) ProtoMessage() {}
 
 func (x *BrokerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[22]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1841,7 +2425,7 @@ func (x *BrokerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BrokerInfo.ProtoReflect.Descriptor instead.
 func (*BrokerInfo) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{22}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *BrokerInfo) GetAlias() string {
@@ -1912,7 +2496,7 @@ type ConnectRequest struct {
 
 func (x *ConnectRequest) Reset() {
 	*x = ConnectRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[23]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1924,7 +2508,7 @@ func (x *ConnectRequest) String() string {
 func (*ConnectRequest) ProtoMessage() {}
 
 func (x *ConnectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[23]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1937,7 +2521,7 @@ func (x *ConnectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectRequest.ProtoReflect.Descriptor instead.
 func (*ConnectRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{23}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ConnectRequest) GetAddress() string {
@@ -1979,7 +2563,7 @@ type ConnectResponse struct {
 
 func (x *ConnectResponse) Reset() {
 	*x = ConnectResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[24]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1991,7 +2575,7 @@ func (x *ConnectResponse) String() string {
 func (*ConnectResponse) ProtoMessage() {}
 
 func (x *ConnectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[24]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2004,7 +2588,7 @@ func (x *ConnectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectResponse.ProtoReflect.Descriptor instead.
 func (*ConnectResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{24}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ConnectResponse) GetAlias() string {
@@ -2038,7 +2622,7 @@ type DisconnectRequest struct {
 
 func (x *DisconnectRequest) Reset() {
 	*x = DisconnectRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[25]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2050,7 +2634,7 @@ func (x *DisconnectRequest) String() string {
 func (*DisconnectRequest) ProtoMessage() {}
 
 func (x *DisconnectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[25]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2063,7 +2647,7 @@ func (x *DisconnectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisconnectRequest.ProtoReflect.Descriptor instead.
 func (*DisconnectRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{25}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *DisconnectRequest) GetBroker() string {
@@ -2088,7 +2672,7 @@ type DisconnectResponse struct {
 
 func (x *DisconnectResponse) Reset() {
 	*x = DisconnectResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[26]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2100,7 +2684,7 @@ func (x *DisconnectResponse) String() string {
 func (*DisconnectResponse) ProtoMessage() {}
 
 func (x *DisconnectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[26]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2113,7 +2697,7 @@ func (x *DisconnectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisconnectResponse.ProtoReflect.Descriptor instead.
 func (*DisconnectResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{26}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{33}
 }
 
 type CreatePairingKeyRequest struct {
@@ -2125,7 +2709,7 @@ type CreatePairingKeyRequest struct {
 
 func (x *CreatePairingKeyRequest) Reset() {
 	*x = CreatePairingKeyRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[27]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2137,7 +2721,7 @@ func (x *CreatePairingKeyRequest) String() string {
 func (*CreatePairingKeyRequest) ProtoMessage() {}
 
 func (x *CreatePairingKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[27]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2150,7 +2734,7 @@ func (x *CreatePairingKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePairingKeyRequest.ProtoReflect.Descriptor instead.
 func (*CreatePairingKeyRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{27}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *CreatePairingKeyRequest) GetAgentId() string {
@@ -2171,7 +2755,7 @@ type CreatePairingKeyResponse struct {
 
 func (x *CreatePairingKeyResponse) Reset() {
 	*x = CreatePairingKeyResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[28]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2183,7 +2767,7 @@ func (x *CreatePairingKeyResponse) String() string {
 func (*CreatePairingKeyResponse) ProtoMessage() {}
 
 func (x *CreatePairingKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[28]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2196,7 +2780,7 @@ func (x *CreatePairingKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePairingKeyResponse.ProtoReflect.Descriptor instead.
 func (*CreatePairingKeyResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{28}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *CreatePairingKeyResponse) GetKey() string {
@@ -2229,7 +2813,7 @@ type GetConfigRequest struct {
 
 func (x *GetConfigRequest) Reset() {
 	*x = GetConfigRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[29]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2241,7 +2825,7 @@ func (x *GetConfigRequest) String() string {
 func (*GetConfigRequest) ProtoMessage() {}
 
 func (x *GetConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[29]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2254,7 +2838,7 @@ func (x *GetConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetConfigRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{29}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GetConfigRequest) GetKey() string {
@@ -2273,7 +2857,7 @@ type GetConfigResponse struct {
 
 func (x *GetConfigResponse) Reset() {
 	*x = GetConfigResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[30]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2285,7 +2869,7 @@ func (x *GetConfigResponse) String() string {
 func (*GetConfigResponse) ProtoMessage() {}
 
 func (x *GetConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[30]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2298,7 +2882,7 @@ func (x *GetConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigResponse.ProtoReflect.Descriptor instead.
 func (*GetConfigResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{30}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *GetConfigResponse) GetEntries() []*ConfigEntry {
@@ -2318,7 +2902,7 @@ type ConfigEntry struct {
 
 func (x *ConfigEntry) Reset() {
 	*x = ConfigEntry{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[31]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2330,7 +2914,7 @@ func (x *ConfigEntry) String() string {
 func (*ConfigEntry) ProtoMessage() {}
 
 func (x *ConfigEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[31]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2343,7 +2927,7 @@ func (x *ConfigEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigEntry.ProtoReflect.Descriptor instead.
 func (*ConfigEntry) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{31}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ConfigEntry) GetKey() string {
@@ -2377,7 +2961,7 @@ type ConfigValue struct {
 
 func (x *ConfigValue) Reset() {
 	*x = ConfigValue{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[32]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2389,7 +2973,7 @@ func (x *ConfigValue) String() string {
 func (*ConfigValue) ProtoMessage() {}
 
 func (x *ConfigValue) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[32]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2402,7 +2986,7 @@ func (x *ConfigValue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigValue.ProtoReflect.Descriptor instead.
 func (*ConfigValue) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{32}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ConfigValue) GetValue() isConfigValue_Value {
@@ -2515,7 +3099,7 @@ type StringList struct {
 
 func (x *StringList) Reset() {
 	*x = StringList{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[33]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2527,7 +3111,7 @@ func (x *StringList) String() string {
 func (*StringList) ProtoMessage() {}
 
 func (x *StringList) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[33]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2540,7 +3124,7 @@ func (x *StringList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StringList.ProtoReflect.Descriptor instead.
 func (*StringList) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{33}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *StringList) GetValues() []string {
@@ -2563,7 +3147,7 @@ type SetConfigRequest struct {
 
 func (x *SetConfigRequest) Reset() {
 	*x = SetConfigRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[34]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2575,7 +3159,7 @@ func (x *SetConfigRequest) String() string {
 func (*SetConfigRequest) ProtoMessage() {}
 
 func (x *SetConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[34]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2588,7 +3172,7 @@ func (x *SetConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetConfigRequest.ProtoReflect.Descriptor instead.
 func (*SetConfigRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{34}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *SetConfigRequest) GetKey() string {
@@ -2622,7 +3206,7 @@ type SetConfigResponse struct {
 
 func (x *SetConfigResponse) Reset() {
 	*x = SetConfigResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[35]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2634,7 +3218,7 @@ func (x *SetConfigResponse) String() string {
 func (*SetConfigResponse) ProtoMessage() {}
 
 func (x *SetConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[35]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2647,7 +3231,7 @@ func (x *SetConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetConfigResponse.ProtoReflect.Descriptor instead.
 func (*SetConfigResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{35}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SetConfigResponse) GetOldValue() *ConfigValue {
@@ -2672,7 +3256,7 @@ type StatusRequest struct {
 
 func (x *StatusRequest) Reset() {
 	*x = StatusRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[36]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2684,7 +3268,7 @@ func (x *StatusRequest) String() string {
 func (*StatusRequest) ProtoMessage() {}
 
 func (x *StatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[36]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2697,7 +3281,7 @@ func (x *StatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusRequest.ProtoReflect.Descriptor instead.
 func (*StatusRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{36}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{43}
 }
 
 type StatusResponse struct {
@@ -2718,7 +3302,7 @@ type StatusResponse struct {
 
 func (x *StatusResponse) Reset() {
 	*x = StatusResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[37]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2730,7 +3314,7 @@ func (x *StatusResponse) String() string {
 func (*StatusResponse) ProtoMessage() {}
 
 func (x *StatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[37]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2743,7 +3327,7 @@ func (x *StatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusResponse.ProtoReflect.Descriptor instead.
 func (*StatusResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{37}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *StatusResponse) GetAgents() []*AgentStatusEntry {
@@ -2806,7 +3390,7 @@ type DegradedState struct {
 
 func (x *DegradedState) Reset() {
 	*x = DegradedState{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[38]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2818,7 +3402,7 @@ func (x *DegradedState) String() string {
 func (*DegradedState) ProtoMessage() {}
 
 func (x *DegradedState) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[38]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2831,7 +3415,7 @@ func (x *DegradedState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DegradedState.ProtoReflect.Descriptor instead.
 func (*DegradedState) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{38}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *DegradedState) GetLevel() DegradedLevel {
@@ -2870,7 +3454,7 @@ type UpdateStatusRequest struct {
 
 func (x *UpdateStatusRequest) Reset() {
 	*x = UpdateStatusRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[39]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2882,7 +3466,7 @@ func (x *UpdateStatusRequest) String() string {
 func (*UpdateStatusRequest) ProtoMessage() {}
 
 func (x *UpdateStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[39]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2895,7 +3479,7 @@ func (x *UpdateStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateStatusRequest.ProtoReflect.Descriptor instead.
 func (*UpdateStatusRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{39}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{46}
 }
 
 type UpdateStatusResponse struct {
@@ -2910,7 +3494,7 @@ type UpdateStatusResponse struct {
 
 func (x *UpdateStatusResponse) Reset() {
 	*x = UpdateStatusResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[40]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2922,7 +3506,7 @@ func (x *UpdateStatusResponse) String() string {
 func (*UpdateStatusResponse) ProtoMessage() {}
 
 func (x *UpdateStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[40]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2935,7 +3519,7 @@ func (x *UpdateStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateStatusResponse.ProtoReflect.Descriptor instead.
 func (*UpdateStatusResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{40}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *UpdateStatusResponse) GetCurrentVersion() string {
@@ -2969,7 +3553,7 @@ type ApplyUpdateRequest struct {
 
 func (x *ApplyUpdateRequest) Reset() {
 	*x = ApplyUpdateRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[41]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2981,7 +3565,7 @@ func (x *ApplyUpdateRequest) String() string {
 func (*ApplyUpdateRequest) ProtoMessage() {}
 
 func (x *ApplyUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[41]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2994,7 +3578,7 @@ func (x *ApplyUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyUpdateRequest.ProtoReflect.Descriptor instead.
 func (*ApplyUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{41}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{48}
 }
 
 type ApplyUpdateResponse struct {
@@ -3012,7 +3596,7 @@ type ApplyUpdateResponse struct {
 
 func (x *ApplyUpdateResponse) Reset() {
 	*x = ApplyUpdateResponse{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[42]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3024,7 +3608,7 @@ func (x *ApplyUpdateResponse) String() string {
 func (*ApplyUpdateResponse) ProtoMessage() {}
 
 func (x *ApplyUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[42]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3037,7 +3621,7 @@ func (x *ApplyUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyUpdateResponse.ProtoReflect.Descriptor instead.
 func (*ApplyUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{42}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ApplyUpdateResponse) GetFromVersion() string {
@@ -3075,7 +3659,7 @@ type AgentStatusEntry struct {
 
 func (x *AgentStatusEntry) Reset() {
 	*x = AgentStatusEntry{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[43]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3087,7 +3671,7 @@ func (x *AgentStatusEntry) String() string {
 func (*AgentStatusEntry) ProtoMessage() {}
 
 func (x *AgentStatusEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[43]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3100,7 +3684,7 @@ func (x *AgentStatusEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentStatusEntry.ProtoReflect.Descriptor instead.
 func (*AgentStatusEntry) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{43}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *AgentStatusEntry) GetAgentId() string {
@@ -3157,7 +3741,7 @@ type AuditRequest struct {
 
 func (x *AuditRequest) Reset() {
 	*x = AuditRequest{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[44]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3169,7 +3753,7 @@ func (x *AuditRequest) String() string {
 func (*AuditRequest) ProtoMessage() {}
 
 func (x *AuditRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[44]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3182,7 +3766,7 @@ func (x *AuditRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditRequest.ProtoReflect.Descriptor instead.
 func (*AuditRequest) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{44}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *AuditRequest) GetSince() *timestamppb.Timestamp {
@@ -3217,7 +3801,7 @@ type AuditEvent struct {
 
 func (x *AuditEvent) Reset() {
 	*x = AuditEvent{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[45]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3229,7 +3813,7 @@ func (x *AuditEvent) String() string {
 func (*AuditEvent) ProtoMessage() {}
 
 func (x *AuditEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[45]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3242,7 +3826,7 @@ func (x *AuditEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditEvent.ProtoReflect.Descriptor instead.
 func (*AuditEvent) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{45}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *AuditEvent) GetTime() *timestamppb.Timestamp {
@@ -3325,7 +3909,7 @@ type PeerRef struct {
 
 func (x *PeerRef) Reset() {
 	*x = PeerRef{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[46]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3337,7 +3921,7 @@ func (x *PeerRef) String() string {
 func (*PeerRef) ProtoMessage() {}
 
 func (x *PeerRef) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[46]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3350,7 +3934,7 @@ func (x *PeerRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerRef.ProtoReflect.Descriptor instead.
 func (*PeerRef) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{46}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *PeerRef) GetFingerprint() []byte {
@@ -3378,7 +3962,7 @@ type ErrorDetail struct {
 
 func (x *ErrorDetail) Reset() {
 	*x = ErrorDetail{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[47]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3390,7 +3974,7 @@ func (x *ErrorDetail) String() string {
 func (*ErrorDetail) ProtoMessage() {}
 
 func (x *ErrorDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[47]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3403,7 +3987,7 @@ func (x *ErrorDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ErrorDetail.ProtoReflect.Descriptor instead.
 func (*ErrorDetail) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{47}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ErrorDetail) GetCode() ErrorCode {
@@ -3437,7 +4021,7 @@ type AdvertisedAddress struct {
 
 func (x *AdvertisedAddress) Reset() {
 	*x = AdvertisedAddress{}
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[48]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3449,7 +4033,7 @@ func (x *AdvertisedAddress) String() string {
 func (*AdvertisedAddress) ProtoMessage() {}
 
 func (x *AdvertisedAddress) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_broker_localpb_local_proto_msgTypes[48]
+	mi := &file_internal_broker_localpb_local_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3462,7 +4046,7 @@ func (x *AdvertisedAddress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdvertisedAddress.ProtoReflect.Descriptor instead.
 func (*AdvertisedAddress) Descriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{48}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *AdvertisedAddress) GetKind() string {
@@ -3495,7 +4079,44 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x15registration_complete\x18\x01 \x01(\v2-.internal.broker.localpb.RegistrationCompleteH\x00R\x14registrationComplete\x12U\n" +
 	"\x0enot_registered\x18\x02 \x01(\v2,.internal.broker.localpb.RegistrationProblemH\x00R\rnotRegistered\x12Q\n" +
 	"\ragent_changed\x18\x03 \x01(\v2*.internal.broker.localpb.AgentChangedEventH\x00R\fagentChangedB\a\n" +
-	"\x05event\"s\n" +
+	"\x05event\"\xc9\x02\n" +
+	"\aAgentUp\x12K\n" +
+	"\fregistration\x18\x01 \x01(\v2%.internal.broker.localpb.RegistrationH\x00R\fregistration\x12F\n" +
+	"\vname_report\x18\x02 \x01(\v2#.internal.broker.localpb.NameReportH\x00R\n" +
+	"nameReport\x12L\n" +
+	"\rstatus_report\x18\x03 \x01(\v2%.internal.broker.localpb.StatusReportH\x00R\fstatusReport\x12R\n" +
+	"\x0fdelivery_report\x18\x04 \x01(\v2'.internal.broker.localpb.DeliveryReportH\x00R\x0edeliveryReportB\a\n" +
+	"\x05event\"\xb9\x01\n" +
+	"\fRegistration\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
+	"\tstable_id\x18\x02 \x01(\tR\bstableId\x12*\n" +
+	"\x11inbox_socket_path\x18\x03 \x01(\tR\x0finboxSocketPath\x12A\n" +
+	"\x06status\x18\x04 \x01(\x0e2$.internal.broker.localpb.AgentStatusH\x00R\x06status\x88\x01\x01B\t\n" +
+	"\a_status\" \n" +
+	"\n" +
+	"NameReport\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"L\n" +
+	"\fStatusReport\x12<\n" +
+	"\x06status\x18\x01 \x01(\x0e2$.internal.broker.localpb.AgentStatusR\x06status\"\x8d\x01\n" +
+	"\x0eDeliveryReport\x12\x1f\n" +
+	"\vdelivery_id\x18\x01 \x01(\x04R\n" +
+	"deliveryId\x12B\n" +
+	"\aoutcome\x18\x02 \x01(\x0e2(.internal.broker.localpb.DeliveryOutcomeR\aoutcome\x12\x16\n" +
+	"\x06detail\x18\x03 \x01(\tR\x06detail\"\xe5\x02\n" +
+	"\tAgentDown\x12d\n" +
+	"\x15registration_complete\x18\x01 \x01(\v2-.internal.broker.localpb.RegistrationCompleteH\x00R\x14registrationComplete\x12U\n" +
+	"\x0enot_registered\x18\x02 \x01(\v2,.internal.broker.localpb.RegistrationProblemH\x00R\rnotRegistered\x12Q\n" +
+	"\ragent_changed\x18\x03 \x01(\v2*.internal.broker.localpb.AgentChangedEventH\x00R\fagentChanged\x12?\n" +
+	"\bdelivery\x18\x04 \x01(\v2!.internal.broker.localpb.DeliveryH\x00R\bdeliveryB\a\n" +
+	"\x05event\"\x9a\x01\n" +
+	"\bDelivery\x12\x1f\n" +
+	"\vdelivery_id\x18\x01 \x01(\x04R\n" +
+	"deliveryId\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x02 \x01(\tR\tmessageId\x12\x16\n" +
+	"\x06sender\x18\x03 \x01(\tR\x06sender\x12\x12\n" +
+	"\x04text\x18\x04 \x01(\tR\x04text\x12\"\n" +
+	"\rtime_limit_ms\x18\x05 \x01(\rR\vtimeLimitMs\"s\n" +
 	"\x14RegistrationComplete\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
 	"\ragent_address\x18\x02 \x01(\tR\fagentAddress\x12\x1b\n" +
@@ -3677,7 +4298,12 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x1eoriginating_broker_fingerprint\x18\x03 \x01(\fR\x1coriginatingBrokerFingerprint\";\n" +
 	"\x11AdvertisedAddress\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr*\xd0\x02\n" +
+	"\x04addr\x18\x02 \x01(\tR\x04addr*\x95\x01\n" +
+	"\x0fDeliveryOutcome\x12 \n" +
+	"\x1cDELIVERY_OUTCOME_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19DELIVERY_OUTCOME_ACCEPTED\x10\x01\x12!\n" +
+	"\x1dDELIVERY_OUTCOME_NOT_ACCEPTED\x10\x02\x12\x1e\n" +
+	"\x1aDELIVERY_OUTCOME_UNCERTAIN\x10\x03*\xd0\x02\n" +
 	"\x13NotRegisteredReason\x12%\n" +
 	"!NOT_REGISTERED_REASON_UNSPECIFIED\x10\x00\x122\n" +
 	".NOT_REGISTERED_REASON_SESSION_RECORD_NOT_FOUND\x10\x01\x12'\n" +
@@ -3751,9 +4377,10 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"$ERROR_CODE_NOT_UNDER_SERVICE_MANAGER\x10\x10\x12!\n" +
 	"\x1dERROR_CODE_UPDATE_IN_PROGRESS\x10\x11\x12\x1d\n" +
 	"\x19ERROR_CODE_BROKER_OFFLINE\x10\x12\x12\x1e\n" +
-	"\x1aERROR_CODE_BROKER_DEGRADED\x10\x132\xab\r\n" +
+	"\x1aERROR_CODE_BROKER_DEGRADED\x10\x132\x86\x0e\n" +
 	"\x05Local\x12V\n" +
-	"\x05Hello\x12%.internal.broker.localpb.HelloRequest\x1a&.internal.broker.localpb.HelloResponse\x12c\n" +
+	"\x05Hello\x12%.internal.broker.localpb.HelloRequest\x1a&.internal.broker.localpb.HelloResponse\x12Y\n" +
+	"\rRegisterAgent\x12 .internal.broker.localpb.AgentUp\x1a\".internal.broker.localpb.AgentDown(\x010\x01\x12c\n" +
 	"\bRegister\x12(.internal.broker.localpb.RegisterRequest\x1a).internal.broker.localpb.RegisterResponse(\x010\x01\x12e\n" +
 	"\n" +
 	"ListAgents\x12*.internal.broker.localpb.ListAgentsRequest\x1a+.internal.broker.localpb.ListAgentsResponse\x12S\n" +
@@ -3787,143 +4414,164 @@ func file_internal_broker_localpb_local_proto_rawDescGZIP() []byte {
 	return file_internal_broker_localpb_local_proto_rawDescData
 }
 
-var file_internal_broker_localpb_local_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_internal_broker_localpb_local_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
+var file_internal_broker_localpb_local_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_internal_broker_localpb_local_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
 var file_internal_broker_localpb_local_proto_goTypes = []any{
-	(NotRegisteredReason)(0),         // 0: internal.broker.localpb.NotRegisteredReason
-	(AgentStatus)(0),                 // 1: internal.broker.localpb.AgentStatus
-	(BrokerStatus)(0),                // 2: internal.broker.localpb.BrokerStatus
-	(PeerRole)(0),                    // 3: internal.broker.localpb.PeerRole
-	(LinkState)(0),                   // 4: internal.broker.localpb.LinkState
-	(DegradedLevel)(0),               // 5: internal.broker.localpb.DegradedLevel
-	(AuditEventKind)(0),              // 6: internal.broker.localpb.AuditEventKind
-	(ErrorCode)(0),                   // 7: internal.broker.localpb.ErrorCode
-	(*HelloRequest)(nil),             // 8: internal.broker.localpb.HelloRequest
-	(*HelloResponse)(nil),            // 9: internal.broker.localpb.HelloResponse
-	(*RegisterRequest)(nil),          // 10: internal.broker.localpb.RegisterRequest
-	(*RegisterResponse)(nil),         // 11: internal.broker.localpb.RegisterResponse
-	(*RegistrationComplete)(nil),     // 12: internal.broker.localpb.RegistrationComplete
-	(*RegistrationProblem)(nil),      // 13: internal.broker.localpb.RegistrationProblem
-	(*AgentChangedEvent)(nil),        // 14: internal.broker.localpb.AgentChangedEvent
-	(*ListAgentsRequest)(nil),        // 15: internal.broker.localpb.ListAgentsRequest
-	(*ListAgentsResponse)(nil),       // 16: internal.broker.localpb.ListAgentsResponse
-	(*AgentEntry)(nil),               // 17: internal.broker.localpb.AgentEntry
-	(*SendRequest)(nil),              // 18: internal.broker.localpb.SendRequest
-	(*SendResponse)(nil),             // 19: internal.broker.localpb.SendResponse
-	(*JoinTopicRequest)(nil),         // 20: internal.broker.localpb.JoinTopicRequest
-	(*JoinTopicResponse)(nil),        // 21: internal.broker.localpb.JoinTopicResponse
-	(*LeaveTopicRequest)(nil),        // 22: internal.broker.localpb.LeaveTopicRequest
-	(*LeaveTopicResponse)(nil),       // 23: internal.broker.localpb.LeaveTopicResponse
-	(*ListTopicsRequest)(nil),        // 24: internal.broker.localpb.ListTopicsRequest
-	(*ListTopicsResponse)(nil),       // 25: internal.broker.localpb.ListTopicsResponse
-	(*PublicTopic)(nil),              // 26: internal.broker.localpb.PublicTopic
-	(*ListBrokersRequest)(nil),       // 27: internal.broker.localpb.ListBrokersRequest
-	(*ListBrokersResponse)(nil),      // 28: internal.broker.localpb.ListBrokersResponse
-	(*LocalBrokerState)(nil),         // 29: internal.broker.localpb.LocalBrokerState
-	(*BrokerInfo)(nil),               // 30: internal.broker.localpb.BrokerInfo
-	(*ConnectRequest)(nil),           // 31: internal.broker.localpb.ConnectRequest
-	(*ConnectResponse)(nil),          // 32: internal.broker.localpb.ConnectResponse
-	(*DisconnectRequest)(nil),        // 33: internal.broker.localpb.DisconnectRequest
-	(*DisconnectResponse)(nil),       // 34: internal.broker.localpb.DisconnectResponse
-	(*CreatePairingKeyRequest)(nil),  // 35: internal.broker.localpb.CreatePairingKeyRequest
-	(*CreatePairingKeyResponse)(nil), // 36: internal.broker.localpb.CreatePairingKeyResponse
-	(*GetConfigRequest)(nil),         // 37: internal.broker.localpb.GetConfigRequest
-	(*GetConfigResponse)(nil),        // 38: internal.broker.localpb.GetConfigResponse
-	(*ConfigEntry)(nil),              // 39: internal.broker.localpb.ConfigEntry
-	(*ConfigValue)(nil),              // 40: internal.broker.localpb.ConfigValue
-	(*StringList)(nil),               // 41: internal.broker.localpb.StringList
-	(*SetConfigRequest)(nil),         // 42: internal.broker.localpb.SetConfigRequest
-	(*SetConfigResponse)(nil),        // 43: internal.broker.localpb.SetConfigResponse
-	(*StatusRequest)(nil),            // 44: internal.broker.localpb.StatusRequest
-	(*StatusResponse)(nil),           // 45: internal.broker.localpb.StatusResponse
-	(*DegradedState)(nil),            // 46: internal.broker.localpb.DegradedState
-	(*UpdateStatusRequest)(nil),      // 47: internal.broker.localpb.UpdateStatusRequest
-	(*UpdateStatusResponse)(nil),     // 48: internal.broker.localpb.UpdateStatusResponse
-	(*ApplyUpdateRequest)(nil),       // 49: internal.broker.localpb.ApplyUpdateRequest
-	(*ApplyUpdateResponse)(nil),      // 50: internal.broker.localpb.ApplyUpdateResponse
-	(*AgentStatusEntry)(nil),         // 51: internal.broker.localpb.AgentStatusEntry
-	(*AuditRequest)(nil),             // 52: internal.broker.localpb.AuditRequest
-	(*AuditEvent)(nil),               // 53: internal.broker.localpb.AuditEvent
-	(*PeerRef)(nil),                  // 54: internal.broker.localpb.PeerRef
-	(*ErrorDetail)(nil),              // 55: internal.broker.localpb.ErrorDetail
-	(*AdvertisedAddress)(nil),        // 56: internal.broker.localpb.AdvertisedAddress
-	(*timestamppb.Timestamp)(nil),    // 57: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),      // 58: google.protobuf.Duration
+	(DeliveryOutcome)(0),             // 0: internal.broker.localpb.DeliveryOutcome
+	(NotRegisteredReason)(0),         // 1: internal.broker.localpb.NotRegisteredReason
+	(AgentStatus)(0),                 // 2: internal.broker.localpb.AgentStatus
+	(BrokerStatus)(0),                // 3: internal.broker.localpb.BrokerStatus
+	(PeerRole)(0),                    // 4: internal.broker.localpb.PeerRole
+	(LinkState)(0),                   // 5: internal.broker.localpb.LinkState
+	(DegradedLevel)(0),               // 6: internal.broker.localpb.DegradedLevel
+	(AuditEventKind)(0),              // 7: internal.broker.localpb.AuditEventKind
+	(ErrorCode)(0),                   // 8: internal.broker.localpb.ErrorCode
+	(*HelloRequest)(nil),             // 9: internal.broker.localpb.HelloRequest
+	(*HelloResponse)(nil),            // 10: internal.broker.localpb.HelloResponse
+	(*RegisterRequest)(nil),          // 11: internal.broker.localpb.RegisterRequest
+	(*RegisterResponse)(nil),         // 12: internal.broker.localpb.RegisterResponse
+	(*AgentUp)(nil),                  // 13: internal.broker.localpb.AgentUp
+	(*Registration)(nil),             // 14: internal.broker.localpb.Registration
+	(*NameReport)(nil),               // 15: internal.broker.localpb.NameReport
+	(*StatusReport)(nil),             // 16: internal.broker.localpb.StatusReport
+	(*DeliveryReport)(nil),           // 17: internal.broker.localpb.DeliveryReport
+	(*AgentDown)(nil),                // 18: internal.broker.localpb.AgentDown
+	(*Delivery)(nil),                 // 19: internal.broker.localpb.Delivery
+	(*RegistrationComplete)(nil),     // 20: internal.broker.localpb.RegistrationComplete
+	(*RegistrationProblem)(nil),      // 21: internal.broker.localpb.RegistrationProblem
+	(*AgentChangedEvent)(nil),        // 22: internal.broker.localpb.AgentChangedEvent
+	(*ListAgentsRequest)(nil),        // 23: internal.broker.localpb.ListAgentsRequest
+	(*ListAgentsResponse)(nil),       // 24: internal.broker.localpb.ListAgentsResponse
+	(*AgentEntry)(nil),               // 25: internal.broker.localpb.AgentEntry
+	(*SendRequest)(nil),              // 26: internal.broker.localpb.SendRequest
+	(*SendResponse)(nil),             // 27: internal.broker.localpb.SendResponse
+	(*JoinTopicRequest)(nil),         // 28: internal.broker.localpb.JoinTopicRequest
+	(*JoinTopicResponse)(nil),        // 29: internal.broker.localpb.JoinTopicResponse
+	(*LeaveTopicRequest)(nil),        // 30: internal.broker.localpb.LeaveTopicRequest
+	(*LeaveTopicResponse)(nil),       // 31: internal.broker.localpb.LeaveTopicResponse
+	(*ListTopicsRequest)(nil),        // 32: internal.broker.localpb.ListTopicsRequest
+	(*ListTopicsResponse)(nil),       // 33: internal.broker.localpb.ListTopicsResponse
+	(*PublicTopic)(nil),              // 34: internal.broker.localpb.PublicTopic
+	(*ListBrokersRequest)(nil),       // 35: internal.broker.localpb.ListBrokersRequest
+	(*ListBrokersResponse)(nil),      // 36: internal.broker.localpb.ListBrokersResponse
+	(*LocalBrokerState)(nil),         // 37: internal.broker.localpb.LocalBrokerState
+	(*BrokerInfo)(nil),               // 38: internal.broker.localpb.BrokerInfo
+	(*ConnectRequest)(nil),           // 39: internal.broker.localpb.ConnectRequest
+	(*ConnectResponse)(nil),          // 40: internal.broker.localpb.ConnectResponse
+	(*DisconnectRequest)(nil),        // 41: internal.broker.localpb.DisconnectRequest
+	(*DisconnectResponse)(nil),       // 42: internal.broker.localpb.DisconnectResponse
+	(*CreatePairingKeyRequest)(nil),  // 43: internal.broker.localpb.CreatePairingKeyRequest
+	(*CreatePairingKeyResponse)(nil), // 44: internal.broker.localpb.CreatePairingKeyResponse
+	(*GetConfigRequest)(nil),         // 45: internal.broker.localpb.GetConfigRequest
+	(*GetConfigResponse)(nil),        // 46: internal.broker.localpb.GetConfigResponse
+	(*ConfigEntry)(nil),              // 47: internal.broker.localpb.ConfigEntry
+	(*ConfigValue)(nil),              // 48: internal.broker.localpb.ConfigValue
+	(*StringList)(nil),               // 49: internal.broker.localpb.StringList
+	(*SetConfigRequest)(nil),         // 50: internal.broker.localpb.SetConfigRequest
+	(*SetConfigResponse)(nil),        // 51: internal.broker.localpb.SetConfigResponse
+	(*StatusRequest)(nil),            // 52: internal.broker.localpb.StatusRequest
+	(*StatusResponse)(nil),           // 53: internal.broker.localpb.StatusResponse
+	(*DegradedState)(nil),            // 54: internal.broker.localpb.DegradedState
+	(*UpdateStatusRequest)(nil),      // 55: internal.broker.localpb.UpdateStatusRequest
+	(*UpdateStatusResponse)(nil),     // 56: internal.broker.localpb.UpdateStatusResponse
+	(*ApplyUpdateRequest)(nil),       // 57: internal.broker.localpb.ApplyUpdateRequest
+	(*ApplyUpdateResponse)(nil),      // 58: internal.broker.localpb.ApplyUpdateResponse
+	(*AgentStatusEntry)(nil),         // 59: internal.broker.localpb.AgentStatusEntry
+	(*AuditRequest)(nil),             // 60: internal.broker.localpb.AuditRequest
+	(*AuditEvent)(nil),               // 61: internal.broker.localpb.AuditEvent
+	(*PeerRef)(nil),                  // 62: internal.broker.localpb.PeerRef
+	(*ErrorDetail)(nil),              // 63: internal.broker.localpb.ErrorDetail
+	(*AdvertisedAddress)(nil),        // 64: internal.broker.localpb.AdvertisedAddress
+	(*timestamppb.Timestamp)(nil),    // 65: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),      // 66: google.protobuf.Duration
 }
 var file_internal_broker_localpb_local_proto_depIdxs = []int32{
-	12, // 0: internal.broker.localpb.RegisterResponse.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
-	13, // 1: internal.broker.localpb.RegisterResponse.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
-	14, // 2: internal.broker.localpb.RegisterResponse.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
-	0,  // 3: internal.broker.localpb.RegistrationProblem.reason:type_name -> internal.broker.localpb.NotRegisteredReason
-	1,  // 4: internal.broker.localpb.AgentChangedEvent.status:type_name -> internal.broker.localpb.AgentStatus
-	17, // 5: internal.broker.localpb.ListAgentsResponse.agents:type_name -> internal.broker.localpb.AgentEntry
-	1,  // 6: internal.broker.localpb.AgentEntry.status:type_name -> internal.broker.localpb.AgentStatus
-	26, // 7: internal.broker.localpb.ListTopicsResponse.public_topics:type_name -> internal.broker.localpb.PublicTopic
-	30, // 8: internal.broker.localpb.ListBrokersResponse.brokers:type_name -> internal.broker.localpb.BrokerInfo
-	29, // 9: internal.broker.localpb.ListBrokersResponse.local:type_name -> internal.broker.localpb.LocalBrokerState
-	46, // 10: internal.broker.localpb.LocalBrokerState.degraded:type_name -> internal.broker.localpb.DegradedState
-	56, // 11: internal.broker.localpb.BrokerInfo.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
-	2,  // 12: internal.broker.localpb.BrokerInfo.status:type_name -> internal.broker.localpb.BrokerStatus
-	3,  // 13: internal.broker.localpb.BrokerInfo.role:type_name -> internal.broker.localpb.PeerRole
-	4,  // 14: internal.broker.localpb.BrokerInfo.link_state:type_name -> internal.broker.localpb.LinkState
-	57, // 15: internal.broker.localpb.CreatePairingKeyResponse.expires_at:type_name -> google.protobuf.Timestamp
-	39, // 16: internal.broker.localpb.GetConfigResponse.entries:type_name -> internal.broker.localpb.ConfigEntry
-	40, // 17: internal.broker.localpb.ConfigEntry.value:type_name -> internal.broker.localpb.ConfigValue
-	58, // 18: internal.broker.localpb.ConfigValue.duration_value:type_name -> google.protobuf.Duration
-	41, // 19: internal.broker.localpb.ConfigValue.string_list_value:type_name -> internal.broker.localpb.StringList
-	40, // 20: internal.broker.localpb.SetConfigResponse.old_value:type_name -> internal.broker.localpb.ConfigValue
-	40, // 21: internal.broker.localpb.SetConfigResponse.new_value:type_name -> internal.broker.localpb.ConfigValue
-	51, // 22: internal.broker.localpb.StatusResponse.agents:type_name -> internal.broker.localpb.AgentStatusEntry
-	30, // 23: internal.broker.localpb.StatusResponse.peers:type_name -> internal.broker.localpb.BrokerInfo
-	46, // 24: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
-	5,  // 25: internal.broker.localpb.DegradedState.level:type_name -> internal.broker.localpb.DegradedLevel
-	1,  // 26: internal.broker.localpb.AgentStatusEntry.status:type_name -> internal.broker.localpb.AgentStatus
-	57, // 27: internal.broker.localpb.AuditRequest.since:type_name -> google.protobuf.Timestamp
-	57, // 28: internal.broker.localpb.AuditEvent.time:type_name -> google.protobuf.Timestamp
-	6,  // 29: internal.broker.localpb.AuditEvent.event:type_name -> internal.broker.localpb.AuditEventKind
-	54, // 30: internal.broker.localpb.AuditEvent.peer:type_name -> internal.broker.localpb.PeerRef
-	40, // 31: internal.broker.localpb.AuditEvent.old_value:type_name -> internal.broker.localpb.ConfigValue
-	40, // 32: internal.broker.localpb.AuditEvent.new_value:type_name -> internal.broker.localpb.ConfigValue
-	7,  // 33: internal.broker.localpb.ErrorDetail.code:type_name -> internal.broker.localpb.ErrorCode
-	8,  // 34: internal.broker.localpb.Local.Hello:input_type -> internal.broker.localpb.HelloRequest
-	10, // 35: internal.broker.localpb.Local.Register:input_type -> internal.broker.localpb.RegisterRequest
-	15, // 36: internal.broker.localpb.Local.ListAgents:input_type -> internal.broker.localpb.ListAgentsRequest
-	18, // 37: internal.broker.localpb.Local.Send:input_type -> internal.broker.localpb.SendRequest
-	20, // 38: internal.broker.localpb.Local.JoinTopic:input_type -> internal.broker.localpb.JoinTopicRequest
-	22, // 39: internal.broker.localpb.Local.LeaveTopic:input_type -> internal.broker.localpb.LeaveTopicRequest
-	24, // 40: internal.broker.localpb.Local.ListTopics:input_type -> internal.broker.localpb.ListTopicsRequest
-	27, // 41: internal.broker.localpb.Local.ListBrokers:input_type -> internal.broker.localpb.ListBrokersRequest
-	31, // 42: internal.broker.localpb.Local.Connect:input_type -> internal.broker.localpb.ConnectRequest
-	33, // 43: internal.broker.localpb.Local.Disconnect:input_type -> internal.broker.localpb.DisconnectRequest
-	35, // 44: internal.broker.localpb.Local.CreatePairingKey:input_type -> internal.broker.localpb.CreatePairingKeyRequest
-	37, // 45: internal.broker.localpb.Local.GetConfig:input_type -> internal.broker.localpb.GetConfigRequest
-	42, // 46: internal.broker.localpb.Local.SetConfig:input_type -> internal.broker.localpb.SetConfigRequest
-	44, // 47: internal.broker.localpb.Local.Status:input_type -> internal.broker.localpb.StatusRequest
-	47, // 48: internal.broker.localpb.Local.UpdateStatus:input_type -> internal.broker.localpb.UpdateStatusRequest
-	49, // 49: internal.broker.localpb.Local.ApplyUpdate:input_type -> internal.broker.localpb.ApplyUpdateRequest
-	52, // 50: internal.broker.localpb.Local.Audit:input_type -> internal.broker.localpb.AuditRequest
-	9,  // 51: internal.broker.localpb.Local.Hello:output_type -> internal.broker.localpb.HelloResponse
-	11, // 52: internal.broker.localpb.Local.Register:output_type -> internal.broker.localpb.RegisterResponse
-	16, // 53: internal.broker.localpb.Local.ListAgents:output_type -> internal.broker.localpb.ListAgentsResponse
-	19, // 54: internal.broker.localpb.Local.Send:output_type -> internal.broker.localpb.SendResponse
-	21, // 55: internal.broker.localpb.Local.JoinTopic:output_type -> internal.broker.localpb.JoinTopicResponse
-	23, // 56: internal.broker.localpb.Local.LeaveTopic:output_type -> internal.broker.localpb.LeaveTopicResponse
-	25, // 57: internal.broker.localpb.Local.ListTopics:output_type -> internal.broker.localpb.ListTopicsResponse
-	28, // 58: internal.broker.localpb.Local.ListBrokers:output_type -> internal.broker.localpb.ListBrokersResponse
-	32, // 59: internal.broker.localpb.Local.Connect:output_type -> internal.broker.localpb.ConnectResponse
-	34, // 60: internal.broker.localpb.Local.Disconnect:output_type -> internal.broker.localpb.DisconnectResponse
-	36, // 61: internal.broker.localpb.Local.CreatePairingKey:output_type -> internal.broker.localpb.CreatePairingKeyResponse
-	38, // 62: internal.broker.localpb.Local.GetConfig:output_type -> internal.broker.localpb.GetConfigResponse
-	43, // 63: internal.broker.localpb.Local.SetConfig:output_type -> internal.broker.localpb.SetConfigResponse
-	45, // 64: internal.broker.localpb.Local.Status:output_type -> internal.broker.localpb.StatusResponse
-	48, // 65: internal.broker.localpb.Local.UpdateStatus:output_type -> internal.broker.localpb.UpdateStatusResponse
-	50, // 66: internal.broker.localpb.Local.ApplyUpdate:output_type -> internal.broker.localpb.ApplyUpdateResponse
-	53, // 67: internal.broker.localpb.Local.Audit:output_type -> internal.broker.localpb.AuditEvent
-	51, // [51:68] is the sub-list for method output_type
-	34, // [34:51] is the sub-list for method input_type
-	34, // [34:34] is the sub-list for extension type_name
-	34, // [34:34] is the sub-list for extension extendee
-	0,  // [0:34] is the sub-list for field type_name
+	20, // 0: internal.broker.localpb.RegisterResponse.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
+	21, // 1: internal.broker.localpb.RegisterResponse.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
+	22, // 2: internal.broker.localpb.RegisterResponse.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
+	14, // 3: internal.broker.localpb.AgentUp.registration:type_name -> internal.broker.localpb.Registration
+	15, // 4: internal.broker.localpb.AgentUp.name_report:type_name -> internal.broker.localpb.NameReport
+	16, // 5: internal.broker.localpb.AgentUp.status_report:type_name -> internal.broker.localpb.StatusReport
+	17, // 6: internal.broker.localpb.AgentUp.delivery_report:type_name -> internal.broker.localpb.DeliveryReport
+	2,  // 7: internal.broker.localpb.Registration.status:type_name -> internal.broker.localpb.AgentStatus
+	2,  // 8: internal.broker.localpb.StatusReport.status:type_name -> internal.broker.localpb.AgentStatus
+	0,  // 9: internal.broker.localpb.DeliveryReport.outcome:type_name -> internal.broker.localpb.DeliveryOutcome
+	20, // 10: internal.broker.localpb.AgentDown.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
+	21, // 11: internal.broker.localpb.AgentDown.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
+	22, // 12: internal.broker.localpb.AgentDown.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
+	19, // 13: internal.broker.localpb.AgentDown.delivery:type_name -> internal.broker.localpb.Delivery
+	1,  // 14: internal.broker.localpb.RegistrationProblem.reason:type_name -> internal.broker.localpb.NotRegisteredReason
+	2,  // 15: internal.broker.localpb.AgentChangedEvent.status:type_name -> internal.broker.localpb.AgentStatus
+	25, // 16: internal.broker.localpb.ListAgentsResponse.agents:type_name -> internal.broker.localpb.AgentEntry
+	2,  // 17: internal.broker.localpb.AgentEntry.status:type_name -> internal.broker.localpb.AgentStatus
+	34, // 18: internal.broker.localpb.ListTopicsResponse.public_topics:type_name -> internal.broker.localpb.PublicTopic
+	38, // 19: internal.broker.localpb.ListBrokersResponse.brokers:type_name -> internal.broker.localpb.BrokerInfo
+	37, // 20: internal.broker.localpb.ListBrokersResponse.local:type_name -> internal.broker.localpb.LocalBrokerState
+	54, // 21: internal.broker.localpb.LocalBrokerState.degraded:type_name -> internal.broker.localpb.DegradedState
+	64, // 22: internal.broker.localpb.BrokerInfo.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
+	3,  // 23: internal.broker.localpb.BrokerInfo.status:type_name -> internal.broker.localpb.BrokerStatus
+	4,  // 24: internal.broker.localpb.BrokerInfo.role:type_name -> internal.broker.localpb.PeerRole
+	5,  // 25: internal.broker.localpb.BrokerInfo.link_state:type_name -> internal.broker.localpb.LinkState
+	65, // 26: internal.broker.localpb.CreatePairingKeyResponse.expires_at:type_name -> google.protobuf.Timestamp
+	47, // 27: internal.broker.localpb.GetConfigResponse.entries:type_name -> internal.broker.localpb.ConfigEntry
+	48, // 28: internal.broker.localpb.ConfigEntry.value:type_name -> internal.broker.localpb.ConfigValue
+	66, // 29: internal.broker.localpb.ConfigValue.duration_value:type_name -> google.protobuf.Duration
+	49, // 30: internal.broker.localpb.ConfigValue.string_list_value:type_name -> internal.broker.localpb.StringList
+	48, // 31: internal.broker.localpb.SetConfigResponse.old_value:type_name -> internal.broker.localpb.ConfigValue
+	48, // 32: internal.broker.localpb.SetConfigResponse.new_value:type_name -> internal.broker.localpb.ConfigValue
+	59, // 33: internal.broker.localpb.StatusResponse.agents:type_name -> internal.broker.localpb.AgentStatusEntry
+	38, // 34: internal.broker.localpb.StatusResponse.peers:type_name -> internal.broker.localpb.BrokerInfo
+	54, // 35: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
+	6,  // 36: internal.broker.localpb.DegradedState.level:type_name -> internal.broker.localpb.DegradedLevel
+	2,  // 37: internal.broker.localpb.AgentStatusEntry.status:type_name -> internal.broker.localpb.AgentStatus
+	65, // 38: internal.broker.localpb.AuditRequest.since:type_name -> google.protobuf.Timestamp
+	65, // 39: internal.broker.localpb.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	7,  // 40: internal.broker.localpb.AuditEvent.event:type_name -> internal.broker.localpb.AuditEventKind
+	62, // 41: internal.broker.localpb.AuditEvent.peer:type_name -> internal.broker.localpb.PeerRef
+	48, // 42: internal.broker.localpb.AuditEvent.old_value:type_name -> internal.broker.localpb.ConfigValue
+	48, // 43: internal.broker.localpb.AuditEvent.new_value:type_name -> internal.broker.localpb.ConfigValue
+	8,  // 44: internal.broker.localpb.ErrorDetail.code:type_name -> internal.broker.localpb.ErrorCode
+	9,  // 45: internal.broker.localpb.Local.Hello:input_type -> internal.broker.localpb.HelloRequest
+	13, // 46: internal.broker.localpb.Local.RegisterAgent:input_type -> internal.broker.localpb.AgentUp
+	11, // 47: internal.broker.localpb.Local.Register:input_type -> internal.broker.localpb.RegisterRequest
+	23, // 48: internal.broker.localpb.Local.ListAgents:input_type -> internal.broker.localpb.ListAgentsRequest
+	26, // 49: internal.broker.localpb.Local.Send:input_type -> internal.broker.localpb.SendRequest
+	28, // 50: internal.broker.localpb.Local.JoinTopic:input_type -> internal.broker.localpb.JoinTopicRequest
+	30, // 51: internal.broker.localpb.Local.LeaveTopic:input_type -> internal.broker.localpb.LeaveTopicRequest
+	32, // 52: internal.broker.localpb.Local.ListTopics:input_type -> internal.broker.localpb.ListTopicsRequest
+	35, // 53: internal.broker.localpb.Local.ListBrokers:input_type -> internal.broker.localpb.ListBrokersRequest
+	39, // 54: internal.broker.localpb.Local.Connect:input_type -> internal.broker.localpb.ConnectRequest
+	41, // 55: internal.broker.localpb.Local.Disconnect:input_type -> internal.broker.localpb.DisconnectRequest
+	43, // 56: internal.broker.localpb.Local.CreatePairingKey:input_type -> internal.broker.localpb.CreatePairingKeyRequest
+	45, // 57: internal.broker.localpb.Local.GetConfig:input_type -> internal.broker.localpb.GetConfigRequest
+	50, // 58: internal.broker.localpb.Local.SetConfig:input_type -> internal.broker.localpb.SetConfigRequest
+	52, // 59: internal.broker.localpb.Local.Status:input_type -> internal.broker.localpb.StatusRequest
+	55, // 60: internal.broker.localpb.Local.UpdateStatus:input_type -> internal.broker.localpb.UpdateStatusRequest
+	57, // 61: internal.broker.localpb.Local.ApplyUpdate:input_type -> internal.broker.localpb.ApplyUpdateRequest
+	60, // 62: internal.broker.localpb.Local.Audit:input_type -> internal.broker.localpb.AuditRequest
+	10, // 63: internal.broker.localpb.Local.Hello:output_type -> internal.broker.localpb.HelloResponse
+	18, // 64: internal.broker.localpb.Local.RegisterAgent:output_type -> internal.broker.localpb.AgentDown
+	12, // 65: internal.broker.localpb.Local.Register:output_type -> internal.broker.localpb.RegisterResponse
+	24, // 66: internal.broker.localpb.Local.ListAgents:output_type -> internal.broker.localpb.ListAgentsResponse
+	27, // 67: internal.broker.localpb.Local.Send:output_type -> internal.broker.localpb.SendResponse
+	29, // 68: internal.broker.localpb.Local.JoinTopic:output_type -> internal.broker.localpb.JoinTopicResponse
+	31, // 69: internal.broker.localpb.Local.LeaveTopic:output_type -> internal.broker.localpb.LeaveTopicResponse
+	33, // 70: internal.broker.localpb.Local.ListTopics:output_type -> internal.broker.localpb.ListTopicsResponse
+	36, // 71: internal.broker.localpb.Local.ListBrokers:output_type -> internal.broker.localpb.ListBrokersResponse
+	40, // 72: internal.broker.localpb.Local.Connect:output_type -> internal.broker.localpb.ConnectResponse
+	42, // 73: internal.broker.localpb.Local.Disconnect:output_type -> internal.broker.localpb.DisconnectResponse
+	44, // 74: internal.broker.localpb.Local.CreatePairingKey:output_type -> internal.broker.localpb.CreatePairingKeyResponse
+	46, // 75: internal.broker.localpb.Local.GetConfig:output_type -> internal.broker.localpb.GetConfigResponse
+	51, // 76: internal.broker.localpb.Local.SetConfig:output_type -> internal.broker.localpb.SetConfigResponse
+	53, // 77: internal.broker.localpb.Local.Status:output_type -> internal.broker.localpb.StatusResponse
+	56, // 78: internal.broker.localpb.Local.UpdateStatus:output_type -> internal.broker.localpb.UpdateStatusResponse
+	58, // 79: internal.broker.localpb.Local.ApplyUpdate:output_type -> internal.broker.localpb.ApplyUpdateResponse
+	61, // 80: internal.broker.localpb.Local.Audit:output_type -> internal.broker.localpb.AuditEvent
+	63, // [63:81] is the sub-list for method output_type
+	45, // [45:63] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_internal_broker_localpb_local_proto_init() }
@@ -3936,7 +4584,20 @@ func file_internal_broker_localpb_local_proto_init() {
 		(*RegisterResponse_NotRegistered)(nil),
 		(*RegisterResponse_AgentChanged)(nil),
 	}
-	file_internal_broker_localpb_local_proto_msgTypes[32].OneofWrappers = []any{
+	file_internal_broker_localpb_local_proto_msgTypes[4].OneofWrappers = []any{
+		(*AgentUp_Registration)(nil),
+		(*AgentUp_NameReport)(nil),
+		(*AgentUp_StatusReport)(nil),
+		(*AgentUp_DeliveryReport)(nil),
+	}
+	file_internal_broker_localpb_local_proto_msgTypes[5].OneofWrappers = []any{}
+	file_internal_broker_localpb_local_proto_msgTypes[9].OneofWrappers = []any{
+		(*AgentDown_RegistrationComplete)(nil),
+		(*AgentDown_NotRegistered)(nil),
+		(*AgentDown_AgentChanged)(nil),
+		(*AgentDown_Delivery)(nil),
+	}
+	file_internal_broker_localpb_local_proto_msgTypes[39].OneofWrappers = []any{
 		(*ConfigValue_StringValue)(nil),
 		(*ConfigValue_BoolValue)(nil),
 		(*ConfigValue_IntValue)(nil),
@@ -3949,8 +4610,8 @@ func file_internal_broker_localpb_local_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_broker_localpb_local_proto_rawDesc), len(file_internal_broker_localpb_local_proto_rawDesc)),
-			NumEnums:      8,
-			NumMessages:   49,
+			NumEnums:      9,
+			NumMessages:   56,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

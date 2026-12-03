@@ -32,7 +32,8 @@ lint:
     RPC_RESPONSE_STANDARD_NAME:
       # Audit streams one AuditEvent per message so the caller sees events as
       # they arrive. The contract names the streamed message AuditEvent rather
-      # than wrapping each one in an AuditResponse.
+      # than wrapping each one in an AuditResponse. The registration stream
+      # likewise names its response AgentDown rather than an AgentDownResponse.
       - internal/broker/localpb/local.proto
       - internal/link/linkpb/link.proto
     RPC_REQUEST_RESPONSE_UNIQUE:

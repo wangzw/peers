@@ -354,7 +354,7 @@ A new agent program served through MCP is added as an agent type of [mcpserver](
 
 | Capability | Status | Code |
 |---|---|---|
-| `RegisterAgent` messages on the local interface | Not implemented | — |
+| `RegisterAgent` messages on the local interface | Implemented | `internal/broker/localpb/local.proto` (`RegisterAgent`, `AgentUp`, `AgentDown`) |
 | Refusing the earlier `Register` call with the reconnect text | Not implemented | — |
 | Runtime: registrations, re-registration and backoff | Not implemented | — |
 | Runtime: delivery dispatch and reports | Not implemented | — |

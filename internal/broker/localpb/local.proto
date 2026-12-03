@@ -9,6 +9,8 @@ import "google/protobuf/timestamp.proto";
 
 service Local {
   rpc Hello(HelloRequest) returns (HelloResponse);
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  rpc RegisterAgent(stream AgentUp) returns (stream AgentDown);
   rpc Register(stream RegisterRequest) returns (stream RegisterResponse);
   rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
   rpc Send(SendRequest) returns (SendResponse);
@@ -46,6 +48,72 @@ message RegisterResponse {
     RegistrationProblem not_registered = 2;
     AgentChangedEvent agent_changed = 3;
   }
+}
+
+// AgentUp carries an adapter's statement and its later reports.
+message AgentUp {
+  oneof event {
+    Registration registration = 1;      // the first frame, sent exactly once
+    NameReport name_report = 2;         // after registration_complete
+    StatusReport status_report = 3;     // after registration_complete
+    DeliveryReport delivery_report = 4; // once per delivery
+  }
+}
+
+message Registration {
+  string name = 1;
+  string stable_id = 2;
+  // inbox_socket_path is empty unless the agent receives on a socket the
+  // adapter owns.
+  string inbox_socket_path = 3;
+  // status is absent when the adapter reports no status.
+  optional AgentStatus status = 4;
+}
+
+message NameReport {
+  string name = 1;
+}
+
+message StatusReport {
+  AgentStatus status = 1;
+}
+
+message DeliveryReport {
+  uint64 delivery_id = 1;
+  DeliveryOutcome outcome = 2;
+  // detail goes to the Broker's debug log only.
+  string detail = 3;
+}
+
+enum DeliveryOutcome {
+  DELIVERY_OUTCOME_UNSPECIFIED = 0; // treated as uncertain
+  DELIVERY_OUTCOME_ACCEPTED = 1;
+  DELIVERY_OUTCOME_NOT_ACCEPTED = 2;
+  DELIVERY_OUTCOME_UNCERTAIN = 3;
+}
+
+// AgentDown carries the Broker's events and deliveries to one adapter.
+message AgentDown {
+  oneof event {
+    RegistrationComplete registration_complete = 1;
+    // not_registered is sent only with reason broker_degraded.
+    RegistrationProblem not_registered = 2;
+    AgentChangedEvent agent_changed = 3;
+    Delivery delivery = 4;
+  }
+}
+
+message Delivery {
+  // delivery_id increases per stream, from 1.
+  uint64 delivery_id = 1;
+  // message_id is a canonical UUID.
+  string message_id = 2;
+  // sender is the sender's agent address as this Broker sees it.
+  string sender = 3;
+  // text is the body as sent.
+  string text = 4;
+  // time_limit_ms is the time within which the report must arrive.
+  uint32 time_limit_ms = 5;
 }
 
 message RegistrationComplete {

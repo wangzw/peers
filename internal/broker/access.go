@@ -45,6 +45,7 @@ type accessRule struct {
 // missing here is answered internal.
 var methodAccess = map[string]accessRule{
 	localpb.Local_Hello_FullMethodName:            {need: AccessNone},
+	localpb.Local_RegisterAgent_FullMethodName:    {need: AccessNone},
 	localpb.Local_Register_FullMethodName:         {need: AccessNone},
 	localpb.Local_ListAgents_FullMethodName:       {need: AccessNone},
 	localpb.Local_Send_FullMethodName:             {need: AccessNone},
