@@ -137,8 +137,8 @@ After its relay registration at a relay at which it is set to register (`REQ-bro
 A relay MUST join a dialer only to a Broker registered at that same relay.
 
 - **Acceptance**: A dialer names, at relay R1, a rendezvous id that is registered only at relay R2. It gets the reason "target not registered at the relay", and R1 makes no connection to R2.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_pair_failures_test.go` `TestRelayPairingFailureReasons`
 
 ### REQ-relay-014
 
@@ -161,8 +161,8 @@ While a link is relayed, the dialer MUST try the peer's direct addresses at the 
 When a pairing through a relay fails for one of the following reasons, the result MUST name that reason, distinguishable from each other reason in this list: relay unreachable; relay certificate could not be verified; relay rejected the API key; no API key for the relay named in the address; target not registered at the relay; endpoint reached through the relay is not the Broker the address names; relay refused: this relay user exceeded a limit; relay cannot join the connection at this time.
 
 - **Acceptance**: Build one case per reason and initiate pairing through `connect_broker` and through `peers broker connect`. Each case fails with its own reason, distinguishable from each other reason in the list, in both results. Build the case "relay refused: this relay user exceeded a limit" by exhausting a per-user limit of the dialer's relay user (`REQ-relay-024`). Build the case "relay cannot join the connection at this time" twice, once by exhausting a per-user limit of the target's relay user and once by reaching the relay's total connection limit (`REQ-relay-026`): both give the same reason, and neither result names the other relay user or which limit was reached. A pairing through a relay that fails for a reason unrelated to the relay, such as a wrong pairing key, states the reason the pairing requirements give for it (`REQ-broker-pairing-011`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_pair_failures_test.go` `TestRelayPairingFailureReasons`; `test/e2e/relay_pair_limits_test.go` `TestRelayPairingLimitRefusals`; `test/e2e/relay_wrong_endpoint_test.go` `TestRelayWrongEndpoint`
 
 ### REQ-relay-017
 
