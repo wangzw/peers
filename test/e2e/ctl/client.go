@@ -311,6 +311,13 @@ func (c *Client) RelayProcLog(ctx context.Context, req RelayProcLogRequest) (Rel
 	return out, err
 }
 
+// ProbeRelay probes a relay from a node.
+func (c *Client) ProbeRelay(ctx context.Context, req RelayProbeRequest) (RelayProbeResult, error) {
+	var out RelayProbeResult
+	err := c.do(ctx, "/v1/probe/relay", req, &out)
+	return out, err
+}
+
 // Exec runs a one-off command as the node account.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	var out ExecResult

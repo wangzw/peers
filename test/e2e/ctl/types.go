@@ -554,6 +554,42 @@ type RelayProcLogResult struct {
 	Data []byte `json:"data"`
 }
 
+// RelayProbeRequest probes a relay from a node.
+type RelayProbeRequest struct {
+	// Addr is the relay's host:port.
+	Addr string `json:"addr"`
+	// ServerName is the name verified in the relay's certificate; empty uses the host of Addr.
+	ServerName string `json:"server_name,omitempty"`
+	// Fingerprint pins the leaf's fingerprint instead of verifying a chain.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// RootCAsPEM holds the roots the chain is verified against; empty uses the node's system bundle.
+	RootCAsPEM []byte `json:"root_cas_pem,omitempty"`
+	// NoALPN offers no ALPN protocol.
+	NoALPN bool `json:"no_alpn,omitempty"`
+	// APIKey sends a Dial with this key; empty stops after the TLS handshake.
+	APIKey string `json:"api_key,omitempty"`
+	// DialID names the rendezvous id the Dial uses; empty draws a fresh one.
+	DialID string `json:"dial_id,omitempty"`
+	// TimeoutMS bounds the probe; zero uses the agent's default.
+	TimeoutMS int64 `json:"timeout_ms,omitempty"`
+}
+
+// RelayProbeResult reports what a relay probe observed.
+type RelayProbeResult struct {
+	// HandshakeErr is the dial, TLS or verification failure; empty when the handshake completed.
+	HandshakeErr string `json:"handshake_err,omitempty"`
+	// ALPN is the negotiated ALPN protocol.
+	ALPN string `json:"alpn,omitempty"`
+	// Fingerprint is the leaf's SubjectPublicKeyInfo fingerprint.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Answer is "joined", a refusal reason name, "closed", "timeout",
+	// "bad frame" or "unexpected <ServerMessage field name>", or empty when no
+	// request was sent.
+	Answer string `json:"answer,omitempty"`
+	// RetryAfterMS is the refusal's retry_after_ms.
+	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
+}
+
 // ExecRequest runs a one-off command as the node account.
 type ExecRequest struct {
 	// Argv is the command and its arguments.

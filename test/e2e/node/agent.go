@@ -25,7 +25,10 @@ import (
 
 const (
 	agentCallTimeout = 30 * time.Second
-	agentRPCBound    = 10 * time.Second
+	// relayProbeAgentMargin keeps the agent's own context alive past the probe
+	// timeout it carries, so the probe's result answers the request.
+	relayProbeAgentMargin = 5 * time.Second
+	agentRPCBound         = 10 * time.Second
 	// A frame wait is for an event the test cannot force, so it falls back to
 	// the package event timeout.
 	agentFrameBound      = eventTimeout
@@ -1225,6 +1228,31 @@ func (a *Agent) probeHello(addr string, timeout time.Duration) string {
 		a.tb.Fatalf("%v", err)
 	}
 	return reason.String()
+}
+
+// ProbeRelay probes a relay from this node and reports what it answered.
+func (a *Agent) ProbeRelay(spec RelayProbeSpec) (RelayProbeResult, error) {
+	var result RelayProbeResult
+	err := Guard(func() { result = a.probeRelay(spec) })
+	if err != nil {
+		return RelayProbeResult{}, err
+	}
+	return result, nil
+}
+
+func (a *Agent) probeRelay(spec RelayProbeSpec) RelayProbeResult {
+	// A probe timeout the agent's own bound would cut short is rejected rather
+	// than truncated into a misleading timeout answer.
+	if spec.Timeout > agentCallTimeout {
+		a.tb.Fatalf("node: relay probe timeout %s exceeds the agent's %s bound", spec.Timeout, agentCallTimeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), agentCallTimeout+relayProbeAgentMargin)
+	defer cancel()
+	result, err := ProbeRelay(ctx, spec)
+	if err != nil {
+		a.tb.Fatalf("%v", err)
+	}
+	return result
 }
 
 // StartRelay starts the man-in-the-middle relay.

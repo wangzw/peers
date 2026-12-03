@@ -521,6 +521,32 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return RelayProcLogResult{Data: data}, nil
 
+	case "/v1/probe/relay":
+		req, err := decode[RelayProbeRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		result, err := h.agent.ProbeRelay(node.RelayProbeSpec{
+			Addr:        req.Addr,
+			ServerName:  req.ServerName,
+			Fingerprint: req.Fingerprint,
+			RootCAsPEM:  req.RootCAsPEM,
+			NoALPN:      req.NoALPN,
+			APIKey:      req.APIKey,
+			DialID:      req.DialID,
+			Timeout:     time.Duration(req.TimeoutMS) * time.Millisecond,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return RelayProbeResult{
+			HandshakeErr: result.HandshakeErr,
+			ALPN:         result.ALPN,
+			Fingerprint:  result.Fingerprint,
+			Answer:       result.Answer,
+			RetryAfterMS: result.RetryAfter.Milliseconds(),
+		}, nil
+
 	case "/v1/exec":
 		req, err := decode[ExecRequest](body)
 		if err != nil {
