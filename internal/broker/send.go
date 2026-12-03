@@ -90,12 +90,12 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 		}
 		return perr
 	}
-	name := cands[idx].Name
+	name := trimAlias(cands[idx].Address)
 
 	target, err := d.deps.Agents.Reread(cands[idx].ID)
 	if err != nil {
 		if errors.Is(err, errAgentGone) {
-			return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s has ended", name)
+			return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s could not be reread: %v", name, err)
 	}
@@ -109,7 +109,9 @@ func (d *delivery) sendLocal(ctx context.Context, caller agentView, addr parsedA
 	case written:
 		return nil
 	case uncertain:
-		return unknownResult("%s may have received the message", name)
+		return unknownResult("%s did not confirm the message; it may have been delivered", name)
+	case gone:
+		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name)
 	default:
 		return notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s did not accept the message", name)
 	}

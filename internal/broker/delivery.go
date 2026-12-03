@@ -33,7 +33,31 @@ type agentView struct {
 	PrevName     string // previous name inside the 10-minute window, else ""
 	Session      inbox.Session
 	Inbox        inboxWriter
+	// Hand is the adapter hand-off for an agent registered through
+	// RegisterAgent; it is nil for an agent registered through Register.
+	Hand handoff
 }
+
+// handoff hands one message to a target's adapter. One call is one attempt of
+// "Delivery to Adapters".
+type handoff interface {
+	Hand(ctx context.Context, sig, text, msgID string, duration time.Duration) handResult
+}
+
+// handResult is the outcome of one hand-off attempt.
+type handResult int
+
+const (
+	// handWritten means the adapter accepted the message.
+	handWritten handResult = iota
+	// handNotWritten means the adapter did not accept it, so a retry is safe.
+	handNotWritten
+	// handUncertain means the adapter may have accepted it; a retry could
+	// deliver the message twice, so it is never retried.
+	handUncertain
+	// handGone means the agent left the table before or during the attempt.
+	handGone
+)
 
 // localAgents is the local Agent table a delivery reads.
 type localAgents interface {

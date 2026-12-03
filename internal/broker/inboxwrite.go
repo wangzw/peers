@@ -19,6 +19,9 @@ const (
 	// uncertain means the frame may have been received. Retrying could deliver
 	// the message twice, so it is never retried.
 	uncertain
+	// gone means the agent left the table before or during the attempt; the
+	// message was certainly not delivered and is not retried.
+	gone
 )
 
 func (d *delivery) writeInbox(ctx context.Context, deadline time.Time, target agentView, sig, text, msgID string) writeOutcome {
@@ -29,6 +32,26 @@ func (d *delivery) writeInbox(ctx context.Context, deadline time.Time, target ag
 		if remaining <= 0 {
 			return notWritten
 		}
+
+		if target.Hand != nil {
+			opCtx, cancel := context.WithDeadline(ctx, deadline)
+			outcome := target.Hand.Hand(opCtx, sig, text, msgID, min(settings.InboxTimeout, remaining))
+			cancel()
+			switch outcome {
+			case handWritten:
+				return written
+			case handUncertain:
+				return uncertain
+			case handGone:
+				return gone
+			}
+			// handNotWritten: retry until the configured attempts are used up.
+			if attempt == settings.InboxRetries || !waitInboxBackoff(ctx, deadline, settings.InboxBackoff) {
+				return notWritten
+			}
+			continue
+		}
+
 		if target.Inbox == nil {
 			d.logInboxError("no_inbox_writer", target)
 			return notWritten
@@ -49,14 +72,7 @@ func (d *delivery) writeInbox(ctx context.Context, deadline time.Time, target ag
 			d.logInboxError("bad_signature", target)
 			return notWritten
 		case errors.Is(err, inbox.ErrNotWritten):
-			if attempt == settings.InboxRetries {
-				return notWritten
-			}
-			timer := time.NewTimer(min(settings.InboxBackoff, time.Until(deadline)))
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
+			if attempt == settings.InboxRetries || !waitInboxBackoff(ctx, deadline, settings.InboxBackoff) {
 				return notWritten
 			}
 		default:
@@ -64,6 +80,19 @@ func (d *delivery) writeInbox(ctx context.Context, deadline time.Time, target ag
 		}
 	}
 	return notWritten
+}
+
+// waitInboxBackoff waits one retry backoff or until the deadline or the context
+// ends, and reports whether another attempt may start.
+func waitInboxBackoff(ctx context.Context, deadline time.Time, backoff time.Duration) bool {
+	timer := time.NewTimer(min(backoff, time.Until(deadline)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (d *delivery) logInboxError(event string, target agentView) {

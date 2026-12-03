@@ -188,6 +188,7 @@ func viewOf(s agentSnapshot) agentView {
 		PrevName:         s.PrevName,
 		Session:          s.Session,
 		Inbox:            s.Inbox,
+		Hand:             s.Hand,
 	}
 }
 

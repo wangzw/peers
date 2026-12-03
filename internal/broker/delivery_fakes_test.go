@@ -196,11 +196,74 @@ func (r *recordingInbox) SetResults(results ...error) {
 	r.next = 0
 }
 
+type handoffCall struct {
+	Sig      string
+	Text     string
+	MsgID    string
+	Duration time.Duration
+	At       time.Time // when the call started
+	Deadline time.Time // the deadline carried by the call's context
+}
+
+// scriptedHandoff is a handoff fake that answers each call from a script; the
+// last result repeats. With no result it reports handWritten.
+type scriptedHandoff struct {
+	mu      sync.Mutex
+	results []handResult
+	next    int
+	calls   []handoffCall
+}
+
+func newScriptedHandoff(results ...handResult) *scriptedHandoff {
+	return &scriptedHandoff{results: results}
+}
+
+func (h *scriptedHandoff) Hand(ctx context.Context, sig, text, msgID string, duration time.Duration) handResult {
+	// The time and the deadline are read before taking the lock so At marks the
+	// call's start and not its wait for an earlier call to finish.
+	at := time.Now()
+	deadline, _ := ctx.Deadline()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.calls = append(h.calls, handoffCall{
+		Sig:      sig,
+		Text:     text,
+		MsgID:    msgID,
+		Duration: duration,
+		At:       at,
+		Deadline: deadline,
+	})
+
+	if len(h.results) == 0 {
+		return handWritten
+	}
+	result := h.results[h.next]
+	if h.next < len(h.results)-1 {
+		h.next++
+	}
+	return result
+}
+
+func (h *scriptedHandoff) Calls() []handoffCall {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]handoffCall(nil), h.calls...)
+}
+
+func (h *scriptedHandoff) Count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.calls)
+}
+
 var (
 	_ visibility     = (*deliveryTopics)(nil)
 	_ peerTable      = (*deliveryPeers)(nil)
 	_ settingsSource = (*fakeSettings)(nil)
 	_ inboxWriter    = (*recordingInbox)(nil)
+	_ handoff        = (*scriptedHandoff)(nil)
 
 	// The production peer table must keep satisfying the consumer interface.
 	_ peerTable = (*pairing.Pairing)(nil)

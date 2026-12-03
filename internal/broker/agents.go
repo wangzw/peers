@@ -103,6 +103,7 @@ type agentSnapshot struct {
 	Caller           Caller
 	Session          inbox.Session
 	Inbox            SessionBackend
+	Hand             handoff
 	NameOwnerUID     uint32
 	NameOwned        bool
 	PrevNameOwnerUID uint32

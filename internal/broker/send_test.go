@@ -568,3 +568,155 @@ func TestSendLogsWithoutBody(t *testing.T) {
 		t.Fatalf("log = %q, want it to omit the message body", logged)
 	}
 }
+
+// addHandTarget puts a target whose delivery goes through one handoff into the
+// fixture.
+func (f *sendFixture) addHandTarget(name string, h handoff) agentView {
+	v := sendTestAgent(name, "/run/user/1000/"+name+".sock")
+	v.Hand = h
+	f.agents.put(v)
+	return v
+}
+
+// TestHandoffSendLocalOutcomes checks that a same-host send turns each hand-off
+// outcome into the design's result code and text.
+func TestHandoffSendLocalOutcomes(t *testing.T) {
+	const (
+		notWrittenText = "Not sent: frontend did not accept the message"
+		uncertainText  = "Delivery unknown: frontend did not confirm the message; it may have been delivered"
+		goneText       = "Not sent: frontend is no longer registered"
+	)
+	tests := []struct {
+		name     string
+		results  []handResult
+		wantCode localpb.ErrorCode
+		wantText string
+		wantCall int
+	}{
+		{
+			name:     "written",
+			results:  []handResult{handWritten},
+			wantCode: localpb.ErrorCode_ERROR_CODE_UNSPECIFIED,
+			wantCall: 1,
+		},
+		{
+			name:     "not written",
+			results:  []handResult{handNotWritten, handNotWritten, handNotWritten},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
+			wantText: notWrittenText,
+			wantCall: 3,
+		},
+		{
+			name:     "uncertain",
+			results:  []handResult{handUncertain},
+			wantCode: localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN,
+			wantText: uncertainText,
+			wantCall: 1,
+		},
+		{
+			name:     "gone",
+			results:  []handResult{handGone},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
+			wantText: goneText,
+			wantCall: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSendFixture(t, defaultSendSettings(), "hostA")
+			caller := f.caller("api-worker")
+			hand := newScriptedHandoff(tc.results...)
+			target := f.addHandTarget("frontend", hand)
+			f.share(caller.ID, "t1")
+			f.share(target.ID, "t1")
+
+			err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi")
+			if tc.wantText == "" {
+				if err != nil {
+					t.Fatalf("Send = %v, want success", err)
+				}
+			} else {
+				if got := errorCode(err); got != tc.wantCode {
+					t.Fatalf("code = %v, want %v", got, tc.wantCode)
+				}
+				var e *Error
+				if !errors.As(err, &e) || e.Message != tc.wantText {
+					t.Fatalf("message = %v, want %q", err, tc.wantText)
+				}
+			}
+			if got := hand.Count(); got != tc.wantCall {
+				t.Fatalf("hand-off calls = %d, want %d", got, tc.wantCall)
+			}
+		})
+	}
+
+	t.Run("call arguments", func(t *testing.T) {
+		f := newSendFixture(t, defaultSendSettings(), "hostA")
+		caller := f.caller("api-worker")
+		hand := newScriptedHandoff(handWritten)
+		target := f.addHandTarget("frontend", hand)
+		f.share(caller.ID, "t1")
+		f.share(target.ID, "t1")
+
+		if err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi"); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		calls := hand.Calls()
+		if len(calls) != 1 {
+			t.Fatalf("calls = %d, want 1", len(calls))
+		}
+		call := calls[0]
+		if call.Sig != "api-worker@hostA" || call.Text != "hi" || call.MsgID != sendTestMsgID {
+			t.Fatalf("call = %+v, want the caller's address, body and generated message id", call)
+		}
+		if settings := defaultSendSettings(); call.Duration != settings.InboxTimeout {
+			t.Fatalf("duration = %v, want %v", call.Duration, settings.InboxTimeout)
+		}
+	})
+}
+
+// TestHandoffSendLocalTargetRemoved checks that a target whose record vanished
+// before the hand-off is reported as no longer registered and receives nothing.
+func TestHandoffSendLocalTargetRemoved(t *testing.T) {
+	f := newSendFixture(t, defaultSendSettings(), "hostA")
+	caller := f.caller("api-worker")
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
+	f.share(caller.ID, "t1")
+	f.share(target.ID, "t1")
+	f.agents.setRereadErr(target.ID, errAgentGone)
+
+	err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi")
+	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
+		t.Fatalf("code = %v, want inbox_unwritable", got)
+	}
+	var e *Error
+	if !errors.As(err, &e) || e.Message != "Not sent: frontend is no longer registered" {
+		t.Fatalf("message = %v, want the no-longer-registered text", err)
+	}
+	if n := hand.Count(); n != 0 {
+		t.Fatalf("hand-off calls = %d, want 0", n)
+	}
+}
+
+// TestHandoffSendLocalDisambiguator checks that the no-longer-registered text
+// names a target by the address's name part, which carries its disambiguator.
+func TestHandoffSendLocalDisambiguator(t *testing.T) {
+	f := newSendFixture(t, defaultSendSettings(), "hostA")
+	caller := f.caller("api-worker")
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
+	target.RefMandatory = true
+	f.agents.put(target)
+	f.share(caller.ID, "t1")
+	f.share(target.ID, "t1")
+	f.agents.setRereadErr(target.ID, errAgentGone)
+
+	err := f.delivery.Send(context.Background(), caller, "frontend ["+target.Ref+"]@hostA", "hi")
+	want := "Not sent: frontend [" + target.Ref + "] is no longer registered"
+	var e *Error
+	if !errors.As(err, &e) || e.Message != want {
+		t.Fatalf("message = %v, want %q", err, want)
+	}
+}

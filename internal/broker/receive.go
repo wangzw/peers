@@ -176,9 +176,10 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 	}
 	deadline := start.Add(budget)
 
+	name := trimAlias(cands[idx].Address)
 	target, err := d.deps.Agents.Reread(cands[idx].ID)
 	if err != nil {
-		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s has ended", cands[idx].Name))
+		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name))
 	}
 
 	// The quota is taken once per message, after every check has passed and
@@ -198,9 +199,11 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 	case written:
 		return deliveredRecord()
 	case uncertain:
-		return errorRecord(unknownResult("the message may have reached %s", target.Name))
+		return errorRecord(unknownResult("%s did not confirm the message; it may have been delivered", name))
+	case gone:
+		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s is no longer registered", name))
 	default:
-		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s did not accept the message", target.Name))
+		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "%s did not accept the message", name))
 	}
 }
 

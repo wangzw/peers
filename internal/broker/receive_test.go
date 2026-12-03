@@ -117,6 +117,14 @@ func (f *receiveFixture) setInbox(id string, w inboxWriter) {
 	f.agents.byID[id] = view
 }
 
+func (f *receiveFixture) setHand(id string, h handoff) {
+	f.agents.mu.Lock()
+	defer f.agents.mu.Unlock()
+	view := f.agents.byID[id]
+	view.Hand = h
+	f.agents.byID[id] = view
+}
+
 func (f *receiveFixture) requestFrame(sender remoteMember, target agentView, text string, remaining time.Duration) link.Frame {
 	f.t.Helper()
 	return f.requestFrameWithID(sender, target, text, remaining, receiveMsgID)
@@ -1066,5 +1074,120 @@ func TestReceiveResendAfterVisibilityLossReturnsResult(t *testing.T) {
 
 	if rec.Count() != 1 {
 		t.Fatalf("inbox calls = %d, want 1: the resend was written again", rec.Count())
+	}
+}
+
+// TestHandoffReceiveOutcomes checks that a peer's delivery request turns each
+// hand-off outcome into the design's result code and text.
+func TestHandoffReceiveOutcomes(t *testing.T) {
+	const (
+		notWrittenText = "Not sent: frontend did not accept the message"
+		uncertainText  = "Delivery unknown: frontend did not confirm the message; it may have been delivered"
+		goneText       = "Not sent: frontend is no longer registered"
+	)
+	tests := []struct {
+		name     string
+		results  []handResult
+		wantCode localpb.ErrorCode
+		wantText string
+		wantCall int
+	}{
+		{
+			name:     "written",
+			results:  []handResult{handWritten},
+			wantCall: 1,
+		},
+		{
+			name:     "not written",
+			results:  []handResult{handNotWritten, handNotWritten, handNotWritten},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
+			wantText: notWrittenText,
+			wantCall: 3,
+		},
+		{
+			name:     "uncertain",
+			results:  []handResult{handUncertain},
+			wantCode: localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN,
+			wantText: uncertainText,
+			wantCall: 1,
+		},
+		{
+			name:     "gone",
+			results:  []handResult{handGone},
+			wantCode: localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
+			wantText: goneText,
+			wantCall: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			target := testAgent("frontend", "/tmp/ap-handoff-receive-"+tc.name+".sock")
+			f := newReceiveFixture(t, defaultReceiveSettings(), target)
+			f.keepReread(target.ID)
+			sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
+			f.member(sender, "t1")
+			f.share(target.ID, "t1")
+			hand := newScriptedHandoff(tc.results...)
+			f.setHand(target.ID, hand)
+
+			reply := f.handle(f.requestFrame(sender, target, "hello", time.Second))
+			if tc.wantText == "" {
+				wantDelivered(t, reply)
+			} else {
+				detail := wantReceiveError(t, reply, tc.wantCode, "")
+				if detail.GetMessage() != tc.wantText {
+					t.Fatalf("message = %q, want %q", detail.GetMessage(), tc.wantText)
+				}
+			}
+			if got := hand.Count(); got != tc.wantCall {
+				t.Fatalf("hand-off calls = %d, want %d", got, tc.wantCall)
+			}
+		})
+	}
+}
+
+// TestHandoffReceiveTargetRemoved checks that a target whose record vanished
+// before the hand-off is reported as no longer registered and receives nothing.
+func TestHandoffReceiveTargetRemoved(t *testing.T) {
+	target := testAgent("frontend", "/tmp/ap-handoff-receive-removed.sock")
+	f := newReceiveFixture(t, defaultReceiveSettings(), target)
+	f.agents.mu.Lock()
+	f.agents.rereadErr = map[string]error{target.ID: errAgentGone}
+	f.agents.mu.Unlock()
+	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
+	f.member(sender, "t1")
+	f.share(target.ID, "t1")
+	hand := newScriptedHandoff(handWritten)
+	f.setHand(target.ID, hand)
+
+	reply := f.handle(f.requestFrame(sender, target, "hello", time.Second))
+	detail := wantReceiveError(t, reply, localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "")
+	if want := "Not sent: frontend is no longer registered"; detail.GetMessage() != want {
+		t.Fatalf("message = %q, want %q", detail.GetMessage(), want)
+	}
+	if n := hand.Count(); n != 0 {
+		t.Fatalf("hand-off calls = %d, want 0", n)
+	}
+}
+
+// TestHandoffReceiveDisambiguator checks that the no-longer-registered text
+// names a target by the address's name part, which carries its disambiguator.
+func TestHandoffReceiveDisambiguator(t *testing.T) {
+	target := testAgent("frontend", "/tmp/ap-handoff-receive-ref.sock")
+	target.RefMandatory = true
+	f := newReceiveFixture(t, defaultReceiveSettings(), target)
+	f.agents.mu.Lock()
+	f.agents.rereadErr = map[string]error{target.ID: errAgentGone}
+	f.agents.mu.Unlock()
+	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
+	f.member(sender, "t1")
+	f.share(target.ID, "t1")
+
+	reply := f.handle(f.requestFrame(sender, target, "hello", time.Second))
+	detail := wantReceiveError(t, reply, localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "")
+	want := "Not sent: frontend [" + target.Ref + "] is no longer registered"
+	if detail.GetMessage() != want {
+		t.Fatalf("message = %q, want %q", detail.GetMessage(), want)
 	}
 }
