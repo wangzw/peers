@@ -530,12 +530,41 @@ enum ErrorCode {
   // serve: any call but Hello, Status and Register with diagnostics only, and
   // CreatePairingKey when local only.
   ERROR_CODE_BROKER_DEGRADED = 19;
+  // ERROR_CODE_RELAY_FAILED answers a pairing through a relay that failed at
+  // the relay, for the reason relay_reason names, or that named a relay this
+  // Broker has stopped using.
+  ERROR_CODE_RELAY_FAILED = 20;
+}
+
+// RelayFailureReason names why a pairing through a relay failed at the relay.
+enum RelayFailureReason {
+  // The reason is not stated, or the relay is not used because its registration
+  // was superseded by another registration under the same identity.
+  RELAY_FAILURE_REASON_UNSPECIFIED = 0;
+  // The relay was unreachable.
+  RELAY_FAILURE_REASON_UNREACHABLE = 1;
+  // The relay's certificate could not be verified.
+  RELAY_FAILURE_REASON_CERTIFICATE_UNVERIFIED = 2;
+  // The relay rejected the API key.
+  RELAY_FAILURE_REASON_KEY_REJECTED = 3;
+  // There is no API key for the relay named in the address.
+  RELAY_FAILURE_REASON_NO_KEY = 4;
+  // The target is not registered at the relay.
+  RELAY_FAILURE_REASON_TARGET_NOT_REGISTERED = 5;
+  // The endpoint reached through the relay is not the Broker the address names.
+  RELAY_FAILURE_REASON_WRONG_ENDPOINT = 6;
+  // The relay refused: this relay user exceeded a limit.
+  RELAY_FAILURE_REASON_USER_LIMIT = 7;
+  // The relay cannot join the connection at this time.
+  RELAY_FAILURE_REASON_CANNOT_JOIN = 8;
 }
 
 message ErrorDetail {
   ErrorCode code = 1;
   string message = 2;
   bytes originating_broker_fingerprint = 3;
+  // relay_reason is set only with the error code relay_failed.
+  RelayFailureReason relay_reason = 4;
 }
 
 message AdvertisedAddress {

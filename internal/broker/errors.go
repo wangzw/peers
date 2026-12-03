@@ -21,6 +21,9 @@ type Error struct {
 	// Origin is the fingerprint of the Broker the error was relayed from; it
 	// is empty for a local error.
 	Origin []byte
+	// RelayReason is the relay failure reason; it is meaningful only with the
+	// code relay_failed.
+	RelayReason localpb.RelayFailureReason
 }
 
 // Error renders the code as its enum name after ERROR_CODE_, lowercased,
@@ -40,8 +43,8 @@ func Errorf(code localpb.ErrorCode, format string, args ...any) *Error {
 }
 
 // toStatus converts err into a gRPC status carrying one ErrorDetail: an *Error
-// in the chain keeps its code and message, context.Canceled maps to Canceled
-// without a detail, and any other error becomes internal.
+// in the chain keeps its code, message and relay reason, context.Canceled maps
+// to Canceled without a detail, and any other error becomes internal.
 func toStatus(err error) error {
 	if err == nil {
 		return nil
@@ -54,6 +57,7 @@ func toStatus(err error) error {
 			Code:                         e.Code,
 			Message:                      e.Message,
 			OriginatingBrokerFingerprint: e.Origin,
+			RelayReason:                  e.RelayReason,
 		})
 		if detailErr != nil {
 			return st.Err()
@@ -95,7 +99,8 @@ func grpcCode(code localpb.ErrorCode) codes.Code {
 	case localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED:
 		return codes.PermissionDenied
 	case localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
-		localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE:
+		localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
+		localpb.ErrorCode_ERROR_CODE_RELAY_FAILED:
 		return codes.Unavailable
 	case localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN:
 		return codes.Unknown

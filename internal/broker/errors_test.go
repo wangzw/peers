@@ -95,6 +95,82 @@ func TestToStatusWrappedError(t *testing.T) {
 	}
 }
 
+// TestToStatusCarriesRelayReason checks that toStatus copies an *Error's relay
+// reason into its single ErrorDetail.
+func TestToStatusCarriesRelayReason(t *testing.T) {
+	reasons := []struct {
+		name   string
+		reason localpb.RelayFailureReason
+	}{
+		{"unspecified", localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED},
+		{"unreachable", localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNREACHABLE},
+		{"certificate_unverified", localpb.RelayFailureReason_RELAY_FAILURE_REASON_CERTIFICATE_UNVERIFIED},
+		{"key_rejected", localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED},
+		{"no_key", localpb.RelayFailureReason_RELAY_FAILURE_REASON_NO_KEY},
+		{"target_not_registered", localpb.RelayFailureReason_RELAY_FAILURE_REASON_TARGET_NOT_REGISTERED},
+		{"wrong_endpoint", localpb.RelayFailureReason_RELAY_FAILURE_REASON_WRONG_ENDPOINT},
+		{"user_limit", localpb.RelayFailureReason_RELAY_FAILURE_REASON_USER_LIMIT},
+		{"cannot_join", localpb.RelayFailureReason_RELAY_FAILURE_REASON_CANNOT_JOIN},
+	}
+
+	for _, tc := range reasons {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ok := status.FromError(toStatus(&Error{
+				Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+				Message:     "m",
+				RelayReason: tc.reason,
+			}))
+			if !ok {
+				t.Fatalf("status.FromError did not recognize a status error")
+			}
+			details := s.Details()
+			if len(details) != 1 {
+				t.Fatalf("details = %d, want exactly 1", len(details))
+			}
+			d, ok := details[0].(*localpb.ErrorDetail)
+			if !ok {
+				t.Fatalf("detail type = %T, want *localpb.ErrorDetail", details[0])
+			}
+			if got := d.GetRelayReason(); got != tc.reason {
+				t.Errorf("relay reason = %v, want %v", got, tc.reason)
+			}
+		})
+	}
+
+	t.Run("no reason", func(t *testing.T) {
+		s, ok := status.FromError(toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "x")))
+		if !ok {
+			t.Fatalf("status.FromError did not recognize a status error")
+		}
+		d, ok := s.Details()[0].(*localpb.ErrorDetail)
+		if !ok {
+			t.Fatalf("detail type = %T, want *localpb.ErrorDetail", s.Details()[0])
+		}
+		if got := d.GetRelayReason(); got != localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED {
+			t.Errorf("relay reason = %v, want %v", got, localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED)
+		}
+	})
+
+	t.Run("wrapped", func(t *testing.T) {
+		wrapped := fmt.Errorf("wrap: %w", &Error{
+			Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+			Message:     "m",
+			RelayReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_WRONG_ENDPOINT,
+		})
+		s, ok := status.FromError(toStatus(wrapped))
+		if !ok {
+			t.Fatalf("status.FromError did not recognize a status error")
+		}
+		d, ok := s.Details()[0].(*localpb.ErrorDetail)
+		if !ok {
+			t.Fatalf("detail type = %T, want *localpb.ErrorDetail", s.Details()[0])
+		}
+		if got, want := d.GetRelayReason(), localpb.RelayFailureReason_RELAY_FAILURE_REASON_WRONG_ENDPOINT; got != want {
+			t.Errorf("relay reason = %v, want %v", got, want)
+		}
+	})
+}
+
 // TestToStatusPlainErrorIsInternal checks that an error that is not an *Error
 // becomes internal.
 func TestToStatusPlainErrorIsInternal(t *testing.T) {
@@ -150,9 +226,10 @@ func TestToStatusCodeTable(t *testing.T) {
 		{localpb.ErrorCode_ERROR_CODE_INTERNAL, "internal", codes.Internal},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE, "broker_offline", codes.FailedPrecondition},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED, "broker_degraded", codes.FailedPrecondition},
+		{localpb.ErrorCode_ERROR_CODE_RELAY_FAILED, "relay_failed", codes.Unavailable},
 	}
-	if len(cases) != 17 {
-		t.Fatalf("table covers %d error codes, want all 17", len(cases))
+	if len(cases) != 18 {
+		t.Fatalf("table covers %d error codes, want all 18", len(cases))
 	}
 
 	for _, tc := range cases {
