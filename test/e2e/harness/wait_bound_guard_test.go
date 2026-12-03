@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -21,11 +22,31 @@ func TestWaitBoundsCoverPolledToolCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e2eDir := filepath.Join(root, "test", "e2e")
+	violations, skips, checked := boundGuardWalk(t, filepath.Join(root, "test", "e2e"))
+	if checked < 50 {
+		t.Fatalf("checked only %d wait call sites, want at least 50; the walk is not seeing test/e2e", checked)
+	}
 
+	sort.Strings(violations)
+	for _, violation := range violations {
+		t.Error(violation)
+	}
+	if len(violations) > 0 {
+		t.Errorf("%d wait bounds are shorter than the wait bound of the tool they call; use the tool's ToolWaitBound, or a product timer plus EventTimeout", len(violations))
+	}
+
+	boundGuardCheckSkips(t, skips)
+	t.Logf("checked %d wait call sites, skipped %d", checked, len(skips))
+}
+
+// boundGuardWalk checks every wait call site under e2eDir and returns the
+// violations it found, the sites it could not check and how many sites it
+// checked.
+func boundGuardWalk(t *testing.T, e2eDir string) (violations []string, skips []boundGuardSkipRecord, checked int) {
+	t.Helper()
 	var sources []boundGuardSource
 	fset := token.NewFileSet()
-	err = filepath.WalkDir(e2eDir, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(e2eDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -49,20 +70,24 @@ func TestWaitBoundsCoverPolledToolCalls(t *testing.T) {
 		t.Fatalf("walking %s: %v", e2eDir, err)
 	}
 
-	filesByDir := make(map[string][]*ast.File)
+	filesByDir := make(map[string][]boundGuardSource)
 	for _, src := range sources {
 		dir := filepath.Dir(src.path)
-		filesByDir[dir] = append(filesByDir[dir], src.file)
+		filesByDir[dir] = append(filesByDir[dir], src)
 	}
 
-	var violations, skips []string
-	checked := 0
-	for _, files := range filesByDir {
+	for _, dirSources := range filesByDir {
+		files := make([]*ast.File, len(dirSources))
+		for i, src := range dirSources {
+			files[i] = src.file
+		}
 		consts := boundGuardConsts(files)
 		tools := boundGuardToolFuncs(files)
 		dispatches := boundGuardDispatches(files, tools)
-		for _, file := range files {
+		for _, src := range dirSources {
+			file := src.file
 			closures := closureLiterals(file)
+			sites := boundGuardCallSites(e2eDir, src.path, file)
 			resolve := func(expr ast.Expr) map[string]bool {
 				return boundGuardCallbackTools(expr, closures, tools)
 			}
@@ -75,9 +100,10 @@ func TestWaitBoundsCoverPolledToolCalls(t *testing.T) {
 				if !ok {
 					return true
 				}
+				site := sites[call]
 				if dispatch, ok := dispatches[name]; ok && dispatch.boundPos >= 0 {
 					if dispatch.boundPos >= len(call.Args) {
-						boundGuardSkip(&skips, fset, e2eDir, call, name, "the call passes no argument at the dispatch's bound position")
+						boundGuardSkip(&skips, site, "the call passes no argument at the dispatch's bound position")
 						return true
 					}
 					polled := boundGuardCloneTools(dispatch.tools)
@@ -86,7 +112,7 @@ func TestWaitBoundsCoverPolledToolCalls(t *testing.T) {
 							boundGuardUnionTools(polled, resolve(call.Args[at]))
 						}
 					}
-					if boundGuardCheck(t, fset, e2eDir, call, call.Args[dispatch.boundPos], name, polled, consts, &violations, &skips) {
+					if boundGuardCheck(t, fset, call, site, call.Args[dispatch.boundPos], name, polled, consts, &violations, &skips) {
 						checked++
 					}
 					return true
@@ -95,35 +121,78 @@ func TestWaitBoundsCoverPolledToolCalls(t *testing.T) {
 					return true
 				}
 				if len(call.Args) < 2 {
-					boundGuardSkip(&skips, fset, e2eDir, call, name, "the call passes no bound argument")
+					boundGuardSkip(&skips, site, "the call passes no bound argument")
 					return true
 				}
-				if boundGuardCheck(t, fset, e2eDir, call, call.Args[1], name, resolve(lastArg(call)), consts, &violations, &skips) {
+				if boundGuardCheck(t, fset, call, site, call.Args[1], name, resolve(lastArg(call)), consts, &violations, &skips) {
 					checked++
 				}
 				return true
 			})
 		}
 	}
-	if checked < 50 {
-		t.Fatalf("checked only %d wait call sites, want at least 50; the walk is not seeing test/e2e", checked)
-	}
-
-	sort.Strings(violations)
-	for _, violation := range violations {
-		t.Error(violation)
-	}
-	if len(violations) > 0 {
-		t.Errorf("%d wait bounds are shorter than the wait bound of the tool they call; use the tool's ToolWaitBound, or a product timer plus EventTimeout", len(violations))
-	}
-
-	boundGuardCheckSkips(t, skips)
-	t.Logf("checked %d wait call sites, skipped %d", checked, len(skips))
+	return violations, skips, checked
 }
 
 type boundGuardSource struct {
 	path string
 	file *ast.File
+}
+
+// boundGuardSkipSite identifies a skipped wait call by its file, enclosing
+// function, callee and position among the function's calls of that callee.
+type boundGuardSkipSite struct {
+	file     string
+	function string
+	callee   string
+	ordinal  int
+}
+
+func (s boundGuardSkipSite) String() string {
+	return fmt.Sprintf("%s: %s call %d of %s", s.file, s.function, s.ordinal, s.callee)
+}
+
+// boundGuardCallSites labels every call in file with its enclosing function and
+// its position among that function's calls of the same name.
+func boundGuardCallSites(e2eDir, path string, file *ast.File) map[*ast.CallExpr]boundGuardSkipSite {
+	name := path
+	if rel, err := filepath.Rel(e2eDir, name); err == nil {
+		name = rel
+	}
+	name = filepath.ToSlash(name)
+	sites := make(map[*ast.CallExpr]boundGuardSkipSite)
+	var stack []ast.Node
+	function := "(package)"
+	counts := make(map[string]int)
+	ast.Inspect(file, func(n ast.Node) bool {
+		if n == nil {
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if _, ok := top.(*ast.FuncDecl); ok {
+				function = "(package)"
+				counts = make(map[string]int)
+			}
+			return true
+		}
+		stack = append(stack, n)
+		if fn, ok := n.(*ast.FuncDecl); ok {
+			function = fn.Name.Name
+			counts = make(map[string]int)
+			return true
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		callee, ok := callName(call)
+		if !ok {
+			return true
+		}
+		counts[callee]++
+		sites[call] = boundGuardSkipSite{file: name, function: function, callee: callee, ordinal: counts[callee]}
+		return true
+	})
+	return sites
 }
 
 // boundGuardDispatch describes a function whose wait bound is one of its
@@ -159,15 +228,15 @@ var boundGuardExternDurations = map[string]time.Duration{
 // boundGuardCheck compares call's bound with the wait bound of each tool in
 // polled, recording a skip and returning false when the tool or the bound cannot
 // be resolved; a caller must not count that site as checked.
-func boundGuardCheck(t *testing.T, fset *token.FileSet, e2eDir string, call *ast.CallExpr, boundExpr ast.Expr, owner string, polled map[string]bool, consts map[string]ast.Expr, violations, skips *[]string) bool {
+func boundGuardCheck(t *testing.T, fset *token.FileSet, call *ast.CallExpr, site boundGuardSkipSite, boundExpr ast.Expr, owner string, polled map[string]bool, consts map[string]ast.Expr, violations *[]string, skips *[]boundGuardSkipRecord) bool {
 	t.Helper()
 	if len(polled) == 0 {
-		boundGuardSkip(skips, fset, e2eDir, call, owner, "the callback polls no statically resolvable tool")
+		boundGuardSkip(skips, site, "the callback polls no statically resolvable tool")
 		return false
 	}
 	bound, ok := boundGuardDuration(boundExpr, consts, map[string]bool{})
 	if !ok {
-		boundGuardSkip(skips, fset, e2eDir, call, owner, "the bound is not a static duration")
+		boundGuardSkip(skips, site, "the bound is not a static duration")
 		return false
 	}
 	// EventuallyPoll lifts a short bound to ToolCallWaitBound, so the check
@@ -184,7 +253,7 @@ func boundGuardCheck(t *testing.T, fset *token.FileSet, e2eDir string, call *ast
 		}
 	}
 	if need == 0 {
-		boundGuardSkip(skips, fset, e2eDir, call, owner, "the callback polls no tool with a known handler bound")
+		boundGuardSkip(skips, site, "the callback polls no tool with a known handler bound")
 		return false
 	}
 	if bound >= need {
@@ -201,268 +270,276 @@ func boundGuardCheck(t *testing.T, fset *token.FileSet, e2eDir string, call *ast
 	return true
 }
 
-func boundGuardSkip(skips *[]string, fset *token.FileSet, e2eDir string, call *ast.CallExpr, owner, reason string) {
-	pos := fset.Position(call.Lparen)
-	name := pos.Filename
-	if rel, err := filepath.Rel(e2eDir, name); err == nil {
-		name = rel
+func boundGuardSkip(skips *[]boundGuardSkipRecord, site boundGuardSkipSite, reason string) {
+	*skips = append(*skips, boundGuardSkipRecord{site: site, reason: reason})
+}
+
+// boundGuardSkipRecord registers one skipped wait call site and why the guard
+// cannot check it.
+type boundGuardSkipRecord struct {
+	site   boundGuardSkipSite
+	reason string
+}
+
+func boundGuardSkipAt(file, function, callee string, ordinal int, reason string) boundGuardSkipRecord {
+	return boundGuardSkipRecord{
+		site:   boundGuardSkipSite{file: file, function: function, callee: callee, ordinal: ordinal},
+		reason: reason,
 	}
-	*skips = append(*skips, fmt.Sprintf("%s:%d: %s: %s", filepath.ToSlash(name), pos.Line, owner, reason))
 }
 
 // boundGuardExpectedSkips lists every wait call site TestWaitBoundsCoverPolledToolCalls
-// cannot check, each with its reason; a skip without an entry and a stale entry
-// both fail the test, and an entry whose bound is not static states the
-// hand-checked conclusion in the form "bound is not static: ... checked by hand".
-var boundGuardExpectedSkips = []string{
-	"addresses_test.go:96: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:98: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:103: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:111: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:112: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:120: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:121: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:141: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:143: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:150: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:151: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:170: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:175: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:176: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:181: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:182: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:187: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:188: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:196: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:197: adWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"addresses_test.go:65: adWaitConnected: the callback polls no statically resolvable tool",
-	"addresses_test.go:81: adWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:85: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:91: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:99: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:117: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:125: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:133: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:153: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:162: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:201: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:259: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:339: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:345: alWaitPeerAlias: the callback polls no statically resolvable tool",
-	"aliases_test.go:408: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:587: EventuallyPoll: bound is not static: caller-provided, every caller passes ListAgentsWaitBound 48s for list_agents (48s), checked by hand",
-	"aliases_test.go:70: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:71: alWaitConnected: the callback polls no statically resolvable tool",
-	"aliases_test.go:79: alWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:179: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:180: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:224: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:225: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:264: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:265: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:312: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:313: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:383: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:447: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:69: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:80: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:70: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_cluster_test.go:81: pkWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_test.go:171: alWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_test.go:172: alWaitConnected: the callback polls no statically resolvable tool",
-	"config_tools_test.go:190: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"config_tools_test.go:316: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"config_tools_test.go:358: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"config_tools_test.go:392: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"config_tools_test.go:434: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"config_tools_test.go:445: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"config_tools_test.go:478: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"config_tools_test.go:567: ctWaitConfigValue: the callback polls no statically resolvable tool",
-	"degraded_run_test.go:210: EventuallyPoll: the callback polls no statically resolvable tool",
-	"degraded_run_test.go:286: srWaitConnected: the callback polls no statically resolvable tool",
-	"degraded_run_test.go:287: srWaitConnected: the callback polls no statically resolvable tool",
-	"degraded_run_test.go:366: srWaitConnected: the callback polls no statically resolvable tool",
-	"degraded_run_test.go:385: srWaitConnected: the callback polls no statically resolvable tool",
-	"degraded_run_test.go:58: EventuallyPoll: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:101: adWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:105: adWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:118: adWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:126: dadWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:127: dadWaitCardAddresses: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:132: dadWaitPeerAddresses: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:135: dadWaitCardAddresses: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:159: dadWaitCardAt: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:190: adWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:194: adWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:57: dadWaitCardAt: the callback polls no statically resolvable tool",
-	"discovery_address_test.go:68: dadWaitCardAddresses: the callback polls no statically resolvable tool",
-	"discovery_expiry_test.go:84: dxWaitCard: the callback polls no statically resolvable tool",
-	"discovery_expiry_test.go:145: dxWaitCard: the callback polls no statically resolvable tool",
-	"discovery_hostile_test.go:132: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_hostile_test.go:173: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_hostile_test.go:227: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_hostile_test.go:427: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_hostile_test.go:490: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_hostile_test.go:531: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_test.go:918: discWaitPublicTopic: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand",
-	"discovery_test.go:920: discWaitPublicTopicGone: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand",
-	"discovery_test.go:931: discWaitPublicTopic: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand",
-	"discovery_test.go:951: discWaitPublicTopic: bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand",
-	"discovery_test.go:953: discWaitPublicTopicGone: bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand",
-	"discovery_test.go:956: discWaitPublicTopic: bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand",
-	"discovery_test.go:959: discWaitPublicTopicGone: bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand",
-	"discovery_test.go:964: EventuallyPoll: bound is not static: caller-provided, callers pass discBound(1) 31s or discBound(2) 32s for list_topics (28s), checked by hand",
-	"discovery_test.go:978: EventuallyPoll: bound is not static: caller-provided, callers pass discBound(1) 31s or discBound(2) 32s for list_topics (28s), checked by hand",
-	"discovery_test.go:149: EventuallyPoll: the callback polls no statically resolvable tool",
-	"discovery_test.go:192: discWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_test.go:193: discWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_test.go:489: EventuallyPoll: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand",
-	"discovery_test.go:550: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_test.go:554: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_test.go:616: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_test.go:706: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_test.go:731: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_test.go:755: discWaitBroker: the callback polls no statically resolvable tool",
-	"discovery_test.go:780: discWaitConnected: the callback polls no statically resolvable tool",
-	"discovery_test.go:808: EventuallyPoll: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand",
-	"harness/wait.go:113: EventuallyPoll: bound is not static: liftWaitBound(bound, list_agents) is at least ListAgentsWaitBound 48s for list_agents (48s), checked by hand",
-	"harness/wait.go:131: EventuallyPoll: bound is not static: liftWaitBound(bound, list_brokers) is at least ToolWaitBound 28s for list_brokers (28s), checked by hand",
-	"harness/wait_test.go:204: EventuallyPoll: the callback polls no statically resolvable tool",
-	"harness/wait_test.go:232: EventuallyPoll: the callback polls no statically resolvable tool",
-	"harness/wait_test.go:542: CallUntilOK: the callback polls no statically resolvable tool",
-	"harness/wait_test.go:562: CallUntilOK: the callback polls no statically resolvable tool",
-	"journey_collaborate_test.go:37: collabWaitPeer: the callback polls no statically resolvable tool",
-	"journey_collaborate_test.go:38: collabWaitPeer: the callback polls no statically resolvable tool",
-	"journey_pair_test.go:183: pairWaitOraclePeer: the callback polls no statically resolvable tool",
-	"journey_pair_test.go:199: pairWaitOraclePeer: the callback polls no statically resolvable tool",
-	"journey_pair_test.go:259: pairWaitOraclePeer: the callback polls no statically resolvable tool",
-	"journey_pair_test.go:277: pairWaitOraclePeer: the callback polls no statically resolvable tool",
-	"journey_pair_test.go:278: pairWaitOraclePeer: the callback polls no statically resolvable tool",
-	"journey_public_broker_test.go:111: EventuallyPoll: bound is not static: caller-provided, callers pass discBound(1) 31s or EventTimeout 30s for list_brokers (28s), checked by hand",
-	"journey_public_broker_test.go:161: EventuallyPoll: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand",
-	"journey_public_broker_test.go:215: EventuallyPoll: bound is not static: max(discBound(1), ListAgentsWaitBound) = 48s for list_agents (48s), raised from 31s, checked by hand",
-	"journey_public_broker_test.go:255: journeyWaitPeer: bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_brokers (28s), checked by hand",
-	"journey_public_broker_test.go:257: EventuallyPoll: bound is not static: max(discBound(1), ListAgentsWaitBound) = 48s for list_agents (48s), raised from 31s, checked by hand",
-	"journey_public_broker_test.go:305: EventuallyPoll: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand",
-	"journey_public_broker_test.go:427: EventuallyPoll: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand",
-	"journey_public_broker_test.go:60: EventuallyPoll: the callback polls no statically resolvable tool",
-	"links_test.go:124: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:156: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:216: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:217: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:295: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:296: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:323: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:343: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:347: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:400: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:401: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:426: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:427: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:430: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:431: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:74: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:75: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:80: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:81: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:93: lkWaitConnected: the callback polls no statically resolvable tool",
-	"links_test.go:94: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:115: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:116: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:175: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:176: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:192: EventuallyPoll: bound is not static: harness.ToolWaitBound(send_message) = 2*SendMessagePollBound = 68s for send_message (68s), checked by hand",
-	"offline_test.go:326: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:327: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:356: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:357: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:373: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:374: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:380: EventuallyPoll: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand",
-	"offline_test.go:409: EventuallyPoll: bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand",
-	"offline_test.go:47: lkWaitConnected: the callback polls no statically resolvable tool",
-	"offline_test.go:48: lkWaitConnected: the callback polls no statically resolvable tool",
-	"pairing_keys_test.go:132: pkWaitConnected: the callback polls no statically resolvable tool",
-	"pairing_keys_test.go:133: pkWaitConnected: the callback polls no statically resolvable tool",
-	"pairing_keys_test.go:156: pkWaitConnected: the callback polls no statically resolvable tool",
-	"pairing_keys_test.go:226: pkWaitConnected: the callback polls no statically resolvable tool",
-	"pairing_keys_test.go:310: pkWaitConnected: the callback polls no statically resolvable tool",
-	"pairing_keys_test.go:79: pkWaitConnected: the callback polls no statically resolvable tool",
-	"pairing_keys_test.go:80: pkWaitConnected: the callback polls no statically resolvable tool",
-	"security_test.go:147: secWaitConnected: the callback polls no statically resolvable tool",
-	"security_test.go:148: secWaitConnected: the callback polls no statically resolvable tool",
-	"security_test.go:232: secWaitConnected: the callback polls no statically resolvable tool",
-	"security_test.go:233: secWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:77: srWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:78: srWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:132: srWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:133: srWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:197: srWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:198: srWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:400: srWaitConnected: the callback polls no statically resolvable tool",
-	"send_remote_test.go:401: srWaitConnected: the callback polls no statically resolvable tool",
-	"syscontainer/pair_test.go:101: PairAwait: the callback polls no statically resolvable tool",
-	"topics_local_test.go:544: EventuallyPoll: bound is not static: caller-provided, callers pass TopicCallWaitBound 28s or EventTimeout 30s for list_topics (28s), checked by hand",
-	"visibility_remote_test.go:174: vrWaitConnected: the callback polls no statically resolvable tool",
-	"visibility_remote_test.go:175: vrWaitConnected: the callback polls no statically resolvable tool",
-	"visibility_remote_test.go:301: vrWaitConnected: the callback polls no statically resolvable tool",
-	"visibility_remote_test.go:302: vrWaitConnected: the callback polls no statically resolvable tool",
-	"visibility_remote_test.go:60: vrWaitConnected: the callback polls no statically resolvable tool",
-	"visibility_remote_test.go:61: vrWaitConnected: the callback polls no statically resolvable tool",
+// cannot check, each with its reason; a skip without a record and a record whose
+// site the walk did not skip both fail the test, and a record whose bound is not
+// static states the hand-checked conclusion in the form "bound is not static:
+// ... checked by hand".
+var boundGuardExpectedSkips = []boundGuardSkipRecord{
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 9, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 10, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 11, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 12, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 9, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitPeerAddresses", 10, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 9, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 10, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 11, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 12, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 13, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitConnected", 14, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestAliases", "alWaitPeerAlias", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "TestLongHostnameAlias", "alWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("aliases_test.go", "alWaitAgentSuffix", "EventuallyPoll", 1, "bound is not static: caller-provided, every caller passes ListAgentsWaitBound 48s for list_agents (48s), checked by hand"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 9, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 10, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 11, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 12, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 13, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_cluster_test.go", "TestConfigToolsCluster", "pkWaitConnected", 14, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "alWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "alWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "EventuallyPoll", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardFollowsAddressChange", "dadWaitCardAddresses", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardFollowsAddressChange", "dadWaitCardAt", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardShowsConfiguredAddresses", "adWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardShowsConfiguredAddresses", "adWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardShowsConfiguredAddresses", "adWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardShowsConfiguredAddresses", "dadWaitCardAddresses", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardShowsConfiguredAddresses", "dadWaitCardAddresses", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardShowsConfiguredAddresses", "dadWaitPeerAddresses", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestCardShowsConfiguredAddresses", "dadWaitPeerAddresses", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "TestNoDialToCardAddress", "dadWaitCardAt", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "dadCluster", "adWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_address_test.go", "dadCluster", "adWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_expiry_test.go", "TestCardExpiresAfterSevenDays", "dxWaitCard", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_expiry_test.go", "TestCardRenewedDaily", "dxWaitCard", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_hostile_test.go", "TestDirectoryHoldsRapidRecordReplacement", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_hostile_test.go", "TestDirectoryMalformedDirectAddress", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_hostile_test.go", "TestDirectoryPerLinkLimit", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_hostile_test.go", "TestDirectoryRejectsTamperedCards", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_hostile_test.go", "TestDirectoryRejectsUnpairedSource", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_hostile_test.go", "TestDirectoryUnknownAddressKind", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryCardReachesWholeNetwork", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryCardReachesWholeNetwork", "discWaitBroker", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryNoDialToCardHolder", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryPrivateBrokerLearnsCards", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryPrivateByDefault", "EventuallyPoll", 2, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryPublicWithoutListen", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryRevokeWithin60s", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestDiscoveryRevokeWithin60s", "discWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicFollowsLastMember", "discWaitPublicTopic", 1, "bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicFollowsLastMember", "discWaitPublicTopic", 2, "bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicFollowsLastMember", "discWaitPublicTopicGone", 1, "bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicFollowsLastMember", "discWaitPublicTopicGone", 2, "bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicGoneWhenBrokerPrivate", "discWaitPublicTopic", 1, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicGoneWhenBrokerPrivate", "discWaitPublicTopic", 2, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicGoneWhenBrokerPrivate", "discWaitPublicTopicGone", 1, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "TestPublicTopicVisibleAcrossNetwork", "EventuallyPoll", 1, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "discCallOK", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "discPair", "discWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "discPair", "discWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("discovery_test.go", "discWaitPublicTopic", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass discBound(1) 31s or discBound(2) 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("discovery_test.go", "discWaitPublicTopicGone", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass discBound(1) 31s or discBound(2) 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("harness/wait.go", "WaitConnected", "EventuallyPoll", 1, "bound is not static: liftWaitBound(bound, list_brokers) is at least ToolWaitBound 28s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("harness/wait.go", "WaitRegistered", "EventuallyPoll", 1, "bound is not static: liftWaitBound(bound, list_agents) is at least ListAgentsWaitBound 48s for list_agents (48s), checked by hand"),
+	boundGuardSkipAt("harness/wait_test.go", "TestCallUntilOKDoesNotRetryTransportError", "CallUntilOK", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("harness/wait_test.go", "TestCallUntilOKRetriesToolError", "CallUntilOK", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("harness/wait_test.go", "TestEventuallyPollKeepsLongerBound", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("harness/wait_test.go", "TestEventuallyPollLiftsBoundAndPassesDeadline", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_collaborate_test.go", "TestJourneyCollaborateInTopic", "collabWaitPeer", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_collaborate_test.go", "TestJourneyCollaborateInTopic", "collabWaitPeer", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_pair_test.go", "TestJourneyPairBrokers", "pairWaitOraclePeer", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_pair_test.go", "TestJourneyPairBrokers", "pairWaitOraclePeer", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_pair_test.go", "TestJourneyPairBrokers", "pairWaitOraclePeer", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_pair_test.go", "TestJourneyPairBrokers", "pairWaitOraclePeer", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_pair_test.go", "TestJourneyPairBrokers", "pairWaitOraclePeer", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_public_broker_test.go", "TestJourneyConnectPublicBroker", "EventuallyPoll", 1, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("journey_public_broker_test.go", "TestJourneyConnectPublicBroker", "EventuallyPoll", 3, "bound is not static: max(discBound(1), ListAgentsWaitBound) = 48s for list_agents (48s), raised from 31s, checked by hand"),
+	boundGuardSkipAt("journey_public_broker_test.go", "TestJourneyConnectPublicBroker", "EventuallyPoll", 5, "bound is not static: max(discBound(1), ListAgentsWaitBound) = 48s for list_agents (48s), raised from 31s, checked by hand"),
+	boundGuardSkipAt("journey_public_broker_test.go", "TestJourneyConnectPublicBroker", "EventuallyPoll", 6, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("journey_public_broker_test.go", "TestJourneyConnectPublicBroker", "EventuallyPoll", 7, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("journey_public_broker_test.go", "TestJourneyConnectPublicBroker", "journeyWaitPeer", 1, "bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("journey_public_broker_test.go", "journeyCallOK", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("journey_public_broker_test.go", "journeyWaitPeer", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass discBound(1) 31s or EventTimeout 30s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 9, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 10, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 11, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 12, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinks", "lkWaitConnected", 13, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksRestartWithTwoPeers", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksRestartWithTwoPeers", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "EventuallyPoll", 2, "bound is not static: harness.ToolWaitBound(send_message) = 2*SendMessagePollBound = 68s for send_message (68s), checked by hand"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOfflineDirectory", "EventuallyPoll", 1, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOfflineDirectory", "EventuallyPoll", 2, "bound is not static: discBound(2) = 2*1s + EventTimeout = 32s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOfflineDirectory", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOfflineDirectory", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOfflineDirectory", "lkWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("offline_test.go", "TestBrokerOfflineDirectory", "lkWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("security_test.go", "TestLinkEncrypted", "secWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("security_test.go", "TestLinkEncrypted", "secWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("security_test.go", "TestPrivateTopicNamesStayHome", "secWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("security_test.go", "TestPrivateTopicNamesStayHome", "secWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendInboundQuota", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendInboundQuota", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("syscontainer/pair_test.go", "TestPairAwaitReadsTheOtherHostsFile", "PairAwait", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("topics_local_test.go", "topicsWaitJoinedSetWithin", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass TopicCallWaitBound 28s or EventTimeout 30s for list_topics (28s), checked by hand"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 6, "the callback polls no statically resolvable tool"),
 }
 
 // boundGuardNotStaticReason is the reason the walk records for a wait whose
-// bound it cannot evaluate; a hand-checked registration entry replaces it with
-// boundGuardHandCheckedPrefix and the conclusion, and boundGuardSkipKey treats
-// both as the same call site.
+// bound it cannot evaluate; a hand-checked record replaces it with
+// boundGuardHandCheckedPrefix and the conclusion.
 const (
 	boundGuardNotStaticReason   = "the bound is not a static duration"
 	boundGuardHandCheckedPrefix = "bound is not static:"
 )
 
-// boundGuardSkipKey reduces a skip or a registration entry to the identity the
-// two are compared by; a hand-checked conclusion matches the walk's bare
-// non-static reason at the same site.
-func boundGuardSkipKey(entry string) string {
-	head, rest, ok := strings.Cut(entry, ": ") // "file:line", "owner: reason"
-	if !ok {
-		return entry
+func boundGuardCheckSkips(t *testing.T, skips []boundGuardSkipRecord) {
+	t.Helper()
+	for _, problem := range boundGuardSkipProblems(skips, boundGuardExpectedSkips) {
+		t.Error(problem)
 	}
-	owner, reason, ok := strings.Cut(rest, ": ")
-	if !ok {
-		return entry
-	}
-	site := head + ": " + owner
-	if reason == boundGuardNotStaticReason || strings.HasPrefix(reason, boundGuardHandCheckedPrefix) {
-		return site + "::" + boundGuardNotStaticReason
-	}
-	return entry
 }
 
-func boundGuardCheckSkips(t *testing.T, skips []string) {
-	t.Helper()
-	sort.Strings(skips)
-	actual := make(map[string]bool, len(skips))
+// boundGuardSkipProblems returns one message per skipped site without a record,
+// record whose site the walk did not skip, record with an empty reason and
+// record whose reason does not match the walk's.
+func boundGuardSkipProblems(skips, expected []boundGuardSkipRecord) []string {
+	var problems []string
+	actual := make(map[boundGuardSkipSite]string, len(skips))
 	for _, skip := range skips {
-		actual[boundGuardSkipKey(skip)] = true
+		actual[skip.site] = skip.reason
 	}
-	expected := make(map[string]bool, len(boundGuardExpectedSkips))
-	for _, skip := range boundGuardExpectedSkips {
-		expected[boundGuardSkipKey(skip)] = true
+	if len(skips) != len(expected) {
+		problems = append(problems, fmt.Sprintf("the walk recorded %d skipped wait call sites, boundGuardExpectedSkips lists %d", len(skips), len(expected)))
+	}
+	expectedBySite := make(map[boundGuardSkipSite]boundGuardSkipRecord, len(expected))
+	for _, record := range expected {
+		if record.reason == "" {
+			problems = append(problems, fmt.Sprintf("boundGuardExpectedSkips lists %s with an empty reason", record.site))
+		}
+		expectedBySite[record.site] = record
 	}
 	for _, skip := range skips {
-		if !expected[boundGuardSkipKey(skip)] {
-			t.Errorf("unregistered wait bound skip, add it to boundGuardExpectedSkips with its reason: %s", skip)
+		record, ok := expectedBySite[skip.site]
+		if !ok {
+			problems = append(problems, fmt.Sprintf("unregistered wait bound skip, add it to boundGuardExpectedSkips with its reason: %s: %s", skip.site, skip.reason))
+			continue
+		}
+		if skip.reason != record.reason && (skip.reason != boundGuardNotStaticReason || !strings.HasPrefix(record.reason, boundGuardHandCheckedPrefix)) {
+			problems = append(problems, fmt.Sprintf("boundGuardExpectedSkips records %s with reason %q, but the walk recorded %q", skip.site, record.reason, skip.reason))
 		}
 	}
-	for _, skip := range boundGuardExpectedSkips {
-		if !actual[boundGuardSkipKey(skip)] {
-			t.Errorf("boundGuardExpectedSkips lists a skip the walk did not record, remove the stale entry: %s", skip)
+	for _, record := range expected {
+		if _, ok := actual[record.site]; !ok {
+			problems = append(problems, fmt.Sprintf("boundGuardExpectedSkips lists a skip the walk did not record, remove the stale entry: %s: %s", record.site, record.reason))
 		}
 	}
-	if len(skips) != len(boundGuardExpectedSkips) {
-		t.Errorf("the walk recorded %d skipped wait call sites, boundGuardExpectedSkips lists %d", len(skips), len(boundGuardExpectedSkips))
-	}
+	return problems
 }
 
 // boundGuardDuration evaluates expr as a duration, understanding integer
@@ -903,4 +980,119 @@ func boundGuardHasInt(values []int, want int) bool {
 		}
 	}
 	return false
+}
+
+// TestBoundGuardSkipRecordsSurviveLineMoves checks that inserting lines above a
+// skipped wait call leaves its record matching.
+func TestBoundGuardSkipRecordsSurviveLineMoves(t *testing.T) {
+	before := boundGuardWriteFixture(t, `package fixture
+
+func first() {
+	EventuallyPoll(nil, 0, "x", func() (bool, string) { return false, "" })
+}
+`)
+	after := boundGuardWriteFixture(t, `package fixture
+
+// Lines above the call do not belong to its identity.
+
+func first() {
+	moved := true
+	_ = moved
+	EventuallyPoll(nil, 0, "x", func() (bool, string) { return false, "" })
+}
+`)
+
+	_, beforeSkips, beforeChecked := boundGuardWalk(t, before)
+	_, afterSkips, afterChecked := boundGuardWalk(t, after)
+	if beforeChecked != afterChecked {
+		t.Fatalf("checked %d sites before the insertion and %d after", beforeChecked, afterChecked)
+	}
+	if len(beforeSkips) != 1 || len(afterSkips) != 1 {
+		t.Fatalf("walk skipped %d sites before the insertion and %d after, want one each", len(beforeSkips), len(afterSkips))
+	}
+	if beforeSkips[0].site != afterSkips[0].site {
+		t.Fatalf("site changed from %s to %s", beforeSkips[0].site, afterSkips[0].site)
+	}
+	if problems := boundGuardSkipProblems(afterSkips, beforeSkips); len(problems) != 0 {
+		t.Fatalf("inserting lines changed the records: %v", problems)
+	}
+}
+
+// TestBoundGuardSkipProblemsReportsUnrecordedSite checks that a skipped site
+// with no record fails.
+func TestBoundGuardSkipProblemsReportsUnrecordedSite(t *testing.T) {
+	dir := boundGuardWriteFixture(t, `package fixture
+
+func first() {
+	EventuallyPoll(nil, 0, "x", func() (bool, string) { return false, "" })
+}
+
+func second() {
+	EventuallyPoll(nil, 0, "x", func() (bool, string) { return false, "" })
+}
+`)
+	_, skips, _ := boundGuardWalk(t, dir)
+	expected := []boundGuardSkipRecord{
+		boundGuardSkipAt("fixture.go", "first", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	}
+	for _, problem := range boundGuardSkipProblems(skips, expected) {
+		if strings.Contains(problem, "unregistered") && strings.Contains(problem, "fixture.go") && strings.Contains(problem, "second") && strings.Contains(problem, "EventuallyPoll") {
+			return
+		}
+	}
+	t.Fatalf("no problem names the unrecorded site fixture.go: second call 1 of EventuallyPoll: %v", boundGuardSkipProblems(skips, expected))
+}
+
+// TestBoundGuardSkipProblemsReportsStaleRecord checks that a record whose site
+// the walk did not skip fails.
+func TestBoundGuardSkipProblemsReportsStaleRecord(t *testing.T) {
+	dir := boundGuardWriteFixture(t, `package fixture
+
+func first() {
+	EventuallyPoll(nil, 0, "x", func() (bool, string) { return false, "" })
+}
+`)
+	_, skips, _ := boundGuardWalk(t, dir)
+	expected := []boundGuardSkipRecord{
+		boundGuardSkipAt("fixture.go", "first", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+		boundGuardSkipAt("fixture.go", "gone", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	}
+	for _, problem := range boundGuardSkipProblems(skips, expected) {
+		if strings.Contains(problem, "stale") && strings.Contains(problem, "gone") {
+			return
+		}
+	}
+	t.Fatalf("no problem names the stale record: %v", boundGuardSkipProblems(skips, expected))
+}
+
+// TestBoundGuardSkipProblemsRejectsEmptyReason checks that a record without a
+// reason fails.
+func TestBoundGuardSkipProblemsRejectsEmptyReason(t *testing.T) {
+	dir := boundGuardWriteFixture(t, `package fixture
+
+func first() {
+	EventuallyPoll(nil, 0, "x", func() (bool, string) { return false, "" })
+}
+`)
+	_, skips, _ := boundGuardWalk(t, dir)
+	expected := []boundGuardSkipRecord{
+		boundGuardSkipAt("fixture.go", "first", "EventuallyPoll", 1, ""),
+	}
+	for _, problem := range boundGuardSkipProblems(skips, expected) {
+		if strings.Contains(problem, "empty reason") {
+			return
+		}
+	}
+	t.Fatalf("no problem reports the empty reason: %v", boundGuardSkipProblems(skips, expected))
+}
+
+// boundGuardWriteFixture writes a single Go source file to a temporary
+// directory and returns that directory.
+func boundGuardWriteFixture(t *testing.T, source string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "fixture.go"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
