@@ -320,7 +320,10 @@ const (
 )
 
 // looksLikeRelayKey reports whether s has the shape of a relay API key.
+// Surrounding whitespace is ignored, so a key padded to a different length is
+// still recognized and refused rather than echoed by a name check.
 func looksLikeRelayKey(s string) bool {
+	s = strings.TrimSpace(s)
 	return len(s) == relayKeyLength && strings.HasPrefix(strings.ToLower(s), relayKeyPrefix)
 }
 

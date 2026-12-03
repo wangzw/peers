@@ -88,7 +88,7 @@ func (a *app) newRootCommand() *cobra.Command {
 		SilenceUsage:  true,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
-				return usageErrorf("unknown command %q for %q", args[0], cmd.CommandPath())
+				return usageErrorf("unknown command %q for %q", unknownCommandArg(args[0]), cmd.CommandPath())
 			}
 			return nil
 		},
@@ -178,7 +178,7 @@ func (a *app) applyExitCodeContract(cmd *cobra.Command) {
 	if cmd.HasSubCommands() && !cmd.Runnable() {
 		cmd.RunE = func(c *cobra.Command, args []string) error {
 			if len(args) > 0 {
-				return usageErrorf("unknown command %q for %q", args[0], c.CommandPath())
+				return usageErrorf("unknown command %q for %q", unknownCommandArg(args[0]), c.CommandPath())
 			}
 			_, _ = fmt.Fprint(a.stderr, c.UsageString())
 			return &exitError{code: exitUsage}
@@ -187,4 +187,14 @@ func (a *app) applyExitCodeContract(cmd *cobra.Command) {
 	for _, child := range cmd.Commands() {
 		a.applyExitCodeContract(child)
 	}
+}
+
+// unknownCommandArg returns arg unchanged, unless it has the shape of a relay
+// API key, in which case it returns a fixed description so an unknown-command
+// error never echoes a key.
+func unknownCommandArg(arg string) string {
+	if looksLikeRelayKey(arg) {
+		return "a relay API key"
+	}
+	return arg
 }

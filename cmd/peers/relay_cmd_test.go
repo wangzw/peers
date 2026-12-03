@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
 )
 
 const (
@@ -758,5 +759,47 @@ func TestRelayKeyReachesNoListing(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), key) {
 		t.Errorf("a listing shows the issued key:\n%s", stdout.String())
+	}
+}
+
+// relayKeyBody is 52 characters, the body of a relay API key without its
+// prefix; a test asserts it never reaches stderr.
+const relayKeyBody = "abcdefghijklmabcdefghijklmabcdefghijklmabcdefghijklm"
+
+// TestRelayUserAddDoesNotEchoKey checks that a relay API key wrapped in
+// whitespace, whose length no longer matches a key, is refused without the key
+// body reaching stderr through the invalid-name error.
+func TestRelayUserAddDoesNotEchoKey(t *testing.T) {
+	key := "prk_" + relayKeyBody
+	a, _, stderr := newRelayTestApp(1000, func(d *deps) {
+		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+		d.relayAddUser = relayusers.AddUser
+	})
+
+	if code := a.run(context.Background(), []string{"relay", "user", "add", " " + key + " "}); code == exitOK {
+		t.Fatalf("run(relay user add %q) = %d, want a failure", " "+key+" ", code)
+	}
+	if strings.Contains(stderr.String(), relayKeyBody) {
+		t.Fatalf("stderr contains the key body:\n%s", stderr.String())
+	}
+}
+
+// TestRelayUnknownCommandDoesNotEchoKey checks that a relay API key passed as
+// an unknown subcommand is not echoed by the unknown-command error.
+func TestRelayUnknownCommandDoesNotEchoKey(t *testing.T) {
+	key := "prk_" + relayKeyBody
+	for _, args := range [][]string{
+		{"relay", key},
+		{"relay", "user", key},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			a, _, stderr, _ := newDispatchApp("dev")
+			if code := a.run(context.Background(), args); code != exitUsage {
+				t.Fatalf("run(%q) = %d, want %d", args, code, exitUsage)
+			}
+			if strings.Contains(stderr.String(), relayKeyBody) {
+				t.Fatalf("stderr contains the key body:\n%s", stderr.String())
+			}
+		})
 	}
 }
