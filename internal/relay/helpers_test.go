@@ -164,6 +164,14 @@ func (c *testClient) sendHello(hello *relaypb.ClientHello) {
 	}
 }
 
+// sendClientMessage writes one ClientMessage frame.
+func (c *testClient) sendClientMessage(msg *relaypb.ClientMessage) {
+	c.t.Helper()
+	if err := relaypb.WriteFrame(c.conn, msg); err != nil {
+		c.t.Fatalf("write ClientMessage: %v", err)
+	}
+}
+
 // sendRawFrame writes a frame with the given body.
 func (c *testClient) sendRawFrame(body []byte) {
 	c.t.Helper()

@@ -45,20 +45,96 @@ type leg struct {
 	acceptedAt time.Time
 
 	// writeMu serializes writes to the TLS connection: Pong, JoinOffer and
-	// Superseded come from different goroutines.
-	writeMu sync.Mutex
+	// Superseded come from different goroutines. It is created on first use.
+	writeOnce sync.Once
+	writeMu   chan struct{}
 
 	authenticated bool
 	key           keyedKey
 	kind          connKind
 
-	// sourceReleased is set once the leg stopped counting against its source,
-	// at a valid key. Guarded by srv.keys.mu.
+	// relayed is the relayed connection this leg is half of, nil until a join
+	// completes.
+	relayed *relayedConn
+	// silent suppresses the leg's own connection log line, for a leg of a
+	// relayed connection, which logs as one connection.
+	silent atomic.Bool
+
+	// Fields below are guarded by srv.keys.mu.
+	//
+	// registration is the registration this leg installed, nil for any other
+	// kind. rendezvousID is the registered or dialed id the log line names.
+	// closeReason, when set, overrides the reason given to closeWith, so that a
+	// superseded leg records superseded even if its peer closed first. join is
+	// the pending join this dial leg is waiting on. sourceReleased is set once
+	// the leg stopped counting against its source, at a valid key. closed is
+	// set when the leg starts closing.
+	registration   *registration
+	rendezvousID   string
+	closeReason    string
+	join           *pendingJoin
 	sourceReleased bool
+	closed         bool
 
 	baseRead  int64
 	baseWrite int64
 	closeOnce sync.Once
+}
+
+// writer returns the leg's writer semaphore, creating it on first use.
+func (l *leg) writer() chan struct{} {
+	l.writeOnce.Do(func() { l.writeMu = make(chan struct{}, 1) })
+	return l.writeMu
+}
+
+// lockWriter holds the leg's writer, waiting no later than deadline when one is
+// given. A zero deadline waits without a bound.
+func (l *leg) lockWriter(deadline time.Time) bool {
+	ch := l.writer()
+	if deadline.IsZero() {
+		ch <- struct{}{}
+		return true
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return false
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case ch <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// tryLockWriter holds the leg's writer only when it is free.
+func (l *leg) tryLockWriter() bool {
+	select {
+	case l.writer() <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// unlockWriter releases the leg's writer.
+func (l *leg) unlockWriter() { <-l.writer() }
+
+// writeFrameLocked writes one frame under the caller's writer and deadline.
+func (l *leg) writeFrameLocked(msg *relaypb.ServerMessage, deadline time.Time) error {
+	_ = l.tls.SetWriteDeadline(deadline)
+	return relaypb.WriteFrame(l.tls, msg)
+}
+
+// writeMessage writes one ServerMessage frame under the leg's writer lock and
+// the connection's idle deadline, so a peer that stops reading cannot hold the
+// caller past the idle time.
+func (l *leg) writeMessage(msg *relaypb.ServerMessage) error {
+	l.lockWriter(time.Time{})
+	defer l.unlockWriter()
+	return l.writeFrameLocked(msg, time.Now().Add(l.srv.cfg.Load().idleTimeout))
 }
 
 // serve runs the leg from the TLS handshake to the request's handler.
@@ -85,6 +161,9 @@ func (l *leg) serve() {
 		return
 	}
 	if l.beyond {
+		if accept := hello.GetAccept(); accept != nil {
+			l.srv.dropJoinByID(accept.GetJoinId())
+		}
 		l.refuse(relaypb.RefuseReason_REFUSE_REASON_UNAVAILABLE)
 		return
 	}
@@ -98,13 +177,10 @@ func (l *leg) handleHello(hello *relaypb.ClientHello) {
 		l.refuse(relaypb.RefuseReason_REFUSE_REASON_PROTOCOL_VERSION)
 		return
 	}
-	kk, ok := l.srv.authenticate(l, hello.GetApiKey())
-	if !ok {
+	if _, ok := l.srv.authenticate(l, hello.GetApiKey()); !ok {
 		l.refuse(relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED)
 		return
 	}
-	l.authenticated = true
-	l.key = kk
 
 	switch {
 	case hello.GetRegister() != nil:
@@ -120,55 +196,101 @@ func (l *leg) handleHello(hello *relaypb.ClientHello) {
 
 // refuse sends one Refused frame and closes the leg.
 func (l *leg) refuse(reason relaypb.RefuseReason) {
+	l.refuseWith(reason, 0, refusedCloseReason(reason))
+}
+
+// refuseRetry sends one Refused frame carrying retry_after_ms and closes the
+// leg, for a refusal by the attempt rate.
+func (l *leg) refuseRetry(reason relaypb.RefuseReason, retryAfter time.Duration) {
+	l.refuseWith(reason, uint32(retryAfter/time.Millisecond), refusedCloseReason(reason))
+}
+
+// refuseWith sends one Refused frame and closes the leg with closeReason, which
+// need not be the refusal-derived reason, for example when a dial leg's join
+// did not complete before its handshake deadline.
+func (l *leg) refuseWith(reason relaypb.RefuseReason, retryAfterMs uint32, closeReason string) {
 	if l.authenticated {
-		l.kind = connKindRefused
+		l.markRefused()
 	}
 	msg := &relaypb.ServerMessage{
 		Message: &relaypb.ServerMessage_Refused{
-			Refused: &relaypb.Refused{Reason: reason},
+			Refused: &relaypb.Refused{Reason: reason, RetryAfterMs: retryAfterMs},
 		},
 	}
 	_ = l.writeMessage(msg)
-	l.closeWith(refusedCloseReason(reason))
+	l.closeWith(closeReason)
 }
 
-// writeMessage writes one ServerMessage frame under the leg's writer lock.
-func (l *leg) writeMessage(msg *relaypb.ServerMessage) error {
-	l.writeMu.Lock()
-	defer l.writeMu.Unlock()
-	return relaypb.WriteFrame(l.tls, msg)
+// markRefused records that the leg's log line reports a refusal.
+func (l *leg) markRefused() {
+	l.srv.keys.mu.Lock()
+	l.kind = connKindRefused
+	l.srv.keys.mu.Unlock()
 }
 
 // closeWith closes the leg and releases its counts once, then writes its
-// connection log line when it authenticated. The caller closes outside the
-// state mutex.
+// connection log line when it authenticated and is not silent. The caller
+// closes outside the state mutex.
 func (l *leg) closeWith(reason string) {
 	l.closeOnce.Do(func() {
-		_ = l.conn.Close()
 		s := l.srv
 		s.keys.mu.Lock()
+		l.closed = true
+		if l.closeReason != "" {
+			reason = l.closeReason
+		}
 		delete(s.legs, l)
+		if l.registration != nil && s.registrations[l.registration.rendezvousID] == l.registration {
+			delete(s.registrations, l.registration.rendezvousID)
+			if u := s.limits.users[l.registration.user]; u != nil && u.registrations > 0 {
+				u.registrations--
+			}
+		}
+		if l.join != nil && s.joins[string(l.join.joinID)] == l.join {
+			delete(s.joins, string(l.join.joinID))
+			s.limits.user(l.join.dialLeg.key.owner.User).relayedConnections--
+			if l.join.target.user != l.join.dialLeg.key.owner.User {
+				s.limits.user(l.join.target.user).relayedConnections--
+			}
+			close(l.join.done)
+			l.join = nil
+		}
 		s.limits.release(l.beyond)
 		if !l.sourceReleased {
 			s.limits.releaseSource(l.source)
 			l.sourceReleased = true
 		}
+		relayed := l.relayed
+		authenticated := l.authenticated
+		silent := l.silent.Load()
+		kind := l.kind
+		key := l.key
+		rendezvousID := l.rendezvousID
 		s.keys.mu.Unlock()
 
-		if !l.authenticated {
+		_ = l.conn.Close()
+		if relayed != nil {
+			relayed.closeConns()
+		}
+
+		if !authenticated {
 			s.conns.unauthenticated(l.source)
 			return
 		}
 		s.keys.forget(l)
+		if silent {
+			return
+		}
 		s.conns.closed(connClosed{
-			kind:        l.kind,
-			user:        l.key.owner.User,
-			keyID:       l.key.owner.KeyID,
-			source:      l.remote,
-			bytesUp:     l.bytesUp(),
-			bytesDown:   l.bytesDown(),
-			duration:    s.clock().Sub(l.acceptedAt),
-			closeReason: reason,
+			kind:         kind,
+			user:         key.owner.User,
+			keyID:        key.owner.KeyID,
+			rendezvousID: rendezvousID,
+			source:       l.remote,
+			bytesUp:      l.bytesUp(),
+			bytesDown:    l.bytesDown(),
+			duration:     s.clock().Sub(l.acceptedAt),
+			closeReason:  reason,
 		})
 	})
 }

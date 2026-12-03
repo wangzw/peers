@@ -117,18 +117,12 @@ func TestServerKeyRejected(t *testing.T) {
 func TestServerBadRequest(t *testing.T) {
 	r := newTestRelay(t, nil)
 	addr := r.start(t)
-	pub, _ := testBrokerIdentity(t)
 
 	cases := []struct {
 		name  string
 		hello *relaypb.ClientHello
 	}{
 		{"no request", testHello(relaypb.ProtocolVersion, aliceKey)},
-		{"register", func() *relaypb.ClientHello {
-			h := testHello(relaypb.ProtocolVersion, aliceKey)
-			h.Request = &relaypb.ClientHello_Register{Register: &relaypb.Register{PublicKey: pub}}
-			return h
-		}()},
 		{"dial", func() *relaypb.ClientHello {
 			h := testHello(relaypb.ProtocolVersion, aliceKey)
 			h.Request = &relaypb.ClientHello_Dial{Dial: &relaypb.Dial{RendezvousId: "rid"}}

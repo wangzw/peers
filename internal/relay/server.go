@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
+	"github.com/wangzw/peers/internal/relay/relayusers"
 )
 
 // registration is one rendezvous id's registration: the registration leg, the
@@ -31,16 +32,71 @@ type pendingJoin struct {
 	dialLeg  *leg
 	target   *registration
 	deadline time.Time
+	done     chan struct{}
 }
 
 // relayedConn is one joined pair of legs.
 type relayedConn struct {
-	dialLeg    *leg
-	acceptLeg  *leg
-	dialerUser string
-	targetUser string
-	bytesUp    int64
-	bytesDown  int64
+	dialLeg        *leg
+	acceptLeg      *leg
+	dialerUser     string
+	targetUser     string
+	rendezvousID   string
+	bytesUp        int64
+	bytesDown      int64
+	throttled      atomic.Int64
+	lastActivity   atomic.Int64
+	waiting        atomic.Int32
+	closeConnsOnce sync.Once
+
+	// sweepReason, when set, replaces the close reason the splice would report,
+	// so that a connection closed for a revoked key logs key_invalid.
+	sweepMu     sync.Mutex
+	sweepReason string
+}
+
+// markSwept records the reason a sweep closes the connection with.
+func (rc *relayedConn) markSwept(reason string) {
+	rc.sweepMu.Lock()
+	rc.sweepReason = reason
+	rc.sweepMu.Unlock()
+}
+
+// swept returns the reason a sweep recorded, or the empty string.
+func (rc *relayedConn) swept() string {
+	rc.sweepMu.Lock()
+	defer rc.sweepMu.Unlock()
+	return rc.sweepReason
+}
+
+// closeConns closes both legs' TCP connections once.
+func (rc *relayedConn) closeConns() {
+	rc.closeConnsOnce.Do(func() {
+		_ = rc.dialLeg.conn.Close()
+		_ = rc.acceptLeg.conn.Close()
+	})
+}
+
+// dropJoinByID drops a pending join named by an accept leg taken beyond the
+// relay's total and refuses its dial leg at once.
+func (s *server) dropJoinByID(joinID []byte) {
+	s.keys.mu.Lock()
+	join := s.joins[string(joinID)]
+	if join == nil {
+		s.keys.mu.Unlock()
+		return
+	}
+	delete(s.joins, string(joinID))
+	if join.dialLeg.join == join {
+		join.dialLeg.join = nil
+	}
+	s.limits.user(join.dialLeg.key.owner.User).relayedConnections--
+	if join.target.user != join.dialLeg.key.owner.User {
+		s.limits.user(join.target.user).relayedConnections--
+	}
+	close(join.done)
+	s.keys.mu.Unlock()
+	join.dialLeg.refuse(relaypb.RefuseReason_REFUSE_REASON_UNAVAILABLE)
 }
 
 // server is one running relay. Its state tables, limit counters and key set are
@@ -59,6 +115,11 @@ type server struct {
 	// per-source prefix rule by default and a seam tests replace before the
 	// server starts; production code never replaces it.
 	sourceOf func(remote string) string
+	// beforeRegistered and beforeJoinOffer are test seams: the first runs while
+	// a registration's writer is held and before Registered is written, the
+	// second just before a dial sends its join offer.
+	beforeRegistered func(l *leg)
+	beforeJoinOffer  func(dialLeg, target *leg)
 
 	listener net.Listener
 	ctx      context.Context
@@ -121,10 +182,11 @@ func (s *server) start(ctx context.Context) error {
 	s.listener = listener
 	s.ctx, s.cancel = context.WithCancel(ctx)
 
-	s.wg.Add(2)
+	s.wg.Add(3)
 	go s.serve()
 	go s.tick()
 	go func() {
+		defer s.wg.Done()
 		<-s.ctx.Done()
 		_ = listener.Close()
 		s.stopLegs()
@@ -251,18 +313,43 @@ func remoteForSource(source string) string {
 	return netip.AddrPortFrom(prefix.Addr(), 0).String()
 }
 
-// authenticate resolves a presented key and, when it is valid, releases the
-// leg's hold on its source.
+// authenticate resolves a presented key and, when it is valid, records the leg
+// with its relay user and key and releases its hold on its source, all in one
+// critical section so a concurrent sweep cannot miss the leg or double release
+// the source.
 func (s *server) authenticate(l *leg, key string) (keyedKey, bool) {
-	kk, ok := s.keys.authenticate(key, l)
+	s.keys.mu.Lock()
+	defer s.keys.mu.Unlock()
+	kk, ok := s.keys.lookupLocked(key)
 	if !ok {
 		return keyedKey{}, false
 	}
-	s.keys.mu.Lock()
+	l.authenticated = true
+	l.key = kk
+	s.keys.addLocked(l, kk)
 	l.sourceReleased = true
 	s.limits.releaseSource(l.source)
-	s.keys.mu.Unlock()
 	return kk, true
+}
+
+// replaceKeySet swaps the key set and closes, outside the mutex, every leg and
+// relayed connection whose key the new set lacks, with close_reason key_invalid.
+func (s *server) replaceKeySet(next map[string]relayusers.KeyOwner) {
+	for _, conn := range s.keys.swapKeySet(next) {
+		s.closeKeyInvalid(conn)
+	}
+}
+
+// closeKeyInvalid closes one connection a key set swap invalidated. A relayed
+// connection logs one relayed line and its legs none; a leg logs its own line.
+func (s *server) closeKeyInvalid(conn keyedConn) {
+	switch c := conn.(type) {
+	case *leg:
+		c.closeWith(closeKeyInvalid)
+	case *relayedConn:
+		c.markSwept(closeKeyInvalid)
+		c.closeConns()
+	}
 }
 
 // tlsConfig returns the configuration of one accepted connection: TLS 1.3
