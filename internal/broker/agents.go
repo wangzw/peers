@@ -12,10 +12,23 @@ import (
 	"github.com/wangzw/peers/internal/topic"
 )
 
-// agent is one local agent identified by its socket path; every registration
-// connection at that path attaches to the same agent. All fields except
-// refreshMu are guarded by Broker.mu.
+// agentKind reports how an agent entered the table: through the Register call,
+// which reads a session record, or through RegisterAgent, which its registration
+// streams feed.
+type agentKind int
+
+const (
+	agentKindSession agentKind = iota
+	agentKindAdapter
+)
+
+// agent is one local agent. A session agent is identified by its socket path and
+// every Register connection at that path attaches to it; an adapter agent is
+// identified by the RegisterAgent statement's derived ID and its
+// registrations are ordered by attachment. All fields except refreshMu are
+// guarded by Broker.mu.
 type agent struct {
+	kind         agentKind
 	id           AgentID
 	ref          string
 	socketPath   string
@@ -35,7 +48,9 @@ type agent struct {
 	lastAddress string
 	public      map[string]string
 	conns       map[*regConn]struct{}
-	refreshMu   sync.Mutex
+	// regs holds an adapter agent's open registrations in attachment order.
+	regs      []*adapterReg
+	refreshMu sync.Mutex
 
 	introduced bool
 	// watching cannot be derived from watchDir: the key carries the owner uid

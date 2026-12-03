@@ -23,12 +23,17 @@ const prevNameRetention = 10 * time.Minute
 func (b *Broker) rereadAgent(id AgentID) (agentSnapshot, error) {
 	b.mu.Lock()
 	a, ok := b.agents[id]
+	adapter := ok && a.kind == agentKindAdapter
 	b.mu.Unlock()
 	if !ok {
 		return agentSnapshot{}, errAgentGone
 	}
 
-	b.refreshAgent(a)
+	// An adapter agent has no session record; its registration streams own its
+	// state, so the current snapshot is the reread.
+	if !adapter {
+		b.refreshAgent(a)
+	}
 
 	snapshot, ok := b.lookupAgent(id)
 	if !ok {
@@ -47,7 +52,8 @@ func (b *Broker) refreshAgent(a *agent) {
 	defer a.refreshMu.Unlock()
 
 	b.mu.Lock()
-	if b.agents[a.id] != a {
+	if b.agents[a.id] != a || a.kind == agentKindAdapter {
+		// An adapter agent has no session record to reread.
 		b.mu.Unlock()
 		return
 	}
@@ -101,13 +107,22 @@ func (b *Broker) refreshAgent(a *agent) {
 		return
 	}
 
-	oldName := a.name
-	nameChanged := name != oldName
-	statusChanged := next.Status != a.status
-	oldAddress := a.lastAddress
-
 	a.session = next
 	b.checkSessionProtocolLocked(a)
+	b.applyAgentStateLocked(a, name, next.Status)
+	b.mu.Unlock()
+}
+
+// applyAgentStateLocked sets a's name and status from a report and announces
+// every observable change: the topic table on a rename or status change, and
+// agent_changed on every registration when the address or ref moves. Callers
+// must hold Broker.mu.
+func (b *Broker) applyAgentStateLocked(a *agent, name, status string) {
+	oldName := a.name
+	nameChanged := name != oldName
+	statusChanged := status != a.status
+	oldAddress := a.lastAddress
+
 	if nameChanged {
 		a.prevName = oldName
 		a.prevNameAt = b.deps.Clock.Now()
@@ -122,7 +137,7 @@ func (b *Broker) refreshAgent(a *agent) {
 		b.log.Info(EvAgentRenamed, "agent", shortID(a.id), "old_name", oldName, "new_name", name)
 	}
 	if statusChanged {
-		a.status = next.Status
+		a.status = status
 	}
 
 	if nameChanged {
@@ -141,7 +156,6 @@ func (b *Broker) refreshAgent(a *agent) {
 			b.pushAgentChangedLocked(a)
 		}
 	}
-	b.mu.Unlock()
 }
 
 // expirePrevName clears the previous name of a once the retention window has
@@ -196,22 +210,28 @@ func (b *Broker) revokeLocked(a *agent, reason localpb.NotRegisteredReason, deta
 	return stops
 }
 
-// pushAgentChangedLocked queues an agent_changed event on every registration
-// connection of a and records the pushed address. Callers must hold Broker.mu.
+// pushAgentChangedLocked queues an agent_changed event on every registration of
+// a, of either kind, and records the pushed address. Callers must hold
+// Broker.mu.
 func (b *Broker) pushAgentChangedLocked(a *agent) {
 	address := b.addressOf(a)
 	a.lastAddress = address
+	changed := &localpb.AgentChangedEvent{
+		AgentId:      string(a.id),
+		AgentAddress: address,
+		Status:       statusToProto(a.status),
+		PreviousName: a.prevName,
+	}
 	event := &localpb.RegisterResponse{
-		Event: &localpb.RegisterResponse_AgentChanged{
-			AgentChanged: &localpb.AgentChangedEvent{
-				AgentId:      string(a.id),
-				AgentAddress: address,
-				Status:       statusToProto(a.status),
-				PreviousName: a.prevName,
-			},
-		},
+		Event: &localpb.RegisterResponse_AgentChanged{AgentChanged: changed},
+	}
+	down := &localpb.AgentDown{
+		Event: &localpb.AgentDown_AgentChanged{AgentChanged: changed},
 	}
 	for c := range a.conns {
 		c.out.push(event)
+	}
+	for _, r := range a.regs {
+		r.out.push(down)
 	}
 }

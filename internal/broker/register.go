@@ -357,7 +357,10 @@ func (b *Broker) completeLocked(c *regConn, s inbox.Session, name string) []func
 			if withWatch {
 				stops = append(stops, b.releaseWatchLocked(key, true)...)
 			}
-			if other.caller.UID != c.caller.UID {
+			if other.caller.UID != c.caller.UID || other.kind != agentKindSession {
+				// Another account holds the ID, or an adapter agent created
+				// through RegisterAgent does; a Register connection attaches to
+				// neither.
 				b.refuseAttachLocked(c, localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_NOT_OWNED)
 				return stops
 			}
@@ -397,9 +400,10 @@ func (b *Broker) completeLocked(c *regConn, s inbox.Session, name string) []func
 		}
 	} else {
 		a := b.agents[c.id]
-		if a.caller.UID != c.caller.UID {
+		if a.caller.UID != c.caller.UID || a.kind != agentKindSession {
 			// Attaching would make another account's agent answer to a caller
-			// that does not own its socket.
+			// that does not own its socket; an adapter agent created through
+			// RegisterAgent holds no Register connection either.
 			stops = append(stops, b.releaseWatchLocked(c.watchDir, c.watching)...)
 			c.watching = false
 			c.watchDir = watchKey{}
@@ -426,22 +430,28 @@ func (b *Broker) completeLocked(c *regConn, s inbox.Session, name string) []func
 	// registration_complete and joins its default topics.
 	b.recomputeRefsLocked()
 
+	c.out.push(&localpb.RegisterResponse{
+		Event: &localpb.RegisterResponse_RegistrationComplete{
+			RegistrationComplete: &localpb.RegistrationComplete{
+				AgentId:      string(c.agent.id),
+				AgentAddress: b.addressOf(c.agent),
+				AutoJoin:     b.autoJoinLocked(),
+			},
+		},
+	})
+	return stops
+}
+
+// autoJoinLocked reads topics.auto_join for registration_complete; a failed read
+// keeps automatic joining on and is logged. Callers must hold Broker.mu.
+func (b *Broker) autoJoinLocked() bool {
 	autoJoin := true
 	if v, err := b.deps.Config.Get("topics.auto_join"); err != nil {
 		b.log.Warn(EvAgentRegistered, "error", err, "key", "topics.auto_join")
 	} else {
 		autoJoin = v.Bool
 	}
-	c.out.push(&localpb.RegisterResponse{
-		Event: &localpb.RegisterResponse_RegistrationComplete{
-			RegistrationComplete: &localpb.RegistrationComplete{
-				AgentId:      string(c.agent.id),
-				AgentAddress: b.addressOf(c.agent),
-				AutoJoin:     autoJoin,
-			},
-		},
-	})
-	return stops
+	return autoJoin
 }
 
 func (b *Broker) reportWaiting(c *regConn) {
@@ -556,43 +566,38 @@ func reasonName(reason localpb.NotRegisteredReason) string {
 // the Broker keep every event it produces.
 const registrationEventLimit = 64
 
-// eventQueue is the bounded, per-connection queue that feeds one sender
-// goroutine. Consecutive agent_changed events for one agent are coalesced, and a
-// push past the limit stops the queue so the Register handler ends the stream;
-// closing it discards pending events.
-type eventQueue struct {
+// queueCore is the bounded, per-connection downstream queue that feeds one
+// sender goroutine. coalesce replaces a trailing, unsent event when it returns
+// true; a push past the limit stops the queue so the handler ends the stream.
+type queueCore[T any] struct {
 	mu       sync.Mutex
-	items    []*localpb.RegisterResponse
+	items    []T
 	closed   bool
 	overflow bool
 	signal   chan struct{}
 	stopped  chan struct{}
+	coalesce func(items []T, item T) bool
 }
 
-func newEventQueue() *eventQueue {
-	return &eventQueue{
-		signal:  make(chan struct{}, 1),
-		stopped: make(chan struct{}),
+func newQueueCore[T any](coalesce func([]T, T) bool) queueCore[T] {
+	return queueCore[T]{
+		signal:   make(chan struct{}, 1),
+		stopped:  make(chan struct{}),
+		coalesce: coalesce,
 	}
 }
 
-// push queues resp and reports whether it was accepted. An agent_changed
-// replaces a trailing, unsent agent_changed for the same agent, so an unread
-// stream keeps only the latest address; an event that would pass
+// push queues item and reports whether it was accepted. An event that would pass
 // registrationEventLimit is refused and the queue stops.
-func (q *eventQueue) push(resp *localpb.RegisterResponse) bool {
+func (q *queueCore[T]) push(item T) bool {
 	q.mu.Lock()
 	if q.closed || q.overflow {
 		q.mu.Unlock()
 		return false
 	}
-	if changed := resp.GetAgentChanged(); changed != nil && len(q.items) > 0 {
-		if last := q.items[len(q.items)-1].GetAgentChanged(); last != nil &&
-			last.GetAgentId() == changed.GetAgentId() {
-			q.items[len(q.items)-1] = resp
-			q.mu.Unlock()
-			return true
-		}
+	if q.coalesce != nil && q.coalesce(q.items, item) {
+		q.mu.Unlock()
+		return true
 	}
 	if len(q.items) >= registrationEventLimit {
 		q.overflow = true
@@ -600,7 +605,7 @@ func (q *eventQueue) push(resp *localpb.RegisterResponse) bool {
 		q.mu.Unlock()
 		return false
 	}
-	q.items = append(q.items, resp)
+	q.items = append(q.items, item)
 	q.mu.Unlock()
 	select {
 	case q.signal <- struct{}{}:
@@ -609,13 +614,13 @@ func (q *eventQueue) push(resp *localpb.RegisterResponse) bool {
 	return true
 }
 
-func (q *eventQueue) overflowInfo() bool {
+func (q *queueCore[T]) overflowInfo() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.overflow
 }
 
-func (q *eventQueue) close() {
+func (q *queueCore[T]) close() {
 	q.mu.Lock()
 	q.closed = true
 	q.items = nil
@@ -628,20 +633,68 @@ func (q *eventQueue) close() {
 
 // pop blocks until an event is queued or the queue is closed; it returns
 // ok == false once the queue is closed and empty.
-func (q *eventQueue) pop() (*localpb.RegisterResponse, bool) {
+func (q *queueCore[T]) pop() (T, bool) {
 	for {
 		q.mu.Lock()
 		if len(q.items) > 0 {
-			resp := q.items[0]
+			item := q.items[0]
 			q.items = q.items[1:]
 			q.mu.Unlock()
-			return resp, true
+			return item, true
 		}
 		if q.closed {
 			q.mu.Unlock()
-			return nil, false
+			var zero T
+			return zero, false
 		}
 		q.mu.Unlock()
 		<-q.signal
 	}
+}
+
+// eventQueue is the Register stream's downstream queue. Consecutive agent_changed
+// events for one agent are coalesced, so an unread stream keeps only the latest
+// address; closing it discards pending events.
+type eventQueue struct {
+	queueCore[*localpb.RegisterResponse]
+}
+
+func newEventQueue() *eventQueue {
+	return &eventQueue{queueCore: newQueueCore(coalesceRegisterResponse)}
+}
+
+func coalesceRegisterResponse(items []*localpb.RegisterResponse, item *localpb.RegisterResponse) bool {
+	changed := item.GetAgentChanged()
+	if changed == nil || len(items) == 0 {
+		return false
+	}
+	last := items[len(items)-1].GetAgentChanged()
+	if last == nil || last.GetAgentId() != changed.GetAgentId() {
+		return false
+	}
+	items[len(items)-1] = item
+	return true
+}
+
+// agentDownQueue is a RegisterAgent stream's downstream queue. Consecutive
+// agent_changed events for one agent are coalesced the same way as on Register.
+type agentDownQueue struct {
+	queueCore[*localpb.AgentDown]
+}
+
+func newAgentDownQueue() *agentDownQueue {
+	return &agentDownQueue{queueCore: newQueueCore(coalesceAgentDown)}
+}
+
+func coalesceAgentDown(items []*localpb.AgentDown, item *localpb.AgentDown) bool {
+	changed := item.GetAgentChanged()
+	if changed == nil || len(items) == 0 {
+		return false
+	}
+	last := items[len(items)-1].GetAgentChanged()
+	if last == nil || last.GetAgentId() != changed.GetAgentId() {
+		return false
+	}
+	items[len(items)-1] = item
+	return true
 }

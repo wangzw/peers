@@ -654,3 +654,26 @@ func TestListAgentsNotRegistered(t *testing.T) {
 		wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	})
 }
+
+// TestListAgentsIncludesAdapterAgents checks that an agent created through
+// RegisterAgent is listed to a same-account agent in a shared topic with the
+// same fields a session agent has.
+func TestListAgentsIncludesAdapterAgents(t *testing.T) {
+	tb := newTestBroker(t)
+	bot := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "bot", StableId: "room-1"})
+	botID := AgentID(bot.complete(eventTimeout).GetAgentId())
+	lister := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "lister", StableId: "room-2"})
+	listerID := AgentID(lister.complete(eventTimeout).GetAgentId())
+
+	joinListTopics(t, tb, botID, "t1")
+	joinListTopics(t, tb, listerID, "t1")
+
+	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(listerID)})
+	entry := listEntryByAddress(t, resp, "bot@hostA")
+	if got := entry.GetStatus(); got != localpb.AgentStatus_AGENT_STATUS_IDLE {
+		t.Errorf("status = %v, want idle", got)
+	}
+	if !slices.Contains(entry.GetSharedTopics(), "t1") {
+		t.Errorf("shared_topics = %v, want t1", entry.GetSharedTopics())
+	}
+}

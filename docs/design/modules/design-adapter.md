@@ -126,11 +126,11 @@ The Broker refuses a registration by ending the stream with a gRPC status carryi
 | The inbox socket path breaks its rule | `invalid_argument` | `the inbox socket path must be absolute, contain no "..", and equal the stable identifier string` |
 | The name, in the registration or a later name report, is not compliant | `invalid_argument` | `the name <rule>`, with `<rule>` from `CheckName` |
 | The inbox socket is not a socket owned by the caller's account, or the agent ID already belongs to another account's agent | `permission_denied` | `the inbox socket does not belong to this account` |
+| The agent ID already belongs to an agent of the same account that was created through the earlier `Register` call | `internal` | `cannot register: this agent is held through the earlier Register call; register again after that registration ends` |
 | The account already holds as many agents as `broker.max_agents_per_account` allows | `quota_exceeded` | `cannot register: account <account> already holds <n> agents, the limit set by broker.max_agents_per_account` |
-| The connection already carries 64 streams | `quota_exceeded` | the existing per-connection stream text |
 | The caller's account cannot be looked up | `internal` | the existing account lookup text |
 
-The account limit counts agents, across all of the account's adapters, and defaults to 256 (`REQ-agent-messaging-091`, `REQ-agent-messaging-092`); a registration that attaches to an agent the account already holds does not count again. One local connection carries at most 64 streams, and one account holds at most 256 local connections.
+The account limit counts agents, across all of the account's adapters, and defaults to 256 (`REQ-agent-messaging-091`, `REQ-agent-messaging-092`); a registration that attaches to an agent the account already holds does not count again. One local connection carries at most 64 streams, and one account holds at most 256 local connections; a stream beyond 64 on one connection waits until one of them ends and is not refused.
 
 A topic call with an empty name (`JoinTopic`, `LeaveTopic`) is answered with `invalid_argument` and the text `this agent has no default topic; pass a topic name`. An adapter that has a default topic expands a call without a name into calls by name itself; an adapter without a working directory passes the empty name and gets this error (`REQ-topics-033`).
 
