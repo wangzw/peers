@@ -198,6 +198,39 @@ func TestAgentAddresses(t *testing.T) {
 		})
 	})
 
+	t.Run("REQ-agent-messaging-009 and 011 the hosting Broker's fingerprint", func(t *testing.T) {
+		// The independent source is B's list_brokers: it names A's fingerprint.
+		var aFP string
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "B lists A's fingerprint", func(deadline time.Time) (bool, string) {
+			out, state := pairListBrokersPoll(t, deadline, b1)
+			if state != "" {
+				return false, state
+			}
+			broker, ok := pairBrokerByAlias(out, "hostA.peer")
+			if !ok || len(broker.Fingerprint) < 12 {
+				return false, "hostA.peer is not listed with a fingerprint"
+			}
+			aFP = broker.Fingerprint
+			return true, ""
+		})
+
+		selfA, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), a1, nil)
+		if state != "" {
+			t.Fatalf("A's list_agents failed: %s", state)
+		}
+		if !strings.HasSuffix(selfA.SelfUniqueAddress, "@"+aFP[:12]) {
+			t.Fatalf("A's self_unique_address is %q, want it to end with %q", selfA.SelfUniqueAddress, aFP[:12])
+		}
+		onB, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), b1, nil)
+		if state != "" {
+			t.Fatalf("B's list_agents failed: %s", state)
+		}
+		entry, ok := vrFindAgent(onB, "a2")
+		if !ok || !strings.HasSuffix(entry.UniqueAddress, "@"+aFP[:12]) {
+			t.Fatalf("B lists a2 as %q, want it to end with A's %q", entry.UniqueAddress, aFP[:12])
+		}
+	})
+
 	t.Run("REQ-agent-messaging-095 an ambiguous fingerprint prefix", func(t *testing.T) {
 		const firstKey = "testdata/colliding_identities/a/identity.key"
 		const secondKey = "testdata/colliding_identities/b/identity.key"

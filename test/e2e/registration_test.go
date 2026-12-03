@@ -245,15 +245,11 @@ func TestLocalRegistration(t *testing.T) {
 		if !registrationSameSet(entry.SharedTopics, want) {
 			t.Fatalf("shared topics after filtering are %v, want %v", entry.SharedTopics, want)
 		}
-		// The local Broker's fingerprint is the one its own self_unique_address
-		// carries; b is hosted by the same Broker.
-		name, ref, fp, ok := uniqueAddressParts(entry.UniqueAddress)
+		// The independent check that the fingerprint is the hosting Broker's
+		// lives in TestAgentAddresses, where a peer's list_brokers names it.
+		name, ref, _, ok := uniqueAddressParts(entry.UniqueAddress)
 		if !ok || name != "b" || ref == "" {
-			t.Fatalf("b's unique address is %q, want b [<ref>]@<this Broker's fingerprint>", entry.UniqueAddress)
-		}
-		_, _, selfFP, ok := uniqueAddressParts(out.SelfUniqueAddress)
-		if !ok || fp != selfFP {
-			t.Fatalf("b's fingerprint segment is %q, want this Broker's %q", fp, selfFP)
+			t.Fatalf("b's unique address is %q, want b [<ref>]@<12 hex>", entry.UniqueAddress)
 		}
 	})
 
