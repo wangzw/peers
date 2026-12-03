@@ -145,6 +145,9 @@ func TestConnectRefusesCardMismatch(t *testing.T) {
 		detailAddr string
 	}{
 		{"host name", "pair.example:443", "pair.example:443", "pair.example:443"},
+		{"public host name", "pub.example:17443", "pub.example:17443", "pub.example:17443"},
+		{"host name containing local", "local.example:17443", "local.example:17443", "local.example:17443"},
+		{"host name containing home.arpa", "home.arpa.example:17443", "home.arpa.example:17443", "home.arpa.example:17443"},
 		{"global IPv4", "203.0.113.9:443", "203.0.113.9:443", "203.0.113.9:443"},
 		{"global IPv6", "[2001:db8::9]:443", "[2001:db8::9]:443", "[2001:db8::9]:443"},
 		{"mapped IPv4", "[::ffff:203.0.113.5]:443", "203.0.113.5:443", "[::ffff:203.0.113.5]:443"},
@@ -404,6 +407,12 @@ func TestConnectSkipsCardCheckForLocalAddresses(t *testing.T) {
 		{"unique-local", "[fd12:3456::1]:443", "[fd12:3456::1]:443"},
 		{"shared address space", "100.64.0.1:443", "100.64.0.1:443"},
 		{"mapped private", "[::ffff:10.0.0.1]:443", "10.0.0.1:443"},
+		{"localhost", "localhost:17443", "localhost:17443"},
+		{"localhost with case and trailing dot", "LocalHost.:17443", "localhost:17443"},
+		{"under localhost", "dev.localhost:17443", "dev.localhost:17443"},
+		{"single-label host name", "hostb:17443", "hostb:17443"},
+		{"under local", "printer.local:17443", "printer.local:17443"},
+		{"under home.arpa", "nas.home.arpa:17443", "nas.home.arpa:17443"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

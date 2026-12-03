@@ -11,9 +11,9 @@ import (
 var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
 
 // checkedPairingAddress reports whether the card check applies to the direct
-// address dialAddr. It applies when the host is a domain name or an IP address
-// that names the same endpoint from every network. An IPv4-mapped IPv6 address
-// is judged by the IPv4 address it unmaps to.
+// address dialAddr. It applies when the host is a domain name other than a local
+// one, or an IP address, that names the same endpoint from every network. An
+// IPv4-mapped IPv6 address is judged by the IPv4 address it unmaps to.
 func checkedPairingAddress(dialAddr string) bool {
 	host, _, err := net.SplitHostPort(dialAddr)
 	if err != nil {
@@ -21,10 +21,28 @@ func checkedPairingAddress(dialAddr string) bool {
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		// A host that is not an IP address is a domain name.
-		return true
+		// A host that is not an IP address is a domain name. A name that does
+		// not identify one host from every network is not checked.
+		return !localHostName(host)
 	}
 	return globallyRoutable(ip)
+}
+
+// localHostName reports whether host is a host name that does not identify one
+// host from every network: localhost, a name under .localhost, a single-label
+// name, a name under .local or a name under .home.arpa. Letter case and one
+// trailing dot are ignored, as CanonicalAddress does.
+func localHostName(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "localhost" || !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".home.arpa"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // globallyRoutable reports whether ip names one host from every network.

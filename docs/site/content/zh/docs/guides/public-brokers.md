@@ -42,7 +42,7 @@ peers config set broker.public true
    Not connected: the Broker at <address> presented fingerprint <fingerprint>, which matches no card this Broker holds for that address; cards held for it: <alias> (<fingerprint>); a card is reported by its publisher and stays valid until 7 days after its publisher last renewed it, so pairing with this address succeeds once this Broker holds the card of the Broker at that address or once these cards expire (code: pairing_rejected)
    ```
 
-   没有任何办法绕过这项检查。名片由发布者自行报告，所以一张写着另一个 Broker 地址的名片，会让所有持有它的主机都无法与那个地址配对。改用目标 Broker 的另一个没有名片写着的地址来配对，或者等本 Broker 持有目标 Broker 自己的名片，或等上面这些名片过期。私有地址、链路本地地址、回环地址和唯一本地地址不在检查之列，因为这类地址在每个网络里指的是不同主机。
+   没有任何办法绕过这项检查。名片由发布者自行报告，所以一张写着另一个 Broker 地址的名片，会让所有持有它的主机都无法与那个地址配对。改用目标 Broker 的另一个没有名片写着的地址来配对，或者等本 Broker 持有目标 Broker 自己的名片，或等上面这些名片过期。私有地址、链路本地地址、回环地址和唯一本地地址不在检查之列，因为这类地址在每个网络里指的是不同主机；`localhost`、单标签主机名以及 `.localhost`、`.local` 或 `.home.arpa` 下的主机名同样不在检查之列，它们由每台主机或每个本地网络各自解析。
 3. 说“加入 topic `<topic-name>`。”，名字用公开 topic 的名字（模型会调用 `join_topic`）。如果对方声明了简介，加入之前 `list_topics` 已经显示过它。
 4. 说“列出 Agent。”（模型会调用 `list_agents`），再说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。
 

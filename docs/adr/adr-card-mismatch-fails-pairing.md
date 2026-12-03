@@ -8,7 +8,7 @@ When a user initiates pairing with an address, the pairing key authenticates who
 
 The user who initiates a pairing cannot judge a fingerprint: it is 64 hexadecimal digits, and the user has no reference value at hand. A check that reports a mismatch and lets the pairing proceed, or that asks the user to confirm, leaves the decision with the party least able to make it. The requirements forbid any way for the user to override the check (`REQ-broker-pairing-023`).
 
-An address identifies one host only when it is globally unique. A host name and a globally routable IP address name the same endpoint from every network. A private, link-local, loopback or unique-local address, and the shared address space used by carrier and overlay networks, names a different host in each network that uses it, and the default advertised address of most Brokers is such an address ([ADR-advertised-address](adr-advertised-address.md)). A card listing `192.168.1.10:17443` says nothing about which Broker answers at `192.168.1.10:17443` in another network.
+An address identifies one host only when it is globally unique. A fully qualified host name in the public namespace and a globally routable IP address name the same endpoint from every network. The host name `localhost`, a single-label host name and names under `.localhost`, `.local` and `.home.arpa` are resolved by each host or each local network on its own, so they are not globally unique either. A private, link-local, loopback or unique-local address, and the shared address space used by carrier and overlay networks, names a different host in each network that uses it, and the default advertised address of most Brokers is such an address ([ADR-advertised-address](adr-advertised-address.md)). A card listing `192.168.1.10:17443` says nothing about which Broker answers at `192.168.1.10:17443` in another network.
 
 A card stays valid until 7 days after its publisher last renewed it, and a publisher renews it daily while public.
 
@@ -40,13 +40,13 @@ A public Broker publishes only host names and globally routable addresses in its
 
 ### Fail on a mismatch for globally unique addresses only, with no override
 
-When the address used to initiate pairing is a host name or a globally routable IP address, this Broker holds at least one card listing it, and the presented fingerprint matches none of those cards, the pairing fails before any pairing material is sent, and the result names each card's publisher by alias and fingerprint. A fingerprint matching any held card for the address passes.
+When the address used to initiate pairing is a host name other than those above or a globally routable IP address, this Broker holds at least one card listing it, and the presented fingerprint matches none of those cards, the pairing fails before any pairing material is sent, and the result names each card's publisher by alias and fingerprint. A fingerprint matching any held card for the address passes.
 
 **Adopted**; see Decision.
 
 ## Decision
 
-Adopt the check for globally unique addresses only. A pairing initiated with a host name or a globally routable IP address fails, and no trust is established, when this Broker holds a card for that address and the endpoint presents a fingerprint that none of those cards lists. Private, link-local, loopback, unique-local and shared-address-space addresses are not checked, and neither is a relay address, whose rendezvous id already binds the target's fingerprint. The check runs inside the TLS handshake, so the endpoint that fails it receives neither this Broker's certificate nor the lookup tag. No parameter, call or setting overrides it. After a Broker's identity changes legitimately, pairing with its address succeeds again once the old card expires or once this Broker holds the new identity's own card.
+Adopt the check for globally unique addresses only. A pairing initiated with a host name other than those above or a globally routable IP address fails, and no trust is established, when this Broker holds a card for that address and the endpoint presents a fingerprint that none of those cards lists. Private, link-local, loopback, unique-local and shared-address-space addresses are not checked, and neither is a relay address, whose rendezvous id already binds the target's fingerprint, nor the host name `localhost`, a single-label host name, or a host name under `.localhost`, `.local` or `.home.arpa`. The check runs inside the TLS handshake, so the endpoint that fails it receives neither this Broker's certificate nor the lookup tag. No parameter, call or setting overrides it. After a Broker's identity changes legitimately, pairing with its address succeeds again once the old card expires or once this Broker holds the new identity's own card.
 
 ## Consequences
 
