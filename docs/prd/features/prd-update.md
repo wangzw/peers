@@ -85,7 +85,7 @@ For a user-level installation, when the account running `peers update` has no wr
 
 - **Acceptance**: At system level, run as root, and at user level, with the Broker service running and the relay service stopped, update from the current version to a next version whose service definitions differ. After the update, the Broker service runs the new version with a setting only the new version writes in effect, and the environment settings the user added earlier, such as a proxy, remain in effect; the relay service is still stopped. Start it with `peers service start` and the parameter that selects the relay service: it runs the new version with the setting only the new version writes in effect. Repeat with the Broker service stopped and the relay service running, starting the Broker service after the update, with the same result for each service. Verify on Linux and macOS separately.
 - **Status**: Not implemented
-- **E2E test**: `TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat`, `TestREQUpdate009_UserLevelRewritesAndRestarts`, `TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted`
+- **E2E test**: `TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat`, `TestREQUpdate009_UserLevelRewritesAndRestarts`, `TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted`, `TestREQUpdate009_LaunchDaemonRewrittenAndRestarted`, `TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted`, `TestREQUpdate009_UserLaunchAgentRestarted` (macOS)
 
 ### REQ-update-010
 
@@ -101,7 +101,7 @@ When any step after the replacement of the binary fails, `peers update` MUST res
 
 - **Acceptance**: With the Broker service and the relay service running, update in each of these cases: the new version provides a post-update step and that step fails; that step exceeds its time limit; the service manager does not load a rewritten service definition; a service does not start; a service starts on another version; the wait of `REQ-update-035` runs out, its time limit shortened by a means available to tests. Each update fails and its output contains the reason, `peers --version` prints the old version, and the service definitions the service manager has loaded are those from before the update. Verify on Linux and macOS.
 - **Status**: Not implemented
-- **E2E test**: `TestREQUpdate011_FailedPostUpdateRollsBack`, `TestREQUpdate011_PostUpdateTimeoutRollsBack`, `TestREQUpdate011_UnloadedDefinitionRollsBack`, `TestREQUpdate011_AnotherVersionRollsBack`, `TestREQUpdate036_BrokerThatDoesNotStartRollsBack`
+- **E2E test**: `TestREQUpdate011_FailedPostUpdateRollsBack`, `TestREQUpdate011_PostUpdateTimeoutRollsBack`, `TestREQUpdate011_UnloadedDefinitionRollsBack`, `TestREQUpdate011_AnotherVersionRollsBack`, `TestREQUpdate035_WaitTimeoutRollsBack`, `TestREQUpdate036_BrokerThatDoesNotStartRollsBack`, `TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon` (macOS)
 
 ### REQ-update-012
 
@@ -165,7 +165,7 @@ The download, verification and replacement of the binary in an update MUST be pe
 
 - **Acceptance**: At user level and at system level, with the Broker service running and the relay service stopped, after the update the Broker service runs the new version and the relay service is still stopped: the service manager reports it stopped and no relay process runs. The same with the Broker service stopped and the relay service running. With both stopped, the binary is replaced and neither service runs afterwards.
 - **Status**: Not implemented
-- **E2E test**: `TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted`
+- **E2E test**: `TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted`, `TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted` (macOS)
 
 ### REQ-update-031
 
