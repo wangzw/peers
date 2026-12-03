@@ -44,8 +44,8 @@ func (e *NotInstalledError) Is(target error) bool {
 	return target == ErrNotInstalled
 }
 
-// Start starts opts' level service, waits for the Broker like Install and
-// probes Status. A degraded Broker yields a complete Result and a
+// Start starts opts' level service of its kind, waits for it like Install and
+// probes its status. A degraded Broker yields a complete Result and a
 // *DegradedError; the service is left running.
 func Start(opts Options) (Result, error) {
 	res, domain, err := serviceTarget(opts, true, "start")
@@ -77,11 +77,11 @@ func Start(opts Options) (Result, error) {
 		}
 	}
 
-	deadline, err := waitReady(opts, domain, started)
+	state, err := waitReady(opts, domain, started)
 	if err != nil {
 		return res, err
 	}
-	return res, checkDegraded(opts, deadline)
+	return res, checkDegraded(state)
 }
 
 // Stop stops opts' level service without disabling it. On macOS it waits until
@@ -151,11 +151,11 @@ func Restart(opts Options) (Result, error) {
 		return res, err
 	}
 
-	deadline, err := waitReady(opts, domain, started)
+	state, err := waitReady(opts, domain, started)
 	if err != nil {
 		return res, err
 	}
-	return res, checkDegraded(opts, deadline)
+	return res, checkDegraded(state)
 }
 
 func restartService(opts Options) (Result, string, time.Time, error) {
@@ -259,13 +259,9 @@ func enableAndBootstrap(opts Options, domain string, res *Result) error {
 	return nil
 }
 
-func checkDegraded(opts Options, deadline time.Time) error {
-	state, degraded, err := waitStatus(opts, deadline)
-	if err != nil {
-		return fmt.Errorf("cannot read the status of the running service: %w; %s", err, statusHint(opts))
-	}
-	if degraded {
-		return &DegradedError{State: state}
+func checkDegraded(state ReadyState) error {
+	if state.Degraded != nil {
+		return &DegradedError{State: *state.Degraded}
 	}
 	return nil
 }

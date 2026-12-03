@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -34,7 +35,7 @@ func baseOptions(t *testing.T) Options {
 		GroupMembers:         func(string) ([]string, error) { return nil, nil },
 		PrimaryGroupAccounts: func(int) ([]string, error) { return nil, nil },
 		Probe:                func(string) (int, bool) { return 0, false },
-		StatusProbe:          func(string) (DegradedState, bool, error) { return DegradedState{}, false, nil },
+		Ready:                neverReady,
 		ListenProbe:          func(string) error { return nil },
 		Owner:                fakeOwner(nil),
 		EvalSymlinks: func(path string) (string, error) {
@@ -85,6 +86,27 @@ func probeAfterStart(started *bool, pid int) func(string) (int, bool) {
 		}
 		return 0, false
 	}
+}
+
+// neverReady is a readiness probe that never reports the service ready.
+func neverReady(context.Context, int) (ReadyState, error) {
+	return ReadyState{}, nil
+}
+
+// readyAfterStart is a readiness probe that reports ready once started is true.
+func readyAfterStart(started *bool) func(context.Context, int) (ReadyState, error) {
+	return func(context.Context, int) (ReadyState, error) {
+		if *started {
+			return ReadyState{Ready: true}, nil
+		}
+		return ReadyState{}, nil
+	}
+}
+
+// brokerReady builds the Broker's readiness probe with a status that reports no
+// degradation.
+func brokerReady(opts Options) func(context.Context, int) (ReadyState, error) {
+	return BrokerReady(opts, func(string) (DegradedState, bool, error) { return DegradedState{}, false, nil })
 }
 
 func exitError(t *testing.T, code int) error {
@@ -155,7 +177,7 @@ func TestInstallLinuxUser(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	res, err := Install(opts)
 	if err != nil {
@@ -216,7 +238,7 @@ func TestInstallLinuxUserHonoursXDGConfigHome(t *testing.T) {
 		var cmds []string
 		started := false
 		opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-		opts.Probe = probeAfterStart(&started, 4242)
+		opts.Ready = readyAfterStart(&started)
 		if _, err := Install(opts); err != nil {
 			t.Fatalf("Install: %v", err)
 		}
@@ -253,7 +275,7 @@ func TestInstallLinuxSystem(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	res, err := Install(opts)
 	if err != nil {
@@ -378,7 +400,7 @@ func TestInstallKeepsExistingSystemConfig(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	configPath := filepath.Join(opts.Root, "etc/peers/config.yaml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -440,7 +462,7 @@ func systemInstallWithGroupRun(t *testing.T, opts *Options, gid int) (cmds *[]st
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	return cmds, created
 }
 
@@ -538,7 +560,7 @@ func TestInstallSystemDoesNotRecordAnExistingGroup(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	res, err := Install(opts)
 	if err != nil {
@@ -568,7 +590,7 @@ func TestInstallSystemUsesAnExistingGroup(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	var gotGID int
 	opts.Chown = func(_ string, uid, gid int) error {
 		if uid != 0 {
@@ -619,7 +641,7 @@ func TestInstallSystemFailsWhenTheAdminGroupCannotBeCreated(t *testing.T) {
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	opts.Chown = func(string, int, int) error {
 		t.Error("chown ran after a failed group creation")
 		return nil
@@ -655,7 +677,7 @@ func TestInstallSystemHonoursAdminGroup(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	var gotGID int
 	opts.Chown = func(_ string, _, gid int) error {
 		gotGID = gid
@@ -703,7 +725,7 @@ func TestInstallKeepsExistingUserConfig(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	configPath := filepath.Join(opts.Root, "home/alice/.peers/config.yaml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -814,7 +836,7 @@ func TestInstallSystemIgnoresDirectoryOwnership(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	res, err := Install(opts)
 	if err != nil {
@@ -855,7 +877,7 @@ func TestInstallSystemIgnoresBinaryOwnership(t *testing.T) {
 			var cmds []string
 			started := false
 			opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-			opts.Probe = probeAfterStart(&started, 4242)
+			opts.Ready = readyAfterStart(&started)
 
 			res, err := Install(opts)
 			if err != nil {
@@ -888,7 +910,7 @@ func TestInstallSystemWritesResolvedPath(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -940,7 +962,7 @@ func TestInstallDarwinSystemWritesResolvedExecutable(t *testing.T) {
 			}
 			return nil, nil
 		}
-		opts.Probe = probeAfterStart(&started, 4242)
+		opts.Ready = readyAfterStart(&started)
 		return opts
 	}
 
@@ -1030,7 +1052,7 @@ func TestInstallDarwinUser(t *testing.T) {
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	res, err := Install(opts)
 	if err != nil {
@@ -1336,7 +1358,7 @@ func TestInstallDarwinSystem(t *testing.T) {
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	res, err := Install(opts)
 	if err != nil {
@@ -1402,6 +1424,7 @@ func TestInstallRejectsForeignBroker(t *testing.T) {
 			}
 			return nil, nil
 		}
+		opts.Ready = brokerReady(opts)
 
 		res, err := Install(opts)
 		if err != nil {
@@ -1513,6 +1536,7 @@ func TestInstallRejectsForeignBroker(t *testing.T) {
 			}
 			return nil, nil
 		}
+		opts.Ready = brokerReady(opts)
 
 		if _, err := Install(opts); err != nil {
 			t.Fatalf("Install: %v", err)
@@ -1603,42 +1627,32 @@ func TestInstallRejectsForeignBroker(t *testing.T) {
 // TestInstallRejectsAnAnsweringForeignBrokerAtReady checks that a foreign Broker
 // answering after the start fails the readiness wait.
 func TestInstallRejectsAnAnsweringForeignBrokerAtReady(t *testing.T) {
-	cases := []struct {
-		name    string
-		mainPID string
-	}{
-		{name: "service pid zero", mainPID: "0"},
-		{name: "service pid differs", mainPID: "9999"},
+	opts := baseOptions(t)
+	probes := 0
+	opts.Probe = func(string) (int, bool) {
+		probes++
+		if probes == 1 {
+			return 0, false
+		}
+		return 6666, true
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := baseOptions(t)
-			probes := 0
-			opts.Probe = func(string) (int, bool) {
-				probes++
-				if probes == 1 {
-					return 0, false
-				}
-				return 6666, true
-			}
-			opts.Run = func(name string, args ...string) ([]byte, error) {
-				if slices.Contains(args, "show") {
-					return []byte(tc.mainPID + "\n"), nil
-				}
-				return nil, nil
-			}
-			opts.ReadyTimeout = 30 * time.Millisecond
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "show") {
+			return []byte("9999\n"), nil
+		}
+		return nil, nil
+	}
+	opts.Ready = brokerReady(opts)
+	opts.ReadyTimeout = 30 * time.Millisecond
 
-			_, err := Install(opts)
-			if err == nil {
-				t.Fatal("Install succeeded while a foreign Broker answered on the socket")
-			}
-			for _, want := range []string{"not the service's process", "socket peer pid 6666", "journalctl --user -u peers.service"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error %q does not contain %q", err, want)
-				}
-			}
-		})
+	_, err := Install(opts)
+	if err == nil {
+		t.Fatal("Install succeeded while a foreign Broker answered on the socket")
+	}
+	for _, want := range []string{"not the service's process", "socket peer pid 6666", "journalctl --user -u peers.service"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
 	}
 }
 
@@ -1660,6 +1674,7 @@ func TestInstallWaitsUntilTheServiceOwnsTheSocket(t *testing.T) {
 		}
 		return nil, nil
 	}
+	opts.Ready = brokerReady(opts)
 	opts.ReadyTimeout = time.Second
 
 	if _, err := Install(opts); err != nil {
@@ -2391,6 +2406,7 @@ func TestInstallReinstallsOverItsOwnRunningService(t *testing.T) {
 	}
 	opts.Probe = func(string) (int, bool) { return 4242, true }
 	opts.ListenProbe = config.ProbeListen
+	opts.Ready = brokerReady(opts)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("reinstall over a running service: %v", err)
@@ -2459,6 +2475,7 @@ func TestInstallDarwinReinstallWaitsForTheOldServiceToExit(t *testing.T) {
 		}
 		return nil
 	}
+	opts.Ready = brokerReady(opts)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("reinstall after the old Broker needed 1.5s to release the address: %v", err)
@@ -2809,7 +2826,7 @@ func TestInstallOverwritesUnit(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	path := filepath.Join(opts.Root, "home/alice/.config/systemd/user/peers.service")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -2863,9 +2880,9 @@ func TestInstallReportsDegradedAfterReady(t *testing.T) {
 			started := false
 			opts.Run = recordCommandsUntil(&cmds, &started, "restart")
 			opts.Probe = probeAfterStart(&started, 4242)
-			opts.StatusProbe = func(string) (DegradedState, bool, error) {
+			opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) {
 				return tc.state, true, nil
-			}
+			})
 
 			res, err := Install(opts)
 			var degraded *DegradedError
@@ -2932,7 +2949,7 @@ func TestInstallDarwinReportsDegradedAfterReady(t *testing.T) {
 	}
 	opts.Probe = probeAfterStart(&started, 4242)
 	state := DegradedState{Level: DegradedLocalOnly, Reason: "listener unavailable", Fix: "fix broker.listen"}
-	opts.StatusProbe = func(string) (DegradedState, bool, error) { return state, true, nil }
+	opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) { return state, true, nil })
 
 	res, err := Install(opts)
 	var degraded *DegradedError
@@ -2956,7 +2973,7 @@ func TestInstallDarwinReportsDegradedAfterReady(t *testing.T) {
 	}
 }
 
-// TestInstallRetriesTheStatusProbe checks that a status probe failing after
+// TestInstallRetriesTheStatusProbe checks that a status read failing before
 // readiness is retried within the readiness bound.
 func TestInstallRetriesTheStatusProbe(t *testing.T) {
 	opts := baseOptions(t)
@@ -2966,13 +2983,13 @@ func TestInstallRetriesTheStatusProbe(t *testing.T) {
 	opts.Probe = probeAfterStart(&started, 4242)
 	opts.ReadyTimeout = time.Second
 	calls := 0
-	opts.StatusProbe = func(string) (DegradedState, bool, error) {
+	opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) {
 		calls++
 		if calls < 3 {
 			return DegradedState{}, false, errors.New("the status is not available yet")
 		}
 		return DegradedState{}, false, nil
-	}
+	})
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -2983,7 +3000,7 @@ func TestInstallRetriesTheStatusProbe(t *testing.T) {
 }
 
 // TestInstallFailsWhenTheStatusCannotBeRead checks that an unreadable status
-// fails the installation without disabling the running service.
+// keeps the readiness wait polling and a timeout disables the service.
 func TestInstallFailsWhenTheStatusCannotBeRead(t *testing.T) {
 	opts := baseOptions(t)
 	var cmds []string
@@ -2991,9 +3008,9 @@ func TestInstallFailsWhenTheStatusCannotBeRead(t *testing.T) {
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
 	opts.Probe = probeAfterStart(&started, 4242)
 	opts.ReadyTimeout = 20 * time.Millisecond
-	opts.StatusProbe = func(string) (DegradedState, bool, error) {
+	opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) {
 		return DegradedState{}, false, errors.New("connection reset")
-	}
+	})
 
 	res, err := Install(opts)
 	if err == nil {
@@ -3003,18 +3020,16 @@ func TestInstallFailsWhenTheStatusCannotBeRead(t *testing.T) {
 	if errors.As(err, &degraded) {
 		t.Fatalf("Install error = %v, want a plain error, not *DegradedError", err)
 	}
-	for _, want := range []string{"running service", "cannot read the status", "peers service status", "connection reset"} {
+	for _, want := range []string{"running service", "cannot read the status", "journalctl --user -u peers.service", "connection reset"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
 	}
-	if res.Binary == "" || res.AuditLog == "" {
-		t.Errorf("Result after a status failure = %+v, want the completed fields", res)
+	if res.UnitPath == "" || res.ConfigPath == "" {
+		t.Errorf("Result after a status failure = %+v, want the definition and configuration recorded", res)
 	}
-	for _, cmd := range cmds {
-		if slices.Contains(strings.Fields(cmd), "disable") {
-			t.Errorf("commands = %q, want the answered service left running", cmds)
-		}
+	if cmd := "systemctl --user disable --now " + UnitName; !slices.Contains(cmds, cmd) {
+		t.Errorf("commands = %q, want %q after the readiness failure", cmds, cmd)
 	}
 }
 
@@ -3257,7 +3272,7 @@ func TestInstallDarwinWaitsForTheOldServiceToUnload(t *testing.T) {
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 5252)
+	opts.Ready = readyAfterStart(&started)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -3334,7 +3349,7 @@ func TestInstallDarwinWaitsForUnloadAfterBootoutExit3(t *testing.T) {
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 5252)
+	opts.Ready = readyAfterStart(&started)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install after a bootout that reported exit 3: %v", err)
@@ -3385,7 +3400,7 @@ func TestInstallDarwinRetriesAPrintErrorThatDoesNotProveUnloaded(t *testing.T) {
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 5252)
+	opts.Ready = readyAfterStart(&started)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -3478,7 +3493,7 @@ func TestInstallDarwinRetriesBootstrapExit5(t *testing.T) {
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 5252)
+	opts.Ready = readyAfterStart(&started)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -3657,6 +3672,7 @@ func TestInstallDarwinPrecheckBootsOutOnce(t *testing.T) {
 		}
 		return nil
 	}
+	opts.Ready = brokerReady(opts)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install over a running service: %v", err)
@@ -3736,7 +3752,7 @@ func TestInstallDarwinBootstrapsAfterTheUnloadWaitUsesTheStopBudget(t *testing.T
 		}
 		return nil, nil
 	}
-	opts.Probe = probeAfterStart(&started, 5252)
+	opts.Ready = readyAfterStart(&started)
 
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("Install after the unload wait used the stop budget: %v", err)

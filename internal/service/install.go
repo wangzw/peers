@@ -84,10 +84,10 @@ type Options struct {
 	Chmod                func(path string, mode fs.FileMode) error                               // permission setter for the configuration file; nil uses os.Chmod
 	EvalSymlinks         func(path string) (string, error)                                       // filepath.EvalSymlinks
 	Probe                func(socketPath string) (pid int, answering bool)                       // peer pid of the Broker answering on the local socket
-	ListenProbe          func(addr string) error                                                 // whether broker.listen can be bound; nil uses config.ProbeListen
-	StatusProbe          func(socketPath string) (state DegradedState, degraded bool, err error) // Status over the local socket; nil makes the status wait fail
+	ListenProbe          func(addr string) error                                                 // whether the service's listen address can be bound; nil uses config.ProbeListen
+	Ready                func(ctx context.Context, mainPID int) (ReadyState, error)              // service readiness probe; nil makes the readiness wait fail
 	Relay                RelayHooks                                                              // the relay module's hooks; used when Kind is KindRelay
-	ReadyTimeout         time.Duration                                                           // wait for the local socket after start; zero uses readyBound
+	ReadyTimeout         time.Duration                                                           // wait for readiness after start; zero uses readyBound
 	StopTimeout          time.Duration                                                           // one stop-and-replace budget; zero uses serviceStopBound
 	BootstrapTimeout     time.Duration                                                           // wait for a bootstrap that keeps failing with exit 5; zero uses bootstrapRetryBound
 	Now                  func() time.Time                                                        // current time; nil uses time.Now
@@ -335,7 +335,7 @@ func Install(opts Options) (Result, error) {
 		}
 		return res, abandonInstall(opts, domain, &res, check.stopped, err)
 	}
-	deadline, err := waitReady(opts, domain, installStart)
+	ready, err := waitReady(opts, domain, installStart)
 	if err != nil {
 		stopped := check.stopped
 		if opts.GOOS == "darwin" {
@@ -349,9 +349,7 @@ func Install(opts Options) (Result, error) {
 	res.RunLog = logHint(opts)
 	res.AuditLog = auditLogPath(opts)
 
-	// A Broker that does not answer Status is left running: disabling it would
-	// take down a Broker that is reachable.
-	return res, checkDegraded(opts, deadline)
+	return res, checkDegraded(ready)
 }
 
 func unitPath(opts Options) (string, error) {
@@ -833,7 +831,7 @@ func abandonInstall(opts Options, domain string, res *Result, stopped bool, caus
 	default:
 		msg += "; the service was stopped and disabled"
 	}
-	msg += "; fix the problem and run service install again"
+	msg += "; fix the problem and run " + installHint(opts) + " again"
 	return errors.New(msg)
 }
 
@@ -1097,13 +1095,6 @@ func installHint(opts Options) string {
 	return "peers service install"
 }
 
-func statusHint(opts Options) string {
-	if opts.Level == LevelSystem {
-		return "check it with `sudo peers service status`"
-	}
-	return "check it with `peers service status`"
-}
-
 func privileged(opts Options, cmd string) string {
 	if opts.Level == LevelSystem {
 		return "sudo " + cmd
@@ -1175,64 +1166,54 @@ func listenProbe(opts Options) func(string) error {
 	return config.ProbeListen
 }
 
-// waitReady waits until the Broker answering on this level's local socket is
-// the service's own process. The deadline it returns also bounds the
-// degraded-status check that follows.
-func waitReady(opts Options, domain string, since time.Time) (time.Time, error) {
-	bound := opts.ReadyTimeout
-	if bound <= 0 {
-		bound = readyBound
+// readinessTimeout returns the readiness wait's bound.
+func readinessTimeout(opts Options) time.Duration {
+	if opts.ReadyTimeout > 0 {
+		return opts.ReadyTimeout
 	}
-	path := localSocketPath(opts)
-	deadline := time.Now().Add(bound)
-	var (
-		peerPID    int
-		answering  bool
-		servicePID int
-		managed    bool
-	)
-	for {
-		peerPID, answering = opts.Probe(path)
-		if answering {
-			servicePID, managed = serviceMainPID(opts, domain)
-			if managed && servicePID == peerPID {
-				return deadline, nil
-			}
-		}
-		if time.Now().After(deadline) {
-			if answering {
-				return deadline, fmt.Errorf("cannot use the Broker answering on %s: it is not the service's process (service pid %d, socket peer pid %d); stop it and check the service log: %s", path, servicePID, peerPID, logHint(opts))
-			}
-			reason := startupFailureReason(opts, since)
-			if reason != "" {
-				return deadline, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; its last startup_failed record says: %s", path, humanDuration(bound), logHint(opts), reason)
-			}
-			state, stateErr := serviceManagerState(opts, domain)
-			if stateErr != nil {
-				return deadline, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; the service manager state could not be read: %w", path, humanDuration(bound), logHint(opts), stateErr)
-			}
-			return deadline, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; the service manager reports %s", path, humanDuration(bound), logHint(opts), state)
-		}
-		time.Sleep(readyPollInterval)
-	}
+	return readyBound
 }
 
-func waitStatus(opts Options, deadline time.Time) (DegradedState, bool, error) {
-	probe := opts.StatusProbe
-	if probe == nil {
-		return DegradedState{}, false, errors.New("no Broker status probe was given")
+// waitReady waits until the service's own process reports ready through the
+// injected probe. It asks the service manager for the slot's main process id
+// first and calls Ready with that id.
+func waitReady(opts Options, domain string, since time.Time) (ReadyState, error) {
+	bound := readinessTimeout(opts)
+	ready := opts.Ready
+	if ready == nil {
+		return ReadyState{}, errors.New("no readiness probe was given")
 	}
-	path := localSocketPath(opts)
+	deadline := time.Now().Add(bound)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	var lastErr error
 	for {
-		state, degraded, err := probe(path)
-		if err == nil {
-			return state, degraded, nil
+		if mainPID, managed := serviceMainPID(opts, domain); managed {
+			state, err := ready(ctx, mainPID)
+			if err == nil && state.Ready {
+				return state, nil
+			}
+			if err != nil {
+				lastErr = err
+			}
 		}
 		if !time.Now().Before(deadline) {
-			return DegradedState{}, false, err
+			break
 		}
 		time.Sleep(readyPollInterval)
 	}
+	path := localSocketPath(opts)
+	if lastErr != nil {
+		return ReadyState{}, fmt.Errorf("%w; check the service log: %s", lastErr, logHint(opts))
+	}
+	if reason := startupFailureReason(opts, since); reason != "" {
+		return ReadyState{}, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; its last startup_failed record says: %s", path, humanDuration(bound), logHint(opts), reason)
+	}
+	state, stateErr := serviceManagerState(opts, domain)
+	if stateErr != nil {
+		return ReadyState{}, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; the service manager state could not be read: %w", path, humanDuration(bound), logHint(opts), stateErr)
+	}
+	return ReadyState{}, fmt.Errorf("cannot reach the Broker on %s within %s; check the service log: %s; the service manager reports %s", path, humanDuration(bound), logHint(opts), state)
 }
 
 func serviceManagerState(opts Options, domain string) (string, error) {

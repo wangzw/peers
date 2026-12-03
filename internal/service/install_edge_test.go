@@ -859,40 +859,30 @@ func TestListenProbeDefaultsToConfigProbeListen(t *testing.T) {
 	}
 }
 
-// TestWaitReadyUsesTheDefaultBound checks that waitReady uses the default
-// readiness bound without an override.
-func TestWaitReadyUsesTheDefaultBound(t *testing.T) {
+// TestReadinessTimeoutUsesTheDefaultBound checks that the readiness wait uses
+// the default bound without an override and honours a positive one.
+func TestReadinessTimeoutUsesTheDefaultBound(t *testing.T) {
 	opts := baseOptions(t)
 	opts.ReadyTimeout = 0
-	opts.Probe = func(string) (int, bool) { return 4242, true }
-	opts.Run = func(name string, args ...string) ([]byte, error) {
-		if slices.Contains(args, "show") {
-			return []byte("4242\n"), nil
-		}
-		return nil, nil
+	if got := readinessTimeout(opts); got != readyBound {
+		t.Errorf("readinessTimeout without an override = %v, want %v", got, readyBound)
 	}
-	deadline, err := waitReady(opts, "", time.Now())
-	if err != nil {
-		t.Fatalf("waitReady: %v", err)
-	}
-	if remaining := time.Until(deadline); remaining < readyBound/2 || remaining > readyBound+time.Second {
-		t.Errorf("readiness deadline is %v away, want about %v", remaining, readyBound)
+	opts.ReadyTimeout = time.Second
+	if got := readinessTimeout(opts); got != time.Second {
+		t.Errorf("readinessTimeout with a one-second override = %v, want 1s", got)
 	}
 }
 
-// TestWaitStatusWithoutAStatusProbeFails checks that the status wait reports a
+// TestWaitReadyWithoutAProbeFails checks that the readiness wait reports a
 // missing probe instead of falling back to one of its own.
-func TestWaitStatusWithoutAStatusProbeFails(t *testing.T) {
+func TestWaitReadyWithoutAProbeFails(t *testing.T) {
 	opts := baseOptions(t)
-	opts.StatusProbe = nil
-	state, degraded, err := waitStatus(opts, time.Now().Add(-time.Millisecond))
-	if err == nil || !strings.Contains(err.Error(), "no Broker status probe was given") {
-		t.Fatalf("waitStatus = %+v, %v, nil, want the missing-probe error", state, degraded)
+	opts.Ready = nil
+	state, err := waitReady(opts, "", time.Now())
+	if err == nil || !strings.Contains(err.Error(), "no readiness probe was given") {
+		t.Fatalf("waitReady = %+v, %v, want the missing-probe error", state, err)
 	}
-	if degraded {
-		t.Error("waitStatus reported degraded after a missing probe")
-	}
-	if state != (DegradedState{}) {
+	if state != (ReadyState{}) {
 		t.Errorf("state = %+v, want the zero value after a missing probe", state)
 	}
 }

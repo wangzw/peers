@@ -24,9 +24,10 @@ var (
 	probeDegradedFn  = termcmd.ProbeDegraded
 )
 
-// statusProbeFor returns the Status probe the service commands pass in Options:
-// the Broker's degraded status read over its local socket at the level opts
-// selects, converted to the service package's degraded state.
+// statusProbeFor returns the Status probe the service commands give the
+// Broker's readiness probe: the Broker's degraded status read over its local
+// socket at the level opts selects, converted to the service package's degraded
+// state.
 func statusProbeFor(opts service.Options) func(socketPath string) (service.DegradedState, bool, error) {
 	return func(socketPath string) (service.DegradedState, bool, error) {
 		status, degraded, err := probeDegradedFn(socketPath, opts.Level == service.LevelSystem)
@@ -82,7 +83,7 @@ func (a *app) serviceInstallCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opts.StatusProbe = statusProbeFor(opts)
+			opts.Ready = service.BrokerReady(opts, statusProbeFor(opts))
 			// Only an explicit --admin-group reaches the installation, so a group
 			// the administrator accepted can be told from the default.
 			if cmd.Flags().Changed("admin-group") {
@@ -160,7 +161,7 @@ func (a *app) serviceControlCommand(name, short string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opts.StatusProbe = statusProbeFor(opts)
+			opts.Ready = service.BrokerReady(opts, statusProbeFor(opts))
 
 			var operation func(service.Options) (service.Result, error)
 			switch name {

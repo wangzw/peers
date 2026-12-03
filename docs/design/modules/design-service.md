@@ -79,7 +79,7 @@ type Options struct {
     Level Level
     Exe   string // the binary the definition will start, symbolic links resolved
     // Injected by cmd/peers; the module imports neither broker nor relay.
-    Ready  func(ctx context.Context, mainPID int) (ReadyState, error) // Broker: local socket answers from mainPID, then Status; relay: status record names mainPID
+    Ready  func(ctx context.Context, mainPID int) (ReadyState, error) // ReadyState{Ready, Degraded}; Broker: local socket answers from mainPID, then Status; relay: status record names mainPID
     Relay  RelayHooks                                                 // the relay module's paths, templates, certificate check and status reader
     ...                                                               // command runner, filesystem root and clocks for tests
 }
@@ -92,6 +92,12 @@ type RelayHooks struct {
     Listen           func(configFile string) (string, error) // the effective relay.listen
     ReadStatus       func(statusFile string) (RelayStatus, error)
 }
+
+// BrokerReady builds the Broker's readiness probe from its socket peer check and
+// its status reader.
+func BrokerReady(opts Options, status func(socketPath string) (DegradedState, bool, error)) func(ctx context.Context, mainPID int) (ReadyState, error)
+// RelayReady builds the relay's readiness probe from its status record.
+func RelayReady(opts Options) func(ctx context.Context, mainPID int) (ReadyState, error)
 
 func Install(Options) (Result, error)
 func Start(Options) (Result, error)

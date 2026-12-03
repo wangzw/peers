@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -29,11 +30,7 @@ func writeInstalledUnit(t *testing.T, opts Options) string {
 
 func linuxControlOptions(t *testing.T) Options {
 	t.Helper()
-	opts := baseOptions(t)
-	opts.StatusProbe = func(string) (DegradedState, bool, error) {
-		return DegradedState{}, false, nil
-	}
-	return opts
+	return baseOptions(t)
 }
 
 // TestStartLinuxUser checks that a user Linux start runs systemctl start and
@@ -63,6 +60,7 @@ func TestStartLinuxUser(t *testing.T) {
 		}
 		return 0, false
 	}
+	opts.Ready = brokerReady(opts)
 
 	res, err := Start(opts)
 	if err != nil {
@@ -109,6 +107,7 @@ func TestStartLinuxSystem(t *testing.T) {
 		return nil, nil
 	}
 	opts.Probe = func(string) (int, bool) { return 4242, started }
+	opts.Ready = brokerReady(opts)
 
 	res, err := Start(opts)
 	if err != nil {
@@ -165,6 +164,7 @@ func TestRestartLinux(t *testing.T) {
 		return nil, nil
 	}
 	opts.Probe = func(string) (int, bool) { return 4242, started }
+	opts.Ready = brokerReady(opts)
 
 	res, err := Restart(opts)
 	if err != nil {
@@ -327,7 +327,7 @@ func TestStartReportsDegraded(t *testing.T) {
 	}
 	opts.Probe = func(string) (int, bool) { return 4242, started }
 	want := DegradedState{Level: DegradedLocalOnly, Step: "listen", Reason: "listen :17443: address already in use", Fix: "change broker.listen"}
-	opts.StatusProbe = func(string) (DegradedState, bool, error) { return want, true, nil }
+	opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) { return want, true, nil })
 
 	res, err := Start(opts)
 	var degraded *DegradedError
@@ -346,15 +346,15 @@ func TestStartReportsDegraded(t *testing.T) {
 }
 
 // TestStartReportsStatusProbeError checks that a failing status probe is retried
-// and reported with the matching status hint, not as a *DegradedError.
+// and reported with the run log hint, not as a *DegradedError.
 func TestStartReportsStatusProbeError(t *testing.T) {
 	cases := []struct {
 		name   string
 		system bool
 		want   string
 	}{
-		{"user installation", false, "check it with `peers service status`"},
-		{"system installation", true, "check it with `sudo peers service status`"},
+		{"user installation", false, "journalctl --user -u peers.service"},
+		{"system installation", true, "journalctl -u peers.service"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -378,10 +378,10 @@ func TestStartReportsStatusProbeError(t *testing.T) {
 			}
 			opts.Probe = func(string) (int, bool) { return 4242, started }
 			probes := 0
-			opts.StatusProbe = func(string) (DegradedState, bool, error) {
+			opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) {
 				probes++
 				return DegradedState{}, false, errors.New("connection reset")
-			}
+			})
 
 			_, err := Start(opts)
 			if err == nil {
@@ -423,13 +423,13 @@ func TestStartAndRestartRetryTheStatusProbe(t *testing.T) {
 			}
 			opts.Probe = func(string) (int, bool) { return 4242, started }
 			probes := 0
-			opts.StatusProbe = func(string) (DegradedState, bool, error) {
+			opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) {
 				probes++
 				if probes == 1 {
 					return DegradedState{}, false, errors.New("connection reset")
 				}
 				return DegradedState{}, false, nil
-			}
+			})
 
 			var err error
 			if command == "start" {
@@ -524,12 +524,10 @@ func darwinControlOptions(t *testing.T) (Options, *darwinFake) {
 	opts.EUID = 501
 	opts.Exe = "/usr/local/bin/peers"
 	opts.TempDir = "/tmp"
-	opts.StatusProbe = func(string) (DegradedState, bool, error) {
-		return DegradedState{}, false, nil
-	}
 	fake := &darwinFake{t: t, unloadedAt: -1}
 	opts.Run = fake.run
 	opts.Probe = func(string) (int, bool) { return fake.pid, fake.loaded }
+	opts.Ready = brokerReady(opts)
 	return opts, fake
 }
 
@@ -764,6 +762,7 @@ func TestRestartDarwinReadinessFailureKeepsTheServiceEnabled(t *testing.T) {
 	fake.pid = 111
 	opts.ReadyTimeout = 20 * time.Millisecond
 	opts.Probe = func(string) (int, bool) { return 0, false }
+	opts.Ready = brokerReady(opts)
 
 	logPath := rooted(opts, filepath.Join(opts.Home, "Library", "Logs", "peers", "broker.log"))
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -826,7 +825,7 @@ func TestRestartDarwinReportsDegradedWithTheFullResult(t *testing.T) {
 	fake.loaded = true
 	fake.pid = 111
 	want := DegradedState{Level: DegradedDiagnosticsOnly, Step: "audit", Reason: "audit log is not writable", Fix: "check the audit log path"}
-	opts.StatusProbe = func(string) (DegradedState, bool, error) { return want, true, nil }
+	opts.Ready = BrokerReady(opts, func(string) (DegradedState, bool, error) { return want, true, nil })
 
 	res, err := Restart(opts)
 	var degraded *DegradedError
@@ -995,9 +994,9 @@ func TestRestartNoWaitIssuesOnlyTheRestart(t *testing.T) {
 			return 4242, true
 		}
 		statusProbes := 0
-		opts.StatusProbe = func(string) (DegradedState, bool, error) {
+		opts.Ready = func(context.Context, int) (ReadyState, error) {
 			statusProbes++
-			return DegradedState{}, false, nil
+			return ReadyState{}, nil
 		}
 
 		res, err := RestartNoWait(opts)
@@ -1030,9 +1029,9 @@ func TestRestartNoWaitIssuesOnlyTheRestart(t *testing.T) {
 			return fake.pid, fake.loaded
 		}
 		statusProbes := 0
-		opts.StatusProbe = func(string) (DegradedState, bool, error) {
+		opts.Ready = func(context.Context, int) (ReadyState, error) {
 			statusProbes++
-			return DegradedState{}, false, nil
+			return ReadyState{}, nil
 		}
 
 		res, err := RestartNoWait(opts)

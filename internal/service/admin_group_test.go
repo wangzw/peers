@@ -356,7 +356,7 @@ func TestInstallSystemRefusesAnUnexplainedGroupWithMembers(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	_, err := Install(opts)
 	if err == nil {
@@ -386,7 +386,7 @@ func TestInstallSystemRefusesAnAdminGroupWithGIDZero(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	_, err := Install(opts)
 	if err == nil {
@@ -409,7 +409,7 @@ func systemInstallWithExistingGroup(t *testing.T, gid int, members []string) Opt
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 	return opts
 }
 
@@ -819,7 +819,7 @@ func TestInstallSystemCountsAPrimaryGroupAccountAsAMember(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	_, err := Install(opts)
 	if err == nil {
@@ -864,7 +864,7 @@ func TestInstallSystemSkipsTheMemberLookupWhenTheDecisionIsSettled(t *testing.T)
 			var cmds []string
 			started := false
 			opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-			opts.Probe = probeAfterStart(&started, 4242)
+			opts.Ready = readyAfterStart(&started)
 
 			res, err := Install(opts)
 			if err != nil {
@@ -895,7 +895,7 @@ func TestInstallSystemRefusesAGroupRecordedUnderAnotherName(t *testing.T) {
 	var cmds []string
 	started := false
 	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
-	opts.Probe = probeAfterStart(&started, 4242)
+	opts.Ready = readyAfterStart(&started)
 
 	if _, err := Install(opts); err == nil {
 		t.Fatal("Install accepted a record naming another group")
