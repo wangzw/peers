@@ -7,7 +7,7 @@ import (
 	"sort"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 type listAgentEntry struct {
@@ -117,7 +117,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 				Account:      v.Member.Account,
 			},
 			alias: alias,
-			name:  inbox.NormalizeName(v.Member.Name),
+			name:  envelope.NormalizeName(v.Member.Name),
 		})
 	}
 
@@ -127,7 +127,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 	nameFilter := req.GetName() != ""
 	filterName := ""
 	if nameFilter {
-		filterName = inbox.NormalizeName(req.GetName())
+		filterName = envelope.NormalizeName(req.GetName())
 	}
 	agents := make([]*localpb.AgentEntry, 0, len(items))
 	for _, it := range items {

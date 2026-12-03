@@ -11,6 +11,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
@@ -917,7 +918,7 @@ func TestReceiveOversizedFrame(t *testing.T) {
 	rec := newRecordingInbox()
 	f.setInbox(target.ID, rec)
 
-	reply := f.handle(f.requestFrame(sender, target, strings.Repeat("x", maxInboxFrameBytes), time.Second))
+	reply := f.handle(f.requestFrame(sender, target, strings.Repeat("x", envelope.MaxFrameBytes), time.Second))
 	wantReceiveError(t, reply, localpb.ErrorCode_ERROR_CODE_TOO_LARGE, "Not sent")
 	if rec.Count() != 0 {
 		t.Fatalf("inbox calls = %d, want 0", rec.Count())

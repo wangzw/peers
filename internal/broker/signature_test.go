@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 // TestSignatureUniqueCleanName checks that a unique Agent with a clean name
@@ -131,7 +131,7 @@ func TestSignatureIsFixedPointOfCleaning(t *testing.T) {
 			continue
 		}
 		valid++
-		if clean := inbox.CleanSignature(sig); clean != sig {
+		if clean := envelope.CleanSignature(sig); clean != sig {
 			t.Fatalf("signature %q is not a fixed point of CleanSignature: %q", sig, clean)
 		}
 		if len(sig) > 200 {
@@ -219,8 +219,8 @@ func TestFrameSizeAdditive(t *testing.T) {
 	for i, text := range texts {
 		s1 := sigs[i%len(sigs)]
 		s2 := sigs[(i+1)%len(sigs)]
-		got := inbox.FrameSize(s1, text) - inbox.FrameSize(s2, text)
-		want := inbox.FrameSize(s1, "x") - inbox.FrameSize(s2, "x")
+		got := envelope.FrameSize(s1, text) - envelope.FrameSize(s2, text)
+		want := envelope.FrameSize(s1, "x") - envelope.FrameSize(s2, "x")
 		if got != want {
 			t.Fatalf("FrameSize difference for text %q = %d, want %d", text, got, want)
 		}
@@ -244,7 +244,7 @@ func TestMaxFrameSizeCoversEveryAlias(t *testing.T) {
 				if !ok {
 					t.Fatalf("signatureFor(%q, %q, %v, %q) reported no signature", c.name, c.ref, unique, alias)
 				}
-				if want := inbox.FrameSize(sig, text); max < want {
+				if want := envelope.FrameSize(sig, text); max < want {
 					t.Fatalf("MaxSendFrameSize(%q) = %d, want at least %d for alias %q unique=%v", c.name, max, want, alias, unique)
 				}
 			}

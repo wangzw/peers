@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/topic"
 )
@@ -41,11 +41,11 @@ func TestTopicRegistryErrorMapsTopicLimit(t *testing.T) {
 }
 
 // TestMemberNameLimitsAgree checks that topic.MaxMemberNameBytes and
-// inbox.MaxNameBytes stay equal.
+// envelope.MaxNameBytes stay equal.
 func TestMemberNameLimitsAgree(t *testing.T) {
-	if topic.MaxMemberNameBytes != inbox.MaxNameBytes {
-		t.Fatalf("topic.MaxMemberNameBytes = %d, inbox.MaxNameBytes = %d",
-			topic.MaxMemberNameBytes, inbox.MaxNameBytes)
+	if topic.MaxMemberNameBytes != envelope.MaxNameBytes {
+		t.Fatalf("topic.MaxMemberNameBytes = %d, envelope.MaxNameBytes = %d",
+			topic.MaxMemberNameBytes, envelope.MaxNameBytes)
 	}
 }
 

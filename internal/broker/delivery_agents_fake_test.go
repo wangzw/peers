@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
@@ -74,7 +75,7 @@ func (f *fakeAgents) applyRereadLocked(id string, view agentView, next inbox.Ses
 	switch {
 	case err == nil:
 		view.Session = next
-		view.Name = inbox.NormalizeName(next.Name)
+		view.Name = envelope.NormalizeName(next.Name)
 		f.byID[id] = view
 		return view, nil
 	case errors.Is(err, inbox.ErrPartial):
@@ -92,7 +93,7 @@ func testAgent(name, socketPath string) agentView {
 	id := hex.EncodeToString(sum[:])
 	return agentView{
 		ID:      id,
-		Name:    inbox.NormalizeName(name),
+		Name:    envelope.NormalizeName(name),
 		Ref:     id[:6],
 		Session: inbox.Session{SocketPath: socketPath},
 		Inbox:   inboxPackage{},
@@ -127,7 +128,7 @@ func TestFakeAgentsRereadGone(t *testing.T) {
 }
 
 // TestFakeAgentsRereadRenamed checks that the fake applies a renamed record's new
-// name through inbox.NormalizeName.
+// name through envelope.NormalizeName.
 func TestFakeAgentsRereadRenamed(t *testing.T) {
 	fake := fakesession.New(t, fakesession.Options{Name: "api-worker"})
 	view := liveTestAgent(t, fake, "api-worker")

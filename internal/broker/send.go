@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 // Send runs one send for caller and returns nil or a *Error. The body, the
@@ -34,10 +35,10 @@ func (d *delivery) Send(ctx context.Context, caller agentView, to, text string) 
 	msgID = d.messageID()
 
 	size := MaxSendFrameSize(caller.Name, caller.Ref, text)
-	if size > maxInboxFrameBytes {
+	if size > envelope.MaxFrameBytes {
 		return notSent(localpb.ErrorCode_ERROR_CODE_TOO_LARGE,
 			"message encodes to %d bytes with the longest possible signature; the limit is %d",
-			size, maxInboxFrameBytes)
+			size, envelope.MaxFrameBytes)
 	}
 
 	addr, ok := parseTarget(to)

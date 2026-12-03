@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 // MaxAddressRunes is the rune limit of a formatted agent address.
@@ -99,11 +99,11 @@ func NameUsable(raw string) (string, bool) {
 // whether the name is usable. detail is empty when the name is usable; when it
 // is not, detail names the first failing rule for the model.
 func NameUsableDetail(raw string) (string, string, bool) {
-	n := inbox.NormalizeName(raw)
+	n := envelope.NormalizeName(raw)
 	switch {
 	case n == "":
 		return n, "the session name is empty", false
-	case inbox.CleanSignature(n) == "":
+	case envelope.CleanSignature(n) == "":
 		return n, "the session name has no characters a receiver can read", false
 	case strings.Contains(n, "@"):
 		return n, `the session name contains "@"`, false
@@ -145,8 +145,8 @@ func aliasCharsValid(alias string) bool {
 // A caller that may render a shortened name must pass the full twelve-character
 // ref: a shortened address resolves only with that full ref.
 //
-// name must already be normalized with inbox.NormalizeName; FormatAddress
-// applies inbox.CleanSignature to it but does not normalize it. FormatAddress
+// name must already be normalized with envelope.NormalizeName; FormatAddress
+// applies envelope.CleanSignature to it but does not normalize it. FormatAddress
 // panics on a ref that is not 6 to 12 lowercase hexadecimal characters or an
 // alias that fails ValidAlias.
 func FormatAddress(name, ref, alias string, needRef bool) string {
@@ -172,7 +172,7 @@ func formatAddress(name, ref, alias string, needRef bool) (string, bool) {
 	if !ValidAlias(alias) {
 		panic("broker: FormatAddress: alias is not valid")
 	}
-	clean := inbox.CleanSignature(name)
+	clean := envelope.CleanSignature(name)
 	if clean != name {
 		needRef = true
 	}

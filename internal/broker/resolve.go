@@ -6,7 +6,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 type parsedAddress struct {
@@ -20,7 +20,7 @@ func parseTarget(s string) (parsedAddress, bool) {
 	if !ok {
 		return parsedAddress{}, false
 	}
-	name = inbox.NormalizeName(name)
+	name = envelope.NormalizeName(name)
 	if name == "" {
 		return parsedAddress{}, false
 	}
@@ -66,7 +66,7 @@ func pickTargetRecording(addr parsedAddress, cands []candidate, refMatch func(c 
 }
 
 func pickTargetByRef(addr parsedAddress, cands []candidate, refMatch func(c candidate, ref string) bool, where string) (int, *Error) {
-	name := inbox.CleanSignature(addr.Name)
+	name := envelope.CleanSignature(addr.Name)
 	if name == "" {
 		// An empty cleaned name would prefix-match every Agent, so it names none.
 		return -1, notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no agent is known by the ref %s %s", addr.Ref, where)
@@ -106,7 +106,7 @@ func pickTargetByRef(addr parsedAddress, cands []candidate, refMatch func(c cand
 }
 
 func refNameMatches(c candidate, ref, cleanedName string, owner uint32, owned bool) bool {
-	cleaned := inbox.CleanSignature(c.Name)
+	cleaned := envelope.CleanSignature(c.Name)
 	if cleaned == cleanedName {
 		return true
 	}
@@ -153,7 +153,7 @@ func renderedAddressName(address string) string {
 			s = strings.TrimSpace(s[:open])
 		}
 	}
-	return inbox.CleanSignature(s)
+	return envelope.CleanSignature(s)
 }
 
 func pickTargetByName(addr parsedAddress, cands []candidate, where string, refusal *nameOwnerRefusal) (int, *Error) {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 // TestAgentIDForMatchesClaudeCodeAlgorithm checks that the agent ID is the
@@ -242,7 +242,7 @@ func TestFormatAddressTruncatesLongName(t *testing.T) {
 		if !strings.HasSuffix(addr, "]@"+alias) {
 			t.Errorf("address %q does not end with the full alias", addr)
 		}
-		if clean := inbox.CleanSignature(addr); clean != addr {
+		if clean := envelope.CleanSignature(addr); clean != addr {
 			t.Errorf("CleanSignature(%q) = %q, want unchanged", addr, clean)
 		}
 		name, gotRef, gotAlias, ok := ParseAddress(addr)

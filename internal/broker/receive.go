@@ -7,7 +7,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/link"
 )
 
@@ -163,10 +163,10 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 
 	// The sender checks the longest possible signature, but the receiver is the
 	// last size check before the write; it must not be dropped as redundant.
-	if size := inbox.FrameSize(sig, req.Text); size > maxInboxFrameBytes {
+	if size := envelope.FrameSize(sig, req.Text); size > envelope.MaxFrameBytes {
 		return errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_TOO_LARGE,
 			"message encodes to %d bytes with the receiver's signature; the limit is %d",
-			size, maxInboxFrameBytes))
+			size, envelope.MaxFrameBytes))
 	}
 
 	settings := d.deps.Settings.Send()
@@ -205,7 +205,7 @@ func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverR
 }
 
 func inboxNamePart(name, ref string, unique bool) string {
-	s := inbox.CleanSignature(name)
+	s := envelope.CleanSignature(name)
 	if !unique && ref != "" {
 		return s + " [" + ref + "]"
 	}

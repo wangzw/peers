@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
@@ -79,7 +80,7 @@ func sendTestAgent(name, socketPath string) agentView {
 	id := hex.EncodeToString(sum[:])
 	return agentView{
 		ID:      id,
-		Name:    inbox.NormalizeName(name),
+		Name:    envelope.NormalizeName(name),
 		Ref:     id[:6],
 		Session: inbox.Session{SocketPath: socketPath},
 		Inbox:   inboxPackage{},
@@ -175,12 +176,12 @@ func (f *sendFixture) addPeer(alias string, p peerID) {
 func sendTextAtLimit(t *testing.T, name, ref string) string {
 	t.Helper()
 	base := MaxSendFrameSize(name, ref, "")
-	if base > maxInboxFrameBytes {
-		t.Fatalf("empty body already encodes to %d bytes, above the %d limit", base, maxInboxFrameBytes)
+	if base > envelope.MaxFrameBytes {
+		t.Fatalf("empty body already encodes to %d bytes, above the %d limit", base, envelope.MaxFrameBytes)
 	}
-	text := strings.Repeat("x", maxInboxFrameBytes-base)
-	if got := MaxSendFrameSize(name, ref, text); got != maxInboxFrameBytes {
-		t.Fatalf("MaxSendFrameSize at the boundary = %d, want %d", got, maxInboxFrameBytes)
+	text := strings.Repeat("x", envelope.MaxFrameBytes-base)
+	if got := MaxSendFrameSize(name, ref, text); got != envelope.MaxFrameBytes {
+		t.Fatalf("MaxSendFrameSize at the boundary = %d, want %d", got, envelope.MaxFrameBytes)
 	}
 	return text
 }
