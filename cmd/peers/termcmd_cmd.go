@@ -8,7 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/service"
 )
 
 // parseAuditLimit parses in base 10 because pflag's Uint64 would read a leading
@@ -36,12 +38,64 @@ func (a *app) serviceStatusCommand() *cobra.Command {
 				if errors.Is(err, termcmd.ErrDiagnosticsOnly) {
 					return commandResult(exitFailure)
 				}
+				var denied *localclient.NoPermissionError
+				if errors.As(err, &denied) {
+					return a.reportBrokerNoPermission(denied)
+				}
+				if errors.Is(err, localclient.ErrNoBroker) {
+					return a.reportBrokerServices()
+				}
 				return err
 			}
 			return nil
 		},
 	}
 	return cmd
+}
+
+// reportBrokerNoPermission writes the denial on the Broker's socket and returns
+// the failure the status command ends with. It reports only the denial, never
+// whether the Broker runs, which this account cannot observe.
+func (a *app) reportBrokerNoPermission(denied *localclient.NoPermissionError) error {
+	level := service.LevelSystem
+	if denied.Kind != localclient.KindSystem {
+		level = service.LevelUser
+	}
+	_, _ = fmt.Fprintf(a.stdout, "Broker service, %s level\n", level)
+	_, _ = fmt.Fprintf(a.stdout, "  state:        %s\n", denied)
+	return commandResult(exitFailure)
+}
+
+// reportBrokerServices writes the installed Broker services this account can
+// start and returns the failure a status without a running Broker ends with.
+func (a *app) reportBrokerServices() error {
+	level := service.LevelOf(a.deps.euid())
+	if level == service.LevelUser {
+		installed, err := a.deps.serviceInstalled(level)
+		if err != nil {
+			return err
+		}
+		if installed {
+			_, _ = fmt.Fprintf(a.stdout, "Broker service, %s level\n", level)
+			_, _ = fmt.Fprint(a.stdout, "  state:        installed, not running; start it with peers service start\n")
+			return commandResult(exitFailure)
+		}
+	}
+	installed, err := a.deps.serviceInstalled(service.LevelSystem)
+	if err != nil {
+		return err
+	}
+	if installed {
+		_, _ = fmt.Fprintf(a.stdout, "Broker service, %s level\n", service.LevelSystem)
+		_, _ = fmt.Fprint(a.stdout, "  state:        installed, not running; start it with sudo peers service start\n")
+		return commandResult(exitFailure)
+	}
+	if level == service.LevelSystem {
+		_, _ = fmt.Fprint(a.stdout, "No Broker service is installed at the system level; install one with peers service install.\n")
+	} else {
+		_, _ = fmt.Fprint(a.stdout, "No Broker service is installed at the user or system level; install one with peers service install.\n")
+	}
+	return commandResult(exitFailure)
 }
 
 func (a *app) serviceAuditCommand() *cobra.Command {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -387,8 +388,8 @@ func TestStatusPrefersUserBroker(t *testing.T) {
 	}
 }
 
-// TestStatusDoesNotLaunchBroker checks that status reports the two ways to
-// start a Broker instead of launching one.
+// TestStatusDoesNotLaunchBroker checks that a status without a Broker writes
+// the state of the installed Broker services and exits 1 without launching one.
 func TestStatusDoesNotLaunchBroker(t *testing.T) {
 	t.Parallel()
 
@@ -396,12 +397,19 @@ func TestStatusDoesNotLaunchBroker(t *testing.T) {
 
 	res := runCLI(t, sb, processTimeout, "service", "status")
 	if res.code != exitFailure {
-		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitFailure, res.stderr)
+		t.Fatalf("exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitFailure, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"no Broker is available", "ask the administrator", "peers service install", "peers service run"} {
-		if !strings.Contains(res.stderr, want) {
-			t.Fatalf("stderr = %q, want it to contain %q", res.stderr, want)
-		}
+	if res.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", res.stderr)
+	}
+	forms := []string{
+		"Broker service, user level\n  state:        installed, not running; start it with peers service start\n",
+		"Broker service, system level\n  state:        installed, not running; start it with sudo peers service start\n",
+		"No Broker service is installed at the user or system level; install one with peers service install.\n",
+		"No Broker service is installed at the system level; install one with peers service install.\n",
+	}
+	if !slices.Contains(forms, res.stdout) {
+		t.Fatalf("stdout = %q, want one of the no-Broker forms %q", res.stdout, forms)
 	}
 	assertNoBrokerFiles(t, sb.root)
 }

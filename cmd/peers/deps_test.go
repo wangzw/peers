@@ -5,6 +5,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
 
@@ -24,6 +25,7 @@ type stubDeps struct {
 	runMCP            func(ctx context.Context) error
 	runStatus         func(ctx context.Context, stdout io.Writer) error
 	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32) error
+	serviceInstalled  func(level service.Level) (bool, error)
 
 	updateAPIBase func() string
 	updateRun     func(ctx context.Context, o update.RunOptions) (update.Outcome, error)
@@ -87,6 +89,12 @@ func (s *stubDeps) deps() deps {
 				return s.runAudit(ctx, stdout, limit)
 			}
 			return s.auditErr
+		},
+		serviceInstalled: func(level service.Level) (bool, error) {
+			if s.serviceInstalled != nil {
+				return s.serviceInstalled(level)
+			}
+			return false, nil
 		},
 		peerNames: func(context.Context) ([]string, error) { return nil, nil },
 		updateAPIBase: func() string {

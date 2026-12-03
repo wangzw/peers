@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/service"
 )
 
 type configGetCall struct {
@@ -30,9 +34,15 @@ type peerConnectCall struct {
 }
 
 type termcmdStub struct {
+	euid func() int
+
 	statusCalls int
 	statusOut   io.Writer
 	statusErr   error
+
+	installedLevels []service.Level
+	installed       map[service.Level]bool
+	installedErr    error
 
 	auditCalls int
 	auditOut   io.Writer
@@ -61,11 +71,23 @@ type termcmdStub struct {
 
 func (s *termcmdStub) deps() deps {
 	return deps{
-		euid: func() int { return 1000 },
+		euid: func() int {
+			if s.euid != nil {
+				return s.euid()
+			}
+			return 1000
+		},
 		runStatus: func(_ context.Context, stdout io.Writer) error {
 			s.statusCalls++
 			s.statusOut = stdout
 			return s.statusErr
+		},
+		serviceInstalled: func(level service.Level) (bool, error) {
+			s.installedLevels = append(s.installedLevels, level)
+			if s.installedErr != nil {
+				return false, s.installedErr
+			}
+			return s.installed[level], nil
 		},
 		runAudit: func(_ context.Context, stdout io.Writer, limit uint32) error {
 			s.auditCalls++
@@ -175,6 +197,150 @@ func TestStatusDiagnosticsOnlyExitsOne(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+// TestStatusNoBrokerShowsBrokerServices checks each form written when no Broker
+// runs, with exit 1, nothing on standard error and only the levels whose state
+// matters queried.
+func TestStatusNoBrokerShowsBrokerServices(t *testing.T) {
+	const (
+		userForm   = "Broker service, user level\n  state:        installed, not running; start it with peers service start\n"
+		systemForm = "Broker service, system level\n  state:        installed, not running; start it with sudo peers service start\n"
+		noneForm   = "No Broker service is installed at the user or system level; install one with peers service install.\n"
+		rootNone   = "No Broker service is installed at the system level; install one with peers service install.\n"
+	)
+	tests := []struct {
+		name        string
+		euid        int
+		installed   map[service.Level]bool
+		wantOut     string
+		wantQueries []service.Level
+	}{
+		{"user level installed", 1000, map[service.Level]bool{service.LevelUser: true}, userForm, []service.Level{service.LevelUser}},
+		{"only the system level installed", 1000, map[service.Level]bool{service.LevelSystem: true}, systemForm, []service.Level{service.LevelUser, service.LevelSystem}},
+		{"no service installed", 1000, nil, noneForm, []service.Level{service.LevelUser, service.LevelSystem}},
+		{"root with the system level installed", 0, map[service.Level]bool{service.LevelSystem: true}, systemForm, []service.Level{service.LevelSystem}},
+		{"root with no service installed", 0, nil, rootNone, []service.Level{service.LevelSystem}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{
+				euid:      func() int { return tc.euid },
+				installed: tc.installed,
+				statusErr: localclient.ErrNoBroker,
+			}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := runService(a, "status"); got != exitFailure {
+				t.Fatalf("service status returned %d, want %d", got, exitFailure)
+			}
+			if stdout.String() != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.wantOut)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+			if !slices.Equal(stub.installedLevels, tc.wantQueries) {
+				t.Fatalf("installed query levels = %v, want %v", stub.installedLevels, tc.wantQueries)
+			}
+		})
+	}
+}
+
+// TestStatusNoBrokerInstalledQueryErrorFails checks that an error from either
+// installed-service query fails the command with that error.
+func TestStatusNoBrokerInstalledQueryErrorFails(t *testing.T) {
+	queryErr := errors.New("cannot inspect the unit")
+	for _, tc := range []struct {
+		name string
+		euid int
+	}{
+		{"user level query", 1000},
+		{"system level query", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{
+				euid:         func() int { return tc.euid },
+				installedErr: queryErr,
+				statusErr:    localclient.ErrNoBroker,
+			}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := runService(a, "status"); got != exitFailure {
+				t.Fatalf("service status returned %d, want %d", got, exitFailure)
+			}
+			if want := "peers service status: cannot inspect the unit\n"; stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
+// TestStatusNoPermissionReportsDenial checks that a system socket this account
+// may not connect to is reported as a denial, not as a stopped service, with no
+// installed-service query.
+func TestStatusNoPermissionReportsDenial(t *testing.T) {
+	const socket = "/run/peers/broker.sock"
+	denied := &localclient.NoPermissionError{Path: socket, Kind: localclient.KindSystem}
+	stub := &termcmdStub{
+		euid:      func() int { return 1000 },
+		statusErr: fmt.Errorf("cannot reach the Broker: %w", denied),
+	}
+	a, stdout, stderr := newTermcmdApp(stub)
+
+	if got := runService(a, "status"); got != exitFailure {
+		t.Fatalf("service status returned %d, want %d", got, exitFailure)
+	}
+	want := "Broker service, system level\n  state:        cannot reach the system Broker at " + socket + ": permission denied\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if len(stub.installedLevels) != 0 {
+		t.Fatalf("installed query levels = %v, want none", stub.installedLevels)
+	}
+}
+
+// TestNoBrokerErrorOtherCommandsUnchanged checks that only service status
+// handles the no-Broker error; every other Broker-facing command reports it on
+// standard error.
+func TestNoBrokerErrorOtherCommandsUnchanged(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		path string
+		stub *termcmdStub
+	}{
+		{"service audit", []string{"service", "audit"}, "service audit", &termcmdStub{auditErr: localclient.ErrNoBroker}},
+		{"service online", []string{"service", "online"}, "service online", &termcmdStub{setOnlineErr: localclient.ErrNoBroker}},
+		{"service offline", []string{"service", "offline"}, "service offline", &termcmdStub{setOnlineErr: localclient.ErrNoBroker}},
+		{"broker list", []string{"broker", "list"}, "broker list", &termcmdStub{peerListErr: localclient.ErrNoBroker}},
+		{"broker connect", []string{"broker", "connect", "hostb.example:17443", "--key", "one-time-key"}, "broker connect", &termcmdStub{peerConnectErr: localclient.ErrNoBroker}},
+		{"broker disconnect", []string{"broker", "disconnect", "hostB"}, "broker disconnect", &termcmdStub{peerDisconnectErr: localclient.ErrNoBroker}},
+		{"key create", []string{"key", "create"}, "key create", &termcmdStub{pairingKeyErr: localclient.ErrNoBroker}},
+		{"config get", []string{"config", "get", "broker.alias"}, "config get", &termcmdStub{configGetErr: localclient.ErrNoBroker}},
+		{"config set", []string{"config", "set", "broker.alias", "x"}, "config set", &termcmdStub{configSetErr: localclient.ErrNoBroker}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, stdout, stderr := newTermcmdApp(tc.stub)
+
+			if got := a.run(context.Background(), tc.args); got != exitFailure {
+				t.Fatalf("%v returned %d, want %d", tc.args, got, exitFailure)
+			}
+			if want := "peers " + tc.path + ": " + localclient.ErrNoBroker.Error() + "\n"; stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+		})
 	}
 }
 

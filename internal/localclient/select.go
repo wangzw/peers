@@ -53,8 +53,10 @@ type selector struct {
 }
 
 // Find selects the Broker that serves the calling account; it never starts one.
-// It returns ErrNoBroker when no Broker answers and a *PeerMismatchError when a
-// socket is answered by an account that may not serve it.
+// It returns ErrNoBroker when no Broker answers, a *NoPermissionError that also
+// matches ErrNoBroker when this account may not connect to the system socket,
+// and a *PeerMismatchError when a socket is answered by an account that may not
+// serve it.
 func Find(ctx context.Context) (Target, error) {
 	return productionSelector().Find(ctx)
 }
@@ -153,13 +155,16 @@ func (s *selector) userLockHeld(runtimeDir string) bool {
 }
 
 // A refused connection is retried for SystemRetryDeadline; a peer mismatch ends
-// the retry at once rather than running out the deadline.
+// the retry at once rather than running out the deadline. A socket this account
+// may not connect to is not retried and reports the denial.
 func (s *selector) probeSystemWithRetry(ctx context.Context) (bool, error) {
 	switch r := s.probePath(ctx, s.systemSocket, KindSystem); r.Outcome {
 	case probeOK:
 		return true, nil
 	case probeWrongPeer:
 		return false, peerMismatchError(s.systemSocket, KindSystem, r.PeerUID)
+	case probeDenied:
+		return false, &NoPermissionError{Path: s.systemSocket, Kind: KindSystem}
 	case probeRefused:
 	default:
 		return false, nil
@@ -229,6 +234,25 @@ func peerAllowed(kind Kind, uid uint32) bool {
 		return uid == uint32(os.Geteuid())
 	}
 }
+
+// NoPermissionError reports that this account may not connect to a Broker's
+// local socket, so no Broker was selected. It matches ErrNoBroker with
+// errors.Is, and its text never says whether the Broker is running.
+type NoPermissionError struct {
+	Path string // the local socket
+	Kind Kind   // the Broker's kind
+}
+
+func (e *NoPermissionError) Error() string {
+	if e.Kind == KindSystem {
+		return fmt.Sprintf("cannot reach the system Broker at %s: permission denied", e.Path)
+	}
+	return fmt.Sprintf("cannot reach the Broker at %s: permission denied", e.Path)
+}
+
+// Is makes errors.Is(err, ErrNoBroker) true, so a caller's no-Broker case
+// covers a socket this account may not use.
+func (e *NoPermissionError) Is(target error) bool { return target == ErrNoBroker }
 
 // PeerMismatchError reports a socket served by an account that may not serve
 // the Broker at its path; its text is shown as it stands, unlike the other

@@ -10,6 +10,7 @@ import (
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
 
@@ -85,6 +86,13 @@ func realDeps(version string) deps {
 		},
 		runSetOnline: func(ctx context.Context, online bool, stdout io.Writer) error {
 			return termcmd.RunSetOnline(ctx, findBroker, online, stdout)
+		},
+		serviceInstalled: func(level service.Level) (bool, error) {
+			opts, err := service.DefaultOptions(level)
+			if err != nil {
+				return false, err
+			}
+			return service.Installed(opts)
 		},
 		runPairingKeyCreate: func(ctx context.Context, stdout io.Writer) error {
 			return termcmd.RunPairingKeyCreate(ctx, findBroker, stdout)

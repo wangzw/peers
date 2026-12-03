@@ -145,6 +145,43 @@ func TestFindSystemDeniedReturnsNoBroker(t *testing.T) {
 	}
 }
 
+// TestFindSystemDeniedReportsNoPermission checks that a denied system socket
+// returns an error that both matches ErrNoBroker and names the denial, so a
+// caller can tell it apart from a stopped Broker.
+func TestFindSystemDeniedReportsNoPermission(t *testing.T) {
+	userPath := socktest.Path(t, "user.sock")
+	systemPath := socktest.Path(t, "system.sock")
+
+	s := &selector{
+		getenv:       func(string) string { return "" },
+		userSocket:   userPath,
+		systemSocket: systemPath,
+		probe: func(_ context.Context, path string) probeInfo {
+			if path == systemPath {
+				return probeInfo{Outcome: probeDenied}
+			}
+			return probeInfo{Outcome: probeMissing}
+		},
+	}
+
+	_, err := s.Find(context.Background())
+	if !errors.Is(err, ErrNoBroker) {
+		t.Fatalf("Find error = %v, want it to match ErrNoBroker", err)
+	}
+	var denied *NoPermissionError
+	if !errors.As(err, &denied) {
+		t.Fatalf("Find error = %v, want a *NoPermissionError", err)
+	}
+	if denied.Path != systemPath || denied.Kind != KindSystem {
+		t.Errorf("NoPermissionError = %+v, want path %s and kind system", denied, systemPath)
+	}
+	for _, want := range []string{systemPath, "permission denied"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Find error = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
 // TestSelectRejectsForeignUserSocket checks that a user socket served by another
 // account is not selected.
 func TestSelectRejectsForeignUserSocket(t *testing.T) {

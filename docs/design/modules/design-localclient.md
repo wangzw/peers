@@ -31,13 +31,20 @@ type Target struct {
 }
 
 // Find selects the Broker that serves the calling account; it never starts one.
-// It returns ErrNoBroker when no Broker answers and a *PeerMismatchError when a
-// socket is answered by an account that may not serve it.
+// It returns ErrNoBroker when no Broker answers, a *NoPermissionError that also
+// matches ErrNoBroker when this account may not connect to the system socket,
+// and a *PeerMismatchError when a socket is answered by an account that may not
+// serve it.
 func Find(ctx context.Context) (Target, error)
 
 // ErrNoBroker reports that no Broker answers for the calling account; its text
 // is the "No Broker Available" text.
 var ErrNoBroker error
+
+// NoPermissionError reports that this account may not connect to the system
+// socket; it matches ErrNoBroker and never says whether the Broker runs. Path
+// and Kind name the socket and its kind.
+type NoPermissionError struct{ Path string; Kind Kind }
 
 // PeerMismatchError reports a socket answered by an account that may not serve
 // the Broker at its path; its Error names the path and the answering uid.
@@ -156,7 +163,7 @@ flowchart TD
 
 An account has a user Broker exactly when one runs under it: a user Broker that is installed but not running does not count, and the account's callers then use the system Broker. Root's user socket and the system socket are the same path, so root always selects the system Broker, and the path is probed once.
 
-Whether a Broker is available is judged by whether its local socket can be connected: a missing socket, a socket this account has no right to connect to and a refused connection all count as unavailable. Both user candidates are probed because another account may occupy the preferred runtime directory, delete it and create it again; as soon as one candidate passes the process-credentials check it is usable, and the other failing does not change the choice. An administrator restricts which accounts may use the system Broker with the system socket's file permission (`REQ-broker-config-027`); an account with no right to connect falls to the third step.
+Whether a Broker is available is judged by whether its local socket can be connected: a missing socket, a socket this account has no right to connect to and a refused connection all count as unavailable. Both user candidates are probed because another account may occupy the preferred runtime directory, delete it and create it again; as soon as one candidate passes the process-credentials check it is usable, and the other failing does not change the choice. An administrator restricts which accounts may use the system Broker with the system socket's file permission (`REQ-broker-config-027`); an account with no right to connect falls to the third step, with an error that still matches `ErrNoBroker` and is a `*NoPermissionError` naming the socket, so a command can say the account may not connect instead of reporting that the Broker is not running.
 
 When the system socket exists and this account may connect but the connection is refused, `Find` retries with backoff for up to 10 seconds; a connection within that time selects the system Broker, and after 10 seconds without an answer it is unavailable. A Broker restart is exactly when another account may take over the socket, so when any probe during the retries finds the socket answered by an account that may not serve the system Broker, `Find` returns the mismatch at once instead of waiting out the 10 seconds.
 

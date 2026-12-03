@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 
+	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
 
@@ -73,9 +74,10 @@ type deps struct {
 	classifyBrokerErr func(err error) startFailure
 	runMCP            func(ctx context.Context) error
 
-	runStatus    func(ctx context.Context, stdout io.Writer) error
-	runAudit     func(ctx context.Context, stdout io.Writer, limit uint32) error
-	runSetOnline func(ctx context.Context, online bool, stdout io.Writer) error
+	runStatus        func(ctx context.Context, stdout io.Writer) error
+	runAudit         func(ctx context.Context, stdout io.Writer, limit uint32) error
+	runSetOnline     func(ctx context.Context, online bool, stdout io.Writer) error
+	serviceInstalled func(level service.Level) (bool, error)
 
 	runConfigGet        func(ctx context.Context, key string, stdout io.Writer) error
 	runConfigSet        func(ctx context.Context, key, value string, stdout io.Writer) error
