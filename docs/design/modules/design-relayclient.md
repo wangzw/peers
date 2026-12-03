@@ -36,7 +36,7 @@ Called by `broker`, which constructs and wires it, and through narrow interfaces
 func New(opts Options) (*Client, error)
 
 type Options struct {
-    Identity   Identity             // *pairing.Pairing satisfies it
+    Identity   Identity             // broker adapts *pairing.Pairing to it
     Settings   Settings             // config's relay entries and link timings
     OnAccepted func(conn net.Conn)  // receives each joined accept leg; broker wires link.AcceptRelayed
     RootCAs    *x509.CertPool       // nil: the system roots
