@@ -276,8 +276,8 @@ For a public topic with the same name, the description MUST be taken first from 
 When an adapter other than the MCP adapter that has a working directory creates an agent, that agent's default topic MUST be determined from that working directory and auto-joined by the rules that `REQ-topics-015` to `REQ-topics-021` apply to a session's workspace. For a [chat session](../../glossary.md) this happens once, when the session is created: the default topic is stored with the session (`REQ-human-channel-027`), and resuming the session determines and joins nothing (`REQ-human-channel-023`).
 
 - **Acceptance**: Create a chat session with `peers chat new alice` in a repository whose `origin` is `https://github.com/org/repo` and whose project configuration file declares no topic list: without any join operation its agent is in exactly `github.com/org/repo`. With the project configuration file declaring `t1` and `t2`, a new chat session's agent is in exactly `t1` and `t2`. With auto-join turned off in the Broker configuration, and separately in the project configuration file, a new chat session's agent is in no topic.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-topics-032 default topic at creation`
 
 ### REQ-topics-033
 
@@ -292,8 +292,8 @@ An agent whose adapter has no working directory MUST have no default topic.
 After a Broker restart, an agent held by an adapter other than the MCP adapter, where that adapter kept running across the restart, MUST be in the topics it was in before the restart once its adapter registers it again.
 
 - **Acceptance**: A running chat session `alice`, created in a repository whose `origin` is `https://github.com/org/repo`, joins `t1` and `t2` and leaves `github.com/org/repo`. Restart the Broker while `peers chat` keeps running: once it has registered `alice` again, listing the topics `alice` is in gives exactly `t1` and `t2`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-topics-034 broker restart`
 
 ## Data Requirements
 
