@@ -157,3 +157,70 @@ func composeSourcePath(name string) (string, error) {
 	}
 	return filepath.Join(root, "test", "e2e", "compose", name), nil
 }
+
+var (
+	releaseImageMu     sync.Mutex
+	releaseImageByTag  = map[string]string{}
+	releaseImageErrTag = map[string]error{}
+)
+
+// ReleaseImage builds the container image of the peers release at tag once per
+// test process and tag. The image runs the working tree's e2e-node with that
+// release's peers binary, so a node on it starts the release's own command tree.
+// The checkout must hold the tag.
+func ReleaseImage(tb testing.TB, tag string) string {
+	tb.Helper()
+
+	releaseImageMu.Lock()
+	defer releaseImageMu.Unlock()
+	if err, ok := releaseImageErrTag[tag]; ok {
+		tb.Fatalf("harness: %v", err)
+	}
+	if image, ok := releaseImageByTag[tag]; ok {
+		return image
+	}
+	peersBinary := releaseBinary(tb, tag)
+	e2eNode := BuildPackage(tb, "./test/e2e/cmd/e2e-node", "linux", runtime.GOARCH)
+	image, err := buildImage(peersBinary, e2eNode)
+	if err != nil {
+		releaseImageErrTag[tag] = err
+		tb.Fatalf("harness: %v", err)
+	}
+	releaseImageByTag[tag] = image
+	return image
+}
+
+// releaseBinary builds cmd/peers from tag with the peers_testenv tag, the same
+// way the real-release update test does.
+func releaseBinary(tb testing.TB, tag string) string {
+	tb.Helper()
+
+	root := ModuleRoot(tb)
+	work := tb.TempDir()
+	archivePath := filepath.Join(work, "source.tar")
+	if out, err := exec.Command("git", "-C", root, "archive", "--format=tar", "-o", archivePath, tag).CombinedOutput(); err != nil {
+		tb.Fatalf("git archive %s: %v; the end-to-end checkout needs the tag\n%s",
+			tag, err, strings.TrimSpace(string(out)))
+	}
+	src := filepath.Join(work, "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		tb.Fatalf("creating %s: %v", src, err)
+	}
+	if out, err := exec.Command("tar", "-x", "-f", archivePath, "-C", src).CombinedOutput(); err != nil {
+		tb.Fatalf("extracting %s: %v\n%s", archivePath, err, strings.TrimSpace(string(out)))
+	}
+	binary := filepath.Join(work, "peers-"+tag)
+	version := strings.TrimPrefix(tag, "v")
+	build := exec.Command("go", "build", "-trimpath", "-ldflags", "-X main.version="+version,
+		"-tags", "peers_testenv", "-o", binary, "./cmd/peers")
+	build.Dir = src
+	build.Env = append(os.Environ(),
+		"CGO_ENABLED=0",
+		"GOOS=linux",
+		"GOARCH="+runtime.GOARCH,
+	)
+	if out, err := build.CombinedOutput(); err != nil {
+		tb.Fatalf("building %s from tag %s: %v\n%s", tag, tag, err, strings.TrimSpace(string(out)))
+	}
+	return binary
+}

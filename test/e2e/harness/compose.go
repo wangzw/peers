@@ -68,6 +68,20 @@ type Topology struct {
 	envFunc func(t *testing.T) map[string]string
 	// init runs once every node agent answers, before Up returns.
 	init func(t *testing.T, c *Cluster)
+	// hostImages runs the named host on another image instead of the build
+	// under test.
+	hostImages map[string]string
+}
+
+// WithHostImage runs host on image instead of the build under test.
+func (t Topology) WithHostImage(host, image string) Topology {
+	images := make(map[string]string, len(t.hostImages)+1)
+	for name, img := range t.hostImages {
+		images[name] = img
+	}
+	images[host] = image
+	t.hostImages = images
+	return t
 }
 
 // TopoSingle is one host on one internal network.
@@ -135,11 +149,23 @@ func Up(t *testing.T, topo Topology) *Cluster {
 			t.Fatalf("harness: writing %s: %v", overridePath, err)
 		}
 	}
+	overrideFiles := overrideFileIfAny(overridePath)
+	if len(topo.hostImages) > 0 {
+		images, err := hostImageOverride(topo.hostImages)
+		if err != nil {
+			t.Fatalf("harness: building the image override for %s: %v", topo.file, err)
+		}
+		imagePath := filepath.Join(dir, "images.override.yaml")
+		if err := os.WriteFile(imagePath, images, 0o644); err != nil {
+			t.Fatalf("harness: writing %s: %v", imagePath, err)
+		}
+		overrideFiles = append(overrideFiles, imagePath)
+	}
 
 	c := &Cluster{
 		t:            t,
 		project:      project,
-		composeFiles: append([]string{composePath}, overrideFileIfAny(overridePath)...),
+		composeFiles: append([]string{composePath}, overrideFiles...),
 		image:        image,
 		ctlDirs:      map[string]string{},
 		order:        append([]string(nil), topo.nodes...),
@@ -553,4 +579,19 @@ func randomHex6() string {
 		return hex.EncodeToString(b[:])
 	}
 	return fmt.Sprintf("%06x", projectNameSeq.Add(1)&0xffffff)
+}
+
+// hostImageOverride renders a compose override that runs each named service on
+// its image instead of the build under test.
+func hostImageOverride(images map[string]string) ([]byte, error) {
+	type service struct {
+		Image string `yaml:"image"`
+	}
+	doc := struct {
+		Services map[string]service `yaml:"services"`
+	}{Services: make(map[string]service, len(images))}
+	for host, image := range images {
+		doc.Services[host] = service{Image: image}
+	}
+	return yaml.Marshal(doc)
 }

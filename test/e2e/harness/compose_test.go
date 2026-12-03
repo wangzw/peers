@@ -141,3 +141,33 @@ func TestProjectNameTruncatesLongNames(t *testing.T) {
 		t.Fatalf("projectName = %q, want a match for %s", name, pattern)
 	}
 }
+
+// TestWithHostImage checks that WithHostImage names one service's image without
+// changing the topology it was derived from, and that the override names that
+// service only.
+func TestWithHostImage(t *testing.T) {
+	base := TopoSingle
+	tagged := base.WithHostImage("hostA", "peers-e2e:legacy")
+	if tagged.hostImages["hostA"] != "peers-e2e:legacy" {
+		t.Fatalf("hostImages = %v, want hostA on the legacy image", tagged.hostImages)
+	}
+	if len(base.hostImages) != 0 {
+		t.Fatalf("WithHostImage changed the original topology: %v", base.hostImages)
+	}
+
+	data, err := hostImageOverride(tagged.hostImages)
+	if err != nil {
+		t.Fatalf("hostImageOverride: %v", err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decoding the override: %v", err)
+	}
+	if len(doc.Services) != 1 || doc.Services["hostA"].Image != "peers-e2e:legacy" {
+		t.Fatalf("override services = %+v, want hostA on peers-e2e:legacy", doc.Services)
+	}
+}
