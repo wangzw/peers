@@ -113,8 +113,8 @@ The command-line client MUST reach other Brokers only through the local interfac
 `peers chat list` MUST list the chat sessions of the account running it, giving each session's name and identifier.
 
 - **Acceptance**: Under account U, create the chat sessions `alice` and `bob` and end both programs. `peers chat list`, run by U while neither session runs and again while `alice` runs, lists both, each with its name and its identifier. Another account V on the same host creates the chat session `carol`: the list V runs shows `carol` and neither `alice` nor `bob`, and the list U runs does not show `carol`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/chat_accounts_test.go` `TestREQHumanChannel014_ListsSessionsOfTheAccount`
 
 ### REQ-human-channel-015
 
@@ -177,8 +177,8 @@ Resuming a chat session MUST show the record of the messages it sent and receive
 A chat session, including its message record, MUST be readable only by the account that created it.
 
 - **Acceptance**: Under account U, the chat session `alice` sends messages to an agent on a peer and receives messages from it, each with a distinct text. Under another account V on the same host that is not root, a search of every file V can read on the host finds none of those texts.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/chat_accounts_test.go` `TestREQHumanChannel022_RecordReadableOnlyByTheOwner`
 
 ### REQ-human-channel-023
 
@@ -225,8 +225,8 @@ In a chat session created where there is no default topic, joining or leaving a 
 Resuming, renaming and deleting a chat session MUST act only on the chat sessions of the account running the command.
 
 - **Acceptance**: Account U has the chat session `alice`. Account V on the same host resumes, renames and deletes by the name `alice` and by U's identifier for it: none of these runs U's `alice`, U's `alice` keeps its name and identifier, and U still resumes it and is shown its message record.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/chat_accounts_test.go` `TestREQHumanChannel029_TouchesOnlyOwnSessions`
 
 ### REQ-human-channel-030
 
@@ -241,8 +241,8 @@ Creating a chat session under, or renaming one to, a name that another chat sess
 Chat sessions of different accounts on one host MUST be able to have the same name; their agents are told apart by [name ownership](../../glossary.md) (`REQ-agent-messaging-075`).
 
 - **Acceptance**: On a host whose Broker is a system Broker, account U and then account V each create a chat session named `alice` and, in the running program, join `t1`: both succeed. An agent in `t1` lists two agents named `alice`, and the display address of V's chat session carries the 12-character disambiguator.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/chat_accounts_test.go` `TestREQHumanChannel031_SameNameAcrossAccounts`
 
 ### REQ-human-channel-032
 
