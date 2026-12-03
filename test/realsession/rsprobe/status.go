@@ -16,7 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 )
 
-// statusTimeout bounds the Hello and Status calls; it only decides how long a
+// statusTimeout bounds the status command's calls; it only decides how long a
 // Broker that never answers takes to fail.
 const statusTimeout = eventTimeout
 
@@ -40,7 +40,7 @@ func runStatus(args []string, stdout io.Writer) error {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 
-	resp, err := fetchStatus(*socket)
+	resp, brokers, err := fetchStatus(*socket, !*asJSON)
 	if err != nil {
 		return err
 	}
@@ -52,17 +52,19 @@ func runStatus(args []string, stdout io.Writer) error {
 		_, err = fmt.Fprintf(stdout, "%s\n", raw)
 		return err
 	}
-	return writeStatus(stdout, resp)
+	return writeStatus(stdout, resp, brokers)
 }
 
 func defaultSocketPath() string {
 	return fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
 }
 
-func fetchStatus(path string) (*localpb.StatusResponse, error) {
+// fetchStatus returns the Broker's status and, when withBrokers is true, its
+// broker list, both on one connection.
+func fetchStatus(path string, withBrokers bool) (*localpb.StatusResponse, []*localpb.BrokerInfo, error) {
 	conn, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		return nil, fmt.Errorf("broker not reachable at %s: %v", path, err)
+		return nil, nil, fmt.Errorf("broker not reachable at %s: %v", path, err)
 	}
 	defer func() { _ = conn.Close() }()
 	client := localpb.NewLocalClient(conn)
@@ -72,20 +74,27 @@ func fetchStatus(path string) (*localpb.StatusResponse, error) {
 
 	hello, err := client.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion})
 	if err != nil {
-		return nil, fmt.Errorf("broker not reachable at %s: %v", path, err)
+		return nil, nil, fmt.Errorf("broker not reachable at %s: %v", path, err)
 	}
 	if v := hello.GetProtocolVersion(); v != localpb.ProtocolVersion {
-		return nil, fmt.Errorf("broker at %s speaks protocol version %d, want %d", path, v, localpb.ProtocolVersion)
+		return nil, nil, fmt.Errorf("broker at %s speaks protocol version %d, want %d", path, v, localpb.ProtocolVersion)
 	}
 
 	resp, err := client.Status(ctx, &localpb.StatusRequest{})
 	if err != nil {
-		return nil, fmt.Errorf("status: %v", err)
+		return nil, nil, fmt.Errorf("status: %v", err)
 	}
-	return resp, nil
+	if !withBrokers {
+		return resp, nil, nil
+	}
+	list, err := client.ListBrokers(ctx, &localpb.ListBrokersRequest{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("list brokers: %v", err)
+	}
+	return resp, list.GetBrokers(), nil
 }
 
-func writeStatus(w io.Writer, resp *localpb.StatusResponse) error {
+func writeStatus(w io.Writer, resp *localpb.StatusResponse, brokers []*localpb.BrokerInfo) error {
 	ids := make([]string, 0, len(resp.GetAgents()))
 	for _, agent := range resp.GetAgents() {
 		ids = append(ids, agent.GetAgentId())
@@ -101,7 +110,10 @@ func writeStatus(w io.Writer, resp *localpb.StatusResponse) error {
 			return err
 		}
 	}
-	for _, peer := range resp.GetPeers() {
+	for _, peer := range brokers {
+		if !peer.GetIsPeer() {
+			continue
+		}
 		if _, err := fmt.Fprintf(w, "peer %s %s\n", peer.GetAlias(), brokerStatusLabel(peer.GetStatus())); err != nil {
 			return err
 		}
