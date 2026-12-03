@@ -444,7 +444,7 @@ func TestSystemStopDoesNotLogHelperExitAsError(t *testing.T) {
 func TestAssemblersForPrependsSystem(t *testing.T) {
 	x := &configWiring{}
 
-	got := assemblersFor(RunOptions{System: true, Assemblers: []Assembler{x}})
+	got := assemblersFor(RunOptions{Assemblers: []Assembler{x}}, true)
 	if len(got) != 2 {
 		t.Fatalf("assemblersFor returned %d assemblers, want 2", len(got))
 	}
@@ -455,12 +455,12 @@ func TestAssemblersForPrependsSystem(t *testing.T) {
 		t.Error("the caller's assembler is not second")
 	}
 
-	got = assemblersFor(RunOptions{System: false, Assemblers: []Assembler{x}})
+	got = assemblersFor(RunOptions{Assemblers: []Assembler{x}}, false)
 	if len(got) != 1 || got[0] != Assembler(x) {
 		t.Fatalf("user-mode assemblersFor = %v, want only the caller's assembler", got)
 	}
 
-	got = assemblersFor(RunOptions{System: true, Assemblers: []Assembler{}})
+	got = assemblersFor(RunOptions{Assemblers: []Assembler{}}, true)
 	if len(got) != 1 {
 		t.Fatalf("system-mode empty assemblers = %d, want 1", len(got))
 	}

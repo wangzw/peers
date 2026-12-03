@@ -214,7 +214,7 @@ func newSystemDeps(ctx context.Context, exe string, logger *slog.Logger) (Sessio
 	return systemRouter{pool: pool}, systemChecker{c: ac}, pool.Close
 }
 
-// systemAssembler runs first when RunOptions.System is true, so asm.Access is
+// systemAssembler runs first when the run is in system mode, so asm.Access is
 // filled before configWiring reads it.
 type systemAssembler struct {
 	executable func() (string, error)                                                             // nil: os.Executable
@@ -270,14 +270,14 @@ func (c *systemComponent) Stop() {
 }
 
 // assemblersFor returns opts.Assemblers (DefaultAssemblers when nil) with a
-// system assembler prepended when opts.System is true, and does not modify
+// system assembler prepended when system is true, and does not modify
 // opts.Assemblers.
-func assemblersFor(opts RunOptions) []Assembler {
+func assemblersFor(opts RunOptions, system bool) []Assembler {
 	list := opts.Assemblers
 	if list == nil {
 		list = DefaultAssemblers()
 	}
-	if opts.System {
+	if system {
 		return append([]Assembler{systemAssembler{}}, list...)
 	}
 	return list

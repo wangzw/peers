@@ -162,7 +162,8 @@ type Deps struct {
 	ReadPeerCred         func(net.Conn) (Caller, error) // nil: ReadPeerCred
 	ServerOptions        []grpc.ServerOption            // appended to the gRPC server options (e.g. the access interceptor)
 	LocalProtocolVersion uint32                         // 0: localpb.ProtocolVersion; Run copies RunOptions.LocalProtocolVersion here
-	// System is true for the system Broker.
+	// System is true for the system Broker; Run derives it from the effective
+	// user id.
 	System bool
 
 	// Version is the version this process reports, without a leading v. It is

@@ -45,24 +45,28 @@ func currentGroup(t *testing.T) *user.Group {
 	return g
 }
 
-// TestRunSystemNonRootStillNotRoot checks that a system run as a non-root
-// account exits before loading the configuration.
-func TestRunSystemNonRootStillNotRoot(t *testing.T) {
+// TestRunNonRootTakesUserForm checks that a run with a non-zero euid takes the
+// user form and reports no startup failure.
+func TestRunNonRootTakesUserForm(t *testing.T) {
 	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 1000 }
 	})
 	rt.start()
 
-	err := rt.waitErr()
-	if !errors.Is(err, ErrNotRoot) {
-		t.Fatalf("Run error = %v, want ErrNotRoot", err)
+	if got := rt.readyLine(); got != "ok\n" {
+		t.Fatalf("readiness line = %q, want ok", got)
 	}
-	if calls := rt.cfg.LoadCalls(); len(calls) != 0 {
-		t.Fatalf("Load called %d times before the root check, want 0", len(calls))
+	calls := rt.cfg.LoadCalls()
+	if len(calls) != 1 {
+		t.Fatalf("Load called %d times, want 1", len(calls))
 	}
-	if _, err := os.Stat(rt.socketPath()); !os.IsNotExist(err) {
-		t.Errorf("broker.sock exists, want no socket (stat error %v)", err)
+	if calls[0].Mode != config.ModeUser {
+		t.Errorf("Load mode = %v, want config.ModeUser", calls[0].Mode)
+	}
+
+	rt.cancel()
+	if err := rt.waitErr(); err != nil {
+		t.Fatalf("Run returned %v after cancellation, want nil", err)
 	}
 }
 
@@ -70,7 +74,6 @@ func TestRunSystemNonRootStillNotRoot(t *testing.T) {
 // configuration in system mode.
 func TestRunSystemLoadsSystemMode(t *testing.T) {
 	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 		rt.opts.Assemblers = []Assembler{&configWiring{}}
 		rt.cfg.setValue("broker.local_socket_group", config.Value{Kind: config.KindString})
@@ -99,7 +102,6 @@ func TestRunSystemLoadsSystemMode(t *testing.T) {
 // start without the config assembler.
 func TestRunSystemWithoutConfigWiringFails(t *testing.T) {
 	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 		rt.cfg.setValue("broker.local_socket_group", config.Value{Kind: config.KindString})
 		rt.cfg.setValue("broker.local_socket_mode", config.Value{Kind: config.KindString, String: "0600"})
@@ -129,7 +131,6 @@ func TestRunSystemWithoutAccessFails(t *testing.T) {
 		return nil, nil
 	}}
 	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 		rt.opts.Assemblers = []Assembler{&configWiring{}, clearAccess}
 		rt.cfg.setValue("broker.local_socket_group", config.Value{Kind: config.KindString})
@@ -157,7 +158,6 @@ func TestRunSystemRejectsReplacedAccess(t *testing.T) {
 		return nil, nil
 	}}
 	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 		rt.opts.Assemblers = []Assembler{&configWiring{}, replaceAccess}
 		rt.cfg.setValue("broker.local_socket_group", config.Value{Kind: config.KindString})
@@ -182,7 +182,6 @@ func TestRunSystemRejectsReplacedAccess(t *testing.T) {
 func TestRunSystemAppliesSocketPerms(t *testing.T) {
 	group := currentGroup(t)
 	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 		rt.opts.Assemblers = []Assembler{&configWiring{}}
 		rt.cfg.setValue("broker.local_socket_group", config.Value{Kind: config.KindString, String: group.Name})
@@ -218,7 +217,6 @@ func TestRunSystemAppliesSocketPerms(t *testing.T) {
 func TestRunSystemUnknownGroupFails(t *testing.T) {
 	name := "peers-no-such-group-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 		rt.opts.Assemblers = []Assembler{&configWiring{}}
 		rt.cfg.setValue("broker.local_socket_group", config.Value{Kind: config.KindString, String: name})

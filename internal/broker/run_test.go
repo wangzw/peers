@@ -217,6 +217,11 @@ func newRunTestAt(t *testing.T, dir string, mutate ...func(*runTest)) *runTest {
 			Config:    cfg,
 			Topics:    topics,
 			InSession: func() bool { return false },
+			// A non-root euid keeps every run test on the user form unless a
+			// test injects 0 for the system form. The local interface admits
+			// only the same account, so the test client presents that uid.
+			Geteuid:      func() int { return 1000 },
+			ReadPeerCred: func(net.Conn) (Caller, error) { return Caller{UID: 1000}, nil },
 		},
 		checkTick:  rt.ticks,
 		afterCheck: func() { rt.checks <- struct{}{} },

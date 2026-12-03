@@ -25,8 +25,6 @@ import (
 // pick an exit code with errors.Is and the readiness pipe gets the full text on
 // one line.
 var (
-	// ErrNotRoot is returned by Run when --system is used without root.
-	ErrNotRoot           = errors.New("the system Broker must run as root")
 	ErrInSession         = errors.New("the Broker must not run inside the process tree of a Claude Code session")
 	ErrRuntimeDir        = errors.New("the runtime directory is not usable")
 	ErrInvalidConfig     = errors.New("the configuration is invalid")
@@ -84,8 +82,6 @@ func (r *runtimeTimestampRefresher) refreshPath(path, failedEvent, recoveredEven
 // RunOptions is the process entry point's input to Run. The exported fields
 // mirror the command line.
 type RunOptions struct {
-	// System runs the system form.
-	System bool
 	// Listen is the --listen address; empty means use broker.listen.
 	Listen string
 	// AllowDegraded permits a degraded run on a recoverable startup failure.
@@ -145,6 +141,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// The logger is created here rather than inside New because the assemblers
 	// log through deps.Logger and run before New.
 	deps := opts.Deps
+	// The form follows the account the process runs as: root is the system
+	// Broker, any other account is that account's user Broker.
+	system := effectiveGeteuid(deps)() == 0
 
 	level := new(slog.LevelVar)
 	level.Set(slog.LevelInfo)
@@ -167,7 +166,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 	deps.LocalProtocolVersion = opts.LocalProtocolVersion
 	deps.Version = opts.Version
-	deps.System = opts.System
+	deps.System = system
 	// RequestShutdown cancels runCtx so an ApplyUpdate success takes the same
 	// shutdown path as a signal and Run returns nil.
 	runCtx, stopRun := context.WithCancel(ctx)
@@ -179,16 +178,6 @@ func Run(ctx context.Context, opts RunOptions) error {
 	writeFailure := func(err error) {
 		deps.Logger.Error(EvStartupFailed, "error", err.Error())
 		writeReadyLine(opts.Ready, err.Error())
-	}
-
-	// The root check must precede the account lock and the configuration load,
-	// so neither runs for a non-root --system run.
-	if opts.System {
-		if euid := effectiveGeteuid(baseDeps)(); euid != 0 {
-			err := fmt.Errorf("%w: --system requires root (euid %d)", ErrNotRoot, euid)
-			writeFailure(err)
-			return err
-		}
 	}
 
 	if baseDeps.InSession() {
@@ -225,7 +214,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// the caller owns.
 	startOnce := func(reuseSock *LocalSocket, fallback config.PathSet, fallbackGroup, fallbackMode string) (*liveBroker, *startupFailure) {
 		d := baseDeps
-		asm := &Assembly{System: opts.System}
+		asm := &Assembly{System: system}
 		var (
 			started    []Component
 			assembled  []Component
@@ -260,15 +249,15 @@ func Run(ctx context.Context, opts RunOptions) error {
 		group, mode := fallbackGroup, fallbackMode
 		failWith := func(step string, err error) *startupFailure {
 			cleanup()
-			return &startupFailure{step: step, err: err, system: opts.System, paths: paths, socketGroup: group, socketMode: mode}
+			return &startupFailure{step: step, err: err, system: system, paths: paths, socketGroup: group, socketMode: mode}
 		}
 
 		cfgMode := config.ModeUser
-		if opts.System {
+		if system {
 			cfgMode = config.ModeSystem
 		}
 		if err := cfg.Load(cfgMode, opts.Listen); err != nil {
-			sf := &startupFailure{step: "config", err: err, system: opts.System, paths: fallback, socketGroup: fallbackGroup, socketMode: fallbackMode}
+			sf := &startupFailure{step: "config", err: err, system: system, paths: fallback, socketGroup: fallbackGroup, socketMode: fallbackMode}
 			if de, ok := err.(*config.DataUnavailableError); ok {
 				sf.paths, sf.socketGroup, sf.socketMode = de.Paths, de.LocalSocketGroup, de.LocalSocketMode
 			}
@@ -297,7 +286,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 				"path", paths.RuntimeDir,
 			)
 		}
-		if opts.System {
+		if system {
 			if v, err := cfg.Get("broker.local_socket_group"); err == nil {
 				group = v.String
 			}
@@ -329,7 +318,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 		sockPath := filepath.Join(paths.RuntimeDir, "broker.sock")
 		var applySocketPerms func() error
-		if opts.System {
+		if system {
 			applySocketPerms = func() error {
 				return applySocketPermsFor(cfg, sockPath, paths.RuntimeDir)
 			}
@@ -342,7 +331,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			watchSocketPerms(cfg, applySocketPerms, d.Logger)
 		}
 
-		assemblers := assemblersFor(opts)
+		assemblers := assemblersFor(opts, system)
 		asm.LinkProtocolVersion = opts.LinkProtocolVersion
 		for _, a := range assemblers {
 			comps, err := a.Assemble(ctx, cfg, &d, asm)
@@ -354,7 +343,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 		// System mode fails closed: without the system assembler's checker every
 		// local call would be unguarded.
-		if opts.System {
+		if system {
 			var wiringErr error
 			switch {
 			case !asm.configAssembled:
@@ -415,7 +404,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 						return nil, failWith("listen", wrapped)
 					}
 					listenState = degradedStateFor(&startupFailure{
-						step: "listen", err: wrapped, cause: err, addr: v.String, system: opts.System,
+						step: "listen", err: wrapped, cause: err, addr: v.String, system: system,
 						paths: paths, socketGroup: group, socketMode: mode,
 					})
 					d.Logger.Error(EvStartupFailed, "error", wrapped.Error())
@@ -439,7 +428,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			}
 			sock = s
 		}
-		if opts.System && applySocketPerms != nil {
+		if system && applySocketPerms != nil {
 			if err := applySocketPerms(); err != nil {
 				if reuseSock == nil {
 					_ = sock.Close(true)
@@ -567,7 +556,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 				func(addr, bound string, err error) {
 					logListenRebindFailure(deps.Logger, addr, err)
 					state := degradedStateFor(&startupFailure{
-						step: "listen", addr: addr, cause: err, system: opts.System,
+						step: "listen", addr: addr, cause: err, system: system,
 						err:   fmt.Errorf("%w: %s: %w", ErrListenUnavailable, addr, err),
 						paths: paths,
 					})
@@ -654,7 +643,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 					if err != nil {
 						deps.Logger.Warn(EvLocalSocketRebindFailed, "error", err)
 					} else {
-						if opts.System {
+						if system {
 							if err := applySocketPermsFor(liveCfg, sockPath, paths.RuntimeDir); err != nil {
 								deps.Logger.Error(evLocalSocketPermsFailed, "error", err.Error())
 							}
@@ -710,7 +699,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		geteuid := effectiveGeteuid(baseDeps)
 		readPeerCred := baseDeps.ReadPeerCred
 		allow := func(c Caller) bool { return c.UID == uint32(geteuid()) }
-		if opts.System {
+		if system {
 			allow = func(Caller) bool { return true }
 		}
 		return startDegradedService(
@@ -754,7 +743,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			return fmt.Errorf("%w: no runtime directory is known", ErrRuntimeDir)
 		}
 		if diagSock != nil {
-			if opts.System {
+			if system {
 				if err := applyLocalSocketPerms(diagSockPath, diagPaths.RuntimeDir, diagGroup, diagMode); err != nil {
 					deps.Logger.Error(evLocalSocketPermsFailed, "error", err.Error())
 				}
@@ -765,7 +754,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrRuntimeDir, err)
 		}
-		if opts.System {
+		if system {
 			if err := applyLocalSocketPerms(sockPath, diagPaths.RuntimeDir, diagGroup, diagMode); err != nil {
 				_ = s.Close(true)
 				return fmt.Errorf("%w: %v", ErrInvalidConfig, err)
@@ -794,7 +783,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			deps.Logger.Warn(EvLocalSocketRebindFailed, "error", err)
 			return
 		}
-		if opts.System {
+		if system {
 			if err := applyLocalSocketPerms(sockPath, diagPaths.RuntimeDir, diagGroup, diagMode); err != nil {
 				deps.Logger.Error(evLocalSocketPermsFailed, "error", err.Error())
 			}

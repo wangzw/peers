@@ -445,7 +445,6 @@ func TestRunUnknownSocketGroupStaysFatalWithAllowDegraded(t *testing.T) {
 	name := "peers-no-such-group-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	rt := newRunTest(t, func(rt *runTest) {
 		rt.opts.AllowDegraded = true
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 		rt.cfg.setValue("broker.local_socket_group", config.Value{Kind: config.KindString, String: name})
 		rt.cfg.setValue("broker.local_socket_mode", config.Value{Kind: config.KindString, String: "0660"})
@@ -839,7 +838,6 @@ func TestRunDiagnosticsRebindsSocketRemovedAfterListen(t *testing.T) {
 func TestRunDiagnosticsReappliesSocketPermissions(t *testing.T) {
 	rt := newRunTest(t, func(rt *runTest) {
 		rt.opts.AllowDegraded = true
-		rt.opts.System = true
 		rt.opts.Deps.Geteuid = func() int { return 0 }
 	})
 	rt.cfg.setLoadErr(diagnosticsLoadErr(rt))

@@ -790,7 +790,7 @@ How a message reaches an agent not on the local host is a second extension point
 
 | Capability | Status | Code |
 |---|---|---|
-| Deployment form from the account, with no level parameter | Partially implemented | `internal/broker/run.go` (`Run`) |
+| Deployment form from the account, with no level parameter | Implemented | `internal/broker/run.go` (`Run`) |
 | Account lock and listen address binding | Implemented | `internal/broker/lock.go` (`AcquireAccountLock`), `internal/broker/localsock.go` (`BindLocalSocket`), `internal/broker/run.go` (`Run`) |
 | Starting inside a session's process tree | Not implemented | — |
 | Local interface and version handshake | Implemented | `internal/broker/broker.go` (`New`), `internal/broker/hello.go` (`Hello`, `answerHello`), `internal/broker/version_reject.go` |
