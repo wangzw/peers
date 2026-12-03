@@ -81,7 +81,7 @@ No failure on this list changes anything, with one exception: a `delete` whose r
 
 ### Interactive Interface
 
-The interactive interface puts the terminal in raw mode and reads input with the line editor of Go's `golang.org/x/term` package, which keeps a prompt and the line being typed at the bottom and redraws them whenever output is written above them. The prompt shows the current recipient, if one is set. Each entered line is one of:
+The interactive interface puts the terminal in raw mode and edits the line itself; it uses Go's `golang.org/x/term` package only to set raw mode and restore it. It keeps a prompt and the line being typed at the bottom and redraws them whenever the line changes or output is written above them. The prompt shows the current recipient, if one is set. The Left and Right arrows, Home and End (in their CSI, SS3 and `~` forms), Backspace, Delete, Ctrl-A (the start of the line), Ctrl-E (the end of the line) and Ctrl-U (clear the line) edit the line, and any other escape sequence is ignored. A line holding newlines from a paste is shown over several screen lines. A line entered with Enter stays on the screen with its prompt, and the next prompt is drawn on the row below it. Each entered line is one of:
 
 | Input | Effect |
 |---|---|
@@ -104,7 +104,7 @@ Output lines:
 - A send: `Sent to <address>`, or the error text beginning with `Not sent` or `Delivery unknown`.
 - A join or leave: `Topics: <topic>, <topic>, ...` after the change.
 - A listing of agents: the caller's own address first, then one line per agent with its address, status and shared topics.
-- A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`, where `<reason>` is the last connection text of `localclient`, the Broker's refusal message, or, for a Broker running with diagnostics only, the detail of its `not_registered` event or `the Broker runs with diagnostics only` when it carries none. The first state of a run carries no reason yet and is not shown.
+- A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`, where `<reason>` is the last connection text of `localclient`, the Broker's refusal message, or, for a Broker running with diagnostics only, the detail of its `not_registered` event or `the Broker runs with diagnostics only` when it carries none. The first state of a run carries no reason yet and is not shown. After a refusal, the reopen's generic connecting state is not shown again; the refusal line stands until the reopen reaches another state or the registration succeeds.
 - On resumption, before anything else: every record line in order, each as `[YYYY-MM-DD HH:MM:SS] <peer>: <text>` for a received message and `[YYYY-MM-DD HH:MM:SS] to <peer>: <text> (<result>)` for a send, then `-- resumed chat session <name> (<id>) --`.
 
 `/to` and `/msg` accept the sender field as shown.
@@ -144,7 +144,7 @@ Output records, each an object with `type`:
 
 ## Dependencies
 
-`chat` depends on [adapter](design-adapter.md) for the registration lifecycle, delivery dispatch with one report per delivery, the topic memory restored after each registration, the membership hook and the default topic of a directory; on [localclient](design-localclient.md) for selecting the Broker that serves the account, dialing it with the process-credentials check, `Hello` and reconnecting the same socket; on [envelope](design-envelope.md) for the name compliance check; on the local interface's proto package `internal/broker/localpb` for `Send`, `ListAgents` and `ListTopics`; and on [config](design-config.md) for the account's home directory and the chat directory path. It references neither `broker` nor `mcpserver` nor `inbox`, which keeps the module dependency graph's direction: `cmd/peers` wires the command tree and handles signals, and nothing in the system depends on `chat`. Outside the project it uses Go's `golang.org/x/term` package, already a dependency of `cmd/peers`, for raw mode and the line editor, and the operating system's `flock` for the locks.
+`chat` depends on [adapter](design-adapter.md) for the registration lifecycle, delivery dispatch with one report per delivery, the topic memory restored after each registration, the membership hook and the default topic of a directory; on [localclient](design-localclient.md) for selecting the Broker that serves the account, dialing it with the process-credentials check, `Hello` and reconnecting the same socket; on [envelope](design-envelope.md) for the name compliance check; on the local interface's proto package `internal/broker/localpb` for `Send`, `ListAgents` and `ListTopics`; and on [config](design-config.md) for the account's home directory and the chat directory path. It references neither `broker` nor `mcpserver` nor `inbox`, which keeps the module dependency graph's direction: `cmd/peers` wires the command tree and handles signals, and nothing in the system depends on `chat`. Outside the project it uses Go's `golang.org/x/term` package, already a dependency of `cmd/peers`, for raw mode, restoring the terminal and recognising a terminal, `golang.org/x/text/width` for a rune's width on the terminal, and the operating system's `flock` for the locks.
 
 ## UML Diagrams
 
@@ -408,5 +408,5 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Running a session as one agent through the adapter runtime | Implemented | `internal/chat/runner.go` (`session.start`, `session.State`, `session.Deliver`, `session.onComplete`, `session.onMembership`, `session.reopen`) and `internal/chat/operations.go` (`session.runOperation`) |
 | Default topic at creation, membership storage and restoration | Not implemented | — |
 | Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
-| Interactive interface | Not implemented | — |
+| Interactive interface | Implemented | `internal/chat/interactive.go` (`interactive`, `editor`), `internal/chat/escape.go` (`escapeText`) |
 | Line mode | Not implemented | — |

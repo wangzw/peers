@@ -1,0 +1,1369 @@
+package chat
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/term"
+)
+
+// safeBuffer is a bytes.Buffer that the line editor's escaped read goroutine
+// and the test goroutine can use together.
+type safeBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *safeBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *safeBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// outputLines returns the lines a buffer holds, with the line editor's CRLF
+// endings normalised.
+func outputLines(buf *safeBuffer) []string {
+	text := strings.ReplaceAll(buf.String(), "\r\n", "\n")
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
+
+// installRawSeam replaces the raw-mode seam for one test with no-ops.
+func installRawSeam(t *testing.T) {
+	t.Helper()
+	oldMake, oldRestore := terminalMakeRaw, terminalRestore
+	terminalMakeRaw = func(io.Reader) (*term.State, error) { return &term.State{}, nil }
+	terminalRestore = func(io.Reader, *term.State) error { return nil }
+	t.Cleanup(func() {
+		terminalMakeRaw = oldMake
+		terminalRestore = oldRestore
+	})
+}
+
+// fakeInteractiveRunner records the operations the interactive front end asks
+// the runner to perform.
+type fakeInteractiveRunner struct {
+	ops []operation
+}
+
+func (f *fakeInteractiveRunner) do(_ context.Context, op operation) {
+	f.ops = append(f.ops, op)
+}
+
+func (f *fakeInteractiveRunner) output(fn func() error) error { return fn() }
+
+// runInteractive runs the interactive interface over a pipe with input and
+// returns the operations it asked the runner to perform and what it wrote.
+func runInteractive(t *testing.T, input string) (ops []operation, out *safeBuffer, err error) {
+	t.Helper()
+	installRawSeam(t)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	out = &safeBuffer{}
+	i := newInteractive(reader, out)
+	s := &fakeInteractiveRunner{}
+	done := make(chan error, 1)
+	go func() { done <- i.run(context.Background(), s) }()
+	go func() {
+		_, _ = writer.WriteString(input)
+		_ = writer.Close()
+	}()
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		_ = reader.Close()
+		_ = writer.Close()
+		t.Fatal("serve did not return within 5s")
+	}
+	_ = reader.Close()
+	if closeErr := i.close(); err == nil {
+		err = closeErr
+	}
+	ops = s.ops
+	return ops, out, err
+}
+
+func TestInteractiveInputs(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  []operation
+	}{
+		{
+			name:  "text sends to the current recipient",
+			input: "/to worker@hostB\rhello there\r\x04",
+			want:  []operation{{Kind: opSend, To: "worker@hostB", Text: "hello there"}},
+		},
+		{
+			name:  "double slash sends one slash",
+			input: "/to worker@hostB\r//not a command\r\x04",
+			want:  []operation{{Kind: opSend, To: "worker@hostB", Text: "/not a command"}},
+		},
+		{
+			name:  "msg keeps the current recipient",
+			input: "/to worker@hostB\r/msg other@hostB one time\rplain\r\x04",
+			want: []operation{
+				{Kind: opSend, To: "other@hostB", Text: "one time"},
+				{Kind: opSend, To: "worker@hostB", Text: "plain"},
+			},
+		},
+		{
+			name:  "join a topic",
+			input: "/join t1\r\x04",
+			want:  []operation{{Kind: opJoin, Topic: "t1"}},
+		},
+		{
+			name:  "join the default topics",
+			input: "/join\r\x04",
+			want:  []operation{{Kind: opJoin}},
+		},
+		{
+			name:  "join a public topic with a description",
+			input: "/join t2 --public a shared topic\r\x04",
+			want:  []operation{{Kind: opJoin, Topic: "t2", Public: true, Description: "a shared topic"}},
+		},
+		{
+			name:  "join a public topic without a description",
+			input: "/join t2 --public\r\x04",
+			want:  []operation{{Kind: opJoin, Topic: "t2", Public: true}},
+		},
+		{
+			name:  "join the default topics publicly",
+			input: "/join --public\r\x04",
+			want:  []operation{{Kind: opJoin, Public: true}},
+		},
+		{
+			name:  "leave a topic",
+			input: "/leave t1\r\x04",
+			want:  []operation{{Kind: opLeave, Topic: "t1"}},
+		},
+		{
+			name:  "leave the default topics",
+			input: "/leave\r\x04",
+			want:  []operation{{Kind: opLeave}},
+		},
+		{
+			name:  "agents lists without filters",
+			input: "/agents\r\x04",
+			want:  []operation{{Kind: opListAgents}},
+		},
+		{
+			name:  "agents lists with filters",
+			input: "/agents --topic t --broker b --name n\r\x04",
+			want:  []operation{{Kind: opListAgents, FilterTopic: "t", FilterBroker: "b", FilterName: "n"}},
+		},
+		{
+			name:  "topics lists the topics",
+			input: "/topics\r\x04",
+			want:  []operation{{Kind: opListTopics}},
+		},
+		{
+			name:  "an empty line performs nothing",
+			input: "\r\x04",
+			want:  nil,
+		},
+		{
+			name:  "help is local",
+			input: "/help\r\x04",
+			want:  nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ops, _, err := runInteractive(t, tc.input)
+			if err != nil {
+				t.Fatalf("serve returned %v", err)
+			}
+			if !reflect.DeepEqual(ops, tc.want) {
+				t.Fatalf("operations = %#v, want %#v", ops, tc.want)
+			}
+		})
+	}
+}
+
+func TestInteractiveSendWithoutRecipient(t *testing.T) {
+	ops, out, err := runInteractive(t, "hello\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	if len(ops) != 0 {
+		t.Fatalf("operations = %#v, want none", ops)
+	}
+	if !strings.Contains(out.String(), "No recipient set; use /to <address>") {
+		t.Fatalf("output %q does not carry the error line", out.String())
+	}
+}
+
+func TestInteractiveUnknownCommand(t *testing.T) {
+	ops, out, err := runInteractive(t, "/bogus\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	if len(ops) != 0 {
+		t.Fatalf("operations = %#v, want none", ops)
+	}
+	if !strings.Contains(out.String(), "Unknown command: /bogus") {
+		t.Fatalf("output %q does not carry the error line", out.String())
+	}
+}
+
+func TestInteractiveHelp(t *testing.T) {
+	_, out, err := runInteractive(t, "/help\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	for _, input := range []string{"/to <address>", "/msg <address> <text>", "/join", "/leave", "/agents", "/topics", "/quit"} {
+		if !strings.Contains(out.String(), input) {
+			t.Fatalf("help output %q does not list %q", out.String(), input)
+		}
+	}
+}
+
+func TestInteractivePasteIsOneMessage(t *testing.T) {
+	ops, _, err := runInteractive(t, "/to bob\r\x1b[200~one\ntwo\x1b[201~ edited\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{{Kind: opSend, To: "bob", Text: "one\ntwo edited"}}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+}
+
+// TestInteractiveTypedThenPastedIsOneMessage checks that a paste beginning
+// after typed text joins that text instead of splitting into several sends.
+func TestInteractiveTypedThenPastedIsOneMessage(t *testing.T) {
+	ops, _, err := runInteractive(t, "/to bob\rhi \x1b[200~one\ntwo\x1b[201~\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{{Kind: opSend, To: "bob", Text: "hi one\ntwo"}}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+	t.Logf("operations = %#v", ops)
+}
+
+// TestInteractivePasteKeepsTabAndLineBreak checks that a paste reaches a
+// message with its tab and line break intact.
+func TestInteractivePasteKeepsTabAndLineBreak(t *testing.T) {
+	ops, _, err := runInteractive(t, "/to bob\r\x1b[200~a\tb\nc\x1b[201~\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{{Kind: opSend, To: "bob", Text: "a\tb\nc"}}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+}
+
+// TestInteractivePasteKeepsLongText checks that a paste is not truncated at
+// the line editor's typed-line limit.
+func TestInteractivePasteKeepsLongText(t *testing.T) {
+	text := strings.Repeat("x", 5000)
+	ops, _, err := runInteractive(t, "/to bob\r\x1b[200~"+text+"\x1b[201~\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{{Kind: opSend, To: "bob", Text: text}}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want one send of %d characters", ops, len(text))
+	}
+}
+
+// TestInteractivePasteKeepsControlC checks that a control character inside a
+// paste enters the message instead of ending the program.
+func TestInteractivePasteKeepsControlC(t *testing.T) {
+	ops, _, err := runInteractive(t, "/to bob\r\x1b[200~a\x03b\x1b[201~\rnext\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{
+		{Kind: opSend, To: "bob", Text: "a\x03b"},
+		{Kind: opSend, To: "bob", Text: "next"},
+	}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+}
+
+// TestInteractiveKeepsPrivateUseCharacter checks that the character the paste
+// handling once used as its placeholder stays the user's text, typed or
+// pasted.
+func TestInteractiveKeepsPrivateUseCharacter(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "typed", input: "/to bob\rxy\r\x04"},
+		{name: "pasted", input: "/to bob\r\x1b[200~xy\x1b[201~\r\x04"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ops, _, err := runInteractive(t, tc.input)
+			if err != nil {
+				t.Fatalf("serve returned %v", err)
+			}
+			want := []operation{{Kind: opSend, To: "bob", Text: "xy"}}
+			if !reflect.DeepEqual(ops, want) {
+				t.Fatalf("operations = %#v, want %#v", ops, want)
+			}
+		})
+	}
+}
+
+// TestInteractivePastesKeepTheirText checks that two pastes keep their own
+// line breaks: a line break ending one paste must not swallow the line break
+// beginning the next.
+func TestInteractivePastesKeepTheirText(t *testing.T) {
+	ops, _, err := runInteractive(t,
+		"/to bob\r\x1b[200~a\r\x1b[201~\r\x1b[200~\nb\x1b[201~\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{
+		{Kind: opSend, To: "bob", Text: "a\n"},
+		{Kind: opSend, To: "bob", Text: "\nb"},
+	}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+}
+
+// TestInteractiveAltEnterKeepsThePasteWhole checks that a typed Alt+Enter,
+// whose bytes the line editor takes as one unknown key, leaves the break
+// queue aligned: the paste after it is still sent whole and the next typed
+// line is a separate message.
+func TestInteractiveAltEnterKeepsThePasteWhole(t *testing.T) {
+	ops, _, err := runInteractive(t, "/to bob\rhi\x1b\rx\r\x1b[200~a\nb\x1b[201~\rc\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{
+		{Kind: opSend, To: "bob", Text: "hi"},
+		{Kind: opSend, To: "bob", Text: "a\nb"},
+		{Kind: opSend, To: "bob", Text: "c"},
+	}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+}
+
+// TestInteractiveEscapeThenPasteKeepsThePaste checks that a stray ESC before a
+// pasted block does not hide the paste start marker: the tab and the control
+// character stay in the message instead of becoming line-editor input.
+func TestInteractiveEscapeThenPasteKeepsThePaste(t *testing.T) {
+	ops, _, err := runInteractive(t, "/to bob\r\x1b\x1b[200~a\tb\x03c\x1b[201~\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	want := []operation{{Kind: opSend, To: "bob", Text: "a\tb\x03c"}}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+}
+
+// TestInteractiveBareEscapeInPasteEndsThePaste checks that an ESC just before
+// a paste's end marker neither keeps the paste open nor loses the end marker:
+// the message is sent and Ctrl-C after it ends the program.
+func TestInteractiveBareEscapeInPasteEndsThePaste(t *testing.T) {
+	ops, _, err := runInteractive(t, "/to bob\r\x1b[200~a\x1b\x1b[201~\r\x03next\r\x04")
+	if err != nil {
+		t.Fatalf("serve returned %v, want nil", err)
+	}
+	want := []operation{{Kind: opSend, To: "bob", Text: "a�"}}
+	if !reflect.DeepEqual(ops, want) {
+		t.Fatalf("operations = %#v, want %#v", ops, want)
+	}
+}
+
+// TestInteractiveStrayEscapeDoesNotHang checks that an ESC followed by more
+// bytes than the line editor buffers, none of them ending the key sequence,
+// neither hangs the program nor keeps Ctrl-C from ending it.
+func TestInteractiveStrayEscapeDoesNotHang(t *testing.T) {
+	run := strings.Repeat("中", 100) // 300 bytes, none an ASCII letter or '~'
+	ops, _, err := runInteractive(t, "/to bob\r\x1b"+run+"\x03")
+	if err != nil {
+		t.Fatalf("serve returned %v, want nil", err)
+	}
+	if len(ops) != 0 {
+		t.Fatalf("operations = %#v, want none", ops)
+	}
+}
+
+// TestInteractiveEscapePrefixBeforePaste checks that a stray escape sequence
+// before a paste start marker does not split the paste or let a control
+// character inside it end the program.
+func TestInteractiveEscapePrefixBeforePaste(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix string
+	}{
+		{name: "carriage return", prefix: "\x1b\r"},
+		{name: "delete", prefix: "\x1b\x7f"},
+		{name: "digit", prefix: "\x1b1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ops, _, err := runInteractive(t,
+				"/to bob\rhi"+tc.prefix+"\x1b[200~a\nb\x1b[201~\r\x04")
+			if err != nil {
+				t.Fatalf("serve returned %v", err)
+			}
+			want := []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}}
+			if !reflect.DeepEqual(ops, want) {
+				t.Fatalf("operations = %#v, want %#v", ops, want)
+			}
+		})
+	}
+
+	t.Run("control c inside the paste", func(t *testing.T) {
+		ops, _, err := runInteractive(t,
+			"/to bob\r\x1b\r\x1b[200~a\x03b\x1b[201~\r\x04")
+		if err != nil {
+			t.Fatalf("serve returned %v", err)
+		}
+		want := []operation{{Kind: opSend, To: "bob", Text: "a\x03b"}}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("operations = %#v, want %#v", ops, want)
+		}
+	})
+}
+
+// splitReader returns one chunk per Read, so that a marker or a key sequence
+// can be split across read boundaries.
+type splitReader struct{ chunks []string }
+
+func (c *splitReader) Read(b []byte) (int, error) {
+	if len(c.chunks) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, c.chunks[0])
+	c.chunks[0] = c.chunks[0][n:]
+	if c.chunks[0] == "" {
+		c.chunks = c.chunks[1:]
+	}
+	return n, nil
+}
+
+// runChunkedInteractive runs the interactive interface over a reader that
+// returns one chunk per read.
+func runChunkedInteractive(t *testing.T, chunks []string) (ops []operation, out *safeBuffer, err error) {
+	t.Helper()
+	installRawSeam(t)
+	out = &safeBuffer{}
+	i := newInteractive(&splitReader{chunks: chunks}, out)
+	s := &fakeInteractiveRunner{}
+	done := make(chan error, 1)
+	go func() { done <- i.run(context.Background(), s) }()
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return within 5s")
+	}
+	if closeErr := i.close(); err == nil {
+		err = closeErr
+	}
+	return s.ops, out, err
+}
+
+// TestInteractivePasteMarkerSplitAtBoundary checks that a paste end marker
+// split across reads at the reader's old 64-byte escape bound still ends the
+// paste, so the message is sent and the following input is read.
+func TestInteractivePasteMarkerSplitAtBoundary(t *testing.T) {
+	body := "\x1b" + strings.Repeat("1", 62)
+
+	t.Run("the next line is sent", func(t *testing.T) {
+		chunks := []string{
+			"/to bob\r\x1b[200~" + body + "\x1b[201",
+			"~\rnext\r\x04",
+		}
+		ops, _, err := runChunkedInteractive(t, chunks)
+		if err != nil {
+			t.Fatalf("serve returned %v", err)
+		}
+		want := []operation{
+			{Kind: opSend, To: "bob", Text: "�" + strings.Repeat("1", 62)},
+			{Kind: opSend, To: "bob", Text: "next"},
+		}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("operations = %#v, want %#v", ops, want)
+		}
+	})
+
+	t.Run("ctrl-c still ends the program", func(t *testing.T) {
+		chunks := []string{
+			"/to bob\r\x1b[200~" + body + "\x1b[201",
+			"~\r\x03next\r\x04",
+		}
+		ops, _, err := runChunkedInteractive(t, chunks)
+		if err != nil {
+			t.Fatalf("serve returned %v", err)
+		}
+		want := []operation{
+			{Kind: opSend, To: "bob", Text: "�" + strings.Repeat("1", 62)},
+		}
+		if !reflect.DeepEqual(ops, want) {
+			t.Fatalf("operations = %#v, want %#v", ops, want)
+		}
+	})
+}
+
+func TestInteractiveEndsOnCtrlDAndCtrlC(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{name: "ctrl-d", input: "\x04"},
+		{name: "ctrl-c", input: "\x03"},
+		{name: "end of input", input: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := runInteractive(t, tc.input); err != nil {
+				t.Fatalf("serve returned %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestInteractiveQuit(t *testing.T) {
+	if _, _, err := runInteractive(t, "/quit\r"); err != nil {
+		t.Fatalf("serve returned %v, want nil", err)
+	}
+}
+
+func TestInteractiveUsageErrors(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "to without an address", input: "/to\r\x04", want: "Usage: /to <address>"},
+		{name: "to with two addresses", input: "/to a b\r\x04", want: "Usage: /to <address>"},
+		{name: "msg without text", input: "/msg a\r\x04", want: "Usage: /msg <address> <text>"},
+		{name: "msg without arguments", input: "/msg\r\x04", want: "Usage: /msg <address> <text>"},
+		{name: "join with an unknown argument", input: "/join t --bogus\r\x04", want: "Usage: /join [<topic>] [--public [<description>]]"},
+		{name: "leave with two topics", input: "/leave a b\r\x04", want: "Usage: /leave [<topic>]"},
+		{name: "agents with a flag and no value", input: "/agents --topic\r\x04", want: "Usage: /agents [--topic <t>] [--broker <b>] [--name <n>]"},
+		{name: "agents with an unknown flag", input: "/agents --bogus x\r\x04", want: "Usage: /agents [--topic <t>] [--broker <b>] [--name <n>]"},
+		{name: "topics with an argument", input: "/topics extra\r\x04", want: "Usage: /topics"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ops, out, err := runInteractive(t, tc.input)
+			if err != nil {
+				t.Fatalf("serve returned %v", err)
+			}
+			if len(ops) != 0 {
+				t.Fatalf("operations = %#v, want none", ops)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("output %q does not carry %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestInteractiveStopsOnContextEnd(t *testing.T) {
+	installRawSeam(t)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	i := newInteractive(reader, &safeBuffer{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- i.serve(ctx, &session{}) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return within 5s")
+	}
+	_ = writer.Close()
+	_ = reader.Close()
+	if err := i.close(); err != nil {
+		t.Fatalf("close returned %v", err)
+	}
+}
+
+func TestInteractiveServeOnAReader(t *testing.T) {
+	installRawSeam(t)
+	i := newInteractive(strings.NewReader(""), &safeBuffer{})
+	if err := i.serve(context.Background(), &session{}); err != nil {
+		t.Fatalf("serve returned %v, want nil", err)
+	}
+}
+
+func TestInteractiveCloseWithoutRawMode(t *testing.T) {
+	i, _ := newDirectInteractive()
+	if err := i.close(); err != nil {
+		t.Fatalf("close returned %v, want nil", err)
+	}
+}
+
+func TestInteractiveReturnsReadError(t *testing.T) {
+	installRawSeam(t)
+	entered := make(chan struct{})
+	terminalMakeRaw = func(io.Reader) (*term.State, error) {
+		close(entered)
+		return &term.State{}, nil
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	i := newInteractive(reader, &safeBuffer{})
+	done := make(chan error, 1)
+	go func() { done <- i.serve(context.Background(), &session{}) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not start within 5s")
+	}
+	_ = reader.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("serve returned nil, want the read error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return within 5s")
+	}
+	_ = writer.Close()
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("output failed") }
+
+func TestInteractiveReturnsOutputError(t *testing.T) {
+	installRawSeam(t)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	i := newInteractive(reader, failingWriter{})
+	done := make(chan error, 1)
+	go func() { done <- i.serve(context.Background(), &session{}) }()
+	if _, err := writer.WriteString("/help\r"); err != nil {
+		t.Fatalf("write input: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("serve returned nil, want the output error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return within 5s")
+	}
+	_ = writer.Close()
+	_ = reader.Close()
+}
+
+func TestInteractiveRawModeFailure(t *testing.T) {
+	installRawSeam(t)
+	terminalMakeRaw = func(io.Reader) (*term.State, error) { return nil, errors.New("no terminal") }
+	i := newInteractive(strings.NewReader(""), &safeBuffer{})
+	if err := i.serve(context.Background(), &session{}); err == nil {
+		t.Fatal("serve returned nil, want the raw-mode error")
+	}
+}
+
+func TestInteractiveRawMode(t *testing.T) {
+	oldMake, oldRestore := terminalMakeRaw, terminalRestore
+	t.Cleanup(func() {
+		terminalMakeRaw = oldMake
+		terminalRestore = oldRestore
+	})
+	var made, restored bool
+	var madeIn, restoredIn io.Reader
+	terminalMakeRaw = func(in io.Reader) (*term.State, error) {
+		made, madeIn = true, in
+		return &term.State{}, nil
+	}
+	terminalRestore = func(in io.Reader, _ *term.State) error {
+		restored, restoredIn = true, in
+		return nil
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	_ = writer.Close()
+	i := newInteractive(reader, &safeBuffer{})
+	done := make(chan error, 1)
+	go func() { done <- i.serve(context.Background(), &session{}) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = reader.Close()
+		t.Fatal("serve did not return within 5s")
+	}
+	_ = reader.Close()
+	if !made {
+		t.Fatal("serve did not put the terminal in raw mode")
+	}
+	if err := i.close(); err != nil {
+		t.Fatalf("close returned %v", err)
+	}
+	if !restored || restoredIn != madeIn {
+		t.Fatalf("close restored the input %v (called %v), want the input raw mode was set on %v", restoredIn, restored, madeIn)
+	}
+}
+
+func newDirectInteractive() (*interactive, *safeBuffer) {
+	out := &safeBuffer{}
+	i := newInteractive(strings.NewReader(""), out)
+	i.ed.render = false
+	return i, out
+}
+
+func TestInteractiveOutputLines(t *testing.T) {
+	at := time.Date(2026, 12, 3, 14, 5, 6, 0, time.Local)
+
+	t.Run("arriving message", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if _, err := i.message("alice@hostA", "hi\nthere", at); err != nil {
+			t.Fatalf("message: %v", err)
+		}
+		want := []string{"[14:05:06] alice@hostA: hi", "  there"}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("send result", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.result(opResult{Kind: opSend, OK: true, To: "bob@hostB"}); err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		if got, want := outputLines(out), []string{"Sent to bob@hostB"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("join result", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.result(opResult{Kind: opJoin, OK: true, Topics: []string{"a", "b"}}); err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		if got, want := outputLines(out), []string{"Topics: a, b"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("leave result with no topics left", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.result(opResult{Kind: opLeave, OK: true}); err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		if got, want := outputLines(out), []string{"Topics: "}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("agents result", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		err := i.result(opResult{
+			Kind: opListAgents,
+			OK:   true,
+			Self: "me@hostA",
+			Agents: []agentInfo{
+				{Address: "a@hostB", Status: "idle", SharedTopics: []string{"t1", "t2"}},
+				{Address: "b@hostB", Status: "busy"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		want := []string{"You: me@hostA", "a@hostB (idle): t1, t2", "b@hostB (busy)"}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("topics result", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		err := i.result(opResult{
+			Kind:   opListTopics,
+			OK:     true,
+			Joined: []string{"t1", "t2"},
+			Public: []publicTopic{{Name: "p", Description: "a public topic"}, {Name: "q"}},
+		})
+		if err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		want := []string{"Joined: t1, t2", "Public: p: a public topic", "Public: q"}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("registration state", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.state(runState{Reason: "connecting to the Broker"}); err != nil {
+			t.Fatalf("state: %v", err)
+		}
+		if got := out.String(); got != "" {
+			t.Fatalf("the first connecting state wrote %q, want nothing", got)
+		}
+		if err := i.state(runState{Reason: "connecting to the Broker"}); err != nil {
+			t.Fatalf("state: %v", err)
+		}
+		if err := i.state(runState{Reason: "connecting to the Broker"}); err != nil {
+			t.Fatalf("state: %v", err)
+		}
+		if err := i.state(runState{Registered: true, Address: "alice@hostA"}); err != nil {
+			t.Fatalf("state: %v", err)
+		}
+		want := []string{"Not registered: connecting to the Broker; retrying", "Registered as alice@hostA"}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("refusal retry does not report the generic connecting state", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		for _, state := range []runState{
+			{Reason: "connecting to the Broker"},
+			{Reason: "bad name", Refused: true},
+			{Reason: "connecting to the Broker"},
+			{Reason: "bad name", Refused: true},
+			{Registered: true, Address: "alice@hostA"},
+		} {
+			if err := i.state(state); err != nil {
+				t.Fatalf("state(%+v): %v", state, err)
+			}
+		}
+		want := []string{"Not registered: bad name; retrying", "Registered as alice@hostA"}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("unknown kind writes nothing", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.result(opResult{OK: true, Kind: opKind(99)}); err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		if got := out.String(); got != "" {
+			t.Fatalf("result wrote %q, want nothing", got)
+		}
+	})
+
+	t.Run("warning", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.warning(`cannot append to the message record of chat session "alice": boom`); err != nil {
+			t.Fatalf("warning: %v", err)
+		}
+		want := []string{`Warning: cannot append to the message record of chat session "alice": boom`}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestInteractiveErrorForms(t *testing.T) {
+	messages := []string{
+		"Not sent: the agent is not registered with the Broker: connecting to the Broker (code: not_registered)",
+		"Delivery unknown: the send timed out (code: delivery_unknown)",
+		"Join failed: the agent is not registered with the Broker: connecting to the Broker (code: not_registered)",
+		"Leave failed: the Broker refused the topic (code: permission_denied)",
+		"List agents failed: the agent is not registered with the Broker: connecting to the Broker (code: not_registered)",
+		"List topics failed: the agent is not registered with the Broker: connecting to the Broker (code: not_registered)",
+	}
+	for _, message := range messages {
+		t.Run(message[:strings.Index(message, ":")], func(t *testing.T) {
+			i, out := newDirectInteractive()
+			if err := i.result(opResult{OK: false, Code: "code", Message: message}); err != nil {
+				t.Fatalf("result: %v", err)
+			}
+			if got, want := outputLines(out), []string{message}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("lines = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestInteractiveEscapingCannotForgeLines(t *testing.T) {
+	i, out := newDirectInteractive()
+	from := "bad\x1b[2J@hostA"
+	text := "line one\r[00:00:00] fake@host: forged\n[00:00:00] fake too"
+	if _, err := i.message(from, text, time.Date(2026, 12, 3, 14, 5, 6, 0, time.Local)); err != nil {
+		t.Fatalf("message: %v", err)
+	}
+	lines := outputLines(out)
+	if len(lines) != 2 {
+		t.Fatalf("lines = %q, want two lines", lines)
+	}
+	if !strings.HasPrefix(lines[0], "[14:05:06] bad") {
+		t.Fatalf("first line = %q, want the time and sender prefix", lines[0])
+	}
+	if strings.Contains(strings.Join(lines, "\n"), "\x1b") {
+		t.Fatalf("output %q carries a raw escape byte", lines)
+	}
+	if !strings.HasPrefix(lines[1], "  ") {
+		t.Fatalf("continuation line %q is not indented by two spaces", lines[1])
+	}
+	if !strings.Contains(lines[0], `\x0d`) {
+		t.Fatalf("first line %q did not escape the carriage return", lines[0])
+	}
+}
+
+func TestInteractiveReplay(t *testing.T) {
+	at := func(second int) time.Time {
+		return time.Date(2026, 12, 3, 10, 0, second, 0, time.Local)
+	}
+	i, out := newDirectInteractive()
+	if err := i.started("alice", "7c9e6679-7425-40de-944b-e07fc1f90ae7", false); err != nil {
+		t.Fatalf("started: %v", err)
+	}
+	err := i.replay([]Record{
+		{At: at(0), Dir: DirIn, Peer: "bob@hostB", Text: "hi\nthere"},
+		{At: at(1), Dir: DirOut, Peer: "bob@hostB", Text: "hello", Result: ResultSent},
+		{At: at(2), Dir: DirOut, Peer: "bob@hostB", Text: "bye", Result: ResultNotSent, Error: "Not sent"},
+	}, false)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	want := []string{
+		"[2026-12-03 10:00:00] bob@hostB: hi",
+		"  there",
+		"[2026-12-03 10:00:01] to bob@hostB: hello (sent)",
+		"[2026-12-03 10:00:02] to bob@hostB: bye (not_sent)",
+		"-- resumed chat session alice (7c9e6679-7425-40de-944b-e07fc1f90ae7) --",
+	}
+	if got := outputLines(out); !reflect.DeepEqual(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+}
+
+func TestInteractiveReplayTorn(t *testing.T) {
+	i, out := newDirectInteractive()
+	if err := i.started("alice", "id-1", false); err != nil {
+		t.Fatalf("started: %v", err)
+	}
+	if err := i.replay(nil, true); err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	want := []string{
+		`Warning: the message record of chat session "alice" has an unreadable line that was skipped`,
+		"-- resumed chat session alice (id-1) --",
+	}
+	if got := outputLines(out); !reflect.DeepEqual(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+}
+
+func TestInteractiveReplayCreated(t *testing.T) {
+	i, out := newDirectInteractive()
+	if err := i.started("alice", "id-1", true); err != nil {
+		t.Fatalf("started: %v", err)
+	}
+	if err := i.replay(nil, false); err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if got := out.String(); got != "" {
+		t.Fatalf("a created session replayed %q, want nothing", got)
+	}
+}
+
+// runEditor runs the interactive interface over chunks of input and returns the
+// operations it asked the runner to perform, its line editor and the error
+// that ended the run.
+func runEditor(t *testing.T, chunks []string) (ops []operation, ed *editor, err error) {
+	t.Helper()
+	installRawSeam(t)
+	i := newInteractive(&splitReader{chunks: chunks}, &safeBuffer{})
+	s := &fakeInteractiveRunner{}
+	done := make(chan error, 1)
+	go func() { done <- i.run(context.Background(), s) }()
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return within 10s")
+	}
+	if closeErr := i.close(); err == nil {
+		err = closeErr
+	}
+	return s.ops, i.ed, err
+}
+
+// everySplit returns every two-read split position of input.
+func everySplit(input string) []int {
+	positions := make([]int, 0, len(input)+1)
+	for i := 0; i <= len(input); i++ {
+		positions = append(positions, i)
+	}
+	return positions
+}
+
+// namedSplit returns split positions at the boundaries of the paste markers in
+// input, so that a large input is split without one run per byte.
+func namedSplit(input string) []int {
+	set := map[int]bool{0: true, 1: true, len(input) - 1: true, len(input): true}
+	for _, marker := range []string{pasteStart, pasteEnd} {
+		for at := 0; ; {
+			index := strings.Index(input[at:], marker)
+			if index < 0 {
+				break
+			}
+			start := at + index
+			for i := 0; i <= len(marker); i++ {
+				set[start+i] = true
+			}
+			at = start + len(marker)
+		}
+	}
+	set[len(input)/2] = true
+	positions := make([]int, 0, len(set))
+	for at := range set {
+		if at >= 0 && at <= len(input) {
+			positions = append(positions, at)
+		}
+	}
+	sort.Ints(positions)
+	return positions
+}
+
+// splitPositions returns the positions at which one table input is split into
+// reads: every position for a short input, and the marker boundaries and the
+// middle for a long paste.
+func splitPositions(input string) []int {
+	if len(input) <= 512 {
+		return everySplit(input)
+	}
+	return namedSplit(input)
+}
+
+// TestInteractiveEditorByteLevel feeds the editor table inputs, split into two
+// reads at every position, and checks the operations sent and the line left on
+// screen.
+func TestInteractiveEditorByteLevel(t *testing.T) {
+	cases := []struct {
+		name       string
+		input      string
+		wantOps    []operation
+		wantScreen []string
+	}{
+		{
+			name:       "text sent",
+			input:      "/to bob\rhello\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hello"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "backspace",
+			input:      "/to bob\rabc\x7f\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "ab"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "backspace at the start",
+			input:      "/to bob\r\x7fabc\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "delete forward",
+			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[3~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "ac"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "left and right",
+			input:      "/to bob\rabc\x1b[D\x1b[DX\x1b[CY\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "aXbYc"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "ss3 left and right",
+			input:      "/to bob\rabc\x1bOD\x1bODX\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "aXbc"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "home csi letter",
+			input:      "/to bob\rabc\x1b[HX\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "home csi one",
+			input:      "/to bob\rabc\x1b[1~X\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "home csi seven",
+			input:      "/to bob\rabc\x1b[7~X\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "home ss3",
+			input:      "/to bob\rabc\x1bOHX\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "end csi letter",
+			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[FX\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "end csi four",
+			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[4~X\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "end csi eight",
+			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[8~X\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "end ss3",
+			input:      "/to bob\rabc\x1b[D\x1b[D\x1bOFX\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "ctrl a and ctrl e",
+			input:      "/to bob\rabc\x01X\x05Y\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "XabcY"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "ctrl u",
+			input:      "/to bob\rabc\x15new\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "new"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "unknown escape ignored",
+			input:      "/to bob\rabc\x1b[99~d\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcd"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "tab kept",
+			input:      "/to bob\ra\tb\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "a\tb"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "ctrl d on a non-empty line is ignored",
+			input:      "/to bob\rabc\x04d\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcd"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "ctrl c sends nothing",
+			input:      "/to bob\rabc\x03",
+			wantOps:    nil,
+			wantScreen: []string{"bob> abc"},
+		},
+		{
+			name:       "multi-line paste shown over several rows",
+			input:      "/to bob\rab\x1b[200~c\nd\x1b[201~",
+			wantOps:    nil,
+			wantScreen: []string{"bob> abc", "d"},
+		},
+		{
+			name:       "enter sends the multi-line line",
+			input:      "/to bob\rab\x1b[200~c\nd\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "backspace crosses a pasted newline",
+			input:      "/to bob\rab\x1b[200~c\nd\x1b[201~\x7f\x7f",
+			wantOps:    nil,
+			wantScreen: []string{"bob> abc"},
+		},
+		{
+			name:       "left crosses a pasted newline",
+			input:      "/to bob\rab\x1b[200~c\nd\x1b[201~\x1b[D\x1b[DX",
+			wantOps:    nil,
+			wantScreen: []string{"bob> abcX", "d"},
+		},
+		{
+			name:       "carriage return in a paste is a line break",
+			input:      "/to bob\rab\x1b[200~c\rd\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "carriage return and line feed in a paste is one line break",
+			input:      "/to bob\rab\x1b[200~c\r\nd\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "control c in a paste is data",
+			input:      "/to bob\rab\x1b[200~c\x03d\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\x03d"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "bare escape in a paste is replaced",
+			input:      "/to bob\rab\x1b[200~c\x1b\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc�"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "stray escape before a paste",
+			input:      "/to bob\rhi\x1b\r\x1b[200~a\nb\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "delete before a paste",
+			input:      "/to bob\rhi\x1b\x7f\x1b[200~a\nb\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "digit before a paste",
+			input:      "/to bob\rhi\x1b1\x1b[200~a\nb\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "control c in a paste after a stray escape",
+			input:      "/to bob\r\x1b\r\x1b[200~a\x03b\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "a\x03b"}},
+			wantScreen: []string{"bob> "},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, at := range splitPositions(tc.input) {
+				ops, ed, err := runEditor(t, []string{tc.input[:at], tc.input[at:]})
+				if err != nil {
+					t.Fatalf("split at %d: serve returned %v", at, err)
+				}
+				if !reflect.DeepEqual(ops, tc.wantOps) {
+					t.Fatalf("split at %d: operations = %#v, want %#v", at, ops, tc.wantOps)
+				}
+				if got := ed.screen(); !reflect.DeepEqual(got, tc.wantScreen) {
+					t.Fatalf("split at %d: screen = %q, want %q", at, got, tc.wantScreen)
+				}
+			}
+		})
+	}
+}
+
+// TestInteractiveEditorMultiReadSplits feeds the paste markers and an escape
+// sequence one byte per read, so that every marker and sequence is split
+// across several reads.
+func TestInteractiveEditorMultiReadSplits(t *testing.T) {
+	cases := []struct {
+		name       string
+		input      string
+		wantOps    []operation
+		wantScreen []string
+	}{
+		{
+			name:       "paste",
+			input:      "/to bob\rab\x1b[200~c\nd\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantScreen: []string{"bob> "},
+		},
+		{
+			name:       "end marker only",
+			input:      "/to bob\rab\x1b[200~c\x1b[201~",
+			wantOps:    nil,
+			wantScreen: []string{"bob> abc"},
+		},
+		{
+			name:       "escape before a paste",
+			input:      "/to bob\rhi\x1b\r1\x1b[200~a\x03b\x1b[201~\r",
+			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\x03b"}},
+			wantScreen: []string{"bob> "},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := make([]string, len(tc.input))
+			for i := range tc.input {
+				chunks[i] = tc.input[i : i+1]
+			}
+			ops, ed, err := runEditor(t, chunks)
+			if err != nil {
+				t.Fatalf("serve returned %v", err)
+			}
+			if !reflect.DeepEqual(ops, tc.wantOps) {
+				t.Fatalf("operations = %#v, want %#v", ops, tc.wantOps)
+			}
+			if got := ed.screen(); !reflect.DeepEqual(got, tc.wantScreen) {
+				t.Fatalf("screen = %q, want %q", got, tc.wantScreen)
+			}
+		})
+	}
+}
+
+// TestInteractiveEditorLongPastes checks that a long paste reaches the message
+// whole, with the input split at the marker boundaries.
+func TestInteractiveEditorLongPastes(t *testing.T) {
+	for _, size := range []int{5000, 100 * 1024} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			text := strings.Repeat("x", size)
+			input := "/to bob\r\x1b[200~" + text + "\x1b[201~\r"
+			for _, at := range namedSplit(input) {
+				ops, _, err := runEditor(t, []string{input[:at], input[at:]})
+				if err != nil {
+					t.Fatalf("split at %d: serve returned %v", at, err)
+				}
+				want := []operation{{Kind: opSend, To: "bob", Text: text}}
+				if !reflect.DeepEqual(ops, want) {
+					t.Fatalf("split at %d: operations = %#v, want one send of %d characters", at, ops, size)
+				}
+			}
+		})
+	}
+}
+
+// TestInteractiveEditorEscapeBound checks that an escape sequence longer than
+// the parser's bound is cut without hanging, and that Ctrl-C still ends the
+// program.
+func TestInteractiveEditorEscapeBound(t *testing.T) {
+	input := "/to bob\rabc\x1b" + strings.Repeat("1", escapeBound+20) + "\x03"
+	ops, ed, err := runEditor(t, []string{input})
+	if err != nil {
+		t.Fatalf("serve returned %v", err)
+	}
+	if len(ops) != 0 {
+		t.Fatalf("operations = %#v, want none", ops)
+	}
+	if got := ed.screen(); !reflect.DeepEqual(got, []string{"bob> abc" + strings.Repeat("1", 21)}) {
+		t.Fatalf("screen = %q, want the bytes after the bound inserted", got)
+	}
+}

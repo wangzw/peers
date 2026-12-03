@@ -96,6 +96,9 @@ type runState struct {
 	Registered bool
 	Address    string
 	Reason     string
+	// Refused is true for the state the Broker refused the registration in,
+	// rather than for a state that is only connecting or waiting.
+	Refused bool
 }
 
 // frontend is the interface between the runner and one way of operating a
@@ -447,10 +450,14 @@ func runStateFor(st adapter.State) runState {
 	case adapter.Connecting:
 		return runState{Reason: connectingReason(st)}
 	case adapter.Refused:
-		return runState{Reason: refusalReason(st)}
+		return runState{Reason: refusalReason(st), Refused: true}
 	}
 	return runState{}
 }
+
+// connectingFallback is the reason shown while the program is connecting and
+// has no more specific text.
+const connectingFallback = "connecting to the Broker"
 
 func connectingReason(st adapter.State) string {
 	if st.Unavailable != nil {
@@ -459,7 +466,7 @@ func connectingReason(st adapter.State) string {
 	if reason := refusalReason(st); reason != "" {
 		return reason
 	}
-	return "connecting to the Broker"
+	return connectingFallback
 }
 
 func refusalReason(st adapter.State) string {

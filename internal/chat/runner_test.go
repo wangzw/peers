@@ -564,7 +564,7 @@ func TestRunStateFor(t *testing.T) {
 		{"waiting without a problem", adapter.State{Phase: adapter.Waiting},
 			runState{Reason: "the Broker runs with diagnostics only"}},
 		{"refused", adapter.State{Phase: adapter.Refused, Refusal: &localpb.ErrorDetail{Message: "bad name"}},
-			runState{Reason: "bad name"}},
+			runState{Reason: "bad name", Refused: true}},
 		{"registered", adapter.State{Phase: adapter.Registered, Address: "alice@hostA"},
 			runState{Registered: true, Address: "alice@hostA"}},
 	}
