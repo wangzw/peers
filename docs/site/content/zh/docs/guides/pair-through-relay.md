@@ -1,0 +1,94 @@
+---
+title: 通过中继配对两台主机
+linkTitle: 通过中继配对
+weight: 3
+description: "通过双方都能到达的中继，把无法直接互连的两个 Broker 配对，再检查中继链路以及它回到直接连接的过程。"
+---
+
+中继（relay）把两个无法直接互连的 Broker 连接起来。它不是 Broker，也不信任任何一方：它只复制链路的字节，而链路的加密与身份验证在两个 Broker 之间端到端进行，因此它读不到也改不了这些字节。每个 Broker 用其用户持有的中继 API 密钥（relay API key）向中继认证。
+
+## 何时使用
+
+当两台主机都无法直接连到对方时使用中继，例如双方都在 NAT 之后。只要有一方能够连到另一方，[两台主机配对]({{< relref "pair-hosts.md" >}})就够了，不需要中继。
+
+## 开始之前
+
+- 两个 Broker 都在运行，彼此尚未配对。两者都运行支持中继的版本；不支持中继的旧版本 Broker 无法通过中继配对。
+- 两位用户各持有一个中继 API 密钥，属于同一个中继，由中继管理员（relay administrator）签发。
+- 每个 Broker 的配置文件都用该用户的密钥写明了这个中继，下一节说明写法。两个条目写的是同一个中继；条目名称本身只是本地标签，不必相同。
+- 两台主机都能到达中继。两台主机之间不需要互相可达。
+- 运行会话或终端命令的账户对各自的 Broker 配置文件有写权限。
+- 两位用户之间有一条 peers 之外的可信途径，用来传递配对密钥。密钥为何不能经由 Agent 转交，见[安全模型]({{< relref "/docs/security" >}})。
+
+## 添加中继条目
+
+在 Broker 的配置文件里加入这个中继条目（relay entry）。`peers config` 和工具都不能新增条目，API 密钥也只在这个文件里设置。在 `relays` 下，一个条目如下：
+
+```yaml
+relays:
+  home:
+    address: relay.example.net:17444
+    api_key: "prk_…"
+    fingerprint: ""
+    register: true
+```
+
+`<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的 `host:port`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。`fingerprint` 用于固定中继证书：证书由公共证书颁发机构签发时留空，否则填入中继管理员给出的 64 位指纹。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。
+
+## 检查注册
+
+在需要通过中继被到达的一侧，确认 `register` 为 `true`，并等待中继状态（relay state）稳定。`peers service status` 的 Relays 表按配置顺序列出每个中继的 NAME、ADDRESS、STATE 和 DETAIL；`list_brokers` 的 `relays` 项用 `name`、`address`、`state` 和 `detail` 四个字段给出同样的信息。状态是以下四种之一：
+
+- `registered`：Broker 在该中继上持有中继注册，拨号方可以经那里到达它。DETAIL 为空。
+- `registering`：已设为注册，但尚未持有注册，Broker 仍在尝试。DETAIL 给出最近一次失败（`relay unreachable: <cause>`、`relay certificate could not be verified: <cause>` 或 `relay refused: limit exceeded`），第一次失败之前为空。
+- `registration failed`：DETAIL 是 `relay rejected the API key; this relay is not used until its entry in the configuration file changes or the Broker restarts`，或 `registration superseded by another registration under the same identity; this relay is not used until its entry in the configuration file changes or the Broker restarts`。先让管理员签发有效密钥，或停掉同一身份的另一处注册，再修改条目或重启 Broker；在此之前不会重试。
+- `registration off`：条目设了 `register: false`。在经该中继拨号成功或条目改变之前，DETAIL 是 `the latest dial through this relay failed: <message>`；拨号停止后则是 `dialing through this relay has stopped: relay rejected the API key; it resumes when this relay's entry in the configuration file changes or the Broker restarts`。
+
+Broker 会自行重试 `registering` 的中继，重试间隔逐次增长。`registration failed` 的中继只在该中继的配置条目变化或 Broker 重启后恢复；任何命令和配对都不会让它恢复。
+
+## 在已注册的一侧生成配对密钥
+
+在状态为 `registered` 的一侧，或监听地址能被对方到达的一侧，说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或者运行：
+
+```sh
+peers key create
+```
+
+结果给出一个一次性密钥，10 分钟后失效，成功配对一次后也失效，以及一段可直接粘贴的连接提示词。展示的地址中有本 Broker 的中继地址，写作 `hostname(relay://<host:port>/<rendezvous id>)`：括号外是供用户辨认的主机名，括号里是拨号方要用的中继地址，即中继的 `host:port` 和本 Broker 在该中继上的会合标识（rendezvous id）。地址不是秘密，可以与密钥分开传递。把提示词经可信途径交给对方主机的用户，不要让 Agent 转发密钥或提示词。
+
+不监听地址的 Broker，只要持有中继注册，仍然可以生成密钥；此时展示的地址只有中继地址。
+
+## 从另一台主机连接
+
+在另一台主机的会话里粘贴连接提示词并批准这次调用（模型会调用 `connect_broker`），或者运行：
+
+```sh
+peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
+```
+
+提示词里就有这条命令，地址与密钥已经填好。地址是中继地址 `relay://<host:port>/<rendezvous id>`，或者按对方展示的原样，把这个地址放进 `hostname(...)` 里。与直接地址一样，这种写法里的主机名只供用户辨认，不用于连接。结果给出接受方 Broker 的别名和指纹。
+
+## 检查链路
+
+链路建立之后，`list_brokers` 给这个对端一个 `link_path`，取值为 `direct` 或 `relayed`；链路经中继时还给出 `relay_address`，即中继的 `host:port`。`peers broker list` 在 PATH 列显示同样的信息：`direct`、`relay <host:port>`，没有建立链路时为 `-`。两位用户都应看到对端为 `connected`，且路径经中继。
+
+## 回到直接连接
+
+链路经中继期间，拨号方按 `link.direct_probe_interval` 做直连探测（direct probe）：默认每 5 分钟一次，设为 `0` 则关闭。某次尝试成功时，链路无需用户操作就转到直接连接（direct connection），两位用户会看到 PATH 从 `relay <host:port>` 变为 `direct`。直连探测找不到可达的直接地址时不改变任何状态，链路保持经中继。中继链路（relayed link）断开时，拨号方会自行重拨：每一轮都先试对端的直接地址，再试中继。
+
+## 配对失败时
+
+每种失败都会写明原因。经中继配对可能以以下原因失败：
+
+| 原因 | 处理办法 |
+|---|---|
+| `relay unreachable: relay <name> (<host:port>): <cause>` | 连不到中继。检查中继的 `host:port` 以及它的服务是否在运行；没有向对方 Broker 发出任何内容。 |
+| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | 中继证书无法核实：它既不是由公共证书颁发机构签发，也没有被固定，或者与固定的指纹不符（`the certificate does not match the configured fingerprint`）。向中继管理员取得指纹，设置 `relays.<name>.fingerprint`；原因是指纹不符时，先向管理员核实中继当前的指纹再改条目，因为中继的证书可能已经更换，也可能是固定值填错了。 |
+| `relay rejected the API key: relay <name> (<host:port>)` | 密钥未知、已吊销，或所属中继用户（relay user）已停用或已移除。联系中继管理员。在条目变化或 Broker 重启之前，本 Broker 不再使用该中继。 |
+| `no API key for the relay named in the address: <host:port> has no entry in the configuration file` | 本 Broker 没有这个中继的条目。用该用户的密钥添加一个。 |
+| `target not registered at the relay: relay <name> (<host:port>)` | 对方 Broker 在该中继上没有注册。检查它的 Relays 表；它可能仍在 `registering`，设了 `register: false`，或已经丢失注册。 |
+| `the endpoint reached through relay <host:port> is not the Broker the address names; it presented fingerprint <fingerprint>` | 拨号方在出示自己的证书或任何配对材料之前就停下了；没有建立信任，双方都不保存对方。句中给出的指纹就是应答方的身份。检查中继的 `host:port` 与密钥，重新发起配对。 |
+| `relay refused: this relay user exceeded a limit: relay <name> (<host:port>)`，中继给出等待时间时后面还有 `; retry after <duration>` | 这个中继用户在中继上超过了某个上限。按给出的时间等待，或请中继管理员提高上限。 |
+| `relay cannot join the connection at this time: relay <name> (<host:port>)` | 对方的中继用户超过了上限、中继已满，或本次汇合没有完成。稍后再试。 |
+
+经本 Broker 已停止使用的中继发起配对时，配对会失败，且不会连接该中继。报错会写明中继，说明原因是中继拒绝了 API 密钥还是注册被同一身份的新注册取代，并说明修改该中继的配置条目或重启 Broker 即可恢复使用。经中继失败的配对不会重试：在你重新发起配对之前，不会有新的连接为该次配对到达中继。

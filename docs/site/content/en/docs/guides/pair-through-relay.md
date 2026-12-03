@@ -1,0 +1,94 @@
+---
+title: Pair two hosts through a relay
+linkTitle: Pair through a relay
+weight: 3
+description: "Pair two Brokers that cannot reach each other directly by joining them through a relay both can reach, then check the relayed link and its return to direct."
+---
+
+A relay joins two Brokers that cannot reach each other directly. It is not a Broker and has no trust in either one: it copies the bytes of the link, which runs end to end between the two Brokers, so it cannot read or alter them. Each Broker authenticates to the relay with a relay API key its user holds.
+
+## When to use it
+
+Use a relay when neither host can reach the other directly, for example when both are behind NAT. If one host can reach the other, [Pair two hosts]({{< relref "pair-hosts.md" >}}) is enough and no relay is needed.
+
+## Before you start
+
+- Both Brokers are running and are not yet paired. Each runs a release that supports relays; a Broker from a release without relay support cannot pair through one.
+- Each user holds a relay API key for the same relay, issued by that relay's administrator.
+- Each Broker's configuration file names that relay with the user's key, as the next section describes. Both entries name the same relay; the entry names themselves are local labels and need not match.
+- Both hosts can reach the relay. Neither host needs to reach the other.
+- The account running each session or command has write permission on its Broker's configuration file.
+- The two users have a trusted channel outside `peers` for the pairing key. [The security model]({{< relref "/docs/security" >}}) explains why the key must not pass through an agent.
+
+## Add a relay entry
+
+Add the entry by editing the Broker's configuration file. `peers config` and the tools cannot add one, and the API key is set only in this file. Under `relays`, an entry looks like this:
+
+```yaml
+relays:
+  home:
+    address: relay.example.net:17444
+    api_key: "prk_…"
+    fingerprint: ""
+    register: true
+```
+
+`<name>` is a local label shown in the Relays table and in `list_brokers`. `address` is the relay's `host:port`. `api_key` is the relay API key the relay administrator gave the user; no command and no tool shows it, and setting or replacing it takes effect without a restart. `fingerprint` pins the relay's certificate: leave it empty when the certificate is issued by a public certificate authority, and otherwise set the 64-digit fingerprint the relay administrator gives you. `register: true` keeps a relay registration at the relay and advertises this Broker's relay address there; `register: false` still lets this Broker dial through the relay, but it registers nothing and advertises no relay address. At most four entries may set `register: true`. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists every key and its default.
+
+## Check the registration
+
+On the side that should be reachable through the relay, check that `register` is `true` and that the relay state settles. The Relays table of `peers service status` lists each configured relay with its NAME, ADDRESS, STATE and DETAIL; the `relays` item of `list_brokers` carries the same four fields as `name`, `address`, `state` and `detail`. The state is one of four:
+
+- `registered`: the Broker holds a relay registration at the relay, so a dialer can reach it there. DETAIL is empty.
+- `registering`: the Broker is set to register and does not hold a registration yet; it keeps trying. DETAIL gives the latest failure (`relay unreachable: <cause>`, `relay certificate could not be verified: <cause>`, or `relay refused: limit exceeded`) and is empty before the first.
+- `registration failed`: DETAIL is `relay rejected the API key; this relay is not used until its entry in the configuration file changes or the Broker restarts`, or `registration superseded by another registration under the same identity; this relay is not used until its entry in the configuration file changes or the Broker restarts`. Get a valid key issued or stop the other registration under the same identity, then change the entry or restart the Broker; nothing retries until then.
+- `registration off`: the entry sets `register: false`. DETAIL is `the latest dial through this relay failed: <message>` until a dial through the relay succeeds or the entry changes; once dialing has stopped it is `dialing through this relay has stopped: relay rejected the API key; it resumes when this relay's entry in the configuration file changes or the Broker restarts`.
+
+The Broker retries a `registering` relay on its own, spacing attempts by a growing wait. A `registration failed` relay resumes only when that relay's entry in the configuration file changes or the Broker restarts; no command and no pairing resumes it.
+
+## Create the pairing key on the side that is registered
+
+On the side whose relay state is `registered`, or which listens on an address the other side can reach, say “Create a pairing key.” and approve the call (the model calls `create_pairing_key`), or run:
+
+```sh
+peers key create
+```
+
+The result gives a one-time key that expires after 10 minutes and stops working after one successful pairing, and a paste-ready connect prompt. Among the shown addresses is this Broker's relay address, written `hostname(relay://<host:port>/<rendezvous id>)`: outside the parentheses is the host name for the user, and inside is the relay address a dialer uses, the relay's `host:port` and this Broker's rendezvous id there. The address is not secret and may travel separately from the key. Pass the prompt to the other host's user through the trusted channel, and do not let an agent forward the key or the prompt.
+
+A Broker that does not listen can still create a key while it holds a relay registration; its shown addresses are then relay addresses only.
+
+## Connect from the other host
+
+On the other host, paste the connect prompt into a session there and approve the call (the model calls `connect_broker`), or run:
+
+```sh
+peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
+```
+
+The prompt includes this command with the address and key filled in. The address is a relay address `relay://<host:port>/<rendezvous id>`, or the same address inside `hostname(...)` exactly as the other side showed it. As with a direct address, the host name in that form is for the user and is not used for the connection. The result gives the accepting Broker's alias and fingerprint.
+
+## Check the link
+
+For a peer with an established link, `list_brokers` gives a `link_path` of `direct` or `relayed` and, for a relayed link, `relay_address`, the relay's `host:port`. `peers broker list` shows the same in its PATH column: `direct`, `relay <host:port>`, or `-` when no link is established. Both users should see the peer as `connected` with the path through the relay.
+
+## Back to direct
+
+While the link is relayed, the dialer tries the peer's direct addresses every `link.direct_probe_interval`: 5 minutes by default, and `0` turns the probe off. When one succeeds, the link moves to a direct connection without user action, and both users see PATH change from `relay <host:port>` to `direct`. A probe that finds no reachable direct address changes nothing, and the link stays relayed. If the relayed link drops, the dialer redials on its own: each attempt tries the peer's direct addresses first and then the relay.
+
+## When pairing fails
+
+Each reason names what happened. A pairing through a relay can fail with:
+
+| Reason | What to do |
+|---|---|
+| `relay unreachable: relay <name> (<host:port>): <cause>` | The relay could not be reached. Check its address and that its service is running; nothing was sent to the other Broker. |
+| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | The relay's certificate cannot be verified: it is neither issued by a public certificate authority nor pinned, or it does not match the pinned fingerprint (`the certificate does not match the configured fingerprint`). Get the relay's fingerprint from its administrator and set `relays.<name>.fingerprint`; when the cause is a fingerprint mismatch, confirm the relay's current fingerprint with the administrator before you change the entry, because the relay's certificate may have been replaced or the pinned value may be wrong. |
+| `relay rejected the API key: relay <name> (<host:port>)` | The key is unknown, revoked, or its relay user is disabled or removed. Ask the relay administrator. The Broker stops using this relay until the entry changes or the Broker restarts. |
+| `no API key for the relay named in the address: <host:port> has no entry in the configuration file` | This Broker has no relay entry for that relay. Add one with the user's key. |
+| `target not registered at the relay: relay <name> (<host:port>)` | The other Broker holds no relay registration there. Check its Relays table; it may still be `registering`, have `register: false`, or have lost its registration. |
+| `the endpoint reached through relay <host:port> is not the Broker the address names; it presented fingerprint <fingerprint>` | The dialer stopped before it sent its certificate or any pairing material; no trust was established and neither side stores the other. The fingerprint it names is the identity that answered. Check the relay's host and port and the key, and initiate a new pairing. |
+| `relay refused: this relay user exceeded a limit: relay <name> (<host:port>)`, with `; retry after <duration>` when the relay states a wait | This relay user is over a limit at the relay. Wait as stated, or ask the relay administrator to raise the limit. |
+| `relay cannot join the connection at this time: relay <name> (<host:port>)` | The other side's relay user is over a limit, the relay is full, or its join did not complete. Try again later. |
+
+A pairing through a relay that this Broker has stopped using fails without contacting the relay. Its text names the relay, says whether the relay rejected the API key or the registration was superseded by another registration under the same identity, and says that changing that relay's entry in the configuration file or restarting the Broker resumes its use. A pairing that fails through a relay is not retried: no further connection for it reaches the relay until you initiate a new pairing.
