@@ -81,7 +81,7 @@ func TestREQAgentMessaging024_NoAuthEvenWithKeyFile(t *testing.T) {
 		t.Fatalf("LookupToken = %q, %v; want the published token", got, err)
 	}
 
-	if err := Deliver(context.Background(), Session{SocketPath: fake.SocketPath()}, "sender", "hello", "msg-024-key", gDeliverTimeout); err != nil {
+	if err := Deliver(context.Background(), fake.SocketPath(), "sender", "hello", "msg-024-key", "", gDeliverTimeout); err != nil {
 		t.Fatalf("Deliver returned %v, want nil", err)
 	}
 	frame, ok := fake.WaitFrame(gDeliverTimeout)
@@ -105,10 +105,10 @@ func TestREQAgentMessaging024_NoAuthEvenWithKeyFile(t *testing.T) {
 // TestDeliver_SentinelsReturnedUnwrapped checks that each failure returns the sentinel itself rather than a wrapper.
 func TestDeliver_SentinelsReturnedUnwrapped(t *testing.T) {
 	ctx := context.Background()
-	if err := Deliver(ctx, Session{}, "sender", "hello", "msg-empty-socket", gDeliverTimeout); err != ErrNotWritten {
+	if err := Deliver(ctx, "", "sender", "hello", "msg-empty-socket", "", gDeliverTimeout); err != ErrNotWritten {
 		t.Fatalf("empty socket path: got %v, want the ErrNotWritten sentinel itself", err)
 	}
-	if err := Deliver(ctx, Session{SocketPath: "/nonexistent/inbox.sock"}, `bad"sig`, "hello", "msg-bad-sig", gDeliverTimeout); err != ErrBadSignature {
+	if err := Deliver(ctx, "/nonexistent/inbox.sock", `bad"sig`, "hello", "msg-bad-sig", "", gDeliverTimeout); err != ErrBadSignature {
 		t.Fatalf("bad signature: got %v, want the ErrBadSignature sentinel itself", err)
 	}
 	if _, err := Lookup(t.TempDir(), filepath.Join(t.TempDir(), "missing.sock")); err != ErrNoRecord {
@@ -116,7 +116,7 @@ func TestDeliver_SentinelsReturnedUnwrapped(t *testing.T) {
 	}
 
 	fake := fakesession.New(t, fakesession.Options{Name: "worker"})
-	err := Deliver(ctx, Session{SocketPath: fake.SocketPath()}, "sender", "", "msg-empty-text", gDeliverTimeout)
+	err := Deliver(ctx, fake.SocketPath(), "sender", "", "msg-empty-text", "", gDeliverTimeout)
 	if err != ErrNotWritten {
 		t.Fatalf("empty message text: got %v, want the ErrNotWritten sentinel itself", err)
 	}
@@ -133,7 +133,7 @@ func TestDeliver_ClassificationAnchoredToLibrary(t *testing.T) {
 		libErr := gLibrarySend(t, missing, m)
 		gWantClass(t, libErr, "ccsock: connecting to", ErrNotWritten)
 
-		err := Deliver(context.Background(), Session{SocketPath: missing}, "sender", "hello", "msg-dial", gDeliverTimeout)
+		err := Deliver(context.Background(), missing, "sender", "hello", "msg-dial", "", gDeliverTimeout)
 		if err != ErrNotWritten {
 			t.Fatalf("Deliver returned %v, want the ErrNotWritten sentinel itself", err)
 		}
@@ -150,7 +150,7 @@ func TestDeliver_ClassificationAnchoredToLibrary(t *testing.T) {
 			t.Fatalf("classifySendError(%q) = %v, want ErrNotWritten", libErr, got)
 		}
 
-		err := Deliver(context.Background(), Session{SocketPath: fake.SocketPath()}, "sender", "", "msg-empty-text", gDeliverTimeout)
+		err := Deliver(context.Background(), fake.SocketPath(), "sender", "", "msg-empty-text", "", gDeliverTimeout)
 		if err != ErrNotWritten {
 			t.Fatalf("Deliver returned %v, want the ErrNotWritten sentinel itself", err)
 		}
@@ -166,7 +166,7 @@ func TestDeliver_ClassificationAnchoredToLibrary(t *testing.T) {
 		libErr := gLibrarySend(t, fake.SocketPath(), m)
 		gWantClass(t, libErr, "ccsock: frame is", ErrNotWritten)
 
-		err := Deliver(context.Background(), Session{SocketPath: fake.SocketPath()}, "sender", text, "msg-big", gDeliverTimeout)
+		err := Deliver(context.Background(), fake.SocketPath(), "sender", text, "msg-big", "", gDeliverTimeout)
 		if err != ErrNotWritten {
 			t.Fatalf("Deliver returned %v, want the ErrNotWritten sentinel itself", err)
 		}
@@ -193,7 +193,7 @@ func TestDeliver_ClassificationAnchoredToLibrary(t *testing.T) {
 			t.Fatalf("classifySendError(%q) = %v, want ErrUncertain", libErr, got)
 		}
 
-		err := Deliver(context.Background(), Session{SocketPath: fake.SocketPath()}, "sender", "hello", "msg-hold", gDeliverTimeout)
+		err := Deliver(context.Background(), fake.SocketPath(), "sender", "hello", "msg-hold", "", gDeliverTimeout)
 		if err != ErrUncertain {
 			t.Fatalf("Deliver returned %v, want the ErrUncertain sentinel itself", err)
 		}
@@ -207,7 +207,7 @@ func TestDeliver_ClassificationAnchoredToLibrary(t *testing.T) {
 		libErr := gLibrarySend(t, fake.SocketPath(), m)
 		gWantClass(t, libErr, "ccsock: writing to", ErrUncertain)
 
-		err := Deliver(context.Background(), Session{SocketPath: fake.SocketPath()}, "sender", text, "msg-write", gDeliverTimeout)
+		err := Deliver(context.Background(), fake.SocketPath(), "sender", text, "msg-write", "", gDeliverTimeout)
 		if err != ErrUncertain {
 			t.Fatalf("Deliver returned %v, want the ErrUncertain sentinel itself", err)
 		}

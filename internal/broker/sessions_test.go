@@ -15,10 +15,10 @@ var (
 	_ SessionBackend = userBackend{}
 	_ SessionRouter  = userRouter{}
 
-	_ func(string, string) (inbox.Session, error)                                       = inbox.Lookup
-	_ func(inbox.Session) (inbox.Session, error)                                        = inbox.Reread
-	_ func(string, func(int)) (func(), error)                                           = inbox.Watch
-	_ func(context.Context, inbox.Session, string, string, string, time.Duration) error = inbox.Deliver
+	_ func(string, string) (inbox.Session, error)                                        = inbox.Lookup
+	_ func(inbox.Session) (inbox.Session, error)                                         = inbox.Reread
+	_ func(string, func(int)) (func(), error)                                            = inbox.Watch
+	_ func(context.Context, string, string, string, string, string, time.Duration) error = inbox.Deliver
 )
 
 // TestSessionBackendSignatures exists so the compile-time signature checks

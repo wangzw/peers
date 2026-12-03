@@ -39,7 +39,7 @@ func (InboxOps) Watch(configDir string, onChange func(pid int)) (stop func(), er
 
 // Deliver writes text to s's inbox socket under sig and msgID, bounded by timeout; it returns inbox.ErrNotWritten, inbox.ErrUncertain or inbox.ErrBadSignature.
 func (InboxOps) Deliver(ctx context.Context, s inbox.Session, sig, text, msgID string, timeout time.Duration) error {
-	return inbox.Deliver(ctx, s, sig, text, msgID, timeout)
+	return inbox.Deliver(ctx, s.SocketPath, sig, text, msgID, "", timeout)
 }
 
 var _ SessionOps = InboxOps{}

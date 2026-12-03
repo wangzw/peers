@@ -233,7 +233,7 @@ func unknownResult(format string, args ...any) *Error {
 type inboxPackage struct{}
 
 func (inboxPackage) Deliver(ctx context.Context, s inbox.Session, sig, text, msgID string, timeout time.Duration) error {
-	return inbox.Deliver(ctx, s, sig, text, msgID, timeout)
+	return inbox.Deliver(ctx, s.SocketPath, sig, text, msgID, "", timeout)
 }
 
 var _ inboxWriter = inboxPackage{}

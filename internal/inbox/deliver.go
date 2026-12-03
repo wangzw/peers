@@ -12,28 +12,32 @@ import (
 	"github.com/wangzw/peers/internal/envelope"
 )
 
-// Deliver writes one signed message to the session's inbox socket. It returns
-// nil when the frame was written and the receiver closed the connection,
-// ErrNotWritten when nothing was written, ErrUncertain when the frame may have
-// been received, and ErrBadSignature when sig is empty, would change in the
-// receiver's cleaning, or exceeds the receiver's byte limit; ErrBadSignature is
-// decided before any write, so nothing is sent. msgID is the caller's message id
-// and should be a canonical UUID. timeout bounds the whole delivery, including
-// the dial, the write and waiting for the receiver to close, and an earlier ctx
-// deadline wins.
-func Deliver(ctx context.Context, s Session, sig, text, msgID string, timeout time.Duration) error {
+// Deliver writes one signed message to the inbox socket at socketPath. A
+// non-empty token is presented on the auth line, so the receiving session can
+// verify the writer as its own child; an empty token sends none and disables
+// the library's own token discovery. It returns nil when the frame was written
+// and the receiver closed the connection, ErrNotWritten when nothing was
+// written, ErrUncertain when the frame may have been received, and
+// ErrBadSignature when sig is empty, would change in the receiver's cleaning, or
+// exceeds the receiver's byte limit; ErrBadSignature is decided before any
+// write, so nothing is sent, and an empty socketPath is ErrNotWritten. msgID is
+// the caller's message id and should be a canonical UUID. timeout bounds the
+// whole delivery, including the dial, the write and waiting for the receiver to
+// close, and an earlier ctx deadline wins.
+func Deliver(ctx context.Context, socketPath, sig, text, msgID, token string, timeout time.Duration) error {
 	if !envelope.SignatureIntact(sig) {
 		return ErrBadSignature
 	}
-	if s.SocketPath == "" {
+	if socketPath == "" {
 		return ErrNotWritten
 	}
 
 	client := &ccsock.Client{
-		NoAuth:  true,
+		Token:   token,
+		NoAuth:  token == "",
 		Timeout: timeout,
 	}
-	_, err := client.SendToSocket(ctx, s.SocketPath, ccsock.Message{
+	_, err := client.SendToSocket(ctx, socketPath, ccsock.Message{
 		Text:      envelope.EscapeBody(text),
 		Priority:  ccsock.PriorityNext,
 		FromName:  sig,

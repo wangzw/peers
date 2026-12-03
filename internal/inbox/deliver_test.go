@@ -1,10 +1,12 @@
 package inbox
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,9 +30,9 @@ const (
 	bHoldOpenTimeout = time.Second
 )
 
-func bDeliver(t *testing.T, s Session, sig, text, msgID string) error {
+func bDeliver(t *testing.T, socketPath, sig, text, msgID string) error {
 	t.Helper()
-	return Deliver(context.Background(), s, sig, text, msgID, bDeliverTimeout)
+	return Deliver(context.Background(), socketPath, sig, text, msgID, "", bDeliverTimeout)
 }
 
 func bHoldingFake(t *testing.T, opts fakesession.Options) *fakesession.Fake {
@@ -41,9 +43,14 @@ func bHoldingFake(t *testing.T, opts fakesession.Options) *fakesession.Fake {
 
 func bDeliverAndClose(t *testing.T, fake *fakesession.Fake, sig, text, msgID string) (fakesession.Frame, error) {
 	t.Helper()
+	return bDeliverTokenAndClose(t, fake, sig, text, msgID, "")
+}
+
+func bDeliverTokenAndClose(t *testing.T, fake *fakesession.Fake, sig, text, msgID, token string) (fakesession.Frame, error) {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		done <- Deliver(context.Background(), Session{SocketPath: fake.SocketPath()}, sig, text, msgID, bDeliverTimeout)
+		done <- Deliver(context.Background(), fake.SocketPath(), sig, text, msgID, token, bDeliverTimeout)
 	}()
 	frame, ok := fake.WaitFrame(bDeliverTimeout)
 	if !ok {
@@ -81,7 +88,7 @@ func TestREQAgentMessaging015_HoldOpenIsUncertain(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Deliver(context.Background(), Session{SocketPath: fake.SocketPath()}, "sender", "hello", "msg-015-hold", bHoldOpenTimeout)
+		done <- Deliver(context.Background(), fake.SocketPath(), "sender", "hello", "msg-015-hold", "", bHoldOpenTimeout)
 	}()
 	if _, ok := fake.WaitFrame(bDeliverTimeout); !ok {
 		t.Fatal("receiver did not read the frame")
@@ -104,7 +111,7 @@ func TestREQAgentMessaging015_NoListenerIsNotWritten(t *testing.T) {
 		SocketPath: "/nonexistent/peers/inbox.sock",
 	})
 
-	err := bDeliver(t, Session{SocketPath: fake.SocketPath()}, "sender", "hello", "msg-015-nolisten")
+	err := bDeliver(t, fake.SocketPath(), "sender", "hello", "msg-015-nolisten")
 	if !errors.Is(err, ErrNotWritten) {
 		t.Fatalf("Deliver returned %v, want ErrNotWritten", err)
 	}
@@ -112,7 +119,7 @@ func TestREQAgentMessaging015_NoListenerIsNotWritten(t *testing.T) {
 	closed := fakesession.New(t, fakesession.Options{Name: "closed"})
 	path := closed.SocketPath()
 	closed.Close()
-	err = bDeliver(t, Session{SocketPath: path}, "sender", "hello", "msg-015-closed")
+	err = bDeliver(t, path, "sender", "hello", "msg-015-closed")
 	if !errors.Is(err, ErrNotWritten) {
 		t.Fatalf("Deliver to a closed socket returned %v, want ErrNotWritten", err)
 	}
@@ -225,10 +232,113 @@ func TestREQAgentMessaging024_NoAuthNoReplyAddress(t *testing.T) {
 	}
 }
 
+// TestDeliver_PresentsTokenOnAuthLine checks that a non-empty token becomes the
+// auth line and the frame follows it.
+func TestDeliver_PresentsTokenOnAuthLine(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	fake := bHoldingFake(t, fakesession.Options{Name: "worker"})
+
+	frame, err := bDeliverTokenAndClose(t, fake, "sender", "hello", "msg-token", token)
+	if err != nil {
+		t.Fatalf("Deliver returned %v", err)
+	}
+
+	if !frame.Auth {
+		t.Fatal("receiver saw no auth line, want one")
+	}
+	if want := `{"type":"auth","token":"` + token + `"}`; string(frame.AuthRaw) != want {
+		t.Fatalf("auth line = %q, want %q", frame.AuthRaw, want)
+	}
+	if frame.MsgID != "msg-token" {
+		t.Fatalf("message id = %q, want %q; the frame did not follow the auth line", frame.MsgID, "msg-token")
+	}
+}
+
+// TestDeliver_RejectedCallMakesNoConnection checks that a bad signature and an
+// empty socket path are refused without opening the socket.
+func TestDeliver_RejectedCallMakesNoConnection(t *testing.T) {
+	path := filepath.Join(bShortTempDir(t), "counting.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listening on %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	accepted := bAcceptedDuring(t, ln, func() {
+		if err := Deliver(context.Background(), path, `bad"sig`, "hello", "msg", "", bDeliverTimeout); !errors.Is(err, ErrBadSignature) {
+			t.Fatalf("Deliver with a bad signature returned %v, want ErrBadSignature", err)
+		}
+		if err := Deliver(context.Background(), "", "sender", "hello", "msg", "", bDeliverTimeout); !errors.Is(err, ErrNotWritten) {
+			t.Fatalf("Deliver with an empty socket path returned %v, want ErrNotWritten", err)
+		}
+	})
+	if accepted != 0 {
+		t.Fatalf("the listener accepted %d connections, want none", accepted)
+	}
+}
+
+// TestDeliver_TokenNeverInErrorText checks that a failure after the auth line is
+// written returns a sentinel whose text does not carry the token.
+func TestDeliver_TokenNeverInErrorText(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	path := filepath.Join(bShortTempDir(t), "close-after-auth.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listening on %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		// Read the auth line, then close without reading the frame.
+		_, _ = bufio.NewReader(conn).ReadBytes('\n')
+	}()
+
+	text := strings.Repeat("a", 900*1024)
+	err = Deliver(context.Background(), path, "sender", text, "msg-token-error", token, bDeliverTimeout)
+	<-read
+	if !errors.Is(err, ErrUncertain) {
+		t.Fatalf("Deliver returned %v, want ErrUncertain", err)
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatalf("error text carries the token: %q", err)
+	}
+}
+
+// bAcceptedDuring runs during and returns how many connections the listener
+// accepted before its deadline, which it sets to now once during returns.
+func bAcceptedDuring(t *testing.T, ln net.Listener, during func()) int {
+	t.Helper()
+	done := make(chan int, 1)
+	go func() {
+		count := 0
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				done <- count
+				return
+			}
+			count++
+			_ = conn.Close()
+		}
+	}()
+	during()
+	if err := ln.(*net.UnixListener).SetDeadline(time.Now()); err != nil {
+		t.Fatalf("setting the accept deadline: %v", err)
+	}
+	return <-done
+}
+
 // TestREQAgentMessaging029_BadSignatureRejected checks that signatures the receiver would change are rejected before the socket is touched.
 func TestREQAgentMessaging029_BadSignatureRejected(t *testing.T) {
 	fake := fakesession.New(t, fakesession.Options{Name: "worker"})
-	session := Session{SocketPath: fake.SocketPath()}
+	socketPath := fake.SocketPath()
 
 	cases := []struct{ name, sig string }{
 		{"empty", ""},
@@ -244,7 +354,7 @@ func TestREQAgentMessaging029_BadSignatureRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := bDeliver(t, session, tc.sig, "hello", "msg-029")
+			err := bDeliver(t, socketPath, tc.sig, "hello", "msg-029")
 			if !errors.Is(err, ErrBadSignature) {
 				t.Fatalf("Deliver(%q) returned %v, want ErrBadSignature", tc.sig, err)
 			}
@@ -264,10 +374,10 @@ func TestREQAgentMessaging029_UnquotableSignatureRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := bDeliver(t, Session{}, tc.sig, "hello", "msg-029-unquotable"); !errors.Is(err, ErrBadSignature) {
-				t.Fatalf("Deliver(%q) with a zero Session returned %v, want ErrBadSignature", tc.sig, err)
+			if err := bDeliver(t, "", tc.sig, "hello", "msg-029-unquotable"); !errors.Is(err, ErrBadSignature) {
+				t.Fatalf("Deliver(%q) with an empty socket path returned %v, want ErrBadSignature", tc.sig, err)
 			}
-			if err := bDeliver(t, Session{SocketPath: fake.SocketPath()}, tc.sig, "hello", "msg-029-unquotable"); !errors.Is(err, ErrBadSignature) {
+			if err := bDeliver(t, fake.SocketPath(), tc.sig, "hello", "msg-029-unquotable"); !errors.Is(err, ErrBadSignature) {
 				t.Fatalf("Deliver(%q) returned %v, want ErrBadSignature", tc.sig, err)
 			}
 		})
@@ -303,7 +413,7 @@ func TestREQAgentMessaging037_ByteLimit(t *testing.T) {
 	if envelope.CleanSignature(tooLong) != tooLong {
 		t.Fatalf("fixture is changed by CleanSignature; it must only trip the byte limit")
 	}
-	if err := bDeliver(t, Session{SocketPath: "/nonexistent/inbox.sock"}, tooLong, "hello", "msg-037"); !errors.Is(err, ErrBadSignature) {
+	if err := bDeliver(t, "/nonexistent/inbox.sock", tooLong, "hello", "msg-037"); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("Deliver returned %v, want ErrBadSignature", err)
 	}
 
@@ -323,13 +433,13 @@ func TestREQAgentMessaging037_ByteLimit(t *testing.T) {
 
 // TestDeliver_EmptySocketPath checks that an empty socket path is ErrNotWritten while signature validation still runs first.
 func TestDeliver_EmptySocketPath(t *testing.T) {
-	if err := bDeliver(t, Session{}, "sender", "hello", "msg-empty"); !errors.Is(err, ErrNotWritten) {
+	if err := bDeliver(t, "", "sender", "hello", "msg-empty"); !errors.Is(err, ErrNotWritten) {
 		t.Fatalf("Deliver returned %v, want ErrNotWritten", err)
 	}
-	if err := bDeliver(t, Session{}, `bad"sig`, "hello", "msg-empty"); !errors.Is(err, ErrBadSignature) {
+	if err := bDeliver(t, "", `bad"sig`, "hello", "msg-empty"); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("Deliver returned %v, want ErrBadSignature", err)
 	}
-	if err := bDeliver(t, Session{}, "", "hello", "msg-empty-signature"); !errors.Is(err, ErrBadSignature) {
+	if err := bDeliver(t, "", "", "hello", "msg-empty-signature"); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("Deliver with an empty signature returned %v, want ErrBadSignature", err)
 	}
 }
@@ -338,7 +448,7 @@ func TestDeliver_EmptySocketPath(t *testing.T) {
 func TestREQAgentMessaging029_EmptySignatureRejected(t *testing.T) {
 	fake := fakesession.New(t, fakesession.Options{Name: "worker"})
 
-	err := bDeliver(t, Session{SocketPath: fake.SocketPath()}, "", "hello", "msg-029-empty")
+	err := bDeliver(t, fake.SocketPath(), "", "hello", "msg-029-empty")
 	if !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("Deliver with an empty signature returned %v, want ErrBadSignature", err)
 	}
@@ -358,7 +468,7 @@ func TestDeliver_ContextDeadlineBeatsTimeout(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Deliver(ctx, Session{SocketPath: fake.SocketPath()}, "sender", "hello", "msg-ctx", writeTimeout)
+		done <- Deliver(ctx, fake.SocketPath(), "sender", "hello", "msg-ctx", "", writeTimeout)
 	}()
 
 	if _, ok := fake.WaitFrame(aWaitTimeout); !ok {
