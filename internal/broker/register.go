@@ -42,28 +42,13 @@ func (b *Broker) Register(stream localpb.Local_RegisterServer) error {
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
 			"no caller identified on this connection"))
 	}
-	// Look the account up once, outside Broker.mu, for both the registration
-	// slot and the name ownership table's per-account limit. A failed lookup is
-	// not an unknown account, so refuse instead of counting it in a shared
-	// bucket.
-	var accountKey uint32
-	if b.registers != nil || b.nameOwners != nil {
-		key, err := accountKeyFor(caller.UID)
-		if err != nil {
-			return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
-				"cannot register: looking up account %d: %v", caller.UID, err))
-		}
-		accountKey = key
-	}
-	// Count the stream after the caller is identified and before the backend is
-	// acquired, so an account past its limit costs no backend work.
-	if b.registers != nil {
-		if !b.registers.acquire(accountKey, caller.UID) {
-			return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
-				"cannot register: account %s already has %d open registrations",
-				callerAccount(caller), b.registers.limit))
-		}
-		defer b.registers.release(accountKey)
+	// Look the account up once, outside Broker.mu, for the agent limit and the
+	// name ownership table's per-account limit. A failed lookup is not an
+	// unknown account, so refuse instead of counting it in a shared bucket.
+	accountKey, err := accountKeyFor(caller.UID)
+	if err != nil {
+		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
+			"cannot register: looking up account %d: %v", caller.UID, err))
 	}
 	backend, release, err := b.deps.Sessions.Acquire(ctx, caller.UID)
 	if err != nil {
@@ -79,6 +64,7 @@ func (b *Broker) Register(stream localpb.Local_RegisterServer) error {
 		backend:    backend,
 		release:    release,
 		out:        newEventQueue(),
+		refused:    make(chan struct{}),
 	}
 
 	// sendCtx stops the sender when this handler ends the stream on overflow; a
@@ -120,10 +106,23 @@ func (b *Broker) Register(stream localpb.Local_RegisterServer) error {
 	case <-done:
 	case <-ctx.Done():
 	case <-c.out.stopped:
+	case <-c.refused:
 	}
 
 	b.dropConn(c)
 	c.out.close()
+	b.mu.Lock()
+	refusal := c.refusal
+	b.mu.Unlock()
+	if refusal != nil {
+		// Return without waiting for a sender blocked in a Send the client is
+		// not reading.
+		cancelSend()
+		if release != nil {
+			release()
+		}
+		return toStatus(refusal)
+	}
 	if c.out.overflowInfo() {
 		// The backlog reached its limit: end the stream so the client can
 		// register again, and return without waiting for a sender blocked in a
@@ -365,6 +364,13 @@ func (b *Broker) completeLocked(c *regConn, s inbox.Session, name string) []func
 			other.conns[c] = struct{}{}
 			c.agent = other
 		} else {
+			if refusal := b.agentLimitLocked(c.caller, c.accountKey); refusal != nil {
+				if withWatch {
+					stops = append(stops, b.releaseWatchLocked(key, true)...)
+				}
+				b.refuseAgentLimitLocked(c, refusal)
+				return stops
+			}
 			a := &agent{
 				id:         c.id,
 				socketPath: c.socketPath,
@@ -465,6 +471,22 @@ func (b *Broker) refuseAttachLocked(c *regConn, reason localpb.NotRegisteredReas
 	if c.reportDue {
 		b.reportWaitingLocked(c)
 	}
+}
+
+// refuseAgentLimitLocked ends a waiting connection whose agent would exceed the
+// account's limit: it stops waiting, records the status to return and wakes the
+// Register handler. Callers must hold Broker.mu.
+func (b *Broker) refuseAgentLimitLocked(c *regConn, refusal *Error) {
+	if _, waiting := b.waiting[c]; !waiting {
+		return
+	}
+	delete(b.waiting, c)
+	if c.waitTimer != nil {
+		c.waitTimer.Stop()
+		c.waitTimer = nil
+	}
+	c.refusal = refusal
+	close(c.refused)
 }
 
 // reportWaitingLocked sends the not_registered event for a waiting connection

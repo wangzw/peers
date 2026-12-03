@@ -62,8 +62,7 @@ type Broker struct {
 	// it guards.
 	accountTopicMu sync.Mutex
 
-	conns     *accountLimit
-	registers *accountLimit
+	conns *accountLimit
 
 	// updateChecker runs the periodic version check and keeps its result.
 	updateChecker *update.Checker
@@ -117,7 +116,7 @@ func New(deps Deps) (*Broker, error) {
 	logReject := func(c Caller) {
 		deps.Logger.Warn(EvConnectionRejected, "uid", c.UID, "pid", c.PID)
 	}
-	conns, registers := newLocalAccountLimits(deps.Logger)
+	conns := newLocalAccountLimits(deps.Logger)
 	peerCreds := newPeerCredCreds(deps.ReadPeerCred, allow, logReject, conns)
 
 	// The peer credentials are the server's credentials. A caller-supplied
@@ -145,17 +144,16 @@ func New(deps Deps) (*Broker, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Broker{
-		deps:      deps,
-		log:       deps.Logger,
-		grpc:      grpc.NewServer(opts...),
-		ctx:       ctx,
-		cancel:    cancel,
-		agents:    make(map[AgentID]*agent),
-		waiting:   make(map[*regConn]struct{}),
-		watches:   make(map[watchKey]*dirWatch),
-		events:    newRegistryQueue(),
-		conns:     conns,
-		registers: registers,
+		deps:    deps,
+		log:     deps.Logger,
+		grpc:    grpc.NewServer(opts...),
+		ctx:     ctx,
+		cancel:  cancel,
+		agents:  make(map[AgentID]*agent),
+		waiting: make(map[*regConn]struct{}),
+		watches: make(map[watchKey]*dirWatch),
+		events:  newRegistryQueue(),
+		conns:   conns,
 	}
 	b.refreshOne = b.refreshAgent
 	b.updateChecker = update.NewChecker(update.CheckerOptions{

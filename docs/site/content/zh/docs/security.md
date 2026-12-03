@@ -88,9 +88,9 @@ peers 自己也会限制 topic 变更：加入与退出按账户限速，本机 
 
 Broker 还会把所报告每个 Agent 的登记账户名一并交给对端，系统级 Broker 与用户级 Broker 都是如此。这个账户名只用于展示，但对端看得到。账户名不符合格式时省略，不论它来自本机还是对端。
 
-系统级 Broker 的本机接口同样设有按账户的占用上限，一个账户耗不尽 Broker，也挤不掉其他账户。每个账户最多持有 256 条本机连接和 256 个登记，每条连接最多承载 64 个并发流。所有账户合计，Broker 同时最多接受 4096 条本机连接，这是准入连接上限；在这一上限内，同时最多允许 64 条连接等待账户查询，每条最多等 5 秒，超过的连接立即拒绝，不进入排队。这 64 条等待的连接，与一条连接最多承载 64 个并发流不是一回事。检查调用方读写配置文件的权限由单独的进程执行，这样的检查同时最多 8 个，一个账户最多 2 个。账户数据库能查到条目的 uid 各自占用一份配额；查不到条目的 uid，例如 rootless 容器轮换使用的那批，归入未知账户桶，与其他查不到的 uid 共用一份按账户的配额；这份配额是共用配额，不是每个 uid 各得一份。这些数值都是常量，不可配置。
+系统级 Broker 的本机接口同样设有按账户的占用上限，一个账户耗不尽 Broker，也挤不掉其他账户。每个账户最多持有 256 条本机连接，以及不超过 `broker.max_agents_per_account` 个 Agent（默认 256 个），每条连接最多承载 64 个并发流。所有账户合计，Broker 同时最多接受 4096 条本机连接，这是准入连接上限；在这一上限内，同时最多允许 64 条连接等待账户查询，每条最多等 5 秒，超过的连接立即拒绝，不进入排队。这 64 条等待的连接，与一条连接最多承载 64 个并发流不是一回事。检查调用方读写配置文件的权限由单独的进程执行，这样的检查同时最多 8 个，一个账户最多 2 个。账户数据库能查到条目的 uid 各自占用一份配额；查不到条目的 uid，例如 rootless 容器轮换使用的那批，归入未知账户桶，与其他查不到的 uid 共用一份按账户的配额；这份配额是共用配额，不是每个 uid 各得一份。除 `broker.max_agents_per_account` 外，这些数值都是常量，不可配置。
 
-下列上限达到时，会话会收到带错误码的说明。握手时被拒绝的连接返回 `the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly.`，错误码为 `internal`。登记数超过每账户上限时，返回 Broker 的说明 `cannot register: account <account> already has 256 open registrations`，错误码为 `quota_exceeded`。权限检查拿不到槽位时，返回 `Too many configuration access checks are running; try again shortly.`，错误码为 `quota_exceeded`。权限检查这一种稍后重试即可。另外两种拒绝不必手动重试：MCP 服务会在后台自行重连，本账户的其他会话或连接结束并释放名额后，会话才能接入；主机连接总数达到上限时，则要等主机上任一连接结束。登记名额从会话接入一直占到它断开，账户已有 256 个会话时，要等其中一个结束，新会话才登记得进来。
+下列上限达到时，会话会收到带错误码的说明。握手时被拒绝的连接返回 `the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly.`，错误码为 `internal`。登记会创建超出每账户上限的 Agent 时，返回 Broker 的说明 `cannot register: account <account> already holds <n> agents, the limit set by broker.max_agents_per_account`，其中 `<n>` 是该账户持有的 Agent 数，错误码为 `quota_exceeded`。权限检查拿不到槽位时，返回 `Too many configuration access checks are running; try again shortly.`，错误码为 `quota_exceeded`。权限检查这一种稍后重试即可。另外两种拒绝不必手动重试：MCP 服务会在后台自行重连，本账户的其他会话或连接结束并释放名额后，会话才能接入；主机连接总数达到上限时，则要等主机上任一连接结束。只要会话保持登记，一个会话就算一个 Agent，无论它开多少条连接；账户已达上限时，要等它的某个 Agent 被移除，新会话才登记得进来。
 
 ## 更新检查会访问 GitHub
 

@@ -69,6 +69,12 @@ type regConn struct {
 	watching   bool
 	out        *eventQueue
 
+	// refusal is set under Broker.mu when creating this connection's agent
+	// would exceed the account's limit, and refused is then closed so the
+	// Register handler returns the status.
+	refusal *Error
+	refused chan struct{}
+
 	attemptMu sync.Mutex
 	// retry asks the running attempt to reread the agent after it attaches,
 	// because a registry event or watch creation may have changed the record

@@ -27,9 +27,6 @@ type degradedService struct {
 	protocol uint32
 	log      *slog.Logger
 
-	// registers bounds the Register streams one account may hold.
-	registers *accountLimit
-
 	srv  *grpc.Server
 	ln   net.Listener
 	done chan struct{}
@@ -58,7 +55,7 @@ func startDegradedService(
 	if readPeerCred == nil {
 		readPeerCred = ReadPeerCred
 	}
-	conns, registers := newLocalAccountLimits(log)
+	conns := newLocalAccountLimits(log)
 	creds := newPeerCredCreds(readPeerCred, allow, func(c Caller) {
 		log.Warn(EvConnectionRejected, "uid", c.UID, "pid", c.PID)
 	}, conns)
@@ -80,14 +77,13 @@ func startDegradedService(
 	)
 
 	s := &degradedService{
-		state:     state,
-		version:   version,
-		protocol:  protocol,
-		log:       log,
-		registers: registers,
-		srv:       grpc.NewServer(opts...),
-		ln:        dup,
-		done:      make(chan struct{}),
+		state:    state,
+		version:  version,
+		protocol: protocol,
+		log:      log,
+		srv:      grpc.NewServer(opts...),
+		ln:       dup,
+		done:     make(chan struct{}),
 	}
 	localpb.RegisterLocalServer(s.srv, s)
 	go func() {
@@ -164,24 +160,6 @@ func (s *degradedService) Status(context.Context, *localpb.StatusRequest) (*loca
 func (s *degradedService) Register(stream localpb.Local_RegisterServer) error {
 	if _, err := stream.Recv(); err != nil {
 		return err
-	}
-	caller, ok := CallerFrom(stream.Context())
-	if !ok {
-		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
-			"no caller identified on this connection"))
-	}
-	if s.registers != nil {
-		key, err := accountKeyFor(caller.UID)
-		if err != nil {
-			return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL,
-				"cannot register: looking up account %d: %v", caller.UID, err))
-		}
-		if !s.registers.acquire(key, caller.UID) {
-			return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
-				"cannot register: account %s already has %d open registrations",
-				callerAccount(caller), s.registers.limit))
-		}
-		defer s.registers.release(key)
 	}
 	detail := ""
 	if d := s.currentState(); d != nil {

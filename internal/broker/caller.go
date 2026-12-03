@@ -32,12 +32,11 @@ type Caller struct {
 	Username string
 }
 
-// Local interface resource limits: connections and Register streams per
-// account, streams per connection, and local connections Broker-wide.
+// Local interface resource limits: connections per account, streams per
+// connection, and local connections Broker-wide.
 const (
-	maxLocalConnections   = 256
-	maxLocalStreams       = 64
-	maxLocalRegistrations = 256
+	maxLocalConnections = 256
+	maxLocalStreams     = 64
 	// maxLocalConnectionsTotal must stay far below the system unit's
 	// LimitNOFILE of 65536.
 	maxLocalConnectionsTotal = 4096
@@ -71,15 +70,13 @@ func releaseHandshakeLookupWaiter() {
 var (
 	localConnLimit      = maxLocalConnections
 	localStreamLimit    = maxLocalStreams
-	localRegisterLimit  = maxLocalRegistrations
 	localTotalConnLimit = maxLocalConnectionsTotal
 )
 
-func newLocalAccountLimits(log *slog.Logger) (conns, registers *accountLimit) {
+func newLocalAccountLimits(log *slog.Logger) (conns *accountLimit) {
 	conns = newAccountLimit(localConnLimit, EvLocalConnectionLimitReached, log)
 	conns.totalLimit = localTotalConnLimit
-	registers = newAccountLimit(localRegisterLimit, EvRegisterLimitReached, log)
-	return conns, registers
+	return conns
 }
 
 const unknownAccountKey = ^uint32(0)

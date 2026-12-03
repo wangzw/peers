@@ -186,6 +186,7 @@ func newFakeConfig(runtimeDir string) *fakeConfig {
 	f.values["broker.alias"] = config.Value{Kind: config.KindString, String: "hostA"}
 	f.values["broker.offline"] = config.Value{Kind: config.KindBool, Bool: false}
 	f.values["broker.listen"] = config.Value{Kind: config.KindString}
+	f.values["broker.max_agents_per_account"] = config.Value{Kind: config.KindInt, Int: 256}
 	f.values["topics.auto_join"] = config.Value{Kind: config.KindBool, Bool: true}
 	f.values["log.level"] = config.Value{Kind: config.KindString, String: "info"}
 	return f

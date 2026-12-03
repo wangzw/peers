@@ -699,7 +699,7 @@ func helloOnce(sock string, timeout time.Duration) error {
 // TestGlobalSlotTakenBeforeAccountLookup checks that a connection takes a global
 // slot before looking up the caller's account.
 func TestGlobalSlotTakenBeforeAccountLookup(t *testing.T) {
-	withLocalTotalLimit(t, maxLocalConnections, maxLocalStreams, maxLocalRegistrations, 2)
+	withLocalTotalLimit(t, maxLocalConnections, maxLocalStreams, 2)
 	resetUsernameCache(t)
 
 	release := make(chan struct{})
@@ -972,7 +972,7 @@ func TestHandshakeLookupWaitersAreBounded(t *testing.T) {
 // take a gate slot is refused within the handshake deadline and returns its
 // global slot.
 func TestHandshakeLookupTimeoutReleasesGlobalSlot(t *testing.T) {
-	withLocalTotalLimit(t, maxLocalConnections, maxLocalStreams, maxLocalRegistrations, 1)
+	withLocalTotalLimit(t, maxLocalConnections, maxLocalStreams, 1)
 	resetUsernameCache(t)
 	oldTimeout := handshakeLookupTimeout
 	handshakeLookupTimeout = 100 * time.Millisecond

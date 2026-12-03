@@ -9,10 +9,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/runlog"
@@ -268,10 +266,10 @@ func TestDegradedServiceStopLeavesListenerOpen(t *testing.T) {
 	}
 }
 
-// TestDegradedServiceEnforcesLimits checks that the diagnostics-only service
-// carries the same per-account registration limit as the full service.
-func TestDegradedServiceEnforcesLimits(t *testing.T) {
-	withLocalLimits(t, maxLocalConnections, maxLocalStreams, 2)
+// TestDegradedServiceReportsBrokerDegradedForEveryStream checks that every
+// degraded Register stream of one account gets not_registered with
+// broker_degraded and stays open.
+func TestDegradedServiceReportsBrokerDegradedForEveryStream(t *testing.T) {
 	state := &localpb.DegradedState{
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 		Reason: "degraded",
@@ -281,7 +279,7 @@ func TestDegradedServiceEnforcesLimits(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
 
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
 		stream, err := client.Register(ctx)
 		if err != nil {
 			t.Fatalf("registration %d: %v", i+1, err)
@@ -289,20 +287,16 @@ func TestDegradedServiceEnforcesLimits(t *testing.T) {
 		if err := stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"}); err != nil {
 			t.Fatalf("registration %d send: %v", i+1, err)
 		}
-		if _, err := stream.Recv(); err != nil {
+		resp, err := stream.Recv()
+		if err != nil {
 			t.Fatalf("registration %d recv: %v", i+1, err)
 		}
-	}
-
-	stream, err := client.Register(ctx)
-	if err != nil {
-		t.Fatalf("third registration: %v", err)
-	}
-	if err := stream.Send(&localpb.RegisterRequest{InboxSocketPath: "/tmp/inbox.sock"}); err != nil {
-		t.Fatalf("third registration send: %v", err)
-	}
-	_, err = stream.Recv()
-	if status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("third registration: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
+		problem := resp.GetNotRegistered()
+		if problem == nil {
+			t.Fatalf("registration %d event = %v, want not_registered", i+1, resp)
+		}
+		if problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED {
+			t.Fatalf("registration %d reason = %v, want broker_degraded", i+1, problem.GetReason())
+		}
 	}
 }

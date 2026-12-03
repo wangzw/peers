@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 // These pin the local interface limit event names as literals, so a change to
@@ -27,19 +29,19 @@ const (
 
 // withLocalLimits lowers the local interface limits for one test; run it before
 // newTestBroker.
-func withLocalLimits(t *testing.T, conns, streams, regs int) {
+func withLocalLimits(t *testing.T, conns, streams int) {
 	t.Helper()
-	withLocalTotalLimit(t, conns, streams, regs, maxLocalConnectionsTotal)
+	withLocalTotalLimit(t, conns, streams, maxLocalConnectionsTotal)
 }
 
 // withLocalTotalLimit also sets the Broker-wide connection total; run it before
 // newTestBroker.
-func withLocalTotalLimit(t *testing.T, conns, streams, regs, total int) {
+func withLocalTotalLimit(t *testing.T, conns, streams, total int) {
 	t.Helper()
-	oldConns, oldStreams, oldRegs, oldTotal := localConnLimit, localStreamLimit, localRegisterLimit, localTotalConnLimit
-	localConnLimit, localStreamLimit, localRegisterLimit, localTotalConnLimit = conns, streams, regs, total
+	oldConns, oldStreams, oldTotal := localConnLimit, localStreamLimit, localTotalConnLimit
+	localConnLimit, localStreamLimit, localTotalConnLimit = conns, streams, total
 	t.Cleanup(func() {
-		localConnLimit, localStreamLimit, localRegisterLimit, localTotalConnLimit = oldConns, oldStreams, oldRegs, oldTotal
+		localConnLimit, localStreamLimit, localTotalConnLimit = oldConns, oldStreams, oldTotal
 	})
 }
 
@@ -142,7 +144,7 @@ func limitLogRecordsText(t *testing.T, raw, name string) int {
 // TestLocalConnectionLimitRefusesExtraConnection checks that a connection past
 // the account limit is refused during the handshake and logged once.
 func TestLocalConnectionLimitRefusesExtraConnection(t *testing.T) {
-	withLocalLimits(t, 2, maxLocalStreams, maxLocalRegistrations)
+	withLocalLimits(t, 2, maxLocalStreams)
 	tb := newTestBroker(t)
 	uid := uint32(os.Geteuid())
 
@@ -182,7 +184,7 @@ func TestLocalConnectionLimitRefusesExtraConnection(t *testing.T) {
 // TestLocalConnectionSlotReturnsOnClose checks that closing a connection
 // returns its account's slot.
 func TestLocalConnectionSlotReturnsOnClose(t *testing.T) {
-	withLocalLimits(t, 1, maxLocalStreams, maxLocalRegistrations)
+	withLocalLimits(t, 1, maxLocalStreams)
 	tb := newTestBroker(t)
 
 	first := newCredClient(t, tb.sock)
@@ -211,7 +213,7 @@ func TestLocalConnectionSlotReturnsOnClose(t *testing.T) {
 // TestLocalStreamLimitHoldsExtraStreams checks that a second stream on a
 // connection limited to one waits for the first to end.
 func TestLocalStreamLimitHoldsExtraStreams(t *testing.T) {
-	withLocalLimits(t, maxLocalConnections, 1, maxLocalRegistrations)
+	withLocalLimits(t, maxLocalConnections, 1)
 	tb := newTestBroker(t)
 	if err := callHello(t, tb.conn); err != nil {
 		t.Fatalf("warm up: %v", err)
@@ -240,39 +242,19 @@ func TestLocalStreamLimitHoldsExtraStreams(t *testing.T) {
 	_ = next.CloseSend()
 }
 
-// TestRegisterLimitRefusesExtraStream checks that a Register stream past the
+// TestRegisterLimitRefusesExtraStream checks that creating an agent past the
 // account limit is refused with quota_exceeded and logged once.
 func TestRegisterLimitRefusesExtraStream(t *testing.T) {
-	withLocalLimits(t, maxLocalConnections, maxLocalStreams, 2)
 	tb := newTestBroker(t)
-	if err := callHello(t, tb.conn); err != nil {
-		t.Fatalf("warm up: %v", err)
-	}
+	setAgentLimit(tb, 1)
 
-	firstConn := newCredClient(t, tb.sock)
-	first := startRegistrationAt(t, localpb.NewLocalClient(firstConn), "", "")
-	if got := first.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("first registration reason = %v, want socket_path_missing", got)
-	}
-	secondConn := newCredClient(t, tb.sock)
-	secondClient := localpb.NewLocalClient(secondConn)
-	second := startRegistrationAt(t, secondClient, "", "")
-	if got := second.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("second registration reason = %v, want socket_path_missing", got)
-	}
+	first := fakesession.New(t, fakesession.Options{Name: "first"})
+	startRegistration(t, tb, first).complete(eventTimeout)
 
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-	stream, err := secondClient.Register(ctx)
-	if err != nil {
-		t.Fatalf("open the third registration: %v", err)
-	}
-	if err := stream.Send(&localpb.RegisterRequest{}); err != nil {
-		t.Fatalf("send the third registration frame: %v", err)
-	}
-	_, err = stream.Recv()
+	second := fakesession.New(t, fakesession.Options{Name: "second"})
+	err := startRegistration(t, tb, second).closeErr(eventTimeout)
 	if status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("third registration: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
+		t.Fatalf("second registration: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
 	}
 	var detail *localpb.ErrorDetail
 	st, _ := status.FromError(err)
@@ -284,21 +266,27 @@ func TestRegisterLimitRefusesExtraStream(t *testing.T) {
 	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED {
 		t.Fatalf("error code = %v, want quota_exceeded", detail.GetCode())
 	}
-	want := fmt.Sprintf("cannot register: account %s already has 2 open registrations",
+	want := fmt.Sprintf("cannot register: account %s already holds 1 agents, the limit set by broker.max_agents_per_account",
 		usernameFor(uint32(os.Geteuid())))
 	if got := detail.GetMessage(); got != want {
 		t.Fatalf("message = %q, want %q", got, want)
 	}
+	if n := tb.lockedAgentCount(); n != 1 {
+		t.Fatalf("agents = %d, want 1", n)
+	}
 
 	records := limitLogRecords(t, tb, registerLimitEventName)
 	if len(records) != 1 {
-		t.Fatalf("%s records = %d, want 1 for one over-limit episode", registerLimitEventName, len(records))
+		t.Fatalf("%s records = %d, want 1 for one refused agent", registerLimitEventName, len(records))
 	}
 	if got := records[0]["level"]; got != "WARN" {
 		t.Errorf("log level = %v, want WARN", got)
 	}
-	if got := records[0]["limit"]; got != float64(2) {
-		t.Errorf("log limit = %v, want 2", got)
+	if got := records[0]["limit"]; got != float64(1) {
+		t.Errorf("log limit = %v, want 1", got)
+	}
+	if got, ok := records[0]["scope"]; ok {
+		t.Errorf("log scope = %v, want no scope field", got)
 	}
 }
 
@@ -334,7 +322,7 @@ func allowEveryCaller(Caller) bool { return true }
 // TestGlobalConnectionLimitRefusesExtraConnection checks that a connection past
 // the Broker-wide total is refused even when no account reached its own limit.
 func TestGlobalConnectionLimitRefusesExtraConnection(t *testing.T) {
-	withLocalTotalLimit(t, maxLocalConnections, maxLocalStreams, maxLocalRegistrations, 2)
+	withLocalTotalLimit(t, maxLocalConnections, maxLocalStreams, 2)
 	stubAccountDB(t, map[uint32]string{1000: "alice", 1001: "bob", 1002: "carol"})
 	tb := newTestBroker(t, func(d *Deps) {
 		d.AllowCaller = allowEveryCaller
@@ -368,7 +356,7 @@ func TestGlobalConnectionLimitRefusesExtraConnection(t *testing.T) {
 // TestUnknownUIDsShareConnectionQuota checks that uids with no account entry
 // share one connection quota while a real account keeps its own.
 func TestUnknownUIDsShareConnectionQuota(t *testing.T) {
-	withLocalLimits(t, 2, maxLocalStreams, maxLocalRegistrations)
+	withLocalLimits(t, 2, maxLocalStreams)
 	stubAccountDB(t, map[uint32]string{1000: "alice"})
 	tb := newTestBroker(t, func(d *Deps) {
 		d.AllowCaller = allowEveryCaller
@@ -392,71 +380,52 @@ func TestUnknownUIDsShareConnectionQuota(t *testing.T) {
 	}
 }
 
-// TestUnknownUIDsShareRegisterQuota checks that Register streams from uids with
-// no account entry count against one shared limit.
+// TestUnknownUIDsShareRegisterQuota checks that agents of uids with no account
+// entry share one limit while a known account keeps its own.
 func TestUnknownUIDsShareRegisterQuota(t *testing.T) {
-	withLocalLimits(t, maxLocalConnections, maxLocalStreams, 2)
-	stubAccountDB(t, map[uint32]string{})
-	tb := newTestBroker(t, func(d *Deps) {
-		d.AllowCaller = allowEveryCaller
-		d.ReadPeerCred = credSequence(t, 300001, 300002, 300003, 300004)
-	})
-	if err := callHello(t, tb.conn); err != nil {
-		t.Fatalf("warm up: %v", err)
+	stubAccountDB(t, map[uint32]string{uint32(os.Geteuid()): "bob"})
+	tb := newTestBroker(t)
+	setAgentLimit(tb, 2)
+
+	tb.b.mu.Lock()
+	for i := 0; i < 2; i++ {
+		tb.b.agents[testAgentID(fmt.Sprintf("%06d", i))] = &agent{accountKey: unknownAccountKey}
+	}
+	refusal := tb.b.agentLimitLocked(Caller{UID: 300003}, unknownAccountKey)
+	tb.b.mu.Unlock()
+	if refusal == nil {
+		t.Fatal("a third agent in the unknown-account bucket was accepted")
+	}
+	if !strings.Contains(refusal.Message, "already holds 2 agents") {
+		t.Fatalf("message = %q, want it to name the count 2", refusal.Message)
 	}
 
-	firstConn := newCredClient(t, tb.sock)
-	first := startRegistrationAt(t, localpb.NewLocalClient(firstConn), "", "")
-	if got := first.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("first registration reason = %v, want socket_path_missing", got)
-	}
-	secondConn := newCredClient(t, tb.sock)
-	secondClient := localpb.NewLocalClient(secondConn)
-	second := startRegistrationAt(t, secondClient, "", "")
-	if got := second.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("second registration reason = %v, want socket_path_missing", got)
-	}
-
-	thirdConn := newCredClient(t, tb.sock)
-	thirdClient := localpb.NewLocalClient(thirdConn)
-	stream, err := thirdClient.Register(context.Background())
-	if err != nil {
-		t.Fatalf("open the third registration: %v", err)
-	}
-	if err := stream.Send(&localpb.RegisterRequest{}); err != nil {
-		t.Fatalf("send the third registration frame: %v", err)
-	}
-	_, err = stream.Recv()
-	if status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("third registration from another unknown uid: err = %v (code %v), want ResourceExhausted",
-			err, status.Code(err))
-	}
+	known := fakesession.New(t, fakesession.Options{Name: "bob-agent"})
+	startRegistration(t, tb, known).complete(eventTimeout)
 }
 
-// TestRegisterSlotReturnsAfterStreamEnds checks that ending a Register stream
-// returns its account's slot.
+// TestRegisterSlotReturnsAfterStreamEnds checks that ending an agent's only
+// registration stream removes the agent and frees its slot.
 func TestRegisterSlotReturnsAfterStreamEnds(t *testing.T) {
-	withLocalLimits(t, maxLocalConnections, maxLocalStreams, 1)
 	tb := newTestBroker(t)
-	if err := callHello(t, tb.conn); err != nil {
-		t.Fatalf("warm up: %v", err)
-	}
-	uid := uint32(os.Geteuid())
+	setAgentLimit(tb, 1)
 
-	held := startRegistrationAt(t, tb.client, "", "")
-	if got := held.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("held registration reason = %v, want socket_path_missing", got)
+	first := fakesession.New(t, fakesession.Options{Name: "first"})
+	held := startRegistration(t, tb, first)
+	held.complete(eventTimeout)
+
+	second := fakesession.New(t, fakesession.Options{Name: "second"})
+	if err := startRegistration(t, tb, second).closeErr(eventTimeout); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("second registration: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
 	}
+
 	held.cancel()
-
-	waitForReg(t, "the registration slot to return", func() bool {
-		key, err := accountKeyFor(uid)
-		return err == nil && tb.b.registers.count(key) == 0
+	waitForReg(t, "the agent to leave the table", func() bool {
+		return tb.lockedAgentCount() == 0
 	})
-	next := startRegistrationAt(t, tb.client, "", "")
-	if got := next.problem(eventTimeout); got != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_SOCKET_PATH_MISSING {
-		t.Fatalf("registration after the held one ended = %v, want socket_path_missing", got)
-	}
+
+	third := fakesession.New(t, fakesession.Options{Name: "third"})
+	startRegistration(t, tb, third).complete(eventTimeout)
 }
 
 // TestCountedConnReleasesOnce checks that closing a connection more than once

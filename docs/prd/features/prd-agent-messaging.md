@@ -759,7 +759,7 @@ A Broker MUST limit the number of agents one account holds at one time, counted 
 The limit of `REQ-agent-messaging-091` MUST be an item of the Broker's configuration.
 
 - **Acceptance**: Reading configuration on a Broker gives the limit. Set it in the configuration file to a value below the number of agents an account can otherwise hold and restart the Broker: registrations of one account beyond the new value fail as `REQ-agent-messaging-091` specifies.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ## Data Requirements
