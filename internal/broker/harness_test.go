@@ -52,7 +52,6 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 		Peers:     peers,
 		Clock:     clock,
 		Logger:    runlog.NewLogger(logs, level),
-		InSession: func() bool { return false },
 	}
 	for _, m := range mutate {
 		m(&deps)

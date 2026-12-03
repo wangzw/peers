@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker"
+	"github.com/wangzw/peers/internal/localclient"
 )
 
 func dialBroker(t *testing.T, addr string) {
@@ -256,21 +258,54 @@ func TestBrokerInvalidConfig(t *testing.T) {
 	})
 }
 
-// TestBrokerInsideSession checks that a Broker started inside a Claude Code
-// session exits with exitInSession.
-func TestBrokerInsideSession(t *testing.T) {
+// TestBrokerStartsInsideSession checks that a Broker started inside a Claude
+// Code session's process tree starts, answers Hello on its local socket, and
+// stops cleanly on SIGTERM.
+func TestBrokerStartsInsideSession(t *testing.T) {
 	t.Parallel()
 
-	sb := newSandbox(t)
-	sb.extraEnv = append(sb.extraEnv, "CLAUDE_CODE_MESSAGING_SOCKET=/tmp/x.sock")
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: "default"},
+		{name: "allow degraded", args: []string{"--allow-degraded"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	p := startBrokerTerminal(t, sb)
-	if code := p.wait(processTimeout); code != exitInSession {
-		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitInSession, p.stderr.String())
+			sb := newSandbox(t)
+			sb.extraEnv = append(sb.extraEnv, "CLAUDE_CODE_MESSAGING_SOCKET=/tmp/x.sock")
+
+			p, _ := startBrokerTerminalOnFreePort(t, sb, tt.args...)
+
+			sock := filepath.Join(sb.runtimeDir(), "broker.sock")
+			if err := helloLocalSocket(t, sock); err != nil {
+				t.Fatalf("Hello on %s: %v", sock, err)
+			}
+
+			if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatalf("signal broker: %v", err)
+			}
+			if code := p.wait(processTimeout); code != exitOK {
+				t.Fatalf("exit code after SIGTERM = %d, want %d (stderr: %s)", code, exitOK, p.stderr.String())
+			}
+		})
 	}
-	if reason := p.lastStderrLine("peers service run: "); reason == "" {
-		t.Fatal("standard error carries no failure line, want the session failure reason")
+}
+
+func helloLocalSocket(t *testing.T, sock string) error {
+	t.Helper()
+
+	cc, client, err := localclient.Dial(localclient.Target{Path: sock})
+	if err != nil {
+		t.Fatalf("localclient.Dial: %v", err)
 	}
+	t.Cleanup(func() { _ = cc.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), processTimeout)
+	defer cancel()
+	_, err = localclient.Hello(ctx, client)
+	return err
 }
 
 // TestBrokerUsesTestHome checks that the brokers write their identity into the

@@ -295,7 +295,6 @@ func newWiringServer(t *testing.T, checker accessChecker) (*fakeConfig, localpb.
 		Sessions:  &fakeSessions{},
 		Topics:    newFakeTopics(),
 		Logger:    runlog.NewLogger(logs, level),
-		InSession: func() bool { return false },
 		Geteuid:   os.Geteuid,
 		ReadPeerCred: func(net.Conn) (Caller, error) {
 			return Caller{UID: uint32(os.Geteuid()), Username: "alice"}, nil

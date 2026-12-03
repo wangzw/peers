@@ -115,7 +115,6 @@ func TestClassifyBrokerErr(t *testing.T) {
 		{broker.ErrAlreadyRunning, failAlreadyRunning},
 		{broker.ErrListenUnavailable, failListenUnavailable},
 		{broker.ErrInvalidConfig, failInvalidConfig},
-		{broker.ErrInSession, failInSession},
 		{broker.ErrRuntimeDir, failRuntimeDir},
 		{broker.ErrInvalidListen, failInvalidListen},
 		{broker.ErrLockLost, failOther},

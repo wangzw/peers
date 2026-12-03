@@ -115,17 +115,13 @@ func sandboxRoot() (string, error) {
 }
 
 // env is the child environment, built from nothing so the runner's session
-// variables cannot leak into the process under test. Because the runner is
-// itself inside a Claude Code session, PEERS_TEST_SKIP_ANCESTOR_SESSION_CHECK
-// turns off only the parent-chain walk; a child that sets the session variable
-// itself is still refused.
+// variables cannot leak into the process under test.
 func (s *sandbox) env() []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + s.home,
 		"PEERS_TEST_RUNTIME_ROOT=" + s.root,
 		"PEERS_TEST_HOME=" + s.home,
-		"PEERS_TEST_SKIP_ANCESTOR_SESSION_CHECK=1",
 	}
 	return append(env, s.extraEnv...)
 }

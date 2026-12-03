@@ -387,11 +387,11 @@ func TestRunAssemblerNonDataFailureStaysFatal(t *testing.T) {
 func TestRunBeforeLockFailureExitsWithAllowDegraded(t *testing.T) {
 	rt := newRunTest(t, func(rt *runTest) {
 		rt.opts.AllowDegraded = true
-		rt.opts.Deps.InSession = func() bool { return true }
+		rt.opts.Deps.Config = checkErrConfig{ConfigSource: rt.cfg, err: errors.New("permission denied")}
 	})
 	rt.start()
-	if err := rt.waitErr(); !errors.Is(err, ErrInSession) {
-		t.Fatalf("Run error = %v, want ErrInSession", err)
+	if err := rt.waitErr(); !errors.Is(err, ErrRuntimeDir) {
+		t.Fatalf("Run error = %v, want ErrRuntimeDir", err)
 	}
 }
 

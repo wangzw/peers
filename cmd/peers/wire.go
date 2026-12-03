@@ -186,8 +186,6 @@ func classifyBrokerErr(err error) startFailure {
 		return failListenUnavailable
 	case errors.Is(err, broker.ErrInvalidConfig):
 		return failInvalidConfig
-	case errors.Is(err, broker.ErrInSession):
-		return failInSession
 	case errors.Is(err, broker.ErrRuntimeDir):
 		return failRuntimeDir
 	case errors.Is(err, broker.ErrInvalidListen):

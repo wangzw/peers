@@ -96,7 +96,6 @@ func TestBrokerStartupFailureExitCodes(t *testing.T) {
 		{failAlreadyRunning, exitAlreadyRunning},
 		{failListenUnavailable, exitListenUnavailable},
 		{failInvalidConfig, exitInvalidConfig},
-		{failInSession, exitInSession},
 		{failRuntimeDir, exitRuntimeDir},
 		{failInvalidListen, exitUsage},
 		{failOther, exitFailure},

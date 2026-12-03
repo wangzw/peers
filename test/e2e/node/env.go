@@ -40,10 +40,6 @@ func (e BaseEnv) Build(more map[string]string) []string {
 		"LANG":                          "C.UTF-8",
 		testInboundLimitIntervalEnv:     testInboundLimitInterval,
 		testDirectoryReplaceIntervalEnv: testDirectoryReplaceInterval,
-		// The test runner may itself sit in a Claude Code session's process
-		// tree, so the Broker would otherwise be refused by the parent-chain
-		// walk; only the peers_testenv build reads the switch.
-		"PEERS_TEST_SKIP_ANCESTOR_SESSION_CHECK": "1",
 	}
 	for name, value := range e.Extra {
 		setEnv(values, name, value)

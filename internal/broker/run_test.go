@@ -214,9 +214,8 @@ func newRunTestAt(t *testing.T, dir string, mutate ...func(*runTest)) *runTest {
 		Ready:      w,
 		Assemblers: []Assembler{},
 		Deps: Deps{
-			Config:    cfg,
-			Topics:    topics,
-			InSession: func() bool { return false },
+			Config: cfg,
+			Topics: topics,
 			// A non-root euid keeps every run test on the user form unless a
 			// test injects 0 for the system form. The local interface admits
 			// only the same account, so the test client presents that uid.
@@ -396,33 +395,6 @@ func TestRunSecondInstanceFails(t *testing.T) {
 	}
 	if !os.SameFile(before, after) {
 		t.Error("the second Run replaced the first instance's socket")
-	}
-}
-
-// TestRunRefusesInsideSession checks that Run refuses to start inside a
-// session's process tree and releases the lock.
-func TestRunRefusesInsideSession(t *testing.T) {
-	rt := newRunTest(t, func(rt *runTest) {
-		rt.opts.Deps.InSession = func() bool { return true }
-	})
-	rt.start()
-
-	err := rt.waitErr()
-	if !errors.Is(err, ErrInSession) {
-		t.Fatalf("Run error = %v, want ErrInSession", err)
-	}
-	if got := rt.readyLine(); !strings.Contains(got, "parent processes") {
-		t.Errorf("readiness line = %q, want it to mention the parent processes", got)
-	} else if strings.Contains(got, "CLAUDE_CODE_MESSAGING_SOCKET") {
-		t.Errorf("readiness line = %q, want it to avoid naming the environment variable", got)
-	}
-	lock, err := AcquireAccountLock(rt.cfg.AccountLock())
-	if err != nil {
-		t.Fatalf("the lock was not released: %v", err)
-	}
-	lock.Release()
-	if _, err := os.Stat(rt.socketPath()); !os.IsNotExist(err) {
-		t.Errorf("broker.sock exists, want no socket (stat error %v)", err)
 	}
 }
 

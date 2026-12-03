@@ -19,10 +19,9 @@ import (
 func degradedTestBroker(t *testing.T) *Broker {
 	t.Helper()
 	b, err := New(Deps{
-		Config:    newFakeConfig(t.TempDir()),
-		Topics:    newFakeTopics(),
-		Logger:    runlog.NewLogger(io.Discard, new(slog.LevelVar)),
-		InSession: func() bool { return false },
+		Config: newFakeConfig(t.TempDir()),
+		Topics: newFakeTopics(),
+		Logger: runlog.NewLogger(io.Discard, new(slog.LevelVar)),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

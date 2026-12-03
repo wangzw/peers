@@ -153,7 +153,6 @@ type Deps struct {
 	Peers                PeerView                       // nil: no peers
 	Clock                Clock                          // nil: SystemClock()
 	Logger               *slog.Logger                   // nil: runlog.NewLogger(os.Stderr, info)
-	InSession            func() bool                    // nil: inbox.InSession
 	Geteuid              func() int                     // nil: os.Geteuid
 	ReadPeerCred         func(net.Conn) (Caller, error) // nil: ReadPeerCred
 	ServerOptions        []grpc.ServerOption            // appended to the gRPC server options (e.g. the access interceptor)

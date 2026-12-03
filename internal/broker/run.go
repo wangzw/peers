@@ -18,7 +18,6 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/runlog"
 )
 
@@ -26,7 +25,6 @@ import (
 // pick an exit code with errors.Is and the readiness pipe gets the full text on
 // one line.
 var (
-	ErrInSession         = errors.New("the Broker must not run inside the process tree of a Claude Code session")
 	ErrRuntimeDir        = errors.New("the runtime directory is not usable")
 	ErrInvalidConfig     = errors.New("the configuration is invalid")
 	ErrInvalidListen     = errors.New("the --listen address is invalid")
@@ -162,9 +160,6 @@ func Run(ctx context.Context, opts RunOptions) error {
 	if deps.Config == nil {
 		deps.Config = PackageConfig()
 	}
-	if deps.InSession == nil {
-		deps.InSession = inbox.InSession
-	}
 	deps.LocalProtocolVersion = opts.LocalProtocolVersion
 	deps.Version = opts.Version
 	deps.System = system
@@ -178,12 +173,6 @@ func Run(ctx context.Context, opts RunOptions) error {
 	writeFailure := func(err error) {
 		deps.Logger.Error(EvStartupFailed, "error", err.Error())
 		writeReadyLine(opts.Ready, err.Error())
-	}
-
-	if baseDeps.InSession() {
-		err := fmt.Errorf("%w: this process or one of its parent processes belongs to a Claude Code session", ErrInSession)
-		writeFailure(err)
-		return err
 	}
 
 	if err := cfg.CheckRuntimeDir(); err != nil {

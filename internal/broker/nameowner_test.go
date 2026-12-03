@@ -49,11 +49,10 @@ func newNameOwnerTestAt(t *testing.T, dataDir string, now time.Time) *nameOwnerT
 	level.Set(slog.LevelDebug)
 	cfg := newFakeConfig(t.TempDir())
 	b, err := New(Deps{
-		Config:    nameOwnerConfig{fakeConfig: cfg, dataDir: dataDir},
-		Topics:    newFakeTopics(),
-		Clock:     clock,
-		Logger:    runlog.NewLogger(logs, level),
-		InSession: func() bool { return false },
+		Config: nameOwnerConfig{fakeConfig: cfg, dataDir: dataDir},
+		Topics: newFakeTopics(),
+		Clock:  clock,
+		Logger: runlog.NewLogger(logs, level),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -610,11 +609,10 @@ func TestNameOwnerReadFailureIsDataUnavailable(t *testing.T) {
 	}
 	cfg := nameOwnerConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: dataDir}
 	b, err := New(Deps{
-		Config:    cfg,
-		Topics:    newFakeTopics(),
-		Clock:     newFakeClock(time.Now()),
-		Logger:    runlog.NewLogger(&syncBuffer{}, new(slog.LevelVar)),
-		InSession: func() bool { return false },
+		Config: cfg,
+		Topics: newFakeTopics(),
+		Clock:  newFakeClock(time.Now()),
+		Logger: runlog.NewLogger(&syncBuffer{}, new(slog.LevelVar)),
 	})
 	if err == nil {
 		b.Stop()

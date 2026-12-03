@@ -120,7 +120,6 @@ func TestExitCodeForIsDistinctPerStartupFailure(t *testing.T) {
 		failAlreadyRunning,
 		failListenUnavailable,
 		failInvalidConfig,
-		failInSession,
 		failRuntimeDir,
 	}
 	seen := make(map[int]startFailure, len(failures))
@@ -147,7 +146,6 @@ func TestExitCodeForTable(t *testing.T) {
 		{failAlreadyRunning, 3},
 		{failListenUnavailable, 4},
 		{failInvalidConfig, 5},
-		{failInSession, 6},
 		{failRuntimeDir, 8},
 		{failInvalidListen, 2},
 		{startFailure(99), 1},
@@ -155,6 +153,15 @@ func TestExitCodeForTable(t *testing.T) {
 	for _, tt := range tests {
 		if got := exitCodeFor(tt.failure); got != tt.want {
 			t.Errorf("exitCodeFor(%v) = %d, want %d", tt.failure, got, tt.want)
+		}
+	}
+}
+
+// TestExitCodeSixUnassigned checks that no startup failure maps to exit code 6.
+func TestExitCodeSixUnassigned(t *testing.T) {
+	for f := failOther; f <= failInvalidListen; f++ {
+		if got := exitCodeFor(f); got == 6 {
+			t.Errorf("exitCodeFor(%v) = 6, want code 6 unassigned", f)
 		}
 	}
 }

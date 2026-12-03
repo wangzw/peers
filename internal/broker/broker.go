@@ -14,7 +14,6 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/update"
 )
@@ -87,9 +86,6 @@ func New(deps Deps) (*Broker, error) {
 	if deps.Logger == nil {
 		// The zero LevelVar means info.
 		deps.Logger = runlog.NewLogger(os.Stderr, &slog.LevelVar{})
-	}
-	if deps.InSession == nil {
-		deps.InSession = inbox.InSession
 	}
 	if deps.Geteuid == nil {
 		deps.Geteuid = os.Geteuid

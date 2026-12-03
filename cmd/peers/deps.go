@@ -24,7 +24,6 @@ const (
 	failAlreadyRunning
 	failListenUnavailable
 	failInvalidConfig
-	failInSession
 	failRuntimeDir
 	failInvalidListen
 )
@@ -42,8 +41,8 @@ const (
 	exitServiceDegraded   = 3
 	exitListenUnavailable = 4
 	exitInvalidConfig     = 5
-	exitInSession         = 6
-	exitRuntimeDir        = 8
+	// 6 is unassigned.
+	exitRuntimeDir = 8
 )
 
 func exitCodeFor(f startFailure) int {
@@ -54,8 +53,6 @@ func exitCodeFor(f startFailure) int {
 		return exitListenUnavailable
 	case failInvalidConfig:
 		return exitInvalidConfig
-	case failInSession:
-		return exitInSession
 	case failRuntimeDir:
 		return exitRuntimeDir
 	case failInvalidListen:

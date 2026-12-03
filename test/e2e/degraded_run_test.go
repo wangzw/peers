@@ -119,18 +119,12 @@ func TestDegradedRun(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-060 before-lock failures exit", func(t *testing.T) {
-		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"},
-			map[string]string{"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/inbox.sock"})
-		if res.ExitCode != 6 {
-			t.Fatalf("a degraded Broker inside a session exited %d, want 6: %s", res.ExitCode, res.Stderr)
-		}
-
 		host.WriteConfig(t, drConfig(":17443"))
 		first := host.StartBroker(t, harness.BrokerSpec{})
 		if !first.Running {
 			t.Fatalf("the first Broker did not start: exit %d: %s", first.ExitCode, first.StderrLast)
 		}
-		res = host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"}, nil)
+		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"}, nil)
 		if res.ExitCode != 3 {
 			t.Fatalf("a second degraded Broker exited %d, want 3: %s", res.ExitCode, res.Stderr)
 		}
