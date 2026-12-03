@@ -815,7 +815,8 @@ How a message reaches an agent not on the local host is a second extension point
 | Relay client assembly | Not implemented | — |
 | Pairing and peer management local calls | Implemented | `internal/broker/connect_rpc.go` (`Connect`), `internal/broker/disconnect_rpc.go`, `internal/broker/pairkey_rpc.go`, `internal/broker/listbrokers.go` (`ListBrokers`), `internal/broker/peerinfo.go` (`peerStatusDetail`, `sortBrokerInfos`) |
 | Relay failure reasons in `Connect` | Not implemented | — |
-| `ListBrokers` link path, relay, relays and the relay and address-list status details | Not implemented | — |
+| The address-list status detail in `ListBrokers` | Implemented | `internal/broker/peerinfo.go` (`peerStatusDetail`) |
+| `ListBrokers` link path, relay, relays and the relay status details | Not implemented | — |
 | `Status` describing this Broker only: header fields and relays, no peers | Not implemented | — |
 | Configuration read/write and audit local calls | Implemented | `internal/broker/configrpc.go`, `internal/broker/auditrpc.go` |
 | Terminal commands that call the local interface, with the level in their output | Partially implemented | `internal/mcpserver/termcmd/client.go` (`RunStatus`, `RunPeerList`, `RunSetOnline`), `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `cmd/peers/termcmd_cmd.go` (`serviceStatusCommand`) |

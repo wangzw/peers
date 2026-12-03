@@ -124,6 +124,27 @@ func TestListBrokersDialerAndAcceptor(t *testing.T) {
 	}
 }
 
+// TestListBrokersRefusedAddressListDetail checks that a peer whose advertised
+// address list was refused carries the refused-list text in status_detail.
+func TestListBrokersRefusedAddressListDetail(t *testing.T) {
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer, AddressListRefused: true},
+	}}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(resp.GetBrokers()) != 1 {
+		t.Fatalf("brokers = %v, want the one peer", resp.GetBrokers())
+	}
+	want := "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
+	if got := resp.GetBrokers()[0].GetStatusDetail(); got != want {
+		t.Fatalf("status_detail = %q, want %q", got, want)
+	}
+}
+
 // TestListBrokersAfterUnpair checks that the list follows the current peer set
 // rather than a startup snapshot.
 func TestListBrokersAfterUnpair(t *testing.T) {

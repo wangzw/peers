@@ -13,7 +13,7 @@ import (
 // explains the upgrade even without the peer's version.
 func TestStatusDetailVersionWithoutPeerVersion(t *testing.T) {
 	want := "link protocol version incompatible with this peer; upgrade the older Broker"
-	got := peerStatusDetail(PeerLinkStatus{Phase: LinkBackoff, Failure: FailureVersionIncompatible})
+	got := peerStatusDetail(PeerLinkStatus{Phase: LinkBackoff, Failure: FailureVersionIncompatible}, false)
 	if got != want {
 		t.Fatalf("status detail = %q, want %q", got, want)
 	}
@@ -27,7 +27,7 @@ func TestStatusDetailVersionWithPeerVersion(t *testing.T) {
 		Phase:       link.PhaseWaiting,
 		LastFailure: link.FailVersionIncompatible,
 		PeerVersion: 2,
-	}))
+	}), false)
 	if got != want {
 		t.Fatalf("status detail = %q, want %q", got, want)
 	}

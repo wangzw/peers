@@ -57,7 +57,7 @@ func linkStateToProto(ph LinkPhase) localpb.LinkState {
 	}
 }
 
-func peerStatusDetail(st PeerLinkStatus) string {
+func peerStatusDetail(st PeerLinkStatus, refused bool) string {
 	var detail string
 	switch st.Failure {
 	case FailureNotAPeer:
@@ -68,11 +68,15 @@ func peerStatusDetail(st PeerLinkStatus) string {
 		detail = "link protocol version incompatible with this peer; upgrade the older Broker"
 	case FailureInboundLimit:
 		detail = "the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record"
-	default:
-		return ""
 	}
-	if st.Detail != "" {
+	if detail != "" && st.Detail != "" {
 		detail += ": " + st.Detail
+	}
+	if refused {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
 	}
 	return detail
 }
@@ -114,7 +118,7 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, cardAddrs []config.Advert
 		IsPeer:              true,
 		Status:              status,
 		Role:                role,
-		StatusDetail:        peerStatusDetail(st),
+		StatusDetail:        peerStatusDetail(st, p.AddressListRefused),
 		LinkState:           linkStateToProto(st.Phase),
 	}
 }

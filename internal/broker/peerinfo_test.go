@@ -157,7 +157,7 @@ func TestPeerInfoDialerBackoffConnectable(t *testing.T) {
 // re-pairing and maps to REJECTED.
 func TestPeerStatusDetailRejected(t *testing.T) {
 	st := PeerLinkStatus{Phase: LinkRejected, Failure: FailureNotAPeer}
-	detail := peerStatusDetail(st)
+	detail := peerStatusDetail(st, false)
 	if !strings.Contains(detail, "no longer recognizes this Broker") || !strings.Contains(detail, "pair again") {
 		t.Fatalf("status detail = %q, want it to say the peer no longer recognizes this Broker and to pair again", detail)
 	}
@@ -167,12 +167,13 @@ func TestPeerStatusDetailRejected(t *testing.T) {
 }
 
 // TestPeerStatusDetailTable checks the status detail text for each failure
-// reason.
+// reason, with and without a refused address list.
 func TestPeerStatusDetailTable(t *testing.T) {
 	tests := []struct {
-		name string
-		st   PeerLinkStatus
-		want string
+		name    string
+		st      PeerLinkStatus
+		refused bool
+		want    string
 	}{
 		{
 			name: "not a peer",
@@ -204,11 +205,46 @@ func TestPeerStatusDetailTable(t *testing.T) {
 			st:   PeerLinkStatus{Failure: FailureNone, Detail: "ignored when there is no failure"},
 			want: "",
 		},
+		{
+			name:    "refused address list alone",
+			refused: true,
+			want:    "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name:    "not a peer with refused address list",
+			st:      PeerLinkStatus{Failure: FailureNotAPeer},
+			refused: true,
+			want:    "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name:    "role mismatch with refused address list",
+			st:      PeerLinkStatus{Failure: FailureRoleMismatch},
+			refused: true,
+			want:    "both Brokers consider themselves the dialer for this pair; pair again to fix the roles; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name:    "version incompatible with refused address list",
+			st:      PeerLinkStatus{Failure: FailureVersionIncompatible},
+			refused: true,
+			want:    "link protocol version incompatible with this peer; upgrade the older Broker; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name:    "version incompatible with peer version and refused address list",
+			st:      PeerLinkStatus{Failure: FailureVersionIncompatible, Detail: "peer speaks link protocol version 2"},
+			refused: true,
+			want:    "link protocol version incompatible with this peer; upgrade the older Broker: peer speaks link protocol version 2; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
+		{
+			name:    "inbound limit with refused address list",
+			st:      PeerLinkStatus{Phase: LinkBackoff, Failure: FailureInboundLimit},
+			refused: true,
+			want:    "the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record; the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := peerStatusDetail(tt.st); got != tt.want {
-				t.Fatalf("peerStatusDetail(%+v) = %q, want %q", tt.st, got, tt.want)
+			if got := peerStatusDetail(tt.st, tt.refused); got != tt.want {
+				t.Fatalf("peerStatusDetail(%+v, %v) = %q, want %q", tt.st, tt.refused, got, tt.want)
 			}
 		})
 	}
