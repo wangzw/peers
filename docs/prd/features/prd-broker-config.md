@@ -736,8 +736,8 @@ A Broker MUST treat a relay entry without a relay API key as invalid configurati
 After the registrations of all agents on a Broker end, including agents whose [adapter](../../glossary.md) is not the [MCP adapter](../../glossary.md), the Broker MUST keep running and keep its links with peers.
 
 - **Acceptance**: End every session on the host and end the registrations of a test adapter's agents; the Broker process is still there, and a peer's result of listing Brokers still shows it as connected.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-broker-config-087 registrations end but the Broker keeps its links`
 
 ### REQ-broker-config-088
 

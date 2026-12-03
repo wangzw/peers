@@ -294,6 +294,14 @@ func boundGuardSkipAt(file, function, callee string, ordinal int, reason string)
 // static states the hand-checked conclusion in the form "bound is not static:
 // ... checked by hand".
 var boundGuardExpectedSkips = []boundGuardSkipRecord{
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterAcrossHosts", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterAcrossHosts", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterRemoteSendFaults", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterRemoteSendFaults", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterRemoteSendFaults", "srWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterRemoteSendFaults", "srWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterRemoteSendFaults", "srWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("adapter_remote_test.go", "TestAdapterRemoteSendFaults", "srWaitConnected", 6, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("addresses_test.go", "TestAdvertisedAddresses", "adWaitConnected", 3, "the callback polls no statically resolvable tool"),

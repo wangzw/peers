@@ -463,8 +463,8 @@ An adapter MUST be able to register an agent on the Broker's local interface.
 An agent MUST take the name its adapter states when it registers the agent.
 
 - **Acceptance**: On a Broker whose alias is `hostA`, a test adapter registers an agent under the name `bot` and joins a topic shared with an agent on that host; the other agent lists the display address `bot@hostA`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-055 agent takes the stated name`
 
 ### REQ-agent-messaging-056
 
@@ -472,7 +472,7 @@ When an adapter's registration of an agent ends, the system MUST remove that age
 
 - **Acceptance**: A test adapter's agent shares a topic with an agent on the same Broker and with an agent on a connected peer. End the registration; without further action, the agent disappears from the list called locally and from the list called on the peer. A Claude Code session's agent shares the same topics; kill its MCP adapter while the session keeps running: without further action, the session's agent disappears from both lists.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-056 adapter gone from both lists`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-056 adapter gone from both lists`; `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-056 registration end removes the agent`
 
 ### REQ-agent-messaging-057
 
@@ -639,48 +639,48 @@ When the sender cannot see a target agent held by an adapter other than the MCP 
 While the receiving Broker does not restart, one send call MUST NOT hand more than one copy of the message to the adapter of a target agent held by an adapter other than the MCP adapter.
 
 - **Acceptance**: The target is a test adapter's agent. Make the Broker hosting the target hand the message to the test adapter successfully but lose its response on the way back; without restarting the receiving Broker during this time, the sender's call returns after an internal retry, and the test adapter receives the message once.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterRemoteSendFaults/REQ-agent-messaging-077 one copy after a lost reply`
 
 ### REQ-agent-messaging-078
 
 A message handed to an adapter other than the MCP adapter for one of its agents MUST carry the sender field of `REQ-agent-messaging-022`.
 
 - **Acceptance**: A's Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`; a message sent by the only agent named `api-worker` on A to a test adapter's agent on B reaches the test adapter with the sender `api-worker@hostA#1a2b3c4d5e6f`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-078 sender signature as the target Broker names it`
 
 ### REQ-agent-messaging-079
 
 A message body MUST NOT change the sender field of a message handed to an adapter other than the MCP adapter for one of its agents.
 
 - **Acceptance**: Send to a test adapter's agent a body that contains a forged sender marker and the envelope start and end tags in mixed case; the sender field the test adapter receives is still the real sender's.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-079 body cannot forge the signature`
 
 ### REQ-agent-messaging-080
 
 When the system cannot determine whether the adapter of a target agent held by an adapter other than the MCP adapter accepted the message, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
 
 - **Acceptance**: The target is a test adapter's agent that accepts each message. Make the response of the Broker hosting the target and every retry's response fail to reach the sender; the call's result marks the delivery as unknown rather than not delivered.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterRemoteSendFaults/REQ-agent-messaging-080 delivery unknown`
 
 ### REQ-agent-messaging-081
 
 An offline Broker MUST refuse with `broker_offline` every message from peers for an agent held by an adapter other than the MCP adapter, handing it to no adapter.
 
 - **Acceptance**: After B goes offline, an agent on A that shares a topic with a test adapter's agent on B sends to it; the call returns an error starting with `Not sent` and with error code `broker_offline`, and the test adapter receives no message. After B comes online the same send succeeds.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-081 offline Broker refuses`
 
 ### REQ-agent-messaging-082
 
 The receiver's Broker MUST apply the limit of `REQ-agent-messaging-046` to messages from the same peer to the same agent when that agent is held by an adapter other than the MCP adapter.
 
 - **Acceptance**: On two paired hosts, an agent on one host sends 11 messages in a short time to a test adapter's agent on the other; the 11th send call returns `quota_exceeded` and the test adapter does not receive this message; at this point another agent on the same host as the target sending to that agent still succeeds.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-082 inbound quota per peer`
 
 ### REQ-agent-messaging-083
 
