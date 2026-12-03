@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/chat"
@@ -12,6 +14,8 @@ import (
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
@@ -163,6 +167,14 @@ func realDeps(version string) deps {
 			}
 			return chat.Delete(dir, nameOrID)
 		},
+
+		relayUsersFile:   relayUsersFileForLevel,
+		relayList:        relayList,
+		relayAddUser:     relayusers.AddUser,
+		relaySetDisabled: relayusers.SetDisabled,
+		relayRemoveUser:  relayusers.RemoveUser,
+		relayIssueKey:    relayusers.IssueKey,
+		relayRevokeKey:   relayusers.RevokeKey,
 	}
 	return d
 }
@@ -174,6 +186,50 @@ func chatCommandError(err error) error {
 		return &exitError{code: exitFailure}
 	}
 	return err
+}
+
+// relayUsersFileForLevel resolves the users and keys file of the level euid
+// selects.
+func relayUsersFileForLevel(euid int) (relay.Level, string, error) {
+	home := ""
+	if euid != 0 {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return relay.LevelUser, "", fmt.Errorf("cannot determine the home directory: %w", err)
+		}
+		if !filepath.IsAbs(h) {
+			return relay.LevelUser, "", fmt.Errorf("cannot determine the home directory: %q is not an absolute path", h)
+		}
+		home = h
+	}
+	paths := relay.PathsFor(euid, home, "")
+	return paths.Level, paths.UsersFile, nil
+}
+
+func relayList(path string) ([]relayUserRow, []relayKeyRow, error) {
+	file, err := relayusers.Load(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	users := make([]relayUserRow, 0, len(file.Users))
+	var keys []relayKeyRow
+	for _, user := range file.Users {
+		users = append(users, relayUserRow{
+			Name:     user.Name,
+			Disabled: user.Disabled,
+			Note:     user.Note,
+			Keys:     len(user.Keys),
+		})
+		for _, key := range user.Keys {
+			keys = append(keys, relayKeyRow{
+				ID:      key.ID,
+				User:    user.Name,
+				Note:    key.Note,
+				Created: key.Created,
+			})
+		}
+	}
+	return users, keys, nil
 }
 
 // classifyBrokerErr maps a Broker startup error to its exit-code family. Run

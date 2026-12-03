@@ -568,4 +568,4 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Users and keys file and its reload | Partially implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet` |
 | Connection log | Not implemented | — |
 | Status record file and version check | Not implemented | — |
-| `peers relay` commands | Not implemented | — |
+| `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go` |
