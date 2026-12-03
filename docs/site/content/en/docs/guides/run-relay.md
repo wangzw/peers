@@ -1,0 +1,103 @@
+---
+title: Run a relay
+linkTitle: Run a relay
+weight: 9
+description: "Provide a relay that joins two Brokers which cannot reach each other: supply its certificate, create relay users and keys, and set its limits."
+---
+
+A relay joins two Brokers that cannot reach each other and copies the bytes between them without being able to read them. It is not a Broker: it hosts no agents, holds no peers and trusts neither Broker. It only forwards an encrypted connection, so the two Brokers still trust each other by their fingerprints exactly as on a direct connection.
+
+A host can run a relay service, a Broker service or both, at user level for one account or at system level for the whole host. The `peers` binary runs the relay; there is no separate relay program.
+
+## Before you start
+
+- A host that the Brokers using the relay can reach on its port.
+- A TLS certificate and its private key, in PEM files that you supply: a certificate from a public certificate authority for the relay's host name, or a self-signed one whose fingerprint you give to the Broker users. A Broker checks the relay's certificate against the public authorities or against the fingerprint pinned for that relay before it sends its relay API key. The relay generates no certificate and obtains none from a certificate authority.
+
+## Install the relay service
+
+Run the install command as the account that will own the relay, or with `sudo` for the system level:
+
+```sh
+peers service install --relay
+```
+
+At user level the install writes `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` (owner: the account, mode `0600`) and creates `~/.peers/relay/` (mode `0700`). At system level it writes `/etc/peers/relay.yaml` and `/etc/peers/relay-users.yaml` (owner: root, mode `0600`) and creates `/var/lib/peers/relay/` (mode `0700`). No admin group is created for the relay.
+
+When the relay's configuration file does not name both `relay.tls_cert_file` and `relay.tls_key_file`, the install registers the service but does not start it, and the summary closes with:
+
+```text
+The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.
+Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.
+```
+
+## Name the certificate
+
+Set `relay.tls_cert_file` to the PEM certificate chain, leaf first, and `relay.tls_key_file` to the PEM private key of that leaf. Edit the relay's configuration file directly; `peers config` neither reads nor changes the relay's configuration. Then start the relay:
+
+```sh
+peers service start --relay
+```
+
+A certificate replaced while the relay runs is presented on connections made afterwards, without a restart; existing connections keep the certificate they started with. A pair that fails to load is not adopted, and the relay logs a warning naming the file and the reason.
+
+## Choose the port
+
+The relay listens on `:17444` by default. Set `relay.listen` in the relay's configuration file to change the address; a change applies at the next start of the relay service. Do not use port 443: it is the HTTPS port, and a relay does not serve HTTPS to a browser.
+
+## Create relay users and keys
+
+Each Broker that uses the relay authenticates with a relay API key issued to a relay user. On the relay host, create a user and issue a key:
+
+```sh
+peers relay user add alice
+peers relay key issue alice
+```
+
+The key is shown once, and the command's output says to set it as `relays.<name>.api_key` in the Broker's configuration file. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key.
+
+`peers relay user list` shows the users with their state and key count. `peers relay user disable` and `peers relay user enable` turn a user's keys off and on, and `peers relay user remove` deletes the user and its keys. `peers relay key list` shows a user's keys, and `peers relay key revoke` deletes one. Every change applies at once, without a restart, and connections authenticated with a key that is no longer valid are closed at once.
+
+`peers relay` acts on the level that follows from the account running it: as root it changes the system-level relay's users and keys file, and as any other account that account's user-level file. Every command names the level and the file it changed. Write permission on that file decides who may change it; there is no admin group for the relay. [Command line]({{< relref "/docs/reference/cli" >}}) lists every command and flag.
+
+## Set limits
+
+A relay limits each relay user, each connection and the relay as a whole. Every limit is set in the relay's configuration file, and `user_limits.<user>` overrides a per-user limit for one relay user. [Relay configuration]({{< relref "/docs/reference/relay-configuration" >}}) lists every key and its default.
+
+- Per relay user: relay registrations, relayed connections, attempts per minute and bandwidth.
+- Per connection: handshake time and idle time.
+- Relay-wide: total connections and unauthenticated connections per source.
+
+A registration the relay refuses because of a limit leaves the Broker's relay state `registering`, with the detail `relay refused: limit exceeded`. A dial the relay refuses because of a limit fails with `relay refused: this relay user exceeded a limit` when the limit is the dialer's own, and with `relay cannot join the connection at this time` when it is the relay's total, the other user's limit, or the join did not complete. Bandwidth counts every byte against both relay users, the dialer's and the registered Broker's, and slows the connection to the lower limit or to its share; the connection stays open and neither Broker is told.
+
+## Check the relay
+
+Run `peers service status --relay`, with `sudo` for the system-level service. The output describes the running relay:
+
+```text
+Relay service, <level> level
+  state:        running (pid <pid>)
+  version:      peers <version>
+  listen:       <listen address>
+  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
+  started:      <RFC 3339 UTC>
+  users:        <n> (<k> API keys)
+  registrations: <n>
+  relayed connections: <n> (<m> held to a bandwidth limit)
+```
+
+The `certificate:` line gives the fingerprint to hand to Broker users who pin it instead of using a public certificate authority. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
+
+The relay writes one `relay: connection closed` line for each authenticated connection or relayed connection when it closes, giving the kind, the relay user and key id, the rendezvous id, the byte counts, the duration and the close reason. The log never holds a relay API key or anything a relayed connection carries. For sources that present no valid key, the relay writes one `relay: unauthenticated connections` line per source once a minute.
+
+## Stop, restart and remove
+
+Run `peers service stop --relay`, `peers service restart --relay` and `peers service remove --relay`, with `sudo` at system level. `remove` stops and unregisters the service and deletes only its definition; the configuration, users and keys, data and logs stay. A restart, including the one `peers update` performs, drops every relay registration and relayed connection on the relay; Brokers register again and re-establish their links on their own, so no Broker needs to be told.
+
+## Update and uninstall
+
+To update `peers` and the relay service, see [Update `peers`]({{< relref "update.md" >}}). To remove the installation and choose whether to keep its data, see [Uninstall `peers`]({{< relref "uninstall.md" >}}).
+
+## Next step
+
+Give each Broker user a relay API key and the relay's host and port, then follow [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}).

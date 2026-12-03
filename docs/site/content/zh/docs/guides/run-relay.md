@@ -1,0 +1,103 @@
+---
+title: 运行中继
+linkTitle: 运行中继
+weight: 9
+description: "运行一台中继，把两个无法直接到达的 Broker 连接起来：提供证书、创建中继用户与密钥，并设置上限。"
+---
+
+中继（relay）把两个无法互相直接到达的 Broker 连接起来，在它们之间转发字节，而自己读不懂这些字节。它不是 Broker：不承载 agent，不保存对端，也不信任任何一方。它只转发一条加密连接，所以两个 Broker 仍然像在直接连接上一样，按各自的指纹互相信任。
+
+一台主机可以运行中继服务（relay service）、Broker 服务，或者两者都运行，既可以是某个账户的用户级服务，也可以是整台主机的系统级服务。中继由 `peers` 二进制运行，没有单独的中继程序。
+
+## 开始之前
+
+- 一台主机，使用中继的 Broker 能在这台主机的中继端口上访问到它。
+- 由你提供的一份 TLS 证书及其私钥，放在 PEM 文件里：可以是针对中继主机名、由公共证书颁发机构签发的证书，也可以是自签名证书，并把它的指纹交给使用中继的 Broker 用户。Broker 在发送中继 API 密钥（relay API key）之前，会核对中继的证书是否由公共证书颁发机构签发，或者核对为这台中继固定的指纹。中继自己不生成证书，也不向证书颁发机构申请证书。
+
+## 安装中继服务
+
+用将来拥有中继的账户运行安装命令；系统级服务则用 `sudo` 运行：
+
+```sh
+peers service install --relay
+```
+
+用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，权限 `0600`），并创建 `/var/lib/peers/relay/`（权限 `0700`）。中继不会创建管理组。
+
+中继的配置文件没有同时指定 `relay.tls_cert_file` 和 `relay.tls_key_file` 时，安装只注册服务，不会启动它，并在安装汇总的最后打印：
+
+```text
+The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.
+Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.
+```
+
+## 指定证书
+
+把 `relay.tls_cert_file` 指向 PEM 证书链（叶子证书在前），把 `relay.tls_key_file` 指向该叶子证书的 PEM 私钥。这两个键只能直接编辑中继的配置文件来设置，`peers config` 既不读取也不修改中继的配置。然后启动中继：
+
+```sh
+peers service start --relay
+```
+
+中继运行期间更换证书时，之后建立的连接会使用新证书，无需重启；已经建立的连接继续使用开始时的那一份。无法载入的证书和私钥不会被采用，中继会记一条日志警告，说明出问题的文件与原因。
+
+## 选择端口
+
+中继默认监听 `:17444`。在中继的配置文件里设置 `relay.listen` 可以改地址，改动在下次启动中继服务时生效。不要使用 443 端口：它是 HTTPS 的端口，而中继不向浏览器提供 HTTPS。
+
+## 创建中继用户与密钥
+
+每个使用中继的 Broker 都用一把发给某个中继用户（relay user）的中继 API 密钥认证。在中继主机上创建用户并签发密钥：
+
+```sh
+peers relay user add alice
+peers relay key issue alice
+```
+
+密钥只在签发时显示一次，命令的输出会说明把它设为 Broker 配置文件中的 `relays.<name>.api_key`。请通过 `peers` 之外的可信途径把密钥交给对应的 Broker 用户，像交付配对密钥一样。
+
+`peers relay user list` 列出用户及其状态与密钥数量。`peers relay user disable` 和 `peers relay user enable` 分别停用和启用一个用户的密钥，`peers relay user remove` 删除用户及其全部密钥。`peers relay key list` 列出某个用户的密钥，`peers relay key revoke` 删除其中一把。每次改动都立即生效，无需重启；以已失效的密钥认证的连接会立即关闭。
+
+`peers relay` 作用于哪个级别，取决于运行它的账户：以 root 运行改的是系统级中继的用户与密钥文件（users and keys file），以其他账户运行改的是该账户用户级中继的文件。每条命令都会说明它改动的是哪个级别、哪个文件。能否改动取决于对该文件的写权限，中继没有管理组。完整的命令与选项见[命令行]({{< relref "/docs/reference/cli" >}})。
+
+## 设置上限
+
+中继为每个中继用户、每条连接以及整台中继分别设上限。这些上限都在中继的配置文件里设置，`user_limits.<user>` 可以为某个中继用户覆盖对应的用户级上限。[中继配置]({{< relref "/docs/reference/relay-configuration" >}})列出全部键及其默认值。
+
+- 每个中继用户：中继注册（relay registration）数、中继连接（relayed connection）数、每分钟尝试次数和带宽。
+- 每条连接：握手时间和空闲时间。
+- 整台中继：连接总数，以及每个来源的未认证连接数。
+
+中继注册因超限被拒时，Broker 的中继状态（relay state）保持为 `registering`，详情为 `relay refused: limit exceeded`。拨号因超限被拒时，如果超过的是拨号方自己的上限，会以 `relay refused: this relay user exceeded a limit` 失败；如果是中继总量、对方用户的上限，或者连接未能完成，则以 `relay cannot join the connection at this time` 失败。带宽按每个字节同时记到两个中继用户（拨号方与被注册的 Broker）的额度上，并把连接放慢到两者中较低的上限，或放慢到它们各自可分到的份额；连接保持打开，两个 Broker 都不会收到通知。
+
+## 检查中继
+
+运行 `peers service status --relay`，系统级服务加 `sudo`。输出描述正在运行的中继：
+
+```text
+Relay service, <level> level
+  state:        running (pid <pid>)
+  version:      peers <version>
+  listen:       <listen address>
+  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
+  started:      <RFC 3339 UTC>
+  users:        <n> (<k> API keys)
+  registrations: <n>
+  relayed connections: <n> (<m> held to a bandwidth limit)
+```
+
+`certificate:` 一行给出中继证书的指纹，可以把它交给不用公共证书颁发机构、改用固定指纹的 Broker 用户。`state` 在服务管理器报告的进程与状态记录一致时为 `running (pid <pid>)`，状态记录尚未出现时为 `starting`，该级别的服务已停止或未启用时为 `not running; start it with ... peers service start --relay`。这个级别没有中继服务时，命令会直接说明。
+
+中继为每条认证过的连接或中继连接写一行 `relay: connection closed`，写明类型、中继用户与密钥 id、会合标识（rendezvous id）、字节数、持续时间和关闭原因。日志里不会出现中继 API 密钥，也不会出现中继连接承载的任何内容。对于没有出示有效密钥的来源，中继每分钟为每个来源写一行 `relay: unauthenticated connections`。
+
+## 停止、重启和移除
+
+运行 `peers service stop --relay`、`peers service restart --relay` 和 `peers service remove --relay`，系统级服务加 `sudo`。`remove` 停止并注销服务，只删除服务定义；配置、用户与密钥、数据和日志都会保留。重启（包括 `peers update` 执行的那次重启）会断开这台中继上的全部中继注册与中继连接；Broker 会自行重新注册、重新建立链路，无需任何人通知它们。
+
+## 更新与卸载
+
+更新 `peers` 与中继服务，见[更新 peers]({{< relref "update.md" >}})。卸载整个安装并选择是否保留数据，见[卸载 peers]({{< relref "uninstall.md" >}})。
+
+## 下一步
+
+把每把已签发的密钥连同中继的 `host:port` 交给对应的 Broker 用户；他们那一边的操作见[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})。
