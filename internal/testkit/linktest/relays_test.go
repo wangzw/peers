@@ -30,7 +30,7 @@ func TestFakeRelaysDialJoinsRegisteredAccept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Dial() error = %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if got, want := conn.RemoteAddr().Network(), "relay"; got != want {
 		t.Fatalf("dial RemoteAddr().Network() = %q, want %q", got, want)
 	}
@@ -44,7 +44,7 @@ func TestFakeRelaysDialJoinsRegisteredAccept(t *testing.T) {
 	case <-time.After(eventTimeout):
 		t.Fatal("accept function was not called")
 	}
-	defer acceptConn.Close()
+	defer func() { _ = acceptConn.Close() }()
 	if got, want := acceptConn.RemoteAddr().Network(), "relay"; got != want {
 		t.Fatalf("accept RemoteAddr().Network() = %q, want %q", got, want)
 	}
@@ -109,7 +109,7 @@ func TestFakeRelaysDialScriptedError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Dial() after clearing the error = %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	select {
 	case c := <-accepted:
 		_ = c.Close()
@@ -186,9 +186,9 @@ func TestFakeRelaysUsableAndCounts(t *testing.T) {
 // relay's address and leaves the connection usable.
 func TestRelayConnAddress(t *testing.T) {
 	dialEnd, otherEnd := net.Pipe()
-	defer otherEnd.Close()
+	defer func() { _ = otherEnd.Close() }()
 	conn := RelayConn(dialEnd, fakeRelayOne)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if got, want := conn.RemoteAddr().Network(), "relay"; got != want {
 		t.Fatalf("RemoteAddr().Network() = %q, want %q", got, want)
