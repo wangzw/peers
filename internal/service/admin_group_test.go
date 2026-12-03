@@ -42,7 +42,7 @@ func TestValidAdminGroupName(t *testing.T) {
 // an invalid group name before running any command.
 func TestInstallSystemRejectsInvalidAdminGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.AdminGroup = "-bad"
 	opts.GroupGID = nil
@@ -79,7 +79,7 @@ func TestAdminGroupName(t *testing.T) {
 func TestEnsureAdminGroupDarwinCreatesTheGroup(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.GroupGID = nil
 	var cmds []string
 	created := false
@@ -124,7 +124,7 @@ func TestEnsureAdminGroupDarwinCreatesTheGroup(t *testing.T) {
 func TestEnsureAdminGroupDarwinUsesAnExistingGroup(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.GroupGID = nil
 	var cmds []string
 	opts.Run = func(name string, args ...string) ([]byte, error) {
@@ -153,7 +153,7 @@ func TestEnsureAdminGroupDarwinUsesAnExistingGroup(t *testing.T) {
 func TestEnsureAdminGroupDarwinNamesTheRequestedGroup(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.AdminGroup = "broker-ops"
 	opts.GroupGID = nil
 	var cmds []string
@@ -315,7 +315,7 @@ func TestLookupGroupDarwinUsesRealDscl(t *testing.T) {
 func TestInstallSystemDarwinFailsWhenTheGroupLookupFails(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = nil
 	var cmds []string
@@ -349,7 +349,7 @@ func TestInstallSystemDarwinFailsWhenTheGroupLookupFails(t *testing.T) {
 // existing group with members is refused before any file is written.
 func TestInstallSystemRefusesAnUnexplainedGroupWithMembers(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = func(string) (int, bool, error) { return 998, true, nil }
 	opts.GroupMembers = func(string) ([]string, error) { return []string{"bob", "alice"}, nil }
@@ -379,7 +379,7 @@ func TestInstallSystemRefusesAnUnexplainedGroupWithMembers(t *testing.T) {
 // cannot be the administration group.
 func TestInstallSystemRefusesAnAdminGroupWithGIDZero(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.AdminGroup = "wheel"
 	opts.GroupGID = func(string) (int, bool, error) { return 0, true, nil }
@@ -402,7 +402,7 @@ func TestInstallSystemRefusesAnAdminGroupWithGIDZero(t *testing.T) {
 func systemInstallWithExistingGroup(t *testing.T, gid int, members []string) Options {
 	t.Helper()
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = func(string) (int, bool, error) { return gid, true, nil }
 	opts.GroupMembers = func(string) ([]string, error) { return members, nil }
@@ -811,7 +811,7 @@ func TestPrimaryGroupAccountsDarwin(t *testing.T) {
 // refuse an unexplained group.
 func TestInstallSystemCountsAPrimaryGroupAccountAsAMember(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = func(string) (int, bool, error) { return 998, true, nil }
 	opts.GroupMembers = func(string) ([]string, error) { return nil, nil }
@@ -847,7 +847,7 @@ func TestInstallSystemSkipsTheMemberLookupWhenTheDecisionIsSettled(t *testing.T)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := baseOptions(t)
-			opts.System = true
+			opts.Level = LevelSystem
 			opts.EUID = 0
 			opts.GroupGID = func(string) (int, bool, error) { return 998, true, nil }
 			calls := 0
@@ -887,7 +887,7 @@ func TestInstallSystemSkipsTheMemberLookupWhenTheDecisionIsSettled(t *testing.T)
 // record naming this group explains its members.
 func TestInstallSystemRefusesAGroupRecordedUnderAnotherName(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = func(string) (int, bool, error) { return 998, true, nil }
 	opts.GroupMembers = func(string) ([]string, error) { return []string{"alice"}, nil }

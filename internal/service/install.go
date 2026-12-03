@@ -61,7 +61,7 @@ var (
 // Options configures a service command at one deployment level. DefaultOptions
 // fills it from the running process.
 type Options struct {
-	System               bool                                                                    // operate on the system Broker rather than the user Broker
+	Level                Level                                                                   // the level of the slot this command acts on
 	GOOS                 string                                                                  // runtime.GOOS
 	EUID                 int                                                                     // os.Geteuid()
 	UID                  int                                                                     // os.Getuid(), used in the start hint
@@ -120,30 +120,31 @@ type Result struct {
 }
 
 // DefaultOptions fills Options from the running process.
-func DefaultOptions(system bool) (Options, error) {
+func DefaultOptions(level Level) (Options, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Options{}, fmt.Errorf("cannot locate the home directory: %w", err)
 	}
-	return defaultOptions(system, home)
+	return defaultOptions(level, home)
 }
 
 // PostUpdateOptions fills the Options PostUpdate needs for a level on this host.
 // The system installation needs no home directory, so a system service whose
 // environment has no HOME can still rewrite its definition.
 func PostUpdateOptions(system bool) (Options, error) {
+	level := levelFor(system)
 	home := ""
-	if !system {
+	if level != LevelSystem {
 		var err error
 		home, err = os.UserHomeDir()
 		if err != nil {
 			return Options{}, fmt.Errorf("cannot locate the home directory: %w", err)
 		}
 	}
-	return defaultOptions(system, home)
+	return defaultOptions(level, home)
 }
 
-func defaultOptions(system bool, home string) (Options, error) {
+func defaultOptions(level Level, home string) (Options, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return Options{}, fmt.Errorf("cannot locate the executable: %w", err)
@@ -153,7 +154,7 @@ func defaultOptions(system bool, home string) (Options, error) {
 		return Options{}, fmt.Errorf("cannot make the executable path absolute: %w", err)
 	}
 	return Options{
-		System:        system,
+		Level:         level,
 		GOOS:          runtime.GOOS,
 		EUID:          os.Geteuid(),
 		UID:           os.Getuid(),
@@ -218,7 +219,7 @@ func Install(opts Options) (Result, error) {
 	// does not resolve symbolic links, so writing the path as given would make
 	// the definition follow the link again at every start, and the link could be
 	// retargeted after the installation.
-	if opts.System {
+	if opts.Level == LevelSystem {
 		real, err := opts.EvalSymlinks(opts.Exe)
 		if err != nil {
 			return res, fmt.Errorf("cannot resolve the executable %q: %w", opts.Exe, err)
@@ -249,7 +250,7 @@ func Install(opts Options) (Result, error) {
 	// The administration group is resolved before any file is written, so a
 	// failed group creation leaves no configuration file behind.
 	adminGID := -1
-	if opts.System {
+	if opts.Level == LevelSystem {
 		gid, err := ensureAdminGroup(opts, &res)
 		if err != nil {
 			return res, err
@@ -355,13 +356,13 @@ func Install(opts Options) (Result, error) {
 
 func unitPath(opts Options) (string, error) {
 	switch {
-	case opts.GOOS == "linux" && !opts.System:
+	case opts.GOOS == "linux" && opts.Level != LevelSystem:
 		return filepath.Join(configHome(opts), "systemd", "user", UnitName), nil
-	case opts.GOOS == "linux" && opts.System:
+	case opts.GOOS == "linux" && opts.Level == LevelSystem:
 		return filepath.Join(systemdUnitDir, UnitName), nil
-	case opts.GOOS == "darwin" && !opts.System:
+	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
 		return filepath.Join(opts.Home, "Library", "LaunchAgents", Label+".plist"), nil
-	case opts.GOOS == "darwin" && opts.System:
+	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
 		return filepath.Join(launchDaemonDir, Label+".plist"), nil
 	default:
 		return "", fmt.Errorf("cannot find the unit path on platform %q", opts.GOOS)
@@ -374,7 +375,7 @@ var runtimeDirFor = config.RuntimeDir
 // level binds. It must follow config.RuntimeDir, including the fallback
 // location, or the service probes the wrong socket.
 func localSocketPath(opts Options) string {
-	if opts.System {
+	if opts.Level == LevelSystem {
 		if opts.GOOS == "darwin" {
 			return "/var/run/peers/broker.sock"
 		}
@@ -394,7 +395,7 @@ func checkExistingBroker(opts Options, domain string) error {
 		return nil
 	}
 	level := "user Broker for this account"
-	if opts.System {
+	if opts.Level == LevelSystem {
 		level = "system Broker"
 	}
 	return fmt.Errorf("cannot install the service: a %s is already answering on %s and was not started by the peers service (service pid %d, socket peer pid %d); stop it before installing", level, path, servicePID, brokerPID)
@@ -844,7 +845,7 @@ func stopAndDisable(opts Options, domain string, res *Result) (stopErr, disableE
 func recoveryCommand(opts Options, domain string) string {
 	switch opts.GOOS {
 	case "linux":
-		if opts.System {
+		if opts.Level == LevelSystem {
 			return "sudo systemctl enable --now " + UnitName
 		}
 		return "systemctl --user enable --now " + UnitName
@@ -855,7 +856,7 @@ func recoveryCommand(opts Options, domain string) string {
 		}
 		target := domain + "/" + Label
 		prefix := ""
-		if opts.System {
+		if opts.Level == LevelSystem {
 			prefix = "sudo "
 		}
 		return prefix + "launchctl enable " + target + " && " + prefix + "launchctl bootstrap " + domain + " " + path
@@ -909,14 +910,14 @@ func serviceMainPID(opts Options, domain string) (int, bool) {
 // gui/<uid> only to an account with a graphical login session, and user/<uid>
 // rejects bootstrap with exit 5.
 func launchdDomain(opts Options) (string, error) {
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return "system", nil
 	}
 	gui := serviceDomain(false, opts.UID)
 	if launchctlDomainExists(opts, gui) {
 		return gui, nil
 	}
-	return "", fmt.Errorf("cannot start the service: launchd has no %s domain for uid %d; install the user service from a graphical login session, or use --system on a host without one", gui, opts.UID)
+	return "", fmt.Errorf("cannot start the service: launchd has no %s domain for uid %d; install the user service from a graphical login session, or install the system service with sudo on a host without one", gui, opts.UID)
 }
 
 func launchctlDomainExists(opts Options, domain string) bool {
@@ -1084,21 +1085,21 @@ func firstLine(s string) string {
 }
 
 func installHint(opts Options) string {
-	if opts.System {
-		return "sudo peers service install --system"
+	if opts.Level == LevelSystem {
+		return "sudo peers service install"
 	}
 	return "peers service install"
 }
 
 func statusHint(opts Options) string {
-	if opts.System {
-		return "check it with `peers service status --system`"
+	if opts.Level == LevelSystem {
+		return "check it with `sudo peers service status`"
 	}
 	return "check it with `peers service status`"
 }
 
 func privileged(opts Options, cmd string) string {
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return "sudo " + cmd
 	}
 	return cmd
@@ -1145,17 +1146,17 @@ func checkPlatform(opts Options, action string) error {
 }
 
 func checkRoot(opts Options, command string) error {
-	if opts.System && opts.EUID != 0 {
-		return fmt.Errorf("service %s --system must run as root", command)
+	if opts.Level == LevelSystem && opts.EUID != 0 {
+		return fmt.Errorf("service %s at the system level must run as root; the effective user id is %d", command, opts.EUID)
 	}
-	if !opts.System && opts.EUID == 0 {
-		return fmt.Errorf("service %s without --system must not run as root; the user unit belongs to one account", command)
+	if opts.Level != LevelSystem && opts.EUID == 0 {
+		return fmt.Errorf("service %s at the user level must not run as root; the effective user id is %d", command, opts.EUID)
 	}
 	return nil
 }
 
 func systemdArgs(opts Options, args ...string) []string {
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return args
 	}
 	return append([]string{"--user"}, args...)
@@ -1268,7 +1269,7 @@ func logHint(opts Options) string {
 	if path := logFile(opts); path != "" {
 		return path
 	}
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return "journalctl -u " + UnitName
 	}
 	return "journalctl --user -u " + UnitName
@@ -1278,7 +1279,7 @@ func logFile(opts Options) string {
 	if opts.GOOS != "darwin" {
 		return ""
 	}
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return "/var/log/peers/broker.log"
 	}
 	return filepath.Join(opts.Home, "Library", "Logs", "peers", "broker.log")
@@ -1378,18 +1379,18 @@ func writeUnit(opts Options) (string, error) {
 		dirs    []string
 	)
 	switch {
-	case opts.GOOS == "linux" && !opts.System:
+	case opts.GOOS == "linux" && opts.Level != LevelSystem:
 		content, err = SystemdUserUnit(opts.Exe)
 		dirs = []string{filepath.Dir(path)}
-	case opts.GOOS == "linux" && opts.System:
+	case opts.GOOS == "linux" && opts.Level == LevelSystem:
 		content, err = SystemdSystemUnit(opts.Exe)
 		dirs = []string{systemdUnitDir}
-	case opts.GOOS == "darwin" && !opts.System:
+	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
 		logDir := filepath.Join(opts.Home, "Library", "Logs", "peers")
 		logPath := filepath.Join(logDir, "broker.log")
 		content, err = LaunchAgentPlist(opts.Exe, logPath)
 		dirs = []string{logDir, filepath.Dir(path)}
-	case opts.GOOS == "darwin" && opts.System:
+	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
 		content, err = LaunchDaemonPlist(opts.Exe)
 		dirs = []string{systemLogDir, launchDaemonDir}
 	default:
@@ -1410,9 +1411,9 @@ func writeUnit(opts Options) (string, error) {
 	for _, dir := range dirs {
 		mode := fs.FileMode(0o755)
 		switch {
-		case opts.GOOS == "darwin" && !opts.System && dir == filepath.Join(opts.Home, "Library", "Logs", "peers"):
+		case opts.GOOS == "darwin" && opts.Level != LevelSystem && dir == filepath.Join(opts.Home, "Library", "Logs", "peers"):
 			mode = 0o700
-		case opts.GOOS == "darwin" && opts.System && dir == systemLogDir:
+		case opts.GOOS == "darwin" && opts.Level == LevelSystem && dir == systemLogDir:
 			// launchd opens the daemon's log files itself, so the job's Umask
 			// does not govern their mode; 0750 keeps accounts outside root's
 			// group out.
@@ -1429,14 +1430,14 @@ func writeUnit(opts Options) (string, error) {
 }
 
 func configFilePath(opts Options) string {
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return systemConfigPath
 	}
 	return filepath.Join(opts.Home, ".peers", "config.yaml")
 }
 
 func auditLogPath(opts Options) string {
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return filepath.Join(systemLogDir, "audit.log")
 	}
 	return filepath.Join(opts.Home, ".peers", "audit.log")
@@ -1444,7 +1445,7 @@ func auditLogPath(opts Options) string {
 
 func createConfig(opts Options, res *Result, adminGID int) error {
 	fileMode := fs.FileMode(0o600)
-	if opts.System {
+	if opts.Level == LevelSystem {
 		fileMode = 0o660
 	}
 	return createConfigWith(opts, res, adminGID, fileMode, func(path string) (*os.File, error) {
@@ -1457,7 +1458,7 @@ func createConfigWith(opts Options, res *Result, adminGID int, fileMode fs.FileM
 	res.ConfigPath = path
 
 	dirMode := fs.FileMode(0o755)
-	if !opts.System {
+	if opts.Level != LevelSystem {
 		dirMode = 0o700
 	}
 	if err := os.MkdirAll(rooted(opts, filepath.Dir(path)), dirMode); err != nil {
@@ -1479,7 +1480,7 @@ func createConfigWith(opts Options, res *Result, adminGID int, fileMode fs.FileM
 		_ = os.Remove(fsPath)
 	}
 	mode := config.ModeUser
-	if opts.System {
+	if opts.Level == LevelSystem {
 		mode = config.ModeSystem
 	}
 	if _, err := f.Write(config.Template(mode)); err != nil {
@@ -1487,7 +1488,7 @@ func createConfigWith(opts Options, res *Result, adminGID int, fileMode fs.FileM
 		removePartial()
 		return fmt.Errorf("cannot write the configuration file %s: %w", path, err)
 	}
-	if opts.System {
+	if opts.Level == LevelSystem {
 		if err := setConfigOwner(opts, fsPath, adminGID); err != nil {
 			_ = f.Close()
 			removePartial()

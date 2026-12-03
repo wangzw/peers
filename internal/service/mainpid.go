@@ -14,9 +14,9 @@ import (
 // treating the process as service-managed.
 func MainPID(system bool) (int, bool) {
 	return serviceMainPID(Options{
-		System: system,
-		GOOS:   runtime.GOOS,
-		UID:    os.Getuid(),
+		Level: levelFor(system),
+		GOOS:  runtime.GOOS,
+		UID:   os.Getuid(),
 		Run: func(name string, args ...string) ([]byte, error) {
 			return exec.Command(name, args...).CombinedOutput()
 		},

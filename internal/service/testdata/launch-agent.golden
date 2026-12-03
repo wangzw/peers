@@ -9,7 +9,6 @@
 		<string>/usr/local/bin/peers</string>
 		<string>service</string>
 		<string>run</string>
-		<string>--user</string>
 		<string>--allow-degraded</string>
 	</array>
 	<key>RunAtLoad</key>

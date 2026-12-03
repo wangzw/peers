@@ -50,7 +50,7 @@ func TestPostUpdateLinuxRewritesTheUnit(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := baseOptions(t)
-			opts.System = tc.system
+			opts.Level = levelFor(tc.system)
 			if tc.system {
 				opts.EUID = 0
 			}
@@ -92,6 +92,38 @@ func TestPostUpdateLinuxRewritesTheUnit(t *testing.T) {
 			}
 			assertNoInstallTempFiles(t, filepath.Dir(unitFile))
 		})
+	}
+}
+
+// TestPostUpdateRewritesALevelOptionDefinition checks that a definition written
+// by an earlier release, which named the level on its start command, is
+// rewritten to the level-free form.
+func TestPostUpdateRewritesALevelOptionDefinition(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.Run = func(string, ...string) ([]byte, error) { return nil, nil }
+
+	unitFile := filepath.Join(opts.Root, "etc/systemd/system", UnitName)
+	if err := os.MkdirAll(filepath.Dir(unitFile), 0o755); err != nil {
+		t.Fatalf("create unit directory: %v", err)
+	}
+	old := "[Service]\nExecStart=" + opts.Exe + " service run --" + "system --allow-degraded\n"
+	if err := os.WriteFile(unitFile, []byte(old), 0o644); err != nil {
+		t.Fatalf("write old unit: %v", err)
+	}
+
+	if err := PostUpdate(opts); err != nil {
+		t.Fatalf("PostUpdate: %v", err)
+	}
+	got := mustReadFile(t, unitFile)
+	for _, unwanted := range []string{"--" + "system", "--" + "user"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("rewritten definition still names %q: %q", unwanted, got)
+		}
+	}
+	if !strings.Contains(got, "service run --allow-degraded") {
+		t.Errorf("rewritten definition = %q, want the level-free start command", got)
 	}
 }
 
@@ -245,7 +277,7 @@ func TestPostUpdateLaunchdRewritesThePlistAndStartsADetachedHelper(t *testing.T)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, fake := darwinPostUpdateOptions(t)
-			opts.System = tc.system
+			opts.Level = levelFor(tc.system)
 			if tc.system {
 				opts.EUID = 0
 			}
@@ -347,7 +379,7 @@ func TestPostUpdateLaunchdPreservesEnvironmentVariables(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, _ := darwinPostUpdateOptions(t)
-			opts.System = tc.system
+			opts.Level = levelFor(tc.system)
 			if tc.system {
 				opts.EUID = 0
 			}
@@ -433,7 +465,7 @@ func TestWithPlistEnvironmentMergesGeneratedAndKeptEntries(t *testing.T) {
 // is opened without following a symbolic link at its path.
 func TestPostUpdateLaunchdRefusesASymlinkedPostUpdateLog(t *testing.T) {
 	opts, _ := darwinPostUpdateOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.Owner = ownLogDirAs(opts)
 	started := false
@@ -482,7 +514,7 @@ func TestPostUpdateLaunchdRefusesAnUnsafeLogDirectory(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, _ := darwinPostUpdateOptions(t)
-			opts.System = true
+			opts.Level = LevelSystem
 			opts.EUID = 0
 			started := false
 			opts.StartDetached = func(*exec.Cmd) error {
@@ -697,7 +729,7 @@ func TestPostUpdateOptionsSystemNeedsNoHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostUpdateOptions(true): %v", err)
 	}
-	if !opts.System {
+	if opts.Level != LevelSystem {
 		t.Error("System = false, want the system installation")
 	}
 	if opts.Home != "" {
@@ -823,7 +855,7 @@ func ownLogDirAs(opts Options) func(string) (uint32, fs.FileMode, error) {
 func launchdReloadFixture(t *testing.T) (Options, *darwinFake, string, ExecutableID) {
 	t.Helper()
 	opts, fake := darwinPostUpdateOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.Owner = ownLogDirAs(opts)
 	plistPath := "/Library/LaunchDaemons/" + Label + ".plist"

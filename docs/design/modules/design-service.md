@@ -392,7 +392,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Broker service install, readiness, degraded exit, summary | Implemented | `internal/service/install.go` `Install`, `waitReady`, `precheckListen`; `internal/mcpserver/termcmd/statusprobe.go` `ProbeDegraded`, injected by `cmd/peers/service_cmd.go` |
 | Admin group at system-level installation | Implemented | `internal/service/admin_group.go` `ensureAdminGroup`, `checkReusedAdminGroup` |
 | Broker service start, stop, restart | Implemented | `internal/service/control.go` `Start`, `Stop`, `Restart` |
-| `start` enabling a disabled service on Linux | Not implemented | — |
+| `start` enabling a disabled service on Linux | Implemented | `internal/service/control.go` `Start` |
 | Broker service removal | Implemented | `internal/service/uninstall.go` `Uninstall` |
 | Installed query, definition binary, main process id | Implemented | `internal/service/installed.go` `Installed`, `internal/service/remove.go` `ServiceBinary`, `internal/service/mainpid.go` `MainPID` |
 | Relay service kind: definitions, install, install without certificate, control, removal | Not implemented | — |

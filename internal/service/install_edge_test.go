@@ -26,7 +26,7 @@ func TestDefaultOptionsFromTheRunningProcess(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "/xdg-default-options")
 
-	opts, err := DefaultOptions(false)
+	opts, err := DefaultOptions(LevelUser)
 	if err != nil {
 		t.Fatalf("DefaultOptions: %v", err)
 	}
@@ -38,8 +38,8 @@ func TestDefaultOptionsFromTheRunningProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("filepath.Abs: %v", err)
 	}
-	if opts.System {
-		t.Error("DefaultOptions(false) set System")
+	if opts.Level != LevelUser {
+		t.Error("DefaultOptions(LevelUser) set another level")
 	}
 	if opts.GOOS != runtime.GOOS {
 		t.Errorf("GOOS = %q, want %q", opts.GOOS, runtime.GOOS)
@@ -108,7 +108,7 @@ func TestDefaultOptionsFromTheRunningProcess(t *testing.T) {
 // located is reported instead of installing with an empty home directory.
 func TestDefaultOptionsWithoutHome(t *testing.T) {
 	t.Setenv("HOME", "")
-	if _, err := DefaultOptions(false); err == nil || !strings.Contains(err.Error(), "cannot locate the home directory") {
+	if _, err := DefaultOptions(LevelUser); err == nil || !strings.Contains(err.Error(), "cannot locate the home directory") {
 		t.Fatalf("DefaultOptions error = %v, want the home directory failure", err)
 	}
 }
@@ -128,7 +128,7 @@ func TestInstallRejectsRelativeExecutable(t *testing.T) {
 // failure is reported.
 func TestInstallReportsAnUnresolvedExecutable(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	linkErr := errors.New("symbolic link loop")
 	opts.EvalSymlinks = func(string) (string, error) { return "", linkErr }
@@ -143,7 +143,7 @@ func TestInstallReportsAnUnresolvedExecutable(t *testing.T) {
 // any configuration file exists.
 func TestInstallSystemFailsWhenTheAdminGroupRecordCannotBeWritten(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	groupExists := false
 	opts.GroupGID = func(string) (int, bool, error) {
@@ -631,11 +631,11 @@ func TestLsofPIDWithoutAPIDColumn(t *testing.T) {
 // failed stop and a successful disable are both reported.
 func TestAbandonInstallReportsAStopFailureWithoutADisableFailure(t *testing.T) {
 	opts := Options{
-		GOOS:   "darwin",
-		UID:    501,
-		Home:   "/Users/alice",
-		System: false,
-		EUID:   501,
+		GOOS:  "darwin",
+		UID:   501,
+		Home:  "/Users/alice",
+		Level: LevelUser,
+		EUID:  501,
 		Run: func(name string, args ...string) ([]byte, error) {
 			if slices.Contains(args, "bootout") {
 				return []byte("bootout failed"), errors.New("exit status 1")
@@ -677,17 +677,17 @@ func TestRecoveryCommandCoversPlatformsAndLevels(t *testing.T) {
 	}{
 		{
 			"linux system",
-			Options{GOOS: "linux", System: true},
+			Options{GOOS: "linux", Level: LevelSystem},
 			"sudo systemctl enable --now " + UnitName,
 		},
 		{
 			"linux user",
-			Options{GOOS: "linux", System: false},
+			Options{GOOS: "linux", Level: LevelUser},
 			"systemctl --user enable --now " + UnitName,
 		},
 		{
 			"darwin system",
-			Options{GOOS: "darwin", System: true},
+			Options{GOOS: "darwin", Level: LevelSystem},
 			"sudo launchctl enable system/" + Label + " && sudo launchctl bootstrap system /Library/LaunchDaemons/" + Label + ".plist",
 		},
 		{
@@ -699,7 +699,7 @@ func TestRecoveryCommandCoversPlatformsAndLevels(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := recoveryCommand(tc.opts, serviceDomain(tc.opts.System, tc.opts.UID)); got != tc.want {
+			if got := recoveryCommand(tc.opts, serviceDomain(tc.opts.Level == LevelSystem, tc.opts.UID)); got != tc.want {
 				t.Errorf("recoveryCommand = %q, want %q", got, tc.want)
 			}
 		})
@@ -848,7 +848,7 @@ func TestLaunchctlDetail(t *testing.T) {
 // TestInstallHintForTheSystemLevel checks the install hint for the system and
 // user levels.
 func TestInstallHintForTheSystemLevel(t *testing.T) {
-	if got, want := installHint(Options{System: true}), "sudo peers service install --system"; got != want {
+	if got, want := installHint(Options{Level: LevelSystem}), "sudo peers service install"; got != want {
 		t.Errorf("installHint(system) = %q, want %q", got, want)
 	}
 	if got, want := installHint(Options{}), "peers service install"; got != want {
@@ -1071,7 +1071,7 @@ func TestCreateConfigWithFailures(t *testing.T) {
 // ownership change removes the new configuration file.
 func TestCreateConfigRemovesTheFileWhenOwnershipFails(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.Chown = func(string, int, int) error { return errors.New("chown refused") }
 	open := func(path string) (*os.File, error) {
 		return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o660)

@@ -41,7 +41,11 @@ func TestLinuxControlCommandsReportServiceManagerFailures(t *testing.T) {
 					t.Errorf("%s error = %q, want it to contain %q", tc.name, err, want)
 				}
 			}
-			if want := []string{wantCmd}; !slices.Equal(res.Commands, want) {
+			want := []string{wantCmd}
+			if tc.verb == "start" {
+				want = append([]string{"systemctl --user enable " + UnitName}, want...)
+			}
+			if !slices.Equal(res.Commands, want) {
 				t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
 			}
 		})
@@ -110,7 +114,7 @@ func TestStartReportsAnUninspectableInstallation(t *testing.T) {
 // is enabled and bootstrapped in the system domain.
 func TestStartDarwinSystemStartsInTheSystemDomain(t *testing.T) {
 	opts, _ := darwinControlOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	plist := writeInstalledUnit(t, opts)
 
 	res, err := Start(opts)

@@ -20,7 +20,7 @@ func TestEnsureAdminGroupReportsDatabaseFailures(t *testing.T) {
 
 	t.Run("member list", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.GroupMembers = func(string) ([]string, error) { return nil, membersErr }
 
 		var res Result
@@ -31,7 +31,7 @@ func TestEnsureAdminGroupReportsDatabaseFailures(t *testing.T) {
 
 	t.Run("primary group accounts", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.PrimaryGroupAccounts = func(int) ([]string, error) { return nil, accountsErr }
 
 		var res Result
@@ -42,7 +42,7 @@ func TestEnsureAdminGroupReportsDatabaseFailures(t *testing.T) {
 
 	t.Run("second lookup after creation", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		created := false
 		opts.GroupGID = func(string) (int, bool, error) {
 			if created {

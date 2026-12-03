@@ -192,7 +192,7 @@ func PurgeData(opts Options) (removed []string, err error) {
 	if err := checkPlatform(opts, "purge data"); err != nil {
 		return nil, err
 	}
-	if !opts.System && !filepath.IsAbs(opts.Home) {
+	if opts.Level != LevelSystem && !filepath.IsAbs(opts.Home) {
 		return nil, fmt.Errorf("cannot purge data: the home directory %q is not an absolute path", opts.Home)
 	}
 
@@ -202,7 +202,7 @@ func PurgeData(opts Options) (removed []string, err error) {
 	record := ""
 	current := ""
 	configExists := false
-	if opts.System {
+	if opts.Level == LevelSystem {
 		record, err = readAdminGroupRecord(opts)
 		if err != nil {
 			return nil, err
@@ -222,7 +222,7 @@ func PurgeData(opts Options) (removed []string, err error) {
 			removed = append(removed, path)
 		}
 	}
-	if opts.GOOS == "linux" && opts.System {
+	if opts.GOOS == "linux" && opts.Level == LevelSystem {
 		if pruned, err := pruneEmptyDir(opts, systemLogDir); err != nil {
 			return removed, err
 		} else if pruned {
@@ -230,7 +230,7 @@ func PurgeData(opts Options) (removed []string, err error) {
 		}
 	}
 
-	if opts.System {
+	if opts.Level == LevelSystem {
 		deletedName, kept, err := purgeAdminGroup(opts, record, current, configExists)
 		if err != nil {
 			return removed, err
@@ -246,7 +246,7 @@ func PurgeData(opts Options) (removed []string, err error) {
 }
 
 func purgePaths(opts Options) []string {
-	if opts.System {
+	if opts.Level == LevelSystem {
 		paths := []string{systemConfigDir, systemDataDir}
 		switch opts.GOOS {
 		case "linux":

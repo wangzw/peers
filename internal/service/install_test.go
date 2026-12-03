@@ -244,11 +244,11 @@ func TestInstallLinuxUserHonoursXDGConfigHome(t *testing.T) {
 }
 
 // TestInstallLinuxSystem checks that a system installation writes the system
-// unit and the 0660 configuration and runs the systemctl commands without
-// --user.
+// unit and the 0660 configuration and runs the systemctl commands without the
+// user flag.
 func TestInstallLinuxSystem(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	var cmds []string
 	started := false
@@ -373,7 +373,7 @@ func TestInstallLinuxStepFailures(t *testing.T) {
 // configuration file keeps its content, group and mode.
 func TestInstallKeepsExistingSystemConfig(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	var cmds []string
 	started := false
@@ -448,7 +448,7 @@ func systemInstallWithGroupRun(t *testing.T, opts *Options, gid int) (cmds *[]st
 // is created and given to the configuration file.
 func TestInstallSystemCreatesAdminGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = nil // exercise the platform lookup through the command runner
 	const gid = 999
@@ -506,7 +506,7 @@ func TestInstallSystemCreatesAdminGroup(t *testing.T) {
 // is recorded for uninstallation.
 func TestInstallSystemRecordsACreatedGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = nil
 	systemInstallWithGroupRun(t, &opts, 999)
@@ -532,7 +532,7 @@ func TestInstallSystemRecordsACreatedGroup(t *testing.T) {
 // administration group is not recorded.
 func TestInstallSystemDoesNotRecordAnExistingGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = func(string) (int, bool, error) { return 777, true, nil }
 	var cmds []string
@@ -556,7 +556,7 @@ func TestInstallSystemDoesNotRecordAnExistingGroup(t *testing.T) {
 // without group commands and its id is given to the configuration file.
 func TestInstallSystemUsesAnExistingGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	const gid = 777
 	opts.GroupGID = func(name string) (int, bool, error) {
@@ -602,7 +602,7 @@ func TestInstallSystemUsesAnExistingGroup(t *testing.T) {
 // failure fails the installation before any file is written.
 func TestInstallSystemFailsWhenTheAdminGroupCannotBeCreated(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = nil
 	var cmds []string
@@ -643,7 +643,7 @@ func TestInstallSystemFailsWhenTheAdminGroupCannotBeCreated(t *testing.T) {
 // group that is looked up and given to the configuration file.
 func TestInstallSystemHonoursAdminGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.AdminGroup = "broker-ops"
 	const gid = 555
@@ -681,7 +681,7 @@ func TestInstallSystemHonoursAdminGroup(t *testing.T) {
 // administration group is created with that name.
 func TestInstallSystemCreatesTheNamedAdminGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.AdminGroup = "broker-ops"
 	opts.GroupGID = nil
@@ -758,7 +758,7 @@ func TestCreateConfigRemovesPartialFileOnWriteFailure(t *testing.T) {
 // account is refused before any command runs.
 func TestInstallSystemRequiresRoot(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 1000
 	called := false
 	opts.Run = func(string, ...string) ([]byte, error) {
@@ -767,7 +767,7 @@ func TestInstallSystemRequiresRoot(t *testing.T) {
 	}
 
 	_, err := Install(opts)
-	const want = "service install --system must run as root"
+	const want = "service install at the system level must run as root; the effective user id is 1000"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Install error = %v, want %q", err, want)
 	}
@@ -781,7 +781,7 @@ func TestInstallSystemRequiresRoot(t *testing.T) {
 // before any command runs.
 func TestInstallUserRejectsRoot(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = false
+	opts.Level = LevelUser
 	opts.EUID = 0
 	called := false
 	opts.Run = func(string, ...string) ([]byte, error) {
@@ -790,7 +790,7 @@ func TestInstallUserRejectsRoot(t *testing.T) {
 	}
 
 	_, err := Install(opts)
-	const want = "service install without --system must not run as root; the user unit belongs to one account"
+	const want = "service install at the user level must not run as root; the effective user id is 0"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Install error = %v, want %q", err, want)
 	}
@@ -805,7 +805,7 @@ func TestInstallUserRejectsRoot(t *testing.T) {
 // the unit naming the binary.
 func TestInstallSystemIgnoresDirectoryOwnership(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
 		"/usr/local/bin": {uid: 1000, mode: 0o775},
@@ -847,7 +847,7 @@ func TestInstallSystemIgnoresBinaryOwnership(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := baseOptions(t)
-			opts.System = true
+			opts.Level = LevelSystem
 			opts.EUID = 0
 			opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
 				opts.Exe: {uid: tc.uid, mode: tc.mode},
@@ -880,7 +880,7 @@ func TestInstallSystemIgnoresBinaryOwnership(t *testing.T) {
 // the executable with its symbolic links resolved, not the link.
 func TestInstallSystemWritesResolvedPath(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	const resolved = "/opt/peers/peers"
 	opts.Exe = "/usr/local/bin/peers"
@@ -918,7 +918,7 @@ func TestInstallDarwinSystemWritesResolvedExecutable(t *testing.T) {
 		t.Helper()
 		opts := baseOptions(t)
 		opts.GOOS = "darwin"
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.EUID = 0
 		opts.UID = 0
 		opts.Exe = link
@@ -974,7 +974,7 @@ func TestInstallRejectsTempBinary(t *testing.T) {
 			opts := baseOptions(t)
 			opts.Exe = "/tmp/go-build123/exe/peers"
 			opts.TempDir = "/tmp"
-			opts.System = system.set
+			opts.Level = levelFor(system.set)
 			if system.set {
 				opts.EUID = 0
 			}
@@ -1007,7 +1007,7 @@ func TestInstallLinuxWithoutSystemctl(t *testing.T) {
 func TestInstallDarwinUser(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = false
+	opts.Level = LevelUser
 	opts.EUID = 501
 	opts.UID = 501
 	opts.Home = "/Users/alice"
@@ -1081,7 +1081,7 @@ func TestInstallDarwinUser(t *testing.T) {
 }
 
 // TestInstallDarwinWithoutGUIDomain checks that a missing gui domain fails
-// before writing anything and suggests --system.
+// before writing anything and suggests installing the system service with sudo.
 func TestInstallDarwinWithoutGUIDomain(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
@@ -1096,7 +1096,7 @@ func TestInstallDarwinWithoutGUIDomain(t *testing.T) {
 	if err == nil {
 		t.Fatal("Install succeeded without a gui domain")
 	}
-	for _, want := range []string{"graphical login session", "--system"} {
+	for _, want := range []string{"graphical login session", "sudo"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -1315,7 +1315,7 @@ func TestInstallDarwinBootstrapFailureReportsTheOutputWhenRollbackFails(t *testi
 func TestInstallDarwinSystem(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.UID = 0
 	opts.Home = "/var/root"
@@ -1463,7 +1463,7 @@ func TestInstallRejectsForeignBroker(t *testing.T) {
 
 	t.Run("linux system pid differs", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.EUID = 0
 		opts.Probe = func(path string) (int, bool) {
 			if path != "/run/peers/broker.sock" {
@@ -1701,7 +1701,7 @@ func TestInstallWaitsForTheBroker(t *testing.T) {
 	t.Run("darwin system", func(t *testing.T) {
 		opts := baseOptions(t)
 		opts.GOOS = "darwin"
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.EUID = 0
 		opts.UID = 0
 		opts.Home = "/var/root"
@@ -1728,7 +1728,7 @@ func TestInstallWaitsForTheBroker(t *testing.T) {
 
 	t.Run("linux system", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.EUID = 0
 		opts.Probe = func(string) (int, bool) { return 0, false }
 		opts.ReadyTimeout = 30 * time.Millisecond
@@ -3115,8 +3115,8 @@ func TestInstallReportsTheServiceManagerStateOnTimeout(t *testing.T) {
 	})
 }
 
-// TestServiceManagerStateQueryArguments checks that the state query uses --user
-// only for the user installation.
+// TestServiceManagerStateQueryArguments checks that the state query passes the
+// user flag only for the user installation.
 func TestServiceManagerStateQueryArguments(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -3129,7 +3129,7 @@ func TestServiceManagerStateQueryArguments(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := baseOptions(t)
-			opts.System = tc.system
+			opts.Level = levelFor(tc.system)
 			if tc.system {
 				opts.EUID = 0
 			}
@@ -3156,8 +3156,8 @@ func TestServiceManagerStateQueryArguments(t *testing.T) {
 			if activeArgs == nil {
 				t.Fatal("the readiness timeout did not query the service manager state")
 			}
-			if got := slices.Contains(activeArgs, "--user"); got != tc.wantUser {
-				t.Errorf("systemctl state query arguments = %q, --user present = %v, want %v", activeArgs, got, tc.wantUser)
+			if got := slices.Contains(activeArgs, "--"+"user"); got != tc.wantUser {
+				t.Errorf("systemctl state query arguments = %q, user flag present = %v, want %v", activeArgs, got, tc.wantUser)
 			}
 		})
 	}

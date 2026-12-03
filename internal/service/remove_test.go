@@ -43,7 +43,7 @@ func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 			name: "system unit",
 			opts: func(t *testing.T) Options {
 				opts := baseOptions(t)
-				opts.System = true
+				opts.Level = LevelSystem
 				return opts
 			},
 			exe:  "/usr/local/bin/peers",
@@ -111,7 +111,7 @@ func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 				opts := baseOptions(t)
 				opts.GOOS = "darwin"
 				opts.Home = "/Users/alice"
-				opts.System = true
+				opts.Level = LevelSystem
 				return opts
 			},
 			exe:  "/usr/local/bin/peers",
@@ -189,7 +189,7 @@ func TestRemoveRuntimeDir(t *testing.T) {
 			name: "linux system",
 			opts: func(t *testing.T) Options {
 				opts := baseOptions(t)
-				opts.System = true
+				opts.Level = LevelSystem
 				opts.EUID = 0
 				return opts
 			},
@@ -211,7 +211,7 @@ func TestRemoveRuntimeDir(t *testing.T) {
 				opts := baseOptions(t)
 				opts.GOOS = "darwin"
 				opts.Home = "/Users/alice"
-				opts.System = true
+				opts.Level = LevelSystem
 				opts.EUID = 0
 				return opts
 			},
@@ -274,7 +274,7 @@ func TestPurgeDataLinuxUser(t *testing.T) {
 // the recorded admin group.
 func TestPurgeDataLinuxSystem(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 
 	writeFileUnder(t, opts.Root, "/etc/peers/config.yaml", "broker: {}\n")
@@ -354,7 +354,7 @@ func TestPurgeDataDarwinSystem(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
 	opts.Home = "/Users/alice"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 
 	writeFileUnder(t, opts.Root, "/etc/peers/config.yaml", "broker: {}\n")
@@ -397,7 +397,7 @@ func TestPurgeDataDarwinSystem(t *testing.T) {
 // group database does not know.
 func TestPurgeDataKeepsUnknownGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.GroupGID = func(string) (int, bool, error) { return 0, false, nil }
 	opts.Run = func(string, ...string) ([]byte, error) { return nil, nil }
@@ -417,7 +417,7 @@ func TestPurgeDataKeepsUnknownGroup(t *testing.T) {
 // without a record keeps the default group and reports why.
 func TestPurgeDataKeepsAnUnrecordedGroupWhenConfigIsGone(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	var cmds []string
 	opts.Run = func(name string, args ...string) ([]byte, error) {
@@ -505,7 +505,7 @@ const adminGroupRecord = "/var/lib/peers/admin-group"
 func purgeGroupOptions(t *testing.T) (Options, int) {
 	t.Helper()
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.PrimaryGroupAccounts = nil
 	writeFileUnder(t, opts.Root, "/etc/peers/config.yaml", "broker: {}\n")
@@ -572,7 +572,7 @@ func TestPurgeDataSkipsAnUnrecordedAbsentGroup(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := baseOptions(t)
-			opts.System = true
+			opts.Level = LevelSystem
 			opts.EUID = 0
 			opts.GroupGID = nil
 			if tc.withConfig {

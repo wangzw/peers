@@ -22,18 +22,19 @@ func TestUnitsMatchGolden(t *testing.T) {
 	cases := []struct {
 		name   string
 		golden string
+		plist  bool
 		render func() (string, error)
 	}{
-		{"systemd-user", "systemd-user.golden", func() (string, error) {
+		{"systemd-user", "systemd-user.golden", false, func() (string, error) {
 			return SystemdUserUnit(goldenExe)
 		}},
-		{"systemd-system", "systemd-system.golden", func() (string, error) {
+		{"systemd-system", "systemd-system.golden", false, func() (string, error) {
 			return SystemdSystemUnit(goldenExe)
 		}},
-		{"launch-agent", "launch-agent.golden", func() (string, error) {
+		{"launch-agent", "launch-agent.golden", true, func() (string, error) {
 			return LaunchAgentPlist(goldenExe, goldenLogPath)
 		}},
-		{"launch-daemon", "launch-daemon.golden", func() (string, error) {
+		{"launch-daemon", "launch-daemon.golden", true, func() (string, error) {
 			return LaunchDaemonPlist(goldenExe)
 		}},
 	}
@@ -48,7 +49,57 @@ func TestUnitsMatchGolden(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertEqualText(t, got, string(want))
+			assertLevelFreeStart(t, tc.name, got, tc.plist)
 		})
+	}
+}
+
+// assertLevelFreeStart checks that a rendered definition starts the Broker with
+// the same level-free command in the systemd and the launchd spelling.
+func assertLevelFreeStart(t *testing.T, name, content string, plist bool) {
+	t.Helper()
+	command := ""
+	if plist {
+		command = strings.Join(plistProgramArguments(t, content), " ")
+	} else {
+		line := execStartLine(t, content)
+		_, command, _ = strings.Cut(line, "ExecStart=")
+	}
+	if !strings.HasSuffix(command, "service run --allow-degraded") {
+		t.Errorf("%s start command = %q, want it to end with the level-free Broker command", name, command)
+	}
+	for _, unwanted := range []string{"--" + "system", "--" + "user"} {
+		if strings.Contains(command, unwanted) {
+			t.Errorf("%s start command = %q, want no %q", name, command, unwanted)
+		}
+	}
+}
+
+// plistProgramArguments returns the ProgramArguments array of a plist.
+func plistProgramArguments(t *testing.T, content string) []string {
+	t.Helper()
+	start := strings.Index(content, "<key>ProgramArguments</key>")
+	if start < 0 {
+		t.Fatal("plist has no ProgramArguments")
+	}
+	rest := content[start:]
+	end := strings.Index(rest, "</array>")
+	if end < 0 {
+		t.Fatal("plist ProgramArguments array is not closed")
+	}
+	rest = rest[:end]
+	var args []string
+	for {
+		i := strings.Index(rest, "<string>")
+		if i < 0 {
+			return args
+		}
+		j := strings.Index(rest[i:], "</string>")
+		if j < 0 {
+			t.Fatal("plist ProgramArguments has an unclosed string")
+		}
+		args = append(args, rest[i+len("<string>"):i+j])
+		rest = rest[i+j+len("</string>"):]
 	}
 }
 
@@ -89,8 +140,8 @@ func TestSystemdExecStartEscaping(t *testing.T) {
 		exe  string
 		want string
 	}{
-		{"/opt/my apps/agent%peer", `ExecStart="/opt/my apps/agent%%peer" service run --user --allow-degraded`},
-		{"/opt/a$b/peers", `ExecStart=/opt/a$$b/peers service run --user --allow-degraded`},
+		{"/opt/my apps/agent%peer", `ExecStart="/opt/my apps/agent%%peer" service run --allow-degraded`},
+		{"/opt/a$b/peers", `ExecStart=/opt/a$$b/peers service run --allow-degraded`},
 	}
 	for _, tc := range cases {
 		out, err := SystemdUserUnit(tc.exe)

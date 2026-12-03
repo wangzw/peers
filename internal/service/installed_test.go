@@ -31,7 +31,7 @@ func TestInstalledLinuxUserFileExists(t *testing.T) {
 // reports installed.
 func TestInstalledLinuxSystemFileExists(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeInstalledFile(t, opts, "/etc/systemd/system/peers.service")
 
@@ -71,7 +71,7 @@ func TestInstalledLinuxUserStillEnabled(t *testing.T) {
 // although not enabled counts as installed.
 func TestInstalledLinuxSystemStillActive(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	var cmds []string
 	opts.Run = func(name string, args ...string) ([]byte, error) {
@@ -224,7 +224,7 @@ func TestInstalledDarwinWithoutGUIDomain(t *testing.T) {
 func TestInstalledDarwinSystemStillLoaded(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.UID = 0
 	opts.Home = "/var/root"

@@ -202,7 +202,7 @@ func startLaunchdReload(opts Options, domain, plistPath string) error {
 	}
 
 	cmd := exec.Command(opts.Exe, "internal", "launchd-reload",
-		"--level", levelName(opts.System),
+		"--level", opts.Level.String(),
 		"--domain", domain,
 		"--plist", plistPath,
 		"--pid", strconv.Itoa(callerPID),
@@ -273,7 +273,7 @@ func launchdHelperLogPath(opts Options) (string, error) {
 	switch {
 	case opts.GOOS != "darwin":
 		return "", fmt.Errorf("cannot find a launchd post-update log on %q", opts.GOOS)
-	case opts.System:
+	case opts.Level == LevelSystem:
 		return filepath.Join(systemLogDir, LaunchdHelperLogName), nil
 	case opts.Home == "":
 		return "", errors.New("cannot place the post-update log: the user installation needs a home directory")
@@ -287,10 +287,10 @@ func launchdHelperLogPath(opts Options) (string, error) {
 // error, which is the post-update log.
 func RelaunchOptions(system bool) Options {
 	return Options{
-		System: system,
-		GOOS:   "darwin",
-		EUID:   os.Geteuid(),
-		UID:    os.Getuid(),
+		Level: levelFor(system),
+		GOOS:  "darwin",
+		EUID:  os.Geteuid(),
+		UID:   os.Getuid(),
 		Run: func(name string, args ...string) ([]byte, error) {
 			return exec.Command(name, args...).CombinedOutput()
 		},
@@ -666,11 +666,4 @@ func logf(opts Options, format string, args ...any) {
 	if opts.Logf != nil {
 		opts.Logf(format, args...)
 	}
-}
-
-func levelName(system bool) string {
-	if system {
-		return "system"
-	}
-	return "user"
 }

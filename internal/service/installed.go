@@ -33,7 +33,7 @@ func Installed(opts Options) (bool, error) {
 	case "linux":
 		return systemctlReportsInstalled(opts), nil
 	case "darwin":
-		return launchctlDomainLoaded(opts, serviceDomain(opts.System, opts.UID)), nil
+		return launchctlDomainLoaded(opts, serviceDomain(opts.Level == LevelSystem, opts.UID)), nil
 	}
 	return false, nil
 }

@@ -33,7 +33,7 @@ func TestLocalSocketPathFollowsTheResolvedRuntimeDir(t *testing.T) {
 	}
 
 	system := baseOptions(t)
-	system.System = true
+	system.Level = LevelSystem
 	system.EUID = 0
 	if got, want := localSocketPath(system), "/run/peers/broker.sock"; got != want {
 		t.Errorf("localSocketPath(system linux) = %q, want %q", got, want)

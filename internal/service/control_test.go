@@ -68,10 +68,14 @@ func TestStartLinuxUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if want := []string{"systemctl --user start peers.service"}; !slices.Equal(res.Commands, want) {
+	if want := []string{
+		"systemctl --user enable peers.service",
+		"systemctl --user start peers.service",
+	}; !slices.Equal(res.Commands, want) {
 		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
 	}
 	wantCmds := []string{
+		"systemctl --user enable peers.service",
 		"systemctl --user start peers.service",
 		"systemctl --user show --property MainPID --value peers.service",
 	}
@@ -87,7 +91,7 @@ func TestStartLinuxUser(t *testing.T) {
 // systemctl start first and reports the service ready.
 func TestStartLinuxSystem(t *testing.T) {
 	opts := linuxControlOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.UID = 0
 	writeInstalledUnit(t, opts)
@@ -110,11 +114,14 @@ func TestStartLinuxSystem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if want := []string{"systemctl start peers.service"}; !slices.Equal(res.Commands, want) {
+	if want := []string{
+		"systemctl enable peers.service",
+		"systemctl start peers.service",
+	}; !slices.Equal(res.Commands, want) {
 		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
 	}
-	if len(cmds) == 0 || cmds[0] != "systemctl start peers.service" {
-		t.Errorf("commands = %q, want the system start first", cmds)
+	if len(cmds) < 2 || cmds[0] != "systemctl enable peers.service" || cmds[1] != "systemctl start peers.service" {
+		t.Errorf("commands = %q, want the system enable before the start", cmds)
 	}
 }
 
@@ -179,7 +186,7 @@ func TestStartNotInstalled(t *testing.T) {
 	for _, system := range []bool{false, true} {
 		t.Run(fmt.Sprintf("system=%t", system), func(t *testing.T) {
 			opts := linuxControlOptions(t)
-			opts.System = system
+			opts.Level = levelFor(system)
 			var cmds []string
 			opts.Run = func(name string, args ...string) ([]byte, error) {
 				cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
@@ -190,12 +197,19 @@ func TestStartNotInstalled(t *testing.T) {
 			if !errors.Is(err, ErrNotInstalled) {
 				t.Fatalf("Start error = %v, want ErrNotInstalled", err)
 			}
-			level := "user service"
+			var notInstalled *NotInstalledError
+			if !errors.As(err, &notInstalled) {
+				t.Fatalf("Start error = %v, want *NotInstalledError", err)
+			}
+			if notInstalled.AtSystemLevel {
+				t.Error("AtSystemLevel = true, want false when the system level reports nothing")
+			}
+			level := "user level"
 			if system {
-				level = "system service"
+				level = "system level"
 			}
 			if !strings.Contains(err.Error(), level) {
-				t.Errorf("error %q does not name the %s level", err, level)
+				t.Errorf("error %q does not name the %s", err, level)
 			}
 			for _, cmd := range cmds {
 				for _, verb := range []string{" start", " stop", " restart"} {
@@ -205,6 +219,31 @@ func TestStartNotInstalled(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNotInstalledAtTheUserLevelWithASystemService checks the sudo hint when the
+// caller's user level has no service but the system level does.
+func TestNotInstalledAtTheUserLevelWithASystemService(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && !slices.Contains(args, "--"+"user") && slices.Contains(args, "is-enabled") {
+			return []byte("enabled\n"), nil
+		}
+		return nil, exitError(t, 1)
+	}
+
+	_, err := Start(opts)
+	var notInstalled *NotInstalledError
+	if !errors.As(err, &notInstalled) {
+		t.Fatalf("Start error = %v, want *NotInstalledError", err)
+	}
+	if !notInstalled.AtSystemLevel {
+		t.Errorf("AtSystemLevel = false, want true when the system unit reports installed")
+	}
+	const want = "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start"
+	if err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
 	}
 }
 
@@ -257,7 +296,10 @@ func TestStartReadinessTimeoutKeepsTheServiceEnabled(t *testing.T) {
 	if !strings.Contains(err.Error(), "startup_failed record says: bind: address already in use") {
 		t.Errorf("error = %q, want the startup_failed reason", err)
 	}
-	if want := []string{"systemctl --user start peers.service"}; !slices.Equal(res.Commands, want) {
+	if want := []string{
+		"systemctl --user enable peers.service",
+		"systemctl --user start peers.service",
+	}; !slices.Equal(res.Commands, want) {
 		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
 	}
 	for _, cmd := range cmds {
@@ -295,7 +337,10 @@ func TestStartReportsDegraded(t *testing.T) {
 	if degraded.State != want {
 		t.Errorf("DegradedError.State = %+v, want %+v", degraded.State, want)
 	}
-	if wantCmds := []string{"systemctl --user start peers.service"}; !slices.Equal(res.Commands, wantCmds) {
+	if wantCmds := []string{
+		"systemctl --user enable peers.service",
+		"systemctl --user start peers.service",
+	}; !slices.Equal(res.Commands, wantCmds) {
 		t.Errorf("Result.Commands = %q, want the complete result %q", res.Commands, wantCmds)
 	}
 }
@@ -309,13 +354,13 @@ func TestStartReportsStatusProbeError(t *testing.T) {
 		want   string
 	}{
 		{"user installation", false, "check it with `peers service status`"},
-		{"system installation", true, "check it with `peers service status --system`"},
+		{"system installation", true, "check it with `sudo peers service status`"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := linuxControlOptions(t)
 			if tc.system {
-				opts.System = true
+				opts.Level = LevelSystem
 				opts.EUID = 0
 				opts.UID = 0
 			}
@@ -855,7 +900,7 @@ func TestStartAndRestartDarwinWithoutAGuiDomainReportTheGraphicalSession(t *test
 					t.Errorf("error = %q, want it to contain %q", err, want)
 				}
 			}
-			for _, unwanted := range []string{"service install", "--system"} {
+			for _, unwanted := range []string{"service install"} {
 				if strings.Contains(err.Error(), unwanted) {
 					t.Errorf("error = %q, want no installation wording such as %q", err, unwanted)
 				}

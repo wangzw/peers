@@ -329,7 +329,7 @@ func TestStartLaunchdReloadReportsMissingSetup(t *testing.T) {
 
 	t.Run("helper cannot start", func(t *testing.T) {
 		opts, _ := darwinPostUpdateOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.EUID = 0
 		opts.Owner = ownLogDirAs(opts)
 		// The identity is read under the test root, but exec runs the real path.
@@ -423,7 +423,7 @@ func TestLaunchdHelperLogPath(t *testing.T) {
 		},
 		{
 			name: "system",
-			opts: Options{GOOS: "darwin", System: true},
+			opts: Options{GOOS: "darwin", Level: LevelSystem},
 			want: filepath.Join(systemLogDir, LaunchdHelperLogName),
 		},
 		{
@@ -465,7 +465,7 @@ func TestLaunchdHelperLogPath(t *testing.T) {
 // error.
 func TestRelaunchOptions(t *testing.T) {
 	opts := RelaunchOptions(true)
-	if !opts.System {
+	if opts.Level != LevelSystem {
 		t.Error("System = false, want the system installation")
 	}
 	if opts.GOOS != "darwin" {
@@ -508,8 +508,8 @@ func TestRelaunchOptions(t *testing.T) {
 		t.Errorf("Logf wrote %q, want %q", got, "helper line\n")
 	}
 
-	if user := RelaunchOptions(false); user.System {
-		t.Error("RelaunchOptions(false).System = true, want the user installation")
+	if user := RelaunchOptions(false); user.Level != LevelUser {
+		t.Error("RelaunchOptions(false).Level = system, want the user installation")
 	}
 }
 

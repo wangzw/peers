@@ -92,7 +92,7 @@ func uninstallLinux(opts Options, path string, res *Result) (Result, error) {
 // A bootout failure other than "not loaded" keeps the plist for a retry.
 func uninstallDarwin(opts Options, path string, res *Result) (Result, error) {
 	var domain string
-	if opts.System {
+	if opts.Level == LevelSystem {
 		domain = "system"
 	} else if gui := serviceDomain(false, opts.UID); launchctlDomainExists(opts, gui) {
 		domain = gui

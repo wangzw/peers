@@ -9,15 +9,39 @@ import (
 )
 
 // ErrNotInstalled reports that opts' level has no service, as Installed judges
-// it. Start, Stop and Restart return it, possibly wrapped, before running any
-// service-manager command.
+// it. Start, Stop and Restart return a *NotInstalledError matching it before
+// running any service-manager command.
 var ErrNotInstalled = errors.New("no service is installed at this level")
+
+// NotInstalledError reports that a control command found no service at the
+// level it acted on, and whether the system level has one instead.
+type NotInstalledError struct {
+	Command       string // "start", "stop", "restart" or "remove"
+	Level         Level  // the level the command acted on
+	AtSystemLevel bool   // Level is LevelUser and the system level has a Broker service
+}
+
+func (e *NotInstalledError) Error() string {
+	if e.AtSystemLevel {
+		return fmt.Sprintf("no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service %s", e.Command)
+	}
+	sudo := ""
+	if e.Level == LevelSystem {
+		sudo = "sudo "
+	}
+	return fmt.Sprintf("no Broker service is installed at the %s level; install it with %speers service install", e.Level, sudo)
+}
+
+// Is makes every not-installed error match ErrNotInstalled.
+func (e *NotInstalledError) Is(target error) bool {
+	return target == ErrNotInstalled
+}
 
 // Start starts opts' level service, waits for the Broker like Install and
 // probes Status. A degraded Broker yields a complete Result and a
 // *DegradedError; the service is left running.
 func Start(opts Options) (Result, error) {
-	res, domain, err := serviceTarget(opts, true)
+	res, domain, err := serviceTarget(opts, true, "start")
 	if err != nil {
 		return res, err
 	}
@@ -26,6 +50,11 @@ func Start(opts Options) (Result, error) {
 	started := time.Now()
 	switch opts.GOOS {
 	case "linux":
+		// Enable before starting so a service disabled by an earlier failure
+		// starts again at the next boot or login.
+		if err := runSystemctlCommand(opts, &res, "enable", UnitName); err != nil {
+			return res, err
+		}
 		if err := runSystemctlCommand(opts, &res, "start", UnitName); err != nil {
 			return res, err
 		}
@@ -51,7 +80,7 @@ func Start(opts Options) (Result, error) {
 // Stop stops opts' level service without disabling it. On macOS it waits until
 // launchd has unloaded the job before returning.
 func Stop(opts Options) (Result, error) {
-	res, domain, err := serviceTarget(opts, false)
+	res, domain, err := serviceTarget(opts, false, "stop")
 	if err != nil {
 		return res, err
 	}
@@ -84,7 +113,7 @@ func Stop(opts Options) (Result, error) {
 // Restart restarts opts' level service; on macOS it re-reads the plist.
 // Readiness and the degraded check are the same as Start.
 func Restart(opts Options) (Result, error) {
-	res, domain, err := serviceTarget(opts, true)
+	res, domain, err := serviceTarget(opts, true, "restart")
 	if err != nil {
 		return res, err
 	}
@@ -130,7 +159,7 @@ func Restart(opts Options) (Result, error) {
 	return res, checkDegraded(opts, deadline)
 }
 
-func serviceTarget(opts Options, needsDomain bool) (Result, string, error) {
+func serviceTarget(opts Options, needsDomain bool, command string) (Result, string, error) {
 	var res Result
 	if err := checkPlatform(opts, "run the service command"); err != nil {
 		return res, "", err
@@ -141,12 +170,12 @@ func serviceTarget(opts Options, needsDomain bool) (Result, string, error) {
 		return res, "", err
 	}
 	if !installed {
-		return res, "", notInstalledError(opts)
+		return res, "", notInstalledError(opts, command)
 	}
 	if opts.GOOS != "darwin" {
 		return res, "", nil
 	}
-	if opts.System {
+	if opts.Level == LevelSystem {
 		return res, "system", nil
 	}
 	domain := serviceDomain(false, opts.UID)
@@ -159,12 +188,16 @@ func serviceTarget(opts Options, needsDomain bool) (Result, string, error) {
 	return res, "", fmt.Errorf("cannot start the service: launchd has no %s domain for uid %d; run this command from the user's graphical login session", domain, opts.UID)
 }
 
-func notInstalledError(opts Options) error {
-	level := "user service"
-	if opts.System {
-		level = "system service"
+func notInstalledError(opts Options, command string) error {
+	e := &NotInstalledError{Command: command, Level: opts.Level}
+	if opts.Level == LevelUser {
+		systemOpts := opts
+		systemOpts.Level = LevelSystem
+		if installed, err := Installed(systemOpts); err == nil {
+			e.AtSystemLevel = installed
+		}
 	}
-	return fmt.Errorf("%w (%s)", ErrNotInstalled, level)
+	return e
 }
 
 func enableAndBootstrap(opts Options, domain string, res *Result) error {

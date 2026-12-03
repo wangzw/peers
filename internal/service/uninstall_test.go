@@ -69,7 +69,7 @@ func TestUninstallLinuxUser(t *testing.T) {
 // the unit and keeps the configuration, identity and audit log.
 func TestUninstallLinuxSystemKeepsData(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	rootedUnit := writeInstalledFile(t, opts, "/etc/systemd/system/peers.service")
 
@@ -260,10 +260,10 @@ func TestUninstallLinuxDaemonReloadRestoreFailureReported(t *testing.T) {
 func TestUninstallRequiresTheMatchingAccount(t *testing.T) {
 	t.Run("system requires root", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.EUID = 1000
 		_, err := Uninstall(opts)
-		const want = "service remove --system must run as root"
+		const want = "service remove at the system level must run as root; the effective user id is 1000"
 		if err == nil || err.Error() != want {
 			t.Fatalf("Uninstall error = %v, want %q", err, want)
 		}
@@ -273,7 +273,7 @@ func TestUninstallRequiresTheMatchingAccount(t *testing.T) {
 		opts := baseOptions(t)
 		opts.EUID = 0
 		_, err := Uninstall(opts)
-		const want = "service remove without --system must not run as root; the user unit belongs to one account"
+		const want = "service remove at the user level must not run as root; the effective user id is 0"
 		if err == nil || err.Error() != want {
 			t.Fatalf("Uninstall error = %v, want %q", err, want)
 		}
@@ -381,7 +381,7 @@ func TestUninstallDarwinWithoutGUIDomainOrPlist(t *testing.T) {
 func TestUninstallDarwinSystem(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.UID = 0
 	opts.Home = "/var/root"
@@ -535,7 +535,7 @@ func TestUninstallDarwinNotInstalled(t *testing.T) {
 func TestUninstallDarwinSystemBootoutFailureKeepsThePlist(t *testing.T) {
 	opts := baseOptions(t)
 	opts.GOOS = "darwin"
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.UID = 0
 	opts.Home = "/var/root"

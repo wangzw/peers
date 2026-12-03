@@ -218,7 +218,7 @@ func TestReadAdminGroupRecord(t *testing.T) {
 func TestCurrentAdminGroupName(t *testing.T) {
 	t.Run("missing file", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		name, gid, exists, err := currentAdminGroupName(opts)
 		if err != nil {
 			t.Fatalf("currentAdminGroupName: %v", err)
@@ -230,7 +230,7 @@ func TestCurrentAdminGroupName(t *testing.T) {
 
 	t.Run("resolves the owning group", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		writeFileUnder(t, opts.Root, systemConfigPath, "broker: {}\n")
 		gid := configGID(t, opts, systemConfigPath)
 		opts.Run = func(name string, args ...string) ([]byte, error) {
@@ -251,7 +251,7 @@ func TestCurrentAdminGroupName(t *testing.T) {
 
 	t.Run("group id has no name", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		writeFileUnder(t, opts.Root, systemConfigPath, "broker: {}\n")
 		gid := configGID(t, opts, systemConfigPath)
 		opts.Run = func(name string, args ...string) ([]byte, error) {
@@ -269,7 +269,7 @@ func TestCurrentAdminGroupName(t *testing.T) {
 
 	t.Run("lookup failure", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		writeFileUnder(t, opts.Root, systemConfigPath, "broker: {}\n")
 		opts.Run = func(string, ...string) ([]byte, error) {
 			return nil, errors.New("group database unavailable")
@@ -281,7 +281,7 @@ func TestCurrentAdminGroupName(t *testing.T) {
 
 	t.Run("inspection failure", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		writeFileUnder(t, opts.Root, "/etc/peers", "not a directory")
 		if _, _, _, err := currentAdminGroupName(opts); err == nil || !strings.Contains(err.Error(), "cannot inspect "+systemConfigPath) {
 			t.Fatalf("currentAdminGroupName error = %v, want the inspection failure", err)
@@ -302,7 +302,7 @@ func TestPurgeDataRejectsUnsupportedPlatform(t *testing.T) {
 // cannot read aborts it before anything is removed.
 func TestPurgeDataReportsUnreadableGroupRecord(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeFileUnder(t, opts.Root, "/var/lib/peers", "not a directory")
 
@@ -319,7 +319,7 @@ func TestPurgeDataReportsUnreadableGroupRecord(t *testing.T) {
 // path the purge cannot inspect aborts it.
 func TestPurgeDataReportsConfigInspectionFailure(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeFileUnder(t, opts.Root, "/etc/peers", "not a directory")
 
@@ -336,7 +336,7 @@ func TestPurgeDataReportsConfigInspectionFailure(t *testing.T) {
 // the recorded group aborts the purge.
 func TestPurgeDataReportsRecordedGroupLookupError(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeFileUnder(t, opts.Root, adminGroupRecordPath, "peers\n")
 	opts.GroupGID = func(string) (int, bool, error) {
@@ -352,7 +352,7 @@ func TestPurgeDataReportsRecordedGroupLookupError(t *testing.T) {
 // unusable group is reported and the group is left alone.
 func TestPurgeDataKeepsAnInvalidRecordedGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeFileUnder(t, opts.Root, adminGroupRecordPath, "bad name\n")
 	var cmds []string
@@ -431,7 +431,7 @@ func TestPurgeDataReportsGroupLookupError(t *testing.T) {
 // from the group database leaves no trace in the result.
 func TestPurgeDataSkipsARecordedAbsentGroup(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeFileUnder(t, opts.Root, adminGroupRecordPath, "peers\n")
 	opts.GroupGID = func(string) (int, bool, error) { return 0, false, nil }
@@ -452,7 +452,7 @@ func TestPurgeDataSkipsARecordedAbsentGroup(t *testing.T) {
 // inconclusive primary-group check keeps the group with the reason.
 func TestPurgeDataKeepsGroupWhenPrimaryGroupLookupFails(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeFileUnder(t, opts.Root, adminGroupRecordPath, "peers\n")
 	opts.GroupGID = func(string) (int, bool, error) { return 4242, true, nil }
@@ -479,7 +479,7 @@ func TestPurgeDataKeepsGroupWhenPrimaryGroupLookupFails(t *testing.T) {
 // aborts the purge.
 func TestPurgeDataReportsGroupDeletionFailure(t *testing.T) {
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	writeFileUnder(t, opts.Root, adminGroupRecordPath, "peers\n")
 	opts.GroupGID = func(string) (int, bool, error) { return 4242, true, nil }
@@ -516,7 +516,7 @@ func TestPurgeDataReportsRemovePathError(t *testing.T) {
 func TestPurgeDataReportsPruneError(t *testing.T) {
 	skipUnlessPermissionDenied(t)
 	opts := baseOptions(t)
-	opts.System = true
+	opts.Level = LevelSystem
 	opts.EUID = 0
 	dir := filepath.Join(opts.Root, systemLogDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -545,7 +545,7 @@ func TestRemoveRuntimeDirErrors(t *testing.T) {
 
 	t.Run("inspection failure", func(t *testing.T) {
 		opts := baseOptions(t)
-		opts.System = true
+		opts.Level = LevelSystem
 		opts.EUID = 0
 		writeFileUnder(t, opts.Root, "/run", "not a directory")
 		if _, err := RemoveRuntimeDir(opts); err == nil || !strings.Contains(err.Error(), "cannot inspect /run/peers") {

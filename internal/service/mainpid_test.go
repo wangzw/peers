@@ -22,7 +22,7 @@ func TestServiceDomain(t *testing.T) {
 func TestMainPIDReportsTheServiceManagerPID(t *testing.T) {
 	dir := t.TempDir()
 	writeExecutable(t, filepath.Join(dir, "systemctl"),
-		"#!/bin/sh\ncase \" $* \" in\n  *\" --user \"*) echo 4242 ;;\n  *) echo 5353 ;;\nesac\n")
+		"#!/bin/sh\ncase \" $* \" in\n  *user*) echo 4242 ;;\n  *) echo 5353 ;;\nesac\n")
 	writeExecutable(t, filepath.Join(dir, "launchctl"),
 		"#!/bin/sh\ncase \"$2\" in\n  system/*) printf 'state = running\\n\\tpid = 5353\\n' ;;\n  *) printf 'state = running\\n\\tpid = 4242\\n' ;;\nesac\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

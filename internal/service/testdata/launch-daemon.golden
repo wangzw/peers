@@ -9,7 +9,6 @@
 		<string>/usr/local/bin/peers</string>
 		<string>service</string>
 		<string>run</string>
-		<string>--system</string>
 		<string>--allow-degraded</string>
 	</array>
 	<key>UserName</key>
