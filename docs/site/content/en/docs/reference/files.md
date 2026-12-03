@@ -110,6 +110,17 @@ The record carries no user name, key, key id or rendezvous id, and its times are
 
 Every definition starts the binary with `service run --allow-degraded`. The level comes from the account the service manager runs it as, so the definition carries no level option.
 
+With `--relay`, `peers service install` writes the relay service's definition instead:
+
+| Platform | Form | Path |
+|---|---|---|
+| Linux | user | `~/.config/systemd/user/peers-relay.service`, or `$XDG_CONFIG_HOME/systemd/user/peers-relay.service` when `XDG_CONFIG_HOME` is set to an absolute path |
+| Linux | system | `/etc/systemd/system/peers-relay.service` |
+| macOS | user | `~/Library/LaunchAgents/io.github.wangzw.peers.relay.plist` |
+| macOS | system | `/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist` |
+
+Every relay definition starts the binary with `service run --relay`, and its launchd label is `io.github.wangzw.peers.relay`. The level comes from the account the service manager runs it as, so the definition carries no level option either.
+
 ## Update files
 
 An update of a level keeps two files while it runs.
@@ -165,6 +176,7 @@ The Broker writes its run log to standard error and the audit log to the audit f
 - A Linux service logs to the systemd journal: `journalctl --user -u peers.service` for the user service, or `journalctl -u peers.service` for the system service.
 - The macOS user service writes to `~/Library/Logs/peers/broker.log`; the system daemon writes to `/var/log/peers/broker.log`.
 - A Broker started in a terminal writes its run log to that terminal.
+- The relay service logs the same way: `journalctl --user -u peers-relay.service` for the user service, or `journalctl -u peers-relay.service` for the system service on Linux; `~/Library/Logs/peers/relay.log` for the macOS user service, or `/var/log/peers/relay.log` for the system daemon.
 
 ## Permissions
 

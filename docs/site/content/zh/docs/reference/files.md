@@ -110,6 +110,17 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 
 每个定义都以 `service run --allow-degraded` 启动二进制。级别由服务管理器运行它时的账户决定，所以定义里不带级别选项。
 
+加 `--relay` 时，`peers service install` 写入的是中继服务的定义：
+
+| 平台 | 形态 | 路径 |
+|---|---|---|
+| Linux | 用户级 | `~/.config/systemd/user/peers-relay.service`；`XDG_CONFIG_HOME` 为绝对路径时是 `$XDG_CONFIG_HOME/systemd/user/peers-relay.service` |
+| Linux | 系统级 | `/etc/systemd/system/peers-relay.service` |
+| macOS | 用户级 | `~/Library/LaunchAgents/io.github.wangzw.peers.relay.plist` |
+| macOS | 系统级 | `/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist` |
+
+每个中继定义都以 `service run --relay` 启动二进制，launchd 标签为 `io.github.wangzw.peers.relay`。级别同样由服务管理器运行它时的账户决定，所以定义里也不带级别选项。
+
 ## 更新相关文件
 
 更新一个级别时，命令在运行期间保留两个文件。
@@ -165,6 +176,7 @@ Broker 把运行日志写到标准错误，把审计日志写到上面的审计�
 - Linux 服务把日志写入 systemd journal：用户级服务用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`。
 - macOS 用户级服务写入 `~/Library/Logs/peers/broker.log`；系统级守护进程写入 `/var/log/peers/broker.log`。
 - 在终端里启动的 Broker，运行日志写进那个终端。
+- 中继服务同样如此：Linux 上用户级服务用 `journalctl --user -u peers-relay.service`，系统级服务用 `journalctl -u peers-relay.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/relay.log`，系统级守护进程写入 `/var/log/peers/relay.log`。
 
 ## 权限
 

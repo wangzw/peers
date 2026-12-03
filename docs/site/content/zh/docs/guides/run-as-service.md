@@ -62,3 +62,46 @@ sudo /usr/local/bin/peers service install
 在终端运行 `peers service status`，它报告服务本账户的 Broker：本账户有用户级 Broker 在运行时用它，否则用系统级 Broker。输出包含本 Broker 的头部，写明级别、版本、别名、指纹与对外地址，以及一张 `Agents` 表，没有 Agent 时写 `Agents: none`。其他 Broker 及其链路状态由 `peers broker list` 列出。服务管理器里也能看到 Broker：`systemctl --user status peers.service`、`systemctl status peers.service`，或者用 `launchctl print` 查看标签 `io.github.wangzw.peers`。
 
 每个账户只保留一个 Broker。用同一个账户再启动一个 Broker 会失败，错误说明已有实例在运行，无论它要绑定哪个地址。另一个账户的 Broker 已占了端口时，安装失败；已装好的服务之后才遇到端口被占用时，进入仅本机降级。
+
+## 把中继安装为服务
+
+中继是另一种 peers 服务。在 `peers service` 命令后加 `--relay`，命令作用于同一级别的中继服务，而不是 Broker 服务；级别仍由执行命令的账户决定，以 root 运行（包括 `sudo`）时作用于系统级中继服务，其他账户运行时作用于该账户的用户级中继服务。安装中继服务不创建管理组：中继的文件属于执行命令的账户，系统级属于 root。
+
+用应当拥有中继服务的账户安装：
+
+```sh
+peers service install --relay
+```
+
+命令写入单元文件或 plist，在文件不存在时生成中继的配置文件与用户文件（权限 `0600`），并以权限 `0700` 创建中继数据目录，然后检查监听地址是否空闲。中继默认监听端口 `17444`，配置里写了别的地址时以配置为准。[文件与路径]({{< relref "/docs/reference/files" >}}#服务定义)列出服务定义路径与运行日志位置。
+
+中继的配置没有同时写出证书文件和密钥文件时，中继服务不会启动。缺其中任何一个，安装只注册服务、不启动它，并打印：
+
+```
+The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.
+Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.
+```
+
+在配置文件里设置这两个键，再启动服务。启动、停止、重启和移除中继服务分别用 `peers service start --relay`、`peers service stop --relay`、`peers service restart --relay` 与 `peers service remove --relay`：
+
+```sh
+peers service start --relay
+```
+
+系统级中继服务加 `sudo`。`peers service remove --relay` 停止中继，只删除它的服务定义；配置文件、用户文件和数据目录都会保留。
+
+运行 `peers service status --relay` 查看本级别的中继服务。这条命令读取服务管理器和中继的状态记录，不连接 Broker：
+
+```
+Relay service, user level
+  state:        running (pid 4242)
+  version:      peers <version>
+  listen:       :17444
+  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
+  started:      <RFC 3339 UTC>
+  users:        3 (4 API keys)
+  registrations: 2
+  relayed connections: 1 (0 held to a bandwidth limit)
+```
+
+服务管理器已经在运行中继、但中继还没写出状态记录时，`state` 显示 `starting`；中继已停止或处于禁用状态时，显示 `not running; start it with peers service start --relay`。中继正在运行或正在启动时，命令以退出码 0 结束，其余情形以 1 结束；本级别没有安装中继服务时，命令打印 `No relay service is installed at the user level; install one with peers service install --relay.`。各种状态与退出码见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-status)。

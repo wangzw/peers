@@ -62,3 +62,46 @@ Run `peers service stop` and `peers service start` to stop and start the service
 Run `peers service status` in a terminal; it reports the Broker that serves your account, which is your own user Broker when one is running and the system Broker otherwise. The output has the Broker's header, which names its level, version, alias, fingerprint and advertised addresses, and an `Agents` table, or `Agents: none`. `peers broker list` lists the other Brokers and their link states. The service manager shows the Broker too: `systemctl --user status peers.service`, `systemctl status peers.service` or `launchctl print` with the label `io.github.wangzw.peers`.
 
 Keep one Broker per account. Starting a second Broker under the same account fails with an error that an instance is already running, whichever address it would use. When another account's Broker already holds the port, an install fails; a service that was installed and only later finds the port taken enters a local-only degraded run.
+
+## Run the relay as a service
+
+The relay is the second kind of peers service. Add `--relay` to a `peers service` command to act on the relay service of the same level instead of the Broker service; the level still comes from the account that runs the command, so `sudo` selects the system-level relay service exactly as it selects the system Broker. Installing the relay service takes no admin group: the relay's files belong to the account that runs the command, and at the system level to root.
+
+Install the relay service as the account that should own it:
+
+```sh
+peers service install --relay
+```
+
+The command writes the unit or plist, generates the relay configuration and users files with mode `0600` and the relay data directory with mode `0700` when they do not exist, and checks that the listen address is free. The relay listens on port `17444` unless its configuration gives another address. [Files and paths]({{< relref "/docs/reference/files" >}}#service-definitions) lists the definition paths and the run log locations.
+
+The relay service does not start until its configuration names a certificate file and a key file. When either is missing, the install registers the service without starting it and prints:
+
+```
+The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.
+Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.
+```
+
+Set both keys in the configuration file and start the service. Start, stop, restart and remove the relay service with `peers service start --relay`, `peers service stop --relay`, `peers service restart --relay` and `peers service remove --relay`:
+
+```sh
+peers service start --relay
+```
+
+Add `sudo` for the system-level relay service. `peers service remove --relay` stops the relay and removes only its definition; the configuration and users files and the data directory stay.
+
+Run `peers service status --relay` to see the relay service of your level. The command reads the service manager and the relay's status record and never contacts a Broker:
+
+```
+Relay service, user level
+  state:        running (pid 4242)
+  version:      peers <version>
+  listen:       :17444
+  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
+  started:      <RFC 3339 UTC>
+  users:        3 (4 API keys)
+  registrations: 2
+  relayed connections: 1 (0 held to a bandwidth limit)
+```
+
+When the service manager runs the relay but it has not written its status record yet, `state` reads `starting`; when the relay is stopped or disabled, it reads `not running; start it with peers service start --relay`. The command exits 0 while the relay is running or starting and 1 otherwise, and with no relay service installed at the level it prints `No relay service is installed at the user level; install one with peers service install --relay.` [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-status) gives every state and exit code.
