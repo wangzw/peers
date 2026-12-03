@@ -116,7 +116,7 @@ func accountIDs(t *testing.T, account string) (int, int) {
 func startRuntimeFallbackBroker(t *testing.T, stderr *lockedBuffer, socket string) {
 	t.Helper()
 	cmd := syscontainer.Command("peer", nil, runtimeFallbackPeersBinary,
-		"service", "run", "--user", "--listen", runtimeFallbackListen)
+		"service", "run", "--listen", runtimeFallbackListen)
 	cmd.Stdout = &lockedBuffer{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {

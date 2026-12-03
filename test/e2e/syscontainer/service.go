@@ -26,9 +26,9 @@ func StartSystemService(t *testing.T, configYAML string) {
 		writeSystemConfig(t, configYAML)
 	}
 
-	install := RunAs(t, "root", nil, "service", "install", "--system")
+	install := RunAs(t, "root", nil, "service", "install")
 	if install.ExitCode != 0 {
-		t.Fatalf("syscontainer: service install --system: exit %d\n%s\n%s",
+		t.Fatalf("syscontainer: service install: exit %d\n%s\n%s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
 	}
 	WaitFor(t, "the system service socket "+systemSocketPath, func() bool {

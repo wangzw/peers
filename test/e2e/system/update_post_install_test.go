@@ -94,7 +94,7 @@ func TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat(t *testing.T) {
 	if !strings.Contains(afterUnit, postUpdateNextUnitMarker) {
 		t.Fatalf("the unit was not rewritten in the next version's format:\n%s", afterUnit)
 	}
-	if want := "ExecStart=" + selfUpdateBinary + " service run --system --allow-degraded"; !strings.Contains(afterUnit, want) {
+	if want := "ExecStart=" + selfUpdateBinary + " service run --allow-degraded"; !strings.Contains(afterUnit, want) {
 		t.Fatalf("the rewritten unit does not contain %q:\n%s", want, afterUnit)
 	}
 	if got := postUpdateReadFile(t, postUpdateDropInPath); got != beforeDropIn {
@@ -129,7 +129,7 @@ const postUpdateNoStepInternalCmd = "\t\t&cobra.Command{\n" +
 
 // postUpdateFailSystemUnit is the system unit header the next release rewrites,
 // adding an environment assignment that makes the new definition observable.
-const postUpdateFailSystemUnit = "[Service]\nType=simple\nExecStart=%s service run --system --allow-degraded"
+const postUpdateFailSystemUnit = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
 
 // postUpdateFailUnitMarker is the environment assignment only the failing next
 // release's unit carries; after the rollback it must be gone.
@@ -218,7 +218,7 @@ func TestREQUpdate011_FailedPostUpdateRollsBack(t *testing.T) {
 			postUpdateSourceEdit{
 				path:        "internal/service/units.go",
 				original:    postUpdateFailSystemUnit,
-				replacement: "[Service]\nEnvironment=\"" + postUpdateFailUnitMarker + "\"\nType=simple\nExecStart=%s service run --system --allow-degraded",
+				replacement: "[Service]\nEnvironment=\"" + postUpdateFailUnitMarker + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022",
 			},
 			postUpdateSourceEdit{
 				path:        "internal/service/postupdate.go",
@@ -324,8 +324,8 @@ func postUpdateBuildNextVersion(t *testing.T) string {
 		t.Fatalf("reading %s: %v", unitsPath, err)
 	}
 
-	const original = "[Service]\nType=simple\nExecStart=%s service run --system --allow-degraded"
-	replacement := "[Service]\nEnvironment=\"" + postUpdateNextUnitEnv + "\"\nType=simple\nExecStart=%s service run --system --allow-degraded"
+	const original = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
+	replacement := "[Service]\nEnvironment=\"" + postUpdateNextUnitEnv + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
 	if got := strings.Count(string(data), original); got != 1 {
 		t.Fatalf("%s has %d matches of the system unit header, want exactly 1; the next-version build cannot change the unit format", unitsPath, got)
 	}

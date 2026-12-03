@@ -110,11 +110,6 @@ func TestREQBrokerConfig027_GroupRestrictsUse(t *testing.T) {
 	syscontainer.WaitFor(t, "other's user Broker process", func() bool {
 		return sgHasUserBroker(sgOtherUID)
 	})
-	for _, proc := range syscontainer.Pids("peers", "service", "run", "--system") {
-		if proc.UID == sgOtherUID {
-			t.Errorf("other runs a Broker with --system (pid %d)", proc.PID)
-		}
-	}
 
 	sgAssertNotPermitted(t, "other", sgSocketPath)
 
@@ -169,7 +164,7 @@ func TestSystemSocketGroupUnknownRejected(t *testing.T) {
 	// Broker at a time.
 	sgWriteSystemConfig(t, "broker:\n  local_socket_group: no-such-group\n")
 	res := sgRun(t, 5*time.Second,
-		syscontainer.Command("root", nil, sgBinary, "service", "run", "--system"))
+		syscontainer.Command("root", nil, sgBinary, "service", "run"))
 	if res.ExitCode == 0 {
 		t.Fatalf("the system Broker started with an unknown broker.local_socket_group; stdout:\n%s", res.Stdout)
 	}

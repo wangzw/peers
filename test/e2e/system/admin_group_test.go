@@ -352,9 +352,9 @@ func TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation(t *testing.T) {
 		t.Fatalf("precondition: %s already exists: %v", agConfigPath, err)
 	}
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "install", "--system")
+	res := syscontainer.RunAs(t, "root", nil, "service", "install")
 	if res.ExitCode == 0 {
-		t.Fatalf("service install --system reused an unnamed group with members:\n%s", res.Stdout)
+		t.Fatalf("service install reused an unnamed group with members:\n%s", res.Stdout)
 	}
 	want := `cannot use the existing group "peers" as the administration group: its member ` + agSeedMember +
 		` would be able to manage the system Broker; pass --admin-group peers to accept them, or pass --admin-group with another name`
@@ -365,9 +365,9 @@ func TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation(t *testing.T) {
 		t.Errorf("the refused installation wrote %s: %v", agConfigPath, err)
 	}
 
-	res = syscontainer.RunAs(t, "root", nil, "service", "install", "--system", "--admin-group", agGroup)
+	res = syscontainer.RunAs(t, "root", nil, "service", "install", "--admin-group", agGroup)
 	if res.ExitCode != 0 {
-		t.Fatalf("service install --system --admin-group %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service install --admin-group %s: exit %d\nstdout: %s\nstderr: %s",
 			agGroup, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	if got, want := summaryValue(t, res.Stdout, "admin group:"), agGroup+" (existing)"; got != want {

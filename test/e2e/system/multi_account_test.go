@@ -32,13 +32,13 @@ func TestREQBrokerConfig018_TwoAccountsShareSystemBroker(t *testing.T) {
 		t.Fatalf("the system Broker socket is not at %s: %v", e2eSystemSocketPath, err)
 	}
 	found := false
-	for _, proc := range syscontainer.Pids("peers", "service", "run", "--system") {
+	for _, proc := range syscontainer.Pids("peers", "service", "run") {
 		if proc.PID == broker.PID {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("process %d does not appear in Pids(peers, broker, --system)", broker.PID)
+		t.Errorf("process %d does not appear in Pids(peers, service, run)", broker.PID)
 	}
 
 	a := syscontainer.NewSession(t, "peer", "a1")

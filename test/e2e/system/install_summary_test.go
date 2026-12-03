@@ -31,12 +31,12 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		}
 	})
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "install", "--system")
+	res := syscontainer.RunAs(t, "root", nil, "service", "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("service install --system: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
-	assertInstallSummary(t, res.Stdout, "system service", "boot", true, map[string]string{
+	assertInstallSummary(t, res.Stdout, "system", "boot", true, map[string]string{
 		"binary:":    releaseBinary,
 		"config:":    systemConfigPath + " (generated)",
 		"run log:":   "journalctl -u peers.service",
@@ -44,7 +44,7 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		"start:":     "sudo peers service start",
 		"stop:":      "sudo peers service stop",
 		"restart:":   "sudo peers service restart",
-		"uninstall:": "peers uninstall",
+		"uninstall:": "sudo peers uninstall",
 	})
 
 	syscontainer.WaitFor(t, "the system Broker socket "+systemSocket, func() bool {
@@ -57,12 +57,12 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		}
 	}
 
-	again := syscontainer.RunAs(t, "root", nil, "service", "install", "--system")
+	again := syscontainer.RunAs(t, "root", nil, "service", "install")
 	if again.ExitCode != 0 {
-		t.Fatalf("reinstalling service --system: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("reinstalling service: exit %d\nstdout: %s\nstderr: %s",
 			again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
 	}
-	assertInstallSummary(t, again.Stdout, "system service", "boot", true, map[string]string{
+	assertInstallSummary(t, again.Stdout, "system", "boot", true, map[string]string{
 		"config:": systemConfigPath + " (kept)",
 	})
 
@@ -114,7 +114,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		t.Fatalf("service install as peer: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
-	assertInstallSummary(t, res.Stdout, "user service", "login", true, map[string]string{
+	assertInstallSummary(t, res.Stdout, "user", "login", true, map[string]string{
 		"binary:":    releaseBinary,
 		"config:":    configPath + " (generated)",
 		"run log:":   "journalctl --user -u peers.service",
@@ -140,7 +140,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		t.Fatalf("reinstalling the user service: exit %d\nstdout: %s\nstderr: %s",
 			again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
 	}
-	assertInstallSummary(t, again.Stdout, "user service", "login", true, map[string]string{
+	assertInstallSummary(t, again.Stdout, "user", "login", true, map[string]string{
 		"config:": configPath + " (kept)",
 	})
 
@@ -191,13 +191,13 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Fatalf("replacing %s with a directory: %v", systemAuditPath, err)
 	}
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "install", "--system")
+	res := syscontainer.RunAs(t, "root", nil, "service", "install")
 	if res.ExitCode != 3 {
 		t.Fatalf("reinstalling with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 
-	assertInstallSummary(t, res.Stdout, "system service", "boot", true, map[string]string{
+	assertInstallSummary(t, res.Stdout, "system", "boot", true, map[string]string{
 		"binary:":    releaseBinary,
 		"config:":    systemConfigPath + " (kept)",
 		"audit log:": systemAuditPath,
@@ -209,19 +209,8 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Errorf("the binary %s is missing after the degraded reinstall: %v", releaseBinary, err)
 	}
 
-	degradedLine := summaryValue(t, res.Stderr, "Broker:")
-	if !strings.Contains(degradedLine, "degraded (diagnostics only)") {
-		t.Errorf("degraded line = %q, want the diagnostics-only level", degradedLine)
-	}
-	if !strings.Contains(degradedLine, "audit") {
-		t.Errorf("degraded line = %q, want the audit log reason", degradedLine)
-	}
-	fixLine := summaryValue(t, res.Stderr, "Fix:")
-	if !strings.Contains(fixLine, systemAuditPath) {
-		t.Errorf("fix line = %q, want the audit log path %s", fixLine, systemAuditPath)
-	}
-	if !strings.Contains(fixLine, "peers service restart") {
-		t.Errorf("fix line = %q, want the service restart command", fixLine)
+	if want, got := "The Broker is running degraded; run sudo peers service status to see why and how to fix it.\n", res.Stderr; got != want {
+		t.Errorf("install stderr = %q, want %q", got, want)
 	}
 
 	active := runCommandAs(t, "root", "systemctl", "is-active", "peers.service")
@@ -234,8 +223,10 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Errorf("peers service status exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s",
 			strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
-	if combined := status.Stdout + status.Stderr; !strings.Contains(combined, "degraded") {
-		t.Errorf("peers service status output = %q, want it to report the degraded run", combined)
+	for _, want := range []string{"degraded (diagnostics only)", "audit", systemAuditPath, "peers service restart"} {
+		if combined := status.Stdout + status.Stderr; !strings.Contains(combined, want) {
+			t.Errorf("peers service status output = %q, want it to contain %q", combined, want)
+		}
 	}
 }
 
@@ -245,7 +236,7 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 func assertInstallSummary(t *testing.T, stdout, level, start string, requireFirst bool, wants map[string]string) {
 	t.Helper()
 
-	suffix := " installed (" + level + ", starts at " + start + ")"
+	suffix := " Broker service installed (" + level + " level, starts at " + start + ")"
 	lines := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
 	matches := 0
 	var first string

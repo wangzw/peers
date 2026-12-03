@@ -32,9 +32,9 @@ const (
 	// ExecStart suffixes of the two command trees; the unit assertion names the
 	// binary because both releases install it at the same path.
 	realReleaseOldSystemCommand = "broker --system --allow-degraded"
-	realReleaseNewSystemCommand = "service run --system --allow-degraded"
+	realReleaseNewSystemCommand = "service run --allow-degraded"
 	realReleaseOldUserCommand   = "broker --allow-degraded"
-	realReleaseNewUserCommand   = "service run --user --allow-degraded"
+	realReleaseNewUserCommand   = "service run --allow-degraded"
 )
 
 // TestREQUpdate009_UpdatesARealV040InstallToTheNewCommandTree checks that a real
@@ -81,7 +81,7 @@ func TestREQUpdate009_UpdatesARealV040InstallToTheNewCommandTree(t *testing.T) {
 		t.Fatalf("the installed system binary reports %q, want %q", got, "peers "+realReleaseNewVersion)
 	}
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, realReleaseNewVersion)
-	realReleaseRequireStatus(t, installAccount, nil, "--system")
+	realReleaseRequireStatus(t, installAccount, nil)
 	selfUpdateWaitAuditEventFor(t, installAccount, realReleaseOldVersion, realReleaseNewVersion)
 
 	// The system binary now belongs to the new release, so the update selects the

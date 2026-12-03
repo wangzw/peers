@@ -267,9 +267,9 @@ func installUninstallUserService(t *testing.T, env []string, binary string) {
 
 func installUninstallSystemService(t *testing.T, binary string) {
 	t.Helper()
-	res := runWithEnv(t, "root", nil, binary, "service", "install", "--system")
+	res := runWithEnv(t, "root", nil, binary, "service", "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("service install --system: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	syscontainer.WaitFor(t, "the system Broker socket "+uninstallSystemSocket, func() bool {
@@ -566,7 +566,7 @@ func TestUninstallREQBrokerConfig051NoService(t *testing.T) {
 			t.Fatalf("uninstall as peer: exit %d\n%s", res.ExitCode, res.Stdout)
 		}
 		for _, want := range []string{
-			"the service was not installed",
+			"nothing was removed",
 			"Also remove configuration, identity, audit and service logs? [y/N]",
 			"kept configuration, data and logs",
 		} {

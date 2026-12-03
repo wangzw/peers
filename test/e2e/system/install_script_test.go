@@ -485,7 +485,7 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 
 		waitInstallSocket(t, "/run/peers/broker.sock")
 		waitInstallUnitState(t, "root", nil, "active")
-		if procs := syscontainer.Pids("peers", "service", "run", "--system"); len(procs) == 0 {
+		if procs := systemBrokerProcs(); len(procs) == 0 {
 			t.Fatalf("no system Broker process is running")
 		}
 
@@ -573,8 +573,8 @@ func TestREQBrokerConfig044_InstallScriptLevelPromptDefaultsToUser(t *testing.T)
 		if _, err := os.Stat(installSystemUnitPath); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the user install left the system unit %s behind: %v", installSystemUnitPath, err)
 		}
-		if procs := syscontainer.Pids("peers", "service", "run", "--system"); len(procs) != 0 {
-			t.Errorf("the user install started system Brokers: %v", procs)
+		if procs := systemBrokerProcs(); len(procs) != 0 {
+			t.Errorf("the user install started a system Broker: %v", procs)
 		}
 	})
 }
@@ -818,7 +818,7 @@ func TestREQBrokerConfig050_InstallScriptUserSummary(t *testing.T) {
 			t.Fatalf("user install: exit %d\nstdout:\n%s\nstderr:\n%s",
 				res.ExitCode, res.Stdout, res.Stderr)
 		}
-		assertInstallScriptSummary(t, res.Stdout, "user service", "login", map[string]string{
+		assertInstallScriptSummary(t, res.Stdout, "user", "login", map[string]string{
 			"binary:":    installUserPrefix,
 			"config:":    installHome + "/.peers/config.yaml (generated)",
 			"run log:":   "journalctl --user -u peers.service",
@@ -854,7 +854,7 @@ func TestREQBrokerConfig050_InstallScriptSystemSummary(t *testing.T) {
 			t.Fatalf("system install: exit %d\nstdout:\n%s\nstderr:\n%s",
 				res.ExitCode, res.Stdout, res.Stderr)
 		}
-		assertInstallScriptSummary(t, res.Stdout, "system service", "boot", map[string]string{
+		assertInstallScriptSummary(t, res.Stdout, "system", "boot", map[string]string{
 			"binary:":    installSystemPrefix,
 			"config:":    installSystemConfigDir + "/config.yaml (generated)",
 			"run log:":   "journalctl -u peers.service",
@@ -862,7 +862,7 @@ func TestREQBrokerConfig050_InstallScriptSystemSummary(t *testing.T) {
 			"start:":     "sudo peers service start",
 			"stop:":      "sudo peers service stop",
 			"restart:":   "sudo peers service restart",
-			"uninstall:": "peers uninstall",
+			"uninstall:": "sudo peers uninstall",
 		})
 		assertInstallScriptCommandsRun(t, res.Stdout, "root", nil, "/")
 	})
@@ -1333,7 +1333,7 @@ func assertSystemInstall(t *testing.T) {
 	waitInstallSocket(t, "/run/peers/broker.sock")
 	waitInstallUnitState(t, "root", nil, "active")
 
-	if procs := syscontainer.Pids("peers", "service", "run", "--system"); len(procs) == 0 {
+	if procs := systemBrokerProcs(); len(procs) == 0 {
 		t.Fatalf("no system Broker process is running")
 	}
 }

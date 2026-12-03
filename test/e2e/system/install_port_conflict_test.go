@@ -30,15 +30,15 @@ func TestSystemServiceInstallListenPortConflict(t *testing.T) {
 		addr := occupiedListenAddr(t)
 		writeSystemListenConfig(t, addr)
 
-		res := syscontainer.RunAs(t, "root", nil, "service", "install", "--system")
+		res := syscontainer.RunAs(t, "root", nil, "service", "install")
 		combined := res.Stdout + res.Stderr
 		if res.ExitCode == 0 {
-			t.Fatalf("service install --system accepted broker.listen %s held by another process\nstdout: %s\nstderr: %s",
+			t.Fatalf("service install accepted broker.listen %s held by another process\nstdout: %s\nstderr: %s",
 				addr, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 		for _, want := range []string{addr, "already in use", systemConfigPath, "broker.listen"} {
 			if !strings.Contains(combined, want) {
-				t.Errorf("service install --system error does not mention %q (exit %d)\nstdout: %s\nstderr: %s",
+				t.Errorf("service install error does not mention %q (exit %d)\nstdout: %s\nstderr: %s",
 					want, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 			}
 		}
@@ -52,9 +52,9 @@ func TestSystemServiceInstallListenPortConflict(t *testing.T) {
 		addr := "127.0.0.1:" + reinstallListenPort
 		writeSystemListenConfig(t, addr)
 
-		install := syscontainer.RunAs(t, "root", nil, "service", "install", "--system")
+		install := syscontainer.RunAs(t, "root", nil, "service", "install")
 		if install.ExitCode != 0 {
-			t.Fatalf("first service install --system on %s: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("first service install on %s: exit %d\nstdout: %s\nstderr: %s",
 				addr, install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
 		}
 		syscontainer.WaitFor(t, "the system Broker socket "+systemSocket, func() bool {
@@ -64,9 +64,9 @@ func TestSystemServiceInstallListenPortConflict(t *testing.T) {
 
 		// The service's own Broker holds addr, so the preflight must recognize
 		// that occupant.
-		again := syscontainer.RunAs(t, "root", nil, "service", "install", "--system")
+		again := syscontainer.RunAs(t, "root", nil, "service", "install")
 		if again.ExitCode != 0 {
-			t.Fatalf("reinstalling service --system over the running service: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("reinstalling service over the running service: exit %d\nstdout: %s\nstderr: %s",
 				again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
 		}
 		enabled := runCommandAs(t, "root", "systemctl", "is-enabled", "peers.service")
@@ -121,7 +121,7 @@ func writeSystemListenConfig(t *testing.T, addr string) {
 func resetSystemServiceState(t *testing.T) {
 	t.Helper()
 
-	_ = syscontainer.RunAs(t, "root", nil, "service", "remove", "--system")
+	_ = syscontainer.RunAs(t, "root", nil, "service", "remove")
 	_ = runCommandAs(t, "root", "systemctl", "stop", "peers.service")
 	_ = runCommandAs(t, "root", "systemctl", "disable", "peers.service")
 	_ = runCommandAs(t, "root", "systemctl", "daemon-reload")
@@ -141,7 +141,7 @@ func assertSystemServiceNotRegistered(t *testing.T) {
 	case "active", "activating", "reloading", "deactivating":
 		t.Errorf("systemctl is-active peers.service = %q after the failed installation, want it inactive", state)
 	}
-	if procs := syscontainer.Pids("peers", "service", "run", "--system"); len(procs) != 0 {
+	if procs := systemBrokerProcs(); len(procs) != 0 {
 		t.Errorf("the system Broker still runs after the failed installation: %v", procs)
 	}
 	// The unit is written only after the listen precheck, so a failed install

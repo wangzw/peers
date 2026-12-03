@@ -121,7 +121,7 @@ func TestREQBrokerConfig021_WriteNeedsConfigWritePermission(t *testing.T) {
 	}
 
 	for _, command := range []string{"offline", "online"} {
-		res := syscontainer.RunAs(t, "other", nil, "service", command, "--system")
+		res := syscontainer.RunAs(t, "other", nil, "service", command)
 		if res.ExitCode == 0 {
 			t.Errorf("peers %s as other without write permission succeeded: %s", command, res.Stdout)
 			continue
@@ -385,7 +385,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 	peerBroker.Stop(t)
 
 	harness.Eventually(t, harness.EventTimeout, "other's status to show its own agent, its topic and the disconnected peer", func() (bool, string) {
-		res := syscontainer.RunAs(t, "other", nil, "service", "status", "--system")
+		res := syscontainer.RunAs(t, "other", nil, "service", "status")
 		if res.ExitCode != 0 {
 			return false, res.Stderr
 		}
@@ -403,7 +403,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 
 	// Both agents are registered already, so a one-second observation is enough.
 	harness.Consistently(t, time.Second, "other's status never shows peer's agent and keeps the disconnected peer", func() (bool, string) {
-		res := syscontainer.RunAs(t, "other", nil, "service", "status", "--system")
+		res := syscontainer.RunAs(t, "other", nil, "service", "status")
 		if res.ExitCode != 0 {
 			return false, res.Stderr
 		}
@@ -419,7 +419,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 
 	permGrantAdmins(t, "0640")
 	harness.Eventually(t, harness.EventTimeout, "other's status to list both agents, their topics and the disconnected peer", func() (bool, string) {
-		res := syscontainer.RunAs(t, "other", nil, "service", "status", "--system")
+		res := syscontainer.RunAs(t, "other", nil, "service", "status")
 		if res.ExitCode != 0 {
 			return false, res.Stderr
 		}
@@ -480,7 +480,7 @@ func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T)
 		return ok, fmt.Sprintf("%d records", len(events))
 	})
 
-	denied := syscontainer.RunAs(t, "other", nil, "service", "audit", "--system")
+	denied := syscontainer.RunAs(t, "other", nil, "service", "audit")
 	if denied.ExitCode == 0 {
 		t.Errorf("audit as other without read permission succeeded:\n%s", denied.Stdout)
 	}
@@ -490,7 +490,7 @@ func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T)
 
 	permGrantAdmins(t, "0640")
 
-	res := syscontainer.RunAs(t, "other", nil, "service", "audit", "--system")
+	res := syscontainer.RunAs(t, "other", nil, "service", "audit")
 	if res.ExitCode != 0 {
 		t.Fatalf("peers service audit as other exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
@@ -504,7 +504,7 @@ func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T)
 		}
 	}
 
-	peerDenied := syscontainer.RunAs(t, "peer", nil, "service", "audit", "--system")
+	peerDenied := syscontainer.RunAs(t, "peer", nil, "service", "audit")
 	if peerDenied.ExitCode == 0 {
 		t.Errorf("audit as peer without read permission succeeded:\n%s", peerDenied.Stdout)
 	}

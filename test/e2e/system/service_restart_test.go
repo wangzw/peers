@@ -65,7 +65,7 @@ func TestSystemServiceStartsAndRestarts(t *testing.T) {
 			// systemd sets the new MainPID when it forks the replacement, before the child
 			// execs peers, so the Broker listing can lag; wait for the pid rather than
 			// scanning once.
-			procs := syscontainer.Pids("peers", "service", "run", "--system")
+			procs := syscontainer.Pids("peers", "service", "run")
 			if !hasPID(procs, pid) {
 				return false, fmt.Sprintf("MainPID = %d, but the running system Brokers are %v", pid, procs)
 			}

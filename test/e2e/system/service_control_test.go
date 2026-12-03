@@ -50,7 +50,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatalf("service stop as peer: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if want := "The user Broker service has stopped.\n"; res.Stdout != want {
+		if want := "The user-level Broker service has stopped.\n"; res.Stdout != want {
 			t.Errorf("stdout = %q, want %q", res.Stdout, want)
 		}
 		harness.Eventually(t, 10*time.Second, "the user service to stop", func() (bool, string) {
@@ -72,7 +72,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatalf("service restart as root: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if want := "The system Broker service has restarted.\n"; res.Stdout != want {
+		if want := "The system-level Broker service has restarted.\n"; res.Stdout != want {
 			t.Errorf("stdout = %q, want %q", res.Stdout, want)
 		}
 		harness.Eventually(t, 20*time.Second, "the system service to run a new process", func() (bool, string) {
@@ -91,7 +91,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatalf("service start as peer: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if want := "The user Broker service has started.\n"; res.Stdout != want {
+		if want := "The user-level Broker service has started.\n"; res.Stdout != want {
 			t.Errorf("stdout = %q, want %q", res.Stdout, want)
 		}
 		harness.Eventually(t, 20*time.Second, "the user service to run again", func() (bool, string) {
@@ -115,7 +115,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatalf("service start as peer with only a system install: exit %d, want 1\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		for _, want := range []string{"no user service is installed", "but the system service is", "sudo peers service start --system"} {
+		for _, want := range []string{"no Broker service is installed at the user level", "but one is installed at the system level", "sudo peers service start"} {
 			if !strings.Contains(res.Stderr, want) {
 				t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 			}
@@ -130,7 +130,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatalf("service start as root with nothing installed: exit %d, want 1\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		for _, want := range []string{"no system service is installed", "sudo peers service install --system"} {
+		for _, want := range []string{"no Broker service is installed at the system level", "install it with sudo peers service install"} {
 			if !strings.Contains(res.Stderr, want) {
 				t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 			}
@@ -168,7 +168,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatalf("service start with the port taken: exit %d, want 3\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if want := "The user Broker service has started.\n"; res.Stdout != want {
+		if want := "The user-level Broker service has started.\n"; res.Stdout != want {
 			t.Errorf("stdout = %q, want %q", res.Stdout, want)
 		}
 		status := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "status")

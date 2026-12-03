@@ -73,7 +73,7 @@ type ProcInfo struct {
 func PeersBinary() string { return peersBinary }
 
 // StartSystemBroker writes configYAML to the system configuration file when it
-// is non-empty, runs "peers service run --system" as root, and waits for
+// is non-empty, runs "peers service run" as root, and waits for
 // /run/peers/broker.sock. The process is terminated when the test ends.
 func StartSystemBroker(t *testing.T, configYAML string) *Proc {
 	t.Helper()
@@ -90,11 +90,11 @@ func StartSystemBrokerEnv(t *testing.T, configYAML string, env []string) *Proc {
 	if configYAML != "" {
 		writeSystemConfig(t, configYAML)
 	}
-	cmd := Command("root", env, peersBinary, "service", "run", "--system")
+	cmd := Command("root", env, peersBinary, "service", "run")
 	return startAndWait(t, cmd, systemSocketPath, "the system Broker")
 }
 
-// StartUserBroker runs "peers service run --user <args>" as account and waits
+// StartUserBroker runs "peers service run <args>" as account and waits
 // for that account's user socket. The process is terminated when the
 // test ends.
 func StartUserBroker(t *testing.T, account string, args ...string) *Proc {
@@ -110,7 +110,7 @@ func StartUserBrokerPath(t *testing.T, exe, account string, env []string, args .
 		t.Fatalf("syscontainer: StartUserBrokerPath runs inside the container")
 	}
 	socket := UserSocketPath(t, account)
-	cmd := Command(account, env, exe, append([]string{"service", "run", "--user"}, args...)...)
+	cmd := Command(account, env, exe, append([]string{"service", "run"}, args...)...)
 	return startAndWait(t, cmd, socket, "the "+account+" user Broker")
 }
 
