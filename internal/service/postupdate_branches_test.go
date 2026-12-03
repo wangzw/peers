@@ -98,93 +98,74 @@ func TestSaveUnitReportsAnInspectFailure(t *testing.T) {
 	}
 }
 
-// TestSaveAndRestoreMainUnit checks the old binary's undo path: the saved
-// content and mode come back exactly, a unit this run created is removed
-// instead, and Linux reloads the unit database while macOS needs no command.
-func TestSaveAndRestoreMainUnit(t *testing.T) {
+// TestSaveDefinitionsAndRestore checks that the definitions of a level come
+// back byte for byte with their mode, that a definition missing when saved is
+// left as it is, and that Linux reloads while macOS runs no command.
+func TestSaveDefinitionsAndRestore(t *testing.T) {
 	t.Run("linux keeps content and mode", func(t *testing.T) {
 		opts := baseOptions(t)
+		var cmds []string
+		opts.Run = recordCommands(&cmds)
 		path := filepath.Join("/home/alice/.config/systemd/user", UnitName)
 		fsPath := writeRootedFile(t, opts, path, "old unit\n", 0o640)
 
-		saved, err := SaveMainUnit(opts)
+		saved, err := SaveDefinitions(opts)
 		if err != nil {
-			t.Fatalf("SaveMainUnit: %v", err)
+			t.Fatalf("SaveDefinitions: %v", err)
 		}
-		if !saved.Exists {
-			t.Fatal("SavedUnit.Exists = false, want the old unit")
-		}
-		if got := string(saved.Content); got != "old unit\n" {
-			t.Errorf("SavedUnit.Content = %q, want %q", got, "old unit\n")
-		}
-		if got := saved.Mode.Perm(); got != 0o640 {
-			t.Errorf("SavedUnit.Mode = %#o, want 0640", got)
-		}
-
 		if err := os.WriteFile(fsPath, []byte("next unit\n"), 0o600); err != nil {
 			t.Fatalf("write the next definition: %v", err)
 		}
-		var cmds []string
-		opts.Run = recordCommands(&cmds)
-		if err := RestoreMainUnit(opts, saved); err != nil {
-			t.Fatalf("RestoreMainUnit: %v", err)
+		if err := saved.Restore(); err != nil {
+			t.Fatalf("Restore: %v", err)
 		}
 		if got := mustReadFile(t, fsPath); got != "old unit\n" {
 			t.Errorf("restored content = %q, want %q", got, "old unit\n")
 		}
-		info, err := os.Stat(fsPath)
-		if err != nil {
-			t.Fatalf("stat the restored unit: %v", err)
-		}
-		if got := info.Mode().Perm(); got != 0o640 {
-			t.Errorf("restored mode = %#o, want 0640", got)
-		}
+		assertMode(t, fsPath, 0o640)
 		if want := []string{"systemctl --user daemon-reload"}; !slices.Equal(cmds, want) {
 			t.Errorf("commands = %q, want %q", cmds, want)
 		}
 	})
 
-	t.Run("missing unit is removed", func(t *testing.T) {
+	t.Run("missing definition is left as it is", func(t *testing.T) {
 		opts := baseOptions(t)
-		path := filepath.Join("/home/alice/.config/systemd/user", UnitName)
-
-		saved, err := SaveMainUnit(opts)
-		if err != nil {
-			t.Fatalf("SaveMainUnit: %v", err)
-		}
-		if saved.Exists {
-			t.Error("SavedUnit.Exists = true, want false for a missing unit")
-		}
-		fsPath := writeRootedFile(t, opts, path, "written by the update\n", 0o644)
 		var cmds []string
 		opts.Run = recordCommands(&cmds)
-		if err := RestoreMainUnit(opts, saved); err != nil {
-			t.Fatalf("RestoreMainUnit: %v", err)
+		path := filepath.Join("/home/alice/.config/systemd/user", UnitName)
+
+		saved, err := SaveDefinitions(opts)
+		if err != nil {
+			t.Fatalf("SaveDefinitions: %v", err)
 		}
-		if _, statErr := os.Stat(fsPath); !errors.Is(statErr, fs.ErrNotExist) {
-			t.Errorf("the restored definition still exists: %v", statErr)
+		fsPath := writeRootedFile(t, opts, path, "written later\n", 0o644)
+		if err := saved.Restore(); err != nil {
+			t.Fatalf("Restore: %v", err)
 		}
-		if want := []string{"systemctl --user daemon-reload"}; !slices.Equal(cmds, want) {
-			t.Errorf("commands = %q, want %q", cmds, want)
+		if got := mustReadFile(t, fsPath); got != "written later\n" {
+			t.Errorf("restored content = %q, want the definition saved without one left alone", got)
+		}
+		if len(cmds) != 0 {
+			t.Errorf("commands = %q, want none when nothing was saved", cmds)
 		}
 	})
 
 	t.Run("darwin runs no command", func(t *testing.T) {
 		opts, _ := darwinControlOptions(t)
+		var cmds []string
+		opts.Run = recordCommands(&cmds)
 		path := filepath.Join("/Users/alice/Library/LaunchAgents", Label+".plist")
 		fsPath := writeRootedFile(t, opts, path, "old plist\n", 0o644)
 
-		saved, err := SaveMainUnit(opts)
+		saved, err := SaveDefinitions(opts)
 		if err != nil {
-			t.Fatalf("SaveMainUnit: %v", err)
+			t.Fatalf("SaveDefinitions: %v", err)
 		}
 		if err := os.WriteFile(fsPath, []byte("next plist\n"), 0o600); err != nil {
 			t.Fatalf("write the next plist: %v", err)
 		}
-		var cmds []string
-		opts.Run = recordCommands(&cmds)
-		if err := RestoreMainUnit(opts, saved); err != nil {
-			t.Fatalf("RestoreMainUnit: %v", err)
+		if err := saved.Restore(); err != nil {
+			t.Fatalf("Restore: %v", err)
 		}
 		if got := mustReadFile(t, fsPath); got != "old plist\n" {
 			t.Errorf("restored content = %q, want %q", got, "old plist\n")
@@ -195,26 +176,17 @@ func TestSaveAndRestoreMainUnit(t *testing.T) {
 	})
 }
 
-// TestSaveAndRestoreMainUnitReportTheirErrors checks the errors the exported
-// helpers surface: a platform without a service definition and a unit that
-// cannot be read both fail without returning a saved unit.
-func TestSaveAndRestoreMainUnitReportTheirErrors(t *testing.T) {
+// TestSaveDefinitionsReportsErrors checks the errors SaveDefinitions surfaces:
+// an unsupported platform and a unit that cannot be read.
+func TestSaveDefinitionsReportsErrors(t *testing.T) {
 	t.Run("unknown platform", func(t *testing.T) {
 		opts := baseOptions(t)
 		opts.GOOS = "windows"
 
-		saved, err := SaveMainUnit(opts)
-		if err == nil {
-			t.Fatalf("SaveMainUnit = %+v, want an error", saved)
-		}
-		if !strings.Contains(err.Error(), `cannot find the unit path on platform "windows"`) {
+		if _, err := SaveDefinitions(opts); err == nil {
+			t.Fatal("SaveDefinitions succeeded on an unsupported platform")
+		} else if !strings.Contains(err.Error(), `cannot save the service definitions on platform "windows"`) {
 			t.Errorf("error = %q, want it to name the unsupported platform", err)
-		}
-		if saved.Exists || saved.Content != nil {
-			t.Errorf("SaveMainUnit = %+v on error, want the zero value", saved)
-		}
-		if err := RestoreMainUnit(opts, SavedUnit{}); err == nil {
-			t.Fatal("RestoreMainUnit succeeded for a platform without a unit path")
 		}
 	})
 
@@ -225,12 +197,89 @@ func TestSaveAndRestoreMainUnitReportTheirErrors(t *testing.T) {
 			t.Fatalf("create a directory at the unit path: %v", err)
 		}
 
-		saved, err := SaveMainUnit(opts)
-		if err == nil {
-			t.Fatalf("SaveMainUnit = %+v, want an error", saved)
-		}
-		if !strings.Contains(err.Error(), "cannot read "+path) {
+		if _, err := SaveDefinitions(opts); err == nil {
+			t.Fatal("SaveDefinitions succeeded although the unit cannot be read")
+		} else if !strings.Contains(err.Error(), "cannot read "+path) {
 			t.Errorf("error = %q, want it to name the unreadable unit", err)
+		}
+	})
+}
+
+// TestSavedRestoreReportsWriteAndReloadFailures checks both failure shapes of
+// Saved.Restore: a write failure names the path and still writes the other
+// file, and a reload failure sets Reload with no failed paths.
+func TestSavedRestoreReportsWriteAndReloadFailures(t *testing.T) {
+	t.Run("write failure writes the other file", func(t *testing.T) {
+		opts := baseOptions(t)
+		var cmds []string
+		opts.Run = recordCommands(&cmds)
+		badPath := filepath.Join("/home/alice/.config/systemd/user", UnitName)
+		goodPath := filepath.Join("/home/alice/.config/systemd/user", "peers-other.service")
+		badFS := rooted(opts, badPath)
+		if err := os.MkdirAll(badFS, 0o755); err != nil {
+			t.Fatalf("create a directory at the failing path: %v", err)
+		}
+		goodFS := writeRootedFile(t, opts, goodPath, "next\n", 0o600)
+
+		saved := Saved{opts: opts, files: []savedDefinition{
+			{path: badPath, content: []byte("old bad\n"), mode: 0o640},
+			{path: goodPath, content: []byte("old good\n"), mode: 0o644},
+		}}
+		err := saved.Restore()
+		var restoreErr *RestoreError
+		if !errors.As(err, &restoreErr) {
+			t.Fatalf("Restore() = %v, want a *RestoreError", err)
+		}
+		if !slices.Contains(restoreErr.Paths, badPath) {
+			t.Errorf("RestoreError.Paths = %q, want it to name %s", restoreErr.Paths, badPath)
+		}
+		if restoreErr.Err == nil {
+			t.Error("RestoreError.Err = nil, want the write error")
+		}
+		if restoreErr.Reload != nil {
+			t.Errorf("RestoreError.Reload = %v, want nil", restoreErr.Reload)
+		}
+		if got := mustReadFile(t, goodFS); got != "old good\n" {
+			t.Errorf("the other definition = %q, want %q", got, "old good\n")
+		}
+		if !strings.Contains(err.Error(), badPath) {
+			t.Errorf("error = %q, want it to name %s", err, badPath)
+		}
+		if want := []string{"systemctl --user daemon-reload"}; !slices.Equal(cmds, want) {
+			t.Errorf("commands = %q, want %q", cmds, want)
+		}
+	})
+
+	t.Run("reload failure has no failed paths", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Run = func(name string, args ...string) ([]byte, error) {
+			if slices.Contains(args, "daemon-reload") {
+				return []byte("reload failed"), exitError(t, 1)
+			}
+			return nil, nil
+		}
+		path := filepath.Join("/home/alice/.config/systemd/user", UnitName)
+		fsPath := writeRootedFile(t, opts, path, "old unit\n", 0o640)
+
+		saved := Saved{opts: opts, files: []savedDefinition{
+			{path: path, content: []byte("old unit\n"), mode: 0o640},
+		}}
+		err := saved.Restore()
+		var restoreErr *RestoreError
+		if !errors.As(err, &restoreErr) {
+			t.Fatalf("Restore() = %v, want a *RestoreError", err)
+		}
+		if restoreErr.Reload == nil {
+			t.Error("RestoreError.Reload = nil, want the reload error")
+		}
+		if len(restoreErr.Paths) != 0 {
+			t.Errorf("RestoreError.Paths = %q, want none", restoreErr.Paths)
+		}
+		if restoreErr.Err != nil {
+			t.Errorf("RestoreError.Err = %v, want nil", restoreErr.Err)
+		}
+		if got := mustReadFile(t, fsPath); got != "old unit\n" {
+			t.Errorf("restored content = %q, want %q", got, "old unit\n")
 		}
 	})
 }

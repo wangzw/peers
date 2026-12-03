@@ -207,7 +207,7 @@ A Linux host has a system installation of peers 0.7.0 at `/usr/local/bin/peers`:
 | 3 | Download, verify, test-run `--version` in `/usr/local/bin/.peers-update-c3d4` | 0.7.0, staged 0.7.1 beside it | 0.7.0 format | Unchanged |
 | 4 | Rename the staged file over `/usr/local/bin/peers` | 0.7.1 | 0.7.0 format | Broker still runs 0.7.0 code (812) |
 | 5 | `/usr/local/bin/peers internal post-update` rewrites `peers.service` and `peers-relay.service`, runs `daemon-reload` | 0.7.1 | 0.7.1 format, both units | Unchanged |
-| 6 | Loaded check: both units report `NeedDaemonReload=no` | 0.7.1 | 0.7.1 format | Unchanged |
+| 6 | Loaded check: both units' loaded `ExecStart` and `Environment` equal those on disk | 0.7.1 | 0.7.1 format | Unchanged |
 | 7 | `systemctl restart peers.service`; the relay service is not touched | 0.7.1 | 0.7.1 format | Broker 0.7.1 (1290), relay stopped |
 | 8 | `Status` on `/run/peers/broker.sock` from process 1290 reports 0.7.1 | 0.7.1 | 0.7.1 format | Unchanged |
 | 9 | Remove the link; report | 0.7.1 | 0.7.1 format | Broker 0.7.1, relay stopped; `peers service start --relay` later runs it on 0.7.1 with the new unit |

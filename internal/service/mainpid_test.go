@@ -1,10 +1,6 @@
 package service
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
 // TestServiceDomain checks that serviceDomain returns the system domain for a
 // system service and gui/<uid> for a user one.
@@ -18,26 +14,46 @@ func TestServiceDomain(t *testing.T) {
 }
 
 // TestMainPIDReportsTheServiceManagerPID checks that MainPID asks the service
-// manager of the requested level and returns its pid.
+// manager of the Options' slot and returns its pid, for both domains and both
+// platforms.
 func TestMainPIDReportsTheServiceManagerPID(t *testing.T) {
-	dir := t.TempDir()
-	writeExecutable(t, filepath.Join(dir, "systemctl"),
-		"#!/bin/sh\ncase \" $* \" in\n  *user*) echo 4242 ;;\n  *) echo 5353 ;;\nesac\n")
-	writeExecutable(t, filepath.Join(dir, "launchctl"),
-		"#!/bin/sh\ncase \"$2\" in\n  system/*) printf 'state = running\\n\\tpid = 5353\\n' ;;\n  *) printf 'state = running\\n\\tpid = 4242\\n' ;;\nesac\n")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	if pid, ok := MainPID(false); !ok || pid != 4242 {
-		t.Errorf("MainPID(false) = %d, %v, want the user service's pid 4242", pid, ok)
+	run := func(name string, args ...string) ([]byte, error) {
+		switch name {
+		case "systemctl":
+			for _, arg := range args {
+				if arg == "--user" {
+					return []byte("4242\n"), nil
+				}
+			}
+			return []byte("5353\n"), nil
+		case "launchctl":
+			if len(args) > 1 && args[1] == "system/"+Label {
+				return []byte("state = running\n\tpid = 5353\n"), nil
+			}
+			return []byte("state = running\n\tpid = 4242\n"), nil
+		}
+		return nil, nil
 	}
-	if pid, ok := MainPID(true); !ok || pid != 5353 {
-		t.Errorf("MainPID(true) = %d, %v, want the system service's pid 5353", pid, ok)
-	}
-}
+	userLinux := Options{GOOS: "linux", Level: LevelUser, UID: 501, Run: run}
+	systemLinux := Options{GOOS: "linux", Level: LevelSystem, UID: 501, Run: run}
+	userDarwin := Options{GOOS: "darwin", Level: LevelUser, UID: 501, Run: run}
+	systemDarwin := Options{GOOS: "darwin", Level: LevelSystem, UID: 501, Run: run}
 
-func writeExecutable(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("write %s: %v", path, err)
+	cases := []struct {
+		name string
+		opts Options
+		want int
+	}{
+		{name: "linux user", opts: userLinux, want: 4242},
+		{name: "linux system", opts: systemLinux, want: 5353},
+		{name: "darwin user", opts: userDarwin, want: 4242},
+		{name: "darwin system", opts: systemDarwin, want: 5353},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if pid, ok := MainPID(tc.opts); !ok || pid != tc.want {
+				t.Errorf("MainPID() = %d, %v, want pid %d", pid, ok, tc.want)
+			}
+		})
 	}
 }

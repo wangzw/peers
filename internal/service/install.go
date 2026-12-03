@@ -384,6 +384,12 @@ func localSocketPath(opts Options) string {
 	return filepath.Join(runtimeDirFor(opts.EUID), "broker.sock")
 }
 
+// LocalSocketPath returns the local socket a running Broker of opts' level
+// binds, the one the readiness wait probes.
+func LocalSocketPath(opts Options) string {
+	return localSocketPath(opts)
+}
+
 func checkExistingBroker(opts Options, domain string) error {
 	path := localSocketPath(opts)
 	brokerPID, answering := opts.Probe(path)
@@ -1374,39 +1380,22 @@ func writeUnit(opts Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var (
-		content string
-		dirs    []string
-	)
+	var dirs []string
 	switch {
 	case opts.GOOS == "linux" && opts.Level != LevelSystem:
-		content, err = SystemdUserUnit(opts.Exe)
 		dirs = []string{filepath.Dir(path)}
 	case opts.GOOS == "linux" && opts.Level == LevelSystem:
-		content, err = SystemdSystemUnit(opts.Exe)
 		dirs = []string{systemdUnitDir}
 	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
-		logDir := filepath.Join(opts.Home, "Library", "Logs", "peers")
-		logPath := filepath.Join(logDir, "broker.log")
-		content, err = LaunchAgentPlist(opts.Exe, logPath)
-		dirs = []string{logDir, filepath.Dir(path)}
+		dirs = []string{filepath.Join(opts.Home, "Library", "Logs", "peers"), filepath.Dir(path)}
 	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
-		content, err = LaunchDaemonPlist(opts.Exe)
 		dirs = []string{systemLogDir, launchDaemonDir}
 	default:
 		return "", fmt.Errorf("cannot write the service definition on platform %q", opts.GOOS)
 	}
+	content, err := definitionContent(opts, path)
 	if err != nil {
 		return "", err
-	}
-	// launchd has no drop-in mechanism, so keep a variable an operator added to
-	// the plist across a rewrite; a template entry of the same name wins.
-	if opts.GOOS == "darwin" {
-		env, err := plistEnvironment(rooted(opts, path))
-		if err != nil {
-			return "", fmt.Errorf("cannot read the environment variables of %s: %w", path, err)
-		}
-		content = withPlistEnvironment(content, env)
 	}
 	for _, dir := range dirs {
 		mode := fs.FileMode(0o755)

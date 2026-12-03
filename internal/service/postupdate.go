@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -97,43 +99,6 @@ func restoreAfterFailure(opts Options, path string, saved savedUnit, cause error
 	return fmt.Errorf("%w; the previous service definition was restored", cause)
 }
 
-// SavedUnit is the main unit file or plist as it was before a post-update run
-// rewrote it. Content and Mode are meaningful only when Exists is true.
-type SavedUnit struct {
-	// Exists reports whether there was a file to save.
-	Exists bool
-	// Content holds the file's bytes.
-	Content []byte
-	// Mode is the file's permission bits.
-	Mode fs.FileMode
-}
-
-// SaveMainUnit reads the main unit file or plist of opts' level before the
-// post-update step rewrites it. A missing file is not an error: restoring it
-// then removes the file the step wrote.
-func SaveMainUnit(opts Options) (SavedUnit, error) {
-	path, err := unitPath(opts)
-	if err != nil {
-		return SavedUnit{}, err
-	}
-	saved, err := saveUnit(opts, path)
-	if err != nil {
-		return SavedUnit{}, err
-	}
-	return SavedUnit{Exists: saved.exists, Content: saved.content, Mode: saved.mode}, nil
-}
-
-// RestoreMainUnit puts the main unit file or plist back as SaveMainUnit read
-// it and, on Linux, reloads the unit database again. A file that did not exist
-// before is removed.
-func RestoreMainUnit(opts Options, saved SavedUnit) error {
-	path, err := unitPath(opts)
-	if err != nil {
-		return err
-	}
-	return restoreUnit(opts, path, savedUnit{exists: saved.Exists, content: saved.Content, mode: saved.Mode})
-}
-
 func saveUnit(opts Options, path string) (savedUnit, error) {
 	fsPath := rooted(opts, path)
 	info, err := os.Stat(fsPath)
@@ -173,6 +138,459 @@ func auditUnitRestoreFailure(opts Options, cause error) {
 		Event:  config.EventUpdateFailed,
 		Detail: cause.Error(),
 	})
+}
+
+// savedDefinition is one definition file as SaveDefinitions or
+// RewriteDefinitions read it before a change.
+type savedDefinition struct {
+	path    string
+	content []byte
+	mode    fs.FileMode
+}
+
+// Saved holds the definitions of one level as SaveDefinitions read them. The
+// zero value restores nothing.
+type Saved struct {
+	opts  Options
+	files []savedDefinition
+}
+
+// SaveDefinitions reads the bytes and mode of every definition installed at
+// opts' level. A kind with no definition file is not recorded, so restoring
+// leaves it as it is.
+func SaveDefinitions(opts Options) (Saved, error) {
+	if err := checkPlatform(opts, "save the service definitions"); err != nil {
+		return Saved{}, err
+	}
+	paths, err := definitionPaths(opts)
+	if err != nil {
+		return Saved{}, err
+	}
+	saved := Saved{opts: opts}
+	for _, path := range paths {
+		unit, err := saveUnit(opts, path)
+		if err != nil {
+			return Saved{}, err
+		}
+		if !unit.exists {
+			continue
+		}
+		saved.files = append(saved.files, savedDefinition{path: path, content: unit.content, mode: unit.mode})
+	}
+	return saved, nil
+}
+
+// Restore writes every saved definition back through a temporary file and
+// rename, keeping its mode, and then reloads the unit database on Linux. It
+// attempts every file even after one fails. The result is nil or a
+// *RestoreError.
+func (s Saved) Restore() error {
+	var (
+		failed   []string
+		firstErr error
+	)
+	for _, file := range s.files {
+		if err := writeFileAtomic(rooted(s.opts, file.path), string(file.content), file.mode); err != nil {
+			failed = append(failed, file.path)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	var reloadErr error
+	if s.opts.GOOS == "linux" && len(s.files) > 0 {
+		var res Result
+		reloadErr = runSystemctlCommand(s.opts, &res, "daemon-reload")
+	}
+	if firstErr == nil && reloadErr == nil {
+		return nil
+	}
+	return &RestoreError{Paths: failed, Reload: reloadErr, Err: firstErr}
+}
+
+// RestoreError reports what a Saved.Restore could not do.
+type RestoreError struct {
+	// Paths lists the definitions that could not be written back, each with
+	// its path.
+	Paths []string
+	// Reload is the Linux failure to reload the unit database after writing
+	// the definitions back; nil otherwise.
+	Reload error
+	// Err is the first write error; nil when only Reload failed.
+	Err error
+}
+
+func (e *RestoreError) Error() string {
+	switch {
+	case len(e.Paths) > 0 && e.Reload != nil:
+		return fmt.Sprintf("the service definitions at %s could not be restored: %v; the service manager did not reload them: %v", strings.Join(e.Paths, ", "), e.Err, e.Reload)
+	case len(e.Paths) > 0:
+		return fmt.Sprintf("the service definitions at %s could not be restored: %v", strings.Join(e.Paths, ", "), e.Err)
+	default:
+		return fmt.Sprintf("the service manager did not reload the restored service definitions: %v", e.Reload)
+	}
+}
+
+// RewriteDefinitions rewrites every definition installed at opts' level in
+// this binary's format, naming opts.Exe. It keeps a definition's mode, carries
+// over a plist's EnvironmentVariables, and creates nothing for a kind with no
+// definition file. On Linux it then runs daemon-reload; on macOS it runs no
+// launchctl command. Any failure restores every file already rewritten, reloads
+// again on Linux, and returns the first failure with any restore failure
+// appended.
+func RewriteDefinitions(opts Options) error {
+	if err := checkPlatform(opts, "rewrite the service definition"); err != nil {
+		return err
+	}
+	paths, err := definitionPaths(opts)
+	if err != nil {
+		return err
+	}
+
+	var rewritten []savedDefinition
+	for _, path := range paths {
+		unit, err := saveUnit(opts, path)
+		if err != nil {
+			return err
+		}
+		if !unit.exists {
+			continue
+		}
+		content, err := definitionContent(opts, path)
+		if err != nil {
+			return rollBackRewrite(opts, rewritten, err)
+		}
+		if err := writeFileAtomic(rooted(opts, path), content, unit.mode); err != nil {
+			return rollBackRewrite(opts, rewritten, err)
+		}
+		rewritten = append(rewritten, savedDefinition{path: path, content: unit.content, mode: unit.mode})
+	}
+
+	if opts.GOOS == "linux" {
+		var res Result
+		if err := runSystemctlCommand(opts, &res, "daemon-reload"); err != nil {
+			return rollBackRewrite(opts, rewritten, err)
+		}
+	}
+	return nil
+}
+
+func rollBackRewrite(opts Options, rewritten []savedDefinition, cause error) error {
+	if len(rewritten) == 0 {
+		return cause
+	}
+	var failures []string
+	for _, file := range rewritten {
+		if err := writeFileAtomic(rooted(opts, file.path), string(file.content), file.mode); err != nil {
+			failures = append(failures, fmt.Sprintf("cannot restore %s: %v", file.path, err))
+		}
+	}
+	if opts.GOOS == "linux" {
+		var res Result
+		if err := runSystemctlCommand(opts, &res, "daemon-reload"); err != nil {
+			failures = append(failures, err.Error())
+		}
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("%w; %s", cause, strings.Join(failures, "; "))
+	}
+	return fmt.Errorf("%w; the previous service definition was restored", cause)
+}
+
+// DefinitionsLoaded reports whether the service manager loaded every definition
+// installed at opts' level as it is on disk. On Linux each installed unit's
+// loaded ExecStart and Environment must equal those its file and drop-ins
+// declare; on macOS it returns nil without running a command.
+func DefinitionsLoaded(opts Options) error {
+	if err := checkPlatform(opts, "check the loaded service definitions"); err != nil {
+		return err
+	}
+	if opts.GOOS != "linux" {
+		return nil
+	}
+	paths, err := definitionPaths(opts)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		exists, err := serviceFileExists(opts, path)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		want, err := declaredUnit(opts, path)
+		if err != nil {
+			return err
+		}
+		args := systemdArgs(opts, "show", UnitName, "-p", "ExecStart", "-p", "Environment")
+		out, err := opts.Run("systemctl", args...)
+		if err != nil {
+			return commandError("cannot run systemctl "+strings.Join(args, " "), out, err)
+		}
+		got := loadedUnit(string(out))
+		if !slices.Equal(got.execStart, want.execStart) {
+			return fmt.Errorf("the service manager has not loaded the rewritten definition of %s: ExecStart is %q, want %q", UnitName, strings.Join(got.execStart, " "), strings.Join(want.execStart, " "))
+		}
+		if !maps.Equal(got.environment, want.environment) {
+			return fmt.Errorf("the service manager has not loaded the rewritten definition of %s: Environment is %q, want %q", UnitName, formatEnvironment(got.environment), formatEnvironment(want.environment))
+		}
+	}
+	return nil
+}
+
+// unitDefinition is the command and environment a unit file and its drop-ins
+// declare, or those systemd reports it loaded.
+type unitDefinition struct {
+	execStart   []string
+	environment map[string]string
+}
+
+// declaredUnit reads the definition at path and its drop-ins and returns the
+// ExecStart and Environment they declare. ExecStart comes from the unit file;
+// Environment is merged across the file and its drop-ins in name order, the
+// later assignment of a name winning.
+func declaredUnit(opts Options, path string) (unitDefinition, error) {
+	base, err := os.ReadFile(rooted(opts, path))
+	if err != nil {
+		return unitDefinition{}, fmt.Errorf("cannot read %s to check the loaded definition: %w", path, err)
+	}
+	declared := unitDefinition{environment: map[string]string{}}
+	declared.execStart = declaredExecStart(string(base))
+	declared.applyEnvironment(string(base))
+
+	dropinDir := filepath.Join(filepath.Dir(path), UnitName+".d")
+	entries, err := os.ReadDir(rooted(opts, dropinDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return unitDefinition{}, fmt.Errorf("cannot read the drop-ins of %s: %w", path, err)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".conf") {
+			continue
+		}
+		dropin := filepath.Join(dropinDir, entry.Name())
+		data, err := os.ReadFile(rooted(opts, dropin))
+		if err != nil {
+			return unitDefinition{}, fmt.Errorf("cannot read the drop-in %s: %w", dropin, err)
+		}
+		declared.applyEnvironment(string(data))
+	}
+	return declared, nil
+}
+
+// declaredExecStart returns the command of the unit's first ExecStart line.
+func declaredExecStart(content string) []string {
+	for _, line := range serviceDirectives(content) {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || key != "ExecStart" {
+			continue
+		}
+		fields := systemdFields(strings.TrimLeft(strings.TrimSpace(value), "-@+!:"))
+		for i := range fields {
+			fields[i] = strings.ReplaceAll(strings.ReplaceAll(fields[i], "%%", "%"), "$$", "$")
+		}
+		return fields
+	}
+	return nil
+}
+
+// applyEnvironment merges the Environment lines of one file into the declared
+// environment; an empty assignment clears what earlier files declared.
+func (d *unitDefinition) applyEnvironment(content string) {
+	for _, line := range serviceDirectives(content) {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || key != "Environment" {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			d.environment = map[string]string{}
+			continue
+		}
+		for _, field := range systemdFields(value) {
+			name, val, ok := strings.Cut(field, "=")
+			if ok {
+				d.environment[name] = val
+			}
+		}
+	}
+}
+
+// serviceDirectives returns the non-comment lines of a unit file's [Service]
+// section.
+func serviceDirectives(content string) []string {
+	var lines []string
+	inService := false
+	for _, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inService = line == "[Service]"
+			continue
+		}
+		if inService {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// loadedUnit parses the ExecStart and Environment properties systemctl show
+// printed.
+func loadedUnit(out string) unitDefinition {
+	loaded := unitDefinition{environment: map[string]string{}}
+	for _, line := range strings.Split(out, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "ExecStart":
+			loaded.execStart = loadedExecStart(value)
+		case "Environment":
+			for _, field := range systemdFields(value) {
+				name, val, ok := strings.Cut(field, "=")
+				if ok {
+					loaded.environment[name] = val
+				}
+			}
+		}
+	}
+	return loaded
+}
+
+// loadedExecStart returns the command of a show ExecStart property, which
+// systemd prints as a brace-delimited record such as
+// "{ path=/bin/sleep ; argv[]=/bin/sleep 600 ; ... }".
+func loadedExecStart(value string) []string {
+	var path string
+	var argv []string
+	for _, part := range strings.Split(value, ";") {
+		part = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(part), "{"), "}"))
+		key, val, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "path":
+			path = strings.TrimSpace(val)
+		case "argv[]":
+			argv = systemdFields(strings.TrimSpace(val))
+		}
+	}
+	if len(argv) > 0 {
+		return argv
+	}
+	if path != "" {
+		return []string{path}
+	}
+	return nil
+}
+
+// systemdFields splits one systemd value into fields, honouring quotes and
+// backslash escapes as the unit file parser does.
+func systemdFields(value string) []string {
+	var (
+		fields  []string
+		field   strings.Builder
+		quote   byte
+		started bool
+	)
+	flush := func() {
+		if started {
+			fields = append(fields, field.String())
+			field.Reset()
+			started = false
+		}
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c == '\\' && quote != '\'' && i+1 < len(value) {
+			i++
+			field.WriteByte(systemdUnescape(value[i]))
+			started = true
+			continue
+		}
+		if quote == 0 && (c == '"' || c == '\'') {
+			quote = c
+			started = true
+			continue
+		}
+		if quote != 0 && c == quote {
+			quote = 0
+			started = true
+			continue
+		}
+		if quote == 0 && (c == ' ' || c == '\t') {
+			flush()
+			continue
+		}
+		field.WriteByte(c)
+		started = true
+	}
+	flush()
+	return fields
+}
+
+// formatEnvironment renders an environment the way systemctl show prints it.
+func formatEnvironment(environment map[string]string) string {
+	names := make([]string, 0, len(environment))
+	for name := range environment {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	fields := make([]string, 0, len(names))
+	for _, name := range names {
+		fields = append(fields, name+"="+environment[name])
+	}
+	return strings.Join(fields, " ")
+}
+
+// definitionPaths lists the definition files of the kinds installed at opts'
+// level.
+func definitionPaths(opts Options) ([]string, error) {
+	path, err := unitPath(opts)
+	if err != nil {
+		return nil, err
+	}
+	return []string{path}, nil
+}
+
+// definitionContent renders this binary's definition for the kind whose file
+// is at path, carrying over a plist's EnvironmentVariables.
+func definitionContent(opts Options, path string) (string, error) {
+	var (
+		content string
+		err     error
+	)
+	switch {
+	case opts.GOOS == "linux" && opts.Level != LevelSystem:
+		content, err = SystemdUserUnit(opts.Exe)
+	case opts.GOOS == "linux" && opts.Level == LevelSystem:
+		content, err = SystemdSystemUnit(opts.Exe)
+	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
+		logPath := filepath.Join(opts.Home, "Library", "Logs", "peers", "broker.log")
+		content, err = LaunchAgentPlist(opts.Exe, logPath)
+	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
+		content, err = LaunchDaemonPlist(opts.Exe)
+	default:
+		return "", fmt.Errorf("cannot render the service definition on platform %q", opts.GOOS)
+	}
+	if err != nil {
+		return "", err
+	}
+	if opts.GOOS == "darwin" {
+		env, err := plistEnvironment(rooted(opts, path))
+		if err != nil {
+			return "", fmt.Errorf("cannot read the environment variables of %s: %w", path, err)
+		}
+		content = withPlistEnvironment(content, env)
+	}
+	return content, nil
 }
 
 func startLaunchdReload(opts Options, domain, plistPath string) error {

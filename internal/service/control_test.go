@@ -980,3 +980,78 @@ func TestStopDarwinWithoutAGuiDomainIsANoOp(t *testing.T) {
 		}
 	}
 }
+
+// TestRestartNoWaitIssuesOnlyTheRestart checks that RestartNoWait runs the
+// restart commands Restart runs today and none of the readiness probes.
+func TestRestartNoWaitIssuesOnlyTheRestart(t *testing.T) {
+	t.Run("linux", func(t *testing.T) {
+		opts := linuxControlOptions(t)
+		writeInstalledUnit(t, opts)
+		var cmds []string
+		opts.Run = recordCommands(&cmds)
+		probes := 0
+		opts.Probe = func(string) (int, bool) {
+			probes++
+			return 4242, true
+		}
+		statusProbes := 0
+		opts.StatusProbe = func(string) (DegradedState, bool, error) {
+			statusProbes++
+			return DegradedState{}, false, nil
+		}
+
+		res, err := RestartNoWait(opts)
+		if err != nil {
+			t.Fatalf("RestartNoWait: %v", err)
+		}
+		want := []string{"systemctl --user restart peers.service"}
+		if !slices.Equal(res.Commands, want) {
+			t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+		}
+		if !slices.Equal(cmds, want) {
+			t.Errorf("commands = %q, want %q", cmds, want)
+		}
+		if probes != 0 {
+			t.Errorf("Probe calls = %d, want none", probes)
+		}
+		if statusProbes != 0 {
+			t.Errorf("StatusProbe calls = %d, want none", statusProbes)
+		}
+	})
+
+	t.Run("darwin", func(t *testing.T) {
+		opts, fake := darwinControlOptions(t)
+		plist := writeInstalledUnit(t, opts)
+		fake.loaded = true
+		fake.pid = 111
+		probes := 0
+		opts.Probe = func(string) (int, bool) {
+			probes++
+			return fake.pid, fake.loaded
+		}
+		statusProbes := 0
+		opts.StatusProbe = func(string) (DegradedState, bool, error) {
+			statusProbes++
+			return DegradedState{}, false, nil
+		}
+
+		res, err := RestartNoWait(opts)
+		if err != nil {
+			t.Fatalf("RestartNoWait: %v", err)
+		}
+		want := []string{
+			"launchctl bootout gui/501/" + Label,
+			"launchctl enable gui/501/" + Label,
+			"launchctl bootstrap gui/501 " + plist,
+		}
+		if !slices.Equal(res.Commands, want) {
+			t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+		}
+		if probes != 0 {
+			t.Errorf("Probe calls = %d, want none", probes)
+		}
+		if statusProbes != 0 {
+			t.Errorf("StatusProbe calls = %d, want none", statusProbes)
+		}
+	})
+}

@@ -110,46 +110,19 @@ func Stop(opts Options) (Result, error) {
 	return res, nil
 }
 
+// RestartNoWait issues the restart of opts' level service and returns without
+// the readiness wait. On macOS it re-reads the plist.
+func RestartNoWait(opts Options) (Result, error) {
+	res, _, _, err := restartService(opts)
+	return res, err
+}
+
 // Restart restarts opts' level service; on macOS it re-reads the plist.
 // Readiness and the degraded check are the same as Start.
 func Restart(opts Options) (Result, error) {
-	res, domain, err := serviceTarget(opts, true, "restart")
+	res, domain, started, err := restartService(opts)
 	if err != nil {
 		return res, err
-	}
-	res.Domain = domain
-
-	started := time.Now()
-	switch opts.GOOS {
-	case "linux":
-		if err := runSystemctlCommand(opts, &res, "restart", UnitName); err != nil {
-			return res, err
-		}
-	case "darwin":
-		// Refuse a loaded job whose plist is missing before bootout, or the
-		// bootstrap that follows has no file to load.
-		plist, err := unitPath(opts)
-		if err != nil {
-			return res, err
-		}
-		if _, statErr := os.Lstat(rooted(opts, plist)); statErr != nil {
-			if errors.Is(statErr, fs.ErrNotExist) {
-				return res, fmt.Errorf("cannot restart the service: it is loaded in %s but its plist %s is missing; run `%s` to restore it before restarting", domain, plist, installHint(opts))
-			}
-			return res, fmt.Errorf("cannot inspect %s: %w", plist, statErr)
-		}
-		if err := bootoutService(opts, domain, &res); err != nil {
-			return res, err
-		}
-		// launchctl bootout returns while the job is still being torn down, and
-		// an immediate bootstrap fails with exit 5.
-		budget := stopBound(opts)
-		if err := waitServiceUnloaded(opts, domain, time.Now().Add(budget), budget, unloadAdvice(opts, domain, "service restart")); err != nil {
-			return res, err
-		}
-		if err := enableAndBootstrap(opts, domain, &res); err != nil {
-			return res, err
-		}
 	}
 
 	deadline, err := waitReady(opts, domain, started)
@@ -157,6 +130,48 @@ func Restart(opts Options) (Result, error) {
 		return res, err
 	}
 	return res, checkDegraded(opts, deadline)
+}
+
+func restartService(opts Options) (Result, string, time.Time, error) {
+	res, domain, err := serviceTarget(opts, true, "restart")
+	if err != nil {
+		return res, "", time.Time{}, err
+	}
+	res.Domain = domain
+
+	started := time.Now()
+	switch opts.GOOS {
+	case "linux":
+		if err := runSystemctlCommand(opts, &res, "restart", UnitName); err != nil {
+			return res, domain, started, err
+		}
+	case "darwin":
+		// Refuse a loaded job whose plist is missing before bootout, or the
+		// bootstrap that follows has no file to load.
+		plist, err := unitPath(opts)
+		if err != nil {
+			return res, domain, started, err
+		}
+		if _, statErr := os.Lstat(rooted(opts, plist)); statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				return res, domain, started, fmt.Errorf("cannot restart the service: it is loaded in %s but its plist %s is missing; run `%s` to restore it before restarting", domain, plist, installHint(opts))
+			}
+			return res, domain, started, fmt.Errorf("cannot inspect %s: %w", plist, statErr)
+		}
+		if err := bootoutService(opts, domain, &res); err != nil {
+			return res, domain, started, err
+		}
+		// launchctl bootout returns while the job is still being torn down, and
+		// an immediate bootstrap fails with exit 5.
+		budget := stopBound(opts)
+		if err := waitServiceUnloaded(opts, domain, time.Now().Add(budget), budget, unloadAdvice(opts, domain, "service restart")); err != nil {
+			return res, domain, started, err
+		}
+		if err := enableAndBootstrap(opts, domain, &res); err != nil {
+			return res, domain, started, err
+		}
+	}
+	return res, domain, started, nil
 }
 
 func serviceTarget(opts Options, needsDomain bool, command string) (Result, string, error) {

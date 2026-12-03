@@ -96,6 +96,8 @@ func Install(Options) (Result, error)
 func Start(Options) (Result, error)
 func Stop(Options) (Result, error)
 func Restart(Options) (Result, error)
+func RestartNoWait(Options) (Result, error) // issues the restart and returns without the readiness wait
+func LocalSocketPath(Options) string        // the level's local socket, the one the readiness wait probes
 func Remove(Options) (Result, error)
 
 func Installed(Options) (bool, error)
@@ -103,10 +105,10 @@ func DefinitionBinary(Options) (path string, ok bool, err error)
 func MainPID(Options) (pid int, running bool)
 
 // Update support, called by the update procedure and the post-update step.
-func SaveDefinitions(Level) (Saved, error) // bytes and mode of every installed definition of the level
+func SaveDefinitions(Options) (Saved, error) // bytes and mode of every installed definition of Options.Level
 func (Saved) Restore() error               // write them back atomically, then reload on Linux
-func RewriteDefinitions(Level, exe string) error // the post-update step's work
-func DefinitionsLoaded(Level) error        // Linux: the service manager reports no pending reload for any installed unit
+func RewriteDefinitions(Options) error     // the post-update step's work; Options.Exe names this binary
+func DefinitionsLoaded(Options) error      // Linux: every installed unit is loaded as its file and drop-ins declare
 
 // Uninstallation support.
 func PurgeData(Level, Options) (removed []string, err error)
@@ -336,7 +338,7 @@ Update: <available> available (running <version>); run [sudo ]peers update
 
 `RewriteDefinitions` is the post-update step's work. For each kind whose definition file exists at the level, it reads the file, renders this binary's definition of that kind and level naming this binary, carries over a plist's `EnvironmentVariables`, and writes it through a temporary file and `rename`, keeping the file's mode. It writes nothing for a kind with no file. On Linux it then runs `daemon-reload`. Any failure restores every file already rewritten from the bytes and mode read before, reloads again on Linux, and returns the first failure with any restore failure appended. On macOS the stopped service's plist is rewritten but not loaded: loading a plist with `RunAtLoad` starts the service, and a stopped service stays stopped through an update ([ADR-launchd-definition-loaded-on-restart](../../adr/adr-launchd-definition-loaded-on-restart.md)); it loads the new plist at its next `start`.
 
-`DefinitionsLoaded` asks systemd, for each installed unit of the level, `systemctl [--user] show <unit> -p NeedDaemonReload -p FragmentPath`, and fails unless every unit reports `NeedDaemonReload=no` and the expected unit path. On macOS it returns success; the caller's restart is the load.
+`DefinitionsLoaded` asks systemd, for each installed unit of the level, `systemctl [--user] show <unit> -p ExecStart -p Environment`, and fails unless the loaded `ExecStart` and `Environment` equal those the unit file and its drop-ins declare, naming the unit and the values it saw when they differ. systemd reports `NeedDaemonReload=no` both for an invalid `ExecStart` and for an unknown key, so the loaded values are compared with the files rather than a pending-reload flag. On macOS it returns success; the caller's restart is the load.
 
 ### Uninstallation
 
@@ -398,8 +400,8 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Relay service kind: definitions, install, install without certificate, control, removal | Not implemented | — |
 | `peers service status --relay` | Not implemented | — |
 | Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Implemented | `internal/service` `NotInstalledError`, `cmd/peers/service_cmd.go`, `cmd/peers/uninstall_cmd.go` |
-| Post-update step without arguments, rewriting every installed definition of the level | Not implemented | — |
-| Saving and restoring the definitions of a level, loaded check | Not implemented | — |
+| Post-update step without arguments, rewriting every installed definition of the level | Partially implemented | `internal/service/postupdate.go` `RewriteDefinitions` |
+| Saving and restoring the definitions of a level, loaded check | Partially implemented | `SaveDefinitions`, `Saved.Restore`, `DefinitionsLoaded` |
 | Install script: level choice, `sudo` re-execution, binary directory, completions and man pages | Implemented | `scripts/install.sh` `service_binary_directory`, `ensure_install_dir`, `install_completion` |
 | Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Partially implemented | `scripts/install.sh` |
 | `peers uninstall` of the Broker service level | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallCmd`, `uninstallLevel`, `internal/service/remove.go` `PurgeData` |
