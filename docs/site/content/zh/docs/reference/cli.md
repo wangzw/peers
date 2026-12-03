@@ -45,7 +45,7 @@ peers broker list [flags]
 
 把正在运行的 Broker 已知的全部 Broker 列成表格，包括还不是对端的 Broker。列为 `ALIAS`、`FINGERPRINT`、`PEER`（`yes` 或 `no`）、`STATUS`、`DIRECTION` 与 `ADDRESSES`，按别名排序。`ADDRESSES` 列用逗号连接各地址。没有任何 Broker 时输出 `Brokers: none`。本 Broker 下线时，表格之前先输出一行 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。Broker 处于降级运行时，表格之前先输出 `Broker: degraded …` 与 `Fix: …` 两行；仅诊断降级时改为把原因写到标准错误，并以退出码 1 结束。
 
-除 `-h`/`--help` 外没有选项。不需要权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。表格不显示对端为什么没有连上。`peers service status` 对四种情况给出说明：对端一侧已解除配对、双方角色不符、链路协议版本不兼容，以及本 Broker 因对端发送的状态帧超过入站上限而关闭的链路。最后一种的 detail 是 `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，detail 留空。
+除 `-h`/`--help` 外没有选项。不需要权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。表格不显示对端为什么没有连上。`peers service status` 对五种情况给出说明：对端一侧已解除配对、双方角色不符、链路协议版本不兼容、本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，以及对外地址列表被拒绝的对端。因状态帧超过上限而关闭的链路，detail 是 `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；对端的对外地址列表超过上限、未被采用时，detail 是 `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，detail 留空。
 
 ## peers broker connect
 
@@ -245,7 +245,7 @@ peers service status [flags]
 
 某一节为空时打印为 `Agents: none` 或 `Peers: none`。没有 Broker 配置文件的读权限时，只列出调用方自己的 Agent；Peers 表照常显示。本 Broker 下线时，两张表之前先输出一行 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。
 
-Peers 表的 `DETAIL` 列给出对端没有连上的原因。两个 Broker 使用的链路协议版本不同时，这一列是 `link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方以 `backoff` 状态持续重试，接受方停在 `waiting`。本 Broker 因对端发送的状态帧超过入站上限而关闭链路时，`DETAIL` 是 `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`。`peers broker list` 没有这一列。
+Peers 表的 `DETAIL` 列给出对端没有连上的原因。两个 Broker 使用的链路协议版本不同时，这一列是 `link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方以 `backoff` 状态持续重试，接受方停在 `waiting`。本 Broker 因对端发送的状态帧超过入站上限而关闭链路时，`DETAIL` 是 `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`。对端的对外地址列表超过上限、未被采用时，`DETAIL` 是 `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。`peers broker list` 没有这一列。
 
 Broker 提供的文字在终端里按转义形式打印：制表符、换行、行分隔符或段落分隔符显示为空格，其余控制字符与 Unicode 格式字符按码点显示为 `\xNN`、`\uNNNN` 或 `\UNNNNNNNN`。
 
@@ -284,10 +284,12 @@ peers service audit [flags]
 
 按时间顺序逐行打印正在运行的 Broker 的审计日志，然后退出。它不启动 Broker，运行期间也不跟随新事件。
 
+每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`local_alias_assigned`、`config_rejected`、`address_list_refused` 与 `card_invalid`。`update_applied` 与 `update_failed` 只出现在旧版本写下的审计日志里：本版本能读出它们，但不再写入。
+
 - `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 选系统级，其他账户选用户级。命令只与选中的级别通信，不会回退到另一级别。
 - `--limit <n>` 最多读取 `n` 条，取最新的那些，仍按从旧到新打印。`0` 表示全部，也是默认值。上限为 `4294967295`；不是数字或超过上限的值属于用法错误。
 
-被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。
+被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。被拒绝的对外地址列表按对端合并，无效的 Broker 名片按发布方合并，都在自第一个事件起的十分钟内合并，每个打开的窗口都占用上面这 256 个名额。某一类窗口用满后，更多来源并入该类自己的一条记录，`detail` 为 `other sources`。
 
 读取审计日志需要 Broker 配置文件的读权限。用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
