@@ -7,6 +7,7 @@ import (
 	"slices"
 	"unicode"
 
+	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/topic/topicpb"
 )
 
@@ -67,9 +68,8 @@ func memberFromWire(p *topicpb.Member) Member {
 }
 
 // MaxMemberNameBytes is the longest member name or previous name, in bytes, that
-// a roster entry may carry. It equals inbox.MaxNameBytes, which topic cannot
-// import; a broker test keeps them equal.
-const MaxMemberNameBytes = 128
+// a roster entry may carry.
+const MaxMemberNameBytes = envelope.MaxNameBytes
 
 // The account is display-only and not checked here: an illegal account is
 // cleared by SanitizeAccountName and must not drop the entry.

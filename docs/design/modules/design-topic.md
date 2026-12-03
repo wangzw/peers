@@ -228,4 +228,4 @@ The source of the peer roster is an extension point, reserved for interoperation
 | Local topic count and member count caps | Implemented | `internal/topic/local.go` (`maxLocalTopics`, `maxLocalTopicMembers`, `localTable.join`), `internal/topic/api.go` (`ErrTopicLimit`) |
 | Merged sending of digests and rosters, and send-failure logging | Implemented | `internal/topic/state.go` (`sendLatestLocked`, `sendRosterLocked`, `sendDeltaLocked`, `deliverLatestKeyLocked`, `logSendError`), `internal/topic/publish.go` (`Registry.Join`, `Registry.Leave`, `Registry.LeaveAll`, `Registry.AgentChanged`), `internal/topic/registry.go` (`Registry.handleDigests`) |
 | Visibility decision | Implemented | `internal/topic/query.go` (`visible`, `visibleAgents`, `remoteMembers`) |
-| Member name limit taken from `envelope.MaxNameBytes` | Not implemented | — |
+| Member name limit taken from `envelope.MaxNameBytes` | Implemented | `internal/topic/wire.go` (`MaxMemberNameBytes`) |
