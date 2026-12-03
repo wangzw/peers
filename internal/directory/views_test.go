@@ -12,6 +12,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 func newViewDirectory(t *testing.T, seed byte, now time.Time) (*Directory, *fakePeers, *fakeLinks, *fakeClock) {
@@ -29,6 +30,26 @@ func newViewDirectory(t *testing.T, seed byte, now time.Time) (*Directory, *fake
 
 func advAddr(kind, addr string) *directorypb.AdvertisedAddress {
 	return &directorypb.AdvertisedAddress{Kind: kind, Addr: addr}
+}
+
+func viewRelayCanonical(t *testing.T, relay string, fp [32]byte) string {
+	t.Helper()
+	id, err := relayaddr.ID(relay, fp)
+	if err != nil {
+		t.Fatalf("relayaddr.ID(%q): %v", relay, err)
+	}
+	return relayaddr.Format(relay, id)
+}
+
+// viewRelayOtherSpelling returns the same relay address as viewRelayCanonical
+// with its host and rendezvous id in upper case.
+func viewRelayOtherSpelling(t *testing.T, relay string, fp [32]byte) string {
+	t.Helper()
+	id, err := relayaddr.ID(relay, fp)
+	if err != nil {
+		t.Fatalf("relayaddr.ID(%q): %v", relay, err)
+	}
+	return relayaddr.Format(strings.ToUpper(relay), strings.ToUpper(id))
 }
 
 func viewPut(t *testing.T, d *Directory, r *storedRecord) {
@@ -184,7 +205,7 @@ func TestBrokersStatus(t *testing.T) {
 		Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: "198.51.100.9:17443"}},
 	})
 	peers.Add(pairing.Peer{Fingerprint: fpNone, Alias: "none", Role: pairing.RoleAcceptor})
-	viewCard(t, d, 5, "unknown", 1, now.Add(recordTTL), advAddr("relay", "198.51.100.10:17443"))
+	viewCard(t, d, 5, "unknown", 1, now.Add(recordTTL), advAddr("future", "198.51.100.10:17443"))
 
 	got := d.Brokers()
 	cases := []struct {
@@ -205,6 +226,107 @@ func TestBrokersStatus(t *testing.T) {
 	}
 	if entry := viewFind(t, got, fpUnknown); len(entry.Addresses) != 0 {
 		t.Errorf("unknown address kinds leaked into the view: %v", entry.Addresses)
+	}
+}
+
+// TestBrokersRelayItemUsability checks that a non-peer whose card holds only a
+// relay item is connectable exactly when the settings hold a key for its relay,
+// and that the item is listed in canonical spelling however the card spells it.
+func TestBrokersRelayItemUsability(t *testing.T) {
+	const relay = "relay.example:17443"
+	fpRelay := [32]byte{7}
+	canonical := viewRelayCanonical(t, relay, fpRelay)
+	other := viewRelayOtherSpelling(t, relay, fpRelay)
+
+	now := dirTestNow()
+	d, _, _, _ := newViewDirectory(t, 1, now)
+	fpX := newTestIdentity(2).Fingerprint()
+	viewCard(t, d, 2, "x", 1, now.Add(recordTTL), advAddr(config.AdvertisedKindRelay, other))
+
+	wantAddrs := []config.AdvertisedAddr{{Kind: config.AdvertisedKindRelay, Addr: canonical}}
+	entry := viewFind(t, d.Brokers(), fpX)
+	if !reflect.DeepEqual(entry.Addresses, wantAddrs) {
+		t.Fatalf("listed address = %v, want the canonical relay item %v", entry.Addresses, wantAddrs)
+	}
+	if entry.Status != StatusUnreachable {
+		t.Fatalf("status without a relay key = %v, want unreachable", entry.Status)
+	}
+
+	d.settings.(*fakeSettings).SetRelayKey(relay)
+	if entry := viewFind(t, d.Brokers(), fpX); entry.Status != StatusConnectable {
+		t.Fatalf("status with a relay key = %v, want connectable", entry.Status)
+	}
+	queries := d.settings.(*fakeSettings).RelayKeyQueries()
+	if len(queries) == 0 || queries[len(queries)-1] != relay {
+		t.Fatalf("HasRelayKey was asked %v, want the canonical relay %q", queries, relay)
+	}
+}
+
+// TestBrokersListsDirectBeforeRelay checks that a card's direct items are
+// listed before its relay items, keeping card order within each kind, and that
+// a malformed relay item and an item of an unknown kind are skipped.
+func TestBrokersListsDirectBeforeRelay(t *testing.T) {
+	const relay1 = "relay1.example:17443"
+	const relay2 = "relay2.example:17443"
+	fpRelay := [32]byte{9}
+	canonical1 := viewRelayCanonical(t, relay1, fpRelay)
+	canonical2 := viewRelayCanonical(t, relay2, fpRelay)
+
+	now := dirTestNow()
+	d, _, _, _ := newViewDirectory(t, 1, now)
+	fpX := newTestIdentity(2).Fingerprint()
+	viewCard(t, d, 2, "x", 1, now.Add(recordTTL),
+		advAddr(config.AdvertisedKindRelay, canonical1),
+		advAddr(config.AdvertisedKindDirect, "198.51.100.4:17443"),
+		advAddr(config.AdvertisedKindRelay, "relay://relay.example:17443/short"),
+		advAddr("future", "future.example:17443"),
+		advAddr(config.AdvertisedKindDirect, "198.51.100.5:17443"),
+		advAddr(config.AdvertisedKindRelay, canonical2),
+	)
+
+	want := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.5:17443"},
+		{Kind: config.AdvertisedKindRelay, Addr: canonical1},
+		{Kind: config.AdvertisedKindRelay, Addr: canonical2},
+	}
+	if got := viewFind(t, d.Brokers(), fpX); !reflect.DeepEqual(got.Addresses, want) {
+		t.Fatalf("listed addresses = %v, want %v", got.Addresses, want)
+	}
+}
+
+// TestBrokersPeerRelayCandidates checks that a dialer peer's relay candidate is
+// listed once as a relay item after the direct items, deduplicated with the
+// card's spelling of the same relay, while a host:port candidate stays direct.
+func TestBrokersPeerRelayCandidates(t *testing.T) {
+	const relay = "relay.example:17443"
+	canonical := viewRelayCanonical(t, relay, [32]byte{11})
+	other := viewRelayOtherSpelling(t, relay, [32]byte{11})
+
+	now := dirTestNow()
+	d, peers, _, _ := newViewDirectory(t, 1, now)
+	fpP := newTestIdentity(2).Fingerprint()
+	peers.Add(pairing.Peer{
+		Fingerprint: fpP,
+		Alias:       "p",
+		Role:        pairing.RoleDialer,
+		Candidates: []pairing.Candidate{
+			{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
+			{Source: pairing.SourceAcceptor, Addr: other},
+			{Source: pairing.SourcePairing, Addr: "192.0.2.1:17443"},
+		},
+	})
+	viewCard(t, d, 2, "p", 1, now.Add(recordTTL),
+		advAddr(config.AdvertisedKindDirect, "198.51.100.8:17443"),
+		advAddr(config.AdvertisedKindRelay, canonical))
+
+	want := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.5:17443"},
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.8:17443"},
+		{Kind: config.AdvertisedKindRelay, Addr: canonical},
+	}
+	if got := viewFind(t, d.Brokers(), fpP); !reflect.DeepEqual(got.Addresses, want) {
+		t.Fatalf("peer addresses = %v, want %v", got.Addresses, want)
 	}
 }
 
@@ -459,7 +581,7 @@ func TestCardsByAddress(t *testing.T) {
 
 	viewCard(t, d, 2, "a", math.MaxUint64, expires, advAddr("direct", shared))
 	viewCard(t, d, 3, "b", 7, expires, advAddr("direct", shared), advAddr("direct", tie))
-	viewCard(t, d, 4, "c", 1, expires, advAddr("relay", "198.51.100.5:17443"))
+	viewCard(t, d, 4, "c", 1, expires, advAddr("future", "198.51.100.5:17443"))
 	viewCard(t, d, 5, "d", 7, expires, advAddr("direct", tie))
 	viewCard(t, d, 1, "self", 9, expires, advAddr("direct", "198.51.100.1:17443"))
 
@@ -486,6 +608,42 @@ func TestCardsByAddress(t *testing.T) {
 	)
 	if got := d.CardsByAddress(tie); !reflect.DeepEqual(got, wantTie) {
 		t.Fatalf("CardsByAddress(%q) = %v, want both publishers %v", tie, got, wantTie)
+	}
+}
+
+// TestCardsByAddressRelayItems checks that a relay address matches relay items
+// in any spelling, that a host:port never matches a relay item and that a relay
+// address does not name the publishers of direct items.
+func TestCardsByAddressRelayItems(t *testing.T) {
+	const relay = "relay.example:17443"
+	canonicalA := viewRelayCanonical(t, relay, [32]byte{21})
+	otherA := viewRelayOtherSpelling(t, relay, [32]byte{21})
+
+	now := dirTestNow()
+	d, _, _, _ := newViewDirectory(t, 1, now)
+	expires := now.Add(recordTTL)
+	pubA := newTestIdentity(2).Fingerprint()
+	pubB := newTestIdentity(3).Fingerprint()
+	pubC := newTestIdentity(4).Fingerprint()
+	viewCard(t, d, 2, "a", 1, expires, advAddr(config.AdvertisedKindRelay, otherA))
+	viewCard(t, d, 3, "b", 1, expires, advAddr(config.AdvertisedKindRelay, canonicalA))
+	viewCard(t, d, 4, "c", 1, expires, advAddr(config.AdvertisedKindDirect, "198.51.100.9:17443"))
+
+	want := cardRefsAscending(
+		pairing.CardRef{Fingerprint: pubA, Alias: "a"},
+		pairing.CardRef{Fingerprint: pubB, Alias: "b"},
+	)
+	for _, addr := range []string{canonicalA, otherA} {
+		if got := d.CardsByAddress(addr); !reflect.DeepEqual(got, want) {
+			t.Errorf("CardsByAddress(%q) = %v, want %v", addr, got, want)
+		}
+	}
+	if got := d.CardsByAddress("relay.example:17443"); got != nil {
+		t.Errorf("CardsByAddress(%q) = %v, want nil: a host:port matches no relay item", "relay.example:17443", got)
+	}
+	wantC := []pairing.CardRef{{Fingerprint: pubC, Alias: "c"}}
+	if got := d.CardsByAddress("198.51.100.9:17443"); !reflect.DeepEqual(got, wantC) {
+		t.Errorf("CardsByAddress(%q) = %v, want the direct card %v", "198.51.100.9:17443", got, wantC)
 	}
 }
 

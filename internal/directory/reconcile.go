@@ -17,7 +17,7 @@ import (
 // from a link. Callbacks run in registration order outside the directory lock,
 // and different links may call concurrently, so a callback must be safe for
 // concurrent use and must not block for long. The addresses are the recognized
-// direct entries in card order.
+// direct and relay items in card order, a relay item in canonical spelling.
 func (d *Directory) OnCard(f func(fp Fingerprint, addresses []config.AdvertisedAddr)) {
 	if f == nil {
 		return

@@ -238,7 +238,7 @@ func TestCardsWithinCapAcceptedWhole(t *testing.T) {
 		extra []*directorypb.AdvertisedAddress
 	}{
 		{"eight direct", nil},
-		{"eight direct and four relay", capKindAddrs("relay", 4)},
+		{"eight direct and four relay", relayCapItems(t, 4)},
 		{"eight direct and twenty future", capKindAddrs("future", 20)},
 	}
 	for _, tc := range cases {
@@ -276,6 +276,11 @@ func TestCardsWithinCapAcceptedWhole(t *testing.T) {
 			}
 
 			want := capWantDirect(8)
+			for _, a := range tc.extra {
+				if a.GetKind() == config.AdvertisedKindRelay {
+					want = append(want, config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: a.GetAddr()})
+				}
+			}
 			entry, ok := scenarioFind(b.d.Brokers(), publisher)
 			if !ok {
 				t.Fatalf("B does not list the card's publisher")

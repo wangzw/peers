@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 const (
@@ -362,7 +363,7 @@ func TestParseKeepsUnknownFields(t *testing.T) {
 // an unknown kind.
 func TestKnownAddrsSkipsUnknownKinds(t *testing.T) {
 	card := &directorypb.BrokerCard{Addresses: []*directorypb.AdvertisedAddress{
-		{Kind: "relay", Addr: "relay.example:17443"},
+		{Kind: "future", Addr: "future.example:17443"},
 		{Kind: "direct", Addr: "198.51.100.4:17443"},
 		{Kind: "direct", Addr: "198.51.100.5:17443"},
 	}}
@@ -378,6 +379,35 @@ func TestKnownAddrsSkipsUnknownKinds(t *testing.T) {
 
 	if got := knownAddrs(nil); got != nil {
 		t.Errorf("knownAddrs(nil) = %v, want nil", got)
+	}
+}
+
+// TestKnownAddrsRecognizesRelayItems checks that knownAddrs keeps legal direct
+// and relay items in card order, rewrites a relay item canonically and drops a
+// malformed relay item and an item of an unknown kind.
+func TestKnownAddrsRecognizesRelayItems(t *testing.T) {
+	const relay = "relay.example:17443"
+	id, err := relayaddr.ID(relay, [32]byte{1})
+	if err != nil {
+		t.Fatalf("relayaddr.ID: %v", err)
+	}
+	canonical := relayaddr.Format(relay, id)
+	card := &directorypb.BrokerCard{Addresses: []*directorypb.AdvertisedAddress{
+		{Kind: "direct", Addr: "198.51.100.4:17443"},
+		{Kind: "relay", Addr: relayaddr.Format("RELAY.Example:17443", strings.ToUpper(id))},
+		{Kind: "relay", Addr: relay},
+		{Kind: "future", Addr: canonical},
+		{Kind: "relay", Addr: "relay://relay.example:17443/short"},
+		{Kind: "direct", Addr: "198.51.100.5:17443"},
+	}}
+
+	want := []config.AdvertisedAddr{
+		{Kind: "direct", Addr: "198.51.100.4:17443"},
+		{Kind: "relay", Addr: canonical},
+		{Kind: "direct", Addr: "198.51.100.5:17443"},
+	}
+	if got := knownAddrs(card); !reflect.DeepEqual(got, want) {
+		t.Fatalf("knownAddrs = %v, want %v", got, want)
 	}
 }
 

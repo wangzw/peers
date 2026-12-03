@@ -16,6 +16,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 type reconcileNode struct {
@@ -168,8 +169,8 @@ func reconcileDirectAddr(addr string) *directorypb.AdvertisedAddress {
 	return &directorypb.AdvertisedAddress{Kind: "direct", Addr: addr}
 }
 
-func reconcileRelayAddr(addr string) *directorypb.AdvertisedAddress {
-	return &directorypb.AdvertisedAddress{Kind: "relay", Addr: addr}
+func reconcileFutureAddr(addr string) *directorypb.AdvertisedAddress {
+	return &directorypb.AdvertisedAddress{Kind: "future", Addr: addr}
 }
 
 func reconcileCard(t *testing.T, seed byte, version uint64, alias string, addrs ...*directorypb.AdvertisedAddress) *storedRecord {
@@ -526,7 +527,7 @@ func TestOnCardCalledWithKnownAddresses(t *testing.T) {
 	})
 
 	x := reconcileCard(t, 200, 1, "hostX",
-		reconcileRelayAddr("r1"), reconcileDirectAddr("198.51.100.4:17443"))
+		reconcileFutureAddr("r1"), reconcileDirectAddr("198.51.100.4:17443"))
 	reconcileInject(t, p, x)
 	p.d.broadcast([]*directorypb.RecordVersion{x.recordVersion()}, Fingerprint{})
 	reconcileAwait(t, net, "B to forward the card to C", func() bool {
@@ -554,6 +555,66 @@ func TestOnCardCalledWithKnownAddresses(t *testing.T) {
 	}
 	if !bytes.Equal(forwarded.raw, x.raw) {
 		t.Fatal("C stored a card without the unknown address kind")
+	}
+}
+
+// TestOnCardReceivesRelayItemsInCardOrder checks that OnCard receives the
+// recognized direct and relay items in card order, a relay item in canonical
+// spelling even when the card spells it otherwise.
+func TestOnCardReceivesRelayItemsInCardOrder(t *testing.T) {
+	net := newFakeNet()
+	b := newReconcileNode(t, net, 1)
+	p := newReconcileNode(t, net, 3)
+	net.Connect(p.fp, b.fp)
+	net.Settle(t)
+
+	const relay = "relay.example:17443"
+	id, err := relayaddr.ID(relay, [32]byte{0xbb})
+	if err != nil {
+		t.Fatalf("relayaddr.ID: %v", err)
+	}
+	canonical := relayaddr.Format(relay, id)
+	other := relayaddr.Format(strings.ToUpper(relay), strings.ToUpper(id))
+
+	type call struct {
+		fp    Fingerprint
+		addrs []config.AdvertisedAddr
+	}
+	var mu sync.Mutex
+	var calls []call
+	b.d.OnCard(func(fp Fingerprint, addrs []config.AdvertisedAddr) {
+		mu.Lock()
+		calls = append(calls, call{fp: fp, addrs: append([]config.AdvertisedAddr(nil), addrs...)})
+		mu.Unlock()
+	})
+
+	x := reconcileCard(t, 200, 1, "hostX",
+		reconcileDirectAddr("198.51.100.4:17443"),
+		&directorypb.AdvertisedAddress{Kind: config.AdvertisedKindRelay, Addr: other},
+		reconcileDirectAddr("198.51.100.5:17443"))
+	reconcileInject(t, p, x)
+	p.d.broadcast([]*directorypb.RecordVersion{x.recordVersion()}, Fingerprint{})
+	reconcileAwait(t, net, "B to accept the relay card and call OnCard", func() bool {
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		_, ok := reconcileLookup(b, x.id)
+		return ok && n == 1
+	})
+
+	mu.Lock()
+	got := append([]call(nil), calls...)
+	mu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("OnCard was called %d times, want 1", len(got))
+	}
+	wantAddrs := []config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
+		{Kind: config.AdvertisedKindRelay, Addr: canonical},
+		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.5:17443"},
+	}
+	if !reflect.DeepEqual(got[0].addrs, wantAddrs) {
+		t.Fatalf("OnCard addresses = %v, want %v", got[0].addrs, wantAddrs)
 	}
 }
 

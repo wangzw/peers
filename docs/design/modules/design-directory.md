@@ -306,8 +306,8 @@ The directory is protected by one read-write lock. The checks and writes of issu
 | Expiry cleanup and count limits | Implemented | `internal/directory/store.go` (`accept`, `purgeExpired`, `load`) |
 | Version persistence and raising | Implemented | `internal/directory/version.go` (`nextVersion`), `internal/directory/persist.go` |
 | Startup check | Implemented | `internal/directory/publish.go` (`startupCheck`), `internal/directory/start.go` (`Start`) |
-| Computing the status of a known Broker from its direct items | Partially implemented | `internal/directory/views.go` (`Brokers`, `viewStatus`) |
-| Relay items in cards and their usability by relay API key | Not implemented | — |
+| Computing the status of a known Broker | Implemented | `internal/directory/views.go` (`Brokers`, `viewStatus`), `internal/directory/usable.go` (`UsableAddress`) |
+| Relay items in cards and their usability by relay API key | Implemented | `internal/directory/record.go` (`knownAddrs`), `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`, `CardsByAddress`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`), `internal/directory/usable.go` (`UsableAddress`, `RecognizeRelay`) |
 | Invalid cards over the direct cap and their audit | Implemented | `internal/directory/record.go` (`parseRecord`, `countDirectAddrs`), `internal/directory/reconcile.go` (`acceptBatch`, `auditInvalidCards`) |
 | Invalid cards over the relay cap | Implemented | `internal/directory/record.go` (`parseRecord`, `countRelayAddrs`), `internal/directory/errors.go` (`cardOverCapError`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`) |
 | Publishers of the cards listing an address | Partially implemented | `internal/directory/views.go` (`CardsByAddress`) |

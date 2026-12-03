@@ -417,7 +417,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [topic](modules/design-topic.md) | Partially implemented |
 | [link](modules/design-link.md) | Partially implemented |
 | [pairing](modules/design-pairing.md) | Implemented |
-| [directory](modules/design-directory.md) | Partially implemented |
+| [directory](modules/design-directory.md) | Implemented |
 | [config](modules/design-config.md) | Partially implemented |
 | [relayaddr](modules/design-relayaddr.md) | Implemented |
 | [relayclient](modules/design-relayclient.md) | Not implemented |

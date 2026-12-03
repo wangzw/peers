@@ -92,8 +92,9 @@ type KnownBroker struct {
 	// Alias is the alias the peer reports for itself (its fingerprint prefix
 	// when that alias is empty) and the card alias for a non-peer.
 	Alias string
-	// Addresses holds the advertised addresses this version recognizes, all of
-	// kind "direct"; it may be nil or empty.
+	// Addresses holds the advertised addresses this version recognizes, every
+	// direct item before every relay item, a relay item in canonical spelling;
+	// it may be nil or empty.
 	Addresses []config.AdvertisedAddr
 	// IsPeer reports whether this Broker is a peer.
 	IsPeer bool

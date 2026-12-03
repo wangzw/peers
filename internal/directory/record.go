@@ -161,16 +161,25 @@ func countRelayAddrs(card *directorypb.BrokerCard) int {
 	return n
 }
 
+// knownAddrs returns the card's legally spelled direct and relay items in card
+// order, a relay item in canonical spelling. Items of any other kind and items
+// that are not legally spelled are left out.
 func knownAddrs(card *directorypb.BrokerCard) []config.AdvertisedAddr {
 	if card == nil {
 		return nil
 	}
 	var addrs []config.AdvertisedAddr
 	for _, a := range card.GetAddresses() {
-		if a.GetKind() != config.AdvertisedKindDirect || !validDirectAddr(a.GetAddr()) {
-			continue
+		switch a.GetKind() {
+		case config.AdvertisedKindDirect:
+			if validDirectAddr(a.GetAddr()) {
+				addrs = append(addrs, config.AdvertisedAddr{Kind: config.AdvertisedKindDirect, Addr: a.GetAddr()})
+			}
+		case config.AdvertisedKindRelay:
+			if canonical, _, ok := recognizeRelay(a.GetAddr()); ok {
+				addrs = append(addrs, config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: canonical})
+			}
 		}
-		addrs = append(addrs, config.AdvertisedAddr{Kind: a.GetKind(), Addr: a.GetAddr()})
 	}
 	return addrs
 }

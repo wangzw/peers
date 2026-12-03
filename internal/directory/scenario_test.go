@@ -768,7 +768,7 @@ func TestUnknownAddressKindPropagates(t *testing.T) {
 	a.set.SetAlias("hostA")
 	a.set.SetPublic(true)
 	a.set.SetAdvertised([]config.AdvertisedAddr{
-		{Kind: "relay", Addr: "r1"},
+		{Kind: "future", Addr: "r1"},
 		{Kind: "direct", Addr: "198.51.100.4:17443"},
 	})
 	for _, n := range []*scenarioNode{a, b, c} {

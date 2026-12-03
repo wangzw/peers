@@ -53,7 +53,7 @@ func (d *Directory) Brokers() []KnownBroker {
 			Addresses:   addrs,
 			IsPeer:      true,
 			Role:        p.Role,
-			Status:      viewStatus(phase, addrs),
+			Status:      d.viewStatus(phase, addrs),
 			Link:        phase,
 			Detail:      "",
 		})
@@ -73,7 +73,7 @@ func (d *Directory) Brokers() []KnownBroker {
 			Addresses:   addrs,
 			IsPeer:      false,
 			Role:        pairing.RoleUnknown,
-			Status:      viewStatus(LinkNone, addrs),
+			Status:      d.viewStatus(LinkNone, addrs),
 			Link:        LinkNone,
 			Detail:      "",
 		})
@@ -179,16 +179,19 @@ func betterTopicDeclaration(a, b viewTopicRecord) bool {
 
 // CardsByAddress returns one CardRef for every publisher whose live card
 // advertises address, deduplicated and sorted ascending by fingerprint, or nil
-// when no card matches. Addresses advertised with an unknown kind and the local
-// Broker's own card are ignored, and both sides are compared in canonical form.
-// A ref carries the alias Pairing.Alias returns when the publisher is a peer,
-// and the alias on its card otherwise. A publisher chooses its own version, so
-// do not pick a single winner by version.
+// when no card matches. A relay address is compared with the relay items by its
+// canonical relay address; any other address is compared with the direct items
+// by its canonical host:port. Addresses advertised with an unknown kind or an
+// illegal spelling and the local Broker's own card are ignored. A ref carries
+// the alias Pairing.Alias returns when the publisher is a peer, and the alias on
+// its card otherwise. A publisher chooses its own version, so do not pick a
+// single winner by version.
 func (d *Directory) CardsByAddress(address string) []pairing.CardRef {
 	now := d.now()
 	self := d.viewSelf()
 	cards := d.viewCards(now)
-	address = pairing.CanonicalAddress(address)
+	relayAddr, _, isRelay := recognizeRelay(address)
+	directAddr := pairing.CanonicalAddress(address)
 
 	var out []pairing.CardRef
 	seen := make(map[Fingerprint]bool, len(cards))
@@ -197,7 +200,7 @@ func (d *Directory) CardsByAddress(address string) []pairing.CardRef {
 			continue
 		}
 		for _, a := range c.addresses {
-			if pairing.CanonicalAddress(a.Addr) != address {
+			if !addressMatches(a, isRelay, relayAddr, directAddr) {
 				continue
 			}
 			seen[c.publisher] = true
@@ -236,7 +239,7 @@ func (d *Directory) viewCards(now time.Time) []viewCardRecord {
 		out = append(out, viewCardRecord{
 			publisher: r.id.publisher,
 			alias:     card.GetAlias(),
-			addresses: knownAddrs(card),
+			addresses: directFirst(knownAddrs(card)),
 		})
 	}
 	return out
@@ -248,19 +251,60 @@ func (d *Directory) viewSelf() Fingerprint {
 	return d.st.self
 }
 
-// viewPeerAddresses builds a peer's address list: the acceptor-announced
-// candidates first when this side is the dialer, then the live card's
-// addresses, deduplicated by address; an acceptor side takes only the card's.
-func viewPeerAddresses(p pairing.Peer, card viewCardRecord, hasCard bool) []config.AdvertisedAddr {
-	addrs := make([]config.AdvertisedAddr, 0, len(p.Candidates))
-	seen := make(map[string]bool, len(p.Candidates))
+// directFirst returns addrs with every direct item before every relay item,
+// keeping the order within each kind. addrs must hold only recognized items.
+func directFirst(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
+	if len(addrs) < 2 {
+		return addrs
+	}
+	out := make([]config.AdvertisedAddr, 0, len(addrs))
+	for _, a := range addrs {
+		if a.Kind == config.AdvertisedKindDirect {
+			out = append(out, a)
+		}
+	}
+	for _, a := range addrs {
+		if a.Kind == config.AdvertisedKindRelay {
+			out = append(out, a)
+		}
+	}
+	return out
+}
 
-	add := func(a config.AdvertisedAddr) {
-		if seen[a.Addr] {
+// viewPeerAddresses builds a peer's address list: the acceptor-announced
+// candidates first when this side is the dialer, then the live card's items;
+// every direct item comes before every relay item. Direct items are
+// deduplicated by address and relay items by canonical relay address; an
+// acceptor side takes only the card's items.
+func viewPeerAddresses(p pairing.Peer, card viewCardRecord, hasCard bool) []config.AdvertisedAddr {
+	direct := make([]config.AdvertisedAddr, 0, len(p.Candidates))
+	var relay []config.AdvertisedAddr
+	seenDirect := make(map[string]bool, len(p.Candidates))
+	seenRelay := make(map[string]bool)
+
+	addDirect := func(addr string) {
+		if seenDirect[addr] {
 			return
 		}
-		seen[a.Addr] = true
-		addrs = append(addrs, a)
+		seenDirect[addr] = true
+		direct = append(direct, config.AdvertisedAddr{Kind: config.AdvertisedKindDirect, Addr: addr})
+	}
+	addRelay := func(canonical string) {
+		if seenRelay[canonical] {
+			return
+		}
+		seenRelay[canonical] = true
+		relay = append(relay, config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: canonical})
+	}
+	add := func(a config.AdvertisedAddr) {
+		switch a.Kind {
+		case config.AdvertisedKindDirect:
+			addDirect(a.Addr)
+		case config.AdvertisedKindRelay:
+			if canonical, _, ok := recognizeRelay(a.Addr); ok {
+				addRelay(canonical)
+			}
+		}
 	}
 
 	if p.Role == pairing.RoleDialer {
@@ -268,7 +312,11 @@ func viewPeerAddresses(p pairing.Peer, card viewCardRecord, hasCard bool) []conf
 			if c.Source != pairing.SourceAcceptor {
 				continue
 			}
-			add(config.AdvertisedAddr{Kind: "direct", Addr: c.Addr})
+			if canonical, _, ok := recognizeRelay(c.Addr); ok {
+				addRelay(canonical)
+				continue
+			}
+			addDirect(c.Addr)
 		}
 	}
 	if hasCard {
@@ -276,15 +324,27 @@ func viewPeerAddresses(p pairing.Peer, card viewCardRecord, hasCard bool) []conf
 			add(a)
 		}
 	}
-	return addrs
+	return append(direct, relay...)
 }
 
-func viewStatus(phase LinkPhase, addrs []config.AdvertisedAddr) BrokerStatus {
+func addressMatches(a config.AdvertisedAddr, isRelay bool, relayAddr, directAddr string) bool {
+	if isRelay {
+		return a.Kind == config.AdvertisedKindRelay && a.Addr == relayAddr
+	}
+	return a.Kind == config.AdvertisedKindDirect && pairing.CanonicalAddress(a.Addr) == directAddr
+}
+
+// viewStatus reports connected when the link is established; otherwise it is
+// connectable when at least one listed address is usable and unreachable when
+// none is. It runs outside the directory lock, so HasRelayKey may take its own.
+func (d *Directory) viewStatus(phase LinkPhase, addrs []config.AdvertisedAddr) BrokerStatus {
 	if phase == LinkEstablished {
 		return StatusConnected
 	}
-	if len(addrs) > 0 {
-		return StatusConnectable
+	for _, a := range addrs {
+		if d.UsableAddress(a) {
+			return StatusConnectable
+		}
 	}
 	return StatusUnreachable
 }
