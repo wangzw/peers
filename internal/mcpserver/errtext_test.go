@@ -417,6 +417,9 @@ func TestRPCError(t *testing.T) {
 	fp := bytes.Repeat([]byte{0xab}, 32)
 	fpHex := hex.EncodeToString(fp)
 
+	// The wording relayclient.Error gives for a relay that rejected the API key.
+	const relayKeyRejectedText = "relay rejected the API key: relay relay1 (relay.example:17444)"
+
 	tests := []struct {
 		name          string
 		tool          string
@@ -451,6 +454,17 @@ func TestRPCError(t *testing.T) {
 			err:        detailStatus(codes.FailedPrecondition, &localpb.ErrorDetail{Code: localpb.ErrorCode_ERROR_CODE_PAIRING_REJECTED, Message: "key expired"}),
 			wantExact:  "Not connected: key expired (code: pairing_rejected)",
 			wantPrefix: "Not connected:",
+		},
+		{
+			name: "connect through a relay that rejected the key",
+			tool: "connect_broker",
+			kind: callConnect,
+			err: detailStatus(codes.Unavailable, &localpb.ErrorDetail{
+				Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+				Message:     relayKeyRejectedText,
+				RelayReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED,
+			}),
+			wantExact: "Not connected: " + relayKeyRejectedText + " (code: relay_failed)",
 		},
 		{
 			name:         "generic permission denied read",
@@ -770,9 +784,10 @@ func TestCodeName(t *testing.T) {
 		{localpb.ErrorCode_ERROR_CODE_INTERNAL, "internal"},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE, "broker_offline"},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED, "broker_degraded"},
+		{localpb.ErrorCode_ERROR_CODE_RELAY_FAILED, "relay_failed"},
 	}
-	if len(tests) != 17 {
-		t.Fatalf("covered %d enum values, want 17", len(tests))
+	if len(tests) != 18 {
+		t.Fatalf("covered %d enum values, want 18", len(tests))
 	}
 	for _, tt := range tests {
 		if got := codeName(tt.code); got != tt.want {

@@ -1051,6 +1051,32 @@ func TestRunPeerConnect(t *testing.T) {
 	}
 }
 
+// TestRunPeerConnectRelayFailed checks that a pairing through a relay that
+// failed at the relay reports the relay_failed code and the relay's own text.
+func TestRunPeerConnectRelayFailed(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	// The wording relayclient.Error gives for a relay that rejected the API key.
+	const message = "relay rejected the API key: relay relay1 (relay.example:17444)"
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			return nil, fakelocal.ErrorStatus(codes.Unavailable, &localpb.ErrorDetail{
+				Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+				Message:     message,
+				RelayReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED,
+			})
+		},
+	})
+
+	var got bytes.Buffer
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", &got)
+	if err == nil || err.Error() != "relay_failed: "+message {
+		t.Fatalf("RunPeerConnect error = %v, want %q", err, "relay_failed: "+message)
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunPeerConnect wrote %q, want nothing", got.String())
+	}
+}
+
 // TestRunPeerDisconnect checks that the disconnect line names the Broker's level
 // and the removed Broker, and the reference is sent to the Broker.
 func TestRunPeerDisconnect(t *testing.T) {

@@ -196,6 +196,8 @@ func codeName(c localpb.ErrorCode) string {
 		return "broker_offline"
 	case localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED:
 		return "broker_degraded"
+	case localpb.ErrorCode_ERROR_CODE_RELAY_FAILED:
+		return "relay_failed"
 	default:
 		return "internal"
 	}
