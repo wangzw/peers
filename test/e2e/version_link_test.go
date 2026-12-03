@@ -41,15 +41,15 @@ func vlOperator(t *testing.T, n *harness.Node, name string) *harness.Session {
 
 func vlPeer(t *testing.T, n *harness.Node) (*localpb.BrokerInfo, string) {
 	t.Helper()
-	resp, detail := n.Oracle().Status(t)
+	resp, detail := n.Oracle().ListBrokers(t)
 	if detail != nil {
 		return nil, detail.GetMessage()
 	}
-	peers := resp.GetPeers()
-	if len(peers) != 1 {
-		return nil, fmt.Sprintf("Status lists %d peers, want 1", len(peers))
+	brokers := resp.GetBrokers()
+	if len(brokers) != 1 {
+		return nil, fmt.Sprintf("ListBrokers lists %d brokers, want 1", len(brokers))
 	}
-	return peers[0], ""
+	return brokers[0], ""
 }
 
 // TestLinkVersionMismatchAndRecovery checks that a dialer at the default link

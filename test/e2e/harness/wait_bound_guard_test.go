@@ -480,6 +480,18 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 6, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendInboundQuota", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendInboundQuota", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	// The status division test's waits poll list_brokers through discList,
+	// which the walk cannot resolve. sdWaitPeer's callers pass
+	// harness.EventTimeout (30s) and discWaitBroker's caller passes
+	// discBound(2) (32s), each at least list_brokers' 28s ToolWaitBound,
+	// checked by hand.
+	boundGuardSkipAt("status_division_test.go", "TestStatusAndBrokerListDivision", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("status_division_test.go", "TestStatusAndBrokerListDivision", "sdWaitPeer", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("status_division_test.go", "TestStatusAndBrokerListDivision", "sdWaitPeer", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("status_division_test.go", "TestStatusAndBrokerListDivision", "sdWaitPeer", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("status_division_test.go", "TestStatusAndBrokerListDivision", "sdWaitPeer", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("status_division_test.go", "TestStatusAndBrokerListDivision", "sdWaitPeer", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("status_division_test.go", "TestStatusAndBrokerListDivision", "sdWaitPeer", 6, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("syscontainer/pair_test.go", "TestPairAwaitReadsTheOtherHostsFile", "PairAwait", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("topics_local_test.go", "topicsWaitJoinedSetWithin", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass TopicCallWaitBound 28s or EventTimeout 30s for list_topics (28s), checked by hand"),
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 1, "the callback polls no statically resolvable tool"),

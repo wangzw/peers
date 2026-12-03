@@ -881,31 +881,31 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 
 - **Acceptance**: On a Broker with a relay configured to register (`REQ-broker-config-077`) and paired with one peer, an account with read permission on the Broker's configuration file runs `peers service status` without creating a pairing key: the alias, the fingerprint and every item of the advertised address list in the output, relay items included, equal those the peer's `list_brokers` result shows for this Broker.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-config-109 status shows this Broker's identity` (the Broker half) and `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-109` (the permission half); the relay half stays with batch two
 
 ### REQ-broker-config-110
 
 `peers service status` MUST NOT list other Brokers.
 
 - **Acceptance**: On a Broker with two peers, one connected and one not, and the card of a non-peer it holds, the output of `peers service status` contains none of these three Brokers' aliases or fingerprints, while `peers broker list` lists all three (`REQ-broker-discovery-012`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-config-110 status lists no other Broker` (a connected peer, a peer whose link is down and a public non-peer's card)
 
 ### REQ-broker-config-111
 
 `peers broker list` MUST NOT print a line about this Broker being offline or degraded.
 
 - **Acceptance**: With the Broker offline, and separately in local only degraded run, `peers broker list` lists the other Brokers and prints no line stating that this Broker is offline, no line stating that it is degraded and no `Fix:` line, while `peers service status` shows the offline line (`REQ-broker-config-068`) and the degraded reason and fix (`REQ-broker-config-058`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/offline_test.go` `TestBrokerOffline/REQ-broker-config-111 broker list prints no state line` (offline) and `test/e2e/degraded_run_test.go` `TestDegradedRun/REQ-broker-config-058 local only keeps local features/REQ-broker-config-111 broker list prints no state line` (local only)
 
 ### REQ-broker-config-112
 
 When the Broker is in [diagnostics only](../../glossary.md) degraded run, `peers broker list` MUST fail and point to `peers service status`.
 
 - **Acceptance**: Start the Broker with `--allow-degraded` and the audit log's directory unwritable, then run `peers broker list`: it exits nonzero, its output names `peers service status` and contains no `Fix:` line. `peers service status` shows the reason and the fix (`REQ-broker-config-059`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/degraded_run_test.go` `TestDegradedRun/REQ-broker-config-059 diagnostics from the audit log/REQ-broker-config-112 broker list fails and points to service status`
 
 ### REQ-broker-config-113
 

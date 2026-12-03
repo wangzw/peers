@@ -262,8 +262,8 @@ A Broker MUST write each card it treats as invalid under `REQ-broker-discovery-0
 `peers broker list` MUST show for each peer the link state that `list_brokers` gives for it.
 
 - **Acceptance**: Broker B has three peers: A1 with an established link, A2 for which B is the dialer and whose link is down, and A3 for which B is the acceptor and whose link is down. For each of them, `peers broker list` shows the same link state as the `link_state` of that peer in B's `list_brokers` result taken at the same time: established for A1, backoff for A2 while B waits between attempts, and waiting for A3.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-discovery-030 broker list shows each peer's link state`
 
 ### REQ-broker-discovery-031
 
@@ -279,7 +279,7 @@ For each connected peer, `peers broker list` MUST show whether the link is direc
 
 - **Acceptance**: Build a peer that has unpaired this Broker (`REQ-broker-pairing-035`) and each case of `REQ-broker-discovery-024`, `REQ-broker-discovery-026` and `REQ-broker-discovery-028`: in each, the detail `peers broker list` shows for that peer states the same reason as its `status_detail` in `list_brokers`. A listed Broker whose `status_detail` is empty is shown with no detail.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-discovery-032 broker list shows each peer's status detail` (the unpaired case; the cases of `REQ-broker-discovery-024` and `-028` are relay cases and stay with batch two)
 
 ### REQ-broker-discovery-033
 

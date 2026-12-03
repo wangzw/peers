@@ -239,6 +239,20 @@ func TestDegradedRun(t *testing.T) {
 			}
 		}
 
+		t.Run("REQ-broker-config-112 broker list fails and points to service status", func(t *testing.T) {
+			res := drExec(t, []string{"/usr/local/bin/peers", "broker", "list"}, nil)
+			if res.ExitCode == 0 {
+				t.Fatalf("peers broker list exited 0 in diagnostics only:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
+			}
+			out := res.Stdout + res.Stderr
+			if !strings.Contains(out, "peers service status") {
+				t.Fatalf("peers broker list does not point to peers service status:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
+			}
+			if strings.Contains(out, "Fix:") {
+				t.Fatalf("peers broker list prints the fix line:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
+			}
+		})
+
 		if res := host.Exec(t, []string{"rmdir", audit}, nil); res.ExitCode != 0 {
 			t.Fatalf("fixing the audit log path: %s", res.Stderr)
 		}
@@ -316,6 +330,22 @@ func TestDegradedRun(t *testing.T) {
 				t.Fatalf("status stdout = %q, want it to contain %q", status.Stdout, want)
 			}
 		}
+
+		t.Run("REQ-broker-config-111 broker list prints no state line", func(t *testing.T) {
+			res := drExec(t, []string{"/usr/local/bin/peers", "broker", "list"}, nil)
+			if res.ExitCode != 0 {
+				t.Fatalf("peers broker list exited %d in local-only degradation\nstdout: %s\nstderr: %s",
+					res.ExitCode, res.Stdout, res.Stderr)
+			}
+			if !strings.Contains(res.Stdout, "hostB.peer") {
+				t.Fatalf("peers broker list does not list the other Broker:\n%s", res.Stdout)
+			}
+			for _, unwanted := range []string{"Broker: degraded", "Fix:"} {
+				if strings.Contains(res.Stdout+res.Stderr, unwanted) {
+					t.Fatalf("peers broker list prints %q:\nstdout: %s\nstderr: %s", unwanted, res.Stdout, res.Stderr)
+				}
+			}
+		})
 
 		ss := host.Exec(t, []string{"ss", "-ltnp"}, nil)
 		if ss.ExitCode != 0 {

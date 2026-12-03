@@ -17,6 +17,10 @@ import (
 
 const offlineWaitBound = harness.EventTimeout
 
+// offlineStatusLine is the line peers service status prints while the Broker is
+// offline.
+const offlineStatusLine = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them."
+
 // TestBrokerOffline covers the offline switch end to end: a peer's delivery is
 // refused, links and topic exchange continue, local and outgoing sends still
 // work, the state survives a restart and a configuration-file edit, the
@@ -285,25 +289,38 @@ func TestBrokerOffline(t *testing.T) {
 			t.Fatalf("Status = %v (detail %v), want offline", status, detail)
 		}
 
-		const offlineLine = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them."
-		for _, command := range [][]string{{"service", "status"}, {"broker", "list"}} {
-			res := bNode.Exec(t, append([]string{"/usr/local/bin/peers"}, command...), nil)
-			if res.ExitCode != 0 {
-				t.Fatalf("peers %v exited %d\nstdout: %s\nstderr: %s", command, res.ExitCode, res.Stdout, res.Stderr)
-			}
-			if !strings.Contains(res.Stdout, offlineLine) {
-				t.Fatalf("peers %v does not print %q:\n%s", command, offlineLine, res.Stdout)
-			}
+		res := bNode.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers service status exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if !strings.Contains(res.Stdout, offlineStatusLine) {
+			t.Fatalf("peers service status does not print %q:\n%s", offlineStatusLine, res.Stdout)
 		}
 
 		offSetOnline(t, b1, true)
-		for _, command := range [][]string{{"service", "status"}, {"broker", "list"}} {
-			res := bNode.Exec(t, append([]string{"/usr/local/bin/peers"}, command...), nil)
-			if res.ExitCode != 0 {
-				t.Fatalf("peers %v exited %d\nstdout: %s\nstderr: %s", command, res.ExitCode, res.Stdout, res.Stderr)
-			}
-			if strings.Contains(res.Stdout, offlineLine) {
-				t.Fatalf("peers %v still prints the offline line after going online:\n%s", command, res.Stdout)
+		res = bNode.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers service status exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if strings.Contains(res.Stdout, offlineStatusLine) {
+			t.Fatalf("peers service status still prints the offline line after going online:\n%s", res.Stdout)
+		}
+	})
+
+	t.Run("REQ-broker-config-111 broker list prints no state line", func(t *testing.T) {
+		offSetOnline(t, b1, false)
+		defer offSetOnline(t, b1, true)
+
+		res := bNode.Exec(t, []string{"/usr/local/bin/peers", "broker", "list"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers broker list exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if !strings.Contains(res.Stdout, "hostA.peer") {
+			t.Fatalf("peers broker list does not list the other Broker:\n%s", res.Stdout)
+		}
+		for _, unwanted := range []string{offlineStatusLine, "Broker: degraded", "Fix:"} {
+			if strings.Contains(res.Stdout+res.Stderr, unwanted) {
+				t.Fatalf("peers broker list prints %q:\nstdout: %s\nstderr: %s", unwanted, res.Stdout, res.Stderr)
 			}
 		}
 	})

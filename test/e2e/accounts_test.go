@@ -70,8 +70,11 @@ func TestOtherAccountRejected(t *testing.T) {
 			t.Fatalf("peers service status as other without a socket entered %d, want 1\nstdout: %s\nstderr: %s",
 				own.ExitCode, own.Stdout, own.Stderr)
 		}
-		if !strings.Contains(own.Stderr, "no Broker is available") {
-			t.Fatalf("peers service status as other did not search only its own runtime directory: %s", own.Stderr)
+		if own.Stderr != "" {
+			t.Fatalf("peers service status as other without a socket wrote to standard error: %q", own.Stderr)
+		}
+		if want := "No Broker service is installed at the user or system level; install one with peers service install.\n"; own.Stdout != want {
+			t.Fatalf("peers service status as other without a socket printed %q, want %q", own.Stdout, want)
 		}
 	})
 
