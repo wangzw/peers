@@ -914,3 +914,101 @@ func TestUninstallSystemInstalledCheck(t *testing.T) {
 		t.Error("a missing unit and a failing service manager were reported as installed")
 	}
 }
+
+// TestUninstallDataOnlyPurgeWithoutATerminal checks that a data-only purge with
+// no answer and no --yes fails before removing anything.
+func TestUninstallDataOnlyPurgeWithoutATerminal(t *testing.T) {
+	cases := []struct {
+		name   string
+		system bool
+		want   string
+	}{
+		{"system installation", true, "only a system installation is present; run: sudo peers uninstall --purge --yes"},
+		{"no installation", false, "pass --yes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeUnderRoot(t, root, "/home/alice/.peers/chat/index.lock")
+			rec := &uninstallRecorder{}
+			purged := false
+			s := accountDataOnlySeams(root, tc.system, rec, func(service.Options) ([]string, error) {
+				purged = true
+				return nil, nil
+			}, func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+				t.Fatal("sudo ran without an answer")
+				return nil
+			})
+			withUninstallSeams(t, s)
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			a.deps.euid = func() int { return 1000 }
+			if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
+				t.Fatalf("run(uninstall --purge) = %d, want %d", got, exitFailure)
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tc.want)
+			}
+			if purged || len(rec.steps) != 0 {
+				t.Errorf("steps = %q, want nothing removed", rec.steps)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout)
+			}
+		})
+	}
+}
+
+// TestUninstallPurgeConfirmationReadFailure reports an unreadable answer to the
+// purge question asked before an account's data is removed.
+func TestUninstallPurgeConfirmationReadFailure(t *testing.T) {
+	root := t.TempDir()
+	rec := &uninstallRecorder{}
+	withUninstallSeams(t, uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
+		serviceBinary: func(service.Options) (string, bool, error) {
+			return "/home/alice/bin/peers", true, nil
+		},
+		uninstallSvc: func(service.Options) (service.Result, error) {
+			rec.steps = append(rec.steps, "service")
+			return service.Result{}, nil
+		},
+		removeMCP: func(string, string) (string, error) {
+			rec.steps = append(rec.steps, "mcp")
+			return "removed", nil
+		},
+		mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "runtime")
+			return nil, nil
+		},
+		purgeData: func(service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "purge")
+			return nil, nil
+		},
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		executable:    func() (string, error) { return "/home/alice/bin/peers", nil },
+		evalSymlinks:  func(path string) (string, error) { return path, nil },
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	withTerminal(t)
+	a.stdin = errorReader{err: errors.New("read failed")}
+	if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
+		t.Fatalf("run(uninstall --purge) = %d, want %d", got, exitFailure)
+	}
+	want := "cannot confirm the data removal: cannot read the answer: read failed"
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if len(rec.steps) != 0 {
+		t.Errorf("steps = %q, want nothing removed", rec.steps)
+	}
+}

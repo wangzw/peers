@@ -16,11 +16,19 @@ import (
 	"github.com/wangzw/peers/internal/service"
 )
 
-const uninstallDataPrompt = "Also remove configuration, identity, audit and service logs? [y/N] "
+const uninstallRootDataPrompt = "Also remove configuration, identity, audit and service logs? [y/N] "
 
 // uninstallSystemPrompt is written to standard error, like every other
 // confirmation question.
 const uninstallSystemPrompt = "Remove the system installation through sudo? [y/N] "
+
+func uninstallAccountDataPrompt(dataDir string) string {
+	return fmt.Sprintf("Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in %s? [y/N] ", dataDir)
+}
+
+func uninstallPurgePrompt(dataDir string) string {
+	return fmt.Sprintf("Remove %s, including the chat sessions and their message records? [y/N] ", dataDir)
+}
 
 // The test seams replace the installation steps so the command can be checked
 // without touching the system.
@@ -53,7 +61,7 @@ func newUninstallCommand(a *app) *cobra.Command {
 		GroupID: groupInstall,
 		Args:    noPositionalArgs,
 	}
-	purge := cmd.Flags().Bool("purge", false, "also remove configuration, identity, audit and service logs")
+	purge := cmd.Flags().Bool("purge", false, "also remove configuration, identity, audit and service logs, and an account's chat sessions")
 	yes := addYesFlag(cmd)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		return a.uninstallCmd(cmd.Context(), *purge, *yes)
@@ -178,6 +186,16 @@ func (a *app) uninstallAsAccount(ctx context.Context, userOpts, systemOpts servi
 		}
 	}
 	if installed {
+		if purge && !yes && isTerminal(a.stdin) {
+			confirmed, err := a.confirm(uninstallPurgePrompt(userDataDir(userOpts)), false)
+			if err != nil {
+				return uninstallError("cannot confirm the data removal", err)
+			}
+			if !confirmed {
+				_, _ = fmt.Fprintln(a.stdout, "Nothing was removed.")
+				return nil
+			}
+		}
 		if err := a.uninstallLevel(ctx, userOpts, false, purge, yes, noServiceBinary); err != nil {
 			return err
 		}
@@ -190,6 +208,9 @@ func (a *app) uninstallAsAccount(ctx context.Context, userOpts, systemOpts servi
 	systemInstalled, err := uninstallInstalledFn(systemOpts)
 	if err != nil {
 		return uninstallError("cannot inspect the installation", err)
+	}
+	if purge && userDataDirExists(userOpts) {
+		return a.purgeAccountData(ctx, userOpts, systemInstalled, yes)
 	}
 	if !systemInstalled {
 		_, _ = fmt.Fprintln(a.stdout, "peers is not installed")
@@ -213,6 +234,46 @@ func (a *app) uninstallAsAccount(ctx context.Context, userOpts, systemOpts servi
 		return nil
 	}
 	return fmt.Errorf("only a system installation is present; run: %s", sudoUninstallCommand(purge))
+}
+
+// purgeAccountData removes the data of an account with no user-level
+// installation, then reruns the system uninstall through sudo when the host
+// has one. A purge failure stops the command before the sudo rerun.
+func (a *app) purgeAccountData(ctx context.Context, userOpts service.Options, systemInstalled, yes bool) error {
+	if !yes {
+		if !isTerminal(a.stdin) {
+			if systemInstalled {
+				return fmt.Errorf("only a system installation is present; run: %s", sudoUninstallCommand(true))
+			}
+			return errNeedsYes
+		}
+		confirmed, err := a.confirm(uninstallPurgePrompt(userDataDir(userOpts)), false)
+		if err != nil {
+			return uninstallError("cannot confirm the data removal", err)
+		}
+		if !confirmed {
+			_, _ = fmt.Fprintln(a.stdout, "Nothing was removed.")
+			return nil
+		}
+	}
+	if err := a.purgeLevel(userOpts); err != nil {
+		return err
+	}
+	if !systemInstalled {
+		return nil
+	}
+	if yes {
+		return a.sudoUninstall(ctx, true, true)
+	}
+	confirmed, err := a.confirm(uninstallSystemPrompt, false)
+	if err != nil {
+		return uninstallError("cannot confirm the system uninstall", err)
+	}
+	if confirmed {
+		return a.sudoUninstall(ctx, true, false)
+	}
+	_, _ = fmt.Fprintf(a.stdout, "Run: %s\n", sudoUninstallCommand(true))
+	return nil
 }
 
 // sudoUninstall forwards --yes only when the caller gave it, and runs the
@@ -280,7 +341,11 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 			return errNeedsYes
 		}
 		if !purgeData {
-			confirmed, err := a.confirm(uninstallDataPrompt, false)
+			prompt := uninstallRootDataPrompt
+			if !system {
+				prompt = uninstallAccountDataPrompt(userDataDir(opts))
+			}
+			confirmed, err := a.confirm(prompt, false)
 			if err != nil {
 				return uninstallError("cannot confirm the data removal", err)
 			}
@@ -343,19 +408,8 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 	}
 
 	if purgeData {
-		removed, purgeErr := uninstallPurgeDataFn(opts)
-		for _, entry := range removed {
-			if strings.HasPrefix(entry, "kept ") {
-				_, _ = fmt.Fprintln(a.stdout, entry)
-				continue
-			}
-			_, _ = fmt.Fprintf(a.stdout, "removed %s\n", entry)
-		}
-		if purgeErr != nil {
-			return uninstallError("cannot remove the data", purgeErr)
-		}
-		if len(removed) == 0 {
-			_, _ = fmt.Fprintln(a.stdout, "no configuration, data or logs were present")
+		if err := a.purgeLevel(opts); err != nil {
+			return err
 		}
 	} else {
 		_, _ = fmt.Fprintf(a.stdout, "kept configuration, data and logs: %s\n", strings.Join(keptPaths(opts), ", "))
@@ -555,6 +609,38 @@ func serviceBinaryIdentity(opts service.Options, binary string) string {
 		}
 	}
 	return "it is not this peers binary; " + manual
+}
+
+// purgeLevel removes the data PurgeData lists for opts' level and, after the
+// call returns, prints each result before reporting a purge failure.
+func (a *app) purgeLevel(opts service.Options) error {
+	removed, err := uninstallPurgeDataFn(opts)
+	for _, entry := range removed {
+		switch {
+		case strings.HasPrefix(entry, "kept "):
+			_, _ = fmt.Fprintln(a.stdout, entry)
+		case strings.HasPrefix(entry, "link "):
+			_, _ = fmt.Fprintf(a.stdout, "removed the %s\n", entry)
+		default:
+			_, _ = fmt.Fprintf(a.stdout, "removed %s\n", entry)
+		}
+	}
+	if err != nil {
+		return uninstallError("cannot remove the data", err)
+	}
+	if len(removed) == 0 {
+		_, _ = fmt.Fprintln(a.stdout, "no configuration, data or logs were present")
+	}
+	return nil
+}
+
+func userDataDir(opts service.Options) string {
+	return filepath.Join(opts.Home, ".peers")
+}
+
+func userDataDirExists(opts service.Options) bool {
+	_, err := os.Lstat(rootedPath(opts, userDataDir(opts)))
+	return err == nil || !errors.Is(err, os.ErrNotExist)
 }
 
 func keptPaths(opts service.Options) []string {

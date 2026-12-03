@@ -127,6 +127,14 @@ type uninstallRecorder struct {
 	mcpBinary string
 }
 
+// The prompt texts below are written out instead of taken from the production
+// functions, so a change to a prompt is caught here.
+const (
+	rootDataPromptLiteral    = "Also remove configuration, identity, audit and service logs? [y/N] "
+	accountDataPromptLiteral = "Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in /home/alice/.peers? [y/N] "
+	purgePromptLiteral       = "Remove /home/alice/.peers, including the chat sessions and their message records? [y/N] "
+)
+
 func uninstallOptions(root string, level service.Level, euid int) service.Options {
 	return service.Options{
 		Level: level,
@@ -176,7 +184,7 @@ func TestUninstallHelp(t *testing.T) {
 		t.Fatalf("run(uninstall -h) = %d, want %d", got, exitOK)
 	}
 	out := stdout.String()
-	for _, want := range []string{"Usage:", "peers uninstall [flags]", "--purge", "--yes", "--help"} {
+	for _, want := range []string{"Usage:", "peers uninstall [flags]", "--purge", "chat sessions", "--yes", "--help"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stdout = %q, want it to contain %q", out, want)
 		}
@@ -250,7 +258,7 @@ func TestUninstallRootSystemLevel(t *testing.T) {
 	if rec.mcpFor != "bob" || rec.mcpBinary != binary {
 		t.Errorf("MCP registration %q of %q, want bob of %s", rec.mcpFor, rec.mcpBinary, binary)
 	}
-	if strings.Contains(stderr.String(), uninstallDataPrompt) {
+	if strings.Contains(stderr.String(), rootDataPromptLiteral) {
 		t.Errorf("stderr = %q, want no data question with --purge", stderr)
 	}
 	for _, want := range []string{
@@ -307,7 +315,7 @@ func TestUninstallRootPurgeSkipsDataQuestion(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
-	if strings.Contains(stderr.String(), uninstallDataPrompt) {
+	if strings.Contains(stderr.String(), rootDataPromptLiteral) {
 		t.Errorf("stderr = %q, want no data question with --purge", stderr)
 	}
 	if !purged {
@@ -354,7 +362,7 @@ func TestUninstallRootPurgeWithTerminalSkipsDataQuestion(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
-	if strings.Contains(stderr.String(), uninstallDataPrompt) {
+	if strings.Contains(stderr.String(), rootDataPromptLiteral) {
 		t.Errorf("stderr = %q, want no data question with --purge", stderr)
 	}
 	if !purged {
@@ -697,7 +705,7 @@ func TestUninstallAccountUserLevelKeepsData(t *testing.T) {
 	if !strings.Contains(stdout.String(), "kept configuration, data and logs: /home/alice/.peers") {
 		t.Errorf("stdout = %q, want the kept paths", stdout)
 	}
-	if strings.Contains(stderr.String(), uninstallDataPrompt) {
+	if strings.Contains(stderr.String(), accountDataPromptLiteral) {
 		t.Errorf("stderr = %q, want no data question with --yes", stderr)
 	}
 }
@@ -1532,7 +1540,7 @@ func TestUninstallAnswersYesToTheDataQuestion(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
 		t.Fatalf("run(uninstall) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
-	if !strings.Contains(stderr.String(), uninstallDataPrompt) {
+	if !strings.Contains(stderr.String(), accountDataPromptLiteral) {
 		t.Errorf("stderr = %q, want the data question", stderr)
 	}
 	if !purged {
@@ -1696,4 +1704,663 @@ func TestUninstallKeepsForeignFilesAtInstallationPaths(t *testing.T) {
 	if !strings.Contains(stdout.String(), "kept "+filepath.Join(root, directory)+": it is a directory") {
 		t.Errorf("stdout does not report keeping the directory:\n%s", stdout)
 	}
+}
+
+// lineReader returns one line per Read, so a second confirmation does not lose
+// the answer the first one buffered.
+type lineReader struct{ lines []string }
+
+func (r *lineReader) Read(p []byte) (int, error) {
+	if len(r.lines) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.lines[0])
+	if n < len(r.lines[0]) {
+		r.lines[0] = r.lines[0][n:]
+		return n, nil
+	}
+	r.lines = r.lines[1:]
+	return n, nil
+}
+
+func withTerminalLines(t *testing.T, a *app, lines ...string) {
+	t.Helper()
+	previous := isTerminal
+	isTerminal = func(io.Reader) bool { return true }
+	t.Cleanup(func() { isTerminal = previous })
+	a.stdin = &lineReader{lines: lines}
+}
+
+// accountDataOnlySeams builds an account's seams when no user-level
+// installation exists.
+func accountDataOnlySeams(root string, systemInstalled bool, rec *uninstallRecorder,
+	purge func(service.Options) ([]string, error),
+	sudo func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error,
+) uninstallSeams {
+	if sudo == nil {
+		sudo = func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error { return nil }
+	}
+	return uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed: func(opts service.Options) (bool, error) {
+			return opts.Level == service.LevelSystem && systemInstalled, nil
+		},
+		uninstallSvc: func(service.Options) (service.Result, error) {
+			rec.steps = append(rec.steps, "service")
+			return service.Result{}, nil
+		},
+		removeMCP: func(string, string) (string, error) {
+			rec.steps = append(rec.steps, "mcp")
+			return "removed", nil
+		},
+		mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "runtime")
+			return nil, nil
+		},
+		purgeData:     purge,
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+		fileOwner:     func(string) (uint32, error) { return 1000, nil },
+		removeFile: func(string) error {
+			rec.steps = append(rec.steps, "binary")
+			return nil
+		},
+		executable:      func() (string, error) { return "/home/alice/downloads/peers", nil },
+		evalSymlinks:    func(path string) (string, error) { return path, nil },
+		systemInstalled: func(service.Options) bool { return systemInstalled },
+		sudo:            sudo,
+	}
+}
+
+// TestUninstallAccountPurgeConfirmation checks the question asked before an
+// account with a user-level installation removes its data with --purge.
+func TestUninstallAccountPurgeConfirmation(t *testing.T) {
+	newSeams := func(root string, rec *uninstallRecorder, purge func(service.Options) ([]string, error)) uninstallSeams {
+		return uninstallSeams{
+			options: func(level service.Level) (service.Options, error) {
+				return uninstallOptions(root, level, 1000), nil
+			},
+			installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
+			serviceBinary: func(service.Options) (string, bool, error) {
+				return "/home/alice/bin/peers", true, nil
+			},
+			uninstallSvc: func(service.Options) (service.Result, error) {
+				rec.steps = append(rec.steps, "service")
+				return service.Result{}, nil
+			},
+			removeMCP: func(string, string) (string, error) {
+				rec.steps = append(rec.steps, "mcp")
+				return "removed", nil
+			},
+			mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
+			removeRuntime: func(service.Options) ([]string, error) {
+				rec.steps = append(rec.steps, "runtime")
+				return nil, nil
+			},
+			purgeData: purge,
+			otherAccounts: func(service.Options) ([]string, error) {
+				rec.steps = append(rec.steps, "others")
+				return nil, nil
+			},
+			fileOwner:    func(string) (uint32, error) { return 1000, nil },
+			removeFile:   func(string) error { rec.steps = append(rec.steps, "binary"); return nil },
+			executable:   func() (string, error) { return filepath.Join(root, "/home/alice/bin/peers"), nil },
+			evalSymlinks: func(path string) (string, error) { return path, nil },
+			systemInstalled: func(service.Options) bool {
+				return false
+			},
+		}
+	}
+
+	t.Run("answer y runs the uninstall with the purge", func(t *testing.T) {
+		root := t.TempDir()
+		writeUnderRoot(t, root, "/home/alice/bin/peers")
+		rec := &uninstallRecorder{}
+		var purgeOpts service.Options
+		s := newSeams(root, rec, func(opts service.Options) ([]string, error) {
+			purgeOpts = opts
+			rec.steps = append(rec.steps, "purge")
+			return []string{"/home/alice/.peers"}, nil
+		})
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		withTerminalAnswer(t, a, "y\n")
+		if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
+			t.Fatalf("run(uninstall --purge) = %d, want %d (stdout %q, stderr %q)", got, exitOK, stdout, stderr)
+		}
+		if want := purgePromptLiteral; stderr.String() != want {
+			t.Errorf("stderr = %q, want the purge question %q", stderr, want)
+		}
+		if want := []string{"service", "mcp", "runtime", "purge", "binary"}; !slices.Equal(rec.steps, want) {
+			t.Errorf("steps = %q, want %q", rec.steps, want)
+		}
+		if purgeOpts.Level != service.LevelUser {
+			t.Errorf("PurgeData level = %v, want the user level", purgeOpts.Level)
+		}
+		if !strings.Contains(stdout.String(), "Removing the user-level installation.") {
+			t.Errorf("stdout = %q, want the first line", stdout)
+		}
+	})
+
+	t.Run("any other answer removes nothing", func(t *testing.T) {
+		root := t.TempDir()
+		writeUnderRoot(t, root, "/home/alice/bin/peers")
+		rec := &uninstallRecorder{}
+		s := newSeams(root, rec, func(service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "purge")
+			return nil, nil
+		})
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		withTerminalAnswer(t, a, "\n")
+		if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
+			t.Fatalf("run(uninstall --purge) = %d, want %d", got, exitOK)
+		}
+		if want := purgePromptLiteral; stderr.String() != want {
+			t.Errorf("stderr = %q, want the purge question %q", stderr, want)
+		}
+		if got, want := stdout.String(), "Nothing was removed.\n"; got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+		if len(rec.steps) != 0 {
+			t.Errorf("steps = %q, want nothing removed after a refusal", rec.steps)
+		}
+		if strings.Contains(stdout.String(), "Removing the") {
+			t.Errorf("stdout = %q, want no first line for a refused uninstall", stdout)
+		}
+	})
+
+	t.Run("the data question names the chat sessions", func(t *testing.T) {
+		for _, answer := range []string{"\n", "y\n"} {
+			t.Run(strings.TrimSpace(answer), func(t *testing.T) {
+				root := t.TempDir()
+				writeUnderRoot(t, root, "/home/alice/bin/peers")
+				rec := &uninstallRecorder{}
+				purged := false
+				s := newSeams(root, rec, func(service.Options) ([]string, error) {
+					purged = true
+					return nil, nil
+				})
+				withUninstallSeams(t, s)
+
+				a, _, stderr, _ := newDispatchApp("dev")
+				a.deps.euid = func() int { return 1000 }
+				withTerminalAnswer(t, a, answer)
+				if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+					t.Fatalf("run(uninstall) = %d, want %d", got, exitOK)
+				}
+				want := accountDataPromptLiteral
+				if stderr.String() != want {
+					t.Errorf("stderr = %q, want the account data question %q", stderr, want)
+				}
+				if strings.Contains(stderr.String(), rootDataPromptLiteral) {
+					t.Errorf("stderr = %q, want no root data question", stderr)
+				}
+				if wantPurge := isYes(strings.TrimSpace(answer)); purged != wantPurge {
+					t.Errorf("purged = %v, want %v for answer %q", purged, wantPurge, answer)
+				}
+			})
+		}
+	})
+}
+
+// TestUninstallDataOnlyPurgeWithSystemInstallation checks that an account with
+// no user-level installation purges its data before the sudo rerun.
+func TestUninstallDataOnlyPurgeWithSystemInstallation(t *testing.T) {
+	newCase := func(t *testing.T, purgeErr error) (string, *uninstallRecorder, *service.Options, func(service.Options) ([]string, error)) {
+		t.Helper()
+		root := t.TempDir()
+		writeUnderRoot(t, root, "/home/alice/.peers/chat/index.lock")
+		rec := &uninstallRecorder{}
+		got := new(service.Options)
+		purge := func(opts service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "purge")
+			*got = opts
+			_ = os.RemoveAll(filepath.Join(root, opts.Home, ".peers"))
+			return []string{filepath.Join(opts.Home, ".peers")}, purgeErr
+		}
+		return root, rec, got, purge
+	}
+
+	t.Run("--yes purges before the sudo rerun", func(t *testing.T) {
+		root, rec, got, purge := newCase(t, nil)
+		var sudoArgs []string
+		s := accountDataOnlySeams(root, true, rec, purge,
+			func(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+				rec.steps = append(rec.steps, "sudo")
+				sudoArgs = args
+				return nil
+			})
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitOK {
+			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
+		}
+		if got.Level != service.LevelUser {
+			t.Errorf("PurgeData level = %v, want the user level", got.Level)
+		}
+		if got.Home != "/home/alice" {
+			t.Errorf("PurgeData home = %q, want /home/alice", got.Home)
+		}
+		if want := []string{"purge", "sudo"}; !slices.Equal(rec.steps, want) {
+			t.Errorf("steps = %q, want %q", rec.steps, want)
+		}
+		if want := []string{"uninstall", "--purge", "--yes"}; !slices.Equal(sudoArgs, want) {
+			t.Errorf("sudo args = %q, want %q", sudoArgs, want)
+		}
+		if !strings.Contains(stdout.String(), "removed /home/alice/.peers") {
+			t.Errorf("stdout = %q, want the removed path", stdout)
+		}
+		if strings.Contains(stdout.String(), "Removing the") {
+			t.Errorf("stdout = %q, want no first line for a data-only purge", stdout)
+		}
+		if strings.Contains(stdout.String(), "peers is not installed") {
+			t.Errorf("stdout = %q, want no not-installed notice", stdout)
+		}
+		if _, err := os.Stat(filepath.Join(root, "/home/alice/.peers")); !os.IsNotExist(err) {
+			t.Errorf("data directory still exists: %v", err)
+		}
+	})
+
+	t.Run("a terminal asks the data question before the sudo question", func(t *testing.T) {
+		root, rec, _, purge := newCase(t, nil)
+		var sudoArgs []string
+		s := accountDataOnlySeams(root, true, rec, purge,
+			func(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+				rec.steps = append(rec.steps, "sudo")
+				sudoArgs = args
+				return nil
+			})
+		withUninstallSeams(t, s)
+
+		a, _, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		withTerminalLines(t, a, "y\n", "y\n")
+		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+			t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
+		}
+		if want := purgePromptLiteral + uninstallSystemPrompt; stderr.String() != want {
+			t.Errorf("stderr = %q, want the data question before the sudo question %q", stderr, want)
+		}
+		if want := []string{"purge", "sudo"}; !slices.Equal(rec.steps, want) {
+			t.Errorf("steps = %q, want %q", rec.steps, want)
+		}
+		if want := []string{"uninstall", "--purge"}; !slices.Equal(sudoArgs, want) {
+			t.Errorf("sudo args = %q, want %q", sudoArgs, want)
+		}
+	})
+
+	t.Run("a refused data question asks no sudo question", func(t *testing.T) {
+		root, rec, _, purge := newCase(t, nil)
+		s := accountDataOnlySeams(root, true, rec, purge,
+			func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+				t.Fatal("sudo ran after the data question was declined")
+				return nil
+			})
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		withTerminalAnswer(t, a, "\n")
+		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+			t.Fatalf("run(uninstall --purge) = %d, want %d", gotCode, exitOK)
+		}
+		if got, want := stdout.String(), "Nothing was removed.\n"; got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+		if len(rec.steps) != 0 {
+			t.Errorf("steps = %q, want nothing", rec.steps)
+		}
+		if strings.Contains(stderr.String(), uninstallSystemPrompt) {
+			t.Errorf("stderr = %q, want no sudo question", stderr)
+		}
+	})
+
+	t.Run("a purge failure stops before the sudo rerun", func(t *testing.T) {
+		root, rec, _, purge := newCase(t, errors.New("disk on fire"))
+		s := accountDataOnlySeams(root, true, rec, purge,
+			func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+				t.Fatal("sudo ran after the purge failed")
+				return nil
+			})
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitFailure {
+			t.Fatalf("run(uninstall --purge --yes) = %d, want %d", gotCode, exitFailure)
+		}
+		if !strings.Contains(stderr.String(), "cannot remove the data") {
+			t.Errorf("stderr = %q, want the purge failure named", stderr)
+		}
+		if !slices.Equal(rec.steps, []string{"purge"}) {
+			t.Errorf("steps = %q, want only the purge", rec.steps)
+		}
+		if !strings.Contains(stdout.String(), "removed /home/alice/.peers") {
+			t.Errorf("stdout = %q, want the paths removed before the failure", stdout)
+		}
+	})
+}
+
+// TestUninstallDataOnlyPurgeWithoutSystemInstallation checks that an account
+// with neither installation can purge its data.
+func TestUninstallDataOnlyPurgeWithoutSystemInstallation(t *testing.T) {
+	root := t.TempDir()
+	writeUnderRoot(t, root, "/home/alice/.peers/chat/index.lock")
+
+	t.Run("--yes purges", func(t *testing.T) {
+		rec := &uninstallRecorder{}
+		var got service.Options
+		s := accountDataOnlySeams(root, false, rec, func(opts service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "purge")
+			got = opts
+			return []string{filepath.Join(opts.Home, ".peers")}, nil
+		}, func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+			t.Fatal("sudo ran without a system installation")
+			return nil
+		})
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitOK {
+			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
+		}
+		if got.Level != service.LevelUser {
+			t.Errorf("PurgeData level = %v, want the user level", got.Level)
+		}
+		if !slices.Equal(rec.steps, []string{"purge"}) {
+			t.Errorf("steps = %q, want only the purge", rec.steps)
+		}
+		if strings.Contains(stdout.String(), "Removing the") {
+			t.Errorf("stdout = %q, want no first line", stdout)
+		}
+		if strings.Contains(stdout.String(), "peers is not installed") {
+			t.Errorf("stdout = %q, want no not-installed notice", stdout)
+		}
+	})
+
+	t.Run("a data directory holding only the configuration still purges", func(t *testing.T) {
+		root := t.TempDir()
+		writeUnderRoot(t, root, "/home/alice/.peers/config.yaml")
+		rec := &uninstallRecorder{}
+		var got service.Options
+		s := accountDataOnlySeams(root, false, rec, func(opts service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "purge")
+			got = opts
+			return []string{filepath.Join(opts.Home, ".peers")}, nil
+		}, func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+			t.Fatal("sudo ran without a system installation")
+			return nil
+		})
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		if code := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); code != exitOK {
+			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", code, exitOK, stderr)
+		}
+		if !slices.Equal(rec.steps, []string{"purge"}) {
+			t.Errorf("steps = %q, want only the purge", rec.steps)
+		}
+		if got.Level != service.LevelUser {
+			t.Errorf("PurgeData level = %v, want the user level", got.Level)
+		}
+		if strings.Contains(stdout.String(), "peers is not installed") {
+			t.Errorf("stdout = %q, want no not-installed notice", stdout)
+		}
+	})
+
+	t.Run("a terminal asks and purges on y", func(t *testing.T) {
+		rec := &uninstallRecorder{}
+		var got service.Options
+		s := accountDataOnlySeams(root, false, rec, func(opts service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "purge")
+			got = opts
+			return nil, nil
+		}, nil)
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		withTerminalAnswer(t, a, "y\n")
+		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+			t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
+		}
+		if want := purgePromptLiteral; stderr.String() != want {
+			t.Errorf("stderr = %q, want the purge question %q", stderr, want)
+		}
+		if !slices.Equal(rec.steps, []string{"purge"}) {
+			t.Errorf("steps = %q, want only the purge", rec.steps)
+		}
+		if got.Level != service.LevelUser {
+			t.Errorf("PurgeData level = %v, want the user level", got.Level)
+		}
+		if strings.Contains(stdout.String(), "peers is not installed") {
+			t.Errorf("stdout = %q, want no not-installed notice", stdout)
+		}
+	})
+
+	t.Run("a refused question removes nothing", func(t *testing.T) {
+		rec := &uninstallRecorder{}
+		s := accountDataOnlySeams(root, false, rec, func(service.Options) ([]string, error) {
+			rec.steps = append(rec.steps, "purge")
+			return nil, nil
+		}, nil)
+		withUninstallSeams(t, s)
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 1000 }
+		withTerminalAnswer(t, a, "\n")
+		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+			t.Fatalf("run(uninstall --purge) = %d, want %d", gotCode, exitOK)
+		}
+		if got, want := stdout.String(), "Nothing was removed.\n"; got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+		if want := purgePromptLiteral; stderr.String() != want {
+			t.Errorf("stderr = %q, want the purge question %q", stderr, want)
+		}
+		if len(rec.steps) != 0 {
+			t.Errorf("steps = %q, want nothing", rec.steps)
+		}
+	})
+}
+
+// TestUninstallWithoutPurgeOrDataReportsNotInstalled checks that a command
+// without --purge, or without a data directory, reports nothing installed and
+// calls no purge.
+func TestUninstallWithoutPurgeOrDataReportsNotInstalled(t *testing.T) {
+	cases := []struct {
+		name string
+		data bool
+		args []string
+	}{
+		{"no data directory with --purge", false, []string{"uninstall", "--purge", "--yes"}},
+		{"data directory without --purge", true, []string{"uninstall", "--yes"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.data {
+				writeUnderRoot(t, root, "/home/alice/.peers/chat/index.lock")
+			}
+			rec := &uninstallRecorder{}
+			s := accountDataOnlySeams(root, false, rec, func(service.Options) ([]string, error) {
+				rec.steps = append(rec.steps, "purge")
+				return nil, nil
+			}, nil)
+			withUninstallSeams(t, s)
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			a.deps.euid = func() int { return 1000 }
+			if got := a.run(context.Background(), tc.args); got != exitOK {
+				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitOK)
+			}
+			if !strings.Contains(stdout.String(), "peers is not installed") {
+				t.Errorf("stdout = %q, want the not-installed notice", stdout)
+			}
+			if len(rec.steps) != 0 {
+				t.Errorf("steps = %q, want no purge", rec.steps)
+			}
+			if strings.Contains(stderr.String(), purgePromptLiteral) {
+				t.Errorf("stderr = %q, want no purge question", stderr)
+			}
+		})
+	}
+}
+
+// TestUninstallPrintsTheRemovedLink checks that a symlinked data directory that
+// the purge removes as a link is reported with the target it keeps.
+func TestUninstallPrintsTheRemovedLink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "/srv/data/.peers")
+	writeUnderRoot(t, root, "/srv/data/.peers/config.yaml")
+	link := filepath.Join(root, "/home/alice/.peers")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	rec := &uninstallRecorder{}
+	withUninstallSeams(t, accountDataOnlySeams(root, false, rec, service.PurgeData, nil))
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
+	}
+	want := "removed the link /home/alice/.peers (its target " + target + " is kept)"
+	if !strings.Contains(stdout.String(), want) {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+	if _, err := os.Stat(filepath.Join(target, "config.yaml")); err != nil {
+		t.Errorf("the link target was changed: %v", err)
+	}
+}
+
+// TestUninstallRootKeepsAccountData checks that a root uninstall asks only the
+// root question and never reads or removes an account's data directory.
+func TestUninstallRootKeepsAccountData(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"/home/alice/.peers/chat/a/session.json", "/root/.peers/chat/b/session.json"} {
+		writeUnderRoot(t, root, dir)
+	}
+
+	seams := func(purge func(service.Options) ([]string, error)) uninstallSeams {
+		return uninstallSeams{
+			options: func(level service.Level) (service.Options, error) {
+				return uninstallOptions(root, level, 0), nil
+			},
+			installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
+			serviceBinary: func(service.Options) (string, bool, error) {
+				return "/usr/local/bin/peers", true, nil
+			},
+			uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
+			removeMCP:     func(string, string) (string, error) { return "removed", nil },
+			mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+			removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+			purgeData:     purge,
+			otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+			getenv:        func(string) string { return "" },
+			fileOwner:     func(string) (uint32, error) { return 0, nil },
+			removeFile:    func(string) error { return nil },
+			executable:    func() (string, error) { return "/usr/local/bin/peers", nil },
+			evalSymlinks:  func(path string) (string, error) { return path, nil },
+		}
+	}
+
+	assertSystemOnly := func(t *testing.T, calls []service.Options) {
+		t.Helper()
+		if len(calls) != 1 {
+			t.Fatalf("PurgeData calls = %d, want exactly one", len(calls))
+		}
+		if calls[0].Level != service.LevelSystem {
+			t.Errorf("PurgeData level = %v, want the system level", calls[0].Level)
+		}
+	}
+
+	t.Run("without --purge asks the root question", func(t *testing.T) {
+		var calls []service.Options
+		withUninstallSeams(t, seams(func(opts service.Options) ([]string, error) {
+			calls = append(calls, opts)
+			return nil, nil
+		}))
+
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 0 }
+		withTerminalAnswer(t, a, "\n")
+		if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+			t.Fatalf("run(uninstall) = %d, want %d (stderr %q)", got, exitOK, stderr)
+		}
+		if stderr.String() != rootDataPromptLiteral {
+			t.Errorf("stderr = %q, want the root data question", stderr)
+		}
+		if strings.Contains(stderr.String(), accountDataPromptLiteral) {
+			t.Errorf("stderr = %q, want no account data question", stderr)
+		}
+		if len(calls) != 0 {
+			t.Errorf("PurgeData calls = %v, want none after a blank answer", calls)
+		}
+		if !strings.Contains(stdout.String(), "kept configuration, data and logs") {
+			t.Errorf("stdout = %q, want the kept paths", stdout)
+		}
+	})
+
+	t.Run("--purge asks nothing and leaves account data", func(t *testing.T) {
+		var calls []service.Options
+		withUninstallSeams(t, seams(func(opts service.Options) ([]string, error) {
+			calls = append(calls, opts)
+			return []string{"/etc/peers"}, nil
+		}))
+
+		a, _, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 0 }
+		if code := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); code != exitOK {
+			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", code, exitOK, stderr)
+		}
+		assertSystemOnly(t, calls)
+		if stderr.Len() != 0 {
+			t.Errorf("stderr = %q, want no question with --purge", stderr)
+		}
+		for _, path := range []string{"/home/alice/.peers/chat/a/session.json", "/root/.peers/chat/b/session.json"} {
+			if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+				t.Errorf("account data %s changed: %v", path, err)
+			}
+		}
+	})
+
+	t.Run("a terminal --purge without --yes asks nothing", func(t *testing.T) {
+		var calls []service.Options
+		withUninstallSeams(t, seams(func(opts service.Options) ([]string, error) {
+			calls = append(calls, opts)
+			return []string{"/etc/peers"}, nil
+		}))
+
+		a, _, stderr, _ := newDispatchApp("dev")
+		a.deps.euid = func() int { return 0 }
+		withTerminalAnswer(t, a, "n\n")
+		if code := a.run(context.Background(), []string{"uninstall", "--purge"}); code != exitOK {
+			t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %q)", code, exitOK, stderr)
+		}
+		assertSystemOnly(t, calls)
+		if stderr.Len() != 0 {
+			t.Errorf("stderr = %q, want no question with --purge on a terminal", stderr)
+		}
+		for _, path := range []string{"/home/alice/.peers/chat/a/session.json", "/root/.peers/chat/b/session.json"} {
+			if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+				t.Errorf("account data %s changed: %v", path, err)
+			}
+		}
+	})
 }
