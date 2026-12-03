@@ -4,7 +4,15 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/relayaddr"
 )
+
+const orderTestID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func orderRelayAddr(relay string) string {
+	return relayaddr.Format(relay, orderTestID)
+}
 
 func mustCIDR(t *testing.T, s string) *net.IPNet {
 	t.Helper()
@@ -30,14 +38,20 @@ func assertAddresses(t *testing.T, got, want []string) {
 // TestOrderCandidatesWalkthrough checks that the last connected address goes
 // first, then the address on a local network, then the rest.
 func TestOrderCandidatesWalkthrough(t *testing.T) {
-	addrs := []string{"203.0.113.5:17443", "10.0.0.5:17443"}
+	relayOne := orderRelayAddr("r1.example:17444")
+	relayTwo := orderRelayAddr("r2.example:17444")
+	addrs := []string{"203.0.113.5:17443", "10.0.0.5:17443", relayOne, relayTwo}
 	local := []*net.IPNet{mustCIDR(t, "10.0.0.0/24")}
 
 	got := orderCandidates(addrs, "203.0.113.5:17443", local)
-	assertAddresses(t, got, []string{"203.0.113.5:17443", "10.0.0.5:17443"})
+	assertAddresses(t, got, []string{"203.0.113.5:17443", "10.0.0.5:17443", relayOne, relayTwo})
 
 	got = orderCandidates(addrs, "", local)
-	assertAddresses(t, got, []string{"10.0.0.5:17443", "203.0.113.5:17443"})
+	assertAddresses(t, got, []string{"10.0.0.5:17443", "203.0.113.5:17443", relayOne, relayTwo})
+
+	// A last connected relay address goes first among the relay candidates.
+	got = orderCandidates(addrs, relayTwo, local)
+	assertAddresses(t, got, []string{"10.0.0.5:17443", "203.0.113.5:17443", relayTwo, relayOne})
 }
 
 // TestOrderCandidatesLastNotInList checks that the last connected address is
@@ -51,17 +65,34 @@ func TestOrderCandidatesLastNotInList(t *testing.T) {
 
 	got = orderCandidates(addrs, "198.51.100.7:17443", local)
 	assertAddresses(t, got, []string{"198.51.100.7:17443"})
+
+	relayLast := orderRelayAddr("r9.example:17444")
+	got = orderCandidates(addrs, relayLast, local)
+	assertAddresses(t, got, []string{"198.51.100.7:17443", relayLast})
 }
 
 // TestOrderCandidatesNamesAndIPv6 checks that host names and malformed
 // addresses fall in the rest group while a bracketed local IPv6 literal does
 // not.
 func TestOrderCandidatesNamesAndIPv6(t *testing.T) {
-	addrs := []string{"a.example:1", "[fd00::5]:1", "not-a-host-port", "203.0.113.5:1"}
+	relayCand := orderRelayAddr("r1.example:17444")
+	addrs := []string{"a.example:1", "[fd00::5]:1", "not-a-host-port", "203.0.113.5:1", relayCand}
 	local := []*net.IPNet{mustCIDR(t, "fd00::/64")}
 
 	got := orderCandidates(addrs, "", local)
-	assertAddresses(t, got, []string{"[fd00::5]:1", "a.example:1", "not-a-host-port", "203.0.113.5:1"})
+	assertAddresses(t, got, []string{"[fd00::5]:1", "a.example:1", "not-a-host-port", "203.0.113.5:1", relayCand})
+}
+
+// TestOrderCandidatesRelayDedupAndSkip checks that relay candidates are
+// deduplicated by the relay and id Parse gives them, and that one Parse refuses
+// is dropped.
+func TestOrderCandidatesRelayDedupAndSkip(t *testing.T) {
+	canonical := orderRelayAddr("r1.example:17444")
+	upper := "RELAY://r1.example:17444/" + orderTestID
+	invalid := "relay://r1.example:17444/short"
+
+	got := orderCandidates([]string{canonical, upper, invalid}, "", nil)
+	assertAddresses(t, got, []string{canonical})
 }
 
 // TestBackoffDelaySequence checks that the delay doubles from min to max and

@@ -3,9 +3,24 @@ package link
 import (
 	"net"
 	"time"
+
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
+// orderCandidates returns the dial order for one round: every direct candidate
+// before every relay candidate, each group with its last connected address
+// first. A relay candidate that does not parse, or that repeats another one's
+// relay and rendezvous id, is dropped.
 func orderCandidates(addrs []string, last string, local []*net.IPNet) []string {
+	direct, relay := splitCandidates(addrs)
+	out := orderDirectCandidates(direct, last, local)
+	return append(out, orderRelayCandidates(relay, last)...)
+}
+
+// orderDirectCandidates orders direct candidates: the last connected address
+// first when it is direct, even when the list does not hold it, then the
+// addresses on a local network, then the rest.
+func orderDirectCandidates(addrs []string, last string, local []*net.IPNet) []string {
 	seen := make(map[string]struct{}, len(addrs)+1)
 	out := make([]string, 0, len(addrs)+1)
 	add := func(addr string) {
@@ -16,7 +31,7 @@ func orderCandidates(addrs []string, last string, local []*net.IPNet) []string {
 		out = append(out, addr)
 	}
 
-	if last != "" {
+	if last != "" && !isRelayAddress(last) {
 		add(last)
 	}
 
@@ -33,6 +48,50 @@ func orderCandidates(addrs []string, last string, local []*net.IPNet) []string {
 		add(addr)
 	}
 	for _, addr := range rest {
+		add(addr)
+	}
+	return out
+}
+
+func splitCandidates(addrs []string) (direct, relay []string) {
+	for _, addr := range addrs {
+		if isRelayAddress(addr) {
+			relay = append(relay, addr)
+		} else {
+			direct = append(direct, addr)
+		}
+	}
+	return direct, relay
+}
+
+// relayCandidateKey identifies a relay candidate by what Parse gives it: the
+// relay's canonical host:port and the rendezvous id.
+type relayCandidateKey struct {
+	relay string
+	id    string
+}
+
+// orderRelayCandidates orders relay candidates: the last connected address
+// first when it is a relay address, even when the list does not hold it, then
+// the rest in pairing's order.
+func orderRelayCandidates(addrs []string, last string) []string {
+	seen := make(map[relayCandidateKey]struct{}, len(addrs)+1)
+	out := make([]string, 0, len(addrs)+1)
+	add := func(addr string) {
+		relay, id, err := relayaddr.Parse(addr)
+		if err != nil {
+			return
+		}
+		key := relayCandidateKey{relay: relay, id: id}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, addr)
+	}
+
+	add(last)
+	for _, addr := range addrs {
 		add(addr)
 	}
 	return out

@@ -2,10 +2,14 @@ package link
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net"
 	"sync"
 
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 // Start makes the peers on which this side is the dialer begin dialing. It
@@ -189,8 +193,8 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		}
 
 		gen := l.dropGeneration(fp)
-		tc, id, err := l.dialTLS(ctx, addr, func(presented Fingerprint) bool { return presented == fp })
-		if err != nil {
+		tc, id, target, ok := l.dialCandidate(ctx, rec, fp, addr)
+		if !ok {
 			continue
 		}
 
@@ -203,7 +207,7 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		rec.phase = PhaseHandshaking
 		l.mu.Unlock()
 
-		c, err := l.openClientStream(tc, id, addr)
+		c, err := l.openClientStream(tc, id, target)
 		if err != nil {
 			// openClientStream closed the transport; try the next address.
 			continue
@@ -251,6 +255,56 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	}
 	l.mu.Unlock()
 	return roundFailed
+}
+
+// dialCandidate makes one attempt at addr and returns the TLS connection, the
+// peer identity and the gRPC target: the relay's canonical host:port for a
+// relayed attempt, addr for a direct one. A relay attempt records its outcome
+// in LastRelayFailure; a direct attempt or a skipped relay changes nothing.
+func (l *Link) dialCandidate(ctx context.Context, rec *record, fp Fingerprint, addr string) (*tls.Conn, peerIdentity, string, bool) {
+	check := func(presented Fingerprint) bool { return presented == fp }
+
+	if !isRelayAddress(addr) {
+		tc, id, err := l.dialTLS(ctx, addr, check)
+		if err != nil {
+			return nil, peerIdentity{}, "", false
+		}
+		return tc, id, addr, true
+	}
+
+	relay, rendezvous, err := relayaddr.Parse(addr)
+	if err != nil {
+		return nil, peerIdentity{}, "", false
+	}
+	if l.relays == nil || !l.relays.Usable(relay) {
+		return nil, peerIdentity{}, "", false
+	}
+	tc, id, err := l.dialRelayTLS(ctx, relay, rendezvous, check)
+	if err != nil {
+		l.setLastRelayFailure(rec, relayAttemptFailure(relay, err))
+		return nil, peerIdentity{}, "", false
+	}
+	l.setLastRelayFailure(rec, RelayFailure{})
+	return tc, id, relay, true
+}
+
+// relayAttemptFailure maps a failed relay attempt to the outcome recorded in
+// LastRelayFailure.
+func relayAttemptFailure(relay string, err error) RelayFailure {
+	var mismatch *identityMismatchError
+	if errors.As(err, &mismatch) {
+		return RelayFailure{Reason: RelayFailWrongEndpoint, Relay: relay}
+	}
+	var relayErr *relayclient.Error
+	if errors.As(err, &relayErr) {
+		switch relayErr.Reason {
+		case relayclient.UserLimit:
+			return RelayFailure{Reason: RelayFailUserLimit, Relay: relay}
+		case relayclient.CannotJoin:
+			return RelayFailure{Reason: RelayFailCannotJoin, Relay: relay}
+		}
+	}
+	return RelayFailure{}
 }
 
 // It reports false when the loop must exit.
