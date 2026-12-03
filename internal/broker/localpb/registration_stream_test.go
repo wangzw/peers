@@ -19,8 +19,8 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 			number   protoreflect.FieldNumber
 			kind     protoreflect.Kind
 			typeName protoreflect.FullName // message or enum type; empty for scalars
-			oneof    protoreflect.Name    // containing oneof; empty when none
-			optional bool                 // explicit proto3 optional presence
+			oneof    protoreflect.Name     // containing oneof; empty when none
+			optional bool                  // explicit proto3 optional presence
 		}
 		cases := []struct {
 			message protoreflect.FullName
