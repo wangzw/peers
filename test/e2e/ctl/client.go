@@ -277,6 +277,42 @@ func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) 
 	return out, err
 }
 
+// StartChat starts a peers chat process.
+func (c *Client) StartChat(ctx context.Context, req ChatStartRequest) (ChatStartResult, error) {
+	var out ChatStartResult
+	err := c.do(ctx, "/v1/chat/start", req, &out)
+	return out, err
+}
+
+// ChatWriteLine writes one line to a chat process's standard input.
+func (c *Client) ChatWriteLine(ctx context.Context, req ChatWriteRequest) error {
+	return c.do(ctx, "/v1/chat/write", req, nil)
+}
+
+// ChatLines returns every standard-output line a chat process has written.
+func (c *Client) ChatLines(ctx context.Context, req ChatIDRequest) (ChatLinesResult, error) {
+	var out ChatLinesResult
+	err := c.do(ctx, "/v1/chat/lines", req, &out)
+	return out, err
+}
+
+// ChatCloseInput closes a chat process's standard input.
+func (c *Client) ChatCloseInput(ctx context.Context, req ChatIDRequest) error {
+	return c.do(ctx, "/v1/chat/close_input", req, nil)
+}
+
+// ChatSignal sends a signal to a chat process.
+func (c *Client) ChatSignal(ctx context.Context, req ChatSignalRequest) error {
+	return c.do(ctx, "/v1/chat/signal", req, nil)
+}
+
+// ChatWait waits for a chat process to exit.
+func (c *Client) ChatWait(ctx context.Context, req ChatWaitRequest) (ChatWaitResult, error) {
+	var out ChatWaitResult
+	err := c.do(ctx, "/v1/chat/wait", req, &out)
+	return out, err
+}
+
 // Shutdown asks the node agent to stop.
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, "/v1/shutdown", struct{}{}, nil)

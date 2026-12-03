@@ -311,6 +311,21 @@ func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {
 	return s, nil
 }
 
+func (l *localNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
+	tb.Helper()
+	proc, err := node.StartChat(l.env, node.ChatCommand{Path: l.bin, Args: []string{"chat"}}, node.ChatSpec{
+		Args:     spec.Args,
+		Workdir:  spec.Workdir,
+		Terminal: spec.Terminal,
+		Env:      spec.Env,
+	})
+	if err != nil {
+		tb.Fatalf("harness: node %s: starting chat: %v", l.name, err)
+		return nil
+	}
+	return &Chat{name: "peers chat", impl: &localChat{proc: proc}, pid: proc.PID()}
+}
+
 type deferredTB struct {
 	testing.TB
 

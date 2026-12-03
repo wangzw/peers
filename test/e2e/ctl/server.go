@@ -469,6 +469,81 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return ExecResult{ExitCode: result.ExitCode, Stdout: result.Stdout, Stderr: result.Stderr}, nil
 
+	case "/v1/chat/start":
+		req, err := decode[ChatStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		info, err := h.agent.StartChat(node.AgentChatSpec{
+			Args:     req.Args,
+			Workdir:  req.Workdir,
+			Terminal: req.Terminal,
+			Env:      req.Env,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return ChatStartResult{ID: info.ID, PID: info.PID}, nil
+
+	case "/v1/chat/write":
+		req, err := decode[ChatWriteRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.ChatWriteLine(req.ID, req.Line); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/chat/lines":
+		req, err := decode[ChatIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		lines, err := h.agent.ChatLines(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		if lines == nil {
+			lines = []string{}
+		}
+		return ChatLinesResult{Lines: lines}, nil
+
+	case "/v1/chat/close_input":
+		req, err := decode[ChatIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.ChatCloseInput(req.ID); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/chat/signal":
+		req, err := decode[ChatSignalRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		signal, err := parseSignal(req.Signal)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.ChatSignal(req.ID, signal); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/chat/wait":
+		req, err := decode[ChatWaitRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		exitCode, stderr, err := h.agent.ChatWait(req.ID, time.Duration(req.BoundMS)*time.Millisecond)
+		if err != nil {
+			return nil, err
+		}
+		return ChatWaitResult{ExitCode: exitCode, Stderr: stderr}, nil
+
 	case "/v1/shutdown":
 		if _, err := decode[struct{}](body); err != nil {
 			return nil, err

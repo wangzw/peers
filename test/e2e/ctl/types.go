@@ -514,3 +514,68 @@ type ExecResult struct {
 	// Stderr is the command's standard error.
 	Stderr string `json:"stderr"`
 }
+
+// ChatStartRequest starts one peers chat process.
+type ChatStartRequest struct {
+	// Args follow "peers chat" on the command line.
+	Args []string `json:"args,omitempty"`
+	// Workdir is the working directory; empty uses the account home.
+	Workdir string `json:"workdir,omitempty"`
+	// Terminal puts standard input and output on a pseudo-terminal.
+	Terminal bool `json:"terminal,omitempty"`
+	// Env adds to or overrides the agent's environment.
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// ChatStartResult names a started chat process.
+type ChatStartResult struct {
+	// ID is the identifier later chat requests name.
+	ID string `json:"id"`
+	// PID is the process identifier.
+	PID int `json:"pid"`
+}
+
+// ChatWriteRequest writes one line to a chat process's standard input.
+type ChatWriteRequest struct {
+	// ID names the chat process.
+	ID string `json:"id"`
+	// Line is the line without its terminating newline.
+	Line string `json:"line"`
+}
+
+// ChatIDRequest names a chat process.
+type ChatIDRequest struct {
+	// ID names the chat process.
+	ID string `json:"id"`
+}
+
+// ChatLinesResult carries every standard-output line a chat process has
+// written so far.
+type ChatLinesResult struct {
+	// Lines are the lines in the order the process wrote them.
+	Lines []string `json:"lines"`
+}
+
+// ChatSignalRequest sends a signal to a chat process.
+type ChatSignalRequest struct {
+	// ID names the chat process.
+	ID string `json:"id"`
+	// Signal is the signal name or number.
+	Signal string `json:"signal"`
+}
+
+// ChatWaitRequest waits for a chat process to exit.
+type ChatWaitRequest struct {
+	// ID names the chat process.
+	ID string `json:"id"`
+	// BoundMS bounds the wait; zero uses the agent's default.
+	BoundMS int64 `json:"bound_ms,omitempty"`
+}
+
+// ChatWaitResult reports how a chat process exited.
+type ChatWaitResult struct {
+	// ExitCode is the process's exit status; -1 when a signal ended it.
+	ExitCode int `json:"exit_code"`
+	// Stderr is the process's standard error.
+	Stderr string `json:"stderr"`
+}

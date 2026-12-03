@@ -357,6 +357,7 @@ type backend interface {
 	brokerLog(t testing.TB) []byte
 	startSession(t testing.TB, spec SessionSpec) *Session
 	tryStartSession(spec SessionSpec) (*Session, error)
+	startChat(t testing.TB, spec ChatSpec) *Chat
 	exec(t testing.TB, argv []string, env map[string]string) ExecResult
 	execWithin(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult
 	oracle() *OracleClient

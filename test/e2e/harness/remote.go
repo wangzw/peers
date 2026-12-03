@@ -157,6 +157,23 @@ func (r *remoteNode) newSession(spec SessionSpec, info ctl.SessionInfo, tb testi
 	return s
 }
 
+func (r *remoteNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), sessionStartBound)
+	defer cancel()
+	res, err := r.client.StartChat(ctx, ctl.ChatStartRequest{
+		Args:     spec.Args,
+		Workdir:  spec.Workdir,
+		Terminal: spec.Terminal,
+		Env:      spec.Env,
+	})
+	if err != nil {
+		tb.Fatalf("harness: node %s: starting chat: %v", r.name, err)
+		return nil
+	}
+	return &Chat{name: "peers chat", impl: &remoteChat{id: res.ID, client: r.client}, pid: res.PID}
+}
+
 func (r *remoteNode) exec(tb testing.TB, argv []string, env map[string]string) ExecResult {
 	tb.Helper()
 	return r.execWithin(tb, argv, env, 0)
