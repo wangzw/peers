@@ -583,6 +583,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 			if retrier != nil {
 				retrier.stop()
 			}
+			// Close the relay client before link: it hands accepted connections
+			// to link.
+			notifyBeforeLinkClose(started)
 			// Cancel requests before link Close waits for its handlers, so a blocked
 			// inbox write does not hold shutdown open.
 			if liveDeps.Delivery != nil {
@@ -888,6 +891,14 @@ func notifyListenBound(components []Component, address string) {
 	for _, c := range components {
 		if r, ok := c.(listenBoundReporter); ok {
 			r.listenBound(address)
+		}
+	}
+}
+
+func notifyBeforeLinkClose(components []Component) {
+	for _, c := range components {
+		if h, ok := c.(beforeLinkCloseComponent); ok {
+			h.beforeLinkClose()
 		}
 	}
 }
