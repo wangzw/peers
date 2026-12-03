@@ -244,6 +244,24 @@ func computeAdvertised(listen listenAddr, adv advertiseSpec, extra []AdvertisedA
 	return dedupeAdvertised(out), nil
 }
 
+// relayItems returns one relay item per entry set to register, in entry order,
+// each carrying the rendezvous id of that relay and fp; an entry whose id
+// cannot be derived is skipped.
+func relayItems(entries []RelayEntry, fp [32]byte) []AdvertisedAddr {
+	var out []AdvertisedAddr
+	for _, e := range entries {
+		if !e.Register {
+			continue
+		}
+		id, err := relayaddr.ID(e.Address, fp)
+		if err != nil {
+			continue
+		}
+		out = append(out, AdvertisedAddr{Kind: AdvertisedKindRelay, Addr: relayaddr.Format(e.Address, id)})
+	}
+	return out
+}
+
 func needsRoutes(listen listenAddr, adv advertiseSpec) bool {
 	if !listen.set || !listen.all {
 		return false
