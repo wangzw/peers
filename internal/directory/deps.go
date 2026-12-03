@@ -75,6 +75,8 @@ type Settings interface {
 	MaxRecordsPerLink() int
 	// MaxTopicsPerPublisher returns directory.max_topics_per_publisher.
 	MaxTopicsPerPublisher() int
+	// Audit writes one audit event.
+	Audit(e config.Event)
 }
 
 // Deps are the collaborators Open needs.

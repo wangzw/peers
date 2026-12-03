@@ -207,6 +207,41 @@ func TestREQBrokerConfig007_AllEventKinds(t *testing.T) {
 	}
 }
 
+// TestAuditRefusalEventKindsRoundTrip checks that the refusal event kinds
+// written through Audit with an empty merge key reach ReadAudit with their kind
+// and stay unmerged.
+func TestAuditRefusalEventKindsRoundTrip(t *testing.T) {
+	c, _ := newValueCore(t, "", "")
+	installCoreForTest(t, c)
+
+	kinds := []EventKind{EventAddressListRefused, EventCardInvalid}
+	for _, kind := range kinds {
+		Audit(Event{
+			Event: kind,
+			Peer:  &PeerRef{Fingerprint: testFingerprint(0x90)},
+		})
+	}
+
+	events, err := ReadAudit(time.Time{})
+	if err != nil {
+		t.Fatalf("ReadAudit: %v", err)
+	}
+	seen := make(map[EventKind]bool, len(events))
+	for _, event := range events {
+		seen[event.Event] = true
+		if event.Event == EventAddressListRefused || event.Event == EventCardInvalid {
+			if event.Count != 0 {
+				t.Errorf("%q record count = %d, want 0 for an unmerged record", event.Event, event.Count)
+			}
+		}
+	}
+	for _, kind := range kinds {
+		if !seen[kind] {
+			t.Errorf("ReadAudit returned no %q record: %+v", kind, events)
+		}
+	}
+}
+
 // TestREQBrokerConfig007_ActorAccountPeer checks that the actor, account and
 // peer fields round-trip, with an empty alias for a rejected connection.
 func TestREQBrokerConfig007_ActorAccountPeer(t *testing.T) {

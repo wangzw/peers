@@ -9,7 +9,9 @@ import (
 	"strings"
 )
 
-const maxAdvertisedAddresses = 8
+// MaxDirectAdvertised is the cap on the direct items of any advertised address
+// list.
+const MaxDirectAdvertised = 8
 
 type advertiseKind uint8
 
@@ -230,11 +232,11 @@ func computeAdvertised(listen listenAddr, adv advertiseSpec, extra []AdvertisedA
 			configured++
 		}
 	}
-	if configured > maxAdvertisedAddresses {
-		return nil, fmt.Errorf("%w: broker.advertise_extra: %d configured addresses; at most %d are allowed", ErrTooManyAddresses, configured, maxAdvertisedAddresses)
+	if configured > MaxDirectAdvertised {
+		return nil, fmt.Errorf("%w: broker.advertise_extra: %d configured addresses; at most %d are allowed", ErrTooManyAddresses, configured, MaxDirectAdvertised)
 	}
 
-	out := make([]AdvertisedAddr, 0, maxAdvertisedAddresses)
+	out := make([]AdvertisedAddr, 0, MaxDirectAdvertised)
 	switch {
 	case adv.Kind == advertiseKindHostPort:
 		out = append(out, AdvertisedAddr{Kind: AdvertisedKindDirect, Addr: joinHostPort(adv.Host, adv.Port)})
@@ -247,7 +249,7 @@ func computeAdvertised(listen listenAddr, adv advertiseSpec, extra []AdvertisedA
 		if adv.Kind == advertiseKindPort {
 			port = adv.Port
 		}
-		keep := maxAdvertisedAddresses - len(extra)
+		keep := MaxDirectAdvertised - len(extra)
 		if keep < 0 {
 			keep = 0
 		}

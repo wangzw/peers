@@ -710,6 +710,7 @@ type fakeSettings struct {
 	maxRecords int
 	maxPerLink int
 	maxTopics  int
+	events     []config.Event
 }
 
 var _ Settings = (*fakeSettings)(nil)
@@ -774,6 +775,19 @@ func (s *fakeSettings) MaxTopicsPerPublisher() int {
 		return 16
 	}
 	return s.maxTopics
+}
+
+func (s *fakeSettings) Audit(e config.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, e)
+}
+
+// Audited returns the events Audit has recorded.
+func (s *fakeSettings) Audited() []config.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]config.Event(nil), s.events...)
 }
 
 func (s *fakeSettings) SetPublic(v bool) {

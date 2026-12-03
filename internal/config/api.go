@@ -115,6 +115,8 @@ const (
 	EventConfigRejected     EventKind = "config_rejected"
 	EventUpdateApplied      EventKind = "update_applied"
 	EventUpdateFailed       EventKind = "update_failed"
+	EventAddressListRefused EventKind = "address_list_refused"
+	EventCardInvalid        EventKind = "card_invalid"
 )
 
 var allEventKinds = map[EventKind]bool{
@@ -132,6 +134,8 @@ var allEventKinds = map[EventKind]bool{
 	EventConfigRejected:     true,
 	EventUpdateApplied:      true,
 	EventUpdateFailed:       true,
+	EventAddressListRefused: true,
+	EventCardInvalid:        true,
 }
 
 // Event is one audit record.

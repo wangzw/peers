@@ -37,6 +37,20 @@ func TestConfigSettingsDefaultsWhenNotLoaded(t *testing.T) {
 	}
 }
 
+// TestConfigSettingsAuditForwards checks that Audit passes the event through to
+// the configured audit function.
+func TestConfigSettingsAuditForwards(t *testing.T) {
+	var got config.Event
+	s := configSettings{audit: func(e config.Event) { got = e }}
+	want := config.Event{Event: config.EventAddressListRefused, Detail: "advertised address list exceeds 8 direct or 4 relay items"}
+
+	s.Audit(want)
+
+	if got.Event != want.Event || got.Detail != want.Detail {
+		t.Errorf("Audit() forwarded %+v, want %+v", got, want)
+	}
+}
+
 // TestConfigSettingsReadsLiveValues checks that each call reads the current value through the seam.
 func TestConfigSettingsReadsLiveValues(t *testing.T) {
 	values := map[string]config.Value{

@@ -11,6 +11,7 @@ type configSettings struct {
 	get        func(string) (config.Value, error)
 	advertised func() []config.AdvertisedAddr
 	paths      func() config.PathSet
+	audit      func(config.Event)
 }
 
 var _ Settings = configSettings{}
@@ -92,4 +93,12 @@ func (s configSettings) MaxTopicsPerPublisher() int {
 		return 16
 	}
 	return int(v.Int)
+}
+
+func (s configSettings) Audit(e config.Event) {
+	if s.audit != nil {
+		s.audit(e)
+		return
+	}
+	config.Audit(e)
 }

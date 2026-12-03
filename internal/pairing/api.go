@@ -76,6 +76,9 @@ type Peer struct {
 	PairedAt      time.Time   // when this side's handshake succeeded
 	Candidates    []Candidate // dialer peers only
 	LastConnected string      // dialer peers only
+	// AddressListRefused reports that the latest advertised address list the
+	// peer sent was refused whole. It is kept in memory only.
+	AddressListRefused bool
 }
 
 // Sentinel errors. Callers match them with errors.Is.
