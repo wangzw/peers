@@ -11,7 +11,6 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 const rpcTestMsgID = "8d7c6b5a-4f3e-4d2c-9b1a-0f9e8d7c6b5a"
@@ -49,11 +48,10 @@ func TestSendRPCErrorDetails(t *testing.T) {
 		d.Delivery = newRPCDelivery(newFakeAgents(), emptyDeliveryTopics(), emptyDeliveryPeerTable(),
 			newFakeSettings(defaultSendSettings(), "hostA"))
 	})
-	caller := fakesession.New(t, fakesession.Options{Name: "api-worker"})
-	id := registerListAgent(t, tb, caller)
+	caller := registerAgentAs(t, tb, nil, "api-worker")
 
 	_, err := tb.client.Send(context.Background(), &localpb.SendRequest{
-		AgentId:   string(id),
+		AgentId:   string(caller.id),
 		ToAddress: "nobody@unknown",
 		Message:   "hello",
 	})
@@ -81,18 +79,17 @@ func TestSendRPCUnregistered(t *testing.T) {
 // TestSendRPCWithoutDelivery checks that a Broker without delivery assembled reports internal instead of panicking.
 func TestSendRPCWithoutDelivery(t *testing.T) {
 	tb := newTestBroker(t)
-	caller := fakesession.New(t, fakesession.Options{Name: "api-worker"})
-	id := registerListAgent(t, tb, caller)
+	caller := registerAgentAs(t, tb, nil, "api-worker")
 
 	_, err := tb.client.Send(context.Background(), &localpb.SendRequest{
-		AgentId:   string(id),
+		AgentId:   string(caller.id),
 		ToAddress: "someone@hostA",
 		Message:   "hello",
 	})
 	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 }
 
-// TestSendRPCLocalEndToEnd checks that the Send RPC reaches the target session through the real agent table and topic adapters.
+// TestSendRPCLocalEndToEnd checks that the Send RPC reaches the target registration through the real agent table and topic adapters.
 func TestSendRPCLocalEndToEnd(t *testing.T) {
 	var adapter *agentTableAdapter
 	tb := newTestBroker(t, func(d *Deps) {
@@ -102,21 +99,13 @@ func TestSendRPCLocalEndToEnd(t *testing.T) {
 	})
 	adapter.setBroker(tb.b)
 
-	callerFake := fakesession.New(t, fakesession.Options{Name: "api-worker"})
-	targetFake := fakesession.New(t, fakesession.Options{Name: "frontend"})
-	caller := registerListAgent(t, tb, callerFake)
-	target := registerListAgent(t, tb, targetFake)
-	joinListTopics(t, tb, caller, "t1")
-	joinListTopics(t, tb, target, "t1")
-
-	targetView, ok := tb.b.lookupAgent(target)
-	if !ok {
-		t.Fatal("target agent disappeared from the table")
-	}
+	caller := registerAgentAs(t, tb, nil, "api-worker")
+	target := registerAgentAs(t, tb, nil, "frontend")
+	joinSameTopic(t, tb, string(caller.id), string(target.id))
 
 	resp, err := tb.client.Send(context.Background(), &localpb.SendRequest{
-		AgentId:   string(caller),
-		ToAddress: targetView.Address,
+		AgentId:   string(caller.id),
+		ToAddress: target.address,
 		Message:   "hello from the rpc",
 	})
 	if err != nil {
@@ -126,18 +115,15 @@ func TestSendRPCLocalEndToEnd(t *testing.T) {
 		t.Fatal("Send returned a nil response")
 	}
 
-	frame, ok := targetFake.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatal("target session received no frame")
+	delivery := target.waitDelivery(eventTimeout)
+	if delivery.GetMessageId() != rpcTestMsgID {
+		t.Fatalf("delivery message_id = %q, want %q", delivery.GetMessageId(), rpcTestMsgID)
 	}
-	if frame.MsgID != rpcTestMsgID {
-		t.Fatalf("frame msg_id = %q, want %q", frame.MsgID, rpcTestMsgID)
+	if delivery.GetSender() != "api-worker@hostA" {
+		t.Fatalf("delivery sender = %q, want %q", delivery.GetSender(), "api-worker@hostA")
 	}
-	if frame.FromName != "api-worker@hostA" {
-		t.Fatalf("frame from-name = %q, want %q", frame.FromName, "api-worker@hostA")
-	}
-	if !bytes.Contains([]byte(frame.Content), []byte("hello from the rpc")) {
-		t.Fatalf("frame content %q does not carry the message", frame.Content)
+	if !bytes.Contains([]byte(delivery.GetText()), []byte("hello from the rpc")) {
+		t.Fatalf("delivery text %q does not carry the message", delivery.GetText())
 	}
 }
 
@@ -154,8 +140,7 @@ func TestSendRPCRemotePeerError(t *testing.T) {
 			newFakeSettings(defaultSendSettings(), "hostA"))
 		deps.Delivery = d
 	})
-	caller := fakesession.New(t, fakesession.Options{Name: "api-worker"})
-	id := registerListAgent(t, tb, caller)
+	caller := registerAgentAs(t, tb, nil, "api-worker")
 
 	d.toPeer = func(context.Context, peerSend) error {
 		return &Error{
@@ -166,7 +151,7 @@ func TestSendRPCRemotePeerError(t *testing.T) {
 	}
 
 	_, err := tb.client.Send(context.Background(), &localpb.SendRequest{
-		AgentId:   string(id),
+		AgentId:   string(caller.id),
 		ToAddress: "frontend@hostB",
 		Message:   "hello",
 	})

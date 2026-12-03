@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,8 +14,6 @@ import (
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
-	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 type loopbackFixture struct {
@@ -24,7 +23,7 @@ type loopbackFixture struct {
 	receiver *delivery
 	caller   agentView
 	target   agentView
-	session  *fakesession.Fake
+	hand     *scriptedHandoff
 }
 
 func loopbackSettings(alias string) *fakeSettings {
@@ -50,9 +49,9 @@ func newLoopbackFixture(t *testing.T) *loopbackFixture {
 	senderID, receiverID := fakenetPeer(1), fakenetPeer(2)
 	link := newLoopbackLink(t, senderID)
 
-	caller := testAgent("api-worker", socktest.Path(t, "api-worker.sock"))
-	session := fakesession.New(t, fakesession.Options{Name: "frontend", Mode: fakesession.CloseAfterRead})
-	target := liveTestAgent(t, session, "frontend")
+	caller := handTestAgent("api-worker", "caller-1", uint32(os.Geteuid()), nil)
+	hand := newScriptedHandoff(handWritten)
+	target := handTestAgent("frontend", "target-1", uint32(os.Geteuid()), hand)
 
 	senderTopics := &deliveryTopics{
 		local: map[string][]string{caller.ID: {"t1"}},
@@ -74,6 +73,8 @@ func newLoopbackFixture(t *testing.T) *loopbackFixture {
 		Log:      quietLogger(),
 	})
 
+	receiverAgents := newFakeAgents(target)
+	receiverAgents.rereadErr = map[string]error{target.ID: nil}
 	receiverTopics := &deliveryTopics{
 		local: map[string][]string{target.ID: {"t1"}},
 		remote: map[peerID][]deliveryRemoteEntry{
@@ -86,7 +87,7 @@ func newLoopbackFixture(t *testing.T) *loopbackFixture {
 		effective: map[peerID]string{senderID: "hostA"},
 	}
 	receiver := newDelivery(deliveryDeps{
-		Agents:   newFakeAgents(target),
+		Agents:   receiverAgents,
 		Topics:   receiverTopics,
 		Peers:    receiverPeers,
 		Link:     link,
@@ -102,7 +103,7 @@ func newLoopbackFixture(t *testing.T) *loopbackFixture {
 		receiver: receiver,
 		caller:   caller,
 		target:   target,
-		session:  session,
+		hand:     hand,
 	}
 }
 
@@ -118,8 +119,8 @@ func (f *loopbackFixture) setSendSettings(settings sendSettings) {
 	f.receiver.deps.Settings.(*fakeSettings).SetSettings(settings)
 }
 
-// TestLoopbackDeliver checks that a message reaches the simulated session across
-// a real gRPC stream with the sender's address as the from-name.
+// TestLoopbackDeliver checks that a message reaches the simulated adapter across
+// a real gRPC stream with the sender's address as the signature.
 func TestLoopbackDeliver(t *testing.T) {
 	f := newLoopbackFixture(t)
 
@@ -127,18 +128,18 @@ func TestLoopbackDeliver(t *testing.T) {
 		t.Fatalf("Send = %v, want nil", err)
 	}
 
-	// The frame must already be recorded when Send returns: the reply is sent
-	// only after inbox.Deliver returns.
-	frames := f.session.Frames()
-	if len(frames) != 1 {
-		t.Fatalf("session recorded %d frames, want 1", len(frames))
+	// The hand-off must already be recorded when Send returns: the reply is sent
+	// only after the hand-off returns.
+	calls := f.hand.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if frames[0].FromName != "api-worker@hostA" {
-		t.Fatalf("FromName = %q, want %q: the signature is the sender's address on the receiver",
-			frames[0].FromName, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA" {
+		t.Fatalf("signature = %q, want %q: the sender's address on the receiver",
+			calls[0].Sig, "api-worker@hostA")
 	}
-	if !strings.Contains(frames[0].Content, "hello over gRPC") {
-		t.Fatalf("content = %q, want it to contain the message", frames[0].Content)
+	if !strings.Contains(calls[0].Text, "hello over gRPC") {
+		t.Fatalf("text = %q, want it to contain the message", calls[0].Text)
 	}
 }
 
@@ -156,18 +157,18 @@ func TestLoopbackMaxSizeMessage(t *testing.T) {
 		t.Fatalf("Send at the limit = %v, want nil", err)
 	}
 
-	frames := f.session.Frames()
-	if len(frames) != 1 {
-		t.Fatalf("session recorded %d frames, want 1", len(frames))
+	calls := f.hand.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if !strings.Contains(frames[0].Content, text) {
-		t.Fatalf("content of %d bytes does not contain the full %d-byte message",
-			len(frames[0].Content), len(text))
+	if !strings.Contains(calls[0].Text, text) {
+		t.Fatalf("text of %d bytes does not contain the full %d-byte message",
+			len(calls[0].Text), len(text))
 	}
 }
 
 // TestLoopbackResendAfterStreamClose checks that a request whose reply is lost is
-// resent under the same message id and the receiver writes one frame.
+// resent under the same message id and the receiver takes one hand-off.
 func TestLoopbackResendAfterStreamClose(t *testing.T) {
 	f := newLoopbackFixture(t)
 
@@ -210,11 +211,11 @@ func TestLoopbackResendAfterStreamClose(t *testing.T) {
 		t.Fatalf("message ids after the resend = %q and %q, want the same id", gotIDs[0], gotIDs[1])
 	}
 
-	frames := f.session.Frames()
-	if len(frames) != 1 {
-		t.Fatalf("session recorded %d frames, want 1: the resend must hit the dedupe table", len(frames))
+	handCalls := f.hand.Calls()
+	if len(handCalls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1: the resend must hit the dedupe table", len(handCalls))
 	}
-	if frames[0].MsgID != gotIDs[0] {
-		t.Fatalf("frame msg_id = %q, want the request id %q", frames[0].MsgID, gotIDs[0])
+	if handCalls[0].MsgID != gotIDs[0] {
+		t.Fatalf("hand-off msg_id = %q, want the request id %q", handCalls[0].MsgID, gotIDs[0])
 	}
 }

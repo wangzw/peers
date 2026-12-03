@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -12,11 +14,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 type scenarioMember struct {
@@ -127,15 +127,35 @@ func copyScenarioEntries(entries []scenarioMember) []deliveryRemoteEntry {
 	return out
 }
 
-func (b *scenarioBroker) addAgent(name string, topics ...string) (agentView, *fakesession.Fake) {
-	return b.addAgentNamed(name, "", topics...)
+func (b *scenarioBroker) addHandAgent(name string, topics ...string) (agentView, *scriptedHandoff) {
+	return b.addHandAgentNamed(name, "", topics...)
 }
 
-func (b *scenarioBroker) addAgentNamed(name, prevName string, topics ...string) (agentView, *fakesession.Fake) {
+func (b *scenarioBroker) addHandAgentNamed(name, prevName string, topics ...string) (agentView, *scriptedHandoff) {
+	return b.addHandAgentWithNamed(name, prevName, newScriptedHandoff(handWritten), topics...)
+}
+
+// addHandAgentAnswering adds an adapter hand agent whose hand-off returns result
+// for every delivery.
+func (b *scenarioBroker) addHandAgentAnswering(name string, result handResult, topics ...string) (agentView, *scriptedHandoff) {
+	return b.addHandAgentWithNamed(name, "", newScriptedHandoff(result), topics...)
+}
+
+func (b *scenarioBroker) addHandAgentWithNamed(name, prevName string, hand *scriptedHandoff, topics ...string) (agentView, *scriptedHandoff) {
 	b.t.Helper()
 
-	fake := fakesession.New(b.t, fakesession.Options{Name: name})
-	view := liveTestAgent(b.t, fake, name)
+	view := handTestAgent(name, fmt.Sprintf("scenario-%d", testAdapterSeq.Add(1)), uint32(os.Geteuid()), hand)
+	b.agents.mu.Lock()
+	if b.agents.rereadErr == nil {
+		b.agents.rereadErr = make(map[string]error)
+	}
+	b.agents.rereadErr[view.ID] = nil
+	b.agents.mu.Unlock()
+	view = b.addScenarioMember(view, prevName, topics...)
+	return view, hand
+}
+
+func (b *scenarioBroker) addScenarioMember(view agentView, prevName string, topics ...string) agentView {
 	view.PrevName = prevName
 	// A name that may render truncated gets the full ref so a copied address is
 	// accepted; the fixture stands in for that decision.
@@ -165,7 +185,7 @@ func (b *scenarioBroker) addAgentNamed(name, prevName string, topics ...string) 
 		})
 	}
 	n.mu.Unlock()
-	return view, fake
+	return view
 }
 
 func (b *scenarioBroker) setEffectiveAlias(p peerID, alias string) {
@@ -176,20 +196,17 @@ func (b *scenarioBroker) send(caller agentView, to, text string) error {
 	return b.d.Send(context.Background(), caller, to, text)
 }
 
-// delayedInbox waits before delegating to the real writer, standing in for a
-// receiver slower than a short fixture budget.
-type delayedInbox struct {
+type delayedHandoff struct {
 	delay time.Duration
-	inner inboxWriter
+	inner handoff
 }
 
-func (d delayedInbox) Deliver(ctx context.Context, s inbox.Session, sig, text, msgID string, timeout time.Duration) error {
+func (d delayedHandoff) Hand(ctx context.Context, sig, text, msgID string, duration time.Duration) handResult {
 	time.Sleep(d.delay)
-	return d.inner.Deliver(ctx, s, sig, text, msgID, timeout)
+	return d.inner.Hand(ctx, sig, text, msgID, duration)
 }
 
-// delayInbox makes id's inbox write wait before reaching the real writer.
-func (b *scenarioBroker) delayInbox(id string, delay time.Duration) {
+func (b *scenarioBroker) delayHand(id string, delay time.Duration) {
 	b.t.Helper()
 	b.agents.mu.Lock()
 	defer b.agents.mu.Unlock()
@@ -197,7 +214,7 @@ func (b *scenarioBroker) delayInbox(id string, delay time.Duration) {
 	if !ok {
 		b.t.Fatalf("%s is not in the agent table", id)
 	}
-	v.Inbox = delayedInbox{delay: delay, inner: v.Inbox}
+	v.Hand = delayedHandoff{delay: delay, inner: v.Hand}
 	b.agents.byID[id] = v
 }
 
@@ -248,21 +265,21 @@ func TestScenarioCrossHostSignature(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	_, frontend := b.addAgent("frontend", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	_, frontend := b.addHandAgent("frontend", "t1")
 
 	if err := a.send(sender, "frontend@hostB", "hello"); err != nil {
 		t.Fatalf("Send = %v, want nil", err)
 	}
-	frame, ok := frontend.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no frame within %s", eventTimeout)
+	calls := frontend.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if frame.FromName != "api-worker@hostA" {
-		t.Fatalf("FromName = %q, want %q", frame.FromName, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
 	}
-	if !strings.Contains(frame.Content, "hello") {
-		t.Fatalf("Content = %q, want it to carry the body", frame.Content)
+	if !strings.Contains(calls[0].Text, "hello") {
+		t.Fatalf("text = %q, want it to carry the body", calls[0].Text)
 	}
 
 	// The receiver's alias for the sender's Broker is what decides the address.
@@ -270,12 +287,12 @@ func TestScenarioCrossHostSignature(t *testing.T) {
 	if err := a.send(sender, "frontend@hostB", "again"); err != nil {
 		t.Fatalf("second Send = %v, want nil", err)
 	}
-	frame, ok = frontend.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no second frame within %s", eventTimeout)
+	calls = frontend.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("target took %d hand-offs, want 2", len(calls))
 	}
-	if frame.FromName != "api-worker@lab-a" {
-		t.Fatalf("FromName = %q, want %q after the receiver changed its alias", frame.FromName, "api-worker@lab-a")
+	if calls[1].Sig != "api-worker@lab-a" {
+		t.Fatalf("signature = %q, want %q after the receiver changed its alias", calls[1].Sig, "api-worker@lab-a")
 	}
 }
 
@@ -287,32 +304,32 @@ func TestScenarioReplyBySignature(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, senderSession := a.addAgent("api-worker", "t1")
-	replier, replierSession := b.addAgent("frontend", "t1")
+	sender, senderHand := a.addHandAgent("api-worker", "t1")
+	replier, replierHand := b.addHandAgent("frontend", "t1")
 
 	if err := a.send(sender, "frontend@hostB", "hello"); err != nil {
 		t.Fatalf("Send = %v, want nil", err)
 	}
-	frame, ok := replierSession.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no frame within %s", eventTimeout)
+	calls := replierHand.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if frame.FromName != "api-worker@hostA" {
-		t.Fatalf("FromName = %q, want %q", frame.FromName, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
 	}
 
-	if err := b.send(replier, frame.FromName, "reply"); err != nil {
+	if err := b.send(replier, calls[0].Sig, "reply"); err != nil {
 		t.Fatalf("reply Send = %v, want nil", err)
 	}
-	back, ok := senderSession.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no reply within %s", eventTimeout)
+	back := senderHand.Calls()
+	if len(back) != 1 {
+		t.Fatalf("the sender took %d hand-offs, want 1", len(back))
 	}
-	if back.FromName != "frontend@hostB" {
-		t.Fatalf("reply FromName = %q, want %q", back.FromName, "frontend@hostB")
+	if back[0].Sig != "frontend@hostB" {
+		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB")
 	}
-	if !strings.Contains(back.Content, "reply") {
-		t.Fatalf("reply Content = %q, want it to carry the body", back.Content)
+	if !strings.Contains(back[0].Text, "reply") {
+		t.Fatalf("reply text = %q, want it to carry the body", back[0].Text)
 	}
 }
 
@@ -324,33 +341,33 @@ func TestScenarioCleanedNameReply(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	cleaned, cleanedSession := a.addAgent("a<b", "t1")
-	_, plainSession := a.addAgent("ab", "t1")
-	replier, replierSession := b.addAgent("frontend", "t1")
+	cleaned, cleanedHand := a.addHandAgent("a<b", "t1")
+	_, plainHand := a.addHandAgent("ab", "t1")
+	replier, replierHand := b.addHandAgent("frontend", "t1")
 
 	if err := a.send(cleaned, "frontend@hostB", "hello"); err != nil {
 		t.Fatalf("Send = %v, want nil", err)
 	}
-	frame, ok := replierSession.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no frame within %s", eventTimeout)
+	calls := replierHand.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if !strings.HasPrefix(frame.FromName, "ab [") || !strings.HasSuffix(frame.FromName, "]@hostA") {
-		t.Fatalf("FromName = %q, want a cleaned name with a ref and the receiver's alias", frame.FromName)
+	if !strings.HasPrefix(calls[0].Sig, "ab [") || !strings.HasSuffix(calls[0].Sig, "]@hostA") {
+		t.Fatalf("signature = %q, want a cleaned name with a ref and the receiver's alias", calls[0].Sig)
 	}
 
-	if err := b.send(replier, frame.FromName, "reply"); err != nil {
+	if err := b.send(replier, calls[0].Sig, "reply"); err != nil {
 		t.Fatalf("reply Send = %v, want nil", err)
 	}
-	back, ok := cleanedSession.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("the cleaned-name Agent received no reply within %s", eventTimeout)
+	back := cleanedHand.Calls()
+	if len(back) != 1 {
+		t.Fatalf("the cleaned-name Agent took %d hand-offs, want 1", len(back))
 	}
-	if back.FromName != "frontend@hostB" {
-		t.Fatalf("reply FromName = %q, want %q", back.FromName, "frontend@hostB")
+	if back[0].Sig != "frontend@hostB" {
+		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB")
 	}
-	if frames := plainSession.Frames(); len(frames) != 0 {
-		t.Fatalf("the lookalike received %d frames, want 0", len(frames))
+	if calls := plainHand.Calls(); len(calls) != 0 {
+		t.Fatalf("the lookalike took %d hand-offs, want 0", len(calls))
 	}
 }
 
@@ -364,36 +381,36 @@ func TestScenarioLongNameReply(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, senderSession := a.addAgent(longName, "t1")
-	replier, replierSession := b.addAgent("frontend", "t1")
+	sender, senderHand := a.addHandAgent(longName, "t1")
+	replier, replierHand := b.addHandAgent("frontend", "t1")
 
 	if err := a.send(sender, "frontend@hostB", "hello"); err != nil {
 		t.Fatalf("Send = %v, want nil", err)
 	}
-	frame, ok := replierSession.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no frame within %s", eventTimeout)
+	calls := replierHand.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if utf8.RuneCountInString(frame.FromName) > MaxAddressRunes {
-		t.Fatalf("FromName is %d runes, want at most %d", utf8.RuneCountInString(frame.FromName), MaxAddressRunes)
+	if utf8.RuneCountInString(calls[0].Sig) > MaxAddressRunes {
+		t.Fatalf("signature is %d runes, want at most %d", utf8.RuneCountInString(calls[0].Sig), MaxAddressRunes)
 	}
-	name, ref, alias, ok := ParseAddress(frame.FromName)
+	name, ref, alias, ok := ParseAddress(calls[0].Sig)
 	if !ok || ref == "" || alias != "hostA" {
-		t.Fatalf("FromName = %q, want a truncated name with a ref and @hostA", frame.FromName)
+		t.Fatalf("signature = %q, want a truncated name with a ref and @hostA", calls[0].Sig)
 	}
 	if !strings.HasPrefix(longName, name) {
 		t.Fatalf("signature name %q is not a prefix of the original name", name)
 	}
 
-	if err := b.send(replier, frame.FromName, "reply"); err != nil {
+	if err := b.send(replier, calls[0].Sig, "reply"); err != nil {
 		t.Fatalf("reply Send = %v, want nil", err)
 	}
-	back, ok := senderSession.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("the long-named Agent received no reply within %s", eventTimeout)
+	back := senderHand.Calls()
+	if len(back) != 1 {
+		t.Fatalf("the long-named Agent took %d hand-offs, want 1", len(back))
 	}
-	if back.FromName != "frontend@hostB" {
-		t.Fatalf("reply FromName = %q, want %q", back.FromName, "frontend@hostB")
+	if back[0].Sig != "frontend@hostB" {
+		t.Fatalf("reply signature = %q, want %q", back[0].Sig, "frontend@hostB")
 	}
 }
 
@@ -411,9 +428,9 @@ func TestScenarioSameHostMatchesCrossHost(t *testing.T) {
 
 	t.Run("not visible", func(t *testing.T) {
 		n, a, b := newPair(t)
-		caller, _ := a.addAgent("caller", "ta")
-		a.addAgent("target", "tb")
-		b.addAgent("target", "tb")
+		caller, _ := a.addHandAgent("caller", "ta")
+		a.addHandAgent("target", "tb")
+		b.addHandAgent("target", "tb")
 
 		local := requireScenarioNotSent(t, "local", a.send(caller, "target@hostA", "hello"),
 			localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE)
@@ -429,11 +446,11 @@ func TestScenarioSameHostMatchesCrossHost(t *testing.T) {
 
 	t.Run("ambiguous", func(t *testing.T) {
 		n, a, b := newPair(t)
-		caller, _ := a.addAgent("caller", "t1")
-		a.addAgent("dup", "t1")
-		a.addAgent("dup", "t1")
-		b.addAgent("dup", "t1")
-		b.addAgent("dup", "t1")
+		caller, _ := a.addHandAgent("caller", "t1")
+		a.addHandAgent("dup", "t1")
+		a.addHandAgent("dup", "t1")
+		b.addHandAgent("dup", "t1")
+		b.addHandAgent("dup", "t1")
 
 		local := requireScenarioNotSent(t, "local", a.send(caller, "dup@hostA", "hello"),
 			localpb.ErrorCode_ERROR_CODE_AMBIGUOUS)
@@ -449,9 +466,9 @@ func TestScenarioSameHostMatchesCrossHost(t *testing.T) {
 
 	t.Run("previous name", func(t *testing.T) {
 		n, a, b := newPair(t)
-		caller, _ := a.addAgent("caller", "t1")
-		a.addAgentNamed("api-v2", "api-worker", "t1")
-		b.addAgentNamed("api-v2", "api-worker", "t1")
+		caller, _ := a.addHandAgent("caller", "t1")
+		a.addHandAgentNamed("api-v2", "api-worker", "t1")
+		b.addHandAgentNamed("api-v2", "api-worker", "t1")
 
 		local := requireScenarioNotSent(t, "local", a.send(caller, "api-worker@hostA", "hello"),
 			localpb.ErrorCode_ERROR_CODE_NOT_FOUND)
@@ -470,9 +487,9 @@ func TestScenarioSameHostMatchesCrossHost(t *testing.T) {
 
 	t.Run("too large", func(t *testing.T) {
 		n, a, b := newPair(t)
-		caller, _ := a.addAgent("caller", "t1")
-		a.addAgent("target", "t1")
-		b.addAgent("target", "t1")
+		caller, _ := a.addHandAgent("caller", "t1")
+		a.addHandAgent("target", "t1")
+		b.addHandAgent("target", "t1")
 		text := sendTextAtLimit(t, caller.Name, caller.Ref) + "x"
 
 		local := requireScenarioNotSent(t, "local", a.send(caller, "target@hostA", text),
@@ -497,8 +514,8 @@ func TestScenarioUnknownNotUnreachable(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	_, frontend := b.addAgent("frontend", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 100)
 	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
@@ -510,8 +527,8 @@ func TestScenarioUnknownNotUnreachable(t *testing.T) {
 	if !strings.HasPrefix(e.Message, "Delivery unknown: ") {
 		t.Fatalf("Message = %q, want it to start with %q", e.Message, "Delivery unknown: ")
 	}
-	if frames := frontend.Frames(); len(frames) != 1 {
-		t.Fatalf("target received %d frames, want 1", len(frames))
+	if calls := frontend.Calls(); len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
 }
 
@@ -523,8 +540,8 @@ func TestScenarioUnreachableNeverDelivered(t *testing.T) {
 	a := n.broker(fakenetPeer(10), "hostA")
 	b := n.broker(fakenetPeer(20), "hostB")
 
-	sender, senderSession := a.addAgent("api-worker", "t1")
-	replier, frontend := b.addAgent("frontend", "t1")
+	sender, senderHand := a.addHandAgent("api-worker", "t1")
+	replier, frontend := b.addHandAgent("frontend", "t1")
 	a.settings.SetSettings(defaultScenarioSettings())
 	settings := defaultScenarioSettings()
 	settings.RequestTimeout = 200 * time.Millisecond
@@ -536,26 +553,26 @@ func TestScenarioUnreachableNeverDelivered(t *testing.T) {
 		localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE)
 
 	// A sentinel proves the link works afterwards; the abandoned message must
-	// still be absent from both sessions.
+	// still be absent from both agents' hand-offs.
 	n.net.setUp(a.fp, b.fp, true)
 	if err := a.send(sender, "frontend@hostB", "sentinel"); err != nil {
 		t.Fatalf("sentinel Send = %v, want nil", err)
 	}
-	frame, ok := frontend.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no sentinel frame within %s", eventTimeout)
+	calls := frontend.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if !strings.Contains(frame.Content, "sentinel") {
-		t.Fatalf("first frame = %q, want the sentinel", frame.Content)
+	if !strings.Contains(calls[0].Text, "sentinel") {
+		t.Fatalf("first hand-off = %q, want the sentinel", calls[0].Text)
 	}
-	for _, f := range frontend.Frames() {
-		if strings.Contains(f.Content, "lost-original") {
-			t.Fatalf("target received the abandoned message after all: %q", f.Content)
+	for _, c := range frontend.Calls() {
+		if strings.Contains(c.Text, "lost-original") {
+			t.Fatalf("target took the abandoned message after all: %q", c.Text)
 		}
 	}
-	for _, f := range senderSession.Frames() {
-		if strings.Contains(f.Content, "lost-original") {
-			t.Fatalf("sender's session received the abandoned message after all: %q", f.Content)
+	for _, c := range senderHand.Calls() {
+		if strings.Contains(c.Text, "lost-original") {
+			t.Fatalf("the sender took the abandoned message after all: %q", c.Text)
 		}
 	}
 }
@@ -568,17 +585,16 @@ func TestScenarioTargetSessionGone(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	_, frontend := b.addAgent("frontend", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	b.addHandAgentAnswering("frontend", handNotWritten, "t1")
 	settings := defaultScenarioSettings()
 	settings.RequestTimeout = 500 * time.Millisecond
 	settings.InboxTimeout = 100 * time.Millisecond
 	a.settings.SetSettings(settings)
 	b.settings.SetSettings(settings)
 
-	// The record stays, so the Agent still exists; only its listener is gone.
-	frontend.RemoveSocket()
-
+	// The record stays, so the Agent still exists; its hand-off does not accept
+	// the message.
 	start := time.Now()
 	e := requireScenarioNotSent(t, "gone", a.send(sender, "frontend@hostB", "hello"),
 		localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE)
@@ -604,9 +620,9 @@ func TestScenarioNoForwarding(t *testing.T) {
 	n.net.setUp(a.fp, b.fp, true)
 	n.net.setUp(b.fp, c.fp, true)
 
-	caller, _ := a.addAgent("api-worker", "t1")
-	b.addAgent("frontend", "t1")
-	conly, _ := c.addAgent("conly", "t1")
+	caller, _ := a.addHandAgent("api-worker", "t1")
+	b.addHandAgent("frontend", "t1")
+	conly, _ := c.addHandAgent("conly", "t1")
 
 	// A's roster for hostB wrongly says conly lives there; the message must reach
 	// B, which must not forward it to C.
@@ -635,16 +651,16 @@ func TestScenarioNoCommonTopic(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	caller, _ := a.addAgent("api-worker", "ta")
-	_, frontend := b.addAgent("frontend", "tb")
+	caller, _ := a.addHandAgent("api-worker", "ta")
+	_, frontend := b.addHandAgent("frontend", "tb")
 
 	_ = requireScenarioNotSent(t, "no-topic", a.send(caller, "frontend@hostB", "hello"),
 		localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE)
 	if got := len(n.net.requests(a.fp, b.fp)); got != 0 {
 		t.Fatalf("requests = %d, want 0: visibility is decided before sending", got)
 	}
-	if frames := frontend.Frames(); len(frames) != 0 {
-		t.Fatalf("target received %d frames, want 0", len(frames))
+	if calls := frontend.Calls(); len(calls) != 0 {
+		t.Fatalf("target took %d hand-offs, want 0", len(calls))
 	}
 }
 
@@ -656,11 +672,11 @@ func TestScenarioTooLargeNoRequest(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	target, frontend := b.addAgent("frontend", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	target, frontend := b.addHandAgent("frontend", "t1")
 	// Slower than a short fixture budget, so a size-limit test that borrows a
 	// timing budget runs out here.
-	b.delayInbox(target.ID, 3*time.Second)
+	b.delayHand(target.ID, 3*time.Second)
 	settings := defaultScenarioSettings()
 	settings.RequestTimeout = eventTimeout
 	settings.InboxTimeout = eventTimeout
@@ -671,11 +687,11 @@ func TestScenarioTooLargeNoRequest(t *testing.T) {
 	if err := a.send(sender, "frontend@hostB", atLimit); err != nil {
 		t.Fatalf("Send at the limit = %v, want nil", err)
 	}
-	frame, ok := frontend.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no frame within %s", eventTimeout)
+	calls := frontend.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
-	if !strings.Contains(frame.Content, atLimit) {
+	if !strings.Contains(calls[0].Text, atLimit) {
 		t.Fatal("the delivered body differs from the one at the limit")
 	}
 
@@ -695,9 +711,9 @@ func TestScenarioConcurrentSendsSameSession(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	_, first := b.addAgent("first", "t1")
-	_, second := b.addAgent("second", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	_, first := b.addHandAgent("first", "t1")
+	_, second := b.addHandAgent("second", "t1")
 	settings := defaultScenarioSettings()
 	settings.RequestTimeout = 3 * time.Second
 	settings.LinkRetries = 5
@@ -725,12 +741,9 @@ func TestScenarioConcurrentSendsSameSession(t *testing.T) {
 		}
 	}
 
-	for name, fake := range map[string]*fakesession.Fake{"first": first, "second": second} {
-		if _, ok := fake.WaitFrameN(perTarget, eventTimeout); !ok {
-			t.Fatalf("%s received fewer than %d frames within %s", name, perTarget, eventTimeout)
-		}
-		if got := len(fake.Frames()); got != perTarget {
-			t.Fatalf("%s received %d frames, want %d", name, got, perTarget)
+	for name, hand := range map[string]*scriptedHandoff{"first": first, "second": second} {
+		if got := hand.Count(); got != perTarget {
+			t.Fatalf("%s took %d hand-offs, want %d", name, got, perTarget)
 		}
 	}
 }
@@ -743,8 +756,8 @@ func TestSendPeerResendSameIDAfterDrop(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	_, frontend := b.addAgent("frontend", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 1)
 	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
@@ -752,8 +765,8 @@ func TestSendPeerResendSameIDAfterDrop(t *testing.T) {
 	if err := a.send(sender, "frontend@hostB", "hello"); err != nil {
 		t.Fatalf("Send = %v, want nil", err)
 	}
-	if frames := frontend.Frames(); len(frames) != 1 {
-		t.Fatalf("target received %d frames, want 1", len(frames))
+	if calls := frontend.Calls(); len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
 
 	reqs := n.net.requests(a.fp, b.fp)
@@ -781,8 +794,8 @@ func TestSendPeerUnknownWhenRepliesKeepFailing(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	_, frontend := b.addAgent("frontend", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 100)
 	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
@@ -794,8 +807,8 @@ func TestSendPeerUnknownWhenRepliesKeepFailing(t *testing.T) {
 	if !strings.HasPrefix(e.Message, "Delivery unknown: ") {
 		t.Fatalf("Message = %q, want it to start with %q", e.Message, "Delivery unknown: ")
 	}
-	if frames := frontend.Frames(); len(frames) != 1 {
-		t.Fatalf("target received %d frames, want 1", len(frames))
+	if calls := frontend.Calls(); len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
 }
 
@@ -807,8 +820,8 @@ func TestSendPeerNothingAfterReturn(t *testing.T) {
 	b := n.broker(fakenetPeer(20), "hostB")
 	n.net.setUp(a.fp, b.fp, true)
 
-	sender, _ := a.addAgent("api-worker", "t1")
-	_, frontend := b.addAgent("frontend", "t1")
+	sender, _ := a.addHandAgent("api-worker", "t1")
+	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 100)
 	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
@@ -834,16 +847,12 @@ func TestSendPeerNothingAfterReturn(t *testing.T) {
 	if err := a.send(sender, "frontend@hostB", "sentinel"); err != nil {
 		t.Fatalf("sentinel Send = %v, want nil", err)
 	}
-	firstFrame, ok := frontend.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no first frame within %s", eventTimeout)
+	calls := frontend.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("target took %d hand-offs, want 2", len(calls))
 	}
-	sentinelFrame, ok := frontend.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatalf("no sentinel frame within %s", eventTimeout)
-	}
-	if !strings.Contains(firstFrame.Content, "first") || !strings.Contains(sentinelFrame.Content, "sentinel") {
-		t.Fatalf("frames = %q, %q, want the abandoned message and the sentinel", firstFrame.Content, sentinelFrame.Content)
+	if !strings.Contains(calls[0].Text, "first") || !strings.Contains(calls[1].Text, "sentinel") {
+		t.Fatalf("hand-offs = %q, %q, want the abandoned message and the sentinel", calls[0].Text, calls[1].Text)
 	}
 
 	afterReqs := n.net.requests(a.fp, b.fp)
@@ -851,12 +860,12 @@ func TestSendPeerNothingAfterReturn(t *testing.T) {
 		t.Fatalf("requests for the abandoned message grew from %d to %d after the send returned", before, got)
 	}
 	writes := 0
-	for _, f := range frontend.Frames() {
-		if strings.Contains(f.Content, "first") {
+	for _, c := range frontend.Calls() {
+		if strings.Contains(c.Text, "first") {
 			writes++
 		}
 	}
 	if writes != 1 {
-		t.Fatalf("the abandoned message was written %d times, want 1", writes)
+		t.Fatalf("the abandoned message was handed off %d times, want 1", writes)
 	}
 }

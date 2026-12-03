@@ -3,10 +3,10 @@ package broker
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -14,10 +14,8 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
 const sendTestMsgID = "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
@@ -76,18 +74,6 @@ func (a *sendAgents) Reread(id string) (agentView, error) {
 
 var _ localAgents = (*sendAgents)(nil)
 
-func sendTestAgent(name, socketPath string) agentView {
-	sum := sha256.Sum256([]byte("session:" + socketPath))
-	id := hex.EncodeToString(sum[:])
-	return agentView{
-		ID:      id,
-		Name:    envelope.NormalizeName(name),
-		Ref:     id[:6],
-		Session: inbox.Session{SocketPath: socketPath},
-		Inbox:   inboxPackage{},
-	}
-}
-
 type sendFixture struct {
 	t        *testing.T
 	delivery *delivery
@@ -96,6 +82,7 @@ type sendFixture struct {
 	peers    *deliveryPeers
 	settings *fakeSettings
 	log      *bytes.Buffer
+	next     int
 }
 
 func defaultSendSettings() sendSettings {
@@ -145,23 +132,10 @@ func newSendFixture(t *testing.T, settings sendSettings, alias string) *sendFixt
 }
 
 func (f *sendFixture) caller(name string) agentView {
-	v := sendTestAgent(name, "/run/user/1000/"+name+".sock")
+	f.next++
+	v := handTestAgent(name, fmt.Sprintf("caller-%s-%d", name, f.next), uint32(os.Geteuid()), nil)
 	f.agents.put(v)
 	return v
-}
-
-func (f *sendFixture) addSession(name string, mode fakesession.Mode) (agentView, *fakesession.Fake) {
-	f.t.Helper()
-	fs := fakesession.New(f.t, fakesession.Options{Name: name, Mode: mode})
-	v := sendTestAgent(name, fs.SocketPath())
-	v.Session = inbox.Session{
-		ConfigDir:  fs.ConfigDir(),
-		PID:        fs.PID(),
-		Name:       v.Name,
-		SocketPath: fs.SocketPath(),
-	}
-	f.agents.put(v)
-	return v, fs
 }
 
 func (f *sendFixture) share(id string, topics ...string) {
@@ -187,27 +161,27 @@ func sendTextAtLimit(t *testing.T, name, ref string) string {
 	return text
 }
 
-// TestSendLocalDelivers checks that a same-host send returns only after the target session recorded the frame, with the sender's address as its from-name.
+// TestSendLocalDelivers checks that a same-host send returns only after the target accepted the hand-off, with the sender's address as its signature.
 func TestSendLocalDelivers(t *testing.T) {
 	f := newSendFixture(t, defaultSendSettings(), "hostA")
 	caller := f.caller("api-worker")
-	target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
 
 	if err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hello there"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	frames := fs.Frames()
-	if len(frames) != 1 {
-		t.Fatalf("target recorded %d frames after Send returned, want 1", len(frames))
+	calls := hand.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs after Send returned, want 1", len(calls))
 	}
-	frame := frames[0]
-	if !strings.Contains(frame.Content, "hello there") {
-		t.Fatalf("content = %q, want it to contain the body", frame.Content)
+	if !strings.Contains(calls[0].Text, "hello there") {
+		t.Fatalf("text = %q, want it to contain the body", calls[0].Text)
 	}
-	if frame.FromName != "api-worker@hostA" {
-		t.Fatalf("from-name = %q, want %q", frame.FromName, "api-worker@hostA")
+	if calls[0].Sig != "api-worker@hostA" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@hostA")
 	}
 }
 
@@ -215,8 +189,9 @@ func TestSendLocalDelivers(t *testing.T) {
 func TestSendLocalDuplicateSenderHasRef(t *testing.T) {
 	f := newSendFixture(t, defaultSendSettings(), "hostA")
 	caller := f.caller("api-worker")
-	duplicate, _ := f.addSession("api-worker", fakesession.CloseAfterRead)
-	target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+	duplicate := f.addHandTarget("api-worker", newScriptedHandoff())
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(duplicate.ID, "t2")
 	f.share(target.ID, "t1")
@@ -227,13 +202,13 @@ func TestSendLocalDuplicateSenderHasRef(t *testing.T) {
 	if err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	frames := fs.Frames()
-	if len(frames) != 1 {
-		t.Fatalf("target recorded %d frames, want 1", len(frames))
+	calls := hand.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("target took %d hand-offs, want 1", len(calls))
 	}
 	want := "api-worker [" + caller.Ref + "]@hostA"
-	if frames[0].FromName != want {
-		t.Fatalf("from-name = %q, want %q", frames[0].FromName, want)
+	if calls[0].Sig != want {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, want)
 	}
 }
 
@@ -241,19 +216,20 @@ func TestSendLocalDuplicateSenderHasRef(t *testing.T) {
 func TestSendLocalSignatureUsesLocalAlias(t *testing.T) {
 	f := newSendFixture(t, defaultSendSettings(), "lab-a")
 	caller := f.caller("api-worker")
-	target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
 
 	if err := f.delivery.Send(context.Background(), caller, "frontend@lab-a", "hi"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	frame, ok := fs.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatal("the target session recorded no frame")
+	calls := hand.Calls()
+	if len(calls) != 1 {
+		t.Fatal("the target took no hand-off")
 	}
-	if frame.FromName != "api-worker@lab-a" {
-		t.Fatalf("from-name = %q, want %q", frame.FromName, "api-worker@lab-a")
+	if calls[0].Sig != "api-worker@lab-a" {
+		t.Fatalf("signature = %q, want %q", calls[0].Sig, "api-worker@lab-a")
 	}
 }
 
@@ -261,7 +237,8 @@ func TestSendLocalSignatureUsesLocalAlias(t *testing.T) {
 func TestSendLocalNotVisible(t *testing.T) {
 	f := newSendFixture(t, defaultSendSettings(), "hostA")
 	caller := f.caller("api-worker")
-	target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t2")
 
@@ -269,8 +246,8 @@ func TestSendLocalNotVisible(t *testing.T) {
 	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE {
 		t.Fatalf("code = %v, want not_visible", got)
 	}
-	if frames := fs.Frames(); len(frames) != 0 {
-		t.Fatalf("target recorded %d frames, want 0", len(frames))
+	if got := hand.Count(); got != 0 {
+		t.Fatalf("target took %d hand-offs, want 0", got)
 	}
 }
 
@@ -293,27 +270,25 @@ func TestSendTooLargeBoundary(t *testing.T) {
 		settings.InboxTimeout = eventTimeout
 		f := newSendFixture(t, settings, "hostA")
 		caller := f.caller("api-worker")
-		target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+		hand := newScriptedHandoff(handWritten)
+		target := f.addHandTarget("frontend", hand)
 		f.share(caller.ID, "t1")
 		f.share(target.ID, "t1")
-		// Slower than a short fixture budget, so a size-limit test that borrows a
-		// timing budget runs out here.
-		fs.SetBusyDelay(1500 * time.Millisecond)
 
 		text := sendTextAtLimit(t, caller.Name, caller.Ref)
 		if err := f.delivery.Send(context.Background(), caller, "frontend@hostA", text); err != nil {
 			t.Fatalf("Send at the limit: %v", err)
 		}
-		if _, ok := fs.WaitFrame(eventTimeout); !ok {
-			t.Fatal("the boundary message did not reach the target")
+		if got := hand.Count(); got != 1 {
+			t.Fatalf("target took %d hand-offs at the limit, want 1", got)
 		}
 
 		err := f.delivery.Send(context.Background(), caller, "frontend@hostA", text+"x")
 		if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_TOO_LARGE {
 			t.Fatalf("code = %v, want too_large", got)
 		}
-		if frames := fs.Frames(); len(frames) != 1 {
-			t.Fatalf("target recorded %d frames, want 1", len(frames))
+		if got := hand.Count(); got != 1 {
+			t.Fatalf("target took %d hand-offs after the oversized send, want 1", got)
 		}
 	})
 
@@ -362,7 +337,8 @@ func TestSendTooLargeBoundary(t *testing.T) {
 func TestSendUnknownAlias(t *testing.T) {
 	f := newSendFixture(t, defaultSendSettings(), "hostA")
 	caller := f.caller("api-worker")
-	target, targetSession := f.addSession("frontend", fakesession.CloseAfterRead)
+	hand := newScriptedHandoff()
+	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
 
@@ -370,8 +346,8 @@ func TestSendUnknownAlias(t *testing.T) {
 	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
 		t.Fatalf("code = %v, want not_found", got)
 	}
-	if frames := targetSession.Frames(); len(frames) != 0 {
-		t.Fatalf("target recorded %d frames, want 0", len(frames))
+	if got := hand.Count(); got != 0 {
+		t.Fatalf("target took %d hand-offs, want 0", got)
 	}
 }
 
@@ -433,7 +409,7 @@ func TestSendRemoteDispatch(t *testing.T) {
 	}
 }
 
-// TestSendLocalInboxUnwritable checks that a missing target socket is reported as not written within the send budget.
+// TestSendLocalInboxUnwritable checks that a target that does not accept the hand-off is reported as not written within the send budget.
 func TestSendLocalInboxUnwritable(t *testing.T) {
 	settings := defaultSendSettings()
 	settings.RequestTimeout = 500 * time.Millisecond
@@ -441,10 +417,9 @@ func TestSendLocalInboxUnwritable(t *testing.T) {
 	settings.InboxBackoff = 10 * time.Millisecond
 	f := newSendFixture(t, settings, "hostA")
 	caller := f.caller("api-worker")
-	target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+	target := f.addHandTarget("frontend", newScriptedHandoff(handNotWritten))
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
-	fs.RemoveSocket()
 
 	start := time.Now()
 	err := f.delivery.Send(context.Background(), caller, "frontend@hostA", "hi")
@@ -457,14 +432,14 @@ func TestSendLocalInboxUnwritable(t *testing.T) {
 	}
 }
 
-// TestSendLocalUncertain checks that a possibly-written frame is reported as an unknown result, not as not sent.
+// TestSendLocalUncertain checks that an uncertain hand-off is reported as an unknown result, not as not sent.
 func TestSendLocalUncertain(t *testing.T) {
 	settings := defaultSendSettings()
 	settings.RequestTimeout = 500 * time.Millisecond
 	settings.InboxTimeout = 50 * time.Millisecond
 	f := newSendFixture(t, settings, "hostA")
 	caller := f.caller("api-worker")
-	target, _ := f.addSession("frontend", fakesession.HoldOpen)
+	target := f.addHandTarget("frontend", newScriptedHandoff(handUncertain))
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
 
@@ -478,11 +453,12 @@ func TestSendLocalUncertain(t *testing.T) {
 	}
 }
 
-// TestSendLocalTargetEnded checks that a target that left the table is reported as not writable and nothing is written.
+// TestSendLocalTargetEnded checks that a target that left the table is reported as not writable and nothing is handed off.
 func TestSendLocalTargetEnded(t *testing.T) {
 	f := newSendFixture(t, defaultSendSettings(), "hostA")
 	caller := f.caller("api-worker")
-	target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
 	f.agents.setRereadErr(target.ID, errAgentGone)
@@ -491,8 +467,8 @@ func TestSendLocalTargetEnded(t *testing.T) {
 	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE {
 		t.Fatalf("code = %v, want inbox_unwritable", got)
 	}
-	if frames := fs.Frames(); len(frames) != 0 {
-		t.Fatalf("target recorded %d frames, want 0", len(frames))
+	if got := hand.Count(); got != 0 {
+		t.Fatalf("target took %d hand-offs, want 0", got)
 	}
 }
 
@@ -500,8 +476,10 @@ func TestSendLocalTargetEnded(t *testing.T) {
 func TestSendLocalRefRequiredWhenDuplicate(t *testing.T) {
 	f := newSendFixture(t, defaultSendSettings(), "hostA")
 	caller := f.caller("api-worker")
-	first, firstSession := f.addSession("worker", fakesession.CloseAfterRead)
-	second, secondSession := f.addSession("worker", fakesession.CloseAfterRead)
+	firstHand := newScriptedHandoff(handWritten)
+	first := f.addHandTarget("worker", firstHand)
+	secondHand := newScriptedHandoff(handWritten)
+	second := f.addHandTarget("worker", secondHand)
 	if first.Ref == second.Ref {
 		t.Fatalf("both duplicates have ref %q; the test cannot disambiguate", first.Ref)
 	}
@@ -513,32 +491,32 @@ func TestSendLocalRefRequiredWhenDuplicate(t *testing.T) {
 	if got := errorCode(err); got != localpb.ErrorCode_ERROR_CODE_AMBIGUOUS {
 		t.Fatalf("code = %v, want ambiguous", got)
 	}
-	if len(firstSession.Frames()) != 0 || len(secondSession.Frames()) != 0 {
-		t.Fatal("an ambiguous send wrote to a session")
+	if firstHand.Count() != 0 || secondHand.Count() != 0 {
+		t.Fatal("an ambiguous send took a hand-off")
 	}
 
 	if err := f.delivery.Send(context.Background(), caller, "worker ["+second.Ref+"]@hostA", "hi"); err != nil {
 		t.Fatalf("Send with ref: %v", err)
 	}
-	if frames := firstSession.Frames(); len(frames) != 0 {
-		t.Fatalf("the other duplicate recorded %d frames, want 0", len(frames))
+	if got := firstHand.Count(); got != 0 {
+		t.Fatalf("the other duplicate took %d hand-offs, want 0", got)
 	}
-	if _, ok := secondSession.WaitFrame(eventTimeout); !ok {
-		t.Fatal("the addressed duplicate recorded no frame")
+	if got := secondHand.Count(); got != 1 {
+		t.Fatalf("the addressed duplicate took %d hand-offs, want 1", got)
 	}
 
 	if strings.HasPrefix(first.ID, second.ID[:8]) {
 		t.Fatalf("both duplicates share the eight-character ID prefix %q; the test cannot disambiguate", second.ID[:8])
 	}
-	before := len(secondSession.Frames())
+	before := secondHand.Count()
 	if err := f.delivery.Send(context.Background(), caller, "worker ["+second.ID[:8]+"]@hostA", "hi"); err != nil {
 		t.Fatalf("Send with an ID-prefix ref: %v", err)
 	}
-	if got := len(secondSession.Frames()); got != before+1 {
-		t.Fatalf("the addressed duplicate recorded %d frames, want %d", got, before+1)
+	if got := secondHand.Count(); got != before+1 {
+		t.Fatalf("the addressed duplicate took %d hand-offs, want %d", got, before+1)
 	}
-	if frames := firstSession.Frames(); len(frames) != 0 {
-		t.Fatalf("the other duplicate recorded %d frames, want 0", len(frames))
+	if got := firstHand.Count(); got != 0 {
+		t.Fatalf("the other duplicate took %d hand-offs, want 0", got)
 	}
 }
 
@@ -547,15 +525,16 @@ func TestSendLogsWithoutBody(t *testing.T) {
 	const body = "TOPSECRET-BODY"
 	f := newSendFixture(t, defaultSendSettings(), "hostA")
 	caller := f.caller("api-worker")
-	target, fs := f.addSession("frontend", fakesession.CloseAfterRead)
+	hand := newScriptedHandoff(handWritten)
+	target := f.addHandTarget("frontend", hand)
 	f.share(caller.ID, "t1")
 	f.share(target.ID, "t1")
 
 	if err := f.delivery.Send(context.Background(), caller, "frontend@hostA", body); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	if _, ok := fs.WaitFrame(eventTimeout); !ok {
-		t.Fatal("the target session recorded no frame")
+	if got := hand.Count(); got != 1 {
+		t.Fatal("the target took no hand-off")
 	}
 
 	logged := f.log.String()
@@ -572,8 +551,8 @@ func TestSendLogsWithoutBody(t *testing.T) {
 // addHandTarget puts a target whose delivery goes through one handoff into the
 // fixture.
 func (f *sendFixture) addHandTarget(name string, h handoff) agentView {
-	v := sendTestAgent(name, "/run/user/1000/"+name+".sock")
-	v.Hand = h
+	f.next++
+	v := handTestAgent(name, fmt.Sprintf("target-%s-%d", name, f.next), uint32(os.Geteuid()), h)
 	f.agents.put(v)
 	return v
 }

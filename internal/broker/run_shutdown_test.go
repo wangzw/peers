@@ -58,22 +58,12 @@ func (r *waitingRunner) Close() {
 }
 
 // TestRunShutdownStopsBlockedDelivery checks that shutdown returns without
-// waiting for a delivery handler blocked in an inbox write.
+// waiting for a delivery handler blocked in a hand-off that gets no report.
 func TestRunShutdownStopsBlockedDelivery(t *testing.T) {
 	peer := fakenetPeer(20)
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
-	target := testAgent("frontend", "/tmp/ap-run-shutdown-delivery.sock")
-	view := target
-	block := newBlockingInbox()
-	view.Inbox = block
-
-	agents := newFakeAgents(view)
-	agents.mu.Lock()
-	agents.rereadErr = map[string]error{target.ID: nil}
-	agents.mu.Unlock()
-
 	topics := &deliveryTopics{
-		local:  map[string][]string{target.ID: {"t1"}},
+		local:  make(map[string][]string),
 		remote: map[peerID][]deliveryRemoteEntry{peer: {{Member: sender, Topics: []string{"t1"}}}},
 	}
 	peers := &deliveryPeers{
@@ -87,6 +77,8 @@ func TestRunShutdownStopsBlockedDelivery(t *testing.T) {
 		DedupeWindow:   time.Minute,
 		InboxRetries:   0,
 	}, "hostA")
+
+	agents := &agentTableAdapter{}
 	d := newDelivery(deliveryDeps{
 		Agents:   agents,
 		Topics:   topics,
@@ -96,19 +88,6 @@ func TestRunShutdownStopsBlockedDelivery(t *testing.T) {
 		Log:      quietLogger(),
 	})
 
-	frame, err := encodeDeliverRequest(deliverRequest{
-		MessageID:  receiveMsgID,
-		SenderName: sender.Name,
-		SenderRef:  sender.Ref,
-		TargetName: target.Name,
-		TargetRef:  target.Ref,
-		Remaining:  time.Hour,
-		Text:       "hello",
-	})
-	if err != nil {
-		t.Fatalf("encodeDeliverRequest: %v", err)
-	}
-
 	handlerDone := make(chan struct{})
 	runner := &waitingRunner{order: &orderLog{}, handlerDone: handlerDone}
 	rt := newRunTest(t, func(rt *runTest) {
@@ -117,7 +96,7 @@ func TestRunShutdownStopsBlockedDelivery(t *testing.T) {
 			fn: func(_ context.Context, _ ConfigSource, deps *Deps, asm *Assembly) ([]Component, error) {
 				deps.Delivery = d
 				asm.Runner = runner
-				return nil, nil
+				return []Component{&deliveryComponent{agents: agents, inbound: d.inbound}}, nil
 			},
 		}}
 	})
@@ -126,20 +105,33 @@ func TestRunShutdownStopsBlockedDelivery(t *testing.T) {
 		t.Fatalf("readiness line = %q, want %q", got, "ok\n")
 	}
 
+	client := dialRunLocal(t, rt.socketPath())
+	stream := startAgentRegistration(t, client, &localpb.Registration{Name: "frontend", StableId: "target-1"})
+	targetID := stream.complete(eventTimeout).GetAgentId()
+	topics.local[targetID] = []string{"t1"}
+
+	frame, err := encodeDeliverRequest(deliverRequest{
+		MessageID:  receiveMsgID,
+		SenderName: sender.Name,
+		SenderRef:  sender.Ref,
+		TargetName: "frontend",
+		TargetRef:  targetID[:6],
+		Remaining:  time.Hour,
+		Text:       "hello",
+	})
+	if err != nil {
+		t.Fatalf("encodeDeliverRequest: %v", err)
+	}
+
 	replies := make(chan link.Frame, 1)
 	go func() {
 		replies <- d.handleDeliver(context.Background(), peer, frame)
 		close(handlerDone)
 	}()
-	select {
-	case <-block.entered:
-	case <-time.After(eventTimeout):
-		t.Fatal("the delivery handler never reached the inbox write")
-	}
-	t.Cleanup(func() { close(block.release) })
+	// The attempt must be handed and unanswered before shutdown, so it settles
+	// as uncertain rather than not written.
+	stream.delivery(eventTimeout)
 
-	// The handler is released only by cleanup, so this timeout turns a shutdown
-	// that waits for it into a reported failure; a correct shutdown never spends it.
 	rt.cancel()
 	done := make(chan error, 1)
 	go func() { done <- rt.waitErr() }()
@@ -149,10 +141,10 @@ func TestRunShutdownStopsBlockedDelivery(t *testing.T) {
 			t.Fatalf("Run error = %v, want nil", err)
 		}
 	case <-time.After(eventTimeout):
-		t.Fatal("Run did not return after cancel: shutdown waited for the inbox write")
+		t.Fatal("Run did not return after cancel: shutdown waited for the hand-off")
 	}
 
-	// A cancelled write does not prove nothing reached the session, so the
+	// A cancelled attempt does not prove nothing reached the adapter, so the
 	// request must report delivery_unknown.
 	select {
 	case reply := <-replies:
@@ -258,4 +250,81 @@ func TestRunShutdownWaitsForRegistrationHandlers(t *testing.T) {
 	if got, want := sessions.ReleaseCount(), len(sessions.AcquiredUIDs()); got != want {
 		t.Errorf("session backend releases = %d, Acquire calls = %d", got, want)
 	}
+}
+
+// TestRunShutdownWaitsForRegisterAgentHandlers checks that Run returns only
+// after an in-flight RegisterAgent handler has removed its agent from the table.
+func TestRunShutdownWaitsForRegisterAgentHandlers(t *testing.T) {
+	captured := make(chan *Broker, 1)
+	rt := newRunTest(t, func(rt *runTest) {
+		rt.opts.Components = []Component{&orderComponent{
+			name:     "capture",
+			order:    &orderLog{},
+			captured: captured,
+		}}
+	})
+	rt.start()
+	if got := rt.readyLine(); got != "ok\n" {
+		t.Fatalf("readiness line = %q, want %q", got, "ok\n")
+	}
+
+	var b *Broker
+	select {
+	case b = <-captured:
+	case <-time.After(eventTimeout):
+		t.Fatal("the component never received the Broker")
+	}
+
+	client := dialRunLocal(t, rt.socketPath())
+	stream := startAgentRegistration(t, client, &localpb.Registration{Name: "frontend", StableId: "target-1"})
+	targetID := AgentID(stream.complete(eventTimeout).GetAgentId())
+
+	// Keep the handler in flight after it removes the agent: the unregistration
+	// hook runs outside the lock, so only WaitForHandlers can keep Run waiting.
+	removed := make(chan struct{})
+	release := make(chan struct{})
+	var once, releaseOnce sync.Once
+	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseHandler()
+	b.onUnregister(func(id AgentID) {
+		if id != targetID {
+			return
+		}
+		once.Do(func() { close(removed) })
+		<-release
+	})
+
+	rt.cancel()
+	select {
+	case <-removed:
+	case <-time.After(eventTimeout):
+		t.Fatal("the RegisterAgent handler did not remove its agent")
+	}
+	select {
+	case err := <-rt.done:
+		rt.waited = true
+		t.Fatalf("Run returned while the RegisterAgent handler was still in flight: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	releaseHandler()
+
+	var err error
+	select {
+	case err = <-rt.done:
+		rt.waited = true
+	case <-time.After(eventTimeout):
+		t.Fatal("Run did not return after the handler finished")
+	}
+	if err != nil {
+		t.Fatalf("Run error = %v, want nil", err)
+	}
+
+	b.mu.Lock()
+	_, alive := b.agents[targetID]
+	count := len(b.agents)
+	b.mu.Unlock()
+	if alive || count != 0 {
+		t.Fatalf("agents after Run returned = %d, target present = %v; want the handler's removal complete", count, alive)
+	}
+	_ = stream.closeErr(eventTimeout)
 }
