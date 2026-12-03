@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 func setServiceSeams(
@@ -609,6 +612,141 @@ func TestServiceUsageErrors(t *testing.T) {
 				t.Fatalf("stderr = %q, want it to contain %q", stderr.String(), tc.want)
 			}
 		})
+	}
+}
+
+// TestServiceCommandsInjectTheStatusProbe checks that the install, start, stop
+// and restart commands pass a Status probe that reads a degraded Broker over
+// the local socket at the selected level.
+func TestServiceCommandsInjectTheStatusProbe(t *testing.T) {
+	levels := []struct {
+		name   string
+		args   []string
+		system bool
+	}{
+		{name: "user", system: false},
+		{name: "system", args: []string{"--system"}, system: true},
+	}
+	for _, command := range []string{"install", "start", "stop", "restart"} {
+		for _, level := range levels {
+			t.Run(command+"/"+level.name, func(t *testing.T) {
+				var captured []service.Options
+				capture := func(opts service.Options) (service.Result, error) {
+					captured = append(captured, opts)
+					return service.Result{}, nil
+				}
+				options := func(system bool) (service.Options, error) {
+					return service.Options{System: system, Exe: "/usr/local/bin/peers"}, nil
+				}
+				if command == "install" {
+					setServiceSeams(t, options, capture, nil)
+				} else {
+					seams := controlSeams{options: options}
+					switch command {
+					case "start":
+						seams.start = capture
+					case "stop":
+						seams.stop = capture
+					case "restart":
+						seams.restart = capture
+					}
+					setControlSeams(t, seams)
+				}
+
+				a, _, stderr, _ := newDispatchApp("dev")
+				a.deps.euid = func() int { return 1000 }
+				args := append([]string{"service", command}, level.args...)
+				if got := a.run(context.Background(), args); got != exitOK {
+					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
+				}
+				if len(captured) != 1 {
+					t.Fatalf("%s called %d times, want 1", command, len(captured))
+				}
+				opts := captured[0]
+				if opts.System != level.system {
+					t.Fatalf("%s: System = %v, want %v", command, opts.System, level.system)
+				}
+				if opts.StatusProbe == nil {
+					t.Fatalf("%s: StatusProbe is nil, want it set", command)
+				}
+				path := filepath.Join(socktest.Dir(t), "broker.sock")
+				if _, _, err := opts.StatusProbe(path); err == nil || !strings.Contains(err.Error(), path) {
+					t.Fatalf("%s: StatusProbe(%q) error = %v, want an error naming the path", command, path, err)
+				}
+			})
+		}
+	}
+}
+
+// TestServiceCommandsProbeAtTheSelectedLevel checks that the injected Status
+// probe asks the Broker for its status at the level the command selected.
+func TestServiceCommandsProbeAtTheSelectedLevel(t *testing.T) {
+	levels := []struct {
+		name   string
+		args   []string
+		system bool
+	}{
+		{name: "user", system: false},
+		{name: "system", args: []string{"--system"}, system: true},
+	}
+	for _, command := range []string{"install", "start", "stop", "restart"} {
+		for _, level := range levels {
+			t.Run(command+"/"+level.name, func(t *testing.T) {
+				var captured []service.Options
+				capture := func(opts service.Options) (service.Result, error) {
+					captured = append(captured, opts)
+					return service.Result{}, nil
+				}
+				options := func(system bool) (service.Options, error) {
+					return service.Options{System: system, Exe: "/usr/local/bin/peers"}, nil
+				}
+				if command == "install" {
+					setServiceSeams(t, options, capture, nil)
+				} else {
+					seams := controlSeams{options: options}
+					switch command {
+					case "start":
+						seams.start = capture
+					case "stop":
+						seams.stop = capture
+					case "restart":
+						seams.restart = capture
+					}
+					setControlSeams(t, seams)
+				}
+
+				var probed []bool
+				previous := probeDegradedFn
+				probeDegradedFn = func(_ string, system bool) (termcmd.DegradedStatus, bool, error) {
+					probed = append(probed, system)
+					return termcmd.DegradedStatus{}, false, nil
+				}
+				t.Cleanup(func() { probeDegradedFn = previous })
+
+				a, _, stderr, _ := newDispatchApp("dev")
+				a.deps.euid = func() int { return 1000 }
+				args := append([]string{"service", command}, level.args...)
+				if got := a.run(context.Background(), args); got != exitOK {
+					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
+				}
+				if len(captured) != 1 {
+					t.Fatalf("%s called %d times, want 1", command, len(captured))
+				}
+				if len(probed) != 0 {
+					t.Fatalf("%s: ProbeDegraded ran before StatusProbe was called", command)
+				}
+				path := filepath.Join(socktest.Dir(t), "broker.sock")
+				if _, _, err := captured[0].StatusProbe(path); err != nil {
+					t.Fatalf("%s: StatusProbe(%q): %v", command, path, err)
+				}
+				if len(probed) != 1 {
+					t.Fatalf("%s: ProbeDegraded ran %d times, want 1", command, len(probed))
+				}
+				if probed[0] != level.system {
+					t.Fatalf("%s: ProbeDegraded system = %v, want %v", command, probed[0], level.system)
+				}
+			})
+		}
 	}
 }
 

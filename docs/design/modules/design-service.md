@@ -389,7 +389,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 |---|---|---|
 | Package `internal/service`, independent of `broker` | Implemented | `internal/service` |
 | Level from the effective user id, no level parameter on any command or definition | Not implemented | — |
-| Broker service install, readiness, degraded exit, summary | Implemented | `internal/service/install.go` `Install`, `waitReady`, `precheckListen` |
+| Broker service install, readiness, degraded exit, summary | Implemented | `internal/service/install.go` `Install`, `waitReady`, `precheckListen`; `internal/mcpserver/termcmd/statusprobe.go` `ProbeDegraded`, injected by `cmd/peers/service_cmd.go` |
 | Admin group at system-level installation | Implemented | `internal/service/admin_group.go` `ensureAdminGroup`, `checkReusedAdminGroup` |
 | Broker service start, stop, restart | Implemented | `internal/service/control.go` `Start`, `Stop`, `Restart` |
 | `start` enabling a disabled service on Linux | Not implemented | — |

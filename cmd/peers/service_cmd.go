@@ -21,7 +21,23 @@ var (
 	stopFn           = service.Stop
 	restartFn        = service.Restart
 	installedFn      = service.Installed
+	probeDegradedFn  = termcmd.ProbeDegraded
 )
+
+// statusProbeFor returns the Status probe the service commands pass in Options:
+// the Broker's degraded status read over its local socket at the level opts
+// selects, converted to the service package's degraded state.
+func statusProbeFor(opts service.Options) func(socketPath string) (service.DegradedState, bool, error) {
+	return func(socketPath string) (service.DegradedState, bool, error) {
+		status, degraded, err := probeDegradedFn(socketPath, opts.System)
+		return service.DegradedState{
+			Level:  service.DegradedLevel(status.Level),
+			Step:   status.Step,
+			Reason: status.Reason,
+			Fix:    status.Fix,
+		}, degraded, err
+	}
+}
 
 func (a *app) serviceCommand() *cobra.Command {
 	cmd := &cobra.Command{
@@ -70,6 +86,7 @@ func (a *app) serviceInstallCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			opts.StatusProbe = statusProbeFor(opts)
 			// Only an explicit --admin-group reaches the installation, so a group
 			// the administrator accepted can be told from the default.
 			if cmd.Flags().Changed("admin-group") {
@@ -136,6 +153,7 @@ func (a *app) serviceControlCommand(name, short string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			opts.StatusProbe = statusProbeFor(opts)
 
 			var operation func(service.Options) (service.Result, error)
 			switch name {
@@ -172,6 +190,7 @@ func (a *app) serviceNotInstalledError(command string, system bool) error {
 	if !system && a.deps.euid() != 0 {
 		systemOpts, err := defaultOptionsFn(true)
 		if err == nil {
+			systemOpts.StatusProbe = statusProbeFor(systemOpts)
 			if installed, instErr := installedFn(systemOpts); instErr == nil && installed {
 				return fmt.Errorf("no user service is installed, but the system service is; run `sudo peers service %s --system`", command)
 			}
