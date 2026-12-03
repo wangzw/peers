@@ -849,15 +849,15 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 
 - **Acceptance**: Run each of these commands once against a user-level and once against a system-level peers service: each output names the level it acted on, user or system, and the level named is the level of the service whose state changed.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-105` (the service-management commands and `peers uninstall`; the relay halves and the remaining commands complete it)
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-105` (the service-management commands and `peers uninstall`; the relay halves and the remaining commands complete it) and `test/e2e/system/level_in_output_test.go` `TestLevelInCommandOutput/REQ-broker-config-105` (the Broker-facing commands)
 
 ### REQ-broker-config-106
 
 `peers service online` and `offline` MUST state in their output whether the Broker's offline state changed.
 
 - **Acceptance**: Run `peers service offline` on an online Broker: the output states that the Broker went offline. Run it again: the output states that the Broker was already offline and nothing changed. The same holds for `peers service online` on an offline Broker and then on an online one. The audit log gains a record only for the run that changed the state (`REQ-broker-config-006`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/level_in_output_test.go` `TestLevelInCommandOutput/REQ-broker-config-106`
 
 ### REQ-broker-config-107
 
