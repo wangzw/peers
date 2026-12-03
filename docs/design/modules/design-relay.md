@@ -571,5 +571,5 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Configuration file and its reload | Implemented | `internal/relay/config.go` `LoadConfig`; `internal/relay/configwatch.go` `startConfigWatch`, `(*configWatcher).applyConfig` |
 | Users and keys file and its reload | Partially implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet` |
 | Connection log | Implemented | `internal/relay/connlog.go` |
-| Status record file and version check | Not implemented | — |
+| Status record file and version check | Partially implemented | `internal/relay/status.go` `Status`, `ReadStatus`, `startStatus` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go` |

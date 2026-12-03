@@ -58,10 +58,17 @@ func Run(ctx context.Context, opts Options) error {
 		return failStart(log, usersFileError(opts.Paths.UsersFile, err))
 	}
 
-	srv, err := startServer(ctx, cfg, &cert, newKeyState(users.KeySet()), log)
-	if err != nil {
+	srv := newServer(cfg, &cert, newKeyState(users.KeySet()), log)
+	srv.setUsers(users)
+	if err := srv.bind(ctx); err != nil {
 		return failStart(log, fmt.Errorf("relay.listen %s: %w", cfg.listen, err))
 	}
+	st, err := startStatus(ctx, srv, opts.Paths, opts.Version, log)
+	if err != nil {
+		srv.stopBound()
+		return failStart(log, err)
+	}
+	defer st.stop()
 	if opts.onServer != nil {
 		opts.onServer(srv)
 	}
@@ -69,6 +76,7 @@ func Run(ctx context.Context, opts Options) error {
 		opts.onListen(srv.addr())
 	}
 	w := startConfigWatch(ctx, srv, opts.Paths, log, level)
+	srv.launch()
 	<-ctx.Done()
 	srv.wait()
 	w.stop()

@@ -1,0 +1,308 @@
+package relay
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/wangzw/peers/internal/relay/relayusers"
+)
+
+const (
+	// statusInterval is how often the writer checks whether the record changed.
+	statusInterval = time.Second
+	// statusMaxAge bounds how long a record may go unchanged before it is
+	// rewritten anyway.
+	statusMaxAge = 10 * time.Second
+)
+
+// statusNow and newStatusTicker are seams tests replace to drive the writer's
+// clock and cadence; production code never replaces them.
+var (
+	statusNow       = time.Now
+	newStatusTicker = func(d time.Duration) relayTicker { return realRelayTicker{time.NewTicker(d)} }
+)
+
+// Status is the relay's status record file. Readers ignore unknown fields.
+type Status struct {
+	PID                    int       `json:"pid"`
+	Version                string    `json:"version"`
+	AvailableVersion       string    `json:"available_version"`
+	Level                  string    `json:"level"`
+	StartedAt              time.Time `json:"started_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
+	Listen                 string    `json:"listen"`
+	CertificateFingerprint string    `json:"certificate_fingerprint"`
+	CertificateNotAfter    time.Time `json:"certificate_not_after"`
+	Users                  int       `json:"users"`
+	Keys                   int       `json:"keys"`
+	Registrations          int       `json:"registrations"`
+	RelayedConnections     int       `json:"relayed_connections"`
+	ThrottledConnections   int       `json:"throttled_connections"`
+}
+
+// ReadStatus reads the status record file at path. A missing file returns an
+// error for which errors.Is(err, fs.ErrNotExist) holds; unknown fields are
+// ignored.
+func ReadStatus(path string) (Status, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Status{}, err
+	}
+	var st Status
+	if err := json.Unmarshal(data, &st); err != nil {
+		return Status{}, err
+	}
+	return st, nil
+}
+
+// statusWriter writes the status record file of a running relay.
+type statusWriter struct {
+	srv     *server
+	path    string
+	version string
+	level   string
+	log     *slog.Logger
+	now     func() time.Time
+	ticker  func(time.Duration) relayTicker
+
+	availMu sync.RWMutex
+	avail   func() string
+
+	startedAt time.Time
+	last      Status
+	lastWrite time.Time
+
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	done     chan struct{}
+}
+
+// startStatus writes the first status record once the listener is bound and
+// starts the writer. It returns an error when the first write fails.
+func startStatus(ctx context.Context, srv *server, paths Paths, version string, log *slog.Logger) (*statusWriter, error) {
+	w := &statusWriter{
+		srv:       srv,
+		path:      paths.StatusFile,
+		version:   version,
+		level:     levelName(paths.Level),
+		log:       log,
+		now:       statusNow,
+		ticker:    newStatusTicker,
+		startedAt: statusNow().UTC(),
+		stopCh:    make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	if err := w.write(w.now()); err != nil {
+		return nil, err
+	}
+	go w.run(ctx)
+	return w, nil
+}
+
+// levelName returns the status record's level field.
+func levelName(level Level) string {
+	if level == LevelSystem {
+		return "system"
+	}
+	return "user"
+}
+
+// setAvailable names the function the record reads available_version from; nil
+// means empty. It is called before the writer's goroutine starts and at any
+// later point.
+func (w *statusWriter) setAvailable(f func() string) {
+	w.availMu.Lock()
+	w.avail = f
+	w.availMu.Unlock()
+}
+
+func (w *statusWriter) available() string {
+	w.availMu.RLock()
+	f := w.avail
+	w.availMu.RUnlock()
+	if f == nil {
+		return ""
+	}
+	return f()
+}
+
+// run rewrites the record once a second when something changed and at least
+// every ten seconds, until the context or stop ends it.
+func (w *statusWriter) run(ctx context.Context) {
+	defer close(w.done)
+	defer w.remove()
+	ticker := w.ticker(statusInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.stopCh:
+			return
+		case <-ticker.C():
+			w.maybeWrite(w.now())
+		}
+	}
+}
+
+// stop ends the writer and waits until it has returned.
+func (w *statusWriter) stop() {
+	w.stopOnce.Do(func() { close(w.stopCh) })
+	<-w.done
+}
+
+// maybeWrite writes the record when a field other than updated_at changed or
+// ten seconds passed, but never more than once a second.
+func (w *statusWriter) maybeWrite(now time.Time) {
+	next := w.snapshot(now.UTC())
+	if next.sameExceptUpdated(w.last) && now.Sub(w.lastWrite) < statusMaxAge {
+		return
+	}
+	if now.Sub(w.lastWrite) < statusInterval && !w.lastWrite.IsZero() {
+		return
+	}
+	if err := w.write(now); err != nil {
+		w.log.Warn("relay: cannot write the status record", "path", w.path, "error", err)
+	}
+}
+
+// write snapshots the relay and atomically replaces the record.
+func (w *statusWriter) write(now time.Time) error {
+	st := w.snapshot(now.UTC())
+	if err := writeStatusFile(w.path, st); err != nil {
+		return fmt.Errorf("cannot write the status record %s: %w", w.path, err)
+	}
+	w.last = st
+	w.lastWrite = now
+	return nil
+}
+
+// snapshot returns the record's fields at one moment.
+func (w *statusWriter) snapshot(now time.Time) Status {
+	fingerprint, notAfter := certificateStatus(w.srv.cert.Load())
+	users, keys := w.srv.usersCounts()
+	registrations, relayed, throttled := w.srv.statusCounts()
+	return Status{
+		PID:                    os.Getpid(),
+		Version:                w.version,
+		AvailableVersion:       w.available(),
+		Level:                  w.level,
+		StartedAt:              w.startedAt,
+		UpdatedAt:              now,
+		Listen:                 w.srv.addr(),
+		CertificateFingerprint: fingerprint,
+		CertificateNotAfter:    notAfter,
+		Users:                  users,
+		Keys:                   keys,
+		Registrations:          registrations,
+		RelayedConnections:     relayed,
+		ThrottledConnections:   throttled,
+	}
+}
+
+// remove deletes the record, ignoring a missing file.
+func (w *statusWriter) remove() {
+	if err := os.Remove(w.path); err != nil && !os.IsNotExist(err) {
+		w.log.Warn("relay: cannot remove the status record", "path", w.path, "error", err)
+	}
+}
+
+// sameExceptUpdated reports whether every field but UpdatedAt is equal.
+func (s Status) sameExceptUpdated(other Status) bool {
+	s.UpdatedAt = time.Time{}
+	other.UpdatedAt = time.Time{}
+	return s == other
+}
+
+// certificateStatus returns the fingerprint and expiry of the certificate
+// presented now, or empty values when none loads.
+func certificateStatus(cert *tls.Certificate) (string, time.Time) {
+	if cert == nil || cert.Leaf == nil {
+		return "", time.Time{}
+	}
+	fingerprint, err := certificateFingerprint(cert.Leaf)
+	if err != nil {
+		return "", time.Time{}
+	}
+	return fingerprint, cert.Leaf.NotAfter.UTC()
+}
+
+// writeStatusFile replaces path with st through a temporary file in the same
+// directory, fsynced and renamed.
+func writeStatusFile(path string, st Status) error {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".relay-status-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// certificateFingerprint returns the SHA-256 of the leaf's SubjectPublicKeyInfo
+// as 64 lowercase hex digits.
+func certificateFingerprint(leaf *x509.Certificate) (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(leaf.PublicKey)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// setUsers records the adopted users and keys file.
+func (s *server) setUsers(f *relayusers.File) {
+	s.users.Store(f)
+}
+
+// usersCounts returns the user and key counts of the adopted users and keys
+// file, disabled users and their keys included.
+func (s *server) usersCounts() (users, keys int) {
+	f := s.users.Load()
+	if f == nil {
+		return 0, 0
+	}
+	users = len(f.Users)
+	for _, u := range f.Users {
+		keys += len(u.Keys)
+	}
+	return users, keys
+}
+
+// statusCounts returns the registration, relayed-connection and currently
+// throttled counts in one critical section of the state mutex.
+func (s *server) statusCounts() (registrations, relayed, throttled int) {
+	s.keys.mu.Lock()
+	defer s.keys.mu.Unlock()
+	return len(s.registrations), len(s.relayed), s.limits.throttledWaiting
+}

@@ -111,6 +111,10 @@ type server struct {
 	conns  *connLog
 	clock  func() time.Time
 
+	// users is the adopted users and keys file, for the status record's counts
+	// and for a reload to replace.
+	users atomic.Pointer[relayusers.File]
+
 	// sourceOf maps a remote host:port to its limit source. It is the
 	// per-source prefix rule by default and a seam tests replace before the
 	// server starts; production code never replaces it.
@@ -171,6 +175,17 @@ func startServer(ctx context.Context, cfg Config, cert *tls.Certificate, keys *k
 
 // start binds the configured address and begins accepting.
 func (s *server) start(ctx context.Context) error {
+	if err := s.bind(ctx); err != nil {
+		return err
+	}
+	s.launch()
+	return nil
+}
+
+// bind binds the configured address and prepares the server's context without
+// accepting yet, so that Run can write the status record before the first
+// connection is served.
+func (s *server) bind(ctx context.Context) error {
 	if s.cert.Load() == nil {
 		return errors.New("relay: no certificate configured")
 	}
@@ -181,14 +196,19 @@ func (s *server) start(ctx context.Context) error {
 	}
 	s.listener = listener
 	s.ctx, s.cancel = context.WithCancel(ctx)
+	return nil
+}
 
+// launch starts accepting connections and prepares to stop when the context
+// ends.
+func (s *server) launch() {
 	s.wg.Add(3)
 	go s.serve()
 	go s.tick()
 	go func() {
 		defer s.wg.Done()
 		<-s.ctx.Done()
-		_ = listener.Close()
+		_ = s.listener.Close()
 		s.stopLegs()
 	}()
 	go func() {
@@ -196,7 +216,17 @@ func (s *server) start(ctx context.Context) error {
 		s.conns.flush()
 		close(s.done)
 	}()
-	return nil
+}
+
+// stopBound closes a listener bound by bind when no goroutine was launched for
+// it yet.
+func (s *server) stopBound() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.listener != nil {
+		_ = s.listener.Close()
+	}
 }
 
 // addr returns the bound listen address.

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -294,6 +295,44 @@ func TestRunStartErrors(t *testing.T) {
 			t.Fatalf("Run = %v, want a relay.listen error", err)
 		}
 	})
+}
+
+// TestRunStatusWriteFailure checks that a first status write into a missing
+// directory fails the run, names the file, logs startup_failed once, and
+// releases the listen address before returning.
+func TestRunStatusWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	_, certPath, keyPath := writeTestCertificate(t, dir)
+	usersPath := writeTestUsers(t, dir)
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve an address: %v", err)
+	}
+	addr := probe.Addr().String()
+	if err := probe.Close(); err != nil {
+		t.Fatalf("release the reserved address: %v", err)
+	}
+
+	configPath := writeTestConfig(t, dir, addr, certPath, keyPath)
+	paths := testPaths(dir, configPath, usersPath)
+	paths.StatusFile = filepath.Join(dir, "missing", "relay-status.json")
+	logs := new(syncBuffer)
+	err = Run(context.Background(), Options{
+		Paths:  paths,
+		Logger: slog.New(slog.NewJSONHandler(logs, nil)),
+	})
+	if err == nil || !strings.Contains(err.Error(), paths.StatusFile) {
+		t.Fatalf("Run = %v, want an error naming %s", err, paths.StatusFile)
+	}
+	if got := countLines(decodedLines([]byte(logs.String())), "startup_failed", nil); got != 1 {
+		t.Errorf("startup_failed lines = %d, want 1:\n%s", got, logs.String())
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("net.Listen(%s) after Run returned: %v", addr, err)
+	}
+	_ = listener.Close()
 }
 
 // TestRunNilLogger checks that a nil Logger runs and writes the run log to
