@@ -88,6 +88,20 @@ func TestReferencePageConfigurationFixtures(t *testing.T) {
 			key:  "broker.alias",
 			want: func(refpage.Vocabulary) string { return "duplicate key row" },
 		},
+		{
+			name:  "missing relay pattern row",
+			plant: func(t *testing.T, src []byte) []byte { return dropConfigurationRow(t, src, "relays.<name>.address") },
+			key:   "relays.<name>.address",
+			want:  func(refpage.Vocabulary) string { return "missing key row" },
+		},
+		{
+			name: "relay pattern default changed",
+			plant: func(t *testing.T, src []byte) []byte {
+				return setConfigurationDefault(t, src, "relays.<name>.register", "`false`")
+			},
+			key:  "relays.<name>.register",
+			want: func(refpage.Vocabulary) string { return "true" },
+		},
 	}
 	for _, lang := range refpage.Langs {
 		words, _ := refpage.Words(lang)
@@ -190,10 +204,39 @@ func checkConfigurationPage(src []byte, lang string) []referenceProblem {
 			})
 		}
 	}
-	for key := range cells {
-		if _, ok := keyTable[key]; !ok {
-			problems = append(problems, referenceProblem{lang: lang, key: key, item: "unexpected key row"})
+	patterns := relayPatternDefaults(words)
+	for _, key := range KeyPatterns() {
+		want := patterns[key]
+		cell, ok := cells[key]
+		if !ok {
+			problems = append(problems, referenceProblem{lang: lang, key: key, item: "missing key row"})
+			continue
 		}
+		if want.word != "" {
+			if cell != want.word {
+				problems = append(problems, referenceProblem{
+					lang: lang, key: key,
+					item: fmt.Sprintf("default %q, want the %s word %q", cell, want.label, want.word),
+				})
+			}
+			continue
+		}
+		got, ok := refpage.CodeSpan(cell)
+		if !ok || got != want.text {
+			problems = append(problems, referenceProblem{
+				lang: lang, key: key,
+				item: fmt.Sprintf("default %q, want the code span %q", cell, want.text),
+			})
+		}
+	}
+	for key := range cells {
+		if _, ok := keyTable[key]; ok {
+			continue
+		}
+		if _, ok := patterns[key]; ok {
+			continue
+		}
+		problems = append(problems, referenceProblem{lang: lang, key: key, item: "unexpected key row"})
 	}
 	sort.Slice(problems, func(i, j int) bool {
 		if problems[i].key != problems[j].key {
@@ -202,6 +245,17 @@ func checkConfigurationPage(src []byte, lang string) []referenceProblem {
 		return problems[i].item < problems[j].item
 	})
 	return problems
+}
+
+// relayPatternDefaults returns the default cell each relay key pattern must
+// show on the configuration page.
+func relayPatternDefaults(words refpage.Vocabulary) map[string]defaultExpectation {
+	return map[string]defaultExpectation{
+		"relays.<name>.address":     {word: words.Required, label: "required"},
+		"relays.<name>.api_key":     {word: words.Required, label: "required"},
+		"relays.<name>.fingerprint": {word: words.Empty, label: "empty"},
+		"relays.<name>.register":    {text: "true"},
+	}
 }
 
 // expectedConfigurationDefault returns the default cell spec must show on the

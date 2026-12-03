@@ -8,7 +8,7 @@ description: "两种 Broker 各读一个 YAML 配置文件，每个键都可省�
 
 ## 生成的配置文件
 
-`peers service install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。
+`peers service install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。`relays` 段默认没有条目，模板把整段连同 `relays:` 这一行都写成注释：示例条目名为 `home`，带全部四个字段，每个字段上方有一行说明，示例 API 密钥是一个明显不是真密钥的占位字符串。把这一段每一行开头的 `# ` 去掉，就得到一个条目；实际使用前要先填入真实地址与 API 密钥。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。
 
 两份模板有三处不同。第一行写明级别，分别是 `# peers user Broker configuration.` 与 `# peers system Broker configuration.`。开头注释不同：用户级模板说明这个文件只属于本账户，系统级模板则说明，把文件的读权限授予某个组，该组的账户就能读取配置、完整状态与审计日志，把写权限授予某个组，该组的账户就能修改配置、管理配对。用户级模板还在 `broker.local_socket_group` 与 `broker.local_socket_mode` 这两个键的说明后注明，它们只对系统级 Broker 生效。
 
@@ -23,7 +23,7 @@ description: "两种 Broker 各读一个 YAML 配置文件，每个键都可省�
 # and reads or writes the file.
 ```
 
-文件按键分成若干段。开头注释与 `pairing` 段之间是 `broker` 段，`pairing` 之后还有 `topics`、`directory`、`send`、`link` 和 `log` 段；下面的节选省略了这些段，只给出 `pairing` 段：
+文件按键分成若干段。开头注释与 `pairing` 段之间是 `broker` 段，`pairing` 之后是作为注释示例的 `relays` 段，再往后还有 `topics`、`directory`、`send`、`link` 和 `log` 段；下面的节选省略了这些段，只给出 `pairing` 段：
 
 ```yaml
 pairing:
@@ -53,6 +53,10 @@ pairing:
 | `pairing.static_key` | 字符串（密钥） | 空 | 预置静态密钥，16 至 128 个字符。有值即生效。可用 `openssl rand -hex 32` 生成，输出 64 个十六进制字符。 | 不可以，只能改文件 |
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
 | `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数，来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。全部来源合计的上限是它的 10 倍，倍数固定。匹配上预置静态密钥的请求不计入。 | 可以 |
+| `relays.<name>.address` | 字符串 | 必填 | 中继的 `host:port`，端口必填。规范化后地址相同的两个条目不合法。 | 可以 |
+| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥。缺少这个键的条目不合法。 | 不可以，只能改文件 |
+| `relays.<name>.fingerprint` | 字符串 | 空 | 固定中继 TLS 证书的指纹：空，或中继证书公钥信息的 SHA-256 的 64 个十六进制数字。为空时按公共证书颁发机构验证证书。 | 可以 |
+| `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 可以 |
 | `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。 | 可以 |
 | `directory.reconcile_interval` | 时长 | `10m` | 对端之间对账名录的间隔。 | 可以 |
 | `directory.max_records` | 整数 | `1000` | 名录记录总数的上限。 | 可以 |

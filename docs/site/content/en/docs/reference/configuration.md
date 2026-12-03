@@ -8,7 +8,7 @@ Each deployment form reads its own YAML file: `~/.peers/config.yaml` for a user 
 
 ## The generated file
 
-`peers service install` writes the template only when the file for its level does not exist; an existing file is left unchanged. The template lists every key, with one line of explanation above each. A key with a fixed default is written out with that value. The five keys whose default is empty or computed at runtime are written as comments with an example instead: `broker.alias`, whose default is computed at runtime, and `broker.advertise`, `broker.advertise_extra`, `broker.local_socket_group` and `pairing.static_key`, which default to empty. Uncomment a line and fill in a valid value, and the change takes effect while the Broker runs, like any other valid change. A Broker started without a configuration file does not get a template.
+`peers service install` writes the template only when the file for its level does not exist; an existing file is left unchanged. The template lists every key, with one line of explanation above each. A key with a fixed default is written out with that value. The five keys whose default is empty or computed at runtime are written as comments with an example instead: `broker.alias`, whose default is computed at runtime, and `broker.advertise`, `broker.advertise_extra`, `broker.local_socket_group` and `pairing.static_key`, which default to empty. The `relays` section has no entry by default, so the template writes the whole section, the `relays:` line included, as a comment: an example entry named `home` carries all four fields, each below a line describing it, with a placeholder API key that is not a real key. Removing one leading `# ` from every line of that block turns it into one entry; fill in a real address and API key before relying on it. Uncomment a line and fill in a valid value, and the change takes effect while the Broker runs, like any other valid change. A Broker started without a configuration file does not get a template.
 
 The two templates differ in three places. The first line names the level: `# peers user Broker configuration.` or `# peers system Broker configuration.` The opening comment differs: the user template says the file belongs to the account alone, while the system template explains that granting a group read access to the file lets that group's accounts read the configuration, the full status and the audit log, and granting write access lets them change the configuration and manage pairing. The user template also notes after `broker.local_socket_group` and `broker.local_socket_mode` that those keys apply to the system Broker only.
 
@@ -23,7 +23,7 @@ The template begins with a comment block:
 # and reads or writes the file.
 ```
 
-The file groups its keys into sections. The `broker` section comes between this opening comment and `pairing`; the `topics`, `directory`, `send`, `link` and `log` sections follow `pairing`. The excerpt below omits them and shows the `pairing` section:
+The file groups its keys into sections. The `broker` section comes between this opening comment and `pairing`; the `relays` section follows `pairing` as a commented example, and the `topics`, `directory`, `send`, `link` and `log` sections follow it. The excerpt below omits them and shows the `pairing` section:
 
 ```yaml
 pairing:
@@ -53,6 +53,10 @@ pairing:
 | `pairing.static_key` | secret string | empty | A pre-provisioned static pairing key, 16 to 128 characters. The key is active as soon as it is set. Generate one with `openssl rand -hex 32`, which produces 64 hexadecimal characters. | No, file only |
 | `pairing.max_failures` | integer | `5` | Failed verifications allowed before a one-time pairing key is discarded. | Yes |
 | `pairing.max_attempts_per_minute` | integer | `10` | Unmatched pairing requests allowed per source per minute, where a source is one IPv4 address or one IPv6 /64. All sources together are limited to 10 times this, a fixed factor. Requests matched by the static key do not count. | Yes |
+| `relays.<name>.address` | string | required | The relay's `host:port`; the port is required. Two entries whose canonical addresses are equal are invalid. | Yes |
+| `relays.<name>.api_key` | secret string | required | The relay API key this Broker presents to the relay on every connection. An entry without it is invalid. | No, file only |
+| `relays.<name>.fingerprint` | string | empty | The pinned fingerprint of the relay's TLS certificate: empty, or the 64 hexadecimal digits of the SHA-256 of the relay certificate's public key information. Empty verifies the certificate against public certificate authorities. | Yes |
+| `relays.<name>.register` | boolean | `true` | Whether this Broker keeps a relay registration at the relay and advertises its relay address there; at most 4 entries may be `true`. Dialing through the relay does not depend on it. | Yes |
 | `topics.auto_join` | boolean | `true` | Whether sessions join their default topics automatically. | Yes |
 | `directory.reconcile_interval` | duration | `10m` | How often paired Brokers reconcile their directories. | Yes |
 | `directory.max_records` | integer | `1000` | Maximum number of records in the directory. | Yes |
