@@ -389,7 +389,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Pairing with a relay address and returning the relay's failure reasons | Implemented | `internal/pairing/handshake.go` (`Connect`, `parseConnectAddress`, `dialerEntry`), `internal/relayaddr/relayaddr.go` (`Parse`, `Format`) |
 | Card check inside the TLS handshake | Implemented | `internal/pairing/handshake.go` (`Connect`, `heldCards`, `cardFingerprints`, `cardMismatchError`), `internal/pairing/scope.go` (`checkedPairingAddress`), `internal/link/pairdial.go` (`PairDial`) |
 | Limiting pairing attempts | Implemented | `internal/pairing/pairkey.go` (`attemptWindow`, `lookupAtRequest`, `undoAttempt`) |
-| Counting the connections through one relay as one source | Not implemented | — |
+| Counting the connections through one relay as one source | Implemented | `internal/pairing/audit.go` (`sourcePrefix`, `auditSourceMergeKey`) |
 | Persisting the peer table and roles | Implemented | `internal/pairing/peers.go`, `internal/pairing/store.go` (`peerTable`, `atomicWrite`) |
 | Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`adoptKnown`, `mergeCandidates`) |
 | Recording relay candidate addresses | Not implemented | — |
