@@ -11,17 +11,16 @@ import (
 )
 
 type controlSeams struct {
-	options   func(bool) (service.Options, error)
-	start     func(service.Options) (service.Result, error)
-	stop      func(service.Options) (service.Result, error)
-	restart   func(service.Options) (service.Result, error)
-	installed func(service.Options) (bool, error)
+	options func(service.Level) (service.Options, error)
+	start   func(service.Options) (service.Result, error)
+	stop    func(service.Options) (service.Result, error)
+	restart func(service.Options) (service.Result, error)
 }
 
 func setControlSeams(t *testing.T, s controlSeams) {
 	t.Helper()
 	previousOptions, previousStart, previousStop := defaultOptionsFn, startFn, stopFn
-	previousRestart, previousInstalled := restartFn, installedFn
+	previousRestart := restartFn
 	if s.options != nil {
 		defaultOptionsFn = s.options
 	}
@@ -34,56 +33,49 @@ func setControlSeams(t *testing.T, s controlSeams) {
 	if s.restart != nil {
 		restartFn = s.restart
 	}
-	if s.installed != nil {
-		installedFn = s.installed
-	}
 	t.Cleanup(func() {
 		defaultOptionsFn, startFn, stopFn = previousOptions, previousStart, previousStop
-		restartFn, installedFn = previousRestart, previousInstalled
+		restartFn = previousRestart
 	})
 }
 
 // TestServiceControlMapsVerbAndLevel checks that each control verb calls its
-// operation at the selected level.
+// operation at the level the account selects.
 func TestServiceControlMapsVerbAndLevel(t *testing.T) {
 	cases := []struct {
 		command  string
-		args     []string
 		euid     int
 		wantPast string
-		wantSys  bool
+		want     service.Level
 	}{
-		{"start", nil, 1000, "started", false},
-		{"stop", nil, 1000, "stopped", false},
-		{"restart", nil, 1000, "restarted", false},
-		{"start", nil, 0, "started", true},
-		{"stop", nil, 0, "stopped", true},
-		{"restart", nil, 0, "restarted", true},
-		{"start", []string{"--system"}, 1000, "started", true},
-		{"stop", []string{"--user"}, 0, "stopped", false},
-		{"restart", []string{"--system"}, 1000, "restarted", true},
+		{"start", 1000, "started", service.LevelUser},
+		{"stop", 1000, "stopped", service.LevelUser},
+		{"restart", 1000, "restarted", service.LevelUser},
+		{"start", 0, "started", service.LevelSystem},
+		{"stop", 0, "stopped", service.LevelSystem},
+		{"restart", 0, "restarted", service.LevelSystem},
 	}
 	for _, tc := range cases {
-		t.Run(fmt.Sprintf("%s %v euid=%d", tc.command, tc.args, tc.euid), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s euid=%d", tc.command, tc.euid), func(t *testing.T) {
 			var (
-				optionsSystem bool
-				optionsCalls  int
-				calls         []string
+				optionsLevel service.Level
+				optionsCalls int
+				calls        []string
 			)
 			operation := func(name string) func(service.Options) (service.Result, error) {
 				return func(opts service.Options) (service.Result, error) {
 					calls = append(calls, name)
-					if opts.System != tc.wantSys {
-						t.Errorf("%s got System=%v, want %v", name, opts.System, tc.wantSys)
+					if opts.Level != tc.want {
+						t.Errorf("%s got Level=%v, want %v", name, opts.Level, tc.want)
 					}
 					return service.Result{}, nil
 				}
 			}
 			setControlSeams(t, controlSeams{
-				options: func(system bool) (service.Options, error) {
+				options: func(level service.Level) (service.Options, error) {
 					optionsCalls++
-					optionsSystem = system
-					return service.Options{System: system}, nil
+					optionsLevel = level
+					return service.Options{Level: level}, nil
 				},
 				start:   operation("start"),
 				stop:    operation("stop"),
@@ -92,24 +84,20 @@ func TestServiceControlMapsVerbAndLevel(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			args := append([]string{"service", tc.command}, tc.args...)
+			args := []string{"service", tc.command}
 			if got := a.run(context.Background(), args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 			}
 			if optionsCalls != 1 {
 				t.Fatalf("options calls = %d, want 1", optionsCalls)
 			}
-			if optionsSystem != tc.wantSys {
-				t.Errorf("options system = %v, want %v", optionsSystem, tc.wantSys)
+			if optionsLevel != tc.want {
+				t.Errorf("options level = %v, want %v", optionsLevel, tc.want)
 			}
 			if len(calls) != 1 || calls[0] != tc.command {
 				t.Errorf("operations called = %v, want [%s]", calls, tc.command)
 			}
-			level := "user"
-			if tc.wantSys {
-				level = "system"
-			}
-			if want := fmt.Sprintf("The %s Broker service has %s.\n", level, tc.wantPast); stdout.String() != want {
+			if want := fmt.Sprintf("The %s-level Broker service has %s.\n", tc.want, tc.wantPast); stdout.String() != want {
 				t.Errorf("stdout = %q, want %q", stdout.String(), want)
 			}
 			if stderr.Len() != 0 {
@@ -119,21 +107,21 @@ func TestServiceControlMapsVerbAndLevel(t *testing.T) {
 	}
 }
 
-// TestServiceControlRejectsArguments checks that conflicting level flags and
-// positional arguments are usage errors.
+// TestServiceControlRejectsArguments checks that level flags and positional
+// arguments are usage errors.
 func TestServiceControlRejectsArguments(t *testing.T) {
 	cases := []struct {
 		args []string
 		want string
 	}{
-		{[]string{"service", "start", "--system", "--user"}, "mutually exclusive"},
-		{[]string{"service", "stop", "--user", "--system"}, "mutually exclusive"},
+		{[]string{"service", "start", "--system"}, "unknown flag: --system"},
+		{[]string{"service", "stop", "--user"}, "unknown flag: --user"},
 		{[]string{"service", "restart", "extra"}, `unexpected argument "extra"`},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			setControlSeams(t, controlSeams{
-				options: func(bool) (service.Options, error) {
+				options: func(service.Level) (service.Options, error) {
 					t.Fatal("default options ran for a usage error")
 					return service.Options{}, nil
 				},
@@ -170,7 +158,7 @@ func TestServiceControlHelp(t *testing.T) {
 	for _, command := range []string{"start", "stop", "restart"} {
 		t.Run(command, func(t *testing.T) {
 			setControlSeams(t, controlSeams{
-				options: func(bool) (service.Options, error) {
+				options: func(service.Level) (service.Options, error) {
 					t.Fatal("default options ran for --help")
 					return service.Options{}, nil
 				},
@@ -189,91 +177,60 @@ func TestServiceControlHelp(t *testing.T) {
 	}
 }
 
-// TestServiceControlNotInstalled checks how an uninstalled service is reported
-// for each account and level.
+// TestServiceControlNotInstalled checks how the service package's
+// NotInstalledError reaches standard error at each level.
 func TestServiceControlNotInstalled(t *testing.T) {
-	notInstalled := fmt.Errorf("%w (user service)", service.ErrNotInstalled)
+	cases := []struct {
+		name  string
+		euid  int
+		level service.Level
+		atSys bool
+		want  string
+	}{
+		{
+			name:  "user level",
+			euid:  1000,
+			level: service.LevelUser,
+			want:  "no Broker service is installed at the user level; install it with peers service install",
+		},
+		{
+			name:  "user level with a system service",
+			euid:  1000,
+			level: service.LevelUser,
+			atSys: true,
+			want:  "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start",
+		},
+		{
+			name:  "system level",
+			euid:  0,
+			level: service.LevelSystem,
+			want:  "no Broker service is installed at the system level; install it with sudo peers service install",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setControlSeams(t, controlSeams{
+				options: func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level}, nil
+				},
+				start: func(service.Options) (service.Result, error) {
+					return service.Result{}, &service.NotInstalledError{Command: "start", Level: tc.level, AtSystemLevel: tc.atSys}
+				},
+			})
 
-	t.Run("only the user service is installed", func(t *testing.T) {
-		var systems []bool
-		setControlSeams(t, controlSeams{
-			options: func(system bool) (service.Options, error) {
-				systems = append(systems, system)
-				return service.Options{System: system}, nil
-			},
-			start: func(service.Options) (service.Result, error) { return service.Result{}, notInstalled },
-			installed: func(service.Options) (bool, error) {
-				return false, nil
-			},
-		})
-
-		a, stdout, stderr, _ := newDispatchApp("dev")
-		if got := a.run(context.Background(), []string{"service", "start"}); got != exitFailure {
-			t.Fatalf("run(service start) = %d, want %d", got, exitFailure)
-		}
-		if stdout.Len() != 0 {
-			t.Errorf("stdout = %q, want empty", stdout.String())
-		}
-		want := "peers service start: no user service is installed; install it with `peers service install`\n"
-		if stderr.String() != want {
-			t.Errorf("stderr = %q, want %q", stderr.String(), want)
-		}
-		if len(systems) != 2 || systems[0] != false || systems[1] != true {
-			t.Errorf("options systems = %v, want [false true]", systems)
-		}
-	})
-
-	t.Run("only the system service is installed", func(t *testing.T) {
-		setControlSeams(t, controlSeams{
-			options: func(system bool) (service.Options, error) {
-				return service.Options{System: system}, nil
-			},
-			start: func(service.Options) (service.Result, error) { return service.Result{}, notInstalled },
-			installed: func(opts service.Options) (bool, error) {
-				return opts.System, nil
-			},
-		})
-
-		a, _, stderr, _ := newDispatchApp("dev")
-		if got := a.run(context.Background(), []string{"service", "start"}); got != exitFailure {
-			t.Fatalf("run(service start) = %d, want %d", got, exitFailure)
-		}
-		want := "peers service start: no user service is installed, but the system service is; run `sudo peers service start --system`\n"
-		if stderr.String() != want {
-			t.Errorf("stderr = %q, want %q", stderr.String(), want)
-		}
-	})
-
-	t.Run("root on the system installation", func(t *testing.T) {
-		var systems []bool
-		setControlSeams(t, controlSeams{
-			options: func(system bool) (service.Options, error) {
-				systems = append(systems, system)
-				return service.Options{System: system}, nil
-			},
-			start: func(service.Options) (service.Result, error) {
-				return service.Result{}, fmt.Errorf("%w (system service)", service.ErrNotInstalled)
-			},
-			installed: func(service.Options) (bool, error) {
-				t.Fatal("the system installed check ran for root")
-				return false, nil
-			},
-		})
-
-		a, _, stderr, stub := newDispatchApp("dev")
-		stub.euid = func() int { return 0 }
-		if got := a.run(context.Background(), []string{"service", "start"}); got != exitFailure {
-			t.Fatalf("run(service start) = %d, want %d", got, exitFailure)
-		}
-		if len(systems) != 1 || systems[0] != true {
-			t.Errorf("options systems = %v, want [true]", systems)
-		}
-		for _, want := range []string{"no system service is installed", "sudo peers service install --system"} {
-			if !strings.Contains(stderr.String(), want) {
-				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
+			if got := a.run(context.Background(), []string{"service", "start"}); got != exitFailure {
+				t.Fatalf("run(service start) = %d, want %d", got, exitFailure)
 			}
-		}
-	})
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			if want := "peers service start: " + tc.want + "\n"; stderr.String() != want {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+		})
+	}
 }
 
 // TestServiceControlDegraded checks the output and exit code of a control
@@ -282,10 +239,13 @@ func TestServiceControlDegraded(t *testing.T) {
 	cases := []struct {
 		name  string
 		level service.DegradedLevel
-		want  string
+		euid  int
+		want  service.Level
+		sudo  string
 	}{
-		{"local_only", service.DegradedLocalOnly, "local only"},
-		{"diagnostics_only", service.DegradedDiagnosticsOnly, "diagnostics only"},
+		{"local_only", service.DegradedLocalOnly, 1000, service.LevelUser, ""},
+		{"diagnostics_only", service.DegradedDiagnosticsOnly, 1000, service.LevelUser, ""},
+		{"system", service.DegradedLocalOnly, 0, service.LevelSystem, "sudo "},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,20 +256,23 @@ func TestServiceControlDegraded(t *testing.T) {
 				Fix:    "change broker.listen",
 			}
 			setControlSeams(t, controlSeams{
-				options: func(bool) (service.Options, error) { return service.Options{}, nil },
+				options: func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level}, nil
+				},
 				start: func(service.Options) (service.Result, error) {
 					return service.Result{Domain: "gui/501"}, &service.DegradedError{State: state}
 				},
 			})
 
-			a, stdout, stderr, _ := newDispatchApp("dev")
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
 			if got := a.run(context.Background(), []string{"service", "start"}); got != exitServiceDegraded {
 				t.Fatalf("run(service start) = %d, want %d", got, exitServiceDegraded)
 			}
-			if want := "The user Broker service has started.\n"; stdout.String() != want {
+			if want := fmt.Sprintf("The %s-level Broker service has started.\n", tc.want); stdout.String() != want {
 				t.Errorf("stdout = %q, want %q", stdout.String(), want)
 			}
-			want := fmt.Sprintf("Broker: degraded (%s): %s\nFix: %s\n", tc.want, state.Reason, state.Fix)
+			want := fmt.Sprintf("The Broker is running degraded; run %speers service status to see why and how to fix it.\n", tc.sudo)
 			if stderr.String() != want {
 				t.Errorf("stderr = %q, want %q", stderr.String(), want)
 			}
@@ -321,7 +284,7 @@ func TestServiceControlDegraded(t *testing.T) {
 // error with the failure exit code.
 func TestServiceControlFailure(t *testing.T) {
 	setControlSeams(t, controlSeams{
-		options: func(bool) (service.Options, error) { return service.Options{}, nil },
+		options: func(service.Level) (service.Options, error) { return service.Options{}, nil },
 		stop: func(service.Options) (service.Result, error) {
 			return service.Result{}, errors.New("systemctl failed")
 		},
@@ -344,7 +307,7 @@ func TestServiceControlFailure(t *testing.T) {
 func TestServiceControlDefaultOptionsError(t *testing.T) {
 	var calls int
 	setControlSeams(t, controlSeams{
-		options: func(bool) (service.Options, error) { return service.Options{}, errors.New("no executable") },
+		options: func(service.Level) (service.Options, error) { return service.Options{}, errors.New("no executable") },
 		restart: func(service.Options) (service.Result, error) {
 			calls++
 			return service.Result{}, nil

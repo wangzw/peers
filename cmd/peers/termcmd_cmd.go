@@ -25,17 +25,12 @@ func parseAuditLimit(value string) (uint64, error) {
 }
 
 func (a *app) serviceStatusCommand() *cobra.Command {
-	var level *levelFlags
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the status of the selected Broker",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			system, err := level.system(a.deps.euid())
-			if err != nil {
-				return err
-			}
-			if err := a.deps.runStatus(cmd.Context(), system, level.explicit(), a.stdout); err != nil {
+			if err := a.deps.runStatus(cmd.Context(), a.stdout); err != nil {
 				// The status already names the cause and the repair, so a
 				// diagnostics-only Broker fails without repeating them.
 				if errors.Is(err, termcmd.ErrDiagnosticsOnly) {
@@ -46,32 +41,23 @@ func (a *app) serviceStatusCommand() *cobra.Command {
 			return nil
 		},
 	}
-	level = addLevelFlags(cmd)
 	return cmd
 }
 
 func (a *app) serviceAuditCommand() *cobra.Command {
-	var (
-		limitText string
-		level     *levelFlags
-	)
+	var limitText string
 	cmd := &cobra.Command{
 		Use:   "audit",
 		Short: "Read the audit log from the selected Broker",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			system, err := level.system(a.deps.euid())
-			if err != nil {
-				return err
-			}
 			limit, err := parseAuditLimit(limitText)
 			if err != nil {
 				return usageError(err)
 			}
-			return a.deps.runAudit(cmd.Context(), system, level.explicit(), a.stdout, uint32(limit))
+			return a.deps.runAudit(cmd.Context(), a.stdout, uint32(limit))
 		},
 	}
-	level = addLevelFlags(cmd)
 	cmd.Flags().StringVar(&limitText, "limit", "0", "maximum number of events to read; 0 means all")
 	return cmd
 }

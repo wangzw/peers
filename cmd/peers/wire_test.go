@@ -85,7 +85,6 @@ func TestClassifyBrokerErr(t *testing.T) {
 		{broker.ErrListenUnavailable, failListenUnavailable},
 		{broker.ErrInvalidConfig, failInvalidConfig},
 		{broker.ErrInSession, failInSession},
-		{broker.ErrNotRoot, failNotRoot},
 		{broker.ErrRuntimeDir, failRuntimeDir},
 		{broker.ErrInvalidListen, failInvalidListen},
 		{broker.ErrLockLost, failOther},
@@ -116,7 +115,7 @@ func TestClassifyBrokerErr(t *testing.T) {
 	}
 }
 
-// TestRealDepsBrokerOptions checks that runBroker passes the system, listen and
+// TestRealDepsBrokerOptions checks that runBroker passes the listen and
 // allow-degraded options to broker.Run and leaves Ready nil.
 func TestRealDepsBrokerOptions(t *testing.T) {
 	// The brokerRun variable is package state; keep this test serial.
@@ -139,18 +138,15 @@ func TestRealDepsBrokerOptions(t *testing.T) {
 	if got[0].Ready != nil {
 		t.Fatalf("RunOptions.Ready = %#v, want a nil interface", got[0].Ready)
 	}
-	if got[0].System {
-		t.Fatal("RunOptions.System = true, want false")
-	}
 
-	if err := d.runBroker(context.Background(), brokerOptions{System: true, Listen: ":17444"}); err != nil {
-		t.Fatalf("runBroker with system mode: %v", err)
+	if err := d.runBroker(context.Background(), brokerOptions{Listen: ":17444"}); err != nil {
+		t.Fatalf("runBroker with a listen address: %v", err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("broker.Run called %d times, want 2", len(got))
 	}
-	if !got[1].System || got[1].Listen != ":17444" {
-		t.Fatalf("RunOptions = %+v, want system mode on :17444", got[1])
+	if got[1].Listen != ":17444" {
+		t.Fatalf("RunOptions = %+v, want :17444", got[1])
 	}
 
 	if err := d.runBroker(context.Background(), brokerOptions{AllowDegraded: true}); err != nil {

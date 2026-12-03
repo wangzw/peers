@@ -9,7 +9,6 @@ import (
 )
 
 type brokerOptions struct {
-	System        bool
 	Listen        string
 	AllowDegraded bool
 	Version       string
@@ -26,7 +25,6 @@ const (
 	failListenUnavailable
 	failInvalidConfig
 	failInSession
-	failNotRoot
 	failRuntimeDir
 	failInvalidListen
 )
@@ -45,7 +43,6 @@ const (
 	exitListenUnavailable = 4
 	exitInvalidConfig     = 5
 	exitInSession         = 6
-	exitNotRoot           = 7
 	exitRuntimeDir        = 8
 )
 
@@ -59,8 +56,6 @@ func exitCodeFor(f startFailure) int {
 		return exitInvalidConfig
 	case failInSession:
 		return exitInSession
-	case failNotRoot:
-		return exitNotRoot
 	case failRuntimeDir:
 		return exitRuntimeDir
 	case failInvalidListen:
@@ -79,12 +74,9 @@ type deps struct {
 	classifyBrokerErr func(err error) startFailure
 	runMCP            func(ctx context.Context) error
 
-	// The three commands below connect to the level the command selected rather
-	// than the calling account's Broker: system names the system socket, and
-	// explicit says whether a level option named it.
-	runStatus    func(ctx context.Context, system, explicit bool, stdout io.Writer) error
-	runAudit     func(ctx context.Context, system, explicit bool, stdout io.Writer, limit uint32) error
-	runSetOnline func(ctx context.Context, system, explicit, online bool, stdout io.Writer) error
+	runStatus    func(ctx context.Context, stdout io.Writer) error
+	runAudit     func(ctx context.Context, stdout io.Writer, limit uint32) error
+	runSetOnline func(ctx context.Context, online bool, stdout io.Writer) error
 
 	runConfigGet        func(ctx context.Context, key string, stdout io.Writer) error
 	runConfigSet        func(ctx context.Context, key, value string, stdout io.Writer) error

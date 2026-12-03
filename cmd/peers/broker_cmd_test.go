@@ -97,7 +97,6 @@ func TestBrokerStartupFailureExitCodes(t *testing.T) {
 		{failListenUnavailable, exitListenUnavailable},
 		{failInvalidConfig, exitInvalidConfig},
 		{failInSession, exitInSession},
-		{failNotRoot, exitNotRoot},
 		{failRuntimeDir, exitRuntimeDir},
 		{failInvalidListen, exitUsage},
 		{failOther, exitFailure},
@@ -128,39 +127,21 @@ func TestBrokerStartupFailureExitCodes(t *testing.T) {
 	}
 }
 
-// TestBrokerPassesSystemFlag checks that --system reaches the Broker.
-func TestBrokerPassesSystemFlag(t *testing.T) {
-	stub := &stubDeps{
-		brokerErr:      errors.New("startup failed"),
-		classifyResult: failOther,
-	}
-	a, _, _ := newBrokerCmdApp(stub)
+// TestBrokerPassesNoLevel checks that service run passes no level: root and an
+// account alike reach the Broker with the same options.
+func TestBrokerPassesNoLevel(t *testing.T) {
+	for _, euid := range []int{0, 1000} {
+		t.Run(fmt.Sprintf("euid_%d", euid), func(t *testing.T) {
+			stub := &stubDeps{euid: func() int { return euid }}
+			a, _, stderr := newBrokerCmdApp(stub)
 
-	if code := runServiceRun(a, "--system"); code != exitFailure {
-		t.Fatalf("service run returned %d, want %d", code, exitFailure)
-	}
-	if len(stub.brokerCalls) != 1 {
-		t.Fatalf("runBroker called %d times, want 1", len(stub.brokerCalls))
-	}
-	if !stub.brokerCalls[0].System {
-		t.Error("System = false, want true")
-	}
-}
-
-// TestBrokerPassesUserFlag checks that --user selects the user installation
-// even for root.
-func TestBrokerPassesUserFlag(t *testing.T) {
-	stub := &stubDeps{euid: func() int { return 0 }}
-	a, _, _ := newBrokerCmdApp(stub)
-
-	if code := runServiceRun(a, "--user"); code != exitOK {
-		t.Fatalf("service run returned %d, want %d", code, exitOK)
-	}
-	if len(stub.brokerCalls) != 1 {
-		t.Fatalf("runBroker called %d times, want 1", len(stub.brokerCalls))
-	}
-	if stub.brokerCalls[0].System {
-		t.Error("System = true, want false")
+			if code := runServiceRun(a); code != exitOK {
+				t.Fatalf("service run returned %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if len(stub.brokerCalls) != 1 {
+				t.Fatalf("runBroker called %d times, want 1", len(stub.brokerCalls))
+			}
+		})
 	}
 }
 
@@ -231,19 +212,23 @@ func TestBrokerHelpGoesToStdout(t *testing.T) {
 	}
 }
 
-// TestBrokerRejectsBothLevelFlags checks that --system with --user is a usage
-// error.
-func TestBrokerRejectsBothLevelFlags(t *testing.T) {
-	stub := &stubDeps{}
-	a, _, stderr := newBrokerCmdApp(stub)
+// TestBrokerRejectsLevelFlags checks that --system and --user are unknown flags
+// on service run.
+func TestBrokerRejectsLevelFlags(t *testing.T) {
+	for _, flag := range []string{"--system", "--user"} {
+		t.Run(flag, func(t *testing.T) {
+			stub := &stubDeps{}
+			a, _, stderr := newBrokerCmdApp(stub)
 
-	if code := runServiceRun(a, "--system", "--user"); code != exitUsage {
-		t.Fatalf("service run returned %d, want %d", code, exitUsage)
-	}
-	if !strings.Contains(stderr.String(), "mutually exclusive") {
-		t.Errorf("stderr = %q, want the level-flag conflict", stderr.String())
-	}
-	if len(stub.brokerCalls) != 0 {
-		t.Errorf("runBroker called %d times, want 0", len(stub.brokerCalls))
+			if code := runServiceRun(a, flag); code != exitUsage {
+				t.Fatalf("service run %s returned %d, want %d", flag, code, exitUsage)
+			}
+			if !strings.Contains(stderr.String(), "unknown flag: "+flag) {
+				t.Errorf("stderr = %q, want it to name the unknown flag", stderr.String())
+			}
+			if len(stub.brokerCalls) != 0 {
+				t.Errorf("runBroker called %d times, want 0", len(stub.brokerCalls))
+			}
+		})
 	}
 }

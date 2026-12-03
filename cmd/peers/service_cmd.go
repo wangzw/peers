@@ -11,8 +11,8 @@ import (
 	"github.com/wangzw/peers/internal/service"
 )
 
-// These are test seams replacing the installation steps; the executing account
-// comes from deps.euid.
+// These are test seams replacing the installation steps; the level comes from
+// deps.euid through service.LevelOf.
 var (
 	defaultOptionsFn = service.DefaultOptions
 	installFn        = service.Install
@@ -29,7 +29,7 @@ var (
 // selects, converted to the service package's degraded state.
 func statusProbeFor(opts service.Options) func(socketPath string) (service.DegradedState, bool, error) {
 	return func(socketPath string) (service.DegradedState, bool, error) {
-		status, degraded, err := probeDegradedFn(socketPath, opts.System)
+		status, degraded, err := probeDegradedFn(socketPath, opts.Level == service.LevelSystem)
 		return service.DegradedState{
 			Level:  service.DegradedLevel(status.Level),
 			Step:   status.Step,
@@ -62,27 +62,23 @@ func (a *app) serviceCommand() *cobra.Command {
 }
 
 func (a *app) serviceInstallCommand() *cobra.Command {
-	var (
-		adminGroup string
-		level      *levelFlags
-	)
+	var adminGroup string
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install the local Broker service",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			system, err := level.system(a.deps.euid())
-			if err != nil {
-				return err
-			}
-			if cmd.Flags().Changed("admin-group") && !system {
-				return usageErrorf("--admin-group requires --system")
+			level := service.LevelOf(a.deps.euid())
+			// Checked before the name and before any installation step, so a
+			// group option given outside root never reaches the service package.
+			if cmd.Flags().Changed("admin-group") && level != service.LevelSystem {
+				return usageErrorf("--admin-group applies only to the system-level Broker service; run the command with sudo")
 			}
 			if !service.ValidAdminGroupName(adminGroup) {
 				return usageErrorf("invalid --admin-group %q: a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens", adminGroup)
 			}
 
-			opts, err := defaultOptionsFn(system)
+			opts, err := defaultOptionsFn(level)
 			if err != nil {
 				return err
 			}
@@ -96,60 +92,71 @@ func (a *app) serviceInstallCommand() *cobra.Command {
 			if err != nil {
 				var degraded *service.DegradedError
 				if errors.As(err, &degraded) {
-					a.printInstalled(result, system)
-					a.printServiceDegraded(degraded.State)
+					a.printInstalled(result, level)
+					a.printServiceDegraded(level)
 					return commandResult(exitServiceDegraded)
 				}
 				return err
 			}
-			a.printInstalled(result, system)
+			a.printInstalled(result, level)
 			return nil
 		},
 	}
-	level = addLevelFlags(cmd)
 	cmd.Flags().StringVar(&adminGroup, "admin-group", service.DefaultAdminGroup, "group that administers a system Broker")
 	return cmd
 }
 
 func (a *app) serviceRemoveCommand() *cobra.Command {
-	var level *levelFlags
 	cmd := &cobra.Command{
 		Use:   "remove",
 		Short: "Remove the local Broker service",
 		Args:  noPositionalArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			system, err := level.system(a.deps.euid())
+			level := service.LevelOf(a.deps.euid())
+			opts, err := defaultOptionsFn(level)
 			if err != nil {
 				return err
 			}
-			opts, err := defaultOptionsFn(system)
-			if err != nil {
-				return err
+			if level == service.LevelUser {
+				if err := a.refuseUserRemoveWithSystemService(opts); err != nil {
+					return err
+				}
 			}
 			result, err := uninstallFn(opts)
 			if err != nil {
 				return err
 			}
-			a.printUninstalled(result)
+			a.printServiceRemoval(result, opts)
 			return nil
 		},
 	}
-	level = addLevelFlags(cmd)
 	return cmd
 }
 
+func (a *app) refuseUserRemoveWithSystemService(opts service.Options) error {
+	installed, err := installedFn(opts)
+	if err != nil {
+		return err
+	}
+	if installed {
+		return nil
+	}
+	systemOpts := opts
+	systemOpts.Level = service.LevelSystem
+	if systemInstalled, err := installedFn(systemOpts); err == nil && systemInstalled {
+		return &service.NotInstalledError{Command: "remove", Level: service.LevelUser, AtSystemLevel: true}
+	}
+	return nil
+}
+
 func (a *app) serviceControlCommand(name, short string) *cobra.Command {
-	var level *levelFlags
 	cmd := &cobra.Command{
 		Use:   name,
 		Short: short,
 		Args:  noPositionalArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			system, err := level.system(a.deps.euid())
-			if err != nil {
-				return err
-			}
-			opts, err := defaultOptionsFn(system)
+			level := service.LevelOf(a.deps.euid())
+			opts, err := defaultOptionsFn(level)
 			if err != nil {
 				return err
 			}
@@ -166,66 +173,40 @@ func (a *app) serviceControlCommand(name, short string) *cobra.Command {
 			}
 			_, err = operation(opts)
 			if err == nil {
-				a.printServiceAction(name, system)
+				a.printServiceAction(name, level)
 				return nil
 			}
 
 			var degraded *service.DegradedError
 			if errors.As(err, &degraded) {
-				a.printServiceAction(name, system)
-				a.printServiceDegraded(degraded.State)
+				a.printServiceAction(name, level)
+				a.printServiceDegraded(level)
 				return commandResult(exitServiceDegraded)
-			}
-			if errors.Is(err, service.ErrNotInstalled) {
-				return a.serviceNotInstalledError(name, system)
 			}
 			return err
 		},
 	}
-	level = addLevelFlags(cmd)
 	return cmd
 }
 
-func (a *app) serviceNotInstalledError(command string, system bool) error {
-	if !system && a.deps.euid() != 0 {
-		systemOpts, err := defaultOptionsFn(true)
-		if err == nil {
-			systemOpts.StatusProbe = statusProbeFor(systemOpts)
-			if installed, instErr := installedFn(systemOpts); instErr == nil && installed {
-				return fmt.Errorf("no user service is installed, but the system service is; run `sudo peers service %s --system`", command)
-			}
-		}
-	}
-
-	level, install := "user", "peers service install"
-	if system {
-		level, install = "system", "sudo peers service install --system"
-	}
-	return fmt.Errorf("no %s service is installed; install it with `%s`", level, install)
-}
-
-func (a *app) printServiceAction(command string, system bool) {
+func (a *app) printServiceAction(command string, level service.Level) {
 	past := map[string]string{"start": "started", "stop": "stopped", "restart": "restarted"}[command]
-	level := "user"
-	if system {
-		level = "system"
-	}
-	_, _ = fmt.Fprintf(a.stdout, "The %s Broker service has %s.\n", level, past)
+	_, _ = fmt.Fprintf(a.stdout, "The %s-level Broker service has %s.\n", level, past)
 }
 
-func (a *app) printInstalled(result service.Result, system bool) {
-	level, start, sudo := "user service", "login", ""
-	if system {
-		level, start, sudo = "system service", "boot", "sudo "
+func (a *app) printInstalled(result service.Result, level service.Level) {
+	start, sudo := "login", ""
+	if level == service.LevelSystem {
+		start, sudo = "boot", "sudo "
 	}
-	_, _ = fmt.Fprintf(a.stdout, "peers %s installed (%s, starts at %s)\n", a.version, level, start)
+	_, _ = fmt.Fprintf(a.stdout, "peers %s Broker service installed (%s level, starts at %s)\n", a.version, level, start)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s\n", "binary:", result.Binary)
 	configState := "kept"
 	if result.ConfigNew {
 		configState = "generated"
 	}
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s (%s)\n", "config:", result.ConfigPath, configState)
-	if system && result.AdminGroup != "" {
+	if level == service.LevelSystem && result.AdminGroup != "" {
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s%s (%s)\n", "admin group:", result.AdminGroup, adminGroupState(result))
 	}
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s\n", "run log:", result.RunLog)
@@ -233,7 +214,7 @@ func (a *app) printInstalled(result service.Result, system bool) {
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service start\n", "start:", sudo)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service stop\n", "stop:", sudo)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service restart\n", "restart:", sudo)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13speers uninstall\n", "uninstall:")
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers uninstall\n", "uninstall:", sudo)
 	if !result.ConfigNew && result.AdminGroup != "" {
 		_, _ = fmt.Fprintf(a.stdout, "To delegate administration, run: chgrp %s %s && chmod 0660 %s\n",
 			result.AdminGroup, result.ConfigPath, result.ConfigPath)
@@ -253,18 +234,22 @@ func adminGroupState(result service.Result) string {
 	}
 }
 
-func (a *app) printServiceDegraded(state service.DegradedState) {
-	_ = termcmd.WriteDegraded(a.stderr, termcmd.DegradedLevel(state.Level), state.Reason, state.Fix)
+func (a *app) printServiceDegraded(level service.Level) {
+	sudo := ""
+	if level == service.LevelSystem {
+		sudo = "sudo "
+	}
+	_, _ = fmt.Fprintf(a.stderr, "The Broker is running degraded; run %speers service status to see why and how to fix it.\n", sudo)
 }
 
-func (a *app) printUninstalled(result service.Result) {
+func (a *app) printServiceRemoval(result service.Result, opts service.Options) {
 	if !result.Removed {
-		_, _ = fmt.Fprintln(a.stdout, "The peers service is not installed.")
+		_, _ = fmt.Fprintf(a.stdout, "No Broker service is installed at the %s level; nothing was removed.\n", opts.Level)
 		return
 	}
-	if result.Domain != "" {
-		_, _ = fmt.Fprintf(a.stdout, "uninstalled %s from %s\n", service.Label, result.Domain)
-		return
+	name := service.UnitName
+	if opts.GOOS == "darwin" {
+		name = service.Label
 	}
-	_, _ = fmt.Fprintf(a.stdout, "uninstalled %s\n", service.UnitName)
+	_, _ = fmt.Fprintf(a.stdout, "Removed the %s-level Broker service (%s).\n", opts.Level, name)
 }

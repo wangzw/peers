@@ -101,7 +101,7 @@ Or run this on the other host:
 
 ## Broker 管理命令
 
-`config` 与 `broker` 两组命令以及 `key create` 连接正在运行的 Broker，不会启动 Broker。它们按执行命令的操作系统账户选择 Broker，没有按级别指定 Broker 的命令行选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。本账户运行着自己的用户级 Broker、又要管理系统级 Broker 时，必须以 `sudo` 执行命令。`peers update` 遵循同一账户选择规则。与正在运行的 Broker 通信的 `service` 命令，即 `status`、`audit`、`online` 与 `offline`，改用 `--system` 与 `--user` 选择级别，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
+`config` 与 `broker` 两组命令以及 `key create` 连接正在运行的 Broker，不会启动 Broker。它们按执行命令的操作系统账户选择 Broker，没有按级别指定 Broker 的命令行选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。本账户运行着自己的用户级 Broker、又要管理系统级 Broker 时，必须以 `sudo` 执行命令。`peers update` 遵循同一账户选择规则。与正在运行的 Broker 通信的 `service` 命令，即 `status`、`audit`、`online` 与 `offline`，同样按账户选择，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
 
 Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含配置文件的路径，命令以退出码 1 结束。
 
@@ -154,12 +154,11 @@ peers service run [flags]
 
 在前台运行 Broker，直到收到 `SIGINT` 或 `SIGTERM`。在会话的进程树内启动的 Broker 会以退出码 6 失败。服务定义以这种方式启动 Broker。
 
-- `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 选系统级，其他账户选用户级。
-- `--system` 运行系统级 Broker，需要 root。
+- 命令运行执行者所在级别的 Broker：root 运行系统级，其他账户运行自己的用户级。没有选项选择级别。
 - `--listen <address>` 只对本次运行覆盖 `broker.listen`。地址写法与配置键相同，例如 `:17443` 或 `127.0.0.1:17443`。空值作为用法错误拒绝；要停止监听，把配置文件里的 `broker.listen` 设为空值。
 - `--allow-degraded` 让 Broker 在某些启动失败后继续运行，而不是退出。监听地址无法绑定，包括被低端口规则拒绝时，它进入仅本机降级，继续服务本机会话；数据目录或审计日志不可用时，它进入仅诊断降级。两种情况下它都在本机 socket 上应答并报告故障。不带该参数时，任何启动失败都在标准错误写明原因并退出，其中监听地址不可用以退出码 4 结束。配置错误、`broker.local_socket_group` 指向不存在的组，以及取得账户锁之前的失败，带不带该参数都会退出。服务定义总会带上该参数，前台运行不带。仅本机降级时，地址变为可用或改动 `broker.listen` 后会自动开始监听。仅诊断降级时，配置文件变化时重试，并每分钟重试一次；修好后也可以执行 `peers service restart`。两档恢复都不重启进程。
 
-不给 `--listen` 时使用配置的 `broker.listen`。用法错误以退出码 2 结束。启动失败按原因使用对应退出码：本账户已有另一个 Broker 在运行并持有账户锁时为 3，监听地址不可用时为 4，配置无效时为 5，在会话的进程树内启动时为 6，不以 root 运行却给了 `--system` 时为 7，运行时目录不可用时为 8。其余失败以退出码 1 结束。
+不给 `--listen` 时使用配置的 `broker.listen`。用法错误以退出码 2 结束。启动失败按原因使用对应退出码：本账户已有另一个 Broker 在运行并持有账户锁时为 3，监听地址不可用时为 4，配置无效时为 5，在会话的进程树内启动时为 6，运行时目录不可用时为 8。其余失败以退出码 1 结束。
 
 ## peers service install
 
@@ -169,10 +168,27 @@ peers service install [flags]
 
 写入并启用服务定义，然后立即启动 Broker。它会等 Broker 应答，最多等 20 秒；超时会使安装失败，给出服务日志的位置，并附上该日志中最后一条 `startup_failed` 记录的原因。重新安装会用新的二进制替换正在运行的 Broker。安装报告的内容见[安装 peers]({{< relref "/docs/guides/install" >}}#安装输出)。
 
-- `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 安装系统级，其他账户安装用户级。
+- 命令安装执行者所在级别的服务：root 安装系统级，其他账户安装用户级。没有选项选择级别。
 - 用户级服务在账户登录时启动 Broker。不能以 root 运行。在 macOS 上只能在图形登录会话里运行。`~/.peers/config.yaml` 不存在时，生成这个文件，属主为执行安装的账户，权限 `0600`；已存在的文件不改动。
 - 系统级服务在开机时启动 Broker。必须以 root 运行。组 `peers` 不存在时，命令新建它；已存在时直接使用，不改动成员。`/etc/peers/config.yaml` 不存在时，生成这个文件，属主为 `root`，组为 `peers`，权限 `0660`；已存在的文件不改动。
-- `--admin-group <name>` 只在系统级安装时有效；安装落到用户级时，无论是因为给了 `--user` 还是因为执行安装的不是 root，都属于用法错误，以退出码 2 结束。它用于改用另一个组；组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。已有同名组且组内已有成员时，如果本次安装要新生成配置文件、`--admin-group` 又没有指定这个组、此前也没有安装记录过这个组，安装会拒绝，报错为 `peers service install: cannot use the existing group "<group>" as the administration group: its members <a, b and c> would be able to manage the system Broker; pass --admin-group <group> to accept them, or pass --admin-group with another name`，只有一个成员时写成 `member <a>`；安装不写任何文件，以退出码 1 结束。用 `--admin-group` 指定这个组，表示接受这些成员；组 id 为 0 的组一律拒绝。用 `--admin-group` 指定了组，或配置文件已存在时，安装不读成员名单；先前安装记录在 `/var/lib/peers/admin-group` 里的组不会被拒绝，但成员仍会读取并列入汇总。
+- `--admin-group <name>` 只在系统级安装时有效；执行安装的不是 root 时给出它属于用法错误，以退出码 2 结束，并输出 `--admin-group applies only to the system-level Broker service; run the command with sudo`。它用于改用另一个组；组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。已有同名组且组内已有成员时，如果本次安装要新生成配置文件、`--admin-group` 又没有指定这个组、此前也没有安装记录过这个组，安装会拒绝，报错为 `peers service install: cannot use the existing group "<group>" as the administration group: its members <a, b and c> would be able to manage the system Broker; pass --admin-group <group> to accept them, or pass --admin-group with another name`，只有一个成员时写成 `member <a>`；安装不写任何文件，以退出码 1 结束。用 `--admin-group` 指定这个组，表示接受这些成员；组 id 为 0 的组一律拒绝。用 `--admin-group` 指定了组，或配置文件已存在时，安装不读成员名单；先前安装记录在 `/var/lib/peers/admin-group` 里的组不会被拒绝，但成员仍会读取并列入汇总。
+
+安装汇总如下：
+
+```
+peers <version> Broker service installed (<level> level, starts at <login|boot>)
+  binary:      <path>
+  config:      <path> (generated|kept)
+  admin group: <name> (created | existing | existing, members: <names> | existing, no members listed)
+  run log:     <journalctl command | log file>
+  audit log:   <path>
+  start:       [sudo ]peers service start
+  stop:        [sudo ]peers service stop
+  restart:     [sudo ]peers service restart
+  uninstall:   [sudo ]peers uninstall
+```
+
+`admin group:` 只在系统级服务出现，`sudo ` 只在系统级出现。
 
 生成的文件是一份列出全部键的模板：有固定默认值的键写出取值，其余键写成注释并附示例值或空占位。安装汇总的 `config:` 一行以 `(generated)` 结尾表示本次写入，以 `(kept)` 结尾表示文件已存在；系统级安装保留已有文件时，还会输出 `To delegate administration, run: chgrp <group> <path> && chmod 0660 <path>`。执行这条命令就把已有安装的配置文件交给该组，组成员随后不用 `sudo` 就能管理 Broker；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。系统级安装的汇总还有一行 `admin group:`，给出组名和本次安装得到它的方式：
 
@@ -189,9 +205,9 @@ peers service install [flags]
 
 安装写入或启用服务之前，会预检本次安装将要使用的监听地址。地址已被占用时，安装失败，不注册服务，错误中给出地址、配置文件与 `broker.listen`。重装时认出自己的服务，先停掉它并最多等 20 秒让它释放地址；地址被别的进程占用时，已安装的服务保持原样。安装失败时写入或启用的服务，不会在开机或登录时自动启动；如果停过原有的服务，错误给出恢复它的命令。
 
-服务定义以 `service run --system` 或 `service run --user` 启动 Broker，并且总会带上 `--allow-degraded`。服务注册之后 Broker 进入降级运行时，安装会保留已安装并在运行的服务，输出故障原因与修复命令，并以退出码 3 结束。`peers service start` 与 `peers service restart` 遇到同样情况也以退出码 3 结束。
+服务定义以 `service run` 启动 Broker，并且总会带上 `--allow-degraded`，不带级别选项。服务注册之后 Broker 进入降级运行时，安装会保留已安装并在运行的服务，在标准错误输出 `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.`，并以退出码 3 结束；故障原因与修复方法只由 `peers service status` 打印。`peers service start` 与 `peers service restart` 遇到同样情况也以退出码 3 结束。
 
-在 Linux 上，命令使用 systemd，执行 `systemctl daemon-reload`、`systemctl enable` 和 `systemctl restart`。在 macOS 上写入并加载 launchd 作业。`--system` 安装会解析可执行文件路径里的符号链接，把真实路径写进服务定义；它不检查可执行文件及其目录的属主或权限。位于临时目录下的可执行文件会被拒绝。
+在 Linux 上，命令使用 systemd，执行 `systemctl daemon-reload`、`systemctl enable` 和 `systemctl restart`，用户级服务带 `--user`。在 macOS 上写入并加载 launchd 作业。系统级安装会解析可执行文件路径里的符号链接，把真实路径写进服务定义；它不检查可执行文件及其目录的属主或权限。位于临时目录下的可执行文件会被拒绝。
 
 [文件与路径]({{< relref "docs/reference/files" >}})列出服务的文件和位置，[使用指南]({{< relref "docs/guides" >}})介绍怎样安装和运行服务。
 
@@ -205,10 +221,11 @@ peers service install [flags]
 peers service remove [flags]
 ```
 
-只停止并卸载已安装的服务。二进制与 MCP 注册都保留，配置、身份与审计日志也保留；要卸载整个安装，用 [peers uninstall](#peers-uninstall)。没有安装过服务时，命令输出 `The peers service is not installed.` 并照常成功，所以可以重复执行。
+只停止并卸载已安装的服务。二进制与 MCP 注册都保留，配置、身份与审计日志也保留；要卸载整个安装，用 [peers uninstall](#peers-uninstall)。
 
-- `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 选系统级，其他账户选用户级。
-- `--system` 卸载系统级服务，必须以 root 运行。
+命令作用于执行者所在级别：root 卸载系统级服务，其他账户卸载用户级服务。没有选项选择级别。
+
+成功时输出 `Removed the <level>-level Broker service (<name>).`，`<name>` 在 Linux 上是 `peers.service`，在 macOS 上是 `io.github.wangzw.peers`。该级别没有服务时，命令输出 `No Broker service is installed at the <level> level; nothing was removed.` 并照常成功，所以可以重复执行；例外是 root 以外的账户，如果用户级没有服务而系统级有，命令以退出码 1 结束，并提示改用 `sudo peers service remove`。
 
 用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -222,13 +239,13 @@ peers service restart [flags]
 
 启动、停止或重启已安装的服务。
 
-- `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 选系统级，其他账户选用户级。
+命令作用于执行者所在级别：root 选系统级服务，其他账户选用户级服务。没有选项选择级别。
 
-成功时输出 `The user Broker service has started.`、`The user Broker service has stopped.` 或 `The user Broker service has restarted.`；系统级服务把 `user` 换成 `system`。
+成功时输出 `The <level>-level Broker service has started.`、`The <level>-level Broker service has stopped.` 或 `The <level>-level Broker service has restarted.`，`<level>` 为 `user` 或 `system`。
 
-`stop` 不禁用服务，下次登录或开机时仍会启动。该级别没有安装服务时，命令以退出码 1 结束，并说明该级别没有安装服务；只有系统级服务的账户还会收到提示，改用 `sudo peers service <command> --system`。
+在 Linux 上，`start` 先启用服务再启动它，所以被先前一次失败禁用的服务会重新在下次开机或登录时启动。`stop` 不禁用服务，下次登录或开机时仍会启动。该级别没有安装服务时，命令以退出码 1 结束，输出 `no Broker service is installed at the <level> level; install it with [sudo ]peers service install`；只有系统级服务的账户则输出 `no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>`。
 
-`start` 与 `restart` 和安装一样等待 Broker 应答并检查是否处于降级运行；退出码规则见 [peers service install](#peers-service-install)。用法错误以退出码 2 结束。
+`start` 与 `restart` 和安装一样等待 Broker 应答并检查是否处于降级运行。降级运行时在标准错误输出同一句话，并以退出码 3 结束；原因与其他退出码见 [peers service install](#peers-service-install)。用法错误以退出码 2 结束。
 
 ## peers service status
 
@@ -241,7 +258,7 @@ peers service status [flags]
 - `Agents`：每个已登记 Agent 的地址、账户、状态、topic 与曾用名。
 - `Peers`：每个对端的别名、指纹、本 Broker 的角色、状态、链路状态、对外地址与详细信息。
 
-- `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 选系统级，其他账户选用户级。命令只与选中的级别通信，不会回退到另一级别；只使用系统级 Broker 的账户必须加 `--system`。
+命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。只有本账户有用户级 Broker 在运行且命令需要作用于系统级 Broker 时，才需要 `sudo`。
 
 某一节为空时打印为 `Agents: none` 或 `Peers: none`。没有 Broker 配置文件的读权限时，只列出调用方自己的 Agent；Peers 表照常显示。本 Broker 下线时，两张表之前先输出一行 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。
 
@@ -270,7 +287,7 @@ peers service offline [flags]
 
 `peers service offline` 让本 Broker 拒绝其他主机发来的消息，`peers service online` 恢复接收。两个命令分别输出 `The Broker is now offline.` 与 `The Broker is now online.`。
 
-- `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 选系统级，其他账户选用户级。命令只与选中的级别通信，不会回退到另一级别。
+命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
 
 其他主机发往已下线 Broker 上 Agent 的消息被拒绝，错误码为 `broker_offline`，由本 Broker 报告。本机 Agent 之间照常互发，本机 Agent 也能发往其他主机，但对方的回复会被拒绝；需要双向通信时先执行 `peers service online`。链路、topic 成员关系、名录与新的配对都照常工作。对端只有在发送被拒绝时才知道本 Broker 已下线，它的 Broker 列表与链路状态都不显示这一点。
 
@@ -286,7 +303,8 @@ peers service audit [flags]
 
 每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`local_alias_assigned`、`config_rejected`、`address_list_refused` 与 `card_invalid`。`update_applied` 与 `update_failed` 只出现在旧版本写下的审计日志里：本版本能读出它们，但不再写入。
 
-- `--system` 与 `--user` 选择级别，二者互斥。都不给时，root 选系统级，其他账户选用户级。命令只与选中的级别通信，不会回退到另一级别。
+命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
+
 - `--limit <n>` 最多读取 `n` 条，取最新的那些，仍按从旧到新打印。`0` 表示全部，也是默认值。上限为 `4294967295`；不是数字或超过上限的值属于用法错误。
 
 被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。被拒绝的对外地址列表按对端合并，无效的 Broker 名片按发布方合并，都在自第一个事件起的十分钟内合并，每个打开的窗口都占用上面这 256 个名额。某一类窗口用满后，更多来源并入该类自己的一条记录，`detail` 为 `other sources`。
@@ -371,6 +389,8 @@ peers uninstall [flags]
 ```
 
 卸载一个安装：服务、服务启动的二进制、执行 `sudo` 的账户（未经 `sudo` 时为执行命令的账户）的 MCP 注册、安装脚本放置的 shell 补全文件与 man 页，以及运行时目录。
+
+级别确定后，命令先输出 `Removing the <level>-level installation.`。卸载服务的步骤输出与 [peers service remove](#peers-service-remove) 相同的一行：`Removed the <level>-level Broker service (<name>).`，`<name>` 在 Linux 上是 `peers.service`，在 macOS 上是 `io.github.wangzw.peers`；该级别没有服务时输出 `No Broker service is installed at the <level> level; nothing was removed.`。
 
 - 以 root 执行时，卸载系统级安装。其他账户卸载自己的用户级安装；主机上同时有系统级安装时，命令先卸载用户级安装，结束后输出 `A system installation is still present; run: sudo peers uninstall --yes`；给过 `--purge` 时命令里也带 `--purge`。
 - 主机上只有系统级安装时，命令询问 `Remove the system installation through sudo? [y/N]`。回答 `y` 时命令经 `sudo` 重新执行；给出 `--yes` 时跳过询问，直接经 `sudo` 执行。回答其他内容时输出 `Run: sudo peers uninstall --yes`，以退出码 0 结束。没有终端又没有 `--yes` 时命令失败，输出可以直接重跑的完整 `sudo peers uninstall --yes` 命令，以退出码 1 结束。给过 `--purge` 时，这两处给出的命令都带 `--purge`，即 `sudo peers uninstall --purge --yes`。

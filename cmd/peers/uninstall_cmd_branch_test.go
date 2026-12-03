@@ -20,9 +20,9 @@ func (r errorReader) Read([]byte) (int, error) { return 0, r.err }
 
 func safeUninstallSeams(opts service.Options, installed func(service.Options) (bool, error)) uninstallSeams {
 	return uninstallSeams{
-		options: func(system bool) (service.Options, error) {
+		options: func(level service.Level) (service.Options, error) {
 			o := opts
-			o.System = system
+			o.Level = level
 			return o, nil
 		},
 		installed: installed,
@@ -48,11 +48,11 @@ func safeUninstallSeams(opts service.Options, installed func(service.Options) (b
 }
 
 func userLevelSeams(opts service.Options) uninstallSeams {
-	return safeUninstallSeams(opts, func(o service.Options) (bool, error) { return !o.System, nil })
+	return safeUninstallSeams(opts, func(o service.Options) (bool, error) { return o.Level == service.LevelUser, nil })
 }
 
 func systemLevelSeams(opts service.Options) uninstallSeams {
-	return safeUninstallSeams(opts, func(o service.Options) (bool, error) { return o.System, nil })
+	return safeUninstallSeams(opts, func(o service.Options) (bool, error) { return o.Level == service.LevelSystem, nil })
 }
 
 func withTerminal(t *testing.T) {
@@ -74,12 +74,12 @@ func TestUninstallOptionsFailure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := userLevelSeams(uninstallOptions(t.TempDir(), false, 1000))
-			s.options = func(system bool) (service.Options, error) {
-				if system == tc.system {
+			s := userLevelSeams(uninstallOptions(t.TempDir(), service.LevelUser, 1000))
+			s.options = func(level service.Level) (service.Options, error) {
+				if level == levelForTest(tc.system) {
 					return service.Options{}, errors.New("no home directory")
 				}
-				return uninstallOptions(t.TempDir(), system, 1000), nil
+				return uninstallOptions(t.TempDir(), level, 1000), nil
 			}
 			withUninstallSeams(t, s)
 
@@ -111,13 +111,13 @@ func TestUninstallInspectionFailure(t *testing.T) {
 			return false, broken
 		}},
 		{"account installation", 1000, func(o service.Options) (bool, error) {
-			if !o.System {
+			if o.Level == service.LevelUser {
 				return false, broken
 			}
 			return false, nil
 		}},
 		{"account system check", 1000, func(o service.Options) (bool, error) {
-			if o.System {
+			if o.Level == service.LevelSystem {
 				return false, broken
 			}
 			return false, nil
@@ -125,7 +125,7 @@ func TestUninstallInspectionFailure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			withUninstallSeams(t, safeUninstallSeams(uninstallOptions(t.TempDir(), false, tc.euid), tc.installed))
+			withUninstallSeams(t, safeUninstallSeams(uninstallOptions(t.TempDir(), service.LevelUser, tc.euid), tc.installed))
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return tc.euid }
@@ -155,7 +155,7 @@ func TestUninstallExecutableLookupFailure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := safeUninstallSeams(uninstallOptions(t.TempDir(), false, tc.euid), tc.installed)
+			s := safeUninstallSeams(uninstallOptions(t.TempDir(), service.LevelUser, tc.euid), tc.installed)
 			s.executable = func() (string, error) { return "", errors.New("no executable") }
 			withUninstallSeams(t, s)
 
@@ -178,16 +178,17 @@ func TestUninstallExecutableLookupFailure(t *testing.T) {
 // confirmation question.
 func TestUninstallConfirmReadFailure(t *testing.T) {
 	cases := []struct {
-		name      string
-		installed func(service.Options) (bool, error)
-		step      string
+		name       string
+		installed  func(service.Options) (bool, error)
+		step       string
+		wantStdout string
 	}{
-		{"data question", func(o service.Options) (bool, error) { return !o.System, nil }, "cannot confirm the data removal: cannot read the answer: read failed"},
-		{"system question", func(o service.Options) (bool, error) { return o.System, nil }, "cannot confirm the system uninstall: cannot read the answer: read failed"},
+		{"data question", func(o service.Options) (bool, error) { return o.Level == service.LevelUser, nil }, "cannot confirm the data removal: cannot read the answer: read failed", "Removing the user-level installation.\n"},
+		{"system question", func(o service.Options) (bool, error) { return o.Level == service.LevelSystem, nil }, "cannot confirm the system uninstall: cannot read the answer: read failed", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			withUninstallSeams(t, safeUninstallSeams(uninstallOptions(t.TempDir(), false, 1000), tc.installed))
+			withUninstallSeams(t, safeUninstallSeams(uninstallOptions(t.TempDir(), service.LevelUser, 1000), tc.installed))
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 1000 }
@@ -199,8 +200,8 @@ func TestUninstallConfirmReadFailure(t *testing.T) {
 			if want := tc.step; !strings.Contains(stderr.String(), want) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
 			}
-			if stdout.Len() != 0 {
-				t.Errorf("stdout = %q, want empty", stdout.String())
+			if stdout.String() != tc.wantStdout {
+				t.Errorf("stdout = %q, want %q", stdout.String(), tc.wantStdout)
 			}
 		})
 	}
@@ -233,7 +234,7 @@ func TestUninstallSudoFailure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := systemLevelSeams(uninstallOptions(t.TempDir(), false, 1000))
+			s := systemLevelSeams(uninstallOptions(t.TempDir(), service.LevelUser, 1000))
 			tc.set(&s)
 			withUninstallSeams(t, s)
 
@@ -313,7 +314,7 @@ func TestRunSudoUninstall(t *testing.T) {
 // TestUninstallSystemSkipsTheRegistrationOfUnknownAccounts warns instead of
 // removing MCP registrations when no account is known.
 func TestUninstallSystemSkipsTheRegistrationOfUnknownAccounts(t *testing.T) {
-	s := systemLevelSeams(uninstallOptions(t.TempDir(), true, 0))
+	s := systemLevelSeams(uninstallOptions(t.TempDir(), service.LevelSystem, 0))
 	s.getenv = func(key string) string {
 		if key == "SUDO_USER" {
 			return "root"
@@ -342,7 +343,7 @@ func TestUninstallSystemSkipsTheRegistrationOfUnknownAccounts(t *testing.T) {
 // TestUninstallServiceBinaryInspectionFailure reports an unreadable service
 // definition.
 func TestUninstallServiceBinaryInspectionFailure(t *testing.T) {
-	s := userLevelSeams(uninstallOptions(t.TempDir(), false, 1000))
+	s := userLevelSeams(uninstallOptions(t.TempDir(), service.LevelUser, 1000))
 	s.serviceBinary = func(service.Options) (string, bool, error) {
 		return "", false, errors.New("unreadable unit")
 	}
@@ -361,7 +362,7 @@ func TestUninstallServiceBinaryInspectionFailure(t *testing.T) {
 // TestUninstallLevelExecutableLookupFailure reports a failed executable lookup
 // during the per-level removal.
 func TestUninstallLevelExecutableLookupFailure(t *testing.T) {
-	s := userLevelSeams(uninstallOptions(t.TempDir(), false, 1000))
+	s := userLevelSeams(uninstallOptions(t.TempDir(), service.LevelUser, 1000))
 	s.executable = func() (string, error) { return "", errors.New("no executable") }
 	withUninstallSeams(t, s)
 
@@ -388,7 +389,7 @@ func TestUninstallLevelFindsTheInstallationBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gotBinary string
-	s := userLevelSeams(uninstallOptions(root, false, 1000))
+	s := userLevelSeams(uninstallOptions(root, service.LevelUser, 1000))
 	s.executable = func() (string, error) { return full, nil }
 	s.evalSymlinks = func(string) (string, error) { return exe, nil }
 	s.mcpLookup = func(string) mcpRegistration { return mcpRegistration{command: full} }
@@ -417,7 +418,7 @@ func TestUninstallLevelFindsTheInstallationBinary(t *testing.T) {
 
 // TestUninstallMCPRemovalFailure reports a failed MCP registration removal.
 func TestUninstallMCPRemovalFailure(t *testing.T) {
-	s := userLevelSeams(uninstallOptions(t.TempDir(), false, 1000))
+	s := userLevelSeams(uninstallOptions(t.TempDir(), service.LevelUser, 1000))
 	s.serviceBinary = func(service.Options) (string, bool, error) {
 		return "/home/alice/bin/peers", true, nil
 	}
@@ -441,7 +442,7 @@ func TestUninstallCompletionRemovalFailure(t *testing.T) {
 	// The completions directory cannot exist because its parent is a file, so
 	// inspecting the completion file fails rather than reporting it absent.
 	writeUnderRoot(t, root, "/home/alice/.local/share/bash-completion")
-	s := userLevelSeams(uninstallOptions(root, false, 1000))
+	s := userLevelSeams(uninstallOptions(root, service.LevelUser, 1000))
 	withUninstallSeams(t, s)
 
 	a, _, stderr, _ := newDispatchApp("dev")
@@ -460,7 +461,7 @@ func TestUninstallCompletionRemovalFailure(t *testing.T) {
 
 // TestUninstallRuntimeDirFailure reports a failed runtime directory removal.
 func TestUninstallRuntimeDirFailure(t *testing.T) {
-	s := userLevelSeams(uninstallOptions(t.TempDir(), false, 1000))
+	s := userLevelSeams(uninstallOptions(t.TempDir(), service.LevelUser, 1000))
 	s.removeRuntime = func(service.Options) ([]string, error) { return nil, errors.New("busy") }
 	withUninstallSeams(t, s)
 
@@ -477,7 +478,7 @@ func TestUninstallRuntimeDirFailure(t *testing.T) {
 // TestUninstallOtherAccountsFailure reports a failed account listing on a
 // system uninstall.
 func TestUninstallOtherAccountsFailure(t *testing.T) {
-	s := systemLevelSeams(uninstallOptions(t.TempDir(), true, 0))
+	s := systemLevelSeams(uninstallOptions(t.TempDir(), service.LevelSystem, 0))
 	s.serviceBinary = func(service.Options) (string, bool, error) {
 		return "/usr/local/bin/peers", true, nil
 	}
@@ -497,7 +498,7 @@ func TestUninstallOtherAccountsFailure(t *testing.T) {
 // TestUninstallOtherAccountsWithoutKnownBinary warns about other accounts'
 // Brokers when the binary is unknown.
 func TestUninstallOtherAccountsWithoutKnownBinary(t *testing.T) {
-	s := systemLevelSeams(uninstallOptions(t.TempDir(), true, 0))
+	s := systemLevelSeams(uninstallOptions(t.TempDir(), service.LevelSystem, 0))
 	s.otherAccounts = func(service.Options) ([]string, error) { return []string{"bob"}, nil }
 	withUninstallSeams(t, s)
 
@@ -529,7 +530,7 @@ func TestUninstallBinaryRemovalFailure(t *testing.T) {
 	if err := os.WriteFile(full, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s := systemLevelSeams(uninstallOptions(root, true, 0))
+	s := systemLevelSeams(uninstallOptions(root, service.LevelSystem, 0))
 	s.serviceBinary = func(service.Options) (string, bool, error) {
 		return binary, true, nil
 	}
@@ -555,7 +556,7 @@ func TestUninstallKeepsACompletionDirectory(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	withUninstallSeams(t, userLevelSeams(uninstallOptions(root, false, 1000)))
+	withUninstallSeams(t, userLevelSeams(uninstallOptions(root, service.LevelUser, 1000)))
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
@@ -583,7 +584,7 @@ func TestUninstallCompletionReadFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(full, 0o644) })
-	withUninstallSeams(t, userLevelSeams(uninstallOptions(root, false, 1000)))
+	withUninstallSeams(t, userLevelSeams(uninstallOptions(root, service.LevelUser, 1000)))
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
@@ -612,7 +613,7 @@ func TestUninstallCompletionDanglingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeUnderRootWith(t, root, fish, completionMarker(fish))
-	withUninstallSeams(t, userLevelSeams(uninstallOptions(root, false, 1000)))
+	withUninstallSeams(t, userLevelSeams(uninstallOptions(root, service.LevelUser, 1000)))
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
@@ -651,7 +652,7 @@ func TestUninstallManPageRemovalFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(manDir, 0o755) })
-	s := systemLevelSeams(uninstallOptions(root, true, 0))
+	s := systemLevelSeams(uninstallOptions(root, service.LevelSystem, 0))
 	s.serviceBinary = func(service.Options) (string, bool, error) {
 		return "/usr/local/bin/peers", true, nil
 	}
@@ -676,7 +677,7 @@ func TestRemoveServiceBinaryInspectionFailure(t *testing.T) {
 	writeUnderRoot(t, root, "/usr/local")
 	a, _, _, _ := newDispatchApp("dev")
 
-	err := a.removeServiceBinary(uninstallOptions(root, true, 0), true, "/usr/local/bin/peers")
+	err := a.removeServiceBinary(uninstallOptions(root, service.LevelSystem, 0), true, "/usr/local/bin/peers")
 	if err == nil {
 		t.Fatal("removeServiceBinary succeeded for an uninspectable path")
 	}
@@ -702,7 +703,7 @@ func TestRemoveServiceBinaryOwnerLookupFailure(t *testing.T) {
 	})
 	a, _, _, _ := newDispatchApp("dev")
 
-	err := a.removeServiceBinary(uninstallOptions(root, false, 1000), false, binary)
+	err := a.removeServiceBinary(uninstallOptions(root, service.LevelUser, 1000), false, binary)
 	if err == nil {
 		t.Fatal("removeServiceBinary succeeded although the owner is unknown")
 	}
@@ -729,7 +730,7 @@ func TestRemoveServiceBinaryRemovalFailure(t *testing.T) {
 	})
 	a, _, _, _ := newDispatchApp("dev")
 
-	err := a.removeServiceBinary(uninstallOptions(root, false, 1000), false, binary)
+	err := a.removeServiceBinary(uninstallOptions(root, service.LevelUser, 1000), false, binary)
 	if err == nil {
 		t.Fatal("removeServiceBinary succeeded although the removal failed")
 	}
@@ -745,7 +746,7 @@ func TestRemoveServiceBinaryRejectsANonAbsolutePath(t *testing.T) {
 	writeUnderRoot(t, root, "/peers")
 	a, stdout, _, _ := newDispatchApp("dev")
 
-	if err := a.removeServiceBinary(uninstallOptions(root, true, 0), true, "peers"); err != nil {
+	if err := a.removeServiceBinary(uninstallOptions(root, service.LevelSystem, 0), true, "peers"); err != nil {
 		t.Fatalf("removeServiceBinary: %v", err)
 	}
 	want := "kept the binary peers: it is not an absolute path; remove it manually with: rm peers"
@@ -771,7 +772,7 @@ func TestRemoveServiceBinaryRejectsAnUninspectableFile(t *testing.T) {
 	}
 	a, stdout, _, _ := newDispatchApp("dev")
 
-	if err := a.removeServiceBinary(uninstallOptions(root, true, 0), true, binary); err != nil {
+	if err := a.removeServiceBinary(uninstallOptions(root, service.LevelSystem, 0), true, binary); err != nil {
 		t.Fatalf("removeServiceBinary: %v", err)
 	}
 	if want := "kept the binary " + binary + ": it could not be inspected:"; !strings.Contains(stdout.String(), want) {
@@ -789,12 +790,12 @@ func TestKeptPaths(t *testing.T) {
 	}{
 		{
 			name: "system linux",
-			opts: service.Options{System: true, GOOS: "linux"},
+			opts: service.Options{Level: service.LevelSystem, GOOS: "linux"},
 			want: []string{"/etc/peers", "/var/lib/peers", "/var/log/peers/audit.log"},
 		},
 		{
 			name: "system darwin",
-			opts: service.Options{System: true, GOOS: "darwin"},
+			opts: service.Options{Level: service.LevelSystem, GOOS: "darwin"},
 			want: []string{"/etc/peers", "/var/lib/peers", "/var/log/peers"},
 		},
 		{
@@ -895,9 +896,9 @@ func TestUninstallMCPDefaultsRunClaudeFromPath(t *testing.T) {
 func TestUninstallSystemInstalledCheck(t *testing.T) {
 	root := t.TempDir()
 	opts := service.Options{
-		System: true,
-		GOOS:   "linux",
-		Root:   root,
+		Level: service.LevelSystem,
+		GOOS:  "linux",
+		Root:  root,
 		Run: func(string, ...string) ([]byte, error) {
 			return nil, errors.New("no service manager")
 		},

@@ -51,66 +51,26 @@ func TestCommandResult(t *testing.T) {
 	}
 }
 
-func levelTestCommand(t *testing.T, args ...string) (*levelFlags, error) {
-	t.Helper()
-	cmd := &cobra.Command{
-		Use:  "test",
-		RunE: func(*cobra.Command, []string) error { return nil },
-	}
-	flags := addLevelFlags(cmd)
-	cmd.SetArgs(args)
-	return flags, cmd.Execute()
-}
+// TestNoCommandHasALevelFlag checks that no command in the tree, hidden ones
+// included, defines --system or --user.
+func TestNoCommandHasALevelFlag(t *testing.T) {
+	a, _, _, _ := newDispatchApp("dev")
 
-// TestLevelFlagsSystem checks the level each flag combination selects for root
-// and a non-root account.
-func TestLevelFlagsSystem(t *testing.T) {
-	cases := []struct {
-		name string
-		args []string
-		euid int
-		want bool
-	}{
-		{"default root", nil, 0, true},
-		{"default account", nil, 1000, false},
-		{"system flag as account", []string{"--system"}, 1000, true},
-		{"user flag as root", []string{"--user"}, 0, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			flags, err := levelTestCommand(t, tc.args...)
-			if err != nil {
-				t.Fatalf("Execute(%q): %v", tc.args, err)
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, name := range []string{"system", "user"} {
+			if cmd.Flags().Lookup(name) != nil {
+				t.Errorf("%s defines --%s", cmd.CommandPath(), name)
 			}
-			got, err := flags.system(tc.euid)
-			if err != nil {
-				t.Fatalf("system(%d): %v", tc.euid, err)
+			if cmd.PersistentFlags().Lookup(name) != nil {
+				t.Errorf("%s defines persistent --%s", cmd.CommandPath(), name)
 			}
-			if got != tc.want {
-				t.Errorf("system(%d) = %t, want %t", tc.euid, got, tc.want)
-			}
-		})
+		}
+		for _, child := range cmd.Commands() {
+			walk(child)
+		}
 	}
-}
-
-// TestLevelFlagsAreMutuallyExclusive checks that giving both level flags is a
-// usage error.
-func TestLevelFlagsAreMutuallyExclusive(t *testing.T) {
-	flags, err := levelTestCommand(t, "--system", "--user")
-	if err != nil {
-		t.Fatalf("Execute(--system --user): %v", err)
-	}
-	_, err = flags.system(1000)
-	var exit *exitError
-	if !errors.As(err, &exit) {
-		t.Fatalf("system() error = %v, want an exitError", err)
-	}
-	if exit.code != exitUsage {
-		t.Fatalf("exit code = %d, want %d", exit.code, exitUsage)
-	}
-	if !strings.Contains(err.Error(), "mutually exclusive") {
-		t.Fatalf("error = %q, want it to explain the conflict", err.Error())
-	}
+	walk(a.newRootCommand())
 }
 
 // TestAddYesFlag checks that -y and --yes set the yes flag.

@@ -46,28 +46,6 @@ var _ termcmd.Selector = selectBroker
 // variable so a test can point the real dep closures at a fake Broker.
 var findBroker termcmd.Selector = selectBroker
 
-// selectBrokerForLevel is the selector for commands that take --system or
-// --user, built from localclient.FindForLevel and localclient.Dial.
-func selectBrokerForLevel(ctx context.Context, system, explicit bool) (string, termcmd.Dialer, error) {
-	t, err := localclient.FindForLevel(ctx, system, explicit)
-	if err != nil {
-		return "", nil, err
-	}
-	return t.Path, bindDial(localclient.Dial, t), nil
-}
-
-// findBrokerForLevel is the selector for commands that take --system or --user;
-// it is a variable for the same reason as findBroker.
-var findBrokerForLevel = selectBrokerForLevel
-
-var _ func(context.Context, bool, bool) (string, termcmd.Dialer, error) = findBrokerForLevel
-
-func selectorForLevel(system, explicit bool) termcmd.Selector {
-	return func(ctx context.Context) (string, termcmd.Dialer, error) {
-		return findBrokerForLevel(ctx, system, explicit)
-	}
-}
-
 // realDeps connects the command line to the real Broker and MCP server entry
 // points; main calls it once before any subcommand runs.
 func realDeps(version string) deps {
@@ -76,7 +54,6 @@ func realDeps(version string) deps {
 		runBroker: func(ctx context.Context, o brokerOptions) error {
 			local, link := protocolOverrides()
 			opts := broker.RunOptions{
-				System:               o.System,
 				Listen:               o.Listen,
 				AllowDegraded:        o.AllowDegraded,
 				LogOutput:            o.LogOutput,
@@ -94,11 +71,11 @@ func realDeps(version string) deps {
 				LocalProtocolVersion: local,
 			})
 		},
-		runStatus: func(ctx context.Context, system, explicit bool, stdout io.Writer) error {
-			return termcmd.RunStatus(ctx, selectorForLevel(system, explicit), stdout)
+		runStatus: func(ctx context.Context, stdout io.Writer) error {
+			return termcmd.RunStatus(ctx, findBroker, stdout)
 		},
-		runAudit: func(ctx context.Context, system, explicit bool, stdout io.Writer, limit uint32) error {
-			return termcmd.RunAudit(ctx, selectorForLevel(system, explicit), limit, stdout)
+		runAudit: func(ctx context.Context, stdout io.Writer, limit uint32) error {
+			return termcmd.RunAudit(ctx, findBroker, limit, stdout)
 		},
 		runConfigGet: func(ctx context.Context, key string, stdout io.Writer) error {
 			return termcmd.RunConfigGet(ctx, findBroker, key, stdout)
@@ -106,8 +83,8 @@ func realDeps(version string) deps {
 		runConfigSet: func(ctx context.Context, key, value string, stdout io.Writer) error {
 			return termcmd.RunConfigSet(ctx, findBroker, key, value, stdout)
 		},
-		runSetOnline: func(ctx context.Context, system, explicit, online bool, stdout io.Writer) error {
-			return termcmd.RunSetOnline(ctx, selectorForLevel(system, explicit), online, stdout)
+		runSetOnline: func(ctx context.Context, online bool, stdout io.Writer) error {
+			return termcmd.RunSetOnline(ctx, findBroker, online, stdout)
 		},
 		runPairingKeyCreate: func(ctx context.Context, stdout io.Writer) error {
 			return termcmd.RunPairingKeyCreate(ctx, findBroker, stdout)
@@ -149,8 +126,6 @@ func classifyBrokerErr(err error) startFailure {
 		return failInvalidConfig
 	case errors.Is(err, broker.ErrInSession):
 		return failInSession
-	case errors.Is(err, broker.ErrNotRoot):
-		return failNotRoot
 	case errors.Is(err, broker.ErrRuntimeDir):
 		return failRuntimeDir
 	case errors.Is(err, broker.ErrInvalidListen):

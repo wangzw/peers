@@ -214,9 +214,14 @@ func TestUsageNamesBrokerFlags(t *testing.T) {
 	if got := a.run(context.Background(), []string{"service", "run", "--help"}); got != exitOK {
 		t.Fatalf("run(service run --help) = %d, want %d", got, exitOK)
 	}
-	for _, want := range []string{"peers service run", "--listen string", "--allow-degraded", "--system", "--user"} {
+	for _, want := range []string{"peers service run", "--listen string", "--allow-degraded"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("usage does not contain %q:\n%s", want, stdout.String())
+		}
+	}
+	for _, unwanted := range []string{"--system", "--user"} {
+		if strings.Contains(stdout.String(), unwanted) {
+			t.Errorf("usage contains the removed level flag %q:\n%s", unwanted, stdout.String())
 		}
 	}
 }
@@ -229,9 +234,14 @@ func TestUsageNamesServiceInstallFlags(t *testing.T) {
 	if got := a.run(context.Background(), []string{"service", "install", "--help"}); got != exitOK {
 		t.Fatalf("run(service install --help) = %d, want %d", got, exitOK)
 	}
-	for _, want := range []string{"peers service install", "--admin-group string", "--system", "--user"} {
+	for _, want := range []string{"peers service install", "--admin-group string"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("usage does not contain %q:\n%s", want, stdout.String())
+		}
+	}
+	for _, unwanted := range []string{"--system", "--user"} {
+		if strings.Contains(stdout.String(), unwanted) {
+			t.Errorf("usage contains the removed level flag %q:\n%s", unwanted, stdout.String())
 		}
 	}
 }

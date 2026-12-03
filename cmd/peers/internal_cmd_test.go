@@ -232,7 +232,7 @@ func TestLaunchdReloadPassesItsArguments(t *testing.T) {
 	if got := a.run(context.Background(), args); got != exitOK {
 		t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 	}
-	if !gotOpts.System {
+	if gotOpts.Level != service.LevelSystem {
 		t.Error("the helper ran for the user installation, want system")
 	}
 	if gotDomain != "system" {

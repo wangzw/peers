@@ -10,16 +10,12 @@ import (
 )
 
 type stubStatusCall struct {
-	system   bool
-	explicit bool
-	stdout   io.Writer
+	stdout io.Writer
 }
 
 type stubAuditCall struct {
-	system   bool
-	explicit bool
-	stdout   io.Writer
-	limit    uint32
+	stdout io.Writer
+	limit  uint32
 }
 
 type stubDeps struct {
@@ -27,8 +23,8 @@ type stubDeps struct {
 	runBroker         func(ctx context.Context, o brokerOptions) error
 	classifyBrokerErr func(err error) startFailure
 	runMCP            func(ctx context.Context) error
-	runStatus         func(ctx context.Context, system, explicit bool, stdout io.Writer) error
-	runAudit          func(ctx context.Context, system, explicit bool, stdout io.Writer, limit uint32) error
+	runStatus         func(ctx context.Context, stdout io.Writer) error
+	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32) error
 
 	updateAPIBase        func() string
 	updateLatest         func(ctx context.Context, client *http.Client, api string) (update.Release, error)
@@ -97,17 +93,17 @@ func (s *stubDeps) deps() deps {
 			}
 			return s.mcpErr
 		},
-		runStatus: func(ctx context.Context, system, explicit bool, stdout io.Writer) error {
-			s.statusCalls = append(s.statusCalls, stubStatusCall{system: system, explicit: explicit, stdout: stdout})
+		runStatus: func(ctx context.Context, stdout io.Writer) error {
+			s.statusCalls = append(s.statusCalls, stubStatusCall{stdout: stdout})
 			if s.runStatus != nil {
-				return s.runStatus(ctx, system, explicit, stdout)
+				return s.runStatus(ctx, stdout)
 			}
 			return s.statusErr
 		},
-		runAudit: func(ctx context.Context, system, explicit bool, stdout io.Writer, limit uint32) error {
-			s.auditCalls = append(s.auditCalls, stubAuditCall{system: system, explicit: explicit, stdout: stdout, limit: limit})
+		runAudit: func(ctx context.Context, stdout io.Writer, limit uint32) error {
+			s.auditCalls = append(s.auditCalls, stubAuditCall{stdout: stdout, limit: limit})
 			if s.runAudit != nil {
-				return s.runAudit(ctx, system, explicit, stdout, limit)
+				return s.runAudit(ctx, stdout, limit)
 			}
 			return s.auditErr
 		},
@@ -173,7 +169,6 @@ func TestExitCodeForIsDistinctPerStartupFailure(t *testing.T) {
 		failListenUnavailable,
 		failInvalidConfig,
 		failInSession,
-		failNotRoot,
 		failRuntimeDir,
 	}
 	seen := make(map[int]startFailure, len(failures))
@@ -201,7 +196,6 @@ func TestExitCodeForTable(t *testing.T) {
 		{failListenUnavailable, 4},
 		{failInvalidConfig, 5},
 		{failInSession, 6},
-		{failNotRoot, 7},
 		{failRuntimeDir, 8},
 		{failInvalidListen, 2},
 		{startFailure(99), 1},

@@ -93,7 +93,7 @@ func samePath(a, b string) bool {
 }
 
 func defaultInstallPath(opts service.Options) string {
-	if opts.System {
+	if opts.Level == service.LevelSystem {
 		return "/usr/local/bin/peers"
 	}
 	return filepath.Join(opts.Home, ".local", "bin", "peers")
@@ -112,7 +112,7 @@ func runMCPCommand(name string, args ...string) ([]byte, error) {
 }
 
 func (a *app) uninstallCmd(ctx context.Context, purge, yes bool) error {
-	userOpts, err := uninstallOptionsFn(false)
+	userOpts, err := uninstallOptionsFn(service.LevelUser)
 	if err != nil {
 		return uninstallError("cannot determine the options", err)
 	}
@@ -120,7 +120,7 @@ func (a *app) uninstallCmd(ctx context.Context, purge, yes bool) error {
 		return uninstallError("cannot determine the options",
 			fmt.Errorf("the home directory %q is not an absolute path", userOpts.Home))
 	}
-	systemOpts, err := uninstallOptionsFn(true)
+	systemOpts, err := uninstallOptionsFn(service.LevelSystem)
 	if err != nil {
 		return uninstallError("cannot determine the options", err)
 	}
@@ -261,6 +261,8 @@ func sudoUninstallCommand(purge bool) string {
 }
 
 func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, purge, yes bool, binary string) error {
+	_, _ = fmt.Fprintf(a.stdout, "Removing the %s-level installation.\n", opts.Level)
+
 	account := ""
 	if system {
 		account = uninstallGetenvFn("SUDO_USER")
@@ -311,11 +313,7 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 	if err != nil {
 		return uninstallError("cannot stop and remove the service", err)
 	}
-	if result.Removed {
-		_, _ = fmt.Fprintf(a.stdout, "stopped and removed the service %s\n", result.UnitPath)
-	} else {
-		_, _ = fmt.Fprintln(a.stdout, "the service was not installed")
-	}
+	a.printServiceRemoval(result, opts)
 
 	if binary == "" {
 		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration: the installation's binary is unknown")
@@ -561,7 +559,7 @@ func serviceBinaryIdentity(opts service.Options, binary string) string {
 
 func keptPaths(opts service.Options) []string {
 	var paths []string
-	if opts.System {
+	if opts.Level == service.LevelSystem {
 		paths = append(paths, "/etc/peers", "/var/lib/peers")
 		if opts.GOOS == "darwin" {
 			paths = append(paths, "/var/log/peers")

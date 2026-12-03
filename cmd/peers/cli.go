@@ -54,37 +54,6 @@ func commandResult(code int) error {
 	return &exitError{code: code}
 }
 
-type levelFlags struct {
-	systemFlag bool
-	userFlag   bool
-}
-
-// addLevelFlags adds --system and --user. The exclusion is checked in the
-// command's RunE because cobra's own flag-group errors cannot map to exitUsage.
-func addLevelFlags(cmd *cobra.Command) *levelFlags {
-	f := &levelFlags{}
-	cmd.Flags().BoolVar(&f.systemFlag, "system", false, "operate on the system installation")
-	cmd.Flags().BoolVar(&f.userFlag, "user", false, "operate on this account's installation")
-	return f
-}
-
-func (f *levelFlags) explicit() bool {
-	return f.systemFlag || f.userFlag
-}
-
-func (f *levelFlags) system(euid int) (bool, error) {
-	if f.systemFlag && f.userFlag {
-		return false, usageErrorf("--system and --user are mutually exclusive")
-	}
-	if f.systemFlag {
-		return true, nil
-	}
-	if f.userFlag {
-		return false, nil
-	}
-	return euid == 0, nil
-}
-
 func addYesFlag(cmd *cobra.Command) *bool {
 	return cmd.Flags().BoolP("yes", "y", false, "do not ask for confirmation")
 }

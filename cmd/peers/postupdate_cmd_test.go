@@ -9,6 +9,14 @@ import (
 	"github.com/wangzw/peers/internal/service"
 )
 
+// levelForTest maps a system flag to the service level it names.
+func levelForTest(system bool) service.Level {
+	if system {
+		return service.LevelSystem
+	}
+	return service.LevelUser
+}
+
 func setPostUpdateSeams(
 	t *testing.T,
 	options func(bool) (service.Options, error),
@@ -48,11 +56,11 @@ func TestPostUpdateCmdMapsLevel(t *testing.T) {
 			setPostUpdateSeams(t,
 				func(system bool) (service.Options, error) {
 					optionsSystem = system
-					return service.Options{System: system, Exe: "/usr/local/bin/peers"}, nil
+					return service.Options{Level: levelForTest(system), Exe: "/usr/local/bin/peers"}, nil
 				},
 				func(opts service.Options) error {
 					calls++
-					gotSystem = opts.System
+					gotSystem = opts.Level == service.LevelSystem
 					return nil
 				},
 			)
@@ -94,8 +102,8 @@ func TestPostUpdateCmdSystemNeedsNoHome(t *testing.T) {
 	if got == nil {
 		t.Fatal("PostUpdate did not run")
 	}
-	if !got.System {
-		t.Errorf("System = false, want the system installation")
+	if got.Level != service.LevelSystem {
+		t.Errorf("Level = %v, want the system installation", got.Level)
 	}
 	if got.Home != "" {
 		t.Errorf("Home = %q, want empty: the system installation must not read the account home", got.Home)

@@ -101,7 +101,7 @@ The command takes no options apart from `-h`/`--help`. Requires write permission
 
 ## Broker administration commands
 
-The `config` and `broker` commands and `key create` connect to a running Broker, without starting one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. `peers update` uses the same account-based choice. The `service` commands that talk to a running Broker, namely `status`, `audit`, `online` and `offline`, take `--system` and `--user` instead; their sections describe the level rule. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings.
+The `config` and `broker` commands and `key create` connect to a running Broker, without starting one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. `peers update` uses the same account-based choice. The `service` commands that talk to a running Broker, namely `status`, `audit`, `online` and `offline`, use the same account-based choice; their sections describe it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings.
 
 The Broker decides the permission of each command from the account that runs it, using the same rules as the matching tool. In the audit records left by the write commands, `account` is the account that ran the command and `actor` is empty. When an administrator runs a command with `sudo`, a system Broker authorizes it against root's permissions. A member of the system Broker's admin group can manage it without `sudo` when the account runs no user Broker of its own; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group. These commands do not pass through Claude Code's approval. When the Broker denies a command, its error message, which contains the path of the configuration file, is written to standard error and the command exits with code 1.
 
@@ -154,12 +154,11 @@ peers service run [flags]
 
 Runs a Broker in the foreground until it receives `SIGINT` or `SIGTERM`. A Broker started inside a session's process tree fails with exit code 6. The service definitions start the Broker this way.
 
-- `--system` and `--user` select the level and are mutually exclusive. Without either, root runs the system Broker and every other account its own user Broker.
-- `--system` runs the system Broker. It requires root.
+- The command runs the Broker of the level of the account that runs it: root runs the system Broker and every other account its own user Broker. No option selects the level.
 - `--listen <address>` overrides `broker.listen` for this run only. The address uses the same syntax as the configuration key, for example `:17443` or `127.0.0.1:17443`. An empty value is rejected with a usage error; to stop listening, set `broker.listen` to an empty value in the configuration file.
 - `--allow-degraded` keeps the Broker running after certain startup failures instead of exiting. An unavailable listen address, including one rejected by the low-port rule, leaves it serving local sessions in a local-only degraded run; an unavailable data directory or audit log leaves it in a diagnostics-only run. Either way it answers on the local socket and reports the failure. Without the option, a startup failure reports its cause on standard error and exits, and an unavailable listen address exits with code 4. Configuration errors, a `broker.local_socket_group` that does not exist and failures before the account lock exit either way. The service definition always passes the option; a foreground run does not. A local-only run starts listening by itself once the address becomes available or `broker.listen` changes. A diagnostics-only run retries when the configuration file changes and once a minute, and `peers service restart` also works after the fix. Neither recovery restarts the process.
 
-Without `--listen`, the configured `broker.listen` applies. A usage error exits with code 2. A startup failure exits with the code for its cause: 3 when another Broker of this account already runs and holds the account lock, 4 when the listen address is unavailable, 5 when the configuration is invalid, 6 when the Broker starts inside a session's process tree, 7 when `--system` is given without root and 8 when the runtime directory is not usable. Any other failure exits with code 1.
+Without `--listen`, the configured `broker.listen` applies. A usage error exits with code 2. A startup failure exits with the code for its cause: 3 when another Broker of this account already runs and holds the account lock, 4 when the listen address is unavailable, 5 when the configuration is invalid, 6 when the Broker starts inside a session's process tree and 8 when the runtime directory is not usable. Any other failure exits with code 1.
 
 ## peers service install
 
@@ -169,10 +168,27 @@ peers service install [flags]
 
 Installs a service definition, enables the service and starts the Broker immediately. It waits up to 20 seconds for the Broker to answer; a timeout fails the install, reports where the service logs go and includes the reason from the last `startup_failed` entry in that log. Reinstalling replaces the running Broker with the new binary. [Install `peers`]({{< relref "/docs/guides/install" >}}#installation-output) lists what the install reports.
 
-- `--system` and `--user` select the level and are mutually exclusive. Without either, root installs the system service and every other account the user service.
+- The command installs the service of the level of the account that runs it: root installs the system service and every other account the user service. No option selects the level.
 - The user service starts the Broker when the account logs in. It must not run as root. On macOS it must run in a graphical login session. If `~/.peers/config.yaml` does not exist, it generates the file, owned by the account that runs the install with mode `0600`; an existing file is left unchanged.
 - The system service starts the Broker at boot. It must run as root. The command creates the `peers` group when it does not exist, and uses it without changing its members when it does. If `/etc/peers/config.yaml` does not exist, it generates the file, owned by `root` with group `peers` and mode `0660`; an existing file is left unchanged.
-- `--admin-group <name>` uses another group and takes effect only in the system installation; when the install resolves to the user installation, whether through `--user` or an account other than root, it is a usage error and exits with code 2. The name may start only with a lowercase letter or an underscore and may contain only lowercase letters, digits, underscores and hyphens. An existing group that lists members is refused when this install generates a new configuration file, `--admin-group` did not name it and no earlier installation recorded it, with `peers service install: cannot use the existing group "<group>" as the administration group: its members <a, b and c> would be able to manage the system Broker; pass --admin-group <group> to accept them, or pass --admin-group with another name`, where a single member is named as `member <a>`; the install writes nothing and exits with code 1. Naming the group with `--admin-group` accepts its members, and a group whose group id is 0 is refused outright. The members are not read when `--admin-group` names the group or when the configuration file already exists; a group an earlier installation recorded in `/var/lib/peers/admin-group` is not refused, but its members are still read and listed.
+- `--admin-group <name>` uses another group and takes effect only in the system installation; given by an account other than root it is a usage error that exits with code 2 and prints `--admin-group applies only to the system-level Broker service; run the command with sudo`. The name may start only with a lowercase letter or an underscore and may contain only lowercase letters, digits, underscores and hyphens. An existing group that lists members is refused when this install generates a new configuration file, `--admin-group` did not name it and no earlier installation recorded it, with `peers service install: cannot use the existing group "<group>" as the administration group: its members <a, b and c> would be able to manage the system Broker; pass --admin-group <group> to accept them, or pass --admin-group with another name`, where a single member is named as `member <a>`; the install writes nothing and exits with code 1. Naming the group with `--admin-group` accepts its members, and a group whose group id is 0 is refused outright. The members are not read when `--admin-group` names the group or when the configuration file already exists; a group an earlier installation recorded in `/var/lib/peers/admin-group` is not refused, but its members are still read and listed.
+
+The summary is:
+
+```
+peers <version> Broker service installed (<level> level, starts at <login|boot>)
+  binary:      <path>
+  config:      <path> (generated|kept)
+  admin group: <name> (created | existing | existing, members: <names> | existing, no members listed)
+  run log:     <journalctl command | log file>
+  audit log:   <path>
+  start:       [sudo ]peers service start
+  stop:        [sudo ]peers service stop
+  restart:     [sudo ]peers service restart
+  uninstall:   [sudo ]peers uninstall
+```
+
+`admin group:` appears only for the system-level service, and `sudo ` only at the system level.
 
 The generated file is a template that lists every configuration key: keys with a fixed default are written out, and the remaining keys are comments with an example value or an empty placeholder. The install summary's `config:` line ends with `(generated)` when it wrote the file and `(kept)` when the file already existed; a system install that kept an existing file also prints `To delegate administration, run: chgrp <group> <path> && chmod 0660 <path>`. Running that command makes the group own the configuration file of an existing installation, and the group's members then manage the Broker without `sudo`; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group. A system installation's summary also has an `admin group:` line naming the group and how the install obtained it:
 
@@ -189,9 +205,9 @@ If a Broker that this service did not start is already running at that level, th
 
 Before it writes or enables the service, the install checks the listen address it will use. When the address is in use, the install fails without registering a service, and the error gives the address, the configuration file and `broker.listen`. A reinstall recognizes its own running service, stops it and waits up to 20 seconds for it to release the address; when another process holds the address, an installed service is left alone. A service that a failed install wrote or enabled does not start at boot or login, and when it stopped an existing service, the error gives the command to restore it.
 
-The service definition starts the Broker with `service run --system` or `service run --user`, and always passes `--allow-degraded`. When the Broker runs degraded after the service is registered, the install keeps the service installed and running, prints the reason and the fix command and exits with code 3. `peers service start` and `peers service restart` exit with code 3 in the same situation.
+The service definition starts the Broker with `service run` and always passes `--allow-degraded`; it names no level. When the Broker runs degraded after the service is registered, the install keeps the service installed and running, prints `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.` on standard error and exits with code 3; the reason and the fix are printed only by `peers service status`. `peers service start` and `peers service restart` exit with code 3 in the same situation.
 
-On Linux the command uses systemd and runs `systemctl daemon-reload`, `systemctl enable` and `systemctl restart`. On macOS it writes and loads a launchd job. A `--system` install resolves symbolic links in the executable's path and writes the real path into the service definition; it does not check the owner or permissions of the executable or of its directories. An executable under the temporary directory is refused.
+On Linux the command uses systemd and runs `systemctl daemon-reload`, `systemctl enable` and `systemctl restart`, with `--user` for the user service. On macOS it writes and loads a launchd job. A system-level install resolves symbolic links in the executable's path and writes the real path into the service definition; it does not check the owner or permissions of the executable or of its directories. An executable under the temporary directory is refused.
 
 The service files and paths are listed under [Files and paths]({{< relref "docs/reference/files" >}}); [Guides]({{< relref "docs/guides" >}}) covers installing and running the service.
 
@@ -205,10 +221,11 @@ A usage error exits with code 2; a degraded run exits with code 3; any other fai
 peers service remove [flags]
 ```
 
-Stops and removes only the installed service. The binary and the MCP registration stay, and so do configuration, identity and audit logs; [peers uninstall](#peers-uninstall) removes the whole installation. If no service is installed, the command prints `The peers service is not installed.` and succeeds, so it can be repeated.
+Stops and removes only the installed service. The binary and the MCP registration stay, and so do configuration, identity and audit logs; [peers uninstall](#peers-uninstall) removes the whole installation.
 
-- `--system` and `--user` select the level and are mutually exclusive. Without either, root removes the system service and every other account the user service.
-- `--system` removes the system service. It must run as root.
+The command acts on the level of the account that runs it: root removes the system service and every other account the user service. No option selects the level.
+
+On success it prints `Removed the <level>-level Broker service (<name>).`, where `<name>` is `peers.service` on Linux and `io.github.wangzw.peers` on macOS. When the level has no service the command prints `No Broker service is installed at the <level> level; nothing was removed.` and succeeds, so it can be repeated, except that an account other than root whose user level has nothing while the system level has a service exits with code 1 and is told to run `sudo peers service remove`.
 
 A usage error exits with code 2; any other failure exits with code 1.
 
@@ -222,13 +239,13 @@ peers service restart [flags]
 
 Starts, stops or restarts the installed service.
 
-- `--system` and `--user` select the level and are mutually exclusive. Without either, root selects the system service and every other account the user service.
+The command acts on the level of the account that runs it: root selects the system service and every other account the user service. No option selects the level.
 
-On success the command prints `The user Broker service has started.`, `The user Broker service has stopped.` or `The user Broker service has restarted.`, with `system` in place of `user` for the system service.
+On success the command prints `The <level>-level Broker service has started.`, `The <level>-level Broker service has stopped.` or `The <level>-level Broker service has restarted.`, with `<level>` `user` or `system`.
 
-`stop` does not disable the service, so it starts again at the next login or boot. When that level has no installed service, the command exits with code 1 and says that no service is installed; an account that has only the system service installed is also told to run `sudo peers service <command> --system`.
+On Linux `start` enables the service before starting it, so a service disabled by an earlier failure starts again at the next boot or login. `stop` does not disable the service, so it starts again at the next login or boot. When that level has no installed service, the command exits with code 1 with `no Broker service is installed at the <level> level; install it with [sudo ]peers service install`; an account that has only the system service installed is instead told `no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>`.
 
-`start` and `restart` wait for the Broker to answer and check whether it runs degraded, as an install does; [peers service install](#peers-service-install) gives the exit codes. A usage error exits with code 2.
+`start` and `restart` wait for the Broker to answer and check whether it runs degraded, as an install does. A degraded run prints the same one sentence on standard error and exits with code 3; [peers service install](#peers-service-install) gives the reason and the other exit codes. A usage error exits with code 2.
 
 ## peers service status
 
@@ -241,7 +258,7 @@ Connects to a running Broker, without starting one, and prints two tables:
 - `Agents`: each registered agent's address, account, status, topics and previous name.
 - `Peers`: each peer's alias, fingerprint, this Broker's role, status, link state, advertised addresses and detail.
 
-- `--system` and `--user` select the level and are mutually exclusive. Without either, root selects the system Broker and every other account its user Broker. The command talks only to the selected level and does not fall back to the other one; an account that uses only the system Broker must pass `--system`.
+The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use. `sudo` is needed only when this account runs a user-level Broker and the command must act on the system Broker.
 
 An empty section is printed as `Agents: none` or `Peers: none`. Without read permission on the Broker's configuration file, only the caller's own agents are listed; the Peers table is still shown. When this Broker is offline, a `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.` line comes before the tables.
 
@@ -270,7 +287,7 @@ peers service offline [flags]
 
 `peers service offline` makes this Broker refuse messages sent by other hosts, and `peers service online` accepts them again. The commands print `The Broker is now offline.` and `The Broker is now online.` respectively.
 
-- `--system` and `--user` select the level and are mutually exclusive. Without either, root selects the system Broker and every other account its user Broker. The command talks only to the selected level and does not fall back to the other one.
+The commands talk to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use.
 
 A message that another host sends to an agent on an offline Broker is refused with the error code `broker_offline`, reported by this Broker. Agents on this host still reach each other, and an agent on this host can still send to another host, but the receiver's reply is refused; run `peers service online` before a two-way exchange. Links, topic membership, directories and new pairings keep working. A peer learns that this Broker is offline only when a send is refused; its Broker list and link state do not show it.
 
@@ -286,7 +303,8 @@ Prints the audit log from a running Broker, one line per event, in time order, t
 
 Each line holds the event time as RFC 3339 in UTC, the event name, then the non-empty fields `actor`, `account`, `peer`, `key`, `old`, `new`, `count` and `detail`, in that order; an empty field is left out. `peer` is `<alias>(<fingerprint>)` when the alias is known and the fingerprint otherwise. A value that contains a space, a quote or an equals sign is quoted. The event names are `config_set`, `config_file_changed`, `pairing_key_created`, `pairing_succeeded`, `pairing_failed`, `link_up`, `link_down`, `unpaired`, `connection_rejected`, `rejected_by_peer`, `local_alias_assigned`, `config_rejected`, `address_list_refused` and `card_invalid`. `update_applied` and `update_failed` appear only in audit logs written by older versions: this version reads them and writes neither.
 
-- `--system` and `--user` select the level and are mutually exclusive. Without either, root selects the system Broker and every other account its user Broker. The command talks only to the selected level and does not fall back to the other one.
+The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use.
+
 - `--limit <n>` reads at most `n` events, the newest ones, still printed oldest first. `0` means every event and is the default. The maximum is `4294967295`; a value that is not a number or exceeds the maximum is a usage error.
 
 Rejected connections are merged before they are written. Rejected connections from one source, where a source is one IPv4 address or one IPv6 /64, are written at most once every ten minutes, and the record carries a `count` when it stands for more than one rejection. The Broker keeps at most 256 such merge windows open at a time, shared with repeated pairing failures; rejections from sources beyond that are folded into a single record whose `detail` is `other sources`, and `count` says how many were merged. Repeated pairing failures of two kinds merge the same way, keyed by source and by reason: a source refused for too many requests and the same source refused for an incompatible link protocol version each get their own record, merged within ten minutes, and each open window counts against the same 256-window limit. Failures for an invalid or expired key or a failed verification are written one record per failure. Refused advertised address lists merge per peer and invalid broker cards per publisher, each within ten minutes from its first event, and each open window counts against the same 256-window limit. A kind whose windows are full folds further sources into its own record whose `detail` is `other sources`.
@@ -371,6 +389,8 @@ peers uninstall [flags]
 ```
 
 Removes an installation: the service, the binary that the service starts, the MCP registration of the account that ran `sudo` (or of the account that runs the command when it is not run through `sudo`), the shell completion files and man pages the install script placed and the runtime directory.
+
+Once the level is decided, the command first prints `Removing the <level>-level installation.`. The service step prints the same line as [peers service remove](#peers-service-remove): `Removed the <level>-level Broker service (<name>).`, where `<name>` is `peers.service` on Linux and `io.github.wangzw.peers` on macOS, or `No Broker service is installed at the <level> level; nothing was removed.` when the level has no service.
 
 - Run as root to remove the system installation. Another account removes its own user installation; when the host also has the system installation, the command removes the user one and then prints `A system installation is still present; run: sudo peers uninstall --yes`, with `--purge` added when that option was given.
 - An account whose host has only the system installation is asked `Remove the system installation through sudo? [y/N]`. Answering `y` runs the command again with `sudo`; `--yes` skips the question and runs it through `sudo` directly. Any other answer prints `Run: sudo peers uninstall --yes` and exits with code 0. Without a terminal and without `--yes`, the command fails, prints the complete `sudo peers uninstall --yes` command to run and exits with code 1. When `--purge` is given, both of those commands carry it: `sudo peers uninstall --purge --yes`.

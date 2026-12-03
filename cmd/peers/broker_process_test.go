@@ -75,11 +75,8 @@ func hasBrokerStarted(p *brokerProc, pid int) bool {
 func startBrokerTerminal(t *testing.T, sb *sandbox, args ...string) *brokerProc {
 	t.Helper()
 
-	command := []string{"service", "run"}
-	if !namesLevel(args) {
-		command = append(command, "--user")
-	}
-	cmd := exec.Command(testBinary, append(command, args...)...)
+	command := append([]string{"service", "run"}, args...)
+	cmd := exec.Command(testBinary, command...)
 	cmd.Env = sb.env()
 	cmd.WaitDelay = waitDelay
 	stderr := &lockedBuffer{}
@@ -96,16 +93,6 @@ func startBrokerTerminal(t *testing.T, sb *sandbox, args ...string) *brokerProc 
 	}()
 	t.Cleanup(p.stop)
 	return p
-}
-
-func namesLevel(args []string) bool {
-	for _, arg := range args {
-		if arg == "--system" || arg == "--user" ||
-			strings.HasPrefix(arg, "--system=") || strings.HasPrefix(arg, "--user=") {
-			return true
-		}
-	}
-	return false
 }
 
 func startBrokerTerminalOnFreePort(t *testing.T, sb *sandbox, args ...string) (*brokerProc, int) {
@@ -372,28 +359,6 @@ func TestBrokerInvalidListenValue(t *testing.T) {
 	}
 	if stderr := p.stderr.String(); !strings.Contains(stderr, "peers service run") {
 		t.Fatalf("stderr = %q, want the broker usage", stderr)
-	}
-}
-
-// TestBrokerSystemRequiresRoot checks that --system without root exits with
-// exitNotRoot and names the reason.
-func TestBrokerSystemRequiresRoot(t *testing.T) {
-	t.Parallel()
-
-	if euid := os.Geteuid(); euid == 0 {
-		t.Skip("the test process runs as root: --system is expected to proceed and serve the system Broker")
-	}
-
-	sb := newSandbox(t)
-	p := startBrokerTerminal(t, sb, "--system")
-	if code := p.wait(processTimeout); code != exitNotRoot {
-		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitNotRoot, p.stderr.String())
-	}
-	if stderr := p.stderr.String(); !strings.Contains(stderr, "must run as root") {
-		t.Fatalf("stderr = %q, want it to name the root requirement", stderr)
-	}
-	if reason := p.lastStderrLine("peers service run: "); !strings.Contains(reason, "must run as root") {
-		t.Fatalf("stderr line = %q, want it to name the root requirement", reason)
 	}
 }
 

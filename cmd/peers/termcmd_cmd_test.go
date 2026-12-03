@@ -30,18 +30,14 @@ type peerConnectCall struct {
 }
 
 type termcmdStub struct {
-	statusCalls    int
-	statusSystem   bool
-	statusExplicit bool
-	statusOut      io.Writer
-	statusErr      error
+	statusCalls int
+	statusOut   io.Writer
+	statusErr   error
 
-	auditCalls    int
-	auditSystem   bool
-	auditExplicit bool
-	auditOut      io.Writer
-	auditLimit    uint32
-	auditErr      error
+	auditCalls int
+	auditOut   io.Writer
+	auditLimit uint32
+	auditErr   error
 
 	configGetCalls      []configGetCall
 	configGetErr        error
@@ -66,17 +62,13 @@ type termcmdStub struct {
 func (s *termcmdStub) deps() deps {
 	return deps{
 		euid: func() int { return 1000 },
-		runStatus: func(_ context.Context, system, explicit bool, stdout io.Writer) error {
+		runStatus: func(_ context.Context, stdout io.Writer) error {
 			s.statusCalls++
-			s.statusSystem = system
-			s.statusExplicit = explicit
 			s.statusOut = stdout
 			return s.statusErr
 		},
-		runAudit: func(_ context.Context, system, explicit bool, stdout io.Writer, limit uint32) error {
+		runAudit: func(_ context.Context, stdout io.Writer, limit uint32) error {
 			s.auditCalls++
-			s.auditSystem = system
-			s.auditExplicit = explicit
 			s.auditOut = stdout
 			s.auditLimit = limit
 			return s.auditErr
@@ -89,8 +81,8 @@ func (s *termcmdStub) deps() deps {
 			s.configSetCalls = append(s.configSetCalls, configSetCall{key: key, value: value, out: stdout})
 			return s.configSetErr
 		},
-		runSetOnline: func(_ context.Context, system, explicit, online bool, stdout io.Writer) error {
-			s.setOnlineCalls = append(s.setOnlineCalls, setOnlineCall{system: system, explicit: explicit, online: online, out: stdout})
+		runSetOnline: func(_ context.Context, online bool, stdout io.Writer) error {
+			s.setOnlineCalls = append(s.setOnlineCalls, setOnlineCall{online: online, out: stdout})
 			return s.setOnlineErr
 		},
 		runPairingKeyCreate: func(_ context.Context, stdout io.Writer) error {
@@ -321,20 +313,18 @@ func TestAuditErrorExitsOne(t *testing.T) {
 	}
 }
 
-// TestLevelCommandsPassTheExplicitLevel checks that each level-aware command
-// reports the selected level and whether a flag named it.
-func TestLevelCommandsPassTheExplicitLevel(t *testing.T) {
+// TestLevelCommandsUseTheAccountSelector checks that each Broker-facing service
+// command reaches its runner through the account selector, with no level
+// argument.
+func TestLevelCommandsUseTheAccountSelector(t *testing.T) {
 	cases := []struct {
-		args         []string
-		wantSystem   bool
-		wantExplicit bool
+		args []string
+		run  func(*termcmdStub) int
 	}{
-		{[]string{"status"}, false, false},
-		{[]string{"status", "--system"}, true, true},
-		{[]string{"status", "--user"}, false, true},
-		{[]string{"audit", "--system"}, true, true},
-		{[]string{"online", "--system"}, true, true},
-		{[]string{"offline", "--user"}, false, true},
+		{[]string{"status"}, func(s *termcmdStub) int { return s.statusCalls }},
+		{[]string{"audit"}, func(s *termcmdStub) int { return s.auditCalls }},
+		{[]string{"online"}, func(s *termcmdStub) int { return len(s.setOnlineCalls) }},
+		{[]string{"offline"}, func(s *termcmdStub) int { return len(s.setOnlineCalls) }},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -343,45 +333,32 @@ func TestLevelCommandsPassTheExplicitLevel(t *testing.T) {
 			if got := runService(a, tc.args...); got != exitOK {
 				t.Fatalf("service %s = %d, want %d (stderr %q)", strings.Join(tc.args, " "), got, exitOK, stderr)
 			}
-
-			var gotSystem, gotExplicit bool
-			switch tc.args[0] {
-			case "status":
-				gotSystem, gotExplicit = stub.statusSystem, stub.statusExplicit
-			case "audit":
-				gotSystem, gotExplicit = stub.auditSystem, stub.auditExplicit
-			default:
-				if len(stub.setOnlineCalls) != 1 {
-					t.Fatalf("runSetOnline called %d times, want 1", len(stub.setOnlineCalls))
-				}
-				call := stub.setOnlineCalls[0]
-				gotSystem, gotExplicit = call.system, call.explicit
-			}
-			if gotSystem != tc.wantSystem || gotExplicit != tc.wantExplicit {
-				t.Errorf("level passed = (system %v, explicit %v), want (%v, %v)",
-					gotSystem, gotExplicit, tc.wantSystem, tc.wantExplicit)
+			if got := tc.run(stub); got != 1 {
+				t.Fatalf("runner called %d times, want 1", got)
 			}
 		})
 	}
 }
 
-// TestServiceLevelFlagsAreMutuallyExclusive checks that --system and --user
-// together are a usage error on every level-aware command.
-func TestServiceLevelFlagsAreMutuallyExclusive(t *testing.T) {
+// TestServiceCommandsRejectLevelFlags checks that --system and --user are
+// unknown flags on every Broker-facing service command.
+func TestServiceCommandsRejectLevelFlags(t *testing.T) {
 	for _, name := range []string{"status", "audit", "online", "offline"} {
-		t.Run(name, func(t *testing.T) {
-			stub := &termcmdStub{}
-			a, _, stderr := newTermcmdApp(stub)
+		for _, flag := range []string{"--system", "--user"} {
+			t.Run(name+"/"+flag, func(t *testing.T) {
+				stub := &termcmdStub{}
+				a, _, stderr := newTermcmdApp(stub)
 
-			if got := runService(a, name, "--system", "--user"); got != exitUsage {
-				t.Fatalf("service %s returned %d, want %d", name, got, exitUsage)
-			}
-			if !strings.Contains(stderr.String(), "mutually exclusive") {
-				t.Fatalf("stderr = %q, want the level-flag conflict", stderr.String())
-			}
-			if stub.statusCalls != 0 || stub.auditCalls != 0 || len(stub.setOnlineCalls) != 0 {
-				t.Fatalf("a runner was called for a usage error")
-			}
-		})
+				if got := runService(a, name, flag); got != exitUsage {
+					t.Fatalf("service %s %s returned %d, want %d", name, flag, got, exitUsage)
+				}
+				if want := usageDiagnostic("peers service "+name, "unknown flag: "+flag); stderr.String() != want {
+					t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+				}
+				if stub.statusCalls != 0 || stub.auditCalls != 0 || len(stub.setOnlineCalls) != 0 {
+					t.Fatalf("a runner was called for a usage error")
+				}
+			})
+		}
 	}
 }

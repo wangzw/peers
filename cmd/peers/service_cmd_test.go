@@ -14,7 +14,7 @@ import (
 
 func setServiceSeams(
 	t *testing.T,
-	options func(bool) (service.Options, error),
+	options func(service.Level) (service.Options, error),
 	install func(service.Options) (service.Result, error),
 	uninstall func(service.Options) (service.Result, error),
 ) {
@@ -36,73 +36,71 @@ func setServiceSeams(
 	})
 }
 
-// TestServiceInstallMapsSystemFlag checks that the install level comes from the
-// flags or the executing account.
-func TestServiceInstallMapsSystemFlag(t *testing.T) {
+func setInstalledSeam(t *testing.T, installed func(service.Options) (bool, error)) {
+	t.Helper()
+	previous := installedFn
+	installedFn = installed
+	t.Cleanup(func() { installedFn = previous })
+}
+
+// TestServiceInstallTakesTheLevelFromTheAccount checks that the install level
+// comes from the executing account.
+func TestServiceInstallTakesTheLevelFromTheAccount(t *testing.T) {
 	cases := []struct {
-		args       []string
-		euid       int
-		wantSystem bool
+		euid int
+		want service.Level
 	}{
-		{[]string{"service", "install"}, 1000, false},
-		{[]string{"service", "install", "--user"}, 1000, false},
-		{[]string{"service", "install", "--system"}, 1000, true},
-		{[]string{"service", "install"}, 0, true},
-		{[]string{"service", "install", "--user"}, 0, false},
+		{1000, service.LevelUser},
+		{0, service.LevelSystem},
 	}
 	for _, tc := range cases {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+		t.Run(tc.want.String(), func(t *testing.T) {
 			var (
-				optionsSystem bool
-				optionsCalls  int
-				installed     service.Options
-				installCalls  int
+				optionsLevel service.Level
+				optionsCalls int
+				installed    service.Options
+				installCalls int
 			)
 			setServiceSeams(t,
-				func(system bool) (service.Options, error) {
+				func(level service.Level) (service.Options, error) {
 					optionsCalls++
-					optionsSystem = system
-					return service.Options{System: system, Exe: "/usr/local/bin/peers"}, nil
+					optionsLevel = level
+					return service.Options{Level: level, Exe: "/usr/local/bin/peers"}, nil
 				},
 				func(opts service.Options) (service.Result, error) {
 					installCalls++
 					installed = opts
-					if opts.System {
-						return service.Result{
-							Binary:     "/usr/local/bin/peers",
-							ConfigPath: "/etc/peers/config.yaml",
-							ConfigNew:  true,
-							RunLog:     "journalctl -u peers.service",
-							AuditLog:   "/var/log/peers/audit.log",
-						}, nil
+					runLog := "journalctl --user -u peers.service"
+					if opts.Level == service.LevelSystem {
+						runLog = "journalctl -u peers.service"
 					}
 					return service.Result{
 						Binary:     "/usr/local/bin/peers",
 						ConfigPath: "/home/alice/.peers/config.yaml",
 						ConfigNew:  true,
-						RunLog:     "journalctl --user -u peers.service",
+						RunLog:     runLog,
 						AuditLog:   "/home/alice/.peers/audit.log",
 					}, nil
 				},
 				nil,
 			)
 
-			a, stdout, stderr, _ := newDispatchApp("dev")
-			a.deps.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), tc.args); got != exitOK {
-				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
+			if got := a.run(context.Background(), []string{"service", "install"}); got != exitOK {
+				t.Fatalf("run(service install) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if optionsCalls != 1 || installCalls != 1 {
 				t.Fatalf("option calls = %d, install calls = %d, want 1 each", optionsCalls, installCalls)
 			}
-			if optionsSystem != tc.wantSystem || installed.System != tc.wantSystem {
-				t.Fatalf("system = %v (options) / %v (install), want %v", optionsSystem, installed.System, tc.wantSystem)
+			if optionsLevel != tc.want || installed.Level != tc.want {
+				t.Fatalf("level = %v (options) / %v (install), want %v", optionsLevel, installed.Level, tc.want)
 			}
-			level := "user service, starts at login"
-			if tc.wantSystem {
-				level = "system service, starts at boot"
+			start := "login"
+			if tc.want == service.LevelSystem {
+				start = "boot"
 			}
-			if want := "peers dev installed (" + level + ")\n"; !strings.HasPrefix(stdout.String(), want) {
+			if want := "peers dev Broker service installed (" + tc.want.String() + " level, starts at " + start + ")\n"; !strings.HasPrefix(stdout.String(), want) {
 				t.Fatalf("stdout = %q, want it to start with %q", stdout.String(), want)
 			}
 			if stderr.Len() != 0 {
@@ -119,15 +117,15 @@ func TestServiceInstallMapsAdminGroup(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"service", "install", "--system"}, ""},
-		{[]string{"service", "install", "--system", "--admin-group", "broker-ops"}, "broker-ops"},
+		{[]string{"service", "install"}, ""},
+		{[]string{"service", "install", "--admin-group", "broker-ops"}, "broker-ops"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var installed service.Options
 			setServiceSeams(t,
-				func(system bool) (service.Options, error) {
-					return service.Options{System: system, Exe: "/usr/local/bin/peers"}, nil
+				func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level, Exe: "/usr/local/bin/peers"}, nil
 				},
 				func(opts service.Options) (service.Result, error) {
 					installed = opts
@@ -136,7 +134,8 @@ func TestServiceInstallMapsAdminGroup(t *testing.T) {
 				nil,
 			)
 
-			a, _, stderr, _ := newDispatchApp("dev")
+			a, _, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return 0 }
 			if got := a.run(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
@@ -165,7 +164,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				RunLog:     "journalctl --user -u peers.service",
 				AuditLog:   "/home/alice/.peers/audit.log",
 			},
-			want: "peers 0.1.2 installed (user service, starts at login)\n" +
+			want: "peers 0.1.2 Broker service installed (user level, starts at login)\n" +
 				"  binary:      /usr/local/bin/peers\n" +
 				"  config:      /home/alice/.peers/config.yaml (generated)\n" +
 				"  run log:     journalctl --user -u peers.service\n" +
@@ -183,7 +182,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				RunLog:     "journalctl --user -u peers.service",
 				AuditLog:   "/home/alice/.peers/audit.log",
 			},
-			want: "peers 0.1.2 installed (user service, starts at login)\n" +
+			want: "peers 0.1.2 Broker service installed (user level, starts at login)\n" +
 				"  binary:      /usr/local/bin/peers\n" +
 				"  config:      /home/alice/.peers/config.yaml (kept)\n" +
 				"  run log:     journalctl --user -u peers.service\n" +
@@ -205,7 +204,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				RunLog:            "journalctl -u peers.service",
 				AuditLog:          "/var/log/peers/audit.log",
 			},
-			want: "peers 0.1.2 installed (system service, starts at boot)\n" +
+			want: "peers 0.1.2 Broker service installed (system level, starts at boot)\n" +
 				"  binary:      /usr/local/bin/peers\n" +
 				"  config:      /etc/peers/config.yaml (generated)\n" +
 				"  admin group: peers (created)\n" +
@@ -214,7 +213,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  start:       sudo peers service start\n" +
 				"  stop:        sudo peers service stop\n" +
 				"  restart:     sudo peers service restart\n" +
-				"  uninstall:   peers uninstall\n",
+				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
 			name:   "system reused group with members",
@@ -229,7 +228,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				RunLog:                   "journalctl -u peers.service",
 				AuditLog:                 "/var/log/peers/audit.log",
 			},
-			want: "peers 0.1.2 installed (system service, starts at boot)\n" +
+			want: "peers 0.1.2 Broker service installed (system level, starts at boot)\n" +
 				"  binary:      /usr/local/bin/peers\n" +
 				"  config:      /etc/peers/config.yaml (generated)\n" +
 				"  admin group: peers (existing, members: alice, bob)\n" +
@@ -238,7 +237,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  start:       sudo peers service start\n" +
 				"  stop:        sudo peers service stop\n" +
 				"  restart:     sudo peers service restart\n" +
-				"  uninstall:   peers uninstall\n",
+				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
 			name:   "system reused group with no members",
@@ -252,7 +251,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				RunLog:                   "journalctl -u peers.service",
 				AuditLog:                 "/var/log/peers/audit.log",
 			},
-			want: "peers 0.1.2 installed (system service, starts at boot)\n" +
+			want: "peers 0.1.2 Broker service installed (system level, starts at boot)\n" +
 				"  binary:      /usr/local/bin/peers\n" +
 				"  config:      /etc/peers/config.yaml (generated)\n" +
 				"  admin group: peers (existing, no members listed)\n" +
@@ -261,7 +260,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  start:       sudo peers service start\n" +
 				"  stop:        sudo peers service stop\n" +
 				"  restart:     sudo peers service restart\n" +
-				"  uninstall:   peers uninstall\n",
+				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
 			name:   "system kept configuration",
@@ -273,7 +272,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				RunLog:     "journalctl -u peers.service",
 				AuditLog:   "/var/log/peers/audit.log",
 			},
-			want: "peers 0.1.2 installed (system service, starts at boot)\n" +
+			want: "peers 0.1.2 Broker service installed (system level, starts at boot)\n" +
 				"  binary:      /usr/local/bin/peers\n" +
 				"  config:      /etc/peers/config.yaml (kept)\n" +
 				"  admin group: peers (existing)\n" +
@@ -282,25 +281,24 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  start:       sudo peers service start\n" +
 				"  stop:        sudo peers service stop\n" +
 				"  restart:     sudo peers service restart\n" +
-				"  uninstall:   peers uninstall\n" +
+				"  uninstall:   sudo peers uninstall\n" +
 				"To delegate administration, run: chgrp peers /etc/peers/config.yaml && chmod 0660 /etc/peers/config.yaml\n",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setServiceSeams(t,
-				func(bool) (service.Options, error) { return service.Options{System: tc.system}, nil },
+				func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
 				func(service.Options) (service.Result, error) { return tc.result, nil },
 				nil,
 			)
 
-			args := []string{"service", "install"}
+			a, stdout, stderr, stub := newDispatchApp("0.1.2")
 			if tc.system {
-				args = append(args, "--system")
+				stub.euid = func() int { return 0 }
 			}
-			a, stdout, stderr, _ := newDispatchApp("0.1.2")
-			if got := a.run(context.Background(), args); got != exitOK {
-				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
+			if got := a.run(context.Background(), []string{"service", "install"}); got != exitOK {
+				t.Fatalf("run(service install) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if stdout.String() != tc.want {
 				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
@@ -322,7 +320,7 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 		RunLog:     "journalctl --user -u peers.service",
 		AuditLog:   "/home/alice/.peers/audit.log",
 	}
-	summary := "peers 0.1.2 installed (user service, starts at login)\n" +
+	summary := "peers 0.1.2 Broker service installed (user level, starts at login)\n" +
 		"  binary:      /usr/local/bin/peers\n" +
 		"  config:      /home/alice/.peers/config.yaml (generated)\n" +
 		"  run log:     journalctl --user -u peers.service\n" +
@@ -335,7 +333,6 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 	cases := []struct {
 		name  string
 		state service.DegradedState
-		want  string
 	}{
 		{
 			name: "local only",
@@ -344,8 +341,6 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 				Reason: "listen tcp :17443: bind: address already in use",
 				Fix:    "change broker.listen to another port",
 			},
-			want: "Broker: degraded (local only): listen tcp :17443: bind: address already in use\n" +
-				"Fix: change broker.listen to another port\n",
 		},
 		{
 			name: "diagnostics only",
@@ -354,14 +349,12 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 				Reason: "the data directory is not writable",
 				Fix:    "fix the permissions of ~/.peers",
 			},
-			want: "Broker: degraded (diagnostics only): the data directory is not writable\n" +
-				"Fix: fix the permissions of ~/.peers\n",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setServiceSeams(t,
-				func(bool) (service.Options, error) { return service.Options{}, nil },
+				func(service.Level) (service.Options, error) { return service.Options{}, nil },
 				func(service.Options) (service.Result, error) {
 					return result, &service.DegradedError{State: tc.state}
 				},
@@ -375,8 +368,9 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 			if stdout.String() != summary {
 				t.Fatalf("stdout = %q, want the summary %q", stdout.String(), summary)
 			}
-			if stderr.String() != tc.want {
-				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.want)
+			want := "The Broker is running degraded; run peers service status to see why and how to fix it.\n"
+			if stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 		})
 	}
@@ -386,44 +380,51 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 // installation form.
 func TestServiceUninstall(t *testing.T) {
 	cases := []struct {
-		name    string
-		result  service.Result
-		system  bool
-		want    string
-		wantArg bool
+		name   string
+		result service.Result
+		goos   string
+		euid   int
+		want   string
 	}{
 		{
 			name:   "removed",
-			result: service.Result{Removed: true},
-			want:   "uninstalled peers.service\n",
+			result: service.Result{Removed: true, UnitPath: "/etc/systemd/system/peers.service"},
+			goos:   "linux",
+			euid:   1000,
+			want:   "Removed the user-level Broker service (peers.service).\n",
 		},
 		{
-			name:   "removed from a launchd domain",
-			result: service.Result{Removed: true, Domain: "user/501"},
-			want:   "uninstalled io.github.wangzw.peers from user/501\n",
+			name:   "removed on macOS",
+			result: service.Result{Removed: true, Domain: "gui/501"},
+			goos:   "darwin",
+			euid:   1000,
+			want:   "Removed the user-level Broker service (io.github.wangzw.peers).\n",
 		},
 		{
 			name:   "system",
-			result: service.Result{Removed: true},
-			system: true,
-			want:   "uninstalled peers.service\n",
+			result: service.Result{Removed: true, UnitPath: "/etc/systemd/system/peers.service"},
+			goos:   "linux",
+			euid:   0,
+			want:   "Removed the system-level Broker service (peers.service).\n",
 		},
 		{
 			name:   "not installed",
 			result: service.Result{},
-			want:   "The peers service is not installed.\n",
+			goos:   "linux",
+			euid:   1000,
+			want:   "No Broker service is installed at the user level; nothing was removed.\n",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
-				gotSystem     bool
+				gotLevel      service.Level
 				uninstallCall int
 			)
 			setServiceSeams(t,
-				func(system bool) (service.Options, error) {
-					gotSystem = system
-					return service.Options{System: system}, nil
+				func(level service.Level) (service.Options, error) {
+					gotLevel = level
+					return service.Options{Level: level, GOOS: tc.goos}, nil
 				},
 				nil,
 				func(opts service.Options) (service.Result, error) {
@@ -431,20 +432,18 @@ func TestServiceUninstall(t *testing.T) {
 					return tc.result, nil
 				},
 			)
+			setInstalledSeam(t, func(service.Options) (bool, error) { return true, nil })
 
-			args := []string{"service", "remove"}
-			if tc.system {
-				args = append(args, "--system")
-			}
-			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), args); got != exitOK {
-				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
+			if got := a.run(context.Background(), []string{"service", "remove"}); got != exitOK {
+				t.Fatalf("run(service remove) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if uninstallCall != 1 {
 				t.Fatalf("uninstall calls = %d, want 1", uninstallCall)
 			}
-			if gotSystem != tc.system {
-				t.Fatalf("system = %v, want %v", gotSystem, tc.system)
+			if gotLevel != levelForTest(tc.euid == 0) {
+				t.Fatalf("level = %v, want %v", gotLevel, levelForTest(tc.euid == 0))
 			}
 			if stdout.String() != tc.want {
 				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
@@ -456,13 +455,48 @@ func TestServiceUninstall(t *testing.T) {
 	}
 }
 
+// TestServiceRemoveUserLevelWithoutUserService checks that an account whose user
+// level has nothing is told to use sudo when the system level has a service,
+// and that nothing is removed.
+func TestServiceRemoveUserLevelWithoutUserService(t *testing.T) {
+	var uninstallCall int
+	setServiceSeams(t,
+		func(level service.Level) (service.Options, error) {
+			return service.Options{Level: level, GOOS: "linux"}, nil
+		},
+		nil,
+		func(service.Options) (service.Result, error) {
+			uninstallCall++
+			return service.Result{Removed: true}, nil
+		},
+	)
+	setInstalledSeam(t, func(opts service.Options) (bool, error) {
+		return opts.Level == service.LevelSystem, nil
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	if got := a.run(context.Background(), []string{"service", "remove"}); got != exitFailure {
+		t.Fatalf("run(service remove) = %d, want %d", got, exitFailure)
+	}
+	if uninstallCall != 0 {
+		t.Fatalf("uninstall calls = %d, want 0", uninstallCall)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	want := "peers service remove: no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
 // TestServiceReportsErrors checks that a failure from the option or operation
 // seam reaches standard error with the failure exit code.
 func TestServiceReportsErrors(t *testing.T) {
 	t.Run("default options", func(t *testing.T) {
 		var installCalls int
 		setServiceSeams(t,
-			func(bool) (service.Options, error) { return service.Options{}, errors.New("no executable") },
+			func(service.Level) (service.Options, error) { return service.Options{}, errors.New("no executable") },
 			func(service.Options) (service.Result, error) {
 				installCalls++
 				return service.Result{}, nil
@@ -487,7 +521,7 @@ func TestServiceReportsErrors(t *testing.T) {
 
 	t.Run("install", func(t *testing.T) {
 		setServiceSeams(t,
-			func(bool) (service.Options, error) { return service.Options{}, nil },
+			func(service.Level) (service.Options, error) { return service.Options{}, nil },
 			func(service.Options) (service.Result, error) {
 				return service.Result{}, errors.New("systemctl failed")
 			},
@@ -495,8 +529,8 @@ func TestServiceReportsErrors(t *testing.T) {
 		)
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
-		if got := a.run(context.Background(), []string{"service", "install", "--system"}); got != exitFailure {
-			t.Fatalf("run(service install --system) = %d, want %d", got, exitFailure)
+		if got := a.run(context.Background(), []string{"service", "install"}); got != exitFailure {
+			t.Fatalf("run(service install) = %d, want %d", got, exitFailure)
 		}
 		if want := "peers service install: systemctl failed\n"; stderr.String() != want {
 			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
@@ -508,12 +542,13 @@ func TestServiceReportsErrors(t *testing.T) {
 
 	t.Run("remove", func(t *testing.T) {
 		setServiceSeams(t,
-			func(bool) (service.Options, error) { return service.Options{}, nil },
+			func(service.Level) (service.Options, error) { return service.Options{}, nil },
 			nil,
 			func(service.Options) (service.Result, error) {
 				return service.Result{}, errors.New("systemctl failed")
 			},
 		)
+		setInstalledSeam(t, func(service.Options) (bool, error) { return true, nil })
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		if got := a.run(context.Background(), []string{"service", "remove"}); got != exitFailure {
@@ -533,6 +568,7 @@ func TestServiceReportsErrors(t *testing.T) {
 func TestServiceUsageErrors(t *testing.T) {
 	cases := []struct {
 		args       []string
+		euid       int
 		want       string
 		wantStderr string
 	}{
@@ -550,35 +586,38 @@ func TestServiceUsageErrors(t *testing.T) {
 			wantStderr: usageDiagnostic("peers service install", "unknown flag: --bogus"),
 		},
 		{
-			args:       []string{"service", "install", "--admin-group", "ops"},
-			wantStderr: usageDiagnostic("peers service install", "--admin-group requires --system"),
+			args:       []string{"service", "install", "--system"},
+			wantStderr: usageDiagnostic("peers service install", "unknown flag: --system"),
 		},
 		{
-			args:       []string{"service", "install", "--system", "--admin-group", "-ops"},
+			args:       []string{"service", "install", "--admin-group", "ops"},
+			euid:       1000,
+			wantStderr: usageDiagnostic("peers service install", "--admin-group applies only to the system-level Broker service; run the command with sudo"),
+		},
+		{
+			args:       []string{"service", "install", "--admin-group", "-ops"},
+			euid:       0,
 			wantStderr: usageDiagnostic("peers service install", `invalid --admin-group "-ops": a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens`),
 		},
 		{
-			args:       []string{"service", "install", "--system", "--admin-group", "Ops"},
+			args:       []string{"service", "install", "--admin-group", "Ops"},
+			euid:       0,
 			wantStderr: usageDiagnostic("peers service install", `invalid --admin-group "Ops": a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens`),
-		},
-		{
-			args:       []string{"service", "install", "--system", "--user"},
-			wantStderr: usageDiagnostic("peers service install", "--system and --user are mutually exclusive"),
 		},
 		{
 			args:       []string{"service", "remove", "extra"},
 			wantStderr: usageDiagnostic("peers service remove", `unexpected argument "extra"`),
 		},
 		{
-			args:       []string{"service", "remove", "--bogus"},
-			wantStderr: usageDiagnostic("peers service remove", "unknown flag: --bogus"),
+			args:       []string{"service", "remove", "--user"},
+			wantStderr: usageDiagnostic("peers service remove", "unknown flag: --user"),
 		},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var calls int
 			setServiceSeams(t,
-				func(bool) (service.Options, error) {
+				func(service.Level) (service.Options, error) {
 					t.Fatal("default options ran for a usage error")
 					return service.Options{}, nil
 				},
@@ -592,7 +631,8 @@ func TestServiceUsageErrors(t *testing.T) {
 				},
 			)
 
-			a, stdout, stderr, _ := newDispatchApp("dev")
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
 			if got := a.run(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitUsage, stderr.String())
 			}
@@ -617,15 +657,15 @@ func TestServiceUsageErrors(t *testing.T) {
 
 // TestServiceCommandsInjectTheStatusProbe checks that the install, start, stop
 // and restart commands pass a Status probe that reads a degraded Broker over
-// the local socket at the selected level.
+// the local socket at the level's account.
 func TestServiceCommandsInjectTheStatusProbe(t *testing.T) {
 	levels := []struct {
-		name   string
-		args   []string
-		system bool
+		name string
+		euid int
+		want service.Level
 	}{
-		{name: "user", system: false},
-		{name: "system", args: []string{"--system"}, system: true},
+		{name: "user", euid: 1000, want: service.LevelUser},
+		{name: "system", euid: 0, want: service.LevelSystem},
 	}
 	for _, command := range []string{"install", "start", "stop", "restart"} {
 		for _, level := range levels {
@@ -635,8 +675,8 @@ func TestServiceCommandsInjectTheStatusProbe(t *testing.T) {
 					captured = append(captured, opts)
 					return service.Result{}, nil
 				}
-				options := func(system bool) (service.Options, error) {
-					return service.Options{System: system, Exe: "/usr/local/bin/peers"}, nil
+				options := func(l service.Level) (service.Options, error) {
+					return service.Options{Level: l, Exe: "/usr/local/bin/peers"}, nil
 				}
 				if command == "install" {
 					setServiceSeams(t, options, capture, nil)
@@ -653,9 +693,9 @@ func TestServiceCommandsInjectTheStatusProbe(t *testing.T) {
 					setControlSeams(t, seams)
 				}
 
-				a, _, stderr, _ := newDispatchApp("dev")
-				a.deps.euid = func() int { return 1000 }
-				args := append([]string{"service", command}, level.args...)
+				a, _, stderr, stub := newDispatchApp("dev")
+				stub.euid = func() int { return level.euid }
+				args := []string{"service", command}
 				if got := a.run(context.Background(), args); got != exitOK {
 					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 				}
@@ -663,8 +703,8 @@ func TestServiceCommandsInjectTheStatusProbe(t *testing.T) {
 					t.Fatalf("%s called %d times, want 1", command, len(captured))
 				}
 				opts := captured[0]
-				if opts.System != level.system {
-					t.Fatalf("%s: System = %v, want %v", command, opts.System, level.system)
+				if opts.Level != level.want {
+					t.Fatalf("%s: Level = %v, want %v", command, opts.Level, level.want)
 				}
 				if opts.StatusProbe == nil {
 					t.Fatalf("%s: StatusProbe is nil, want it set", command)
@@ -679,15 +719,15 @@ func TestServiceCommandsInjectTheStatusProbe(t *testing.T) {
 }
 
 // TestServiceCommandsProbeAtTheSelectedLevel checks that the injected Status
-// probe asks the Broker for its status at the level the command selected.
+// probe asks the Broker for its status at the level's account.
 func TestServiceCommandsProbeAtTheSelectedLevel(t *testing.T) {
 	levels := []struct {
-		name   string
-		args   []string
-		system bool
+		name string
+		euid int
+		want bool
 	}{
-		{name: "user", system: false},
-		{name: "system", args: []string{"--system"}, system: true},
+		{name: "user", euid: 1000, want: false},
+		{name: "system", euid: 0, want: true},
 	}
 	for _, command := range []string{"install", "start", "stop", "restart"} {
 		for _, level := range levels {
@@ -697,8 +737,8 @@ func TestServiceCommandsProbeAtTheSelectedLevel(t *testing.T) {
 					captured = append(captured, opts)
 					return service.Result{}, nil
 				}
-				options := func(system bool) (service.Options, error) {
-					return service.Options{System: system, Exe: "/usr/local/bin/peers"}, nil
+				options := func(l service.Level) (service.Options, error) {
+					return service.Options{Level: l, Exe: "/usr/local/bin/peers"}, nil
 				}
 				if command == "install" {
 					setServiceSeams(t, options, capture, nil)
@@ -723,9 +763,9 @@ func TestServiceCommandsProbeAtTheSelectedLevel(t *testing.T) {
 				}
 				t.Cleanup(func() { probeDegradedFn = previous })
 
-				a, _, stderr, _ := newDispatchApp("dev")
-				a.deps.euid = func() int { return 1000 }
-				args := append([]string{"service", command}, level.args...)
+				a, _, stderr, stub := newDispatchApp("dev")
+				stub.euid = func() int { return level.euid }
+				args := []string{"service", command}
 				if got := a.run(context.Background(), args); got != exitOK {
 					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 				}
@@ -742,8 +782,8 @@ func TestServiceCommandsProbeAtTheSelectedLevel(t *testing.T) {
 				if len(probed) != 1 {
 					t.Fatalf("%s: ProbeDegraded ran %d times, want 1", command, len(probed))
 				}
-				if probed[0] != level.system {
-					t.Fatalf("%s: ProbeDegraded system = %v, want %v", command, probed[0], level.system)
+				if probed[0] != level.want {
+					t.Fatalf("%s: ProbeDegraded system = %v, want %v", command, probed[0], level.want)
 				}
 			})
 		}
@@ -764,7 +804,7 @@ func TestServiceHelpPrintsUsage(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			setServiceSeams(t,
-				func(bool) (service.Options, error) {
+				func(service.Level) (service.Options, error) {
 					t.Fatal("default options ran for --help")
 					return service.Options{}, nil
 				},

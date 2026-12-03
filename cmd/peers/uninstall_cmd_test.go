@@ -14,7 +14,7 @@ import (
 )
 
 type uninstallSeams struct {
-	options         func(bool) (service.Options, error)
+	options         func(service.Level) (service.Options, error)
 	installed       func(service.Options) (bool, error)
 	uninstallSvc    func(service.Options) (service.Result, error)
 	serviceBinary   func(service.Options) (string, bool, error)
@@ -127,15 +127,15 @@ type uninstallRecorder struct {
 	mcpBinary string
 }
 
-func uninstallOptions(root string, system bool, euid int) service.Options {
+func uninstallOptions(root string, level service.Level, euid int) service.Options {
 	return service.Options{
-		System: system,
-		GOOS:   "linux",
-		EUID:   euid,
-		UID:    euid,
-		Home:   "/home/alice",
-		Exe:    "/usr/local/bin/peers",
-		Root:   root,
+		Level: level,
+		GOOS:  "linux",
+		EUID:  euid,
+		UID:   euid,
+		Home:  "/home/alice",
+		Exe:   "/usr/local/bin/peers",
+		Root:  root,
 	}
 }
 
@@ -198,10 +198,10 @@ func TestUninstallRootSystemLevel(t *testing.T) {
 
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
@@ -254,7 +254,8 @@ func TestUninstallRootSystemLevel(t *testing.T) {
 		t.Errorf("stderr = %q, want no data question with --purge", stderr)
 	}
 	for _, want := range []string{
-		"stopped and removed the service /etc/systemd/system/peers.service",
+		"Removing the system-level installation.",
+		"Removed the system-level Broker service (peers.service).",
 		"Other accounts run a user Broker: other",
 		"removed the binary " + binary,
 		"each account that registered the peer MCP server",
@@ -274,10 +275,10 @@ func TestUninstallRootPurgeSkipsDataQuestion(t *testing.T) {
 	root := t.TempDir()
 	purged := false
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "/usr/local/bin/peers", true, nil
 		},
@@ -320,10 +321,10 @@ func TestUninstallRootPurgeWithTerminalSkipsDataQuestion(t *testing.T) {
 	root := t.TempDir()
 	purged := false
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "/usr/local/bin/peers", true, nil
 		},
@@ -366,8 +367,8 @@ func TestUninstallRootPurgeWithTerminalSkipsDataQuestion(t *testing.T) {
 func TestUninstallRootNotInstalled(t *testing.T) {
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(t.TempDir(), system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(t.TempDir(), level, 0), nil
 		},
 		installed:    func(service.Options) (bool, error) { return false, nil },
 		executable:   func() (string, error) { return "/usr/local/bin/peers", nil },
@@ -405,8 +406,8 @@ func TestUninstallRootNoServiceInstallation(t *testing.T) {
 	}
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
 		installed: func(service.Options) (bool, error) { return false, nil },
 		mcpLookup: func(account string) mcpRegistration {
@@ -472,8 +473,8 @@ func TestUninstallAccountNoServiceAtDefaultPrefix(t *testing.T) {
 	}
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
 		},
 		installed: func(service.Options) (bool, error) { return false, nil },
 		mcpLookup: func(account string) mcpRegistration {
@@ -529,8 +530,8 @@ func TestUninstallNoServiceOutsideTheDefaultPrefix(t *testing.T) {
 	exe := "/home/alice/downloads/peers"
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
 		},
 		installed: func(service.Options) (bool, error) { return false, nil },
 		mcpLookup: func(string) mcpRegistration {
@@ -581,10 +582,10 @@ func TestUninstallKeepsADownloadedCopyWhenNoUnitFileExists(t *testing.T) {
 	}
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "", false, nil
 		},
@@ -647,10 +648,10 @@ func TestUninstallAccountUserLevelKeepsData(t *testing.T) {
 	}
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return !opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
@@ -706,8 +707,8 @@ func TestUninstallAccountUserLevelKeepsData(t *testing.T) {
 func TestUninstallAccountHintsAtSystemLevel(t *testing.T) {
 	root := t.TempDir()
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
 		},
 		installed: func(opts service.Options) (bool, error) { return true, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
@@ -756,10 +757,10 @@ func TestUninstallAccountOnlySystemRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &uninstallRecorder{}
 			withUninstallSeams(t, uninstallSeams{
-				options: func(system bool) (service.Options, error) {
-					return uninstallOptions(t.TempDir(), system, 1000), nil
+				options: func(level service.Level) (service.Options, error) {
+					return uninstallOptions(t.TempDir(), level, 1000), nil
 				},
-				installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+				installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 				mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
 				uninstallSvc: func(service.Options) (service.Result, error) {
 					rec.steps = append(rec.steps, "service")
@@ -798,10 +799,10 @@ func TestUninstallAccountOnlySystemRefused(t *testing.T) {
 func TestUninstallAccountOnlySystemDoesNotRunSudo(t *testing.T) {
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(t.TempDir(), system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(t.TempDir(), level, 1000), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		mcpLookup: func(string) mcpRegistration { return mcpRegistration{} },
 		uninstallSvc: func(service.Options) (service.Result, error) {
 			rec.steps = append(rec.steps, "service")
@@ -830,10 +831,10 @@ func TestUninstallAccountOnlySystemDoesNotRunSudo(t *testing.T) {
 func onlySystemSudoSeams(t *testing.T, exe string, sudo func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error) {
 	t.Helper()
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(t.TempDir(), system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(t.TempDir(), level, 1000), nil
 		},
-		installed:  func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed:  func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		mcpLookup:  func(string) mcpRegistration { return mcpRegistration{} },
 		executable: func() (string, error) { return exe, nil },
 		sudo:       sudo,
@@ -952,10 +953,10 @@ func TestUninstallAccountOnlySystemTerminalDeclines(t *testing.T) {
 func TestUninstallStopsAfterAFailedStep(t *testing.T) {
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(t.TempDir(), system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(t.TempDir(), level, 1000), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return !opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "/home/alice/bin/peers", true, nil
 		},
@@ -999,10 +1000,10 @@ func TestUninstallKeepsABinaryOfAnotherAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return !opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
@@ -1041,10 +1042,10 @@ func TestUninstallKeepsABinaryOfAnotherAccount(t *testing.T) {
 func TestUninstallReportsPathsRemovedBeforeAPurgeFailure(t *testing.T) {
 	root := t.TempDir()
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return !opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "/home/alice/bin/peers", true, nil
 		},
@@ -1092,8 +1093,8 @@ func TestUninstallReportsPathsRemovedBeforeAPurgeFailure(t *testing.T) {
 func TestUninstallRejectsRelativeHomeBeforeAnyStep(t *testing.T) {
 	rec := &uninstallRecorder{}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			opts := uninstallOptions(t.TempDir(), system, 1000)
+		options: func(level service.Level) (service.Options, error) {
+			opts := uninstallOptions(t.TempDir(), level, 1000)
 			opts.Home = "alice"
 			return opts, nil
 		},
@@ -1172,10 +1173,10 @@ func runBinaryDeletion(t *testing.T, binary, exe string) (removed bool, output s
 		t.Fatal(err)
 	}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
@@ -1266,10 +1267,10 @@ func runBinaryDeletionWithScript(t *testing.T, binary, exe, script string) (remo
 		}
 	}
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
@@ -1313,10 +1314,10 @@ func TestUninstallRemovesTheServiceBinary(t *testing.T) {
 	}
 	removed := false
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return binary, true, nil
 		},
@@ -1395,10 +1396,10 @@ func TestUninstallWithoutTerminalNeedsYes(t *testing.T) {
 			root := t.TempDir()
 			rec := &uninstallRecorder{}
 			withUninstallSeams(t, uninstallSeams{
-				options: func(system bool) (service.Options, error) {
-					return uninstallOptions(root, system, tc.euid), nil
+				options: func(level service.Level) (service.Options, error) {
+					return uninstallOptions(root, level, tc.euid), nil
 				},
-				installed: func(opts service.Options) (bool, error) { return opts.System == tc.system, nil },
+				installed: func(opts service.Options) (bool, error) { return opts.Level == levelForTest(tc.system), nil },
 				serviceBinary: func(service.Options) (string, bool, error) {
 					return "/usr/local/bin/peers", true, nil
 				},
@@ -1452,10 +1453,10 @@ func TestUninstallPurgeWithoutTerminalNeedsYes(t *testing.T) {
 			root := t.TempDir()
 			rec := &uninstallRecorder{}
 			withUninstallSeams(t, uninstallSeams{
-				options: func(system bool) (service.Options, error) {
-					return uninstallOptions(root, system, tc.euid), nil
+				options: func(level service.Level) (service.Options, error) {
+					return uninstallOptions(root, level, tc.euid), nil
 				},
-				installed: func(opts service.Options) (bool, error) { return opts.System == tc.system, nil },
+				installed: func(opts service.Options) (bool, error) { return opts.Level == levelForTest(tc.system), nil },
 				serviceBinary: func(service.Options) (string, bool, error) {
 					return "/usr/local/bin/peers", true, nil
 				},
@@ -1499,10 +1500,10 @@ func TestUninstallAnswersYesToTheDataQuestion(t *testing.T) {
 	root := t.TempDir()
 	purged := false
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 1000), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return !opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "/home/alice/bin/peers", true, nil
 		},
@@ -1567,10 +1568,10 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 		}
 
 		withUninstallSeams(t, uninstallSeams{
-			options: func(system bool) (service.Options, error) {
-				return uninstallOptions(root, system, 0), nil
+			options: func(level service.Level) (service.Options, error) {
+				return uninstallOptions(root, level, 0), nil
 			},
-			installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+			installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 			serviceBinary: func(service.Options) (string, bool, error) {
 				return "/usr/local/bin/peers", true, nil
 			},
@@ -1616,10 +1617,10 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 		writeUnderRoot(t, root, untouched)
 
 		withUninstallSeams(t, uninstallSeams{
-			options: func(system bool) (service.Options, error) {
-				return uninstallOptions(root, system, 1000), nil
+			options: func(level service.Level) (service.Options, error) {
+				return uninstallOptions(root, level, 1000), nil
 			},
-			installed: func(opts service.Options) (bool, error) { return !opts.System, nil },
+			installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
 			serviceBinary: func(service.Options) (string, bool, error) {
 				return "/home/alice/bin/peers", true, nil
 			},
@@ -1662,10 +1663,10 @@ func TestUninstallKeepsForeignFilesAtInstallationPaths(t *testing.T) {
 	}
 
 	withUninstallSeams(t, uninstallSeams{
-		options: func(system bool) (service.Options, error) {
-			return uninstallOptions(root, system, 0), nil
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
 		},
-		installed: func(opts service.Options) (bool, error) { return opts.System, nil },
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
 		serviceBinary: func(service.Options) (string, bool, error) {
 			return "/usr/local/bin/peers", true, nil
 		},

@@ -11,10 +11,8 @@ import (
 )
 
 type setOnlineCall struct {
-	system   bool
-	explicit bool
-	online   bool
-	out      io.Writer
+	online bool
+	out    io.Writer
 }
 
 func serviceSubcommand(t *testing.T, a *app, name string) *cobra.Command {

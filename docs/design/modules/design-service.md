@@ -388,7 +388,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Capability | Status | Code |
 |---|---|---|
 | Package `internal/service`, independent of `broker` | Implemented | `internal/service` |
-| Level from the effective user id, no level parameter on any command or definition | Not implemented | — |
+| Level from the effective user id, no level parameter on any command or definition | Implemented | `internal/service/level.go` `LevelOf`, `internal/service/units.go`, `cmd/peers/service_cmd.go` |
 | Broker service install, readiness, degraded exit, summary | Implemented | `internal/service/install.go` `Install`, `waitReady`, `precheckListen`; `internal/mcpserver/termcmd/statusprobe.go` `ProbeDegraded`, injected by `cmd/peers/service_cmd.go` |
 | Admin group at system-level installation | Implemented | `internal/service/admin_group.go` `ensureAdminGroup`, `checkReusedAdminGroup` |
 | Broker service start, stop, restart | Implemented | `internal/service/control.go` `Start`, `Stop`, `Restart` |
@@ -397,7 +397,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Installed query, definition binary, main process id | Implemented | `internal/service/installed.go` `Installed`, `internal/service/remove.go` `ServiceBinary`, `internal/service/mainpid.go` `MainPID` |
 | Relay service kind: definitions, install, install without certificate, control, removal | Not implemented | — |
 | `peers service status --relay` | Not implemented | — |
-| Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Not implemented | — |
+| Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Implemented | `internal/service` `NotInstalledError`, `cmd/peers/service_cmd.go`, `cmd/peers/uninstall_cmd.go` |
 | Post-update step without arguments, rewriting every installed definition of the level | Not implemented | — |
 | Saving and restoring the definitions of a level, loaded check | Not implemented | — |
 | Install script: level choice, `sudo` re-execution, binary directory, completions and man pages | Implemented | `scripts/install.sh` `service_binary_directory`, `ensure_install_dir`, `install_completion` |
