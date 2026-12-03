@@ -27,11 +27,15 @@ func parseAuditLimit(value string) (uint64, error) {
 }
 
 func (a *app) serviceStatusCommand() *cobra.Command {
+	var relay bool
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the status of the selected Broker",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if relay {
+				return a.relayServiceStatus()
+			}
 			if err := a.deps.runStatus(cmd.Context(), a.stdout); err != nil {
 				// The status already names the cause and the repair, so a
 				// diagnostics-only Broker fails without repeating them.
@@ -50,6 +54,7 @@ func (a *app) serviceStatusCommand() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&relay, "relay", false, "show the relay service of the caller's level instead of the Broker")
 	return cmd
 }
 

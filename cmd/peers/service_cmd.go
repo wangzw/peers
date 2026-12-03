@@ -24,6 +24,27 @@ var (
 	probeDegradedFn  = termcmd.ProbeDegraded
 )
 
+func brokerServiceOptions(level service.Level) (service.Options, error) {
+	opts, err := defaultOptionsFn(level)
+	if err != nil {
+		return service.Options{}, err
+	}
+	opts.Ready = service.BrokerReady(opts, statusProbeFor(opts))
+	return opts, nil
+}
+
+// relayServiceOptions builds the relay's options at level, leaving the relay
+// hooks unset.
+func relayServiceOptions(level service.Level) (service.Options, error) {
+	opts, err := defaultOptionsFn(level)
+	if err != nil {
+		return service.Options{}, err
+	}
+	opts.Kind = service.KindRelay
+	opts.Ready = service.RelayReady(opts)
+	return opts, nil
+}
+
 // statusProbeFor returns the Status probe the service commands give the
 // Broker's readiness probe: the Broker's degraded status read over its local
 // socket at the level opts selects, converted to the service package's degraded
@@ -63,15 +84,20 @@ func (a *app) serviceCommand() *cobra.Command {
 }
 
 func (a *app) serviceInstallCommand() *cobra.Command {
-	var adminGroup string
+	var (
+		adminGroup string
+		relay      bool
+	)
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install the local Broker service",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			level := service.LevelOf(a.deps.euid())
-			// Checked before the name and before any installation step, so a
-			// group option given outside root never reaches the service package.
+			// The --relay usage error takes precedence over the non-root one.
+			if relay && cmd.Flags().Changed("admin-group") {
+				return usageErrorf("--admin-group applies only to the system-level Broker service, not to the relay service")
+			}
 			if cmd.Flags().Changed("admin-group") && level != service.LevelSystem {
 				return usageErrorf("--admin-group applies only to the system-level Broker service; run the command with sudo")
 			}
@@ -79,11 +105,18 @@ func (a *app) serviceInstallCommand() *cobra.Command {
 				return usageErrorf("invalid --admin-group %q: a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens", adminGroup)
 			}
 
-			opts, err := defaultOptionsFn(level)
+			var (
+				opts service.Options
+				err  error
+			)
+			if relay {
+				opts, err = relayServiceOptions(level)
+			} else {
+				opts, err = brokerServiceOptions(level)
+			}
 			if err != nil {
 				return err
 			}
-			opts.Ready = service.BrokerReady(opts, statusProbeFor(opts))
 			// Only an explicit --admin-group reaches the installation, so a group
 			// the administrator accepted can be told from the default.
 			if cmd.Flags().Changed("admin-group") {
@@ -92,29 +125,39 @@ func (a *app) serviceInstallCommand() *cobra.Command {
 			result, err := installFn(opts)
 			if err != nil {
 				var degraded *service.DegradedError
-				if errors.As(err, &degraded) {
-					a.printInstalled(result, level)
+				if opts.Kind == service.KindBroker && errors.As(err, &degraded) {
+					a.printInstalled(result, opts)
 					a.printServiceDegraded(level)
 					return commandResult(exitServiceDegraded)
 				}
 				return err
 			}
-			a.printInstalled(result, level)
+			a.printInstalled(result, opts)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&adminGroup, "admin-group", service.DefaultAdminGroup, "group that administers a system Broker")
+	cmd.Flags().BoolVar(&relay, "relay", false, "install the relay service of the caller's level instead of the Broker service")
 	return cmd
 }
 
 func (a *app) serviceRemoveCommand() *cobra.Command {
+	var relay bool
 	cmd := &cobra.Command{
 		Use:   "remove",
 		Short: "Remove the local Broker service",
 		Args:  noPositionalArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			level := service.LevelOf(a.deps.euid())
-			opts, err := defaultOptionsFn(level)
+			var (
+				opts service.Options
+				err  error
+			)
+			if relay {
+				opts, err = relayServiceOptions(level)
+			} else {
+				opts, err = defaultOptionsFn(level)
+			}
 			if err != nil {
 				return err
 			}
@@ -131,6 +174,7 @@ func (a *app) serviceRemoveCommand() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&relay, "relay", false, "remove the relay service of the caller's level instead of the Broker service")
 	return cmd
 }
 
@@ -145,23 +189,31 @@ func (a *app) refuseUserRemoveWithSystemService(opts service.Options) error {
 	systemOpts := opts
 	systemOpts.Level = service.LevelSystem
 	if systemInstalled, err := installedFn(systemOpts); err == nil && systemInstalled {
-		return &service.NotInstalledError{Command: "remove", Level: service.LevelUser, AtSystemLevel: true}
+		return &service.NotInstalledError{Command: "remove", Kind: opts.Kind, Level: service.LevelUser, AtSystemLevel: true}
 	}
 	return nil
 }
 
 func (a *app) serviceControlCommand(name, short string) *cobra.Command {
+	var relay bool
 	cmd := &cobra.Command{
 		Use:   name,
 		Short: short,
 		Args:  noPositionalArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			level := service.LevelOf(a.deps.euid())
-			opts, err := defaultOptionsFn(level)
+			var (
+				opts service.Options
+				err  error
+			)
+			if relay {
+				opts, err = relayServiceOptions(level)
+			} else {
+				opts, err = brokerServiceOptions(level)
+			}
 			if err != nil {
 				return err
 			}
-			opts.Ready = service.BrokerReady(opts, statusProbeFor(opts))
 
 			var operation func(service.Options) (service.Result, error)
 			switch name {
@@ -174,28 +226,34 @@ func (a *app) serviceControlCommand(name, short string) *cobra.Command {
 			}
 			_, err = operation(opts)
 			if err == nil {
-				a.printServiceAction(name, level)
+				a.printServiceAction(name, opts)
 				return nil
 			}
 
 			var degraded *service.DegradedError
-			if errors.As(err, &degraded) {
-				a.printServiceAction(name, level)
+			if opts.Kind == service.KindBroker && errors.As(err, &degraded) {
+				a.printServiceAction(name, opts)
 				a.printServiceDegraded(level)
 				return commandResult(exitServiceDegraded)
 			}
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&relay, "relay", false, "act on the relay service of the caller's level instead of the Broker service")
 	return cmd
 }
 
-func (a *app) printServiceAction(command string, level service.Level) {
+func (a *app) printServiceAction(command string, opts service.Options) {
 	past := map[string]string{"start": "started", "stop": "stopped", "restart": "restarted"}[command]
-	_, _ = fmt.Fprintf(a.stdout, "The %s-level Broker service has %s.\n", level, past)
+	_, _ = fmt.Fprintf(a.stdout, "The %s-level %s service has %s.\n", opts.Level, opts.Kind, past)
 }
 
-func (a *app) printInstalled(result service.Result, level service.Level) {
+func (a *app) printInstalled(result service.Result, opts service.Options) {
+	if opts.Kind == service.KindRelay {
+		a.printRelayInstalled(result, opts)
+		return
+	}
+	level := opts.Level
 	start, sudo := "login", ""
 	if level == service.LevelSystem {
 		start, sudo = "boot", "sudo "
@@ -222,6 +280,40 @@ func (a *app) printInstalled(result service.Result, level service.Level) {
 	}
 }
 
+func (a *app) printRelayInstalled(result service.Result, opts service.Options) {
+	level := opts.Level
+	start, sudo := "login", ""
+	if level == service.LevelSystem {
+		start, sudo = "boot", "sudo "
+	}
+	state := "starts at " + start
+	if result.Disabled {
+		state = "not started"
+	}
+	_, _ = fmt.Fprintf(a.stdout, "peers %s relay service installed (%s level, %s)\n", a.version, level, state)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s\n", "binary:", result.Binary)
+	configState := "kept"
+	if result.ConfigNew {
+		configState = "generated"
+	}
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s (%s)\n", "config:", result.ConfigPath, configState)
+	usersState := "kept"
+	if result.UsersNew {
+		usersState = "generated"
+	}
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s (%s)\n", "users:", result.UsersPath, usersState)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s\n", "run log:", result.RunLog)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service start --relay\n", "start:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service stop --relay\n", "stop:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service restart --relay\n", "restart:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service remove --relay\n", "remove:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers uninstall\n", "uninstall:", sudo)
+	if result.Disabled {
+		_, _ = fmt.Fprintf(a.stdout, "The relay service was not started: %s names no certificate file and key file.\n", result.ConfigPath)
+		_, _ = fmt.Fprintf(a.stdout, "Set relay.tls_cert_file and relay.tls_key_file there, then run %speers service start --relay.\n", sudo)
+	}
+}
+
 func adminGroupState(result service.Result) string {
 	switch {
 	case result.AdminGroupCreated:
@@ -244,13 +336,10 @@ func (a *app) printServiceDegraded(level service.Level) {
 }
 
 func (a *app) printServiceRemoval(result service.Result, opts service.Options) {
+	kind := opts.Kind.String()
 	if !result.Removed {
-		_, _ = fmt.Fprintf(a.stdout, "No Broker service is installed at the %s level; nothing was removed.\n", opts.Level)
+		_, _ = fmt.Fprintf(a.stdout, "No %s service is installed at the %s level; nothing was removed.\n", kind, opts.Level)
 		return
 	}
-	name := service.UnitName
-	if opts.GOOS == "darwin" {
-		name = service.Label
-	}
-	_, _ = fmt.Fprintf(a.stdout, "Removed the %s-level Broker service (%s).\n", opts.Level, name)
+	_, _ = fmt.Fprintf(a.stdout, "Removed the %s-level %s service (%s).\n", opts.Level, kind, service.DefinitionName(opts))
 }

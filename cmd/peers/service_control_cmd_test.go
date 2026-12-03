@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -326,5 +327,158 @@ func TestServiceControlDefaultOptionsError(t *testing.T) {
 	}
 	if want := "peers service restart: no executable\n"; stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestServiceControlRelaySelectsTheKindAndLevel checks that --relay makes each
+// control verb act on the relay kind at the account's level.
+func TestServiceControlRelaySelectsTheKindAndLevel(t *testing.T) {
+	cases := []struct {
+		command  string
+		euid     int
+		wantPast string
+		want     service.Level
+	}{
+		{"start", 1000, "started", service.LevelUser},
+		{"stop", 1000, "stopped", service.LevelUser},
+		{"restart", 1000, "restarted", service.LevelUser},
+		{"start", 0, "started", service.LevelSystem},
+		{"stop", 0, "stopped", service.LevelSystem},
+		{"restart", 0, "restarted", service.LevelSystem},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s euid=%d", tc.command, tc.euid), func(t *testing.T) {
+			var (
+				calls    []string
+				captured service.Options
+			)
+			operation := func(name string) func(service.Options) (service.Result, error) {
+				return func(opts service.Options) (service.Result, error) {
+					calls = append(calls, name)
+					captured = opts
+					return service.Result{}, nil
+				}
+			}
+			readStatusCalls, probeCalls := 0, 0
+			setControlSeams(t, controlSeams{
+				options: func(level service.Level) (service.Options, error) {
+					return service.Options{
+						Level: level,
+						Probe: func(string) (int, bool) {
+							probeCalls++
+							return 0, false
+						},
+						Relay: service.RelayHooks{
+							Paths: func(int) service.RelayPaths {
+								return service.RelayPaths{StatusFile: "/run/peers/relay-status.json"}
+							},
+							ReadStatus: func(string) (service.RelayStatus, error) {
+								readStatusCalls++
+								return service.RelayStatus{PID: os.Getpid()}, nil
+							},
+						},
+					}, nil
+				},
+				start:   operation("start"),
+				stop:    operation("stop"),
+				restart: operation("restart"),
+			})
+
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
+			args := []string{"service", tc.command, "--relay"}
+			if got := a.run(context.Background(), args); got != exitOK {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
+			}
+			if len(calls) != 1 || calls[0] != tc.command {
+				t.Errorf("operations called = %v, want [%s]", calls, tc.command)
+			}
+			if captured.Kind != service.KindRelay {
+				t.Errorf("Kind = %v, want KindRelay", captured.Kind)
+			}
+			if captured.Level != tc.want {
+				t.Errorf("Level = %v, want %v", captured.Level, tc.want)
+			}
+			if captured.Ready == nil {
+				t.Fatal("Ready is nil, want the relay readiness probe")
+			}
+			state, err := captured.Ready(context.Background(), os.Getpid())
+			if err != nil {
+				t.Fatalf("Ready: %v", err)
+			}
+			if !state.Ready {
+				t.Errorf("Ready state = %+v, want ready from the relay status record", state)
+			}
+			if readStatusCalls != 1 {
+				t.Errorf("ReadStatus calls = %d, want 1", readStatusCalls)
+			}
+			if probeCalls != 0 {
+				t.Errorf("Probe calls = %d, want 0 for the relay readiness probe", probeCalls)
+			}
+			if want := fmt.Sprintf("The %s-level relay service has %s.\n", tc.want, tc.wantPast); stdout.String() != want {
+				t.Errorf("stdout = %q, want %q", stdout.String(), want)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
+// TestServiceControlRelayNotInstalled checks how the relay's not-installed
+// errors reach standard error at each level.
+func TestServiceControlRelayNotInstalled(t *testing.T) {
+	cases := []struct {
+		name  string
+		euid  int
+		level service.Level
+		atSys bool
+		want  string
+	}{
+		{
+			name:  "user level",
+			euid:  1000,
+			level: service.LevelUser,
+			want:  "no relay service is installed at the user level; install it with peers service install --relay",
+		},
+		{
+			name:  "user level with a system service",
+			euid:  1000,
+			level: service.LevelUser,
+			atSys: true,
+			want:  "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start --relay",
+		},
+		{
+			name:  "system level",
+			euid:  0,
+			level: service.LevelSystem,
+			want:  "no relay service is installed at the system level; install it with sudo peers service install --relay",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setControlSeams(t, controlSeams{
+				options: func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level}, nil
+				},
+				start: func(service.Options) (service.Result, error) {
+					return service.Result{}, &service.NotInstalledError{
+						Command: "start", Kind: service.KindRelay, Level: tc.level, AtSystemLevel: tc.atSys,
+					}
+				},
+			})
+
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
+			if got := a.run(context.Background(), []string{"service", "start", "--relay"}); got != exitFailure {
+				t.Fatalf("run(service start --relay) = %d, want %d", got, exitFailure)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			if want := "peers service start: " + tc.want + "\n"; stderr.String() != want {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+		})
 	}
 }

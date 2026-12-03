@@ -186,6 +186,7 @@ peers service install [flags]
 写入并启用服务定义，然后立即启动 Broker。它会等 Broker 应答，最多等 20 秒；超时会使安装失败，给出服务日志的位置，并附上该日志中最后一条 `startup_failed` 记录的原因。重新安装会用新的二进制替换正在运行的 Broker。安装报告的内容见[安装 peers]({{< relref "/docs/guides/install" >}}#安装输出)。
 
 - 命令安装执行者所在级别的服务：root 安装系统级，其他账户安装用户级。没有选项选择级别。
+- `--relay` 安装执行者所在级别的中继服务，而不是 Broker 服务。它按中继模块的模板生成中继配置文件与用户及密钥文件，属主为执行安装的账户，权限 `0600`；已存在的文件不改动。安装中继不提供管理组：`--admin-group` 与 `--relay` 同时给出属于用法错误，以退出码 2 结束，并输出 `--admin-group applies only to the system-level Broker service, not to the relay service`。
 - 用户级服务在账户登录时启动 Broker。不能以 root 运行。在 macOS 上只能在图形登录会话里运行。`~/.peers/config.yaml` 不存在时，生成这个文件，属主为执行安装的账户，权限 `0600`；已存在的文件不改动。
 - 系统级服务在开机时启动 Broker。必须以 root 运行。组 `peers` 不存在时，命令新建它；已存在时直接使用，不改动成员。`/etc/peers/config.yaml` 不存在时，生成这个文件，属主为 `root`，组为 `peers`，权限 `0660`；已存在的文件不改动。
 - `--admin-group <name>` 只在系统级安装时有效；执行安装的不是 root 时给出它属于用法错误，以退出码 2 结束，并输出 `--admin-group applies only to the system-level Broker service; run the command with sudo`。它用于改用另一个组；组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。已有同名组且组内已有成员时，如果本次安装要新生成配置文件、`--admin-group` 又没有指定这个组、此前也没有安装记录过这个组，安装会拒绝，报错为 `peers service install: cannot use the existing group "<group>" as the administration group: its members <a, b and c> would be able to manage the system Broker; pass --admin-group <group> to accept them, or pass --admin-group with another name`，只有一个成员时写成 `member <a>`；安装不写任何文件，以退出码 1 结束。用 `--admin-group` 指定这个组，表示接受这些成员；组 id 为 0 的组一律拒绝。用 `--admin-group` 指定了组，或配置文件已存在时，安装不读成员名单；先前安装记录在 `/var/lib/peers/admin-group` 里的组不会被拒绝，但成员仍会读取并列入汇总。
@@ -218,9 +219,31 @@ peers <version> Broker service installed (<level> level, starts at <login|boot>)
 
 `(created)` 表示本次安装创建了这个组。`(existing, members: <a, b>)` 表示复用了已有的组并读到这些成员，`(existing, no members listed)` 表示组内没有成员。只有 `(existing)` 时，安装没有读成员名单：`--admin-group` 指定了组，或保留了已有的配置文件。`broker.listen` 使用小于 1024 的端口时，不要把文件交给这个组；规则与修复方法见[配置键]({{< relref "docs/reference/configuration" >}}#类型与约束)。
 
+中继服务的汇总如下：
+
+```
+peers <version> relay service installed (<level> level, starts at <login|boot> | not started)
+  binary:      <path>
+  config:      <relay.yaml path> (generated|kept)
+  users:       <relay-users.yaml path> (generated|kept)
+  run log:     <journalctl command | log file>
+  start:       [sudo ]peers service start --relay
+  stop:        [sudo ]peers service stop --relay
+  restart:     [sudo ]peers service restart --relay
+  remove:      [sudo ]peers service remove --relay
+  uninstall:   [sudo ]peers uninstall
+```
+
+`users:` 一行是中继的用户及密钥文件。只有中继配置文件同时给出 `relay.tls_cert_file` 与 `relay.tls_key_file` 时，中继服务才会启动；缺少这两项时，安装照常写入并注册服务定义，但保持禁用，汇总第一行以 `not started)` 结尾，命令输出下面两行并以退出码 0 结束：
+
+```
+The relay service was not started: <config path> names no certificate file and key file.
+Set relay.tls_cert_file and relay.tls_key_file there, then run [sudo ]peers service start --relay.
+```
+
 如果这一级别已有 Broker 正在应答，而且不是这个服务启动的，安装会失败，并提示先停掉那个 Broker。
 
-安装写入或启用服务之前，会预检本次安装将要使用的监听地址。地址已被占用时，安装失败，不注册服务，错误中给出地址、配置文件与 `broker.listen`。重装时认出自己的服务，先停掉它并最多等 20 秒让它释放地址；地址被别的进程占用时，已安装的服务保持原样。安装失败时写入或启用的服务，不会在开机或登录时自动启动；如果停过原有的服务，错误给出恢复它的命令。
+安装写入或启用服务之前，会预检本次安装将要使用的监听地址。地址已被占用时，安装失败，不注册服务，错误中给出地址、配置文件与 `broker.listen`。对中继来说，地址是 `relay.listen`，未设置时为 `:17444`，错误中给出中继配置文件与该键。重装时认出自己的服务，先停掉它并最多等 20 秒让它释放地址；地址被别的进程占用时，已安装的服务保持原样。安装失败时写入或启用的服务，不会在开机或登录时自动启动；如果停过原有的服务，错误给出恢复它的命令。
 
 服务定义以 `service run` 启动 Broker，并且总会带上 `--allow-degraded`，不带级别选项。服务注册之后 Broker 进入降级运行时，安装会保留已安装并在运行的服务，在标准错误输出 `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.`，并以退出码 3 结束；故障原因与修复方法只由 `peers service status` 打印。`peers service start` 与 `peers service restart` 遇到同样情况也以退出码 3 结束。
 
@@ -242,7 +265,9 @@ peers service remove [flags]
 
 命令作用于执行者所在级别：root 卸载系统级服务，其他账户卸载用户级服务。没有选项选择级别。
 
-成功时输出 `Removed the <level>-level Broker service (<name>).`，`<name>` 在 Linux 上是 `peers.service`，在 macOS 上是 `io.github.wangzw.peers`。该级别没有服务时，命令输出 `No Broker service is installed at the <level> level; nothing was removed.` 并照常成功，所以可以重复执行；例外是 root 以外的账户，如果用户级没有服务而系统级有，命令以退出码 1 结束，并提示改用 `sudo peers service remove`。
+- `--relay` 卸载执行者所在级别的中继服务，而不是 Broker 服务。
+
+成功时，Broker 服务输出 `Removed the <level>-level Broker service (<name>).`，带 `--relay` 时输出 `Removed the <level>-level relay service (<name>).`；`<name>` 在 Linux 上是 `peers.service` 或 `peers-relay.service`，在 macOS 上是 `io.github.wangzw.peers` 或 `io.github.wangzw.peers.relay`。该级别没有该类服务时，命令输出 `No Broker service is installed at the <level> level; nothing was removed.` 或 `No relay service is installed at the <level> level; nothing was removed.` 并照常成功，所以可以重复执行；例外是 root 以外的账户，如果用户级没有该类服务而系统级有，命令以退出码 1 结束，并提示改用 `sudo peers service remove` 或 `sudo peers service remove --relay`。
 
 用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -258,11 +283,13 @@ peers service restart [flags]
 
 命令作用于执行者所在级别：root 选系统级服务，其他账户选用户级服务。没有选项选择级别。
 
-成功时输出 `The <level>-level Broker service has started.`、`The <level>-level Broker service has stopped.` 或 `The <level>-level Broker service has restarted.`，`<level>` 为 `user` 或 `system`。
+- `--relay` 作用于执行者所在级别的中继服务，而不是 Broker 服务。
 
-在 Linux 上，`start` 先启用服务再启动它，所以被先前一次失败禁用的服务会重新在下次开机或登录时启动。`stop` 不禁用服务，下次登录或开机时仍会启动。该级别没有安装服务时，命令以退出码 1 结束，输出 `no Broker service is installed at the <level> level; install it with [sudo ]peers service install`；只有系统级服务的账户则输出 `no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>`。
+成功时输出 `The <level>-level Broker service has started.`、`The <level>-level Broker service has stopped.` 或 `The <level>-level Broker service has restarted.`；带 `--relay` 时把其中的 `Broker` 换成 `relay`，`<level>` 为 `user` 或 `system`。
 
-`start` 与 `restart` 和安装一样等待 Broker 应答并检查是否处于降级运行。降级运行时在标准错误输出同一句话，并以退出码 3 结束；原因与其他退出码见 [peers service install](#peers-service-install)。用法错误以退出码 2 结束。
+在 Linux 上，`start` 先启用服务再启动它，所以被先前一次失败禁用的服务会重新在下次开机或登录时启动。`stop` 不禁用服务，下次登录或开机时仍会启动。该级别没有安装该类服务时，命令以退出码 1 结束，输出 `no Broker service is installed at the <level> level; install it with [sudo ]peers service install`；带 `--relay` 时输出 `no relay service is installed at the <level> level; install it with [sudo ]peers service install --relay`。只有系统级同类服务的账户则输出 `no <kind> service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>[ --relay]`。
+
+`start` 与 `restart` 和安装一样等待 Broker 应答并检查是否处于降级运行。降级运行时在标准错误输出同一句话，并以退出码 3 结束；这只适用于 Broker，中继没有降级状态。原因与其他退出码见 [peers service install](#peers-service-install)。用法错误以退出码 2 结束。
 
 ## peers service status
 
@@ -270,7 +297,7 @@ peers service restart [flags]
 peers service status [flags]
 ```
 
-连接正在运行的 Broker，不会启动 Broker，描述本 Broker：一段头部，适用时的降级行与下线行，`Agents` 表，以及有更新版本时的一行更新提示。
+连接正在运行的 Broker，不会启动 Broker，描述本 Broker：一段头部，适用时的降级行与下线行，`Agents` 表，以及有更新版本时的一行更新提示。带 `--relay` 时改为描述执行者所在级别的中继服务。
 
 头部如下：
 
@@ -295,6 +322,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
 ```
 
 `<latest>` 是最新版本，`<current_version>` 是正在运行的 Broker 报告的版本；只有级别为 `system` 时才出现 `sudo `。没有可用版本时不输出这一行。关闭 `update.check` 后它立即消失：Broker 不再检查，也不再报告可用版本。两个更新相关的键见[配置键]({{< relref "docs/reference/configuration" >}})。
+带 `--relay` 时，命令改为显示执行者所在级别的中继服务，而不是 Broker。它读取服务管理器与中继的状态记录，完全不连接 Broker。
 
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。只有本账户有用户级 Broker 在运行且命令需要作用于系统级 Broker 时，才需要 `sudo`。
 
@@ -330,6 +358,28 @@ Broker service, system level
 Broker 提供的文字在终端里按转义形式打印：制表符、换行、行分隔符或段落分隔符显示为空格，其余控制字符与 Unicode 格式字符按码点显示为 `\xNN`、`\uNNNN` 或 `\UNNNNNNNN`。
 
 Broker 应答时命令以退出码 0 结束，仅本机降级时同样如此；仅诊断降级、找不到正在运行的 Broker 以及其他任何失败以退出码 1 结束；用法错误以退出码 2 结束。
+
+带 `--relay` 时，命令打印中继服务及其状态记录：
+
+```
+Relay service, <level> level
+  state:        running (pid <pid>)
+  version:      peers <version>
+  listen:       <listen address>
+  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
+  started:      <RFC 3339 UTC>
+  users:        <n> (<k> API keys)
+  registrations: <n>
+  relayed connections: <n> (<m> held to a bandwidth limit)
+
+Update: <available> available (running <version>); run [sudo ]peers update
+```
+
+`state` 为 `running (pid <pid>)` 表示中继的状态记录描述了正在运行的服务，为 `starting` 表示服务管理器在运行它而尚无记录描述，为 `not running; start it with [sudo ]peers service start --relay` 表示已安装但已停止或被禁用；只有 `running` 会打印其余各行。记录的 `updated_at` 已超过 30 秒时，会多出一行 `note:` 给出该时间。`Update:` 一行只在有可用版本时出现，并且前面空一行。输出没有 `Agents` 或 `Peers` 表，也不列出任何中继用户或密钥。时间按 RFC 3339 UTC 写出。
+
+该级别没有中继服务时，命令输出 `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`；调用者不是 root 而系统级有一个时，改为输出控制命令的 `sudo` 提示。带 `--relay` 时，中继正在运行或正在启动以退出码 0 结束，其余情况以退出码 1 结束。
+
+用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers service online and offline
 

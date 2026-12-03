@@ -186,6 +186,7 @@ peers service install [flags]
 Installs a service definition, enables the service and starts the Broker immediately. It waits up to 20 seconds for the Broker to answer; a timeout fails the install, reports where the service logs go and includes the reason from the last `startup_failed` entry in that log. Reinstalling replaces the running Broker with the new binary. [Install `peers`]({{< relref "/docs/guides/install" >}}#installation-output) lists what the install reports.
 
 - The command installs the service of the level of the account that runs it: root installs the system service and every other account the user service. No option selects the level.
+- `--relay` installs the relay service of the caller's level instead of the Broker service. It generates the relay configuration file and the users and keys file from the relay's templates, owned by the account that runs the install, with mode `0600`; an existing file is left unchanged. Installing the relay provides no administration group: `--admin-group` together with `--relay` is a usage error that exits with code 2 and prints `--admin-group applies only to the system-level Broker service, not to the relay service`.
 - The user service starts the Broker when the account logs in. It must not run as root. On macOS it must run in a graphical login session. If `~/.peers/config.yaml` does not exist, it generates the file, owned by the account that runs the install with mode `0600`; an existing file is left unchanged.
 - The system service starts the Broker at boot. It must run as root. The command creates the `peers` group when it does not exist, and uses it without changing its members when it does. If `/etc/peers/config.yaml` does not exist, it generates the file, owned by `root` with group `peers` and mode `0660`; an existing file is left unchanged.
 - `--admin-group <name>` uses another group and takes effect only in the system installation; given by an account other than root it is a usage error that exits with code 2 and prints `--admin-group applies only to the system-level Broker service; run the command with sudo`. The name may start only with a lowercase letter or an underscore and may contain only lowercase letters, digits, underscores and hyphens. An existing group that lists members is refused when this install generates a new configuration file, `--admin-group` did not name it and no earlier installation recorded it, with `peers service install: cannot use the existing group "<group>" as the administration group: its members <a, b and c> would be able to manage the system Broker; pass --admin-group <group> to accept them, or pass --admin-group with another name`, where a single member is named as `member <a>`; the install writes nothing and exits with code 1. Naming the group with `--admin-group` accepts its members, and a group whose group id is 0 is refused outright. The members are not read when `--admin-group` names the group or when the configuration file already exists; a group an earlier installation recorded in `/var/lib/peers/admin-group` is not refused, but its members are still read and listed.
@@ -218,9 +219,31 @@ The generated file is a template that lists every configuration key: keys with a
 
 `(created)` means this install created the group. `(existing, members: <a, b>)` means it reused a group and read these members, and `(existing, no members listed)` means the group lists none. `(existing)` alone means the install did not read the members: `--admin-group` named the group, or an existing configuration file was kept. Do not assign the file to the group when `broker.listen` uses a port below 1024; [Configuration keys]({{< relref "docs/reference/configuration" >}}#types-and-constraints) gives the rule and the fix.
 
+The relay summary is:
+
+```
+peers <version> relay service installed (<level> level, starts at <login|boot> | not started)
+  binary:      <path>
+  config:      <relay.yaml path> (generated|kept)
+  users:       <relay-users.yaml path> (generated|kept)
+  run log:     <journalctl command | log file>
+  start:       [sudo ]peers service start --relay
+  stop:        [sudo ]peers service stop --relay
+  restart:     [sudo ]peers service restart --relay
+  remove:      [sudo ]peers service remove --relay
+  uninstall:   [sudo ]peers uninstall
+```
+
+`users:` names the relay's users and keys file. The relay service starts only when its configuration file names both `relay.tls_cert_file` and `relay.tls_key_file`; without them the install writes and registers the definition but leaves it disabled, the first line ends `not started)`, and the command prints these two lines and exits with code 0:
+
+```
+The relay service was not started: <config path> names no certificate file and key file.
+Set relay.tls_cert_file and relay.tls_key_file there, then run [sudo ]peers service start --relay.
+```
+
 If a Broker that this service did not start is already running at that level, the install fails and asks you to stop that Broker first.
 
-Before it writes or enables the service, the install checks the listen address it will use. When the address is in use, the install fails without registering a service, and the error gives the address, the configuration file and `broker.listen`. A reinstall recognizes its own running service, stops it and waits up to 20 seconds for it to release the address; when another process holds the address, an installed service is left alone. A service that a failed install wrote or enabled does not start at boot or login, and when it stopped an existing service, the error gives the command to restore it.
+Before it writes or enables the service, the install checks the listen address it will use. When the address is in use, the install fails without registering a service, and the error gives the address, the configuration file and `broker.listen`. For the relay the address is `relay.listen`, `:17444` when unset, and the error names the relay configuration file and that key. A reinstall recognizes its own running service, stops it and waits up to 20 seconds for it to release the address; when another process holds the address, an installed service is left alone. A service that a failed install wrote or enabled does not start at boot or login, and when it stopped an existing service, the error gives the command to restore it.
 
 The service definition starts the Broker with `service run` and always passes `--allow-degraded`; it names no level. When the Broker runs degraded after the service is registered, the install keeps the service installed and running, prints `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.` on standard error and exits with code 3; the reason and the fix are printed only by `peers service status`. `peers service start` and `peers service restart` exit with code 3 in the same situation.
 
@@ -242,7 +265,9 @@ Stops and removes only the installed service. The binary and the MCP registratio
 
 The command acts on the level of the account that runs it: root removes the system service and every other account the user service. No option selects the level.
 
-On success it prints `Removed the <level>-level Broker service (<name>).`, where `<name>` is `peers.service` on Linux and `io.github.wangzw.peers` on macOS. When the level has no service the command prints `No Broker service is installed at the <level> level; nothing was removed.` and succeeds, so it can be repeated, except that an account other than root whose user level has nothing while the system level has a service exits with code 1 and is told to run `sudo peers service remove`.
+- `--relay` removes the relay service of the caller's level instead of the Broker service.
+
+On success it prints `Removed the <level>-level Broker service (<name>).` for the Broker, or `Removed the <level>-level relay service (<name>).` with `--relay`; `<name>` is `peers.service` or `peers-relay.service` on Linux and `io.github.wangzw.peers` or `io.github.wangzw.peers.relay` on macOS. When the level has no service of the kind the command prints `No Broker service is installed at the <level> level; nothing was removed.` or `No relay service is installed at the <level> level; nothing was removed.` and succeeds, so it can be repeated, except that an account other than root whose user level has nothing of the kind while the system level has a service of that kind exits with code 1 and is told to run `sudo peers service remove` or `sudo peers service remove --relay`.
 
 A usage error exits with code 2; any other failure exits with code 1.
 
@@ -258,11 +283,13 @@ Starts, stops or restarts the installed service.
 
 The command acts on the level of the account that runs it: root selects the system service and every other account the user service. No option selects the level.
 
-On success the command prints `The <level>-level Broker service has started.`, `The <level>-level Broker service has stopped.` or `The <level>-level Broker service has restarted.`, with `<level>` `user` or `system`.
+- `--relay` acts on the relay service of the caller's level instead of the Broker service.
 
-On Linux `start` enables the service before starting it, so a service disabled by an earlier failure starts again at the next boot or login. `stop` does not disable the service, so it starts again at the next login or boot. When that level has no installed service, the command exits with code 1 with `no Broker service is installed at the <level> level; install it with [sudo ]peers service install`; an account that has only the system service installed is instead told `no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>`.
+On success the command prints `The <level>-level Broker service has started.`, `The <level>-level Broker service has stopped.` or `The <level>-level Broker service has restarted.`, or the same lines with `relay` in place of `Broker` when `--relay` is given, with `<level>` `user` or `system`.
 
-`start` and `restart` wait for the Broker to answer and check whether it runs degraded, as an install does. A degraded run prints the same one sentence on standard error and exits with code 3; [peers service install](#peers-service-install) gives the reason and the other exit codes. A usage error exits with code 2.
+On Linux `start` enables the service before starting it, so a service disabled by an earlier failure starts again at the next boot or login. `stop` does not disable the service, so it starts again at the next login or boot. When that level has no installed service of the kind, the command exits with code 1 with `no Broker service is installed at the <level> level; install it with [sudo ]peers service install` or, with `--relay`, `no relay service is installed at the <level> level; install it with [sudo ]peers service install --relay`; an account that has only the system service of the kind installed is instead told `no <kind> service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>[ --relay]`.
+
+`start` and `restart` wait for the Broker to answer and check whether it runs degraded, as an install does. A degraded run prints the same one sentence on standard error and exits with code 3; this applies to the Broker only, because the relay has no degraded state. [peers service install](#peers-service-install) gives the reason and the other exit codes. A usage error exits with code 2.
 
 ## peers service status
 
@@ -270,7 +297,7 @@ On Linux `start` enables the service before starting it, so a service disabled b
 peers service status [flags]
 ```
 
-Connects to a running Broker, without starting one, and describes this Broker: a header, the degraded and offline lines where they apply, the `Agents` table and, when a newer release exists, the update line.
+Connects to a running Broker, without starting one, and describes this Broker: a header, the degraded and offline lines where they apply, the `Agents` table and, when a newer release exists, the update line. With `--relay`, it describes the relay service of the caller's level instead.
 
 The header is:
 
@@ -295,6 +322,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
 ```
 
 `<latest>` is the newest release and `<current_version>` the version the running Broker reports; `sudo ` appears only when the level is `system`. No newer release means no such line. Turning off `update.check` removes the line: the Broker stops checking and stops reporting an available version. [Configuration keys]({{< relref "docs/reference/configuration" >}}) lists the two update keys.
+With `--relay`, the command shows the relay service of the caller's level instead of the Broker. It reads the service manager and the relay's status record and never contacts a Broker.
 
 The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use. `sudo` is needed only when this account runs a user-level Broker and the command must act on the system Broker.
 
@@ -330,6 +358,28 @@ The line names the socket and the refused permission and never says whether the 
 Text that the Broker supplies is printed with escapes: a tab, a line break, a line separator or a paragraph separator becomes a space, and any other control character or Unicode format character is shown as `\xNN`, `\uNNNN` or `\UNNNNNNNN`, by its code point.
 
 The command exits with code 0 when the Broker answers, including in a local-only degraded run; with code 1 for a diagnostics-only run, no running Broker or any other failure; and with code 2 for a usage error.
+
+With `--relay` the command prints the relay service and its status record:
+
+```
+Relay service, <level> level
+  state:        running (pid <pid>)
+  version:      peers <version>
+  listen:       <listen address>
+  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
+  started:      <RFC 3339 UTC>
+  users:        <n> (<k> API keys)
+  registrations: <n>
+  relayed connections: <n> (<m> held to a bandwidth limit)
+
+Update: <available> available (running <version>); run [sudo ]peers update
+```
+
+`state` is `running (pid <pid>)` when the relay's status record describes the running service, `starting` when the service manager runs it and no record does yet, and `not running; start it with [sudo ]peers service start --relay` when it is installed but stopped or disabled; only `running` prints the remaining lines. When the record's `updated_at` is more than 30 seconds old, a `note:` line gives that time. The `Update:` line appears after a blank line only when the relay reports an available version. The output has no `Agents` or `Peers` table and names no relay user or key. Times are written in RFC 3339 UTC.
+
+With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. With `--relay` the command exits with code 0 when the relay is running or starting and 1 otherwise.
+
+A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers service online and offline
 

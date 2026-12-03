@@ -247,7 +247,7 @@ func TestUsageNamesServiceInstallFlags(t *testing.T) {
 	if got := a.run(context.Background(), []string{"service", "install", "--help"}); got != exitOK {
 		t.Fatalf("run(service install --help) = %d, want %d", got, exitOK)
 	}
-	for _, want := range []string{"peers service install", "--admin-group string"} {
+	for _, want := range []string{"peers service install", "--admin-group string", "--relay"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("usage does not contain %q:\n%s", want, stdout.String())
 		}

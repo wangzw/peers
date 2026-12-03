@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -837,6 +839,361 @@ func TestServiceHelpPrintsUsage(t *testing.T) {
 			}
 			if stderr.Len() != 0 {
 				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
+// TestServiceInstallRelaySelectsTheKindAndLevel checks that --relay makes the
+// install act on the relay kind at the account's level.
+func TestServiceInstallRelaySelectsTheKindAndLevel(t *testing.T) {
+	cases := []struct {
+		euid int
+		want service.Level
+	}{
+		{1000, service.LevelUser},
+		{0, service.LevelSystem},
+	}
+	for _, tc := range cases {
+		t.Run(tc.want.String(), func(t *testing.T) {
+			var installed []service.Options
+			readStatusCalls, probeCalls := 0, 0
+			setServiceSeams(t,
+				func(level service.Level) (service.Options, error) {
+					return service.Options{
+						Level: level,
+						Exe:   "/usr/local/bin/peers",
+						Probe: func(string) (int, bool) {
+							probeCalls++
+							return 0, false
+						},
+						Relay: service.RelayHooks{
+							Paths: func(int) service.RelayPaths {
+								return service.RelayPaths{StatusFile: "/run/peers/relay-status.json"}
+							},
+							ReadStatus: func(string) (service.RelayStatus, error) {
+								readStatusCalls++
+								return service.RelayStatus{PID: os.Getpid()}, nil
+							},
+						},
+					}, nil
+				},
+				func(opts service.Options) (service.Result, error) {
+					installed = append(installed, opts)
+					return service.Result{}, nil
+				},
+				nil,
+			)
+
+			a, _, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
+			if got := a.run(context.Background(), []string{"service", "install", "--relay"}); got != exitOK {
+				t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+			}
+			if len(installed) != 1 {
+				t.Fatalf("install called %d times, want 1", len(installed))
+			}
+			if got := installed[0].Kind; got != service.KindRelay {
+				t.Errorf("Kind = %v, want KindRelay", got)
+			}
+			if got := installed[0].Level; got != tc.want {
+				t.Errorf("Level = %v, want %v", got, tc.want)
+			}
+			if installed[0].Ready == nil {
+				t.Fatal("Ready is nil, want the relay readiness probe")
+			}
+			state, err := installed[0].Ready(context.Background(), os.Getpid())
+			if err != nil {
+				t.Fatalf("Ready: %v", err)
+			}
+			if !state.Ready {
+				t.Errorf("Ready state = %+v, want ready from the relay status record", state)
+			}
+			if readStatusCalls != 1 {
+				t.Errorf("ReadStatus calls = %d, want 1", readStatusCalls)
+			}
+			if probeCalls != 0 {
+				t.Errorf("Probe calls = %d, want 0 for the relay readiness probe", probeCalls)
+			}
+		})
+	}
+}
+
+// TestServiceInstallRelayPrintsTheSummary checks the relay summary for each
+// installation form.
+func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
+	cases := []struct {
+		name   string
+		system bool
+		result service.Result
+		want   string
+	}{
+		{
+			name: "user generated files",
+			result: service.Result{
+				Binary:     "/home/alice/.local/bin/peers",
+				ConfigPath: "/home/alice/.peers/relay.yaml",
+				ConfigNew:  true,
+				UsersPath:  "/home/alice/.peers/relay-users.yaml",
+				UsersNew:   true,
+				RunLog:     "journalctl --user -u peers-relay.service",
+			},
+			want: "peers 0.1.2 relay service installed (user level, starts at login)\n" +
+				"  binary:      /home/alice/.local/bin/peers\n" +
+				"  config:      /home/alice/.peers/relay.yaml (generated)\n" +
+				"  users:       /home/alice/.peers/relay-users.yaml (generated)\n" +
+				"  run log:     journalctl --user -u peers-relay.service\n" +
+				"  start:       peers service start --relay\n" +
+				"  stop:        peers service stop --relay\n" +
+				"  restart:     peers service restart --relay\n" +
+				"  remove:      peers service remove --relay\n" +
+				"  uninstall:   peers uninstall\n",
+		},
+		{
+			name:   "system kept files",
+			system: true,
+			result: service.Result{
+				Binary:     "/usr/local/bin/peers",
+				ConfigPath: "/etc/peers/relay.yaml",
+				UsersPath:  "/etc/peers/relay-users.yaml",
+				RunLog:     "journalctl -u peers-relay.service",
+			},
+			want: "peers 0.1.2 relay service installed (system level, starts at boot)\n" +
+				"  binary:      /usr/local/bin/peers\n" +
+				"  config:      /etc/peers/relay.yaml (kept)\n" +
+				"  users:       /etc/peers/relay-users.yaml (kept)\n" +
+				"  run log:     journalctl -u peers-relay.service\n" +
+				"  start:       sudo peers service start --relay\n" +
+				"  stop:        sudo peers service stop --relay\n" +
+				"  restart:     sudo peers service restart --relay\n" +
+				"  remove:      sudo peers service remove --relay\n" +
+				"  uninstall:   sudo peers uninstall\n",
+		},
+		{
+			name: "user installed without a certificate",
+			result: service.Result{
+				Binary:     "/home/alice/.local/bin/peers",
+				ConfigPath: "/home/alice/.peers/relay.yaml",
+				ConfigNew:  true,
+				UsersPath:  "/home/alice/.peers/relay-users.yaml",
+				UsersNew:   true,
+				Disabled:   true,
+				RunLog:     "journalctl --user -u peers-relay.service",
+			},
+			want: "peers 0.1.2 relay service installed (user level, not started)\n" +
+				"  binary:      /home/alice/.local/bin/peers\n" +
+				"  config:      /home/alice/.peers/relay.yaml (generated)\n" +
+				"  users:       /home/alice/.peers/relay-users.yaml (generated)\n" +
+				"  run log:     journalctl --user -u peers-relay.service\n" +
+				"  start:       peers service start --relay\n" +
+				"  stop:        peers service stop --relay\n" +
+				"  restart:     peers service restart --relay\n" +
+				"  remove:      peers service remove --relay\n" +
+				"  uninstall:   peers uninstall\n" +
+				"The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.\n" +
+				"Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.\n",
+		},
+		{
+			name:   "system installed without a certificate",
+			system: true,
+			result: service.Result{
+				Binary:     "/usr/local/bin/peers",
+				ConfigPath: "/etc/peers/relay.yaml",
+				ConfigNew:  true,
+				UsersPath:  "/etc/peers/relay-users.yaml",
+				UsersNew:   true,
+				Disabled:   true,
+				RunLog:     "journalctl -u peers-relay.service",
+			},
+			want: "peers 0.1.2 relay service installed (system level, not started)\n" +
+				"  binary:      /usr/local/bin/peers\n" +
+				"  config:      /etc/peers/relay.yaml (generated)\n" +
+				"  users:       /etc/peers/relay-users.yaml (generated)\n" +
+				"  run log:     journalctl -u peers-relay.service\n" +
+				"  start:       sudo peers service start --relay\n" +
+				"  stop:        sudo peers service stop --relay\n" +
+				"  restart:     sudo peers service restart --relay\n" +
+				"  remove:      sudo peers service remove --relay\n" +
+				"  uninstall:   sudo peers uninstall\n" +
+				"The relay service was not started: /etc/peers/relay.yaml names no certificate file and key file.\n" +
+				"Set relay.tls_cert_file and relay.tls_key_file there, then run sudo peers service start --relay.\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setServiceSeams(t,
+				func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
+				func(service.Options) (service.Result, error) { return tc.result, nil },
+				nil,
+			)
+
+			a, stdout, stderr, stub := newDispatchApp("0.1.2")
+			if tc.system {
+				stub.euid = func() int { return 0 }
+			}
+			if got := a.run(context.Background(), []string{"service", "install", "--relay"}); got != exitOK {
+				t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+			}
+			if stdout.String() != tc.want {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
+// TestServiceRemoveRelay checks the output of service remove --relay for each
+// installation form.
+func TestServiceRemoveRelay(t *testing.T) {
+	cases := []struct {
+		name   string
+		result service.Result
+		goos   string
+		euid   int
+		want   string
+	}{
+		{
+			name:   "removed",
+			result: service.Result{Removed: true},
+			goos:   "linux",
+			euid:   1000,
+			want:   "Removed the user-level relay service (peers-relay.service).\n",
+		},
+		{
+			name:   "removed on macOS",
+			result: service.Result{Removed: true},
+			goos:   "darwin",
+			euid:   1000,
+			want:   "Removed the user-level relay service (io.github.wangzw.peers.relay).\n",
+		},
+		{
+			name:   "system",
+			result: service.Result{Removed: true},
+			goos:   "linux",
+			euid:   0,
+			want:   "Removed the system-level relay service (peers-relay.service).\n",
+		},
+		{
+			name:   "not installed",
+			result: service.Result{},
+			goos:   "linux",
+			euid:   1000,
+			want:   "No relay service is installed at the user level; nothing was removed.\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				removed   service.Options
+				uninstall int
+			)
+			setServiceSeams(t,
+				func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level, GOOS: tc.goos}, nil
+				},
+				nil,
+				func(opts service.Options) (service.Result, error) {
+					uninstall++
+					removed = opts
+					return tc.result, nil
+				},
+			)
+			setInstalledSeam(t, func(service.Options) (bool, error) { return true, nil })
+
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return tc.euid }
+			if got := a.run(context.Background(), []string{"service", "remove", "--relay"}); got != exitOK {
+				t.Fatalf("run(service remove --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+			}
+			if uninstall != 1 {
+				t.Fatalf("uninstall called %d times, want 1", uninstall)
+			}
+			if removed.Kind != service.KindRelay {
+				t.Errorf("Kind = %v, want KindRelay", removed.Kind)
+			}
+			if got, want := removed.Level, levelForTest(tc.euid == 0); got != want {
+				t.Errorf("Level = %v, want %v", got, want)
+			}
+			if stdout.String() != tc.want {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
+// TestServiceRemoveRelayUserLevelWithoutUserService checks that an account whose
+// user level has no relay service is told to use sudo when the system level has
+// one, and that nothing is removed.
+func TestServiceRemoveRelayUserLevelWithoutUserService(t *testing.T) {
+	var uninstallCall int
+	setServiceSeams(t,
+		func(level service.Level) (service.Options, error) {
+			return service.Options{Level: level, GOOS: "linux"}, nil
+		},
+		nil,
+		func(service.Options) (service.Result, error) {
+			uninstallCall++
+			return service.Result{Removed: true}, nil
+		},
+	)
+	setInstalledSeam(t, func(opts service.Options) (bool, error) {
+		return opts.Level == service.LevelSystem && opts.Kind == service.KindRelay, nil
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	if got := a.run(context.Background(), []string{"service", "remove", "--relay"}); got != exitFailure {
+		t.Fatalf("run(service remove --relay) = %d, want %d", got, exitFailure)
+	}
+	if uninstallCall != 0 {
+		t.Fatalf("uninstall calls = %d, want 0", uninstallCall)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	want := "peers service remove: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove --relay\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestServiceInstallRejectsAdminGroupWithRelay checks that --admin-group with
+// --relay is a usage error before anything runs, as root and as another
+// account alike.
+func TestServiceInstallRejectsAdminGroupWithRelay(t *testing.T) {
+	for _, euid := range []int{0, 1000} {
+		t.Run(fmt.Sprintf("euid=%d", euid), func(t *testing.T) {
+			var calls int
+			setServiceSeams(t,
+				func(service.Level) (service.Options, error) {
+					t.Fatal("default options ran for a usage error")
+					return service.Options{}, nil
+				},
+				func(service.Options) (service.Result, error) {
+					calls++
+					return service.Result{}, nil
+				},
+				nil,
+			)
+
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return euid }
+			if got := a.run(context.Background(), []string{"service", "install", "--relay", "--admin-group", "ops"}); got != exitUsage {
+				t.Fatalf("run(service install --relay --admin-group ops) = %d, want %d", got, exitUsage)
+			}
+			if calls != 0 {
+				t.Fatalf("install calls = %d, want 0", calls)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			want := usageDiagnostic("peers service install", "--admin-group applies only to the system-level Broker service, not to the relay service")
+			if stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 		})
 	}
