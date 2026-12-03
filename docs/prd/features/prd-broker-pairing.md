@@ -400,7 +400,7 @@ A Broker MUST refuse as a whole, adopting none of its addresses, an advertised a
 
 - **Acceptance**: B pairs with a test acceptor A whose advertised address list holds 9 direct items: in B's `list_brokers` result A's advertised address list is empty. The same with a list of 5 relay items. A and B are linked and A's advertised address list recorded on B has 2 direct items; A sends an update of its list holding 9 direct items: B's `list_brokers` result still shows the 2 earlier items and none of the 9, and after the link is cut B re-establishes it over the earlier items. A list of 8 direct items and 4 relay items is adopted whole (`REQ-broker-pairing-045`). The status detail B shows for A after a refusal is specified by `REQ-broker-discovery-026`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole`
 
 ### REQ-broker-pairing-049
 
@@ -408,15 +408,15 @@ Refusing an advertised address list (`REQ-broker-pairing-048`) MUST NOT fail the
 
 - **Acceptance**: In the cases of `REQ-broker-pairing-048`, the pairing with a list refused in the handshake succeeds and both sides' result of listing peers shows the other as connected; after the refused update on an established link, the link stays connected throughout and carries a message sent across it afterwards.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole`
 
 ### REQ-broker-pairing-050
 
 A Broker MUST write each refusal of a peer's advertised address list (`REQ-broker-pairing-048`) to the audit log with the peer's fingerprint and the reason, merging the refusals from one peer under the rule of `REQ-broker-config-069`.
 
 - **Acceptance**: A test peer linked to B sends B 100 updates of its advertised address list within ten minutes, each holding 9 direct items: B's audit log gains exactly one record about refused advertised address lists, naming the test peer's fingerprint and the reason, with count 100. A single refusal of another peer's list gains one record naming that peer.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing050_RefusedListsMergeByPeer`
 
 ### REQ-broker-pairing-051
 

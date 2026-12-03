@@ -231,7 +231,7 @@ When this Broker has refused a peer's advertised address list (`REQ-broker-pairi
 
 - **Acceptance**: B pairs with a test acceptor A whose advertised address list holds 9 direct items: A's `status_detail` in B's `list_brokers` result and A's status detail in B's `peers broker list` state that A's advertised address list exceeded the limit and was not adopted. With A and B linked and A's list within the limits, A sends an update holding 5 relay items: A's detail in both outputs states the same.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole`
 
 ### REQ-broker-discovery-027
 
@@ -239,7 +239,7 @@ A Broker MUST treat a card whose advertised address list holds more than 8 direc
 
 - **Acceptance**: B is connected to C; B's peer A passes a validly signed card whose advertised address list holds 9 direct items, and another validly signed card from a different publisher whose list holds 5 relay items. Neither B's nor C's result of listing known Brokers contains the publisher of either card. A validly signed card whose list holds 8 direct items and 4 relay items is listed by B and by C with all 12 items.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerDiscovery027_OverLimitCardInvalid`
 
 ### REQ-broker-discovery-028
 
@@ -254,8 +254,8 @@ When the dialer's latest attempt to re-establish the link with a peer through a 
 A Broker MUST write each card it treats as invalid under `REQ-broker-discovery-027` to the audit log with the card's publisher as the source and the reason, merging such cards from one publisher under the rule of `REQ-broker-config-069`.
 
 - **Acceptance**: B's peer A passes B 100 validly signed cards of one publisher P within ten minutes, each holding 9 direct items: B's audit log gains exactly one record about invalid cards, naming P's fingerprint, not A's, and the reason, with count 100. A single such card of another publisher gains one record naming that publisher.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerDiscovery029_InvalidCardsMergeByPublisher`
 
 ### REQ-broker-discovery-030
 
