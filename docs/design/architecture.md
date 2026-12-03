@@ -421,6 +421,6 @@ The extension points reserved in the design are below, with the rules in the own
 | [config](modules/design-config.md) | Partially implemented |
 | [relayaddr](modules/design-relayaddr.md) | Implemented |
 | [relayclient](modules/design-relayclient.md) | Implemented |
-| [relay](modules/design-relay.md) | Partially implemented |
+| [relay](modules/design-relay.md) | Implemented |
 | [service](modules/design-service.md) | Partially implemented |
 | [update](modules/design-update.md) | Partially implemented |

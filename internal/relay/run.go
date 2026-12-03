@@ -75,6 +75,7 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.onListen != nil {
 		opts.onListen(srv.addr())
 	}
+	waitVersionCheck := startVersionCheck(ctx, srv, st, opts.Version, log)
 	uw := startUsersWatch(ctx, srv, opts.Paths, log)
 	w := startConfigWatch(ctx, srv, opts.Paths, log, level)
 	srv.launch()
@@ -82,6 +83,7 @@ func Run(ctx context.Context, opts Options) error {
 	srv.wait()
 	w.stop()
 	uw.stop()
+	waitVersionCheck()
 	return nil
 }
 

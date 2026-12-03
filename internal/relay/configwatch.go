@@ -196,6 +196,9 @@ func (w *configWatcher) applyConfig() {
 			"path", path, "old", old.listen, "listen", cfg.listen)
 	}
 	w.srv.cfg.Store(&cfg)
+	if w.srv.onConfigAdopted != nil {
+		w.srv.onConfigAdopted(cfg)
+	}
 	if cfg.tlsCertFile != old.tlsCertFile || cfg.tlsKeyFile != old.tlsKeyFile {
 		w.watchCertificates(cfg)
 		w.reloadCertificate(cfg)

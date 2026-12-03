@@ -115,6 +115,10 @@ type server struct {
 	// and for a reload to replace.
 	users atomic.Pointer[relayusers.File]
 
+	// onConfigAdopted, when set before the configuration watcher starts, is
+	// called after a valid configuration is adopted.
+	onConfigAdopted func(Config)
+
 	// sourceOf maps a remote host:port to its limit source. It is the
 	// per-source prefix rule by default and a seam tests replace before the
 	// server starts; production code never replaces it.
