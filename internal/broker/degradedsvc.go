@@ -25,6 +25,7 @@ type degradedService struct {
 	state    func() *localpb.DegradedState
 	version  string
 	protocol uint32
+	system   bool
 	log      *slog.Logger
 
 	srv  *grpc.Server
@@ -41,6 +42,7 @@ func startDegradedService(
 	state func() *localpb.DegradedState,
 	version string,
 	protocol uint32,
+	system bool,
 	readPeerCred func(net.Conn) (Caller, error),
 	allow func(Caller) bool,
 	log *slog.Logger,
@@ -80,6 +82,7 @@ func startDegradedService(
 		state:    state,
 		version:  version,
 		protocol: protocol,
+		system:   system,
 		log:      log,
 		srv:      grpc.NewServer(opts...),
 		ln:       dup,
@@ -147,7 +150,7 @@ func (s *degradedService) Hello(ctx context.Context, req *localpb.HelloRequest) 
 	if v == 0 {
 		v = localpb.ProtocolVersion
 	}
-	return answerHello(ctx, v, req.GetProtocolVersion(), s.log)
+	return answerHello(ctx, v, req.GetProtocolVersion(), helloLevel(s.system), s.log)
 }
 
 func (s *degradedService) Status(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {

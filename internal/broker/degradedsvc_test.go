@@ -18,7 +18,7 @@ import (
 
 // startTestDegradedService binds a local socket, starts the diagnostics-only
 // service on it and returns the client path and the socket.
-func startTestDegradedService(t *testing.T, state *localpb.DegradedState) (string, *LocalSocket, *degradedService) {
+func startTestDegradedService(t *testing.T, state *localpb.DegradedState, system bool) (string, *LocalSocket, *degradedService) {
 	t.Helper()
 	path := shortSocketDir(t, "broker.sock")
 	sock, err := BindLocalSocket(path, 0o600, nil)
@@ -31,7 +31,7 @@ func startTestDegradedService(t *testing.T, state *localpb.DegradedState) (strin
 	svc, err := startDegradedService(
 		sock.Listener(),
 		func() *localpb.DegradedState { return cloneDegraded(state) },
-		"9.9.9", localpb.ProtocolVersion,
+		"9.9.9", localpb.ProtocolVersion, system,
 		nil,
 		func(Caller) bool { return true },
 		runlog.NewLogger(io.Discard, level),
@@ -62,7 +62,7 @@ func TestDegradedServiceHelloAndStatus(t *testing.T) {
 		Reason: "cannot read identity.key",
 		Fix:    "check the data directory",
 	}
-	path, _, _ := startTestDegradedService(t, state)
+	path, _, _ := startTestDegradedService(t, state, false)
 	client, _ := degradedClient(t, path)
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -73,6 +73,9 @@ func TestDegradedServiceHelloAndStatus(t *testing.T) {
 	}
 	if hello.GetProtocolVersion() != localpb.ProtocolVersion {
 		t.Fatalf("Hello protocol = %d, want %d", hello.GetProtocolVersion(), localpb.ProtocolVersion)
+	}
+	if got := hello.GetLevel(); got != localpb.ServiceLevel_SERVICE_LEVEL_USER {
+		t.Errorf("Hello level = %v, want the user level", got)
 	}
 
 	got, err := client.Status(ctx, &localpb.StatusRequest{})
@@ -90,6 +93,44 @@ func TestDegradedServiceHelloAndStatus(t *testing.T) {
 	}
 }
 
+// TestDegradedServiceHelloReportsLevel checks that the diagnostics-only
+// service names the form the Broker runs in and refuses a mismatched version
+// without a level.
+func TestDegradedServiceHelloReportsLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		system bool
+		want   localpb.ServiceLevel
+	}{
+		{"user", false, localpb.ServiceLevel_SERVICE_LEVEL_USER},
+		{"system", true, localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &localpb.DegradedState{
+				Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+				Reason: "degraded",
+			}
+			path, _, _ := startTestDegradedService(t, state, tc.system)
+			client, _ := degradedClient(t, path)
+			ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+			defer cancel()
+
+			hello, err := client.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion})
+			if err != nil {
+				t.Fatalf("Hello: %v", err)
+			}
+			if got := hello.GetLevel(); got != tc.want {
+				t.Errorf("Hello level = %v, want %v", got, tc.want)
+			}
+
+			_, err = client.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion + 1})
+			if got := errorDetailOf(t, err).GetCode(); got != localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH {
+				t.Errorf("mismatch error code = %v, want version_mismatch", got)
+			}
+		})
+	}
+}
+
 // TestDegradedServiceRefusesOtherCalls checks that calls outside Hello and
 // Status return broker_degraded with the fault reason.
 func TestDegradedServiceRefusesOtherCalls(t *testing.T) {
@@ -97,7 +138,7 @@ func TestDegradedServiceRefusesOtherCalls(t *testing.T) {
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 		Reason: "cannot open audit.log",
 	}
-	path, _, _ := startTestDegradedService(t, state)
+	path, _, _ := startTestDegradedService(t, state, false)
 	client, _ := degradedClient(t, path)
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -125,7 +166,7 @@ func TestDegradedServiceRegisterKeepsStreamOpen(t *testing.T) {
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 		Reason: "cannot read peers.json",
 	}
-	path, _, _ := startTestDegradedService(t, state)
+	path, _, _ := startTestDegradedService(t, state, false)
 	client, _ := degradedClient(t, path)
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -181,7 +222,7 @@ func TestDegradedServiceRegisterKeepsStreamOpen(t *testing.T) {
 // connections established before it.
 func TestDegradedServiceStopEndsConnections(t *testing.T) {
 	state := &localpb.DegradedState{Level: localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY, Reason: "degraded"}
-	path, _, svc := startTestDegradedService(t, state)
+	path, _, svc := startTestDegradedService(t, state, false)
 	client, cc := degradedClient(t, path)
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -230,7 +271,7 @@ func TestDegradedServiceStopEndsConnections(t *testing.T) {
 // still accepts connections after the degraded service stops.
 func TestDegradedServiceStopLeavesListenerOpen(t *testing.T) {
 	state := &localpb.DegradedState{Level: localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY, Reason: "degraded"}
-	path, sock, svc := startTestDegradedService(t, state)
+	path, sock, svc := startTestDegradedService(t, state, false)
 
 	client, _ := degradedClient(t, path)
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
@@ -274,7 +315,7 @@ func TestDegradedServiceReportsBrokerDegradedForEveryStream(t *testing.T) {
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 		Reason: "degraded",
 	}
-	path, _, _ := startTestDegradedService(t, state)
+	path, _, _ := startTestDegradedService(t, state, false)
 	client, _ := degradedClient(t, path)
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()

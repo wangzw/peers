@@ -55,6 +55,30 @@ func TestHelloSameVersion(t *testing.T) {
 	}
 }
 
+// TestHelloReportsLevel checks that Hello names the form the Broker runs in.
+func TestHelloReportsLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		system bool
+		want   localpb.ServiceLevel
+	}{
+		{"user", false, localpb.ServiceLevel_SERVICE_LEVEL_USER},
+		{"system", true, localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tb := newTestBroker(t, func(d *Deps) { d.System = tc.system })
+
+			resp, err := callTestHello(t, tb.client, localpb.ProtocolVersion)
+			if err != nil {
+				t.Fatalf("Hello: %v", err)
+			}
+			if got := resp.GetLevel(); got != tc.want {
+				t.Fatalf("Level = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestHelloVersionMismatchKeepsServing checks that a version mismatch fails the
 // call with version_mismatch, is logged, and leaves the Broker serving new
 // connections.

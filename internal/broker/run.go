@@ -703,7 +703,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			allow = func(Caller) bool { return true }
 		}
 		return startDegradedService(
-			ln, diagState.get, opts.Version, baseDeps.LocalProtocolVersion,
+			ln, diagState.get, opts.Version, baseDeps.LocalProtocolVersion, system,
 			readPeerCred, allow, deps.Logger,
 		)
 	}

@@ -796,7 +796,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Account lock and listen address binding | Implemented | `internal/broker/lock.go` (`AcquireAccountLock`), `internal/broker/localsock.go` (`BindLocalSocket`), `internal/broker/run.go` (`Run`) |
 | Starting inside a session's process tree | Not implemented | — |
 | Local interface and version handshake | Implemented | `internal/broker/broker.go` (`New`), `internal/broker/hello.go` (`Hello`, `answerHello`), `internal/broker/version_reject.go` |
-| Level in `Hello` | Not implemented | — |
+| Level in `Hello` | Implemented | `internal/broker/hello.go` (`answerHello`), `internal/broker/degradedsvc.go` (`Hello`) |
 | Caller identification | Implemented | `internal/broker/caller.go` (`ReadPeerCred`, `CallerFrom`) |
 | Permission decision hookup and the user Broker's always-allow | Implemented | `internal/broker/access.go` (`methodAccess`, `accessUnaryInterceptor`, `accessStreamInterceptor`, `allowAllAccess`), `internal/broker/configassemble.go` (`configWiring`) |
 | System permission-check process | Implemented | `internal/broker/helper/access.go` (`AccessChecker`, `RunAccessCheck`), `internal/broker/helper/access_darwin.go`, `internal/broker/system_wiring.go` (`systemChecker`) |

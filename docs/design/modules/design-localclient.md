@@ -206,6 +206,6 @@ When a socket is missing or refuses the connection, the text never states that a
 | Selecting the Broker by account | Implemented | `internal/localclient/select.go` `Find` |
 | Checking the answering account | Implemented | `internal/localclient/select.go` `Dial`; `internal/localclient/conn.go` `inspectSocket`; `internal/localclient/peercred.go` `systemPeerUID` |
 | Version check | Implemented | `internal/localclient/conn.go` `Hello`; `internal/localclient/connector.go` `Connect`, `WaitMismatchEnd` |
-| Level reported by `Hello` | Not implemented | — |
+| Level reported by `Hello` | Implemented | `internal/localclient/conn.go` `Hello` |
 | Reconnecting to the selected Broker only | Implemented | `internal/localclient/connector.go` `Connector` |
 | Classified failure states and texts | Implemented | `internal/localclient/connector.go` `Connect`, `Lost`; `internal/localclient/texts.go` |
