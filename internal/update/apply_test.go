@@ -18,9 +18,10 @@ import (
 	"testing"
 )
 
-// TestApplyReplacesBinary checks that Apply replaces the target with the release
-// binary and preserves its mode and owner.
-func TestApplyReplacesBinary(t *testing.T) {
+// TestStageCommitReplacesBinary checks that Stage leaves the target untouched
+// and Commit replaces it with the release binary, preserving its mode and
+// owner.
+func TestStageCommitReplacesBinary(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -29,6 +30,49 @@ func TestApplyReplacesBinary(t *testing.T) {
 	checksums := checksumsFor([]byte("another platform"), "peers_0.2.0_darwin_arm64.tar.gz") +
 		checksumsFor(archive, testArchiveName(version))
 	srv := newApplyServer(t, version, writeBytes(archive), checksums)
+
+	staged, err := Stage(context.Background(), testStageOptions(srv, target, version))
+	if err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	assertUnchanged(t, target, original, before)
+	if names := stagedFiles(t, filepath.Dir(target)); len(names) != 1 {
+		t.Fatalf("staged files after Stage() = %v, want one beside the target", names)
+	}
+
+	if err := staged.Commit(); err != nil {
+		t.Fatalf("Commit() error = %v", err)
+	}
+
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("reading the replaced binary: %v", err)
+	}
+	if !bytes.Equal(got, versionScript(version)) {
+		t.Errorf("target content = %q, want the staged binary", got)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if info.Mode().Perm() != before.Mode().Perm() {
+		t.Errorf("target mode = %v, want the original %v", info.Mode().Perm(), before.Mode().Perm())
+	}
+	assertSameOwner(t, target, before)
+	if names := stagedFiles(t, filepath.Dir(target)); len(names) != 0 {
+		t.Errorf("staged files left after Commit() = %v, want none", names)
+	}
+}
+
+// TestApplyReplacesBinary checks that Apply stages and commits the release in
+// one call.
+func TestApplyReplacesBinary(t *testing.T) {
+	const version = "0.2.0"
+	original := []byte("original binary")
+	target, before := newTarget(t, original, 0o750)
+
+	archive := releaseArchive(t, version)
+	srv := newApplyServer(t, version, writeBytes(archive), checksumsFor(archive, testArchiveName(version)))
 
 	if err := Apply(context.Background(), testApplyOptions(srv, target, version)); err != nil {
 		t.Fatalf("Apply() error = %v", err)
@@ -49,21 +93,68 @@ func TestApplyReplacesBinary(t *testing.T) {
 		t.Errorf("target mode = %v, want the original %v", info.Mode().Perm(), before.Mode().Perm())
 	}
 	assertSameOwner(t, target, before)
-
-	entries, err := os.ReadDir(filepath.Dir(target))
-	if err != nil {
-		t.Fatalf("reading the target directory: %v", err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".peers-update-") {
-			t.Errorf("temporary file %q was left behind", entry.Name())
-		}
+	if names := stagedFiles(t, filepath.Dir(target)); len(names) != 0 {
+		t.Errorf("staged files left after Apply() = %v, want none", names)
 	}
 }
 
-// TestApplyFailureLeavesTargetUnchanged checks that every bad archive or
-// checksum leaves the target unchanged.
-func TestApplyFailureLeavesTargetUnchanged(t *testing.T) {
+// TestStageThenDiscardLeavesTargetUnchanged checks that discarding a staged
+// release leaves the target as it was and removes the staged file.
+func TestStageThenDiscardLeavesTargetUnchanged(t *testing.T) {
+	const version = "0.2.0"
+	original := []byte("original binary")
+	target, before := newTarget(t, original, 0o750)
+
+	archive := releaseArchive(t, version)
+	srv := newApplyServer(t, version, writeBytes(archive), checksumsFor(archive, testArchiveName(version)))
+
+	staged, err := Stage(context.Background(), testStageOptions(srv, target, version))
+	if err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	staged.Discard()
+
+	assertUnchanged(t, target, original, before)
+	if names := stagedFiles(t, filepath.Dir(target)); len(names) != 0 {
+		t.Errorf("staged files left after Discard() = %v, want none", names)
+	}
+}
+
+// TestDiscardIsSafeAfterCommitAndTwice checks that Discard leaves a committed
+// target in place and can be called more than once.
+func TestDiscardIsSafeAfterCommitAndTwice(t *testing.T) {
+	const version = "0.2.0"
+	original := []byte("original binary")
+	target, _ := newTarget(t, original, 0o750)
+
+	archive := releaseArchive(t, version)
+	srv := newApplyServer(t, version, writeBytes(archive), checksumsFor(archive, testArchiveName(version)))
+
+	staged, err := Stage(context.Background(), testStageOptions(srv, target, version))
+	if err != nil {
+		t.Fatalf("Stage() error = %v", err)
+	}
+	if err := staged.Commit(); err != nil {
+		t.Fatalf("Commit() error = %v", err)
+	}
+	staged.Discard()
+	staged.Discard()
+
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("reading the replaced binary: %v", err)
+	}
+	if !bytes.Equal(got, versionScript(version)) {
+		t.Errorf("target content = %q, want the staged binary", got)
+	}
+	if names := stagedFiles(t, filepath.Dir(target)); len(names) != 0 {
+		t.Errorf("staged files left after Commit() and Discard() = %v, want none", names)
+	}
+}
+
+// TestStageFailureLeavesTargetUnchanged checks that every bad archive or
+// checksum leaves the target unchanged and leaves no staged file.
+func TestStageFailureLeavesTargetUnchanged(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 
@@ -103,21 +194,22 @@ func TestApplyFailureLeavesTargetUnchanged(t *testing.T) {
 			target, before := newTarget(t, original, 0o750)
 			srv := newApplyServer(t, version, tc.writeArchive, tc.checksums)
 
-			err := Apply(context.Background(), testApplyOptions(srv, target, version))
+			_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 			if err == nil {
-				t.Fatal("Apply() = nil, want an error")
+				t.Fatal("Stage() = nil, want an error")
 			}
 			if !strings.Contains(err.Error(), tc.errContains) {
-				t.Errorf("Apply() error = %v, want it to contain %q", err, tc.errContains)
+				t.Errorf("Stage() error = %v, want it to contain %q", err, tc.errContains)
 			}
 			assertUnchanged(t, target, original, before)
+			assertNoStagedFile(t, filepath.Dir(target))
 		})
 	}
 }
 
-// TestApplyRejectsOversizedDownload checks that a download above the size limit
+// TestStageRejectsOversizedDownload checks that a download above the size limit
 // is refused and the target is unchanged.
-func TestApplyRejectsOversizedDownload(t *testing.T) {
+func TestStageRejectsOversizedDownload(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -129,19 +221,19 @@ func TestApplyRejectsOversizedDownload(t *testing.T) {
 	}
 	srv := newApplyServer(t, version, oversized, "")
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	if !strings.Contains(err.Error(), "limit") {
-		t.Errorf("Apply() error = %v, want a size-limit error", err)
+		t.Errorf("Stage() error = %v, want a size-limit error", err)
 	}
 	assertUnchanged(t, target, original, before)
 }
 
-// TestApplyRejectsOversizedExtraction checks that an extracted binary above the
+// TestStageRejectsOversizedExtraction checks that an extracted binary above the
 // size limit is refused and the target is unchanged.
-func TestApplyRejectsOversizedExtraction(t *testing.T) {
+func TestStageRejectsOversizedExtraction(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -149,19 +241,19 @@ func TestApplyRejectsOversizedExtraction(t *testing.T) {
 	archive := oversizedBinaryArchive(t)
 	srv := newApplyServer(t, version, writeBytes(archive), checksumsFor(archive, testArchiveName(version)))
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	if !strings.Contains(err.Error(), "limit") {
-		t.Errorf("Apply() error = %v, want a size-limit error", err)
+		t.Errorf("Stage() error = %v, want a size-limit error", err)
 	}
 	assertUnchanged(t, target, original, before)
 }
 
-// TestApplyRejectsOversizedChecksums checks that a checksums file above the size
+// TestStageRejectsOversizedChecksums checks that a checksums file above the size
 // limit is refused and the target is unchanged.
-func TestApplyRejectsOversizedChecksums(t *testing.T) {
+func TestStageRejectsOversizedChecksums(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -177,13 +269,13 @@ func TestApplyRejectsOversizedChecksums(t *testing.T) {
 		writeChecksums: oversized,
 	})
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	want := fmt.Sprintf("download %s/download/checksums exceeds the %d-byte limit", srv.URL, maxChecksumsSize)
 	if !strings.Contains(err.Error(), want) {
-		t.Errorf("Apply() error = %v, want it to contain %q", err, want)
+		t.Errorf("Stage() error = %v, want it to contain %q", err, want)
 	}
 	assertUnchanged(t, target, original, before)
 }
@@ -225,9 +317,9 @@ func TestExpectedChecksumRejectsOverlongLine(t *testing.T) {
 	}
 }
 
-// TestApplyRejectsReleaseMetadata checks that a wrong tag, a draft or a
+// TestStageRejectsReleaseMetadata checks that a wrong tag, a draft or a
 // prerelease is refused and the target is unchanged.
-func TestApplyRejectsReleaseMetadata(t *testing.T) {
+func TestStageRejectsReleaseMetadata(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	archive := releaseArchive(t, version)
@@ -256,27 +348,28 @@ func TestApplyRejectsReleaseMetadata(t *testing.T) {
 				writeChecksums: writeBytes([]byte(checksums)),
 			})
 
-			err := Apply(context.Background(), testApplyOptions(srv, target, version))
+			_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 			if err == nil {
-				t.Fatal("Apply() = nil, want an error")
+				t.Fatal("Stage() = nil, want an error")
 			}
 			if !strings.Contains(err.Error(), tc.errContains) {
-				t.Errorf("Apply() error = %v, want it to contain %q", err, tc.errContains)
+				t.Errorf("Stage() error = %v, want it to contain %q", err, tc.errContains)
 			}
 			assertUnchanged(t, target, original, before)
+			assertNoStagedFile(t, filepath.Dir(target))
 		})
 	}
 }
 
-// TestApplyRejectsNonReleaseVersion checks that a non-release version is refused
+// TestStageRejectsNonReleaseVersion checks that a non-release version is refused
 // and the target stays unchanged.
-func TestApplyRejectsNonReleaseVersion(t *testing.T) {
+func TestStageRejectsNonReleaseVersion(t *testing.T) {
 	for _, version := range []string{"0.2.0-rc.1", "dev", "0.1", "0.2.0+build.7"} {
 		t.Run(version, func(t *testing.T) {
 			original := []byte("original binary")
 			target, before := newTarget(t, original, 0o750)
 
-			err := Apply(context.Background(), ApplyOptions{
+			_, err := Stage(context.Background(), StageOptions{
 				Client:  noNetworkClient(t),
 				Target:  target,
 				Version: version,
@@ -284,16 +377,16 @@ func TestApplyRejectsNonReleaseVersion(t *testing.T) {
 				GOARCH:  "amd64",
 			})
 			if err == nil {
-				t.Fatal("Apply() = nil, want an error")
+				t.Fatal("Stage() = nil, want an error")
 			}
 			assertUnchanged(t, target, original, before)
 		})
 	}
 }
 
-// TestApplyRejectsSymlinkTarget checks that a symbolic-link target is refused
+// TestStageRejectsSymlinkTarget checks that a symbolic-link target is refused
 // and the file it points at is unchanged.
-func TestApplyRejectsSymlinkTarget(t *testing.T) {
+func TestStageRejectsSymlinkTarget(t *testing.T) {
 	original := []byte("original binary")
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real-peers")
@@ -305,7 +398,7 @@ func TestApplyRejectsSymlinkTarget(t *testing.T) {
 		t.Fatalf("creating the target symlink: %v", err)
 	}
 
-	err := Apply(context.Background(), ApplyOptions{
+	_, err := Stage(context.Background(), StageOptions{
 		Client:  noNetworkClient(t),
 		Target:  link,
 		Version: "0.2.0",
@@ -313,10 +406,10 @@ func TestApplyRejectsSymlinkTarget(t *testing.T) {
 		GOARCH:  "amd64",
 	})
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	if !strings.Contains(err.Error(), "symbolic link") {
-		t.Errorf("Apply() error = %v, want it to mention a symbolic link", err)
+		t.Errorf("Stage() error = %v, want it to mention a symbolic link", err)
 	}
 	got, err := os.ReadFile(real)
 	if err != nil {
@@ -464,7 +557,7 @@ func newFakeReleaseServer(t *testing.T, rel fakeRelease) *httptest.Server {
 	})
 	mux.HandleFunc("/download/archive", func(w http.ResponseWriter, _ *http.Request) {
 		// A write error here usually means the client stopped reading because
-		// of a size limit, which the test asserts on the Apply error instead.
+		// of a size limit, which the test asserts on the Stage error instead.
 		_ = rel.writeArchive(w)
 	})
 	mux.HandleFunc("/download/checksums", func(w http.ResponseWriter, _ *http.Request) {
@@ -475,8 +568,8 @@ func newFakeReleaseServer(t *testing.T, rel fakeRelease) *httptest.Server {
 	return srv
 }
 
-func testApplyOptions(srv *httptest.Server, target, version string) ApplyOptions {
-	return ApplyOptions{
+func testStageOptions(srv *httptest.Server, target, version string) StageOptions {
+	return StageOptions{
 		Target:  target,
 		Version: version,
 		API:     srv.URL,
@@ -484,6 +577,10 @@ func testApplyOptions(srv *httptest.Server, target, version string) ApplyOptions
 		GOOS:    "linux",
 		GOARCH:  "amd64",
 	}
+}
+
+func testApplyOptions(srv *httptest.Server, target, version string) ApplyOptions {
+	return ApplyOptions(testStageOptions(srv, target, version))
 }
 
 func newTarget(t *testing.T, content []byte, mode os.FileMode) (string, os.FileInfo) {
@@ -507,19 +604,42 @@ func assertUnchanged(t *testing.T, target string, want []byte, before os.FileInf
 	t.Helper()
 	got, err := os.ReadFile(target)
 	if err != nil {
-		t.Fatalf("reading the target after a failed Apply: %v", err)
+		t.Fatalf("reading the target: %v", err)
 	}
 	if !bytes.Equal(got, want) {
-		t.Errorf("target bytes changed after a failed Apply: got %q, want %q", got, want)
+		t.Errorf("target bytes changed: got %q, want %q", got, want)
 	}
 	info, err := os.Stat(target)
 	if err != nil {
-		t.Fatalf("stat after a failed Apply: %v", err)
+		t.Fatalf("stat the target: %v", err)
 	}
 	if info.Mode().Perm() != before.Mode().Perm() {
-		t.Errorf("target mode changed after a failed Apply: got %v, want %v", info.Mode().Perm(), before.Mode().Perm())
+		t.Errorf("target mode changed: got %v, want %v", info.Mode().Perm(), before.Mode().Perm())
 	}
 	assertSameOwner(t, target, before)
+}
+
+// stagedFiles returns the names of the update's temporary files in dir.
+func stagedFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading the target directory: %v", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".peers-update-") {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
+
+func assertNoStagedFile(t *testing.T, dir string) {
+	t.Helper()
+	if names := stagedFiles(t, dir); len(names) != 0 {
+		t.Errorf("staged files left behind: %v", names)
+	}
 }
 
 type zeroReader struct{}

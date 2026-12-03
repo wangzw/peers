@@ -42,31 +42,47 @@ type ApplyOptions struct {
 	GOOS, GOARCH string       // target platform; both required, and Apply fails when either is empty
 }
 
-// Apply downloads the release archive for the target platform, verifies it
+// StageOptions describes one release installation.
+type StageOptions struct {
+	Target       string       // the binary to replace, with symlinks already resolved
+	Version      string       // the version to install, without the v prefix
+	API          string       // the GitHub API base URL; empty means APIBase()
+	Client       *http.Client // the HTTP client; nil means http.DefaultClient
+	GOOS, GOARCH string       // target platform; both required, and Stage fails when either is empty
+}
+
+// Staged is a verified release binary staged beside its target, ready to be
+// renamed into place.
+type Staged struct {
+	target string
+	path   string
+}
+
+// Stage downloads the release archive for the target platform, verifies it
 // against checksums.txt, checks that the new binary reports the expected
-// version, and atomically replaces Target. A failure before the rename leaves
-// Target untouched.
-func Apply(ctx context.Context, o ApplyOptions) error {
+// version, and leaves it in a temporary file beside Target. Target is not
+// changed until Commit, and Stage leaves no temporary file when it fails.
+func Stage(ctx context.Context, o StageOptions) (*Staged, error) {
 	version := strings.TrimPrefix(o.Version, "v")
 	if !isReleaseVersion(version) {
-		return fmt.Errorf("version %q is not a formal release", o.Version)
+		return nil, fmt.Errorf("version %q is not a formal release", o.Version)
 	}
 	if o.Target == "" {
-		return errors.New("no target binary given")
+		return nil, errors.New("no target binary given")
 	}
 	if o.GOOS == "" || o.GOARCH == "" {
-		return errors.New("GOOS and GOARCH are required")
+		return nil, errors.New("GOOS and GOARCH are required")
 	}
 
 	info, err := os.Lstat(o.Target)
 	if err != nil {
-		return fmt.Errorf("cannot inspect %s: %w", o.Target, err)
+		return nil, fmt.Errorf("cannot inspect %s: %w", o.Target, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("target %s is a symbolic link", o.Target)
+		return nil, fmt.Errorf("target %s is a symbolic link", o.Target)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("target %s is not a regular file", o.Target)
+		return nil, fmt.Errorf("target %s is not a regular file", o.Target)
 	}
 
 	archiveName := fmt.Sprintf("%s_%s_%s_%s.tar.gz", binaryName, version, o.GOOS, o.GOARCH)
@@ -78,108 +94,138 @@ func Apply(ctx context.Context, o ApplyOptions) error {
 		Assets     []releaseAsset `json:"assets"`
 	}
 	if err := getJSON(ctx, o.Client, releaseURL(o.API, "tags/"+tag), &release); err != nil {
-		return err
+		return nil, err
 	}
 	if release.Draft {
-		return fmt.Errorf("release %s is a draft", tag)
+		return nil, fmt.Errorf("release %s is a draft", tag)
 	}
 	if release.Prerelease {
-		return fmt.Errorf("release %s is a prerelease", tag)
+		return nil, fmt.Errorf("release %s is a prerelease", tag)
 	}
 	if release.TagName != tag {
-		return fmt.Errorf("release endpoint returned tag %q, want %q", release.TagName, tag)
+		return nil, fmt.Errorf("release endpoint returned tag %q, want %q", release.TagName, tag)
 	}
 	archiveURL, checksumsURL := assetURLs(release.Assets, archiveName)
 	if archiveURL == "" {
-		return fmt.Errorf("release %s has no asset %q", tag, archiveName)
+		return nil, fmt.Errorf("release %s has no asset %q", tag, archiveName)
 	}
 	if checksumsURL == "" {
-		return fmt.Errorf("release %s has no asset %q", tag, checksumsAsset)
+		return nil, fmt.Errorf("release %s has no asset %q", tag, checksumsAsset)
 	}
 	if err := checkDownloadURL(archiveURL); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkDownloadURL(checksumsURL); err != nil {
-		return err
+		return nil, err
 	}
 
 	client := downloadClient(o.Client)
 	archive, err := download(ctx, client, archiveURL, maxDownloadSize)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	checksums, err := download(ctx, client, checksumsURL, maxChecksumsSize)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	want, err := expectedChecksum(checksums, archiveName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	got := sha256.Sum256(archive)
 	if subtle.ConstantTimeCompare(got[:], want) != 1 {
-		return fmt.Errorf("checksum mismatch for %s", archiveName)
+		return nil, fmt.Errorf("checksum mismatch for %s", archiveName)
 	}
 
 	binary, err := extractBinary(archive)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// The staged file is the one renamed into place, so a noexec system
 	// temporary directory cannot break the preflight.
 	tmp, err := os.CreateTemp(filepath.Dir(o.Target), ".peers-update-*")
 	if err != nil {
-		return fmt.Errorf("cannot create a temporary file next to %s: %w", o.Target, err)
+		return nil, fmt.Errorf("cannot create a temporary file next to %s: %w", o.Target, err)
 	}
 	tmpName := tmp.Name()
-	installed := false
+	keep := false
 	defer func() {
 		_ = tmp.Close()
-		if !installed {
+		if !keep {
 			_ = os.Remove(tmpName)
 		}
 	}()
 	if _, err := tmp.Write(binary); err != nil {
-		return fmt.Errorf("cannot write the downloaded binary: %w", err)
+		return nil, fmt.Errorf("cannot write the downloaded binary: %w", err)
 	}
 	if err := tmp.Chmod(0o700); err != nil {
-		return fmt.Errorf("making the downloaded binary executable: %w", err)
+		return nil, fmt.Errorf("making the downloaded binary executable: %w", err)
 	}
 	// The writer has to be closed before the file can be executed: an open
 	// write descriptor makes execve fail with ETXTBSY.
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("cannot close %s: %w", tmpName, err)
+		return nil, fmt.Errorf("cannot close %s: %w", tmpName, err)
 	}
 	if err := checkVersion(ctx, tmpName, version); err != nil {
-		return err
+		return nil, err
 	}
 
 	staged, err := os.Open(tmpName)
 	if err != nil {
-		return fmt.Errorf("reopening %s: %w", tmpName, err)
+		return nil, fmt.Errorf("reopening %s: %w", tmpName, err)
 	}
 	defer func() { _ = staged.Close() }()
 	if err := chownFile(staged, info); err != nil {
-		return fmt.Errorf("setting the owner of %s: %w", tmpName, err)
+		return nil, fmt.Errorf("setting the owner of %s: %w", tmpName, err)
 	}
 	if err := staged.Chmod(info.Mode().Perm()); err != nil {
-		return fmt.Errorf("setting the mode of %s: %w", tmpName, err)
+		return nil, fmt.Errorf("setting the mode of %s: %w", tmpName, err)
 	}
 	if err := staged.Sync(); err != nil {
-		return fmt.Errorf("syncing %s: %w", tmpName, err)
+		return nil, fmt.Errorf("syncing %s: %w", tmpName, err)
 	}
 	if err := staged.Close(); err != nil {
-		return fmt.Errorf("cannot close %s: %w", tmpName, err)
+		return nil, fmt.Errorf("cannot close %s: %w", tmpName, err)
 	}
-	if err := os.Rename(tmpName, o.Target); err != nil {
-		return fmt.Errorf("replacing %s: %w", o.Target, err)
+	keep = true
+	return &Staged{target: o.Target, path: tmpName}, nil
+}
+
+// Commit renames the staged file over the target and syncs the directory. A
+// failed rename leaves the target untouched.
+func (s *Staged) Commit() error {
+	if s.path == "" {
+		return errors.New("the staged binary is no longer there")
 	}
-	installed = true
-	if err := syncDirAfterReplace(filepath.Dir(o.Target)); err != nil {
+	if err := os.Rename(s.path, s.target); err != nil {
+		return fmt.Errorf("replacing %s: %w", s.target, err)
+	}
+	s.path = ""
+	return syncDirAfterReplace(filepath.Dir(s.target))
+}
+
+// Discard removes the staged file, if it is still there. It is safe after
+// Commit and when called more than once.
+func (s *Staged) Discard() {
+	if s.path == "" {
+		return
+	}
+	_ = os.Remove(s.path)
+	s.path = ""
+}
+
+// Apply downloads the release archive for the target platform, verifies it
+// against checksums.txt, checks that the new binary reports the expected
+// version, and atomically replaces Target. It is Stage followed by Commit, and
+// a failure before the rename leaves Target untouched.
+func Apply(ctx context.Context, o ApplyOptions) error {
+	staged, err := Stage(ctx, StageOptions(o))
+	if err != nil {
 		return err
 	}
-	return nil
+	defer staged.Discard()
+	return staged.Commit()
 }
 
 type releaseAsset struct {

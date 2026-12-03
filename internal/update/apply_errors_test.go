@@ -30,31 +30,31 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 func noNetworkClient(t *testing.T) *http.Client {
 	t.Helper()
 	return &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Error("Apply contacted the release API although the guard under test should stop earlier")
+		t.Error("Stage contacted the release API although the guard under test should stop earlier")
 		return nil, errors.New("network access in a test")
 	})}
 }
 
-// TestApplyRejectsMissingTarget checks that an empty target path is refused
+// TestStageRejectsMissingTarget checks that an empty target path is refused
 // before the release API is contacted.
-func TestApplyRejectsMissingTarget(t *testing.T) {
-	err := Apply(context.Background(), ApplyOptions{
+func TestStageRejectsMissingTarget(t *testing.T) {
+	_, err := Stage(context.Background(), StageOptions{
 		Version: "0.2.0",
 		Client:  noNetworkClient(t),
 		GOOS:    "linux",
 		GOARCH:  "amd64",
 	})
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	if want := "no target binary given"; err.Error() != want {
-		t.Errorf("Apply() error = %q, want %q", err, want)
+		t.Errorf("Stage() error = %q, want %q", err, want)
 	}
 }
 
-// TestApplyRequiresTheTargetPlatform checks that either missing platform field
+// TestStageRequiresTheTargetPlatform checks that either missing platform field
 // is refused.
-func TestApplyRequiresTheTargetPlatform(t *testing.T) {
+func TestStageRequiresTheTargetPlatform(t *testing.T) {
 	target, _ := newTarget(t, []byte("original binary"), 0o750)
 	tests := []struct {
 		name   string
@@ -66,7 +66,7 @@ func TestApplyRequiresTheTargetPlatform(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := Apply(context.Background(), ApplyOptions{
+			_, err := Stage(context.Background(), StageOptions{
 				Target:  target,
 				Version: "0.2.0",
 				Client:  noNetworkClient(t),
@@ -74,21 +74,21 @@ func TestApplyRequiresTheTargetPlatform(t *testing.T) {
 				GOARCH:  tc.goarch,
 			})
 			if err == nil {
-				t.Fatal("Apply() = nil, want an error")
+				t.Fatal("Stage() = nil, want an error")
 			}
 			if !strings.Contains(err.Error(), "GOOS and GOARCH are required") {
-				t.Errorf("Apply() error = %v, want it to name the missing platform", err)
+				t.Errorf("Stage() error = %v, want it to name the missing platform", err)
 			}
 		})
 	}
 }
 
-// TestApplyReportsAnUnreadableTarget checks that a target path whose status
+// TestStageReportsAnUnreadableTarget checks that a target path whose status
 // cannot be read is reported instead of treated as a replacement.
-func TestApplyReportsAnUnreadableTarget(t *testing.T) {
+func TestStageReportsAnUnreadableTarget(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "absent")
 
-	err := Apply(context.Background(), ApplyOptions{
+	_, err := Stage(context.Background(), StageOptions{
 		Target:  target,
 		Version: "0.2.0",
 		Client:  noNetworkClient(t),
@@ -96,21 +96,21 @@ func TestApplyReportsAnUnreadableTarget(t *testing.T) {
 		GOARCH:  "amd64",
 	})
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	for _, want := range []string{"cannot inspect", target} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Apply() error = %v, want it to contain %q", err, want)
+			t.Errorf("Stage() error = %v, want it to contain %q", err, want)
 		}
 	}
 }
 
-// TestApplyRejectsANonRegularTarget checks that a directory is refused as the
+// TestStageRejectsANonRegularTarget checks that a directory is refused as the
 // replacement target.
-func TestApplyRejectsANonRegularTarget(t *testing.T) {
+func TestStageRejectsANonRegularTarget(t *testing.T) {
 	dir := t.TempDir()
 
-	err := Apply(context.Background(), ApplyOptions{
+	_, err := Stage(context.Background(), StageOptions{
 		Target:  dir,
 		Version: "0.2.0",
 		Client:  noNetworkClient(t),
@@ -118,18 +118,18 @@ func TestApplyRejectsANonRegularTarget(t *testing.T) {
 		GOARCH:  "amd64",
 	})
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	for _, want := range []string{"not a regular file", dir} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Apply() error = %v, want it to contain %q", err, want)
+			t.Errorf("Stage() error = %v, want it to contain %q", err, want)
 		}
 	}
 }
 
-// TestApplyReportsAReleaseRequestFailure checks that a failing release endpoint
+// TestStageReportsAReleaseRequestFailure checks that a failing release endpoint
 // is reported with its status before any asset is fetched.
-func TestApplyReportsAReleaseRequestFailure(t *testing.T) {
+func TestStageReportsAReleaseRequestFailure(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -139,21 +139,21 @@ func TestApplyReportsAReleaseRequestFailure(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	for _, want := range []string{"requesting", "404 Not Found"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Apply() error = %v, want it to contain %q", err, want)
+			t.Errorf("Stage() error = %v, want it to contain %q", err, want)
 		}
 	}
 	assertUnchanged(t, target, original, before)
 }
 
-// TestApplyRejectsAReleaseWithoutTheArchive checks the error for a release that
+// TestStageRejectsAReleaseWithoutTheArchive checks the error for a release that
 // does not list the platform archive.
-func TestApplyRejectsAReleaseWithoutTheArchive(t *testing.T) {
+func TestStageRejectsAReleaseWithoutTheArchive(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -164,19 +164,19 @@ func TestApplyRejectsAReleaseWithoutTheArchive(t *testing.T) {
 		}
 	})
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	if want := testArchiveName(version); !strings.Contains(err.Error(), want) {
-		t.Errorf("Apply() error = %v, want it to name the missing archive %q", err, want)
+		t.Errorf("Stage() error = %v, want it to name the missing archive %q", err, want)
 	}
 	assertUnchanged(t, target, original, before)
 }
 
-// TestApplyRejectsAReleaseWithoutTheChecksums checks the error for a release
+// TestStageRejectsAReleaseWithoutTheChecksums checks the error for a release
 // that does not list checksums.txt.
-func TestApplyRejectsAReleaseWithoutTheChecksums(t *testing.T) {
+func TestStageRejectsAReleaseWithoutTheChecksums(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -187,19 +187,19 @@ func TestApplyRejectsAReleaseWithoutTheChecksums(t *testing.T) {
 		}
 	})
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	if !strings.Contains(err.Error(), checksumsAsset) {
-		t.Errorf("Apply() error = %v, want it to name %q", err, checksumsAsset)
+		t.Errorf("Stage() error = %v, want it to name %q", err, checksumsAsset)
 	}
 	assertUnchanged(t, target, original, before)
 }
 
-// TestApplyRejectsAnHTTPChecksumsURL checks that an https archive does not
+// TestStageRejectsAnHTTPChecksumsURL checks that an https archive does not
 // excuse a plain HTTP checksums URL.
-func TestApplyRejectsAnHTTPChecksumsURL(t *testing.T) {
+func TestStageRejectsAnHTTPChecksumsURL(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -211,21 +211,21 @@ func TestApplyRejectsAnHTTPChecksumsURL(t *testing.T) {
 		}
 	})
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	for _, want := range []string{"downloads must use https", "/download/checksums"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Apply() error = %v, want it to contain %q", err, want)
+			t.Errorf("Stage() error = %v, want it to contain %q", err, want)
 		}
 	}
 	assertUnchanged(t, target, original, before)
 }
 
-// TestApplyRejectsABinaryThatFailsTheVersionRun checks that a staged binary
+// TestStageRejectsABinaryThatFailsTheVersionRun checks that a staged binary
 // which cannot run its --version check is reported with its stderr.
-func TestApplyRejectsABinaryThatFailsTheVersionRun(t *testing.T) {
+func TestStageRejectsABinaryThatFailsTheVersionRun(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -234,13 +234,13 @@ func TestApplyRejectsABinaryThatFailsTheVersionRun(t *testing.T) {
 	archive := tarGz(t, tarEntry{name: binaryName, body: script, mode: 0o755})
 	srv := newApplyServer(t, version, writeBytes(archive), checksumsFor(archive, testArchiveName(version)))
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error")
+		t.Fatal("Stage() = nil, want an error")
 	}
 	for _, want := range []string{"cannot run the downloaded binary", "cannot start"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Apply() error = %v, want it to contain %q", err, want)
+			t.Errorf("Stage() error = %v, want it to contain %q", err, want)
 		}
 	}
 	assertUnchanged(t, target, original, before)

@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// TestApplyRejectsHTTPAssetURL checks that a release build refuses an asset URL
+// TestStageRejectsHTTPAssetURL checks that a release build refuses an asset URL
 // on plain HTTP and leaves the target unchanged.
-func TestApplyRejectsHTTPAssetURL(t *testing.T) {
+func TestStageRejectsHTTPAssetURL(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -37,19 +37,19 @@ func TestApplyRejectsHTTPAssetURL(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	err := Apply(context.Background(), testApplyOptions(srv, target, version))
+	_, err := Stage(context.Background(), testStageOptions(srv, target, version))
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error for an http asset URL")
+		t.Fatal("Stage() = nil, want an error for an http asset URL")
 	}
 	if !strings.Contains(err.Error(), "https") {
-		t.Errorf("Apply() error = %v, want it to mention https", err)
+		t.Errorf("Stage() error = %v, want it to mention https", err)
 	}
 	assertUnchanged(t, target, original, before)
 }
 
-// TestApplyRejectsRedirectToHTTP checks that a release build refuses a redirect
+// TestStageRejectsRedirectToHTTP checks that a release build refuses a redirect
 // from https to plain HTTP and leaves the target unchanged.
-func TestApplyRejectsRedirectToHTTP(t *testing.T) {
+func TestStageRejectsRedirectToHTTP(t *testing.T) {
 	const version = "0.2.0"
 	original := []byte("original binary")
 	target, before := newTarget(t, original, 0o750)
@@ -79,7 +79,7 @@ func TestApplyRejectsRedirectToHTTP(t *testing.T) {
 	tlsSrv = httptest.NewTLSServer(mux)
 	t.Cleanup(tlsSrv.Close)
 
-	opts := ApplyOptions{
+	opts := StageOptions{
 		Target:  target,
 		Version: version,
 		API:     tlsSrv.URL,
@@ -87,12 +87,12 @@ func TestApplyRejectsRedirectToHTTP(t *testing.T) {
 		GOOS:    "linux",
 		GOARCH:  "amd64",
 	}
-	err := Apply(context.Background(), opts)
+	_, err := Stage(context.Background(), opts)
 	if err == nil {
-		t.Fatal("Apply() = nil, want an error for a redirect to http")
+		t.Fatal("Stage() = nil, want an error for a redirect to http")
 	}
 	if !strings.Contains(err.Error(), "https") {
-		t.Errorf("Apply() error = %v, want it to mention https", err)
+		t.Errorf("Stage() error = %v, want it to mention https", err)
 	}
 	assertUnchanged(t, target, original, before)
 }
