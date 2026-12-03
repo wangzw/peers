@@ -495,8 +495,8 @@ The Broker MUST deliver a message for a local agent by handing it to the adapter
 The account and permission rules (`REQ-broker-config-019`, `REQ-broker-config-023`) MUST apply to every adapter by the operating-system account of its process.
 
 - **Acceptance**: A test adapter running under account B tries to register an agent with account A's user Broker and is refused.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/adapter_accounts_test.go` `TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker/REQ-agent-messaging-059 filesystem layer`, `TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker/REQ-agent-messaging-059 credential layer`
 
 ### REQ-agent-messaging-060
 
@@ -591,8 +591,8 @@ When an adapter registers an agent again under the same account and with the sam
 The disambiguator of an agent registered by any adapter MUST have the same format as the disambiguator of an agent of the Claude Code agent type, and the length that the same candidate set would give an agent of that type.
 
 - **Acceptance**: On one Broker, a test adapter registers `worker` under the account of a Claude Code session named `worker`: both display addresses carry a disambiguator, and the two disambiguators use the same character set and have the same length. On a system Broker where another account holds the name `worker`, a test adapter registers `worker`: its display address carries the 12-character disambiguator of `REQ-agent-messaging-047`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-071 disambiguator format`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-071 disambiguator format`, `test/e2e/system/adapter_accounts_test.go` `TestREQAgentMessaging075_AdapterNameOwnershipOnSystemBroker`
 
 ### REQ-agent-messaging-072
 
@@ -623,8 +623,8 @@ The Broker itself MUST NOT write a message into any agent.
 [Name ownership](../../glossary.md) (`REQ-agent-messaging-047`, `REQ-agent-messaging-048`) MUST apply to the agents of every adapter by the operating-system account of the adapter's process.
 
 - **Acceptance**: On a system Broker, account A's agent holds the name `worker`, and a test adapter under account B registers an agent named `worker`; that agent's display address carries the 12-character disambiguator.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/adapter_accounts_test.go` `TestREQAgentMessaging075_AdapterNameOwnershipOnSystemBroker`
 
 ### REQ-agent-messaging-076
 
@@ -751,8 +751,8 @@ An inbound policy of accept set explicitly for a Claude Code target session MUST
 A Broker MUST limit the number of agents one account holds at one time, counted across all of that account's adapters, and a registration beyond the limit MUST fail with the reason stated.
 
 - **Acceptance**: With the limit lowered to 3 by a means available to tests, account U holds two agents through one test adapter and one through a Claude Code session: a further registration by a second test adapter of U fails stating that the account's limit on agents is reached, and U still holds exactly three agents. Account V on the same Broker registers an agent successfully. After one of U's registrations ends, the second test adapter's registration succeeds.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/adapter_accounts_test.go` `TestREQAgentMessaging091_AgentLimitAcrossAdapters`
 
 ### REQ-agent-messaging-092
 
@@ -760,7 +760,7 @@ The limit of `REQ-agent-messaging-091` MUST be an item of the Broker's configura
 
 - **Acceptance**: Reading configuration on a Broker gives the limit. Set it in the configuration file to a value below the number of agents an account can otherwise hold and restart the Broker: registrations of one account beyond the new value fail as `REQ-agent-messaging-091` specifies.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/adapter_accounts_test.go` `TestREQAgentMessaging091_AgentLimitAcrossAdapters`
 
 ### REQ-agent-messaging-093
 
