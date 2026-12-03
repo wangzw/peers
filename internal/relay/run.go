@@ -75,11 +75,13 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.onListen != nil {
 		opts.onListen(srv.addr())
 	}
+	uw := startUsersWatch(ctx, srv, opts.Paths, log)
 	w := startConfigWatch(ctx, srv, opts.Paths, log, level)
 	srv.launch()
 	<-ctx.Done()
 	srv.wait()
 	w.stop()
+	uw.stop()
 	return nil
 }
 
