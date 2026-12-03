@@ -264,6 +264,8 @@ message ListBrokersResponse {
   repeated BrokerInfo brokers = 1;
   // local is this Broker's own state; the answering Broker always sets it.
   LocalBrokerState local = 2;
+  // relays lists every configured relay in configuration order.
+  repeated RelayInfo relays = 3;
 }
 
 // LocalBrokerState is what list_brokers and broker list show about the
@@ -287,6 +289,37 @@ message BrokerInfo {
   PeerRole role = 6;
   string status_detail = 7;
   LinkState link_state = 8;
+  // link_path is set only for an established link.
+  LinkPath link_path = 9;
+  // relay_address is the relay's host:port, set only when link_path is
+  // LINK_PATH_RELAYED.
+  string relay_address = 10;
+}
+
+// RelayInfo is one configured relay's state, as the relay client reports it.
+message RelayInfo {
+  // name is the configured entry's name.
+  string name = 1;
+  // address is the relay's host:port.
+  string address = 2;
+  RelayState state = 3;
+  // detail is the reason for the latest failure, for people; empty when none.
+  string detail = 4;
+}
+
+enum RelayState {
+  RELAY_STATE_UNSPECIFIED = 0;
+  RELAY_STATE_REGISTERED = 1;
+  RELAY_STATE_REGISTERING = 2;
+  RELAY_STATE_REGISTRATION_FAILED = 3;
+  RELAY_STATE_REGISTRATION_OFF = 4;
+}
+
+// LinkPath says whether an established peer link is direct or relayed.
+enum LinkPath {
+  LINK_PATH_UNSPECIFIED = 0;
+  LINK_PATH_DIRECT = 1;
+  LINK_PATH_RELAYED = 2;
 }
 
 enum BrokerStatus {
@@ -410,6 +443,8 @@ message StatusResponse {
   // advertised_addresses is this Broker's advertised address list in order,
   // direct and relay items.
   repeated AdvertisedAddress advertised_addresses = 9;
+  // relays lists every configured relay in configuration order.
+  repeated RelayInfo relays = 10;
 }
 
 // DegradedState describes why a Broker started with --allow-degraded is not

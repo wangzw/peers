@@ -24,3 +24,43 @@ func TestDegradedLevelNames(t *testing.T) {
 		}
 	}
 }
+
+// TestRelayStateNames checks the name of each relay state, including unset and
+// unknown values.
+func TestRelayStateNames(t *testing.T) {
+	cases := []struct {
+		state RelayState
+		name  string
+	}{
+		{RelayState_RELAY_STATE_REGISTERED, "registered"},
+		{RelayState_RELAY_STATE_REGISTERING, "registering"},
+		{RelayState_RELAY_STATE_REGISTRATION_FAILED, "registration failed"},
+		{RelayState_RELAY_STATE_REGISTRATION_OFF, "registration off"},
+		{RelayState_RELAY_STATE_UNSPECIFIED, "unspecified"},
+		{RelayState(99), "unspecified"},
+	}
+	for _, tc := range cases {
+		if got := RelayStateName(tc.state); got != tc.name {
+			t.Errorf("RelayStateName(%v) = %q, want %q", tc.state, got, tc.name)
+		}
+	}
+}
+
+// TestLinkPathNames checks the name of each link path, including unset and
+// unknown values.
+func TestLinkPathNames(t *testing.T) {
+	cases := []struct {
+		path LinkPath
+		name string
+	}{
+		{LinkPath_LINK_PATH_DIRECT, "direct"},
+		{LinkPath_LINK_PATH_RELAYED, "relayed"},
+		{LinkPath_LINK_PATH_UNSPECIFIED, ""},
+		{LinkPath(99), ""},
+	}
+	for _, tc := range cases {
+		if got := LinkPathName(tc.path); got != tc.name {
+			t.Errorf("LinkPathName(%v) = %q, want %q", tc.path, got, tc.name)
+		}
+	}
+}
