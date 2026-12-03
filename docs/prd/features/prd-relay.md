@@ -377,8 +377,8 @@ A relay that ends a relay registration because a registration under the same ide
 Relayed connections that a relay joined under a relay registration MUST stay open when that registration is superseded.
 
 - **Acceptance**: Brokers A and B are linked through R under A's registration. A second registration under A's identity takes effect at R: the relayed link between A and B stays connected and carries a message.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_superseded_test.go` `TestRelaySupersededKeepsLinks`
 
 ### REQ-relay-050
 
