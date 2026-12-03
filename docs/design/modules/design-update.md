@@ -177,7 +177,7 @@ At the start the procedure records, for each kind at the level, whether its defi
 | Old definitions | Bytes and mode of every installed definition of the level, in memory (`service.SaveDefinitions`) | The command exits |
 | Restart set | The services whose restart the procedure issued | The command exits |
 
-The hard link costs no copy and survives the rename, so the old binary stays on disk under the link's name. A link left by a killed process is reported by the next `peers update` of the level, which names it and leaves it in place.
+The hard link costs no copy and survives the rename, so the old binary stays on disk under the link's name. A link left by a killed process is reported by the next `peers update` of the level, which names it and leaves it in place. The report gives the line `peers update: <path> is left from an earlier peers update that did not finish; it was left in place`.
 
 ### State at a Glance
 
@@ -226,7 +226,7 @@ Had the relay service been running and failed to start at step 7, the rollback w
 | 6 | Question, unless `--yes` | Exit 0 when refused |
 | 7 | Save the backup link and the definitions; fetch the release by its tag, so that the confirmed version is the one installed; download the archive and `checksums.txt`, verify, extract and test-run the new binary in the target's directory | Exit 1, nothing changed (`REQ-update-005`, `REQ-update-039`) |
 | 8 | Rename the staged binary over the target and sync the directory | From here every failure rolls back |
-| 9 | Run `<target> internal post-update`, at most 30 seconds; exit status 2 means no step | Rollback |
+| 9 | Run `<target> internal post-update`, at most 30 seconds; exit status 2 means no step unless its standard error carries a Go runtime panic, which is a failure | Rollback |
 | 10 | Linux: `service.DefinitionsLoaded` | Rollback |
 | 11 | Restart each service that was running at step 2, the Broker service before the relay service, without waiting for readiness between them (Linux `systemctl restart`, macOS `bootout`, unload wait, `enable`, `bootstrap`). A stopped service is not started (`REQ-update-030`) | Rollback |
 | 12 | Wait: one 60-second deadline from the return of the last restart. Poll every 250 milliseconds. The Broker service reports when its level's local socket answers from the main process id and `Status.current_version` is the new version, which a Broker in diagnostics only also answers. The relay service reports when its status record's `pid` is the main process id, that process is alive and `version` is the new version. A report of another version, an exit of the service, or the deadline fails the update | Rollback |
@@ -249,7 +249,7 @@ When all four succeed, the command prints `Rolled back to peers <old>: the binar
 
 ### Signals
 
-Before step 8, `SIGINT`, `SIGTERM` and `SIGHUP` stop the command, the staged file is removed and nothing has changed. From step 8 on, the first of them moves the command to the rollback; signals during the rollback are ignored, so a closed terminal or a dropped SSH session still leaves the level on one version. `SIGKILL` can leave a half-done update; the backup link remains beside the target.
+Before step 8, `SIGINT`, `SIGTERM` and `SIGHUP` stop the command, the staged file is removed and nothing has changed. From step 8 on, the first of them moves the command to the rollback; signals during the rollback are ignored, so a closed terminal or a dropped SSH session still leaves the level on one version. From step 8 on, every process the command starts runs in a process group of its own and `SIGPIPE` is ignored, so an interrupt or a hangup from the terminal and a closed output pipe reach only the command, which then rolls back. `SIGKILL` can leave a half-done update; the backup link remains beside the target.
 
 ### The Version Check
 
@@ -280,12 +280,12 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 |---|---|---|
 | Package `internal/update`, independent of `broker` | Implemented | `internal/update` |
 | Release lookup and version comparison | Implemented | `internal/update/api.go` `Latest`, `internal/update/version.go` `Newer`, `IsReleaseVersion` |
-| Download, verification, staging and replacement | Implemented | `internal/update/apply.go` `Apply` |
+| Download, verification, staging and replacement | Implemented | `internal/update/apply.go` `Stage`, `Commit` |
 | Periodic version check | Partially implemented | `internal/update/checker.go` `Checker`, `NewChecker`, `internal/broker/updatecheck.go` `startUpdateChecks` |
 | Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/updatehint.go` `hintText` |
 | Question and `--yes` | Implemented | `cmd/peers/update_cmd.go` `updateCmd` |
 | Write permission check before any download | Implemented | `cmd/peers/update_cmd.go` `checkTargetDirWritable` |
 | Root required for the system level | Partially implemented | `cmd/peers/update_cmd.go` `refuseNonRootSystemInstallation` |
-| Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Not implemented | — |
-| Rollback of binary and definitions after any later failure | Partially implemented | `internal/update/postupdate.go` `rollBackInstall` |
-| Rollback failure report, signals, update lock | Not implemented | — |
+| Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Partially implemented | `internal/update/run.go` `Run` |
+| Rollback of binary and definitions after any later failure | Partially implemented | `internal/update/run.go` `Run` |
+| Rollback failure report, signals, update lock | Implemented | `internal/update/run.go` `Run` |

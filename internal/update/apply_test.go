@@ -64,40 +64,6 @@ func TestStageCommitReplacesBinary(t *testing.T) {
 	}
 }
 
-// TestApplyReplacesBinary checks that Apply stages and commits the release in
-// one call.
-func TestApplyReplacesBinary(t *testing.T) {
-	const version = "0.2.0"
-	original := []byte("original binary")
-	target, before := newTarget(t, original, 0o750)
-
-	archive := releaseArchive(t, version)
-	srv := newApplyServer(t, version, writeBytes(archive), checksumsFor(archive, testArchiveName(version)))
-
-	if err := Apply(context.Background(), testApplyOptions(srv, target, version)); err != nil {
-		t.Fatalf("Apply() error = %v", err)
-	}
-
-	got, err := os.ReadFile(target)
-	if err != nil {
-		t.Fatalf("reading the replaced binary: %v", err)
-	}
-	if !bytes.Equal(got, versionScript(version)) {
-		t.Errorf("target content = %q, want the staged binary", got)
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	if info.Mode().Perm() != before.Mode().Perm() {
-		t.Errorf("target mode = %v, want the original %v", info.Mode().Perm(), before.Mode().Perm())
-	}
-	assertSameOwner(t, target, before)
-	if names := stagedFiles(t, filepath.Dir(target)); len(names) != 0 {
-		t.Errorf("staged files left after Apply() = %v, want none", names)
-	}
-}
-
 // TestStageThenDiscardLeavesTargetUnchanged checks that discarding a staged
 // release leaves the target as it was and removes the staged file.
 func TestStageThenDiscardLeavesTargetUnchanged(t *testing.T) {
@@ -577,10 +543,6 @@ func testStageOptions(srv *httptest.Server, target, version string) StageOptions
 		GOOS:    "linux",
 		GOARCH:  "amd64",
 	}
-}
-
-func testApplyOptions(srv *httptest.Server, target, version string) ApplyOptions {
-	return ApplyOptions(testStageOptions(srv, target, version))
 }
 
 func newTarget(t *testing.T, content []byte, mode os.FileMode) (string, os.FileInfo) {

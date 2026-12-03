@@ -33,15 +33,6 @@ const (
 	precheckTimeout = 30 * time.Second
 )
 
-// ApplyOptions describes one release installation.
-type ApplyOptions struct {
-	Target       string       // the binary to replace, with symlinks already resolved
-	Version      string       // the version to install, without the v prefix
-	API          string       // the GitHub API base URL; empty means APIBase()
-	Client       *http.Client // the HTTP client; nil means http.DefaultClient
-	GOOS, GOARCH string       // target platform; both required, and Apply fails when either is empty
-}
-
 // StageOptions describes one release installation.
 type StageOptions struct {
 	Target       string       // the binary to replace, with symlinks already resolved
@@ -213,19 +204,6 @@ func (s *Staged) Discard() {
 	}
 	_ = os.Remove(s.path)
 	s.path = ""
-}
-
-// Apply downloads the release archive for the target platform, verifies it
-// against checksums.txt, checks that the new binary reports the expected
-// version, and atomically replaces Target. It is Stage followed by Commit, and
-// a failure before the rename leaves Target untouched.
-func Apply(ctx context.Context, o ApplyOptions) error {
-	staged, err := Stage(ctx, StageOptions(o))
-	if err != nil {
-		return err
-	}
-	defer staged.Discard()
-	return staged.Commit()
 }
 
 type releaseAsset struct {
