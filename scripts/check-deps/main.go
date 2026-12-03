@@ -36,7 +36,7 @@ var allowed = map[string][]string{
 	"cmd":         {"broker", "mcpserver", "localclient", "service", "update"},
 	"mcpserver":   {"localpb", "localclient", "adapter"},
 	"adapter":     {"localclient", "localpb", "envelope"},
-	"broker":      {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "service", "update", "runlog"},
+	"broker":      {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "update", "runlog"},
 	"deliverpb":   {"localpb"},
 	"topic":       {"link", "envelope"},
 	"directory":   {"link", "pairing", "config"},

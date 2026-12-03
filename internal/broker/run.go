@@ -167,11 +167,10 @@ func Run(ctx context.Context, opts RunOptions) error {
 	deps.LocalProtocolVersion = opts.LocalProtocolVersion
 	deps.Version = opts.Version
 	deps.System = system
-	// RequestShutdown cancels runCtx so an ApplyUpdate success takes the same
-	// shutdown path as a signal and Run returns nil.
+	// Cancelling runCtx (a signal, or this run ending) makes the serve loops
+	// below shut down and Run return nil.
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
-	deps.RequestShutdown = stopRun
 	baseDeps := deps
 	cfg := deps.Config
 

@@ -92,8 +92,10 @@ func TestCheckEdge(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "broker may import service",
-			from: project("internal/broker"), to: project("internal/service"),
+			name:    "broker may not import service",
+			from:    project("internal/broker"),
+			to:      project("internal/service"),
+			wantErr: true,
 		},
 		{
 			name: "broker may import update",

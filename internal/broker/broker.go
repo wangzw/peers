@@ -8,7 +8,6 @@ import (
 	"os"
 	"reflect"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -66,8 +65,6 @@ type Broker struct {
 
 	// updateChecker runs the periodic version check and keeps its result.
 	updateChecker *update.Checker
-	// updateBusy is set for an upgrade and stays set after a successful install.
-	updateBusy atomic.Bool
 }
 
 // New assembles the Broker. Deps.Topics and Deps.Config are required; the
