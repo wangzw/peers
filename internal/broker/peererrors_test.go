@@ -326,9 +326,9 @@ func TestConnectErrorPairingReasonWinsWithoutRelayError(t *testing.T) {
 	}
 }
 
-// TestPairingKeyErrorNotListening checks that a Broker that does not listen
-// returns invalid_argument naming the empty broker.listen, and a store failure
-// returns internal.
+// TestPairingKeyErrorNotListening checks that a Broker that neither listens
+// nor holds a relay registration returns invalid_argument with the refusal
+// text naming both, and a store failure returns internal.
 func TestPairingKeyErrorNotListening(t *testing.T) {
 	got := pairingKeyError(pairing.ErrNotListening)
 	if got == nil {
@@ -337,10 +337,9 @@ func TestPairingKeyErrorNotListening(t *testing.T) {
 	if got.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
 		t.Errorf("Code = %v, want invalid_argument", got.Code)
 	}
-	for _, want := range []string{"is not listening", "broker.listen is empty"} {
-		if !strings.Contains(got.Message, want) {
-			t.Errorf("Message = %q, want it to contain %q", got.Message, want)
-		}
+	want := "this Broker neither listens (broker.listen is empty) nor holds a relay registration, so the other Broker cannot reach it"
+	if got.Message != want {
+		t.Errorf("Message = %q, want %q", got.Message, want)
 	}
 	for _, unwanted := range []string{"connect_broker", "local_alias"} {
 		if strings.Contains(got.Message, unwanted) {

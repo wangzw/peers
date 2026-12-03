@@ -105,7 +105,7 @@ func relayReasonName(r localpb.RelayFailureReason) string {
 func pairingKeyError(err error) *Error {
 	if errors.Is(err, pairing.ErrNotListening) {
 		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-			"this Broker is not listening (broker.listen is empty), so the other Broker cannot dial it")
+			"this Broker neither listens (broker.listen is empty) nor holds a relay registration, so the other Broker cannot reach it")
 	}
 	return Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "creating a pairing key failed: %v", err)
 }

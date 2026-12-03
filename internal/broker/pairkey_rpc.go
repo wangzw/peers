@@ -11,9 +11,10 @@ import (
 // CreatePairingKey generates a one-time pairing key and returns it with the
 // addresses to show and its expiry. It never reports the key in an audit record
 // or a log line. The optional agent_id only fills the audit actor, and a bad
-// one is refused before any key is created. A Broker that does not listen
-// returns invalid_argument; a local-only degraded Broker returns
-// broker_degraded, and a Broker without pairing returns internal.
+// one is refused before any key is created. A Broker that neither listens nor
+// holds a relay registration returns invalid_argument; a local-only degraded
+// Broker returns broker_degraded, and a Broker without pairing returns
+// internal.
 func (b *Broker) CreatePairingKey(ctx context.Context, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 	if degraded := b.degradedState(); degraded != nil &&
 		degraded.Level == localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY {

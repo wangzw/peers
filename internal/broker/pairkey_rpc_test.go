@@ -80,16 +80,18 @@ func TestCreatePairingKeyEmptyShownStillSucceeds(t *testing.T) {
 	}
 }
 
-// TestCreatePairingKeyNotListening checks that a Broker that does not listen
-// returns invalid_argument and writes no audit.
+// TestCreatePairingKeyNotListening checks that a Broker that neither listens
+// nor holds a relay registration returns invalid_argument and writes no audit.
 func TestCreatePairingKeyNotListening(t *testing.T) {
 	p := newKeyPairing("", time.Time{}, nil, pairing.ErrNotListening)
 	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
 
 	_, err := callCreatePairingKey(t, tb, &localpb.CreatePairingKeyRequest{})
 	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
-	if !strings.Contains(detail.GetMessage(), "is not listening") {
-		t.Fatalf("message = %q, want it to say the Broker does not listen", detail.GetMessage())
+	for _, want := range []string{"neither listens", "relay registration"} {
+		if !strings.Contains(detail.GetMessage(), want) {
+			t.Fatalf("message = %q, want it to contain %q", detail.GetMessage(), want)
+		}
 	}
 	if strings.Contains(detail.GetMessage(), "connect_broker") {
 		t.Fatalf("message = %q, want no MCP tool name", detail.GetMessage())
