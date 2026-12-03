@@ -427,17 +427,16 @@ func TestReceiveTruncatedNameFromOtherAliasLength(t *testing.T) {
 
 	deliver := func(t *testing.T, senderAlias, receiverAlias string) {
 		t.Helper()
-		target := testAgent(longName, "/tmp/peers-alias-length.sock")
+		hand := newScriptedHandoff()
+		target := handTestAgent(longName, "alias-length", 0, hand)
 		target.Ref = target.ID[:12]
-		inbox := newRecordingInbox()
-		target.Inbox = inbox
 
 		f := newReceiveFixture(t, defaultReceiveSettings(), target)
+		f.setHand(target.ID, hand)
 		f.peers.effective[f.peer] = receiverAlias
 		sender := remoteMember{Name: "sender", Ref: "1a2b3c"}
 		f.member(sender, "t1")
 		f.share(target.ID, "t1")
-		f.keepReread(target.ID)
 		f.d.register()
 		f.net.setUp(f.peer, f.self, true)
 
@@ -458,7 +457,7 @@ func TestReceiveTruncatedNameFromOtherAliasLength(t *testing.T) {
 			t.Fatal("Request sent = false, want true")
 		}
 		wantDelivered(t, reply)
-		if got := inbox.Count(); got != 1 {
+		if got := hand.Count(); got != 1 {
 			t.Fatalf("the target received %d messages, want 1", got)
 		}
 	}

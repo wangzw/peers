@@ -321,19 +321,17 @@ func TestRemoteSenderRosterCountsOnlyPlainMembers(t *testing.T) {
 // check: a peer's by-name delivery to a name owned by a departed account is
 // refused with not_found and recorded, and never reaches the other account.
 func TestReceiveBareNameOwnedByAnotherAccount(t *testing.T) {
-	other := testAgent("worker", "/tmp/peers-ownerresolve-1002.sock")
-	other.UID = 1002
+	hand := newScriptedHandoff()
+	other := handTestAgent("worker", "ownerresolve-1002", 1002, hand)
 	other.NameOwned = true
 	other.NameOwnerUID = 1001
 	other.Ref = other.ID[:12]
-	inbox := newRecordingInbox()
-	other.Inbox = inbox
 
 	f := newReceiveFixture(t, defaultReceiveSettings(), other)
+	f.setHand(other.ID, hand)
 	sender := remoteMember{Name: "sender", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(other.ID, "t1")
-	f.keepReread(other.ID)
 
 	f.d.register()
 	f.net.setUp(f.peer, f.self, true)
@@ -347,7 +345,7 @@ func TestReceiveBareNameOwnedByAnotherAccount(t *testing.T) {
 	}
 	wantReceiveError(t, reply, localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 		`Not sent: no agent named "worker" on this Broker: the name belongs to another account`)
-	if got := inbox.Count(); got != 0 {
+	if got := hand.Count(); got != 0 {
 		t.Fatalf("the other account received %d messages, want 0", got)
 	}
 

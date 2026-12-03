@@ -7,20 +7,16 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/inbox"
 )
 
 // TestReceivePerPeerSessionQuota checks that one peer cannot write more than the per-target burst to one Agent, and a resend of the refused id gets the same result.
 func TestReceivePerPeerSessionQuota(t *testing.T) {
-	target := testAgent("frontend", "/tmp/ap-receive-burst.sock")
+	target, hand := newHandTarget("frontend", "frontend")
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
-	f.keepReread(target.ID)
+	f.setHand(target.ID, hand)
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")
-
-	rec := newRecordingInbox()
-	f.setInbox(target.ID, rec)
 
 	const burst = 10
 	for i := 0; i < burst; i++ {
@@ -34,14 +30,14 @@ func TestReceivePerPeerSessionQuota(t *testing.T) {
 	if !strings.Contains(detail.GetMessage(), "try again in") {
 		t.Fatalf("message = %q, want a retry hint", detail.GetMessage())
 	}
-	if got := rec.Count(); got != burst {
-		t.Fatalf("inbox calls = %d, want %d", got, burst)
+	if got := hand.Count(); got != burst {
+		t.Fatalf("hand-off calls = %d, want %d", got, burst)
 	}
 
-	// A resend of the refused id gets the recorded quota result, not a write.
+	// A resend of the refused id gets the recorded quota result, not a hand-off.
 	wantReceiveError(t, f.handle(over), localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, "")
-	if got := rec.Count(); got != burst {
-		t.Fatalf("inbox calls after a resend = %d, want %d", got, burst)
+	if got := hand.Count(); got != burst {
+		t.Fatalf("hand-off calls after a resend = %d, want %d", got, burst)
 	}
 
 	if logs := f.logs.String(); !strings.Contains(logs, `"result":"quota_exceeded"`) {
@@ -51,15 +47,12 @@ func TestReceivePerPeerSessionQuota(t *testing.T) {
 
 // TestReceiveQuotaSurvivesReconnect checks that dropping and re-establishing the link does not hand the peer a fresh quota.
 func TestReceiveQuotaSurvivesReconnect(t *testing.T) {
-	target := testAgent("frontend", "/tmp/ap-receive-reconnect.sock")
+	target, hand := newHandTarget("frontend", "frontend")
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
-	f.keepReread(target.ID)
+	f.setHand(target.ID, hand)
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")
-
-	rec := newRecordingInbox()
-	f.setInbox(target.ID, rec)
 
 	f.net.setUp(f.self, f.peer, true)
 	for i := 0; i < inboundLimitBurst; i++ {
@@ -72,18 +65,18 @@ func TestReceiveQuotaSurvivesReconnect(t *testing.T) {
 
 	over := f.requestFrameWithID(sender, target, "hello", time.Second, receiveMsgIDN(inboundLimitBurst))
 	wantReceiveError(t, f.handle(over), localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, "")
-	if got := rec.Count(); got != inboundLimitBurst {
-		t.Fatalf("inbox calls after the reconnect = %d, want %d", got, inboundLimitBurst)
+	if got := hand.Count(); got != inboundLimitBurst {
+		t.Fatalf("hand-off calls after the reconnect = %d, want %d", got, inboundLimitBurst)
 	}
 }
 
 // TestReceiveQuotaIsPerPeerAndTarget checks that an exhausted quota affects only its own peer and target pair.
 func TestReceiveQuotaIsPerPeerAndTarget(t *testing.T) {
-	targetA := testAgent("frontend", "/tmp/ap-receive-quota-a.sock")
-	targetB := testAgent("backend", "/tmp/ap-receive-quota-b.sock")
+	targetA, handA := newHandTarget("frontend", "quota-a")
+	targetB, handB := newHandTarget("backend", "quota-b")
 	f := newReceiveFixture(t, defaultReceiveSettings(), targetA, targetB)
-	f.keepReread(targetA.ID)
-	f.keepReread(targetB.ID)
+	f.setHand(targetA.ID, handA)
+	f.setHand(targetB.ID, handB)
 
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
@@ -94,11 +87,6 @@ func TestReceiveQuotaIsPerPeerAndTarget(t *testing.T) {
 	f.peers.effective[f.other] = "hostB"
 	f.share(targetA.ID, "t1")
 	f.share(targetB.ID, "t1")
-
-	recA := newRecordingInbox()
-	recB := newRecordingInbox()
-	f.setInbox(targetA.ID, recA)
-	f.setInbox(targetB.ID, recB)
 
 	for i := 0; i < inboundLimitBurst; i++ {
 		frame := f.requestFrameWithID(sender, targetA, "hello", time.Second, receiveMsgIDN(i))
@@ -113,25 +101,22 @@ func TestReceiveQuotaIsPerPeerAndTarget(t *testing.T) {
 	elsewhere := f.requestFrameWithID(sender, targetB, "hello", time.Second, receiveMsgIDN(200))
 	wantDelivered(t, f.handle(elsewhere))
 
-	if got := recA.Count(); got != inboundLimitBurst+1 {
-		t.Fatalf("inbox calls for the first target = %d, want %d", got, inboundLimitBurst+1)
+	if got := handA.Count(); got != inboundLimitBurst+1 {
+		t.Fatalf("hand-off calls for the first target = %d, want %d", got, inboundLimitBurst+1)
 	}
-	if got := recB.Count(); got != 1 {
-		t.Fatalf("inbox calls for the second target = %d, want 1", got)
+	if got := handB.Count(); got != 1 {
+		t.Fatalf("hand-off calls for the second target = %d, want 1", got)
 	}
 }
 
 // TestReceiveQuotaRefillsWithClock checks that a bucket refills one token per interval on the delivery's injected clock.
 func TestReceiveQuotaRefillsWithClock(t *testing.T) {
-	target := testAgent("frontend", "/tmp/ap-receive-refill.sock")
+	target, hand := newHandTarget("frontend", "frontend")
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
-	f.keepReread(target.ID)
+	f.setHand(target.ID, hand)
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")
-
-	rec := newRecordingInbox()
-	f.setInbox(target.ID, rec)
 
 	clock := &dedupeFakeClock{now: time.Unix(0, 0)}
 	f.d.inbound = newInboundLimiter(clock.Now)
@@ -153,18 +138,18 @@ func TestReceiveQuotaRefillsWithClock(t *testing.T) {
 	clock.Advance(2 * time.Second)
 	wantDelivered(t, f.handle(f.requestFrameWithID(sender, target, "hello", time.Second, receiveMsgIDN(102))))
 
-	if got := rec.Count(); got != inboundLimitBurst+1 {
-		t.Fatalf("inbox calls = %d, want %d", got, inboundLimitBurst+1)
+	if got := hand.Count(); got != inboundLimitBurst+1 {
+		t.Fatalf("hand-off calls = %d, want %d", got, inboundLimitBurst+1)
 	}
 }
 
-// TestReceiveQuotaChargedOncePerMessage checks that the inbox retries of one message share the one token it took.
+// TestReceiveQuotaChargedOncePerMessage checks that the hand-off retries of one message share the one token it took.
 func TestReceiveQuotaChargedOncePerMessage(t *testing.T) {
-	target := testAgent("frontend", "/tmp/ap-receive-retry.sock")
 	settings := defaultReceiveSettings()
 	settings.InboxRetries = 2
+	target, hand := newHandTarget("frontend", "frontend", handNotWritten, handNotWritten, handWritten)
 	f := newReceiveFixture(t, settings, target)
-	f.keepReread(target.ID)
+	f.setHand(target.ID, hand)
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")
@@ -172,13 +157,10 @@ func TestReceiveQuotaChargedOncePerMessage(t *testing.T) {
 	clock := &dedupeFakeClock{now: time.Unix(0, 0)}
 	f.d.inbound = newInboundLimiter(clock.Now)
 
-	rec := newRecordingInbox(inbox.ErrNotWritten, inbox.ErrNotWritten, nil)
-	f.setInbox(target.ID, rec)
-
 	first := f.requestFrameWithID(sender, target, "hello", time.Second, receiveMsgIDN(0))
 	wantDelivered(t, f.handle(first))
-	if got := rec.Count(); got != 3 {
-		t.Fatalf("inbox calls for the retried message = %d, want 3", got)
+	if got := hand.Count(); got != 3 {
+		t.Fatalf("hand-off calls for the retried message = %d, want 3", got)
 	}
 
 	for i := 1; i < inboundLimitBurst; i++ {
