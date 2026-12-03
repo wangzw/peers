@@ -401,9 +401,10 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Limiting pairing attempts | Implemented | `internal/pairing/pairkey.go` (`attemptWindow`, `lookupAtRequest`, `undoAttempt`) |
 | Counting the connections through one relay as one source | Not implemented | — |
 | Persisting the peer table and roles | Implemented | `internal/pairing/peers.go`, `internal/pairing/store.go` (`peerTable`, `atomicWrite`) |
-| Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`filterKnown`, `mergeCandidates`) |
+| Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`adoptKnown`, `mergeCandidates`) |
 | Recording relay candidate addresses | Not implemented | — |
-| Refusing an over-limit advertised address list, its flag and its audit | Not implemented | — |
+| Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`countDirect`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
+| Refusing an advertised address list over the relay cap | Not implemented | — |
 | Alias resolution, conflict checking and local aliases | Implemented | `internal/pairing/alias.go`, `internal/pairing/peers.go` (`assignLocalAlias`, `peerTable.resolveAlias`, `SetOwnAlias`, `AliasConflict`, `applyAliasChange`, `retiresAlias`) |
 | Unpairing | Implemented | `internal/pairing/peers.go` (`Unpair`) |
 | Signing and verification | Implemented | `internal/pairing/queries.go`, `internal/pairing/api.go` (`PublicKey`, `Sign`, `Verify`, `FingerprintOf`) |

@@ -1,7 +1,6 @@
 package pairing
 
 import (
-	"strconv"
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
@@ -133,26 +132,6 @@ func TestCandidatesSkipUnknownKinds(t *testing.T) {
 	got := mergeCandidateList(e)
 	if len(got) != 1 || got[0].Addr != "direct:1" {
 		t.Fatalf("candidates = %v, want only the direct address", got)
-	}
-}
-
-// TestCandidatesCapEight checks that each source keeps at most eight addresses.
-func TestCandidatesCapEight(t *testing.T) {
-	t.Parallel()
-	var acceptor, card []config.AdvertisedAddr
-	for i := 0; i < 12; i++ {
-		acceptor = append(acceptor, direct("acceptor-"+strconv.Itoa(i)+":1"))
-		card = append(card, direct("card-"+strconv.Itoa(i)+":1"))
-	}
-	e := &peerEntry{role: RoleDialer, acceptor: capKnown(acceptor), card: capKnown(card)}
-	addrs, _ := mergeCandidates(e)
-	if len(addrs) != 16 {
-		t.Fatalf("candidates = %d, want 16 (8 per source)", len(addrs))
-	}
-	for _, a := range addrs {
-		if a == "acceptor-8:1" || a == "card-8:1" {
-			t.Fatalf("candidate list kept a ninth entry: %q", a)
-		}
 	}
 }
 

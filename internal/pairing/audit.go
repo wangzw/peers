@@ -17,6 +17,9 @@ const (
 	auditReasonVersionIncompatible = "version incompatible"
 	auditReasonTimeout             = "handshake timeout"
 	auditReasonNotConnected        = "not connected"
+
+	// The fixed detail of a refused advertised address list.
+	auditDetailAddressListRefused = "advertised address list exceeds 8 direct or 4 relay items"
 )
 
 func auditPairingSucceeded(s settings, now time.Time, fp Fingerprint, alias string) {
@@ -29,6 +32,12 @@ func auditPairingFailed(s settings, now time.Time, fp Fingerprint, alias, reason
 
 func auditLocalAliasAssigned(s settings, now time.Time, fp Fingerprint, alias string) {
 	s.Audit(newPairingAuditEvent(config.EventLocalAliasAssigned, now, fp, alias, "", ""))
+}
+
+// auditAddressListRefused records a list refused whole; the merge key groups every
+// refusal from one peer within config's window.
+func auditAddressListRefused(s settings, now time.Time, fp Fingerprint, alias string) {
+	s.Audit(newPairingAuditEvent(config.EventAddressListRefused, now, fp, alias, auditDetailAddressListRefused, "peer:"+fp.String()))
 }
 
 func newPairingAuditEvent(kind config.EventKind, now time.Time, fp Fingerprint, alias, detail, mergeKey string) config.Event {

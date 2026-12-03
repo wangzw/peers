@@ -9,8 +9,6 @@ import (
 	"github.com/wangzw/peers/internal/config"
 )
 
-const maxCandidatesPerSource = 8
-
 // maxAdvertisedAddrLen bounds one stored candidate address: a 253-byte domain
 // name, ':' and a five-digit port, measured without a fully qualified name's
 // trailing dot.
@@ -30,18 +28,27 @@ func filterKnown(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
 	return out
 }
 
-// A malformed entry is not logged: a hostile peer could repeat one to grow the
-// log.
-func capKnown(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
+// countDirect counts the direct items of a list as received, before any item is
+// validated; another kind does not count.
+func countDirect(addrs []config.AdvertisedAddr) int {
+	n := 0
+	for _, a := range addrs {
+		if a.Kind == config.AdvertisedKindDirect {
+			n++
+		}
+	}
+	return n
+}
+
+// adoptKnown keeps the recorable items of a list and never caps it. A malformed
+// entry is not logged: a hostile peer could repeat one to grow the log.
+func adoptKnown(addrs []config.AdvertisedAddr) []config.AdvertisedAddr {
 	out := make([]config.AdvertisedAddr, 0, len(addrs))
 	for _, a := range filterKnown(addrs) {
 		if !validAdvertisedAddr(a.Addr) {
 			continue
 		}
 		out = append(out, a)
-		if len(out) == maxCandidatesPerSource {
-			break
-		}
 	}
 	return out
 }
@@ -135,30 +142,36 @@ func mergeCandidates(e *peerEntry) ([]string, string) {
 	return addrs, e.lastConnected
 }
 
-// ObserveAcceptorAddresses replaces the acceptor-sourced candidate list of a
-// dialer peer. Unknown address kinds are dropped and the list is capped. Calls
-// for unknown or acceptor peers are ignored; persistence failures keep the old
-// list and are logged.
+// ObserveAcceptorAddresses adopts the acceptor-sourced candidate list of a dialer
+// peer, or refuses it whole when it holds more than the direct cap: the previous
+// list stays, the peer's refusal mark is set and an address_list_refused event is
+// written. Calls for unknown or acceptor peers are ignored; a persistence failure
+// keeps the old list and is logged.
 func (p *Pairing) ObserveAcceptorAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) {
 	if p == nil || p.peers == nil {
 		slog.Error("pairing: ObserveAcceptorAddresses on an unopened instance", "fingerprint", fingerprintHex(fp))
 		return
 	}
-	if err := p.peers.updateSource(fp, SourceAcceptor, addresses); err != nil {
+	refused, alias, err := p.peers.updateSource(fp, SourceAcceptor, addresses)
+	if err != nil {
 		slog.Error("pairing: persist acceptor addresses", "fingerprint", fingerprintHex(fp), "error", err)
+		return
+	}
+	if refused && p.settings != nil {
+		auditAddressListRefused(p.settings, p.now(), fp, alias)
 	}
 }
 
 // UpdateCardAddresses replaces the directory-card-sourced candidate list of a
-// dialer peer. Unknown address kinds are dropped and the list is capped. Calls
-// for unknown or acceptor peers are ignored; persistence failures keep the old
-// list and are logged.
+// dialer peer. The list is neither counted nor capped. Calls for unknown or
+// acceptor peers are ignored; a persistence failure keeps the old list and is
+// logged.
 func (p *Pairing) UpdateCardAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) {
 	if p == nil || p.peers == nil {
 		slog.Error("pairing: UpdateCardAddresses on an unopened instance", "fingerprint", fingerprintHex(fp))
 		return
 	}
-	if err := p.peers.updateSource(fp, SourceCard, addresses); err != nil {
+	if _, _, err := p.peers.updateSource(fp, SourceCard, addresses); err != nil {
 		slog.Error("pairing: persist card addresses", "fingerprint", fingerprintHex(fp), "error", err)
 	}
 }

@@ -190,7 +190,8 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 
 	// The reservation and own alias are re-checked under the peer-table lock in
 	// the same critical section that commits.
-	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), local, dialAddr, challenge.GetAdvertisedAddresses())
+	advertised := advertisedFromPB(challenge.GetAdvertisedAddresses())
+	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), local, dialAddr, advertised)
 	replaced, committedAlias, frozen, err := p.peers.commitHandshake(entry, token)
 	if err != nil {
 		return closeAndFail(conn, err)
@@ -203,6 +204,11 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 	// effective alias instead of adopting the reserved one.
 	if frozen {
 		auditLocalAliasAssigned(p.settings, p.clock.Now(), acceptorFP, committedAlias)
+	}
+	// A list refused in PairChallenge is marked and audited only once the pairing
+	// commits; a failed pairing leaves no mark and writes nothing.
+	if entry.refused {
+		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, committedAlias)
 	}
 	return p.peerView(acceptorFP), nil
 }
@@ -561,7 +567,9 @@ func (p *Pairing) peerView(fp Fingerprint) Peer {
 	return entry.toPeer()
 }
 
-func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, localAlias, dialAddr string, advertised []*pairingpb.AdvertisedAddress) peerEntry {
+// dialerEntry builds the committed entry for an initiator, refusing the acceptor's
+// list whole when it is over the direct cap.
+func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, localAlias, dialAddr string, advertised []config.AdvertisedAddr) peerEntry {
 	entry := peerEntry{
 		fingerprint:   fp,
 		publicKey:     append([]byte(nil), pub...),
@@ -574,7 +582,11 @@ func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, localAlias, dia
 	if prior, ok := p.peers.get(fp); ok {
 		entry.card = append([]config.AdvertisedAddr(nil), prior.card...)
 	}
-	entry.acceptor = capKnown(advertisedFromPB(advertised))
+	if countDirect(advertised) > config.MaxDirectAdvertised {
+		entry.refused = true
+	} else {
+		entry.acceptor = adoptKnown(advertised)
+	}
 	entry.pairingAddr = dialAddr
 	return entry
 }

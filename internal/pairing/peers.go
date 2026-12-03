@@ -34,6 +34,9 @@ type peerEntry struct {
 	card           []config.AdvertisedAddr
 	pairingAddr    string
 	lastConnected  string
+	// refused is memory only: it is not written to peers.json, and a change of the
+	// mark alone writes nothing.
+	refused bool
 }
 
 func (e *peerEntry) clone() peerEntry {
@@ -100,12 +103,13 @@ func (e *peerEntry) retiresAlias(alias string) bool {
 
 func (e *peerEntry) toPeer() Peer {
 	p := Peer{
-		Fingerprint: e.fingerprint,
-		PublicKey:   append([]byte(nil), e.publicKey...),
-		Alias:       e.alias,
-		LocalAlias:  e.localAlias,
-		Role:        e.role,
-		PairedAt:    e.pairedAt,
+		Fingerprint:        e.fingerprint,
+		PublicKey:          append([]byte(nil), e.publicKey...),
+		Alias:              e.alias,
+		LocalAlias:         e.localAlias,
+		Role:               e.role,
+		PairedAt:           e.pairedAt,
+		AddressListRefused: e.refused,
 	}
 	if e.role == RoleDialer {
 		p.Candidates = mergeCandidateList(e)
@@ -276,8 +280,8 @@ func (t *peerTable) putLocked(e peerEntry, token uint64, handshake bool) (replac
 	}
 
 	if e.role == RoleDialer {
-		e.acceptor = capKnown(e.acceptor)
-		e.card = capKnown(e.card)
+		e.acceptor = adoptKnown(e.acceptor)
+		e.card = adoptKnown(e.card)
 		if e.lastConnected == "" && e.pairingAddr != "" {
 			e.lastConnected = e.pairingAddr
 		}
@@ -794,27 +798,46 @@ func (t *peerTable) observeConnected(fp Fingerprint, address string) error {
 	return t.replaceLocked(fp, &next)
 }
 
-func (t *peerTable) updateSource(fp Fingerprint, source AddressSource, addrs []config.AdvertisedAddr) error {
+// updateSource replaces one candidate source of a dialer peer. An acceptor list
+// over the direct cap is refused whole: the previous list stays, the refusal mark
+// is set, and refused is returned with the peer's effective alias. An adopted
+// list clears the mark even when its content equals the stored list. Unknown and
+// acceptor peers are ignored.
+func (t *peerTable) updateSource(fp Fingerprint, source AddressSource, addrs []config.AdvertisedAddr) (refused bool, alias string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	old, ok := t.peers[fp]
 	if !ok || old.role != RoleDialer {
-		return nil
+		return false, "", nil
 	}
 	next := old.clone()
 	switch source {
 	case SourceAcceptor:
-		next.acceptor = capKnown(addrs)
+		if countDirect(addrs) > config.MaxDirectAdvertised {
+			refused = true
+			next.refused = true
+		} else {
+			next.acceptor = adoptKnown(addrs)
+			next.refused = false
+		}
 	case SourceCard:
-		next.card = capKnown(addrs)
+		next.card = adoptKnown(addrs)
 	default:
-		return fmt.Errorf("%w: invalid address source %d", ErrStore, source)
+		return false, "", fmt.Errorf("%w: invalid address source %d", ErrStore, source)
 	}
 	if sameEntry(old, &next) {
-		return nil
+		// The content is unchanged, so nothing is written; a mark change only
+		// lives in memory.
+		if old.refused != next.refused {
+			t.peers[fp] = &next
+		}
+		return refused, old.effectiveAlias(), nil
 	}
-	return t.replaceLocked(fp, &next)
+	if err := t.replaceLocked(fp, &next); err != nil {
+		return false, "", err
+	}
+	return refused, next.effectiveAlias(), nil
 }
 
 // replaceLocked requires t.mu to be held.
@@ -1011,8 +1034,8 @@ func (r *peerRecord) toEntry() (*peerEntry, error) {
 		pairedAt:       pairedAt.UTC(),
 	}
 	if role == RoleDialer && r.Addresses != nil {
-		e.acceptor = capKnown(addrConfigs(r.Addresses.Acceptor))
-		e.card = capKnown(addrConfigs(r.Addresses.Card))
+		e.acceptor = adoptKnown(addrConfigs(r.Addresses.Acceptor))
+		e.card = adoptKnown(addrConfigs(r.Addresses.Card))
 		e.pairingAddr = r.Addresses.Pairing
 		e.lastConnected = r.LastConnected
 	}
