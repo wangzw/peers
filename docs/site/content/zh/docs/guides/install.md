@@ -100,9 +100,9 @@ sh ./install.sh
 
 `--join-admin-group` 与 `--no-admin-group` 同时给出是用法错误。
 
-脚本可以重复执行：不给 `--prefix` 时，它替换已安装服务所运行二进制所在的目录中的二进制，用新二进制重启服务，不会重复注册 MCP 服务。已安装服务的定义读不出来，或者它指定的目录已经不存在时，脚本打印一条警告，写明定义文件，并安装到默认目录。如果已经注册为别的命令，脚本保留原有注册；要改过来，先运行 `claude mcp remove -s user peer`，再执行一次脚本。脚本不访问网络，安装用的所有文件都来自解压出的发布包。
+脚本可以重复执行：不给 `--prefix` 时，它替换已安装服务所运行二进制所在的目录中的二进制，用新二进制重启服务，不会重复注册 MCP 服务。已安装服务的定义读不出来，或者它指定的目录已经不存在时，脚本打印一条警告，写明定义文件，并安装到默认目录。如果已经注册为别的命令，脚本保留原有注册；要改过来，先运行 `claude mcp remove -s user peer`，再执行一次脚本。较早版本做出的注册不带 `--agent-type`，而 `peers mcp` 现在要求这个参数；这种注册脚本也保留，所以要先用 `claude mcp remove -s user peer` 删掉它，再执行一次脚本（或执行注册命令），然后用 `/mcp` 重新连接服务。脚本不访问网络，安装用的所有文件都来自解压出的发布包。
 
-传了 `--no-mcp` 时，脚本跳过注册，需要自己执行手动一节里的注册命令。找不到 `claude`，或者不经 `sudo` 直接以 root 运行且没有可注册的账户时，脚本会打印要执行的 `claude mcp add` 命令。
+传了 `--no-mcp` 时，脚本跳过注册，需要自己执行手动一节里的注册命令。找不到 `claude`，或者不经 `sudo` 直接以 root 运行且没有可注册的账户时，脚本会打印要执行的 `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` 命令。
 
 对应级别的配置文件不存在时，由 `service install` 生成它，列出全部配置项：用户级服务是 `~/.peers/config.yaml`，系统级服务是 `/etc/peers/config.yaml`。[配置键]({{< relref "/docs/reference/configuration" >}})介绍这个文件。
 
@@ -183,7 +183,7 @@ peers --version
 为账户注册一次 MCP 服务：
 
 ```sh
-claude mcp add --scope user peer -- peers mcp
+claude mcp add --scope user peer -- peers mcp --agent-type claude-code
 ```
 
 服务名必须是 `peer`。Claude Code 把工具显示为 `mcp__peer__<tool>`，权限规则也按这个名字写。如果 `peers` 不在 `PATH` 上，就换成它的绝对路径。

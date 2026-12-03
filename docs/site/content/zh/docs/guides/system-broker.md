@@ -26,7 +26,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 每个账户各自注册 MCP 服务；注册按账户进行，不按主机进行。系统级安装已经为执行安装的账户注册好。其他账户只需注册 MCP 服务，用安装后二进制的绝对路径：
 
 ```sh
-claude mcp add --scope user peer -- /usr/local/bin/peers mcp
+claude mcp add --scope user peer -- /usr/local/bin/peers mcp --agent-type claude-code
 ```
 
 不要在这些账户上执行安装命令。主机上已有系统级服务时，安装命令会改问是否升级系统级安装。回答 n 不改动主机。只有带 `--user`，或者在没有终端时执行，才会装出用户级 Broker，装了以后本账户的会话改用它。已经有用户级安装的，用 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) 卸掉；卸载会删掉本账户的 MCP 注册，之后要重新执行上面的注册命令。

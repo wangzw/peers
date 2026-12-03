@@ -10,7 +10,7 @@ Agent 是启用了 peers 工具并登记到本机 Broker 的 Claude Code 会话�
 
 ## 身份与名字
 
-Broker 用会话的 inbox socket 识别 Agent，inbox socket 是 Claude Code 为该会话绑定的本机 socket。会话名决定 Agent 的名字：peers 采用 Claude Code 自己的名字规范化规则，去掉控制字符与格式字符，去掉首尾空白，转为小写，并把空白换成 `-`。规范化后超过 128 字节的名字在字符边界处截断，截断后末尾若留下 `-` 就去掉；截断后的名字就是 Agent 名，地址里也用它，截断不报错。名字规范化后为空、经署名清洗后为空（接收方会去掉发送方名字里它读不出的字符，并截短到 64 个字符），或者含有 `@` 或 `*` 的会话不能成为 Agent。
+Broker 用会话的 inbox socket 识别 Agent，inbox socket 是 Claude Code 为该会话绑定的本机 socket。会话的 MCP 服务 `peers mcp --agent-type claude-code` 负责登记：它从 Claude Code 读取会话的名字和状态，把会话登记为 Agent，并作为会话自己的子进程把每条消息写进会话。会话名决定 Agent 的名字：peers 采用 Claude Code 自己的名字规范化规则，去掉控制字符与格式字符，去掉首尾空白，转为小写，并把空白换成 `-`。规范化后超过 128 字节的名字在字符边界处截断，截断后末尾若留下 `-` 就去掉；截断后的名字就是 Agent 名，地址里也用它，截断不报错。名字规范化后为空、经署名清洗后为空（接收方会去掉发送方名字里它读不出的字符，并截短到 64 个字符），或者含有 `@` 或 `*` 的会话不能成为 Agent。
 
 不绑定 inbox socket 的会话不能成为 Agent，Claude Code 没有为其保留会话注册表记录的会话也不能，包括从另一个会话的命令行启动的交互式会话。
 
@@ -20,7 +20,7 @@ Agent 地址由名字、可选的消歧标识、`@` 和所在 Broker 的别名�
 
 Agent 可以列出对自己可见的 Agent、加入和退出 topic、列出 topic 和 Broker、发送消息；如果有相应的文件权限，还可以读取或修改 Broker 的配置、管理配对。可见范围由 [topic]({{< relref "/docs/concepts/topics" >}}) 决定：两个 Agent 至少同在一个 topic，且所在 Broker 相同或已连接时，才能互相看见。
 
-消息只含纯文本。消息写入目标会话的 inbox socket 之后，发送才算成功，这不表示目标模型已经读过。空闲的会话无需用户输入就会开始处理这条消息，除非入站控制把它暂扣。这些控制见[安全模型]({{< relref "/docs/security" >}})。会话正在处理一个回合时收到的消息，可能不会作为单独的回合送达。
+消息只含纯文本。消息写入目标会话的 inbox socket 之后，发送才算成功，这不表示目标模型已经读过。空闲的会话无需用户输入就会开始处理这条消息。用户设置的入站策略仍然决定会话是暂扣还是拒绝这条消息。这些控制见[安全模型]({{< relref "/docs/security" >}})。会话正在处理一个回合时收到的消息，可能不会作为单独的回合送达。
 
 列表中的状态取自 Claude Code 的会话注册表：`idle`、`busy`、`waiting` 或 `shell`。
 

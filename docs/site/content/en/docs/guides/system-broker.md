@@ -26,7 +26,7 @@ The system Broker uses `/etc/peers/config.yaml`, `/var/log/peers/audit.log` and 
 Each account registers the MCP server for itself; registration is per account, not per host. The system installation registers it for the account that ran the install. Other accounts need only the registration, with the installed binary's absolute path:
 
 ```sh
-claude mcp add --scope user peer -- /usr/local/bin/peers mcp
+claude mcp add --scope user peer -- /usr/local/bin/peers mcp --agent-type claude-code
 ```
 
 Do not run the install command as these accounts. On a host that already has the system service, the install command asks whether to upgrade the system installation instead. Answering n leaves the host unchanged. A user Broker is installed only with `--user` or when the command runs without a terminal, and the account's sessions then use it. If a user installation is already there, remove it with [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall); the uninstall also removes this account's MCP registration, so run the registration command above again.

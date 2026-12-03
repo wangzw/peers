@@ -100,9 +100,9 @@ The script accepts these options:
 
 Giving both `--join-admin-group` and `--no-admin-group` is a usage error.
 
-The script is safe to run again: without `--prefix`, it replaces the binary in the directory the installed service runs it from, restarts the service with it and does not register the MCP server twice. If the installed service's definition cannot be read or names a directory that no longer exists, the script prints a warning that names the definition file and installs into the default directory. If the server is already registered with a different command, the script keeps the existing registration; to change it, run `claude mcp remove -s user peer` and run the script again. It never accesses the network; everything it installs comes from the extracted archive.
+The script is safe to run again: without `--prefix`, it replaces the binary in the directory the installed service runs it from, restarts the service with it and does not register the MCP server twice. If the installed service's definition cannot be read or names a directory that no longer exists, the script prints a warning that names the definition file and installs into the default directory. If the server is already registered with a different command, the script keeps the existing registration; to change it, run `claude mcp remove -s user peer` and run the script again. A registration made by an earlier release lacks `--agent-type`, which `peers mcp` now requires; the script keeps such a registration too, so remove it with `claude mcp remove -s user peer`, run the script (or the registration command) again and reconnect the server with `/mcp`. It never accesses the network; everything it installs comes from the extracted archive.
 
-With `--no-mcp`, the script skips the registration, and you run the registration command in the manual section yourself. When it cannot find `claude`, or runs as root without `sudo` and has no account to register for, it prints the `claude mcp add` command to run.
+With `--no-mcp`, the script skips the registration, and you run the registration command in the manual section yourself. When it cannot find `claude`, or runs as root without `sudo` and has no account to register for, it prints the `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` command to run.
 
 If the configuration file for the level does not exist, `service install` creates it with every configuration key listed: `~/.peers/config.yaml` for the user service, and `/etc/peers/config.yaml` for the system service. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) describes the file.
 
@@ -183,7 +183,7 @@ The printed version matches the version you downloaded.
 Register the server once for your account:
 
 ```sh
-claude mcp add --scope user peer -- peers mcp
+claude mcp add --scope user peer -- peers mcp --agent-type claude-code
 ```
 
 The server name must be `peer`. Claude Code shows the tools as `mcp__peer__<tool>`, and you write permission rules with that name. If `peers` is not on your `PATH`, use its absolute path.
