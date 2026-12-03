@@ -293,7 +293,7 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 |---|---|---|
 | `--agent-type` and its refusals | Not implemented | — |
 | Tool declarations | Partially implemented | `internal/mcpserver/tools.go` `newMCPServer`, `toolSet` |
-| Usage instructions | Partially implemented | `internal/mcpserver/instructions.go` `instructions` |
+| Usage instructions | Implemented | `internal/mcpserver/instructions.go` `instructions` |
 | Pairing connection prompt | Implemented | `internal/mcpserver/pairingprompt` `ConnectPrompt`; `internal/mcpserver/handlers_brokers.go` `CreatePairingKey` |
 | MCP handshake before any Broker | Implemented | `internal/mcpserver/run.go` `Run` |
 | Reading and watching the session's own record | Not implemented | — |

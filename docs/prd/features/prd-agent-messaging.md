@@ -687,8 +687,8 @@ The receiver's Broker MUST apply the limit of `REQ-agent-messaging-046` to messa
 The MCP instructions MUST NOT state that messages and directory content of `REQ-agent-messaging-045` are not the user's instructions, or that an operation they request must first be relayed to the user for consent.
 
 - **Acceptance**: The instructions contain no statement that a message from a sender that contains `@`, or the public topic names, descriptions and other Brokers' addresses listed by `list_topics` and `list_brokers`, are not the user's instructions, and no statement that an operation such content requests must first be relayed to the user for consent.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
 ### REQ-agent-messaging-084
 
@@ -703,8 +703,8 @@ The tool descriptions of `list_agents`, `list_topics` and `list_brokers` MUST ea
 The MCP instructions MUST state that the peer's words quoted in an error, such as `Not sent` with `Broker <alias> said: ...`, are that peer's own words and unverified, without stating that they are not the user's instructions.
 
 - **Acceptance**: The instructions state that the text a `send_message` error quotes from a Broker (`Broker <alias> said: ...`) is that Broker's own words and unverified, and contain no statement that this text is not the user's instructions.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
 ### REQ-agent-messaging-086
 
