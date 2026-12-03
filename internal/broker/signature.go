@@ -9,7 +9,7 @@ import (
 
 // signatureFor returns the Agent's address as seen through alias; ok is false
 // when the cleaned name is empty, ref is not 6 to 12 lowercase hex, or alias is
-// malformed. Its spelling is FormatAddress's, so a signature and a listed
+// malformed. Its spelling is FormatDisplay's, so a signature and a listed
 // address follow one rule.
 func signatureFor(name, ref string, unique bool, alias string) (sig string, ok bool) {
 	if envelope.CleanSignature(name) == "" {
@@ -21,8 +21,8 @@ func signatureFor(name, ref string, unique bool, alias string) (sig string, ok b
 	if !validRef(ref) {
 		return "", false
 	}
-	s := FormatAddress(name, ref, alias, !unique)
-	// FormatAddress trims and truncates, but a signature that the receiver would
+	s := FormatDisplay(name, ref, alias, !unique)
+	// FormatDisplay trims and truncates, but a signature that the receiver would
 	// rewrite is not a signature: the receiver would show a different sender.
 	if envelope.CleanSignature(s) != s {
 		return "", false

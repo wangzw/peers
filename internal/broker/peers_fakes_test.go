@@ -65,6 +65,21 @@ func (f *fakePairing) EffectiveAlias(fp pairing.Fingerprint) string {
 	return ""
 }
 
+func (f *fakePairing) Alias(fp pairing.Fingerprint) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Alias")
+	for _, p := range f.peers {
+		if p.Fingerprint == fp {
+			if p.Alias != "" {
+				return p.Alias, true
+			}
+			return FingerprintPrefix(fp), true
+		}
+	}
+	return "", false
+}
+
 func (f *fakePairing) ResolveAlias(alias string) (pairing.Fingerprint, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

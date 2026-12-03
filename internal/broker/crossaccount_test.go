@@ -382,7 +382,7 @@ func TestCrossAccountTruncatedNameShortRefAtAnyAlias(t *testing.T) {
 		t.Fatalf("the attacker's ref = %q (%d characters), want the full 12 the truncation forces", attackerRef, len(attackerRef))
 	}
 
-	rendered := FormatAddress(attackerName, attackerRef, alias, true)
+	rendered := FormatDisplay(attackerName, attackerRef, alias, true)
 	renderedName, renderedRef, _, ok := ParseAddress(rendered)
 	if !ok {
 		t.Fatalf("the attacker's rendered address %q does not parse", rendered)
@@ -431,7 +431,7 @@ func TestReceiveTruncatedNameFromOtherAliasLength(t *testing.T) {
 		f.d.register()
 		f.net.setUp(f.peer, f.self, true)
 
-		addr := FormatAddress(longName, target.Ref, senderAlias, true)
+		addr := FormatDisplay(longName, target.Ref, senderAlias, true)
 		name, ref, _, ok := ParseAddress(addr)
 		if !ok {
 			t.Fatalf("the address the caller saw, %q, does not parse", addr)

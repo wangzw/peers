@@ -19,6 +19,10 @@ type PairingOps interface {
 	// EffectiveAlias returns the alias used for fp: its local alias when one was
 	// assigned, otherwise its self-reported alias; empty when fp is not a peer.
 	EffectiveAlias(fp pairing.Fingerprint) string
+	// Alias returns the alias fp reports for itself, normalized, or its rendered
+	// fingerprint prefix when that alias is empty; ok is false when fp is not a
+	// committed peer.
+	Alias(fp pairing.Fingerprint) (string, bool)
 	// ResolveAlias resolves an effective alias to a committed peer's fingerprint
 	// and whether one was found.
 	ResolveAlias(alias string) (pairing.Fingerprint, bool)

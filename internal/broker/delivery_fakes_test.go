@@ -1,7 +1,10 @@
 package broker
 
 import (
+	"bytes"
 	"context"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,6 +63,16 @@ type deliveryPeers struct {
 	aliases   map[string]peerID
 	roles     map[peerID]pairing.Role
 	effective map[peerID]string
+	local     map[peerID]string
+	self      peerID
+	selfAlias string
+}
+
+// EffectiveAlias is the local-alias view the pre-two-address delivery read; the
+// tests that prove a delivery follows the reported alias set it apart from
+// effective.
+func (t *deliveryPeers) EffectiveAlias(p peerID) string {
+	return t.local[p]
 }
 
 func (t *deliveryPeers) ResolveAlias(alias string) (peerID, bool) {
@@ -67,8 +80,9 @@ func (t *deliveryPeers) ResolveAlias(alias string) (peerID, bool) {
 	return p, ok
 }
 
-func (t *deliveryPeers) EffectiveAlias(p peerID) string {
-	return t.effective[p]
+func (t *deliveryPeers) Alias(p peerID) (string, bool) {
+	alias, ok := t.effective[p]
+	return alias, ok
 }
 
 func (t *deliveryPeers) Role(p peerID) pairing.Role {
@@ -77,6 +91,52 @@ func (t *deliveryPeers) Role(p peerID) pairing.Role {
 	}
 	return pairing.RoleUnknown
 }
+
+// Match mirrors matchBrokers over the fake's peers and its self identity.
+func (t *deliveryPeers) Match(ref BrokerRef) []brokerMatch {
+	var out []brokerMatch
+	prefixText := ref.Text
+	if ref.CaseInsensitive {
+		prefixText = strings.ToLower(prefixText)
+	}
+	prefixable := isFingerprintPrefix(prefixText)
+	add := func(fp peerID, self bool, alias string) {
+		if alias == "" {
+			alias = FingerprintPrefix([32]byte(fp))
+		}
+		m := brokerMatch{Fingerprint: fp, Self: self, Alias: alias}
+		if !ref.Fingerprint {
+			m.ByAlias = alias == ref.Text
+		}
+		if prefixable {
+			m.ByPrefix = strings.HasPrefix(fp.String(), prefixText)
+		}
+		if m.ByAlias || m.ByPrefix {
+			out = append(out, m)
+		}
+	}
+	seen := make(map[peerID]bool, len(t.effective))
+	for p, alias := range t.effective {
+		seen[p] = true
+		add(p, false, alias)
+	}
+	for alias, p := range t.aliases {
+		if !seen[p] {
+			seen[p] = true
+			add(p, false, alias)
+		}
+	}
+	if !t.self.IsZero() {
+		add(t.self, true, t.selfAlias)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return bytes.Compare(out[i].Fingerprint[:], out[j].Fingerprint[:]) < 0
+	})
+	return out
+}
+
+// Self returns the fake's own fingerprint.
+func (t *deliveryPeers) Self() peerID { return t.self }
 
 type fakeSettings struct {
 	mu       sync.Mutex

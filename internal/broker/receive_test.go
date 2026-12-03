@@ -56,6 +56,9 @@ func newReceiveFixture(t *testing.T, settings sendSettings, views ...agentView) 
 	peers := &deliveryPeers{
 		aliases:   map[string]peerID{},
 		effective: map[peerID]string{peer: "hostA"},
+		local:     make(map[peerID]string),
+		self:      self,
+		selfAlias: "hostA",
 	}
 	logs := &syncBuffer{}
 	var level slog.LevelVar
@@ -199,13 +202,15 @@ func TestReceiveDelivers(t *testing.T) {
 	}
 }
 
-// TestReceiveUsesLocalAliasForPeer checks that the signature uses this Broker's effective alias for the peer.
-func TestReceiveUsesLocalAliasForPeer(t *testing.T) {
+// TestReceiveUsesReportedAliasForPeer checks that the signature uses the alias
+// the peer reports for itself.
+func TestReceiveUsesReportedAliasForPeer(t *testing.T) {
 	target, hand := newHandTarget("frontend", "frontend")
 
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
 	f.setHand(target.ID, hand)
 	f.peers.effective[f.peer] = "lab-a"
+	f.peers.local[f.peer] = "lab-local"
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")
@@ -289,8 +294,10 @@ func TestReceiveAmbiguityOnlyAmongVisible(t *testing.T) {
 	}
 }
 
-// TestReceiveAmbiguousListsNoAlias checks that an ambiguous local name lists every visible match without an alias and names this Broker.
-func TestReceiveAmbiguousListsNoAlias(t *testing.T) {
+// TestReceiveAmbiguousListsUniqueAddresses checks that an ambiguous local name
+// lists every visible match as a unique address under this Broker's fingerprint
+// and names this Broker.
+func TestReceiveAmbiguousListsUniqueAddresses(t *testing.T) {
 	first, firstHand := newHandTarget("frontend", "first")
 	second, secondHand := newHandTarget("frontend", "second")
 	f := newReceiveFixture(t, defaultReceiveSettings(), first, second)
@@ -307,8 +314,9 @@ func TestReceiveAmbiguousListsNoAlias(t *testing.T) {
 	if !strings.Contains(detail.GetMessage(), "on this Broker") {
 		t.Fatalf("message = %q, want it to name this Broker", detail.GetMessage())
 	}
-	if strings.Contains(detail.GetMessage(), "@") {
-		t.Fatalf("message = %q contains an alias, want none", detail.GetMessage())
+	suffix := "@" + FingerprintPrefix([32]byte(f.self))
+	if strings.Count(detail.GetMessage(), suffix) != 2 {
+		t.Fatalf("message = %q, want two unique addresses ending in %q", detail.GetMessage(), suffix)
 	}
 }
 

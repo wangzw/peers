@@ -171,7 +171,7 @@ func (f fakeSendPeers) ResolveAlias(alias string) (peerID, bool) {
 	return peerID{}, f.known && alias == f.alias
 }
 
-func (f fakeSendPeers) EffectiveAlias(peerID) string { return f.alias }
+func (f fakeSendPeers) Alias(peerID) (string, bool) { return f.alias, f.known }
 
 func (f fakeSendPeers) Role(peerID) pairing.Role { return f.role }
 

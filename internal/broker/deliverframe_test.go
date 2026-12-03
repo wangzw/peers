@@ -269,7 +269,7 @@ func TestNewMessageIDIsUUIDv4(t *testing.T) {
 }
 
 // TestIsRefSyntax pins the ref grammar so a malformed peer ref cannot reach
-// FormatAddress, which panics on it.
+// FormatDisplay, which panics on it.
 func TestIsRefSyntax(t *testing.T) {
 	for _, s := range []string{"1a2b3c", "1a2b3c4d5e6f"} {
 		if !isRefSyntax(s) {

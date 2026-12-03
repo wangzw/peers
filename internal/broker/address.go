@@ -147,25 +147,26 @@ func aliasCharsValid(alias string) bool {
 	return true
 }
 
-// FormatAddress renders name@alias, adding " [ref]" after the name when needRef
-// is set or the name changes under CleanSignature. A result over MaxAddressRunes
-// or MaxAddressBytes carries the ref and shortens the name from the end until it
+// FormatDisplay renders name@alias, adding " [ref]" after the name when needRef
+// is set, the name changes under CleanSignature, or the cleaned name itself ends
+// with " [<6 to 12 lowercase hex>]". A result over MaxAddressRunes or
+// MaxAddressBytes carries the ref and shortens the name from the end until it
 // fits.
 //
 // A caller that may render a shortened name must pass the full twelve-character
 // ref: a shortened address resolves only with that full ref.
 //
-// name must already be normalized with envelope.NormalizeName; FormatAddress
-// applies envelope.CleanSignature to it but does not normalize it. FormatAddress
+// name must already be normalized with envelope.NormalizeName; FormatDisplay
+// applies envelope.CleanSignature to it but does not normalize it. FormatDisplay
 // panics on a ref that is not 6 to 12 lowercase hexadecimal characters or an
 // alias that fails ValidAlias.
-func FormatAddress(name, ref, alias string, needRef bool) string {
-	out, _ := formatAddress(name, ref, alias, needRef)
+func FormatDisplay(name, ref, alias string, needRef bool) string {
+	out, _ := formatDisplay(name, ref, alias, needRef)
 	return out
 }
 
 func addressNameTruncates(name, ref, alias string, needRef bool) bool {
-	_, truncated := formatAddress(name, ref, alias, needRef)
+	_, truncated := formatDisplay(name, ref, alias, needRef)
 	return truncated
 }
 
@@ -175,15 +176,15 @@ func maxAddressAlias() string {
 	return strings.Repeat("a", config.AliasMaxLen)
 }
 
-func formatAddress(name, ref, alias string, needRef bool) (string, bool) {
+func formatDisplay(name, ref, alias string, needRef bool) (string, bool) {
 	if !validRef(ref) {
-		panic("broker: FormatAddress: ref must be 6 to 12 lowercase hex characters")
+		panic("broker: FormatDisplay: ref must be 6 to 12 lowercase hex characters")
 	}
 	if !ValidAlias(alias) {
-		panic("broker: FormatAddress: alias is not valid")
+		panic("broker: FormatDisplay: alias is not valid")
 	}
 	clean := envelope.CleanSignature(name)
-	if clean != name {
+	if clean != name || endsWithRef(clean) {
 		needRef = true
 	}
 	render := func(n string, withRef bool) string {
@@ -411,13 +412,6 @@ func FingerprintPrefix(fp [32]byte) string {
 	return hex.EncodeToString(fp[:])[:FingerprintPrefixLen]
 }
 
-// FormatDisplay renders name@alias, adding " [ref]" after the name when needRef
-// is set or the name changes under CleanSignature. It is FormatAddress under the
-// name the two-address model uses.
-func FormatDisplay(name, ref, alias string, needRef bool) string {
-	return FormatAddress(name, ref, alias, needRef)
-}
-
 // FormatUnique renders the unique address: the whole name, its always-present
 // disambiguator, "@" and fp's fingerprint prefix. It never cleans or shortens
 // the name; name must already be normalized. It panics on a ref that is not 6 to
@@ -430,7 +424,7 @@ func FormatUnique(name, ref string, fp [32]byte) string {
 }
 
 // FormatSender renders the sender field: the display address, "#" and fp's
-// 12-character fingerprint prefix. Like FormatAddress it cleans the name and,
+// 12-character fingerprint prefix. Like FormatDisplay it cleans the name and,
 // when the result does not fit MaxAddressRunes or MaxAddressBytes, shortens the
 // name from the end and attaches the full ref; the alias and the prefix are
 // never shortened. A caller that may render a shortened name must pass the full

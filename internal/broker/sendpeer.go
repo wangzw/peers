@@ -22,7 +22,12 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no Broker is known as %q", r.Addr.Alias)
 	}
 
-	alias := d.deps.Peers.EffectiveAlias(r.Peer)
+	alias, ok := d.deps.Peers.Alias(r.Peer)
+	if !ok {
+		// An unpaired peer has no alias to show; keep today's empty-alias
+		// handling.
+		alias = ""
+	}
 	cfg := d.deps.Settings.Send()
 	retriesLeft := cfg.LinkRetries
 	backoff := cfg.LinkBackoff

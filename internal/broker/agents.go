@@ -109,7 +109,7 @@ func (b *Broker) snapshotLocked(a *agent) agentSnapshot {
 		RefPinned:        a.refPinned,
 		RefMandatory:     needRef,
 		PrevName:         a.prevName,
-		Address:          FormatAddress(a.name, a.ref, b.localAlias(), needRef),
+		Address:          FormatDisplay(a.name, a.ref, b.localAlias(), needRef),
 		Caller:           a.caller,
 		Hand:             adapterHandoff{broker: b, id: a.id, uid: a.caller.UID},
 		NameOwnerUID:     ownerUID,
@@ -180,13 +180,13 @@ func (b *Broker) localAlias() string {
 
 // addressOf renders a's address. Callers must hold Broker.mu.
 func (b *Broker) addressOf(a *agent) string {
-	return b.formatAddressLocked(a, b.nameNeedsRefLocked(a))
+	return b.formatDisplayLocked(a, b.nameNeedsRefLocked(a))
 }
 
-// formatAddressLocked renders a's address with the needRef decision already
+// formatDisplayLocked renders a's address with the needRef decision already
 // made. Callers must hold Broker.mu.
-func (b *Broker) formatAddressLocked(a *agent, needRef bool) string {
-	return FormatAddress(a.name, a.ref, b.localAlias(), needRef)
+func (b *Broker) formatDisplayLocked(a *agent, needRef bool) string {
+	return FormatDisplay(a.name, a.ref, b.localAlias(), needRef)
 }
 
 // nameNeedsRefLocked reports whether a's address must carry a ref. Callers must
@@ -261,13 +261,13 @@ func (b *Broker) recomputeRefsLocked() {
 		if !a.introduced {
 			a.ref = ref
 			a.introduced = true
-			a.lastAddress = b.formatAddressLocked(a, needRef)
+			a.lastAddress = b.formatDisplayLocked(a, needRef)
 			b.deps.Topics.AgentChanged(id, member)
 			continue
 		}
 		refChanged := a.ref != ref
 		a.ref = ref
-		address := b.formatAddressLocked(a, needRef)
+		address := b.formatDisplayLocked(a, needRef)
 		if refChanged || mandatoryChanged {
 			b.deps.Topics.AgentChanged(id, member)
 		}

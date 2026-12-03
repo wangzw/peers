@@ -132,7 +132,7 @@ func truncatedNameAtSomeAlias(c candidate, cleaned, cleanedName string) bool {
 		return false
 	}
 	for aliasLen := 1; aliasLen <= config.AliasMaxLen; aliasLen++ {
-		addr, truncated := formatAddress(c.Name, c.Ref, strings.Repeat("a", aliasLen), true)
+		addr, truncated := formatDisplay(c.Name, c.Ref, strings.Repeat("a", aliasLen), true)
 		if truncated && renderedAddressName(addr) == cleanedName {
 			return true
 		}

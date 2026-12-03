@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/deliverpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 )
@@ -401,4 +402,39 @@ func TestUnregisterForgetsTargetBuckets(t *testing.T) {
 		ok, _ := lim.take(peer, string(id))
 		return ok
 	})
+}
+
+// TestDeliveryComponentAttachesBrokerLookup checks that starting the delivery
+// component the assembler built attaches the Broker, so its Broker-reference
+// lookups and self fingerprint are the ones matchBrokers and the sender field
+// use.
+func TestDeliveryComponentAttachesBrokerLookup(t *testing.T) {
+	self := mustFP(t, strings.Repeat("a", 64))
+	peerFP := mustFP(t, "6e604bee"+strings.Repeat("11", 28))
+	b := newMatchBroker(t, self, "hostA", pairing.Peer{Alias: "hostB", Fingerprint: peerFP})
+	_, ours, _, _ := newWireLinkPair(t)
+	deps := &Deps{
+		Topics:  newFakeTopics(),
+		Pairing: &fakePairing{},
+		Logger:  quietLogger(),
+	}
+	components, err := newDeliveryAssembler().Assemble(context.Background(), newWireConfig(t), deps, &Assembly{Link: ours})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	d := deps.Delivery
+	if d == nil || len(components) != 1 {
+		t.Fatalf("Assemble returned delivery %v and %d components, want one of each", d, len(components))
+	}
+	if err := components[0].Start(context.Background(), b); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if d.deps.Brokers == nil {
+		t.Fatal("Start did not attach the broker lookup")
+	}
+	ref := BrokerRef{Text: "hostB"}
+	checkMatches(t, d.deps.Brokers.Match(ref), b.matchBrokers(ref))
+	if got := d.deps.Brokers.Self(); got != self {
+		t.Fatalf("Self() = %x, want %x", got, self)
+	}
 }

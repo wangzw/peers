@@ -56,11 +56,7 @@ func (b *Broker) matchBrokers(ref BrokerRef) []brokerMatch {
 			selfAlias = v.String
 		}
 	}
-	var selfFP pairing.Fingerprint
-	if id, ok := b.deps.Pairing.(interface{ Fingerprint() pairing.Fingerprint }); ok {
-		selfFP = id.Fingerprint()
-	}
-	if !selfFP.IsZero() {
+	if selfFP, ok := b.selfFingerprint(); ok {
 		add(selfFP, true, selfAlias)
 	}
 	if b.deps.Pairing != nil {
@@ -72,6 +68,23 @@ func (b *Broker) matchBrokers(ref BrokerRef) []brokerMatch {
 		return bytes.Compare(out[i].Fingerprint[:], out[j].Fingerprint[:]) < 0
 	})
 	return out
+}
+
+// selfFingerprint returns this Broker's fingerprint; ok is false when no pairing
+// supplies one.
+func (b *Broker) selfFingerprint() (pairing.Fingerprint, bool) {
+	if b.deps.Pairing == nil {
+		return pairing.Fingerprint{}, false
+	}
+	id, ok := b.deps.Pairing.(interface{ Fingerprint() pairing.Fingerprint })
+	if !ok {
+		return pairing.Fingerprint{}, false
+	}
+	fp := id.Fingerprint()
+	if fp.IsZero() {
+		return pairing.Fingerprint{}, false
+	}
+	return fp, true
 }
 
 // brokerLabel renders a match as its alias and its full fingerprint, the form

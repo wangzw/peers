@@ -79,10 +79,19 @@ type visibility interface {
 }
 
 type peerTable interface {
+	// Alias returns the alias p reports for itself, or its rendered fingerprint
+	// prefix when empty; ok is false when p is not a committed peer.
+	Alias(p peerID) (string, bool)
 	// ResolveAlias resolves an alias among committed peers only.
 	ResolveAlias(alias string) (peerID, bool)
-	EffectiveAlias(p peerID) string
 	Role(p peerID) pairing.Role
+}
+
+// brokerLookup answers the Broker-reference questions the delivery needs: which
+// Brokers a reference names, and this Broker's own fingerprint.
+type brokerLookup interface {
+	Match(ref BrokerRef) []brokerMatch
+	Self() pairing.Fingerprint
 }
 
 type deliveryLink interface {
@@ -110,6 +119,7 @@ type deliveryDeps struct {
 	Agents      localAgents
 	Topics      visibility
 	Peers       peerTable
+	Brokers     brokerLookup
 	Link        deliveryLink
 	Settings    settingsSource
 	Clock       func() time.Time // dedupe expiry and inbound quota refill

@@ -75,7 +75,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 		if !ok {
 			continue
 		}
-		// The ref comes from the peer, so it is untrusted: FormatAddress panics
+		// The ref comes from the peer, so it is untrusted: FormatDisplay panics
 		// on a malformed one, so skip the entry and warn.
 		if !validRef(v.Member.Ref) {
 			b.log.Warn(EvRemoteMemberInvalid, "peer", fmt.Sprintf("%x", v.Peer))
@@ -93,7 +93,7 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 		needRef := v.Member.RefRequired || plainDuplicates > 1
 		items = append(items, listAgentEntry{
 			entry: &localpb.AgentEntry{
-				Address:      FormatAddress(v.Member.Name, v.Member.Ref, alias, needRef),
+				Address:      FormatDisplay(v.Member.Name, v.Member.Ref, alias, needRef),
 				SharedTopics: append([]string(nil), v.Shared...),
 				Status:       statusToProto(v.Member.Status),
 				PreviousName: v.Member.PrevName,

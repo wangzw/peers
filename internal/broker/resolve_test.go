@@ -14,7 +14,7 @@ type resolveAgent struct {
 }
 
 func resolveTestAddr(name, ref string, unique bool) string {
-	return FormatAddress(name, ref, "h", !unique)
+	return FormatDisplay(name, ref, "h", !unique)
 }
 
 func resolveLocalCands(agents []resolveAgent) []candidate {
@@ -154,9 +154,9 @@ func TestPickAmbiguousListsVisibleOnly(t *testing.T) {
 			t.Fatal("pickTarget selected a target, want ambiguous")
 		}
 		resolveWantCode(t, err, localpb.ErrorCode_ERROR_CODE_AMBIGUOUS)
-		resolveWantContains(t, err.Message, FormatAddress("api-worker", "1a2b3c", "h", true))
-		resolveWantContains(t, err.Message, FormatAddress("api-worker", "d4e5f6", "h", true))
-		resolveWantNotContains(t, err.Message, FormatAddress("api-worker", "9a9a9a", "h", true))
+		resolveWantContains(t, err.Message, FormatDisplay("api-worker", "1a2b3c", "h", true))
+		resolveWantContains(t, err.Message, FormatDisplay("api-worker", "d4e5f6", "h", true))
+		resolveWantNotContains(t, err.Message, FormatDisplay("api-worker", "9a9a9a", "h", true))
 		resolveWantNotContains(t, err.Message, "9a9a9a")
 	})
 }

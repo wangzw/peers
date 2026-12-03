@@ -62,7 +62,7 @@ func isUUID(s string) bool {
 }
 
 // isRefSyntax accepts 6 to 12 lowercase hex characters; a peer value must pass
-// it before reaching FormatAddress, which panics on a malformed ref.
+// it before reaching FormatDisplay, which panics on a malformed ref.
 func isRefSyntax(s string) bool {
 	if len(s) < minRefLen || len(s) > maxRefLen {
 		return false

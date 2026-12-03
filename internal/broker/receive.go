@@ -132,7 +132,11 @@ func remoteSenderRoster(members []remoteMember, name, ref string) (map[string]ma
 
 // processDeliver runs the checks and the inbox write for one owned delivery request, resolving the target among local Agents only: a received message is never forwarded to another link.
 func (d *delivery) processDeliver(ctx context.Context, peer peerID, req deliverRequest, refsByName map[string]map[string]struct{}, senderRefRequired bool, start time.Time) *deliverpb.DeliverResult {
-	alias := d.deps.Peers.EffectiveAlias(peer)
+	alias, ok := d.deps.Peers.Alias(peer)
+	if !ok {
+		// Keep today's empty-alias handling for a peer that is not committed.
+		alias = ""
+	}
 	addr := func(name, ref string, unique bool) string {
 		sig, ok := signatureFor(name, ref, unique, alias)
 		if !ok {

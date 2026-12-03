@@ -152,7 +152,7 @@ func TestSignatureEmptyCleanName(t *testing.T) {
 }
 
 // TestSignatureBadInputsNoPanic checks that malformed input never reaches the
-// panicking FormatAddress.
+// panicking FormatDisplay.
 func TestSignatureBadInputsNoPanic(t *testing.T) {
 	cases := []struct{ name, ref, alias string }{
 		{"api-worker", "ABCDEF", "h"},
@@ -169,9 +169,9 @@ func TestSignatureBadInputsNoPanic(t *testing.T) {
 	}
 }
 
-// TestSignatureMatchesFormatAddress checks that signatures and listed addresses
+// TestSignatureMatchesFormatDisplay checks that signatures and listed addresses
 // follow one rule.
-func TestSignatureMatchesFormatAddress(t *testing.T) {
+func TestSignatureMatchesFormatDisplay(t *testing.T) {
 	names := []string{
 		"api-worker", "a<b", "é", strings.Repeat("y", 70), " two  spaces ",
 		"<>x", "中文名",
@@ -187,7 +187,7 @@ func TestSignatureMatchesFormatAddress(t *testing.T) {
 		if !ok {
 			t.Fatalf("signatureFor(%q, %q, %v, %q) reported no signature", name, ref, unique, alias)
 		}
-		want := FormatAddress(name, ref, alias, !unique)
+		want := FormatDisplay(name, ref, alias, !unique)
 		if sig != want {
 			t.Fatalf("signatureFor(%q, %q, %v, %q) = %q, want %q", name, ref, unique, alias, sig, want)
 		}

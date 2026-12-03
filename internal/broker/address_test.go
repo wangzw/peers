@@ -179,20 +179,20 @@ func TestValidAlias(t *testing.T) {
 	}
 }
 
-// TestFormatAddressUniqueName checks that an address is name@alias and carries a
+// TestFormatDisplayUniqueName checks that an address is name@alias and carries a
 // bracketed ref only when asked.
-func TestFormatAddressUniqueName(t *testing.T) {
-	if got, want := FormatAddress("api-worker", "1a2b3c", "hostB", false), "api-worker@hostB"; got != want {
-		t.Errorf("FormatAddress without ref = %q, want %q", got, want)
+func TestFormatDisplayUniqueName(t *testing.T) {
+	if got, want := FormatDisplay("api-worker", "1a2b3c", "hostB", false), "api-worker@hostB"; got != want {
+		t.Errorf("FormatDisplay without ref = %q, want %q", got, want)
 	}
-	if got, want := FormatAddress("api-worker", "1a2b3c", "hostB", true), "api-worker [1a2b3c]@hostB"; got != want {
-		t.Errorf("FormatAddress with ref = %q, want %q", got, want)
+	if got, want := FormatDisplay("api-worker", "1a2b3c", "hostB", true), "api-worker [1a2b3c]@hostB"; got != want {
+		t.Errorf("FormatDisplay with ref = %q, want %q", got, want)
 	}
 }
 
-// TestFormatAddressPanicsOnInvalidArguments checks that an invalid ref or alias
+// TestFormatDisplayPanicsOnInvalidArguments checks that an invalid ref or alias
 // panics.
-func TestFormatAddressPanicsOnInvalidArguments(t *testing.T) {
+func TestFormatDisplayPanicsOnInvalidArguments(t *testing.T) {
 	cases := []struct {
 		what  string
 		ref   string
@@ -207,26 +207,40 @@ func TestFormatAddressPanicsOnInvalidArguments(t *testing.T) {
 		t.Run(c.what, func(t *testing.T) {
 			defer func() {
 				if recover() == nil {
-					t.Errorf("FormatAddress(ref %q, alias %q) did not panic", c.ref, c.alias)
+					t.Errorf("FormatDisplay(ref %q, alias %q) did not panic", c.ref, c.alias)
 				}
 			}()
-			FormatAddress("api-worker", c.ref, c.alias, false)
+			FormatDisplay("api-worker", c.ref, c.alias, false)
 		})
 	}
 }
 
-// TestFormatAddressCleanedNameGetsRef checks that a name changed by
+// TestFormatDisplayCleanedNameGetsRef checks that a name changed by
 // CleanSignature gets a ref.
-func TestFormatAddressCleanedNameGetsRef(t *testing.T) {
-	got := FormatAddress("a<b", "1a2b3c", "hostB", false)
+func TestFormatDisplayCleanedNameGetsRef(t *testing.T) {
+	got := FormatDisplay("a<b", "1a2b3c", "hostB", false)
 	if want := "ab [1a2b3c]@hostB"; got != want {
-		t.Errorf("FormatAddress for a cleaned name = %q, want %q", got, want)
+		t.Errorf("FormatDisplay for a cleaned name = %q, want %q", got, want)
 	}
 }
 
-// TestFormatAddressTruncatesLongName checks that a long name is shortened until
+// TestFormatDisplayNameEndingWithRefRoundTrips checks that a name whose cleaned
+// form itself ends with " [<hex>]" still carries a ref, so parsing the address
+// returns the same name.
+func TestFormatDisplayNameEndingWithRefRoundTrips(t *testing.T) {
+	got := FormatDisplay("x [abcdef]", "1a2b3c", "hostB", false)
+	if want := "x [abcdef] [1a2b3c]@hostB"; got != want {
+		t.Fatalf("FormatDisplay = %q, want %q", got, want)
+	}
+	name, ref, alias, ok := ParseAddress(got)
+	if !ok || name != "x [abcdef]" || ref != "1a2b3c" || alias != "hostB" {
+		t.Fatalf("ParseAddress(%q) = (%q, %q, %q, %v), want x [abcdef], 1a2b3c, hostB, true", got, name, ref, alias, ok)
+	}
+}
+
+// TestFormatDisplayTruncatesLongName checks that a long name is shortened until
 // the address fits both limits, with the ref and alias kept whole.
-func TestFormatAddressTruncatesLongName(t *testing.T) {
+func TestFormatDisplayTruncatesLongName(t *testing.T) {
 	const ref = "abcdef012345"
 	alias := strings.Repeat("a", 24)
 	check := func(t *testing.T, addr, rawName string) {
@@ -262,18 +276,18 @@ func TestFormatAddressTruncatesLongName(t *testing.T) {
 	}
 
 	asciiName := strings.Repeat("x", 70)
-	check(t, FormatAddress(asciiName, ref, alias, false), asciiName)
+	check(t, FormatDisplay(asciiName, ref, alias, false), asciiName)
 
 	shortName := strings.Repeat("x", 50)
-	check(t, FormatAddress(shortName, ref, alias, false), shortName)
+	check(t, FormatDisplay(shortName, ref, alias, false), shortName)
 
 	fourByteName := strings.Repeat("\U0001F600", 70)
-	check(t, FormatAddress(fourByteName, ref, alias, false), fourByteName)
+	check(t, FormatDisplay(fourByteName, ref, alias, false), fourByteName)
 }
 
-// TestFormatAddressTruncatesForByteLimit checks that the byte limit alone
+// TestFormatDisplayTruncatesForByteLimit checks that the byte limit alone
 // shortens a name built of four-byte characters while the rune count still fits.
-func TestFormatAddressTruncatesForByteLimit(t *testing.T) {
+func TestFormatDisplayTruncatesForByteLimit(t *testing.T) {
 	const (
 		ref   = "abcdef"
 		alias = "h"
@@ -288,7 +302,7 @@ func TestFormatAddressTruncatesForByteLimit(t *testing.T) {
 		t.Fatalf("test setup: %d bytes, want more than %d", n, MaxAddressBytes)
 	}
 
-	addr := FormatAddress(name, ref, alias, false)
+	addr := FormatDisplay(name, ref, alias, false)
 	if n := len(addr); n > MaxAddressBytes {
 		t.Errorf("address %q has %d bytes, want at most %d", addr, n, MaxAddressBytes)
 	}
@@ -496,9 +510,9 @@ func TestAgentAddressRoundTrip(t *testing.T) {
 	}
 }
 
-// TestFormatDisplayEqualsFormatAddress checks that FormatDisplay is FormatAddress
-// under its new name over the cases FormatAddress already covers.
-func TestFormatDisplayEqualsFormatAddress(t *testing.T) {
+// TestFormatDisplayEqualsFormatDisplay checks that FormatDisplay is FormatDisplay
+// under its new name over the cases FormatDisplay already covers.
+func TestFormatDisplayEqualsFormatDisplay(t *testing.T) {
 	alias24 := strings.Repeat("a", 24)
 	cases := []struct {
 		name, ref, alias string
@@ -512,10 +526,10 @@ func TestFormatDisplayEqualsFormatAddress(t *testing.T) {
 		{strings.Repeat("\U0001F600", 50), "abcdef", "h", false},
 	}
 	for _, c := range cases {
-		want := FormatAddress(c.name, c.ref, c.alias, c.needRef)
+		want := FormatDisplay(c.name, c.ref, c.alias, c.needRef)
 		got := FormatDisplay(c.name, c.ref, c.alias, c.needRef)
 		if got != want {
-			t.Errorf("FormatDisplay(%q, %q, %q, %v) = %q, want FormatAddress's %q", c.name, c.ref, c.alias, c.needRef, got, want)
+			t.Errorf("FormatDisplay(%q, %q, %q, %v) = %q, want FormatDisplay's %q", c.name, c.ref, c.alias, c.needRef, got, want)
 		}
 	}
 }
@@ -670,10 +684,10 @@ func TestParseAddressRoundTrip(t *testing.T) {
 		alias string
 		ok    bool
 	}{
-		{FormatAddress("api-worker", "1a2b3c", "hostB", false), "api-worker", "", "hostB", true},
-		{FormatAddress("api-worker", "1a2b3c", "hostB", true), "api-worker", "1a2b3c", "hostB", true},
-		{FormatAddress("a<b", "1a2b3c", "hostB", false), "ab", "1a2b3c", "hostB", true},
-		{FormatAddress(strings.Repeat("x", 70), "abcdef012345", alias24, false), strings.Repeat("x", 24), "abcdef012345", alias24, true},
+		{FormatDisplay("api-worker", "1a2b3c", "hostB", false), "api-worker", "", "hostB", true},
+		{FormatDisplay("api-worker", "1a2b3c", "hostB", true), "api-worker", "1a2b3c", "hostB", true},
+		{FormatDisplay("a<b", "1a2b3c", "hostB", false), "ab", "1a2b3c", "hostB", true},
+		{FormatDisplay(strings.Repeat("x", 70), "abcdef012345", alias24, false), strings.Repeat("x", 24), "abcdef012345", alias24, true},
 		{"a@b@hostB", "a@b", "", "hostB", true},
 		{"api [xyz]@h", "api [xyz]", "", "h", true},
 		{"a [ABCDEF]@h", "a [ABCDEF]", "", "h", true},

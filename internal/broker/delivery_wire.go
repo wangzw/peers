@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/pairing"
 )
 
 const evConfigRead = "config_read"
@@ -202,12 +203,35 @@ func (deliveryAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 	})
 	d.register()
 	deps.Delivery = d
-	return []Component{&deliveryComponent{agents: agents, inbound: d.inbound}}, nil
+	return []Component{&deliveryComponent{agents: agents, inbound: d.inbound, delivery: d}}, nil
+}
+
+// brokerLookupAdapter answers Broker-reference questions from the Broker the
+// delivery component is attached to.
+type brokerLookupAdapter struct{ b *Broker }
+
+// Match returns the Brokers ref names.
+func (a brokerLookupAdapter) Match(ref BrokerRef) []brokerMatch {
+	if a.b == nil {
+		return nil
+	}
+	return a.b.matchBrokers(ref)
+}
+
+// Self returns this Broker's fingerprint, or the zero fingerprint when none is
+// known.
+func (a brokerLookupAdapter) Self() pairing.Fingerprint {
+	if a.b == nil {
+		return pairing.Fingerprint{}
+	}
+	fp, _ := a.b.selfFingerprint()
+	return fp
 }
 
 type deliveryComponent struct {
-	agents  *agentTableAdapter
-	inbound *inboundLimiter
+	agents   *agentTableAdapter
+	inbound  *inboundLimiter
+	delivery *delivery
 }
 
 // Name is the component's name in startup errors.
@@ -222,6 +246,9 @@ func (c *deliveryComponent) Start(_ context.Context, b *Broker) error {
 		return nil
 	}
 	c.agents.setBroker(b)
+	if c.delivery != nil {
+		c.delivery.deps.Brokers = brokerLookupAdapter{b: b}
+	}
 	// A target that leaves the table cannot receive another message; dropping
 	// its buckets keeps the quota table bounded.
 	b.onUnregister(func(id AgentID) { c.inbound.dropTarget(string(id)) })

@@ -50,6 +50,9 @@ func newSendPeerFixture(t *testing.T, role pairing.Role) *sendPeerFixture {
 		aliases:   map[string]peerID{"hostB": peer},
 		roles:     map[peerID]pairing.Role{peer: role},
 		effective: map[peerID]string{peer: "hostB"},
+		local:     make(map[peerID]string),
+		self:      self,
+		selfAlias: "hostA",
 	}
 	settings := newFakeSettings(sendSettings{
 		RequestTimeout: 2 * time.Second,
@@ -652,10 +655,14 @@ func TestSendPeerRemoteAmbiguous(t *testing.T) {
 	if e.Code != localpb.ErrorCode_ERROR_CODE_AMBIGUOUS {
 		t.Fatalf("Code = %v, want AMBIGUOUS", e.Code)
 	}
-	for _, want := range []string{"api-worker [111111]@hostB", "api-worker [222222]@hostB"} {
+	for _, want := range []string{"api-worker [111111]", "api-worker [222222]"} {
 		if !strings.Contains(e.Message, want) {
 			t.Fatalf("Message = %q, want it to list %q", e.Message, want)
 		}
+	}
+	suffix := "@" + FingerprintPrefix([32]byte(f.peer))
+	if strings.Count(e.Message, suffix) != 2 {
+		t.Fatalf("Message = %q, want two unique addresses ending in %q", e.Message, suffix)
 	}
 	if n := len(f.net.requests(f.self, f.peer)); n != 0 {
 		t.Fatalf("requests = %d, want 0: ambiguity is found before sending", n)
@@ -675,8 +682,9 @@ func TestSendPeerRemotePrevName(t *testing.T) {
 	if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
 		t.Fatalf("Code = %v, want NOT_FOUND", e.Code)
 	}
-	if !strings.Contains(e.Message, "api-v2@hostB") {
-		t.Fatalf("Message = %q, want it to name the current address api-v2@hostB", e.Message)
+	want := "api-v2 [222222]@" + FingerprintPrefix([32]byte(f.peer))
+	if !strings.Contains(e.Message, want) {
+		t.Fatalf("Message = %q, want it to name the current unique address %q", e.Message, want)
 	}
 	if n := len(f.net.requests(f.self, f.peer)); n != 0 {
 		t.Fatalf("requests = %d, want 0: the rename is decided before sending", n)
@@ -903,5 +911,28 @@ func TestSendPeerUnrecognizedErrorLogsEvent(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), marker) {
 		t.Fatal("the log records the peer's message")
+	}
+}
+
+// TestSendPeerErrorUsesReportedAlias checks that an error naming a peer uses the
+// alias the peer reports, not a locally assigned one.
+func TestSendPeerErrorUsesReportedAlias(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.settings.SetSettings(sendSettings{
+		RequestTimeout: 200 * time.Millisecond,
+		LinkBackoff:    time.Millisecond,
+		LinkRetries:    1,
+	})
+	f.peers.effective[f.peer] = "lab-reported"
+	f.peers.local[f.peer] = "lab-local"
+
+	err := f.send(f.caller("api-worker", "1a2b3c"), "frontend@hostB", "hello")
+
+	e := requireSendPeerError(t, err)
+	if !strings.Contains(e.Message, "lab-reported") {
+		t.Fatalf("Message = %q, want the reported alias %q", e.Message, "lab-reported")
+	}
+	if strings.Contains(e.Message, "lab-local") {
+		t.Fatalf("Message = %q, must not name the local alias %q", e.Message, "lab-local")
 	}
 }
