@@ -431,7 +431,7 @@ Each entry of `list_agents` MUST give the account name that registered the agent
 The MCP service's instructions MUST tell the model that an address with the same name but a different disambiguator, or with a different fingerprint prefix, is another agent, and not to forward messages to it as if it were the original agent.
 
 - **Acceptance**: The instructions contain a sentence stating that an address with the same name but a different disambiguator, or a different Broker after `#` or after `@`, points to another agent and, even if the name and alias are the same as those of the agent the user wants to contact, it must not be forwarded to as if it were the original one.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
 ### REQ-agent-messaging-052
@@ -447,7 +447,7 @@ When this session starts a conversation with an agent that Claude Code's built-i
 A reply to a message whose sender field contains `@` MUST go through this system's send tool, to that sender field verbatim, even when a session with the same name appears in Claude Code's built-in session list.
 
 - **Acceptance**: The instructions state that a reply to a message whose sender contains `@` goes through this system's send tool to the sender verbatim, even when a session with the same name appears in Claude Code's built-in session list; that the sender is the message's `from-name` attribute; that the part after `#` identifies the sender's Broker and the whole `from-name`, that part included, is copied; and that such a message has no `from` attribute, which is expected.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
 
 ### REQ-agent-messaging-054
