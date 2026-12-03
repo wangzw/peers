@@ -110,6 +110,6 @@ Every function returns an error or `false` for invalid input and never panics on
 
 | Capability | Status | Code |
 |---|---|---|
-| Canonical form of a relay's `host:port` | Not implemented | — |
-| Rendezvous id derivation | Not implemented | — |
-| Formatting, parsing and matching relay addresses | Not implemented | — |
+| Canonical form of a relay's `host:port` | Implemented | `internal/relayaddr/relayaddr.go` `Canonical`, `ValidHost` |
+| Rendezvous id derivation | Implemented | `internal/relayaddr/relayaddr.go` `ID` |
+| Formatting, parsing and matching relay addresses | Implemented | `internal/relayaddr/relayaddr.go` `Format`, `Parse`, `Matches` |

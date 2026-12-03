@@ -419,7 +419,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [pairing](modules/design-pairing.md) | Partially implemented |
 | [directory](modules/design-directory.md) | Partially implemented |
 | [config](modules/design-config.md) | Partially implemented |
-| [relayaddr](modules/design-relayaddr.md) | Not implemented |
+| [relayaddr](modules/design-relayaddr.md) | Implemented |
 | [relayclient](modules/design-relayclient.md) | Not implemented |
 | [relay](modules/design-relay.md) | Not implemented |
 | [service](modules/design-service.md) | Partially implemented |
