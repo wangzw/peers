@@ -59,7 +59,7 @@ Run `peers update` in a terminal. The system installation is updated as root wit
 
 ## Two paired hosts stopped seeing each other after an update
 
-Paired Brokers link only when they speak the same link protocol version, and an update can change that version. The pairing is still saved, but the link does not come up, so agents on the two hosts cannot see each other. `peers service status` gives the reason in the `DETAIL` column, and `list_brokers` gives it in `status_detail`: `link protocol version incompatible with this peer; upgrade the older Broker`; on the accepting side it continues `: peer speaks link protocol version <N>`. The dialer keeps retrying in `backoff`, and the acceptor stays in `waiting`; `peers broker list` does not show the reason. Bring the older Broker to the same version as the newer one. The pairing stays, and the dialer re-establishes the link without pairing again.
+Paired Brokers link only when they speak the same link protocol version, and an update can change that version. The pairing is still saved, but the link does not come up, so agents on the two hosts cannot see each other. `peers broker list` gives the reason in its `DETAIL` column, and `list_brokers` gives it in `status_detail`: `link protocol version incompatible with this peer; upgrade the older Broker`; on the accepting side it continues `: peer speaks link protocol version <N>`. The dialer keeps retrying in `backoff`, and the acceptor stays in `waiting`. Bring the older Broker to the same version as the newer one. The pairing stays, and the dialer re-establishes the link without pairing again.
 
 ## Can I turn off update checks?
 
@@ -119,7 +119,7 @@ A Broker started in the foreground fails to start. A new install or a reinstall 
 
 ## How do I see logs and audit records?
 
-Use `peers service status` for agents, topics, peers and links, and `peers service audit` for the audit log. When the Broker runs degraded, `peers service status` shows the reason and the fix. Install the Broker as a service and the service manager keeps its run log: on Linux, `journalctl --user -u peers.service`, or `journalctl -u peers.service` for the system service; on macOS, `~/Library/Logs/peers/broker.log`, or `/var/log/peers/broker.log` for the system service. A Broker run with `peers service run` in a terminal writes its log to that terminal. See the Logs section of [Files and paths]({{< relref "reference/files.md" >}}).
+Use `peers service status` for this Broker's version, alias, fingerprint, addresses and agents, `peers broker list` for the other Brokers and their links, and `peers service audit` for the audit log. When the Broker runs degraded, `peers service status` shows the reason and the fix. Install the Broker as a service and the service manager keeps its run log: on Linux, `journalctl --user -u peers.service`, or `journalctl -u peers.service` for the system service; on macOS, `~/Library/Logs/peers/broker.log`, or `/var/log/peers/broker.log` for the system service. A Broker run with `peers service run` in a terminal writes its log to that terminal. See the Logs section of [Files and paths]({{< relref "reference/files.md" >}}).
 
 ## Can a headless session receive messages?
 

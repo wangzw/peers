@@ -59,7 +59,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 更新之后两台已配对的主机为什么互相看不见？
 
-两个已配对的 Broker 只有使用同一个链路协议版本才能建立链路，而更新可能改变这个版本。配对关系仍然保存，但链路建不起来，两台主机上的 Agent 互相看不见。`peers service status` 在 `DETAIL` 列给出原因，`list_brokers` 在 `status_detail` 里给出同样的文字：`link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方以 `backoff` 状态持续重试，接受方停在 `waiting`；`peers broker list` 不显示原因。把较旧的一台更新到与另一台相同的版本，配对关系保留，拨号方会自动重新建立链路，不用重新配对。
+两个已配对的 Broker 只有使用同一个链路协议版本才能建立链路，而更新可能改变这个版本。配对关系仍然保存，但链路建不起来，两台主机上的 Agent 互相看不见。`peers broker list` 在 `DETAIL` 列给出原因，`list_brokers` 在 `status_detail` 里给出同样的文字：`link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方以 `backoff` 状态持续重试，接受方停在 `waiting`。把较旧的一台更新到与另一台相同的版本，配对关系保留，拨号方会自动重新建立链路，不用重新配对。
 
 ## 能关闭更新检查吗？
 
@@ -119,7 +119,7 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 怎么看运行日志和审计记录？
 
-用 `peers service status` 查看 Agent、topic、对端和链路，用 `peers service audit` 查看审计日志。Broker 处于降级运行时，`peers service status` 会给出原因与修复方法。把 Broker 安装为服务，运行日志由服务管理器保存：Linux 上用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级写入 `/var/log/peers/broker.log`。在终端运行 `peers service run`，日志就留在那个终端里。见[文件与路径]({{< relref "reference/files.md" >}})的“日志”一节。
+用 `peers service status` 查看本 Broker 的版本、别名、指纹、地址与 Agent，用 `peers broker list` 查看其他 Broker 及其链路，用 `peers service audit` 查看审计日志。Broker 处于降级运行时，`peers service status` 会给出原因与修复方法。把 Broker 安装为服务，运行日志由服务管理器保存：Linux 上用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级写入 `/var/log/peers/broker.log`。在终端运行 `peers service run`，日志就留在那个终端里。见[文件与路径]({{< relref "reference/files.md" >}})的“日志”一节。
 
 ## 无界面会话能收到消息吗？
 

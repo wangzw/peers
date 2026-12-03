@@ -59,6 +59,6 @@ sudo /usr/local/bin/peers service install
 
 ## 检查服务
 
-在终端运行 `peers service status`，它报告服务本账户的 Broker：本账户有用户级 Broker 在运行时用它，否则用系统级 Broker。输出包含一张 `Agents` 表和一张 `Peers` 表，没有内容时分别写 `Agents: none` 和 `Peers: none`。服务管理器里也能看到 Broker：`systemctl --user status peers.service`、`systemctl status peers.service`，或者用 `launchctl print` 查看标签 `io.github.wangzw.peers`。
+在终端运行 `peers service status`，它报告服务本账户的 Broker：本账户有用户级 Broker 在运行时用它，否则用系统级 Broker。输出包含本 Broker 的头部，写明级别、版本、别名、指纹与对外地址，以及一张 `Agents` 表，没有 Agent 时写 `Agents: none`。其他 Broker 及其链路状态由 `peers broker list` 列出。服务管理器里也能看到 Broker：`systemctl --user status peers.service`、`systemctl status peers.service`，或者用 `launchctl print` 查看标签 `io.github.wangzw.peers`。
 
 每个账户只保留一个 Broker。用同一个账户再启动一个 Broker 会失败，错误说明已有实例在运行，无论它要绑定哪个地址。另一个账户的 Broker 已占了端口时，安装失败；已装好的服务之后才遇到端口被占用时，进入仅本机降级。

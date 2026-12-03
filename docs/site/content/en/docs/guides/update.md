@@ -11,10 +11,10 @@ description: "peers checks GitHub for new releases automatically, and you instal
 
 A release build of the Broker checks GitHub shortly after it starts: it waits about one minute, checks once, and then checks every 24 hours by default. The check runs in the Broker process, so one Broker covers every session that connects to it.
 
-When a newer release exists, you see it in two places. The last line of `peers service status` is the following, where `<latest>` is the newest release and `<installed>` the installed version:
+When a newer release exists, you see it in two places. The last line of `peers service status` is the following, where `<latest>` is the newest release, `<current>` the version the running Broker reports, and `sudo ` appears only for a system-level Broker:
 
 ```text
-Update: <latest> available (current <installed>); run peers update
+Update: <latest> available (running <current>); run [sudo ]peers update
 ```
 
 When a newer release is available, a tool result in the session ends with:

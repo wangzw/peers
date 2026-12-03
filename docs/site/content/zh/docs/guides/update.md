@@ -11,10 +11,10 @@ peers 会检查自己有没有新版本，由你在终端安装。检查是自�
 
 Broker 的正式发布版本启动后会检查 GitHub：先等约一分钟，检查一次，此后默认每 24 小时检查一次。检查在 Broker 进程里进行，一个 Broker 覆盖连到它的所有会话。
 
-有新版本时，两个地方会显示。`peers service status` 的最后一行如下，其中 `<latest>` 是最新版本，`<installed>` 是已安装版本：
+有新版本时，两个地方会显示。`peers service status` 的最后一行如下，其中 `<latest>` 是最新版本，`<current>` 是正在运行的 Broker 报告的版本；只有系统级 Broker 才带 `sudo `：
 
 ```text
-Update: <latest> available (current <installed>); run peers update
+Update: <latest> available (running <current>); run [sudo ]peers update
 ```
 
 有可用新版本时，某次工具结果的末尾会附上：

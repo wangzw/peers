@@ -43,9 +43,13 @@ Prints `peers <version>` and exits. A binary built without the version linker fl
 peers broker list [flags]
 ```
 
-Lists every Broker known to a running Broker, including Brokers that are not peers, as a table with the columns `ALIAS`, `FINGERPRINT`, `PEER` (`yes` or `no`), `STATUS`, `DIRECTION` and `ADDRESSES`, sorted by alias. The `ADDRESSES` column joins the addresses with commas. With no known Broker it prints `Brokers: none`. When this Broker is offline, the line `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.` comes before the table. When it runs degraded, the `Broker: degraded …` and `Fix: …` lines come before the table; a diagnostics-only run writes the reason to standard error instead and exits with code 1.
+Lists every other Broker known to a running Broker, including Brokers that are not peers, as a table with the columns `ALIAS`, `FINGERPRINT`, `PEER` (`yes` or `no`), `STATUS`, `DIRECTION`, `LINK`, `ADDRESSES` and `DETAIL`. It prints no line about this Broker, and no offline or degraded state line. The `ADDRESSES` column joins the addresses with commas. The rows keep the Broker's order, peers first and each group by alias and then fingerprint; the command does not re-sort them. With no known Broker it prints `Brokers: none`.
 
-The command takes no options apart from `-h`/`--help`. It requires no permission. A usage error exits with code 2; any other failure exits with code 1. The table does not show why a peer is not connected. `peers service status` gives the detail in five cases: a peer that was unpaired on the other side, a role mismatch, an incompatible link protocol version, a link this Broker closed because the peer sent more state frames than the inbound limit allows, and a peer whose advertised address list was refused. For the link this Broker closed, the detail is `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`; for a refused list, it is `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`. When more than one reason applies, the texts are joined with `; `. Other reasons, such as an unreachable peer, a full send queue, a dropped connection or a protocol error, leave the detail empty.
+`STATUS` is the Broker's discovery state: `connected`, `connectable` or `not_directly_reachable`. `PEER` is `yes` for a paired Broker and `no` for one known only from a broker card; such a Broker shows `-` under `DIRECTION` and `LINK`, and its `STATUS` comes from its card, normally `connectable`. `LINK` is a peer's link state: `dialing`, `waiting`, `handshaking`, `established`, `backoff` or `rejected`.
+
+`DETAIL` gives the reason a peer is not connected, and is `-` when the Broker has none. The Broker fills it in five cases: a peer that was unpaired on the other side, `the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`; a role mismatch, `both Brokers consider themselves the dialer for this pair; pair again to fix the roles`; an incompatible link protocol version, `link protocol version incompatible with this peer; upgrade the older Broker`, continued on the accepting side by `: peer speaks link protocol version <N>`; a link this Broker closed because the peer sent more state frames than the inbound limit allows, `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`; and a peer whose advertised address list was refused, `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`. Other reasons, such as an unreachable peer, a full send queue, a dropped connection or a protocol error, leave `DETAIL` as `-`.
+
+The command takes no options apart from `-h`/`--help`. It requires no permission and shows every peer to every account. A usage error exits with code 2; any other failure exits with code 1. When the Broker runs degraded in diagnostics-only mode, the command writes nothing to standard output and fails with `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`, exiting with code 1.
 
 ## peers broker connect
 
@@ -103,6 +107,8 @@ The command takes no options apart from `-h`/`--help`. Requires write permission
 ## Broker administration commands
 
 The `config` and `broker` commands and `key create` connect to a running Broker, without starting one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. The `service` commands that talk to a running Broker, namely `status`, `audit`, `online` and `offline`, use the same account-based choice; their sections describe it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings.
+
+An account that may not connect to the system Broker's socket gets `cannot reach the system Broker at <path>: permission denied` on standard error and exits with code 1; the message never says whether the Broker runs.
 
 The commands that change the Broker's state, namely `config set`, `key create`, `broker connect` and `broker disconnect`, and also `service online` and `service offline`, name the level of the Broker they acted on, `user` or `system`, in the line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes.
 
@@ -256,30 +262,66 @@ On Linux `start` enables the service before starting it, so a service disabled b
 peers service status [flags]
 ```
 
-Connects to a running Broker, without starting one, and prints two tables:
+Connects to a running Broker, without starting one, and describes this Broker: a header, the degraded and offline lines where they apply, the `Agents` table and, when a newer release exists, the update line.
 
-- `Agents`: each registered agent's address, account, status, topics and previous name.
-- `Peers`: each peer's alias, fingerprint, this Broker's role, status, link state, advertised addresses and detail.
+The header is:
+
+```text
+Broker service, <level> level
+  version:      peers <current_version>
+  alias:        <alias>
+  fingerprint:  <64 lowercase hex>
+  addresses:    <kind> <addr>, <kind> <addr>
+```
+
+`<level>` is `user` or `system`, as the Broker reports it; when the Broker reports no level, the first line is `Broker service` alone. `version` is the version the running Broker reports. `alias` is this Broker's effective alias and `fingerprint` its own fingerprint, 64 lowercase hexadecimal digits. `addresses` is this Broker's advertised address list in order, each item written `kind addr` and the items joined with `, `; an empty list is `-`.
+
+The degraded lines appear only during a degraded run, and the offline line only when the Broker is offline and not in diagnostics only. A degraded run prints `Broker: degraded (local only): <reason>` or `Broker: degraded (diagnostics only): <reason>` and then `Fix: <fix>`. An offline Broker prints `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`
+
+After one blank line comes the Agents section: `Agents (<n>):` and a table with the columns `ADDRESS`, `ACCOUNT`, `STATUS`, `TOPICS` and `PREVIOUS NAME`, or `Agents: none`. The Broker lists every registered agent; without read permission on its configuration file it lists only the caller's own agents. Every account that can use the Broker sees the header, the state lines and the update line.
+
+When a newer formal release is available, one blank line and then one more line:
+
+```text
+Update: <latest> available (running <current_version>); run [sudo ]peers update
+```
+
+`<latest>` is the newest release and `<current_version>` the version the running Broker reports; `sudo ` appears only when the level is `system`. No newer release means no such line. Turning off `update.check` removes the line: the Broker stops checking and stops reporting an available version. [Configuration keys]({{< relref "docs/reference/configuration" >}}) lists the two update keys.
 
 The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use. `sudo` is needed only when this account runs a user-level Broker and the command must act on the system Broker.
 
-An empty section is printed as `Agents: none` or `Peers: none`. Without read permission on the Broker's configuration file, only the caller's own agents are listed; the Peers table is still shown. When this Broker is offline, a `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.` line comes before the tables.
+In a diagnostics-only degraded run the command prints only the header, with the alias the reply carries and `-` for the empty fingerprint and addresses, the degraded line and the `Fix:` line, and exits with code 1.
 
-In the `Peers` table, `DETAIL` gives the reason a peer is not connected. When the two Brokers speak different link protocol versions, it is `link protocol version incompatible with this peer; upgrade the older Broker`; on the accepting side it continues `: peer speaks link protocol version <N>`. The dialer keeps retrying in `backoff`, and the acceptor stays in `waiting`. When this Broker closed the link because the peer sent more state frames than the inbound limit allows, `DETAIL` is `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`. When the peer's advertised address list exceeded the limit and was not adopted, `DETAIL` is `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`. When more than one reason applies, the texts are joined with `; `. `peers broker list` has no such column.
+When no running Broker is found, the command prints the state of the installed Broker services to standard output, writes nothing to standard error and exits with code 1:
+
+- an account other than root whose user level has an installed Broker service:
+
+  ```text
+  Broker service, user level
+    state:        installed, not running; start it with peers service start
+  ```
+
+- otherwise, when the system level has one:
+
+  ```text
+  Broker service, system level
+    state:        installed, not running; start it with sudo peers service start
+  ```
+
+- otherwise `No Broker service is installed at the user or system level; install one with peers service install.` For root, which has no user level, it is `No Broker service is installed at the system level; install one with peers service install.`
+
+When the account may not connect to the system Broker's socket, the command prints this state line to standard output, writes nothing to standard error and exits with code 1:
+
+```text
+Broker service, system level
+  state:        cannot reach the system Broker at <path>: permission denied
+```
+
+The line names the socket and the refused permission and never says whether the Broker runs, which this account cannot observe.
 
 Text that the Broker supplies is printed with escapes: a tab, a line break, a line separator or a paragraph separator becomes a space, and any other control character or Unicode format character is shown as `\xNN`, `\uNNNN` or `\UNNNNNNNN`, by its code point.
 
-When the Broker runs degraded, the lines `Broker: degraded (local only): <reason>` or `Broker: degraded (diagnostics only): <reason>` and `Fix: <fix>` come before the tables. A local-only run still prints both tables. A diagnostics-only run prints only these two lines and exits with code 1.
-
-When a newer formal release is available, `peers service status` prints one more line at the end. In that line, `<latest>` is the newest release and `<installed>` the installed version.
-
-```text
-Update: <latest> available (current <installed>); run peers update
-```
-
-No newer release means no such line. Turning off `update.check` removes the line: the Broker stops checking and stops reporting an available version. [Configuration keys]({{< relref "docs/reference/configuration" >}}) lists the two update keys.
-
-A usage error exits with code 2; any other failure exits with code 1.
+The command exits with code 0 when the Broker answers, including in a local-only degraded run; with code 1 for a diagnostics-only run, no running Broker or any other failure; and with code 2 for a usage error.
 
 ## peers service online and offline
 

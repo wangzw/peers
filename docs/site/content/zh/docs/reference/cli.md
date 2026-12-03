@@ -43,9 +43,13 @@ Use "peers [command] --help" for more information about a command.
 peers broker list [flags]
 ```
 
-把正在运行的 Broker 已知的全部 Broker 列成表格，包括还不是对端的 Broker。列为 `ALIAS`、`FINGERPRINT`、`PEER`（`yes` 或 `no`）、`STATUS`、`DIRECTION` 与 `ADDRESSES`，按别名排序。`ADDRESSES` 列用逗号连接各地址。没有任何 Broker 时输出 `Brokers: none`。本 Broker 下线时，表格之前先输出一行 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。Broker 处于降级运行时，表格之前先输出 `Broker: degraded …` 与 `Fix: …` 两行；仅诊断降级时改为把原因写到标准错误，并以退出码 1 结束。
+把正在运行的 Broker 已知的其他 Broker 列成表格，包括还不是对端的 Broker。列为 `ALIAS`、`FINGERPRINT`、`PEER`（`yes` 或 `no`）、`STATUS`、`DIRECTION`、`LINK`、`ADDRESSES` 与 `DETAIL`。表格不输出关于本 Broker 的任何一行，也不输出下线或降级的状态行。`ADDRESSES` 列用逗号连接各地址。各行保持 Broker 给出的顺序：先列对端，两组内部都先按别名、再按指纹；命令不再重新排序。没有任何 Broker 时输出 `Brokers: none`。
 
-除 `-h`/`--help` 外没有选项。不需要权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。表格不显示对端为什么没有连上。`peers service status` 对五种情况给出说明：对端一侧已解除配对、双方角色不符、链路协议版本不兼容、本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，以及对外地址列表被拒绝的对端。因状态帧超过上限而关闭的链路，detail 是 `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；对端的对外地址列表超过上限、未被采用时，detail 是 `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，detail 留空。
+`STATUS` 是 Broker 的发现状态，取 `connected`、`connectable` 或 `not_directly_reachable`。`PEER` 为 `yes` 表示已配对，为 `no` 表示只从名片得知；后者在 `DIRECTION` 与 `LINK` 两列显示 `-`，`STATUS` 来自它的名片，通常是 `connectable`。`LINK` 是对端的链路状态，取 `dialing`、`waiting`、`handshaking`、`established`、`backoff` 或 `rejected`。
+
+`DETAIL` 给出对端没有连上的原因，Broker 没有原因时写 `-`。Broker 在五种情况下填写这一列：对端一侧已解除配对，`the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`；双方角色不符，`both Brokers consider themselves the dialer for this pair; pair again to fix the roles`；链路协议版本不兼容，`link protocol version incompatible with this peer; upgrade the older Broker`，本方是接受方时后面还有 `: peer speaks link protocol version <N>`；本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；以及对外地址列表被拒绝的对端，`the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，`DETAIL` 写 `-`。
+
+除 `-h`/`--help` 外没有选项。不需要权限，每个账户都能看到全部对端。用法错误以退出码 2 结束，其余失败以退出码 1 结束。Broker 以仅诊断降级运行时，命令不向标准输出写任何内容，以退出码 1 失败并输出 `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`。
 
 ## peers broker connect
 
@@ -103,6 +107,8 @@ Or run this on the other host:
 ## Broker 管理命令
 
 `config` 与 `broker` 两组命令以及 `key create` 连接正在运行的 Broker，不会启动 Broker。它们按执行命令的操作系统账户选择 Broker，没有按级别指定 Broker 的命令行选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。本账户运行着自己的用户级 Broker、又要管理系统级 Broker 时，必须以 `sudo` 执行命令。与正在运行的 Broker 通信的 `service` 命令，即 `status`、`audit`、`online` 与 `offline`，同样按账户选择，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
+
+本账户无权连接系统级 Broker 的 socket 时，命令在标准错误输出 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；这条信息不说 Broker 是否在运行。
 
 改变 Broker 状态的命令，即 `config set`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在输出行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。
 
@@ -256,30 +262,66 @@ peers service restart [flags]
 peers service status [flags]
 ```
 
-连接正在运行的 Broker，不会启动 Broker，打印两张表：
+连接正在运行的 Broker，不会启动 Broker，描述本 Broker：一段头部，适用时的降级行与下线行，`Agents` 表，以及有更新版本时的一行更新提示。
 
-- `Agents`：每个已登记 Agent 的地址、账户、状态、topic 与曾用名。
-- `Peers`：每个对端的别名、指纹、本 Broker 的角色、状态、链路状态、对外地址与详细信息。
+头部如下：
+
+```text
+Broker service, <level> level
+  version:      peers <current_version>
+  alias:        <alias>
+  fingerprint:  <64 lowercase hex>
+  addresses:    <kind> <addr>, <kind> <addr>
+```
+
+`<level>` 由 Broker 报告，取 `user` 或 `system`；Broker 不报告级别时，第一行只写 `Broker service`。`version` 是正在运行的 Broker 报告的版本。`alias` 是本 Broker 的有效别名，`fingerprint` 是本 Broker 自己的指纹，64 位小写十六进制。`addresses` 是本 Broker 的对外地址列表，按原有顺序，每一项写成 `kind addr`，项与项之间用 `, ` 连接；列表为空时写 `-`。
+
+降级行只在降级运行时出现，下线行只在本 Broker 下线且不处于仅诊断降级时出现。降级运行时输出 `Broker: degraded (local only): <reason>` 或 `Broker: degraded (diagnostics only): <reason>`，再输出 `Fix: <fix>`。本 Broker 下线时输出 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。
+
+空一行之后是 Agents 一节：`Agents (<n>):` 与一张表，列为 `ADDRESS`、`ACCOUNT`、`STATUS`、`TOPICS` 与 `PREVIOUS NAME`；没有 Agent 时写 `Agents: none`。Broker 列出全部已登记的 Agent；没有配置文件读权限时，只列出调用方自己的 Agent。凡是有权使用本 Broker 的账户，都能看到头部、状态行与更新提示。
+
+有更新的正式发布版本时，空一行后再输出一行：
+
+```text
+Update: <latest> available (running <current_version>); run [sudo ]peers update
+```
+
+`<latest>` 是最新版本，`<current_version>` 是正在运行的 Broker 报告的版本；只有级别为 `system` 时才出现 `sudo `。没有可用版本时不输出这一行。关闭 `update.check` 后它立即消失：Broker 不再检查，也不再报告可用版本。两个更新相关的键见[配置键]({{< relref "docs/reference/configuration" >}})。
 
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。只有本账户有用户级 Broker 在运行且命令需要作用于系统级 Broker 时，才需要 `sudo`。
 
-某一节为空时打印为 `Agents: none` 或 `Peers: none`。没有 Broker 配置文件的读权限时，只列出调用方自己的 Agent；Peers 表照常显示。本 Broker 下线时，两张表之前先输出一行 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。
+仅诊断降级运行时，命令只输出头部（别名取自回复，指纹与地址为空时写 `-`）、降级行与 `Fix:` 行，并以退出码 1 结束。
 
-Peers 表的 `DETAIL` 列给出对端没有连上的原因。两个 Broker 使用的链路协议版本不同时，这一列是 `link protocol version incompatible with this peer; upgrade the older Broker`；本方是接受方时，后面还有 `: peer speaks link protocol version <N>`。拨号方以 `backoff` 状态持续重试，接受方停在 `waiting`。本 Broker 因对端发送的状态帧超过入站上限而关闭链路时，`DETAIL` 是 `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`。对端的对外地址列表超过上限、未被采用时，`DETAIL` 是 `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。`peers broker list` 没有这一列。
+找不到正在运行的 Broker 时，命令把已安装 Broker 服务的状态写到标准输出，不向标准错误写任何内容，并以退出码 1 结束：
+
+- root 以外的账户，且用户级装有 Broker 服务：
+
+  ```text
+  Broker service, user level
+    state:        installed, not running; start it with peers service start
+  ```
+
+- 否则系统级装有 Broker 服务时：
+
+  ```text
+  Broker service, system level
+    state:        installed, not running; start it with sudo peers service start
+  ```
+
+- 两者都没有时，输出 `No Broker service is installed at the user or system level; install one with peers service install.`。root 没有用户级，输出 `No Broker service is installed at the system level; install one with peers service install.`。
+
+本账户无权连接系统级 Broker 的 socket 时，命令把这行状态写到标准输出，不向标准错误写任何内容，并以退出码 1 结束：
+
+```text
+Broker service, system level
+  state:        cannot reach the system Broker at <path>: permission denied
+```
+
+这一行给出 socket 路径和被拒绝的权限，不说 Broker 是否在运行，因为本账户无法得知。
 
 Broker 提供的文字在终端里按转义形式打印：制表符、换行、行分隔符或段落分隔符显示为空格，其余控制字符与 Unicode 格式字符按码点显示为 `\xNN`、`\uNNNN` 或 `\UNNNNNNNN`。
 
-Broker 处于降级运行时，两张表之前先输出 `Broker: degraded (local only): <reason>` 或 `Broker: degraded (diagnostics only): <reason>`，再输出 `Fix: <fix>`。仅本机降级时照常输出两张表。仅诊断降级时只输出这两行，并以退出码 1 结束。
-
-有更新的正式发布版本时，`peers service status` 在最后多打印一行。这一行里，`<latest>` 是最新版本，`<installed>` 是已安装版本。
-
-```text
-Update: <latest> available (current <installed>); run peers update
-```
-
-没有可用版本时不打印这一行。关闭 `update.check` 后它立即消失：Broker 不再检查，也不再报告可用版本。两个更新相关的键见[配置键]({{< relref "docs/reference/configuration" >}})。
-
-用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+Broker 应答时命令以退出码 0 结束，仅本机降级时同样如此；仅诊断降级、找不到正在运行的 Broker 以及其他任何失败以退出码 1 结束；用法错误以退出码 2 结束。
 
 ## peers service online and offline
 

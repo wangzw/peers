@@ -13,14 +13,15 @@ The tools and the terminal commands can change a Broker only as far as the calli
 |---|---|
 | `list_agents`, `list_topics`, `join_topic`, `leave_topic`, `send_message` | none |
 | `list_brokers`, `peers broker list` | none |
-| `get_config`, `peers config list`, full `peers service status` output, `peers service audit` | read |
+| `get_config`, `peers config list`, `peers service audit` | read |
+| `peers service status` | none; read adds other accounts' agents |
 | `set_config`, `peers config set` | write |
 | `set_broker_online`, `peers service offline`, `peers service online` | write |
 | `create_pairing_key`, `peers key create` | write |
 | `connect_broker`, `peers broker connect` | write |
 | `disconnect_broker`, `peers broker disconnect` | write |
 
-A user Broker's configuration file belongs to the account that runs it, so these checks pass for that account without any setup. A system Broker's file is `/etc/peers/config.yaml`. A new installation creates it with owner root, the default group `peers` and mode `0660`; an existing file is left unchanged. Read access also lets an account read the full status and the audit log; write access lets it change settings and manage pairing. Both levels are ordinary file permissions, not a separate list of administrators.
+A user Broker's configuration file belongs to the account that runs it, so these checks pass for that account without any setup. A system Broker's file is `/etc/peers/config.yaml`. A new installation creates it with owner root, the default group `peers` and mode `0660`; an existing file is left unchanged. Read access adds the other accounts' agents to `peers service status` and lets an account read the audit log; write access lets it change settings and manage pairing. Both levels are ordinary file permissions, not a separate list of administrators.
 
 Members of the group that owns the configuration file manage the Broker without `sudo`. `peers service status`, `audit`, `online` and `offline` talk to the Broker that serves the account; like `peers config`, `peers key` and `peers broker`, they reach the system Broker directly when this account runs no user Broker, and connect to its user Broker when it runs one, so run them with `sudo` to manage the system Broker. `peers service start`, `stop` and `restart` call `systemctl` or `launchctl` directly, and `peers service install` and `remove` create or delete the system service, so these still need `sudo`. An account that runs the terminal commands with `sudo` is checked as root, so an administrator can manage the Broker that way whatever the file's group is. The section [Which Broker a session or command uses]({{< relref "system-broker.md" >}}#which-broker-a-session-or-command-uses) describes the order.
 
