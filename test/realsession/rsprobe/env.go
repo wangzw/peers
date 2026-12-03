@@ -41,6 +41,7 @@ var probeNames = []string{
 	"adapter-lifecycle",
 	"registry-status",
 	"mcp-adapter-delivery",
+	"mcp-adapter-lifecycle",
 	"mcp-adapter-token",
 }
 

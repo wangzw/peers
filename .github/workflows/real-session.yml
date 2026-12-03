@@ -54,6 +54,7 @@ jobs:
             adapter-lifecycle) ;;
             registry-status) ;;
             mcp-adapter-delivery) ;;
+            mcp-adapter-lifecycle) ;;
             mcp-adapter-token) ;;
             *)
               echo "unknown probe: $p" >&2
@@ -163,6 +164,7 @@ jobs:
             registry) ;;
             adapter-lifecycle) ;;
             mcp-adapter-delivery) ;;
+            mcp-adapter-lifecycle) ;;
             mcp-adapter-token) ;;
             *)
               echo "unknown macOS probe: $p" >&2
