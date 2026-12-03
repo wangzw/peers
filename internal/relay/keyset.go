@@ -39,20 +39,6 @@ func newKeyState(keys map[string]relayusers.KeyOwner) *keyState {
 	return &keyState{keys: keys, conns: make(map[keyedConn]keyedEntry)}
 }
 
-// authenticate hashes key, looks it up in the current key set and, when it is
-// found, records conn in the same critical section so that a concurrent swap
-// cannot miss it.
-func (s *keyState) authenticate(key string, conn keyedConn) (keyedKey, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	kk, ok := s.lookupLocked(key)
-	if !ok {
-		return keyedKey{}, false
-	}
-	s.addLocked(conn, kk)
-	return kk, true
-}
-
 // lookupLocked returns the owner of key's hash in the current key set. The
 // caller holds the state mutex.
 func (s *keyState) lookupLocked(key string) (keyedKey, bool) {
@@ -69,14 +55,6 @@ func (s *keyState) lookupLocked(key string) (keyedKey, bool) {
 // the state mutex.
 func (s *keyState) addLocked(conn keyedConn, keys ...keyedKey) {
 	s.conns[conn] = keyedEntry{conn: conn, keys: keys}
-}
-
-// track records conn with the keys it authenticated with, for a relayed
-// connection whose two legs were authenticated separately.
-func (s *keyState) track(conn keyedConn, keys ...keyedKey) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.addLocked(conn, keys...)
 }
 
 // forget removes conn from the state, for a connection that closed without a

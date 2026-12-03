@@ -1,0 +1,291 @@
+package relay
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wangzw/peers/internal/relay/relaypb"
+)
+
+// registration is one rendezvous id's registration: the registration leg, the
+// relay user and key it authenticated with, and the public key it proved.
+type registration struct {
+	rendezvousID string
+	leg          *leg
+	user         string
+	keyID        string
+	publicKey    []byte
+}
+
+// pendingJoin is one dial leg waiting for the target's accept leg.
+type pendingJoin struct {
+	joinID   []byte
+	dialLeg  *leg
+	target   *registration
+	deadline time.Time
+}
+
+// relayedConn is one joined pair of legs.
+type relayedConn struct {
+	dialLeg    *leg
+	acceptLeg  *leg
+	dialerUser string
+	targetUser string
+	bytesUp    int64
+	bytesDown  int64
+}
+
+// server is one running relay. Its state tables, limit counters and key set are
+// all guarded by keys.mu; the certificate pair and the configuration are
+// swapped as single values so that a handshake or a check reads the value
+// current at that moment.
+type server struct {
+	cfg    atomic.Pointer[Config]
+	cert   atomic.Pointer[tls.Certificate]
+	keys   *keyState
+	limits *limitState
+	conns  *connLog
+	clock  func() time.Time
+
+	// sourceOf maps a remote host:port to its limit source. It is the
+	// per-source prefix rule by default and a seam tests replace before the
+	// server starts; production code never replaces it.
+	sourceOf func(remote string) string
+
+	listener net.Listener
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+	wg       sync.WaitGroup
+
+	// Guarded by keys.mu.
+	legs          map[*leg]struct{}
+	registrations map[string]*registration
+	joins         map[string]*pendingJoin
+	relayed       map[*relayedConn]struct{}
+}
+
+// newServer returns a relay server that has not bound its address yet. The
+// caller sets the test seams it needs and calls start.
+func newServer(cfg Config, cert *tls.Certificate, keys *keyState, log *slog.Logger) *server {
+	if log == nil {
+		log = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
+	clock := time.Now
+	s := &server{
+		keys:          keys,
+		limits:        newLimitState(),
+		conns:         newConnLog(log, clock),
+		clock:         clock,
+		sourceOf:      sourcePrefix,
+		done:          make(chan struct{}),
+		legs:          make(map[*leg]struct{}),
+		registrations: make(map[string]*registration),
+		joins:         make(map[string]*pendingJoin),
+		relayed:       make(map[*relayedConn]struct{}),
+	}
+	s.cfg.Store(&cfg)
+	s.cert.Store(cert)
+	return s
+}
+
+// startServer binds the configured address, accepts connections until ctx ends
+// and returns the server. Cancelling ctx closes every leg; wait reports when
+// every goroutine the server started has ended.
+func startServer(ctx context.Context, cfg Config, cert *tls.Certificate, keys *keyState, log *slog.Logger) (*server, error) {
+	s := newServer(cfg, cert, keys, log)
+	if err := s.start(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// start binds the configured address and begins accepting.
+func (s *server) start(ctx context.Context) error {
+	if s.cert.Load() == nil {
+		return errors.New("relay: no certificate configured")
+	}
+	cfg := s.cfg.Load()
+	listener, err := net.Listen("tcp", cfg.listen)
+	if err != nil {
+		return err
+	}
+	s.listener = listener
+	s.ctx, s.cancel = context.WithCancel(ctx)
+
+	s.wg.Add(2)
+	go s.serve()
+	go s.tick()
+	go func() {
+		<-s.ctx.Done()
+		_ = listener.Close()
+		s.stopLegs()
+	}()
+	go func() {
+		s.wg.Wait()
+		s.conns.flush()
+		close(s.done)
+	}()
+	return nil
+}
+
+// addr returns the bound listen address.
+func (s *server) addr() string {
+	return s.listener.Addr().String()
+}
+
+// wait blocks until the server stopped and every goroutine it started ended.
+func (s *server) wait() {
+	<-s.done
+}
+
+// serve accepts connections and applies the relay-wide limits at accept, before
+// any TLS work starts.
+func (s *server) serve() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		remote := conn.RemoteAddr().String()
+		source, admitted, beyond := s.admit(remote)
+		if !admitted {
+			_ = conn.Close()
+			continue
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.serveConn(conn, remote, source, beyond)
+		}()
+	}
+}
+
+// tick writes the unauthenticated connections log once a minute.
+func (s *server) tick() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.conns.flushIfDue()
+		}
+	}
+}
+
+// serveConn runs one admitted connection: the TLS handshake, the ClientHello,
+// authentication and the request's handler. The connection is counted against
+// its source until its key is valid.
+func (s *server) serveConn(conn net.Conn, remote, source string, beyond bool) {
+	l := &leg{
+		srv:        s,
+		conn:       conn,
+		remote:     remote,
+		source:     source,
+		beyond:     beyond,
+		acceptedAt: s.clock(),
+	}
+	s.trackLeg(l)
+	if s.ctx.Err() != nil {
+		l.closeWith(closeRelayStopping)
+		return
+	}
+	l.serve()
+}
+
+// trackLeg records l so that a stop can close it.
+func (s *server) trackLeg(l *leg) {
+	s.keys.mu.Lock()
+	defer s.keys.mu.Unlock()
+	s.legs[l] = struct{}{}
+}
+
+// stopLegs closes every leg still open so that its goroutine can end.
+func (s *server) stopLegs() {
+	s.keys.mu.Lock()
+	legs := make([]*leg, 0, len(s.legs))
+	for l := range s.legs {
+		legs = append(legs, l)
+	}
+	s.keys.mu.Unlock()
+	for _, l := range legs {
+		_ = l.conn.Close()
+	}
+}
+
+// admit applies the relay-wide total and the per-source limit at TCP accept.
+// It returns the connection's source, whether it was admitted, and whether it
+// was taken beyond the total and must be answered UNAVAILABLE after its
+// ClientHello.
+func (s *server) admit(remote string) (source string, admitted, beyond bool) {
+	cfg := s.cfg.Load()
+	source = s.sourceOf(remote)
+	limitRemote := remote
+	if source != sourcePrefix(remote) {
+		limitRemote = remoteForSource(source)
+	}
+	s.keys.mu.Lock()
+	defer s.keys.mu.Unlock()
+	return s.limits.accept(limitRemote, cfg.maxConnections, cfg.maxUnauthenticatedPerSource)
+}
+
+// remoteForSource returns a remote host:port whose source prefix is source, so
+// that the limit accounting sees the source a test seam selected.
+func remoteForSource(source string) string {
+	prefix, err := netip.ParsePrefix(source)
+	if err != nil {
+		return source
+	}
+	return netip.AddrPortFrom(prefix.Addr(), 0).String()
+}
+
+// authenticate resolves a presented key and, when it is valid, releases the
+// leg's hold on its source.
+func (s *server) authenticate(l *leg, key string) (keyedKey, bool) {
+	kk, ok := s.keys.authenticate(key, l)
+	if !ok {
+		return keyedKey{}, false
+	}
+	s.keys.mu.Lock()
+	l.sourceReleased = true
+	s.limits.releaseSource(l.source)
+	s.keys.mu.Unlock()
+	return kk, true
+}
+
+// tlsConfig returns the configuration of one accepted connection: TLS 1.3
+// only, the relay protocol's ALPN and the certificate pair current when the
+// handshake starts.
+func (s *server) tlsConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{relaypb.ALPN},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			for _, proto := range hello.SupportedProtos {
+				if proto == relaypb.ALPN {
+					return nil, nil
+				}
+			}
+			return nil, errors.New("relay: the client offers no " + relaypb.ALPN)
+		},
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert := s.cert.Load()
+			if cert == nil {
+				return nil, errors.New("relay: no certificate configured")
+			}
+			return cert, nil
+		},
+	}
+}
