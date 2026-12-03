@@ -225,7 +225,7 @@ A system Broker MUST refuse to register as an agent a session that does not belo
 
 - **Acceptance**: Account B's process asks the system Broker to register a session of account A, and the session information it reports is exactly the same as that session's own MCP server process reports; the registration is refused, and no agent resulting from it appears in any agent's list.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/foreign_session_test.go` `TestREQBrokerConfig020_ForeignSocketOwnerRejected/unreadable record`, `TestREQBrokerConfig020_ForeignSocketOwnerRejected/record readable but socket owned by another account`
+- **E2E test**: `test/e2e/system/foreign_session_test.go` `TestREQBrokerConfig020_ForeignSocketOwnerRejected/session not registered`, `TestREQBrokerConfig020_ForeignSocketOwnerRejected/session registered first`
 
 ### REQ-broker-config-021
 

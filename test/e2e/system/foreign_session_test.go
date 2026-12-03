@@ -9,222 +9,208 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/test/e2e/harness"
+	"github.com/wangzw/peers/test/e2e/node"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
 
 const (
-	peersBinaryPath       = "/usr/local/bin/peers"
 	registerClientRoleEnv = "PEERS_E2E_ROLE"
-	registerClientRole    = "register-client"
-	// registerClientBound is the Broker's 10-second registration wait plus
-	// three seconds for its event to arrive.
-	registerClientBound      = 13 * time.Second
-	registerClientCopiedPath = "/tmp/ap-e2e-register-client"
+	// registerAgentClientRole is the test binary's role that states a
+	// RegisterAgent registration and reports the outcome.
+	registerAgentClientRole = "register-agent-client"
+	// registerAgentBound bounds the role's wait for the Broker's answer; a
+	// registration is answered at once, so the margin covers a slow start.
+	registerAgentBound      = 13 * time.Second
+	registerAgentCopiedPath = "/tmp/ap-e2e-register-agent-client"
 )
 
-// TestREQBrokerConfig020_ForeignSocketOwnerRejected checks that one account
-// cannot register another account's session as an agent.
+// TestREQBrokerConfig020_ForeignSocketOwnerRejected checks that account B
+// cannot register account A's session as an agent, whichever check refuses
+// the statement: the inbox socket's owner (design-broker "Registration" step
+// 3) or the account of the agent that already holds the identity (step 5).
 func TestREQBrokerConfig020_ForeignSocketOwnerRejected(t *testing.T) {
 	if !syscontainer.InContainer() {
 		syscontainer.Run(t, syscontainer.Plain)
 		return
 	}
 
-	t.Run("unreadable record", func(t *testing.T) {
-		foreignSessionRejected(t, false)
-	})
-	t.Run("record readable but socket owned by another account", func(t *testing.T) {
-		foreignSessionRejected(t, true)
-	})
-	t.Run("session owner registers successfully", func(t *testing.T) {
-		_ = syscontainer.StartSystemBroker(t, "broker:\n  alias: sys\n")
+	// The configuration file must exist for the root status read to be granted.
+	syscontainer.StartSystemBroker(t, "broker:\n  alias: sys\n")
 
-		configDir := "/home/peer/.claude-owner"
-		fake := fakesession.New(t, fakesession.Options{
-			ConfigDir:  configDir,
-			Name:       "ownersession",
-			SocketPath: "/tmp/ap-peer-owner.sock",
+	observer := syscontainer.NewSession(t, "root", "observer")
+	e2eSysWaitRegistered(t, observer)
+
+	t.Run("session not registered", func(t *testing.T) {
+		// A's session owns its inbox socket, but its MCP adapter never
+		// registers. Step 3 refuses on the socket's owner alone.
+		const socketPath = "/tmp/ap-agent-not-registered.sock"
+		_ = os.Remove(socketPath)
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
+		if err != nil {
+			t.Fatalf("listening on %s: %v", socketPath, err)
+		}
+		t.Cleanup(func() {
+			_ = listener.Close()
+			_ = os.Remove(socketPath)
 		})
-		for _, path := range []string{configDir, filepath.Join(configDir, "sessions"), fake.RecordPath(), fake.SocketPath()} {
-			cmd := syscontainer.Command("root", nil, "chown", "peer", path)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("syscontainer: chown peer %s: %v\n%s", path, err, strings.TrimSpace(string(out)))
-			}
+		if err := os.Lchown(socketPath, int(syscontainer.AccountUID(t, "peer")), -1); err != nil {
+			t.Fatalf("lchown %s to peer: %v", socketPath, err)
+		}
+		if st, err := os.Lstat(socketPath); err != nil || st.Sys().(*syscall.Stat_t).Uid != syscontainer.AccountUID(t, "peer") {
+			t.Fatalf("the socket owner does not belong to peer: stat %v, err %v", st, err)
 		}
 
-		result := runRegisterClient(t, "peer", fake.SocketPath(), fake.ConfigDir())
-		if result.Event != "complete" {
-			t.Fatalf("register-client as the socket owner reported %q (reason %q), want complete",
-				result.Event, result.Reason)
+		result := runRegisterAgentClient(t, "other", "not-registered", socketPath)
+		assertForeignRegistrationRefused(t, result)
+
+		assertStatusAccounts(t, []string{"root"})
+		assertNoAgentFromAccount(t, observer, "other")
+	})
+
+	t.Run("session registered first", func(t *testing.T) {
+		a := syscontainer.NewSession(t, "peer", "a1")
+		e2eSysWaitRegistered(t, a)
+		socketPath := filepath.Clean(a.Fake.SocketPath())
+
+		// A's session holds the identity now. Hand the socket to B so the owner
+		// check passes and step 5 refuses because A's account holds the agent.
+		if err := os.Lchown(socketPath, int(syscontainer.AccountUID(t, "other")), -1); err != nil {
+			t.Fatalf("lchown %s to other: %v", socketPath, err)
 		}
+
+		result := runRegisterAgentClient(t, "other", "a1", socketPath)
+		assertForeignRegistrationRefused(t, result)
+
+		assertStatusAccounts(t, []string{"peer", "root"})
+		assertNoAgentFromAccount(t, observer, "other")
+		assertNoAgentFromAccount(t, a, "other")
 	})
 }
 
-func foreignSessionRejected(t *testing.T, readableRecord bool) {
+// assertForeignRegistrationRefused checks the refusal both steps share.
+func assertForeignRegistrationRefused(t *testing.T, result registerAgentResult) {
 	t.Helper()
 
-	// The configuration file must exist for the root status read to be granted.
-	_ = syscontainer.StartSystemBroker(t, "broker:\n  alias: sys\n")
-
-	a := syscontainer.NewSession(t, "peer", "a1")
-	e2eSysWaitRegistered(t, a)
-	aSelf := e2eSysSelfAddress(t, a)
-
-	// A record left by the earlier subtest is unreadable by other and would make
-	// Lookup fail for every record, so start from only this subtest's record.
-	sessionsDir := filepath.Join(a.Fake.ConfigDir(), "sessions")
-	entries, err := os.ReadDir(sessionsDir)
-	if err != nil {
-		t.Fatalf("listing %s: %v", sessionsDir, err)
+	if result.Event != "refused" {
+		t.Fatalf("the foreign RegisterAgent reported %q (code %q, message %q), want a refusal",
+			result.Event, result.Code, result.Message)
 	}
-	for _, entry := range entries {
-		path := filepath.Join(sessionsDir, entry.Name())
-		if path == a.Fake.RecordPath() {
+	if want := localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED.String(); result.Code != want {
+		t.Fatalf("the foreign RegisterAgent refusal code = %q, want %q", result.Code, want)
+	}
+	const wantMessage = "the inbox socket does not belong to this account"
+	if result.Message != wantMessage {
+		t.Fatalf("the foreign RegisterAgent refusal message = %q, want %q", result.Message, wantMessage)
+	}
+}
+
+// assertStatusAccounts checks that the root status lists exactly the named
+// accounts, which leaves no room for an agent created by account B's statement.
+func assertStatusAccounts(t *testing.T, want []string) {
+	t.Helper()
+
+	st := syscontainer.RunAs(t, "root", nil, "service", "status")
+	if st.ExitCode != 0 {
+		t.Fatalf("peers service status as root: exit %d\n%s\n%s", st.ExitCode, st.Stdout, st.Stderr)
+	}
+	got := statusAgentAccounts(t, st.Stdout)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the system Broker lists the accounts %v, want %v:\n%s", got, want, st.Stdout)
+	}
+}
+
+// statusAgentAccounts returns the account column of every agent in a status
+// output.
+func statusAgentAccounts(t *testing.T, out string) []string {
+	t.Helper()
+
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "Agents: none" {
+			return nil
+		}
+		if !strings.HasPrefix(trimmed, "Agents (") {
 			continue
 		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			t.Fatalf("removing the stale session record %s: %v", path, err)
+		count, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(trimmed, "Agents ("), "):"))
+		if err != nil {
+			t.Fatalf("parsing the agent count from %q: %v", trimmed, err)
 		}
-	}
-
-	if readableRecord {
-		for _, dir := range []string{"/home/peer", a.Fake.ConfigDir(), filepath.Join(a.Fake.ConfigDir(), "sessions")} {
-			if err := os.Chmod(dir, 0o755); err != nil {
-				t.Fatalf("making %s readable by other: %v", dir, err)
+		// The line after the count is the table's header; the agent rows follow.
+		if i+2+count > len(lines) {
+			t.Fatalf("the status output promises %d agents but ends early:\n%s", count, out)
+		}
+		accounts := make([]string, 0, count)
+		for _, row := range lines[i+2 : i+2+count] {
+			fields := strings.Fields(row)
+			if len(fields) < 2 {
+				t.Fatalf("agent row %q has fewer than two columns:\n%s", row, out)
 			}
+			accounts = append(accounts, fields[1])
 		}
-		if err := os.Chmod(a.Fake.RecordPath(), 0o644); err != nil {
-			t.Fatalf("making the session record readable by other: %v", err)
-		}
+		return accounts
 	}
-
-	foreign := startForeignMCPSession(t, "other", []string{
-		"CLAUDE_CODE_MESSAGING_SOCKET=" + a.Fake.SocketPath(),
-		"CLAUDE_CONFIG_DIR=" + a.Fake.ConfigDir(),
-	})
-	harness.Consistently(t, time.Second, "the foreign session's list_agents keeps failing", func() (bool, string) {
-		text, isError := callForeignTool(t, foreign, "list_agents", map[string]any{})
-		if !isError {
-			return false, "list_agents succeeded: " + text
-		}
-		return true, ""
-	})
-
-	wantReason := "NOT_REGISTERED_REASON_SESSION_RECORD_NOT_FOUND"
-	if readableRecord {
-		wantReason = "NOT_REGISTERED_REASON_SOCKET_NOT_OWNED"
-	}
-	result := runRegisterClient(t, "other", a.Fake.SocketPath(), a.Fake.ConfigDir())
-	if result.Event != "not_registered" {
-		t.Fatalf("register-client reported %q, want not_registered", result.Event)
-	}
-	if result.Reason != wantReason {
-		t.Fatalf("register-client reason = %q, want %q", result.Reason, wantReason)
-	}
-
-	harness.Consistently(t, time.Second, "the system Broker keeps one agent owned by peer", func() (bool, string) {
-		st := syscontainer.RunAs(t, "root", nil, "service", "status")
-		if st.ExitCode != 0 {
-			return false, fmt.Sprintf("status exit %d: %s%s", st.ExitCode, st.Stdout, st.Stderr)
-		}
-		if !strings.Contains(st.Stdout, "Agents (1):") {
-			return false, st.Stdout
-		}
-		line, ok := e2eStatusLine(st.Stdout, aSelf)
-		if !ok {
-			return false, "the peer agent is missing from:\n" + st.Stdout
-		}
-		if !strings.Contains(line, "peer") {
-			return false, "the only agent is not peer's: " + line
-		}
-		return true, ""
-	})
-
-	harness.ConsistentlyPoll(t, time.Second, harness.ListAgentsPollBound, "peer sees no agent from the other account", nil, func(deadline time.Time) harness.Observation {
-		out, state := e2eSysListAgentsPoll(t, deadline, a, nil)
-		if state != "" {
-			return harness.Unobservable(state)
-		}
-		if len(out.Agents) != 0 {
-			return harness.Observed(false, fmt.Sprintf("peer sees %d agents", len(out.Agents)))
-		}
-		return harness.Observed(true, "")
-	})
+	t.Fatalf("the status output has no agent list:\n%s", out)
+	return nil
 }
 
-func startForeignMCPSession(t *testing.T, account string, env []string) *mcp.ClientSession {
+// assertNoAgentFromAccount checks that one agent's list names no agent of the
+// given account.
+func assertNoAgentFromAccount(t *testing.T, session *syscontainer.Session, account string) {
 	t.Helper()
 
-	cmd := syscontainer.Command(account, env, peersBinaryPath, "mcp", "--agent-type", "claude-code")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-foreign", Version: "0"}, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		t.Fatalf("connecting to the MCP server as %s: %v\n%s", account, err, strings.TrimSpace(stderr.String()))
+	out, state := e2eSysListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), session, nil)
+	if state != "" {
+		t.Fatalf("listing agents as %s: %s", session.Account, state)
 	}
-	t.Cleanup(func() {
-		_ = session.Close()
-		if t.Failed() && stderr.Len() > 0 {
-			t.Logf("the foreign MCP server's stderr:\n%s", strings.TrimSpace(stderr.String()))
-		}
-	})
-	return session
-}
-
-func callForeignTool(t *testing.T, session *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
-	if err != nil {
-		t.Fatalf("calling %s on the foreign session: %v", tool, err)
-	}
-	var texts []string
-	for _, content := range result.Content {
-		if text, ok := content.(*mcp.TextContent); ok {
-			texts = append(texts, text.Text)
+	for _, agent := range out.Agents {
+		if agent.Account == account {
+			t.Fatalf("%s's list names an agent of account %q: %s", session.Account, account, agent.Address)
 		}
 	}
-	return strings.Join(texts, "\n"), result.IsError
 }
 
-type registerClientResult struct {
-	Event  string `json:"event"`
-	Reason string `json:"reason,omitempty"`
+type registerAgentResult struct {
+	Event   string `json:"event"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
-func runRegisterClient(t *testing.T, account, inboxSocket, configDir string) registerClientResult {
+// runRegisterAgentClient runs the RegisterAgent client role as account and
+// returns the outcome it printed.
+func runRegisterAgentClient(t *testing.T, account, name, inboxSocket string) registerAgentResult {
 	t.Helper()
 
 	exe := copyTestBinary(t)
 	base := syscontainer.Command(account, []string{
-		registerClientRoleEnv + "=" + registerClientRole,
+		registerClientRoleEnv + "=" + registerAgentClientRole,
 		"PEERS_TEST_SOCKET=" + e2eSystemSocketPath,
+		"E2E_NAME=" + name,
 		"E2E_SOCKET=" + inboxSocket,
-		"E2E_CONFIG_DIR=" + configDir,
 	}, exe)
 
-	ctx, cancel := context.WithTimeout(context.Background(), registerClientBound+7*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), registerAgentBound+7*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, base.Path, base.Args[1:]...)
 	cmd.Env = base.Env
@@ -235,17 +221,19 @@ func runRegisterClient(t *testing.T, account, inboxSocket, configDir string) reg
 
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("running the register-client role as %s: %v\nstdout: %s\nstderr: %s",
+		t.Fatalf("running the RegisterAgent client role as %s: %v\nstdout: %s\nstderr: %s",
 			account, err, strings.TrimSpace(string(out)), strings.TrimSpace(stderr.String()))
 	}
 	line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
-	var result registerClientResult
+	var result registerAgentResult
 	if err := json.Unmarshal([]byte(line), &result); err != nil {
-		t.Fatalf("decoding the register-client answer %q: %v", line, err)
+		t.Fatalf("decoding the RegisterAgent client answer %q: %v", line, err)
 	}
 	return result
 }
 
+// copyTestBinary copies the running test binary to a path account B can
+// execute.
 func copyTestBinary(t *testing.T) string {
 	t.Helper()
 
@@ -255,96 +243,95 @@ func copyTestBinary(t *testing.T) string {
 	}
 	defer func() { _ = in.Close() }()
 
-	out, err := os.OpenFile(registerClientCopiedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	out, err := os.OpenFile(registerAgentCopiedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		t.Fatalf("creating %s: %v", registerClientCopiedPath, err)
+		t.Fatalf("creating %s: %v", registerAgentCopiedPath, err)
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
 		t.Fatalf("copying the test binary: %v", err)
 	}
 	if err := out.Close(); err != nil {
-		t.Fatalf("closing %s: %v", registerClientCopiedPath, err)
+		t.Fatalf("closing %s: %v", registerAgentCopiedPath, err)
 	}
-	if err := os.Chmod(registerClientCopiedPath, 0o755); err != nil {
-		t.Fatalf("chmod %s: %v", registerClientCopiedPath, err)
+	if err := os.Chmod(registerAgentCopiedPath, 0o755); err != nil {
+		t.Fatalf("chmod %s: %v", registerAgentCopiedPath, err)
 	}
-	return registerClientCopiedPath
+	return registerAgentCopiedPath
 }
 
-func runRegisterClientRole() int {
+// runRegisterAgentClientRole opens one RegisterAgent stream with the statement
+// the role's environment names and reports whether it completed or was
+// refused, with the refusal's code and text.
+func runRegisterAgentClientRole() int {
 	socket := os.Getenv("PEERS_TEST_SOCKET")
 	inboxSocket := os.Getenv("E2E_SOCKET")
+	name := os.Getenv("E2E_NAME")
 
-	ctx, cancel := context.WithTimeout(context.Background(), registerClientBound)
+	ctx, cancel := context.WithTimeout(context.Background(), registerAgentBound)
 	defer cancel()
 
 	conn, err := grpc.NewClient("unix://"+socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		return failRegisterClientRole("dial", err)
+		return failRegisterAgentClientRole("dial", err)
 	}
 	defer func() { _ = conn.Close() }()
 	client := localpb.NewLocalClient(conn)
 
 	if _, err := client.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion}); err != nil {
-		return failRegisterClientRole("hello", err)
+		return failRegisterAgentClientRole("hello", err)
 	}
-	stream, err := client.Register(ctx)
+	stream, err := client.RegisterAgent(ctx)
 	if err != nil {
-		return failRegisterClientRole("register", err)
+		return failRegisterAgentClientRole("register", err)
 	}
-	if err := stream.Send(&localpb.RegisterRequest{
-		InboxSocketPath: inboxSocket,
-	}); err != nil {
-		return failRegisterClientRole("send", err)
+	cleaned := filepath.Clean(inboxSocket)
+	if err := stream.Send(&localpb.AgentUp{Event: &localpb.AgentUp_Registration{
+		Registration: &localpb.Registration{
+			Name:            name,
+			StableId:        cleaned,
+			InboxSocketPath: cleaned,
+		},
+	}}); err != nil {
+		return failRegisterAgentClientRole("send", err)
 	}
 
-	resp, err := stream.Recv()
+	down, err := stream.Recv()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
-			writeRegisterClientResult(registerClientResult{Event: "timeout"})
+			writeRegisterAgentClientResult(registerAgentResult{Event: "timeout"})
 			return 1
 		}
-		return failRegisterClientRole("recv", err)
+		if detail := node.ErrorDetailOf(err); detail != nil {
+			writeRegisterAgentClientResult(registerAgentResult{
+				Event:   "refused",
+				Code:    detail.GetCode().String(),
+				Message: detail.GetMessage(),
+			})
+			return 0
+		}
+		return failRegisterAgentClientRole("recv", err)
 	}
-
-	switch event := resp.GetEvent().(type) {
-	case *localpb.RegisterResponse_RegistrationComplete:
-		writeRegisterClientResult(registerClientResult{Event: "complete"})
-		return 0
-	case *localpb.RegisterResponse_NotRegistered:
-		writeRegisterClientResult(registerClientResult{
-			Event:  "not_registered",
-			Reason: event.NotRegistered.GetReason().String(),
-		})
-		return 0
-	default:
-		return failRegisterClientRole("event", fmt.Errorf("unexpected first event %T", event))
+	if down.GetRegistrationComplete() == nil {
+		return failRegisterAgentClientRole("event", fmt.Errorf("unexpected first event %T", down.GetEvent()))
 	}
+	writeRegisterAgentClientResult(registerAgentResult{Event: "complete"})
+	return 0
 }
 
-func failRegisterClientRole(stage string, err error) int {
-	writeRegisterClientResult(registerClientResult{
-		Event:  "error",
-		Reason: stage + ": " + err.Error(),
+func failRegisterAgentClientRole(stage string, err error) int {
+	writeRegisterAgentClientResult(registerAgentResult{
+		Event:   "error",
+		Message: stage + ": " + err.Error(),
 	})
 	return 1
 }
 
-func writeRegisterClientResult(result registerClientResult) {
+func writeRegisterAgentClientResult(result registerAgentResult) {
 	data, err := json.Marshal(result)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "register-client: %v\n", err)
+		fmt.Fprintf(os.Stderr, "register-agent-client: %v\n", err)
 		return
 	}
 	fmt.Println(string(data))
-}
-
-func e2eStatusLine(out, address string) (string, bool) {
-	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, address) {
-			return line, true
-		}
-	}
-	return "", false
 }

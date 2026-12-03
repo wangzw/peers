@@ -13,8 +13,8 @@ import (
 // runs the body of the role the environment selects.
 func TestMain(m *testing.M) {
 	switch os.Getenv(registerClientRoleEnv) {
-	case registerClientRole:
-		os.Exit(runRegisterClientRole())
+	case registerAgentClientRole:
+		os.Exit(runRegisterAgentClientRole())
 	case listBrokersRole:
 		os.Exit(runListBrokersRole())
 	case forgeAccessCheckRole:

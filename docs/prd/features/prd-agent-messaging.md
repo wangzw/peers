@@ -615,8 +615,8 @@ An agent whose adapter has reported no status MUST be listed as idle.
 The Broker itself MUST NOT write a message into any agent.
 
 - **Acceptance**: Send to the agent of a Claude Code session; the connection that writes the message into the session's inbox socket belongs to that session's MCP server process, not to the Broker process.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/inbox_owner_test.go` `TestREQAgentMessaging074_SystemBrokerWritesFromSessionMCP`; `test/e2e/inbox_writer_test.go` `TestREQAgentMessaging074_UserBrokerWritesFromSessionMCP`
 
 ### REQ-agent-messaging-075
 
