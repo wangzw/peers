@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1306,6 +1307,465 @@ func TestRsProcVarsReportsAbsence(t *testing.T) {
 	want := "RS_PRESENT=value\nRS_EMPTY=\nRS_ABSENT absent\n"
 	if string(out) != want {
 		t.Errorf("rs_proc_vars output = %q, want %q", out, want)
+	}
+}
+
+// TestRsProcVarPresentReportsPresenceOnly checks that rs_proc_var_present
+// distinguishes present, empty and absent variables and never prints a value.
+func TestRsProcVarPresentReportsPresenceOnly(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("rs_proc_var_present reads /proc/<pid>/environ, which only Linux provides")
+	}
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	cmd := exec.Command("bash", "-c", `source "$1"; rs_proc_var_present "$$" RS_PRESENT RS_EMPTY RS_ABSENT`, "bash", lib)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+		"RS_PRESENT=secret-value",
+		"RS_EMPTY=",
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sourcing lib.sh in a controlled environment: %v\n%s", err, out)
+	}
+	want := "RS_PRESENT present\nRS_EMPTY empty\nRS_ABSENT absent\n"
+	if string(out) != want {
+		t.Errorf("rs_proc_var_present output = %q, want %q", out, want)
+	}
+	if strings.Contains(string(out), "secret-value") {
+		t.Errorf("rs_proc_var_present printed a variable's value: %q", out)
+	}
+}
+
+// TestRsProcVarPresentRefusesUnsafeNames checks that a name outside the accepted
+// set and the OAuth token are refused with status 1.
+func TestRsProcVarPresentRefusesUnsafeNames(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("rs_proc_var_present reads /proc/<pid>/environ, which only Linux provides")
+	}
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	for _, name := range []string{"RS-BAD", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			cmd := exec.Command("bash", "-c", `source "$1"; rc=0; rs_proc_var_present "$$" "$2" || rc=$?; printf 'rc=%s\n' "$rc"`, "bash", lib, name)
+			cmd.Dir = root
+			cmd.Env = []string{
+				"R=" + root,
+				"PROBE=selftest",
+				"PATH=" + os.Getenv("PATH"),
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("sourcing lib.sh in a controlled environment: %v\n%s", err, out)
+			}
+			if !strings.Contains(string(out), "rc=1") {
+				t.Errorf("rs_proc_var_present %q did not return status 1: %q", name, out)
+			}
+			if !strings.Contains(string(out), "refusing") {
+				t.Errorf("rs_proc_var_present %q printed no refusal: %q", name, out)
+			}
+		})
+	}
+}
+
+// TestRsPeerTurnHelpersRequireAPeerOrigin checks that a record with the marker
+// counts only when it carries the peer origin, and that the origin fields come
+// from that record.
+func TestRsPeerTurnHelpersRequireAPeerOrigin(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("the peer-turn helpers parse transcripts with jq")
+	}
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	peer := filepath.Join(root, "peer.jsonl")
+	nonPeer := filepath.Join(root, "nonpeer.jsonl")
+	if err := os.WriteFile(peer, []byte(`{"type":"user","turnOrigin":"peer","origin":{"from":"snd@hostA","verifiedPeerPid":4242,"name":"snd"},"message":{"content":"rs-peer-marker"}}`+"\n"), 0o600); err != nil {
+		t.Fatalf("writing the peer transcript: %v", err)
+	}
+	if err := os.WriteFile(nonPeer, []byte(`{"type":"user","message":{"content":"rs-peer-marker"}}`+"\n"), 0o600); err != nil {
+		t.Fatalf("writing the non-peer transcript: %v", err)
+	}
+
+	script := `source "$1"
+if rs_has_peer_turn "$2" "$3"; then peer=yes; else peer=no; fi
+if rs_has_peer_turn "$4" "$3"; then nonpeer=yes; else nonpeer=no; fi
+printf 'peer=%s\n' "$peer"
+printf 'nonpeer=%s\n' "$nonpeer"
+printf 'origin=%s\n' "$(rs_peer_turn_origin "$2" "$3")"
+printf 'nonpeer-origin=%s\n' "$(rs_peer_turn_origin "$4" "$3")"
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib, peer, "rs-peer-marker", nonPeer)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("calling the peer-turn helpers: %v\n%s", err, out)
+	}
+	want := "peer=yes\nnonpeer=no\norigin=from=snd@hostA pid=4242 name=snd\nnonpeer-origin=\n"
+	if string(out) != want {
+		t.Errorf("peer-turn helpers output = %q, want %q", out, want)
+	}
+}
+
+// TestRsHasPeerTurnCountsAQueuedCommandAttachment checks that a headless
+// session's queued_command attachment with a peer origin counts as a delivered
+// peer turn, which is how a write that arrives mid-turn is recorded, and that
+// one without a peer origin does not.
+func TestRsHasPeerTurnCountsAQueuedCommandAttachment(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("the peer-turn helpers parse transcripts with jq")
+	}
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	peer := filepath.Join(root, "queued-peer.jsonl")
+	nonPeer := filepath.Join(root, "queued-nonpeer.jsonl")
+	if err := os.WriteFile(peer, []byte(`{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"peer","from":"snd@hostA","verifiedPeerPid":4242,"name":"snd"},"prompt":"rs-queued-marker"}}`+"\n"), 0o600); err != nil {
+		t.Fatalf("writing the peer queued-command transcript: %v", err)
+	}
+	if err := os.WriteFile(nonPeer, []byte(`{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"local"},"prompt":"rs-queued-marker"}}`+"\n"), 0o600); err != nil {
+		t.Fatalf("writing the non-peer queued-command transcript: %v", err)
+	}
+
+	script := `source "$1"
+if rs_has_peer_turn "$2" "$3"; then peer=yes; else peer=no; fi
+if rs_has_peer_turn "$4" "$3"; then nonpeer=yes; else nonpeer=no; fi
+printf 'peer=%s\n' "$peer"
+printf 'nonpeer=%s\n' "$nonpeer"
+printf 'origin=%s\n' "$(rs_peer_turn_origin "$2" "$3")"
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib, peer, "rs-queued-marker", nonPeer)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("calling the peer-turn helpers: %v\n%s", err, out)
+	}
+	want := "peer=yes\nnonpeer=no\norigin=from=snd@hostA pid=4242 name=snd\n"
+	if string(out) != want {
+		t.Errorf("queued_command peer-turn output = %q, want %q", out, want)
+	}
+}
+
+// TestRsRunExitHooksCapturesFailPanesBeforeHooks checks that a failure capture
+// is written before the exit hooks run, so a hook that scans the evidence sees
+// the captures.
+func TestRsRunExitHooksCapturesFailPanesBeforeHooks(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("creating the stub directory: %v", err)
+	}
+	stub := `#!/bin/sh
+case "$3" in
+list-windows) printf 'w1\n' ;;
+capture-pane) printf 'pane text\n' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(stub), 0o755); err != nil {
+		t.Fatalf("writing the tmux stub: %v", err)
+	}
+	seen := filepath.Join(root, "seen")
+	script := `source "$1"
+mkdir -p "$OUT"
+check() {
+	if [[ -s "$OUT/fail-w1.txt" ]]; then printf 'yes\n' >'` + seen + `'; else printf 'no\n' >'` + seen + `'; fi
+}
+rs_on_exit check
+exit 1
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
+	// The script exits 1 on purpose; the trap runs and writes the marker.
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the script exited zero, want the intentional failure\n%s", out)
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("reading the hook's marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "yes" {
+		t.Errorf("the exit hook saw the failure capture = %q, want yes; the capture must be written before the hooks run", got)
+	}
+}
+
+// TestRsRunExitHooksCapturesFailPanesOnAHookFailure checks that a hook returning
+// non-zero writes the failure captures too, and that a later hook, standing in
+// for a probe's token scan, sees them.
+func TestRsRunExitHooksCapturesFailPanesOnAHookFailure(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("creating the stub directory: %v", err)
+	}
+	stub := `#!/bin/sh
+case "$3" in
+list-windows) printf 'w1\n' ;;
+capture-pane) printf 'pane text\n' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(stub), 0o755); err != nil {
+		t.Fatalf("writing the tmux stub: %v", err)
+	}
+	seen := filepath.Join(root, "seen")
+	script := `source "$1"
+mkdir -p "$OUT"
+failing() { return 1; }
+later() {
+	if [[ -s "$OUT/fail-w1.txt" ]]; then printf 'yes\n' >'` + seen + `'; else printf 'no\n' >'` + seen + `'; fi
+}
+rs_on_exit failing
+rs_on_exit later
+exit 0
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
+	// The script exits zero, but the failing hook makes the run's status non-zero.
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the script exited zero, want the failing hook to make it non-zero\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "out", "selftest", "fail-w1.txt")); err != nil {
+		t.Errorf("the failing hook left no failure capture: %v", err)
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("reading the later hook's marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "yes" {
+		t.Errorf("the later hook saw the failure capture = %q, want yes; a failing hook must capture before the remaining hooks run", got)
+	}
+}
+
+// TestRsSenderLabelDisplayDistinguishesTheThreeForms checks that the pane
+// determination reads only the sender label line: a model reply repeating the
+// full signature must not turn a truncated label into a full one.
+func TestRsSenderLabelDisplayDistinguishesTheThreeForms(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	fixtures := map[string]string{
+		"truncated.txt": "› Message from @delivery-sender-host…:\nthe sender was delivery-sender@hostX.\n",
+		"full.txt":      "› Message from @delivery-sender-hostX:\nthe sender was delivery-sender@hostX.\n",
+		"none.txt":      "the sender was delivery-sender@hostX.\n",
+	}
+	paths := make(map[string]string, len(fixtures))
+	for name, text := range fixtures {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatalf("writing %s: %v", name, err)
+		}
+		paths[name] = path
+	}
+	script := `source "$1"
+printf 'truncated=%s\n' "$(rs_sender_label_display "$2" 'delivery-sender@hostX')"
+printf 'full=%s\n' "$(rs_sender_label_display "$3" 'delivery-sender@hostX')"
+printf 'none=%s\n' "$(rs_sender_label_display "$4" 'delivery-sender@hostX')"
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib,
+		paths["truncated.txt"], paths["full.txt"], paths["none.txt"])
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("classifying the sender labels: %v\n%s", err, out)
+	}
+	want := "truncated=truncated-display\nfull=full-display\nnone=not-shown\n"
+	if string(out) != want {
+		t.Errorf("sender label display = %q, want %q", out, want)
+	}
+}
+
+// TestRsSenderLabelLinesPrintTheLabelVerbatim checks that the observations get
+// the rendered label exactly as shown, not the signature from the model's text.
+func TestRsSenderLabelLinesPrintTheLabelVerbatim(t *testing.T) {
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	root := t.TempDir()
+	snapshot := filepath.Join(root, "snap.txt")
+	const text = "› Message from @delivery-sender-host…:\nthe sender was delivery-sender@hostX.\n"
+	if err := os.WriteFile(snapshot, []byte(text), 0o600); err != nil {
+		t.Fatalf("writing the snapshot: %v", err)
+	}
+	script := `source "$1"
+rs_sender_label_lines "$2"
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib, snapshot)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("printing the sender label lines: %v\n%s", err, out)
+	}
+	want := "› Message from @delivery-sender-host…:\n"
+	if string(out) != want {
+		t.Errorf("sender label lines = %q, want %q", out, want)
+	}
+}
+
+// inboundPolicyRoot creates a temporary probe root with the shared settings
+// file and the probe's output and work directories.
+func inboundPolicyRoot(t *testing.T, settings string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, dir := range []string{"cfg", filepath.Join("out", "selftest"), filepath.Join("work", "selftest")} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "cfg", "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatalf("writing settings.json: %v", err)
+	}
+	return root
+}
+
+// TestRsSetInboundPolicyWritesEachValueAndRestores checks that each policy value
+// is written, "none" removes the key, and the original file is back after the
+// process exits.
+func TestRsSetInboundPolicyWritesEachValueAndRestores(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_set_inbound_policy builds settings with jq")
+	}
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	const original = "{\n  \"skipDangerousModePermissionPrompt\": true,\n  \"env\": {\n    \"DISABLE_AUTOUPDATER\": \"1\"\n  }\n}\n"
+	root := inboundPolicyRoot(t, original)
+	script := `source "$1"
+rs_set_inbound_policy hold
+printf 'hold=%s\n' "$(jq -r '.crossSessionInbound' "$R/cfg/settings.json")"
+rs_set_inbound_policy accept
+printf 'accept=%s\n' "$(jq -r '.crossSessionInbound' "$R/cfg/settings.json")"
+rs_set_inbound_policy refuse
+printf 'refuse=%s\n' "$(jq -r '.crossSessionInbound' "$R/cfg/settings.json")"
+rs_set_inbound_policy none
+printf 'none=%s\n' "$(jq -r '.crossSessionInbound // "missing"' "$R/cfg/settings.json")"
+printf 'kept=%s\n' "$(jq -r '.env.DISABLE_AUTOUPDATER' "$R/cfg/settings.json")"
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("running rs_set_inbound_policy: %v\n%s", err, out)
+	}
+	want := "hold=hold\naccept=accept\nrefuse=refuse\nnone=missing\nkept=1\n"
+	if string(out) != want {
+		t.Errorf("rs_set_inbound_policy output = %q, want %q", out, want)
+	}
+	restored, err := os.ReadFile(filepath.Join(root, "cfg", "settings.json"))
+	if err != nil {
+		t.Fatalf("reading the restored settings.json: %v", err)
+	}
+	if string(restored) != original {
+		t.Errorf("settings.json after exit = %q, want the original %q", restored, original)
+	}
+	backup, err := os.ReadFile(filepath.Join(root, "out", "selftest", "settings.before.json"))
+	if err != nil {
+		t.Fatalf("reading the settings backup: %v", err)
+	}
+	if string(backup) != original {
+		t.Errorf("settings.before.json = %q, want the original %q", backup, original)
+	}
+	if _, err := os.Stat(filepath.Join(root, "out", "selftest", "settings.before.sha256")); err != nil {
+		t.Errorf("settings.before.sha256 was not written: %v", err)
+	}
+}
+
+// TestRsSetInboundPolicyFailsWhenTheRestoreDiffers checks that the exit hook
+// makes the run non-zero when the restored file differs from the recorded hash.
+func TestRsSetInboundPolicyFailsWhenTheRestoreDiffers(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_set_inbound_policy builds settings with jq")
+	}
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	const original = "{\n  \"skipDangerousModePermissionPrompt\": true\n}\n"
+	root := inboundPolicyRoot(t, original)
+	script := `source "$1"
+rs_set_inbound_policy hold
+printf 'hold=%s\n' "$(jq -r '.crossSessionInbound' "$R/cfg/settings.json")"
+printf '\n' >>"$OUT/settings.before.json"
+`
+	cmd := exec.Command("bash", "-c", script, "bash", lib)
+	cmd.Dir = root
+	cmd.Env = []string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
+		t.Fatalf("exit status = %v, want non-zero after a differing restore\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "hold=hold") {
+		t.Errorf("the policy write did not take effect: %q", out)
+	}
+	obs, err := os.ReadFile(filepath.Join(root, "out", "selftest", "observations.txt"))
+	if err != nil {
+		t.Fatalf("reading observations.txt: %v", err)
+	}
+	if !strings.Contains(string(obs), "differs after restore") {
+		t.Errorf("observations.txt does not report the restore mismatch: %q", obs)
 	}
 }
 

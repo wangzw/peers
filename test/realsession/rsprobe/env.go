@@ -36,6 +36,10 @@ var probeNames = []string{
 	"broker-down",
 	"permissions",
 	"ratelimit",
+	"adapter-delivery",
+	"adapter-token",
+	"adapter-lifecycle",
+	"registry-status",
 }
 
 const pinnedClaudeVersion = "2.1.311"

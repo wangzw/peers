@@ -47,6 +47,23 @@ type verbatimPayload struct {
 	Content string `json:"content"`
 }
 
+// verbatimAuth mirrors the transport library's authFrame including field order,
+// so the auth line matches what the library writes when Client.Token is set.
+type verbatimAuth struct {
+	Type  string `json:"type"`
+	Token string `json:"token"`
+}
+
+// buildAuthLine renders the auth line the transport library writes ahead of a
+// token-carrying frame.
+func buildAuthLine(token string) ([]byte, error) {
+	encoded, err := json.Marshal(verbatimAuth{Type: "auth", Token: token})
+	if err != nil {
+		return nil, fmt.Errorf("encoding auth line: %w", err)
+	}
+	return append(encoded, '\n'), nil
+}
+
 // buildVerbatimFrame writes fromName byte for byte, without cleaning or
 // quoting, so a probe can observe how the receiver treats a hostile name; an
 // empty fromName omits the attribute.
@@ -94,6 +111,7 @@ func runFrame(args []string, stdout io.Writer) error {
 	count := fs.Int("count", 1, "number of frames to write")
 	forkEach := fs.Bool("fork-each", false, "write every frame from a separate child process")
 	interval := fs.Duration("interval", 0, "delay between frames")
+	tokenFile := fs.String("token-file", "", "read the auth token from this file and present it before each frame")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -109,15 +127,19 @@ func runFrame(args []string, stdout io.Writer) error {
 	if *count < 1 {
 		return fmt.Errorf("--count must be at least 1, got %d", *count)
 	}
+	token, err := readFrameToken(*tokenFile)
+	if err != nil {
+		return err
+	}
 
 	if *forkEach {
-		return runFrameForkEach(stdout, *socket, *fromName, *body, *mode, *count, *interval)
+		return runFrameForkEach(stdout, *socket, *fromName, *body, *mode, *count, *interval, *tokenFile)
 	}
 
 	failed := 0
 	for seq := 1; seq <= *count; seq++ {
 		expanded := expandFrameBody(*body, seq, os.Getpid())
-		msgID, elapsed, err := writeOneFrame(*mode, *socket, *fromName, expanded)
+		msgID, elapsed, err := writeOneFrame(*mode, *socket, *fromName, expanded, token)
 		if werr := writeFrameLine(stdout, seq, msgID, os.Getpid(), err, elapsed); werr != nil {
 			return werr
 		}
@@ -136,7 +158,7 @@ func runFrame(args []string, stdout io.Writer) error {
 
 // runFrameForkEach writes each frame through a fresh child so every frame has
 // its own writer pid; {i} is expanded here and {pid} is left to the child.
-func runFrameForkEach(stdout io.Writer, socket, fromName, body, mode string, count int, interval time.Duration) error {
+func runFrameForkEach(stdout io.Writer, socket, fromName, body, mode string, count int, interval time.Duration, tokenFile string) error {
 	failed := 0
 	for seq := 1; seq <= count; seq++ {
 		expanded := strings.ReplaceAll(body, "{i}", strconv.Itoa(seq))
@@ -148,6 +170,9 @@ func runFrameForkEach(stdout io.Writer, socket, fromName, body, mode string, cou
 			"--mode", mode,
 			"--count", "1",
 			"--interval", "0",
+		}
+		if tokenFile != "" {
+			childArgs = append(childArgs, "--token-file", tokenFile)
 		}
 		cmd := exec.Command(os.Args[0], childArgs...)
 		cmd.Stderr = os.Stderr
@@ -174,7 +199,7 @@ func runFrameForkEach(stdout io.Writer, socket, fromName, body, mode string, cou
 	return nil
 }
 
-func writeOneFrame(mode, socketPath, fromName, body string) (string, time.Duration, error) {
+func writeOneFrame(mode, socketPath, fromName, body, token string) (string, time.Duration, error) {
 	msgID, err := newFrameUUID()
 	if err != nil {
 		return "", 0, err
@@ -186,10 +211,17 @@ func writeOneFrame(mode, socketPath, fromName, body string) (string, time.Durati
 		if err != nil {
 			return msgID, time.Since(started), err
 		}
+		if token != "" {
+			auth, err := buildAuthLine(token)
+			if err != nil {
+				return msgID, time.Since(started), err
+			}
+			line = append(auth, line...)
+		}
 		err = writeVerbatimFrame(socketPath, line)
 		return msgID, time.Since(started), err
 	default: // library
-		client := &ccsock.Client{NoAuth: true, Timeout: frameWriteTimeout}
+		client := &ccsock.Client{NoAuth: token == "", Token: token, Timeout: frameWriteTimeout}
 		_, err := client.SendToSocket(context.Background(), socketPath, ccsock.Message{
 			Text:     body,
 			Priority: ccsock.PriorityNext,
@@ -198,6 +230,24 @@ func writeOneFrame(mode, socketPath, fromName, body string) (string, time.Durati
 		})
 		return msgID, time.Since(started), err
 	}
+}
+
+// readFrameToken loads the auth token from path, removing one trailing
+// newline. An absent, unreadable or empty file is an error, and no error text
+// carries the token.
+func readFrameToken(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("reading token file: %w", err)
+	}
+	token := strings.TrimSuffix(string(data), "\n")
+	if token == "" {
+		return "", fmt.Errorf("token file %s is empty", path)
+	}
+	return token, nil
 }
 
 // writeVerbatimFrame writes one line and waits for the receiver to close, so a

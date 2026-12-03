@@ -196,6 +196,167 @@ func listenOnce(t *testing.T) (string, <-chan string) {
 	return path, lines
 }
 
+// writeTokenFile writes the token with a trailing newline, as a probe's
+// export-token leaves it.
+func writeTokenFile(t *testing.T, token string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatalf("writing token file: %v", err)
+	}
+	return path
+}
+
+// listenConnections accepts n connections and returns, per connection, the
+// lines it carried. It drains each connection to EOF and closes it, which the
+// frame writer waits for.
+func listenConnections(t *testing.T, n int) (string, <-chan []string) {
+	t.Helper()
+	path := socktest.Path(t, "inbox.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listening: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	conns := make(chan []string, n)
+	go func() {
+		for i := 0; i < n; i++ {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			raw, _ := io.ReadAll(conn)
+			_ = conn.Close()
+			conns <- strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		}
+	}()
+	return path, conns
+}
+
+func receiveLines(t *testing.T, conns <-chan []string) []string {
+	t.Helper()
+	select {
+	case lines := <-conns:
+		return lines
+	case <-time.After(eventTimeout):
+		t.Fatal("timed out waiting for a connection")
+		return nil
+	}
+}
+
+// decodeAuthLine decodes one auth line and checks it carries want.
+func decodeAuthLine(t *testing.T, line, want string) {
+	t.Helper()
+	var auth verbatimAuth
+	if err := json.Unmarshal([]byte(line), &auth); err != nil {
+		t.Fatalf("decoding auth line %q: %v", line, err)
+	}
+	if auth.Type != "auth" || auth.Token != want {
+		t.Errorf("auth line = %+v, want type auth and token %q", auth, want)
+	}
+}
+
+// TestTokenFileWritesAuthLineFirst checks that --token-file puts the auth line
+// carrying the file's token before the frame in both modes.
+func TestTokenFileWritesAuthLineFirst(t *testing.T) {
+	const token = "tok-abc"
+	for _, mode := range []string{"verbatim", "library"} {
+		t.Run(mode, func(t *testing.T) {
+			path, conns := listenConnections(t, 1)
+			var stdout strings.Builder
+			err := runFrame([]string{
+				"--socket", path,
+				"--from-name", "n",
+				"--body", "hello",
+				"--mode", mode,
+				"--token-file", writeTokenFile(t, token),
+			}, &stdout)
+			if err != nil {
+				t.Fatalf("runFrame: %v", err)
+			}
+			lines := receiveLines(t, conns)
+			if len(lines) != 2 {
+				t.Fatalf("connection carried %d lines, want auth line and frame: %q", len(lines), lines)
+			}
+			decodeAuthLine(t, lines[0], token)
+			frame := decodeFrame(t, []byte(lines[1]+"\n"))
+			if !strings.Contains(frame.Message.Content, "hello") {
+				t.Errorf("frame content %q does not carry the body", frame.Message.Content)
+			}
+			if strings.Contains(stdout.String(), token) {
+				t.Errorf("result output carries the token: %q", stdout.String())
+			}
+		})
+	}
+}
+
+// TestTokenFileForkEachWritesAuthLineFirst checks that every child under
+// --fork-each writes the auth line before its frame.
+func TestTokenFileForkEachWritesAuthLineFirst(t *testing.T) {
+	const token = "tok-fork"
+	const count = 2
+	bin := filepath.Join(t.TempDir(), "rsprobe")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building rsprobe: %v\n%s", err, out)
+	}
+
+	path, conns := listenConnections(t, count)
+	cmd := exec.Command(bin, "frame",
+		"--socket", path,
+		"--from-name", "n",
+		"--body", "m{i}",
+		"--count", fmt.Sprint(count),
+		"--token-file", writeTokenFile(t, token),
+		"--fork-each")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("rsprobe frame --fork-each: %v\n%s", err, out)
+	}
+	for i := 0; i < count; i++ {
+		lines := receiveLines(t, conns)
+		if len(lines) != 2 {
+			t.Fatalf("connection %d carried %d lines, want auth line and frame: %q", i, len(lines), lines)
+		}
+		decodeAuthLine(t, lines[0], token)
+		decodeFrame(t, []byte(lines[1]+"\n"))
+	}
+}
+
+// TestTokenFileAbsentOrEmptyFailsBeforeConnecting checks that a missing or
+// empty token file is an error raised before any connection, and that the
+// token never appears in the error.
+func TestTokenFileAbsentOrEmptyFailsBeforeConnecting(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent")
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatalf("writing empty token file: %v", err)
+	}
+	blank := filepath.Join(t.TempDir(), "blank")
+	if err := os.WriteFile(blank, []byte("\n"), 0o600); err != nil {
+		t.Fatalf("writing blank token file: %v", err)
+	}
+	for name, tokenFile := range map[string]string{
+		"missing": missing,
+		"empty":   empty,
+		"blank":   blank,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, _ := listenConnections(t, 1)
+			var stdout strings.Builder
+			err := runFrame([]string{"--socket", path, "--from-name", "n", "--body", "hello", "--token-file", tokenFile}, &stdout)
+			if err == nil {
+				t.Fatal("runFrame succeeded with a missing or empty token file")
+			}
+			if !strings.Contains(err.Error(), "token file") {
+				t.Errorf("error %q does not name the token file", err)
+			}
+			if strings.Contains(err.Error(), "connecting") {
+				t.Errorf("error %q shows a connection was attempted", err)
+			}
+		})
+	}
+}
+
 func receiveLine(t *testing.T, lines <-chan string) string {
 	t.Helper()
 	select {

@@ -43,21 +43,39 @@ rs_on_exit() {
 	RS_EXIT_HOOKS+=("$1")
 }
 
-# rs_run_exit_hooks is the only EXIT trap; it runs the registered cleanups and,
-# on failure, captures every window into $OUT.
+# rs_capture_fail_panes saves every window's text to $OUT/fail-<window>.txt, so
+# a failing run leaves the screens behind for the evidence.
+rs_capture_fail_panes() {
+	local window
+	[[ -d "$OUT" ]] || return 1
+	while IFS= read -r window; do
+		[[ -n "$window" ]] || continue
+		tmux -L "$TMUX_SERVER" capture-pane -p -t "$window" >"$OUT/fail-$window.txt" 2>/dev/null || true
+	done < <(tmux -L "$TMUX_SERVER" list-windows -F '#{window_name}' 2>/dev/null || true)
+}
+
+# rs_run_exit_hooks is the only EXIT trap; on failure it captures every window
+# into $OUT before the registered cleanups run, so a cleanup that scans the
+# evidence sees the captures too. A hook that returns non-zero captures at once,
+# before the remaining hooks run, and makes the exit status non-zero.
 rs_run_exit_hooks() {
-	local status=$? hook
+	local status=$? hook captured=0
+	if ((status != 0)); then
+		if rs_capture_fail_panes; then
+			captured=1
+		fi
+	fi
 	if ((${#RS_EXIT_HOOKS[@]} > 0)); then
 		for hook in "${RS_EXIT_HOOKS[@]}"; do
-			"$hook" || status=1
+			if ! "$hook"; then
+				status=1
+				if ((captured == 0)); then
+					if rs_capture_fail_panes; then
+						captured=1
+					fi
+				fi
+			fi
 		done
-	fi
-	if ((status != 0)) && [[ -d "$OUT" ]]; then
-		local window
-		while IFS= read -r window; do
-			[[ -n "$window" ]] || continue
-			tmux -L "$TMUX_SERVER" capture-pane -p -t "$window" >"$OUT/fail-$window.txt" 2>/dev/null || true
-		done < <(tmux -L "$TMUX_SERVER" list-windows -F '#{window_name}' 2>/dev/null || true)
 	fi
 	exit "$status"
 }
@@ -101,6 +119,46 @@ rs_grep_status() {
 	shift
 	grep "$@" < <(printf '%s\n' "$pane") || st=$?
 	printf '%s\n' "$st"
+}
+
+# rs_sender_label_lines prints the lines Claude Code renders for a delivered
+# message's sender, which begin with "› Message from "; a model reply that
+# repeats the signature is not read.
+rs_sender_label_lines() {
+	local snapshot="$1" line
+	[[ -f "$snapshot" ]] || return 0
+	while IFS= read -r line; do
+		case "$line" in
+		'› Message from '*) printf '%s\n' "$line" ;;
+		esac
+	done <"$snapshot"
+}
+
+# rs_sender_label_display classifies how the sender label shows the signature:
+# full-display when a label carries the whole rendered name, truncated-display
+# when it carries a prefix of it, and not-shown otherwise. Claude Code renders
+# the name with a leading @ and the name's own @ as -, then truncates it.
+rs_sender_label_display() {
+	local snapshot="$1" sender="$2"
+	local rendered="@${sender//@/-}" line body prefix
+	[[ -f "$snapshot" ]] || {
+		printf 'not-shown\n'
+		return 0
+	}
+	while IFS= read -r line; do
+		body="${line#'› Message from '}"
+		body="${body%:}"
+		if [[ "$body" == *"$rendered"* ]]; then
+			printf 'full-display\n'
+			return 0
+		fi
+		prefix="${body%…}"
+		if [[ -n "$prefix" && "$rendered" == "$prefix"* ]]; then
+			printf 'truncated-display\n'
+			return 0
+		fi
+	done < <(rs_sender_label_lines "$snapshot")
+	printf 'not-shown\n'
 }
 
 rs_wait_pane() {
@@ -360,6 +418,35 @@ rs_proc_vars() {
 		line="$(printf '%s\n' "$environ" | grep -E -m1 -- "^${var}=" || true)"
 		if [[ "$line" == "$var="* ]]; then
 			printf '%s=%s\n' "$var" "${line#"$var="}"
+		else
+			printf '%s absent\n' "$var"
+		fi
+	done
+}
+
+# rs_proc_var_present prints one line per variable: "<NAME> present", "<NAME>
+# empty" or "<NAME> absent", never a value. It refuses the names rs_proc_vars
+# refuses. Linux only, since it reads /proc/<pid>/environ.
+rs_proc_var_present() {
+	local pid="$1" var line environ
+	shift
+	for var in "$@"; do
+		if [[ ! "$var" =~ ^[A-Z0-9_]+$ ]]; then
+			echo "rs_proc_var_present: refusing to read variable name $var" >&2
+			return 1
+		fi
+		if [[ "$var" == "CLAUDE_CODE_OAUTH_TOKEN" ]]; then
+			echo "rs_proc_var_present: refusing to read CLAUDE_CODE_OAUTH_TOKEN" >&2
+			return 1
+		fi
+	done
+	environ="$(tr '\0' '\n' <"/proc/$pid/environ")"
+	for var in "$@"; do
+		line="$(printf '%s\n' "$environ" | grep -E -m1 -- "^${var}=" || true)"
+		if [[ "$line" == "$var=" ]]; then
+			printf '%s empty\n' "$var"
+		elif [[ "$line" == "$var="* ]]; then
+			printf '%s present\n' "$var"
 		else
 			printf '%s absent\n' "$var"
 		fi
@@ -809,4 +896,222 @@ rs_pane_idle() {
 		sleep 0.5
 	done
 	return 1
+}
+
+RS_HANDSHAKE_TITLE='Held message from another session'
+
+# pane_handshake_state prints present, clear or unknown from the pane: present
+# when the handshake dialog title or a Held notice is on screen, clear only when
+# both searches ran and found neither, and unknown when either could not run.
+pane_handshake_state() {
+	local window="$1" pane st_title st_held
+	if ! pane="$(tmux -L "$TMUX_SERVER" capture-pane -p -t "$window" 2>/dev/null)"; then
+		printf 'unknown\n'
+		return 0
+	fi
+	st_title="$(rs_grep_status "$pane" -qF -- "$RS_HANDSHAKE_TITLE")"
+	st_held="$(rs_grep_status "$pane" -qF -- 'Held')"
+	if ((st_title == 0 || st_held == 0)); then
+		printf 'present\n'
+	elif ((st_title == 1 && st_held == 1)); then
+		printf 'clear\n'
+	else
+		printf 'unknown\n'
+	fi
+}
+
+# wait_handshake_clear waits until neither the handshake dialog title nor a
+# Held notice is on the pane; it returns 0 once clear and 1 at the deadline.
+wait_handshake_clear() {
+	local window="$1" seconds="$2" state
+	local deadline=$((SECONDS + seconds))
+	while ((SECONDS < deadline)); do
+		state="$(pane_handshake_state "$window")"
+		if [[ "$state" == clear ]]; then
+			return 0
+		fi
+		sleep 0.2
+	done
+	return 1
+}
+
+# rs_wait_socket waits up to SECONDS for the session named NAME to register its
+# messaging socket.
+rs_wait_socket() {
+	local name="$1" seconds="$2"
+	local deadline=$((SECONDS + seconds))
+	while ((SECONDS < deadline)); do
+		if rs_socket_of "$name" >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 0.2
+	done
+	return 1
+}
+
+# rs_session_id_of prints the sessionId of the registry entry named NAME and
+# fails when no entry matches.
+rs_session_id_of() {
+	local name="$1" file
+	for file in "$R"/cfg/sessions/*.json; do
+		[[ -e "$file" ]] || continue
+		if jq -e --arg name "$name" '.name == $name' "$file" >/dev/null 2>&1; then
+			jq -r '.sessionId // ""' "$file"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# rs_has_peer_turn reports whether FILE holds a delivered peer turn whose text
+# contains MARKER. A delivered turn is a user record with a peer origin or a
+# queued_command attachment that names a peer origin; a headless session
+# absorbs a write that arrives mid-turn as the latter.
+rs_has_peer_turn() {
+	local file="$1" marker="$2"
+	jq -Rre --arg marker "$marker" '
+		fromjson?
+		| select(type == "object")
+		| if .type == "user" then
+			select((.turnOrigin // "") == "peer" or (.origin.kind? // "") == "peer")
+			| (.message.content // empty)
+			| if type == "string" then .
+			  elif type == "array" then [.[] | (.text // "")] | join("\n")
+			  else "" end
+		elif .type == "attachment" and (.attachment.type? // "") == "queued_command" then
+			select((.attachment.origin.kind? // "") == "peer")
+			| (.attachment.prompt // "")
+		else empty end
+		| select(contains($marker))
+	' "$file" >/dev/null 2>&1
+}
+
+# rs_wait_peer_turn waits up to SECONDS for session SID to record MARKER as a
+# delivered peer turn, copying the records to $OUT/FILE.
+rs_wait_peer_turn() {
+	local sid="$1" marker="$2" file="$3" seconds="$4"
+	local deadline=$((SECONDS + seconds))
+	while ((SECONDS < deadline)); do
+		rs_excerpt "$sid" "$file"
+		if rs_has_peer_turn "$OUT/$file" "$marker"; then
+			return 0
+		fi
+		sleep 0.5
+	done
+	return 1
+}
+
+# rs_peer_turn_origin prints the origin fields of the last delivered peer turn
+# in FILE whose text contains MARKER, for a user record and for a queued_command
+# attachment alike.
+rs_peer_turn_origin() {
+	local file="$1" marker="$2"
+	jq -Rr --arg marker "$marker" '
+		fromjson?
+		| select(type == "object")
+		| if .type == "user" then
+			select((.turnOrigin // "") == "peer" or (.origin.kind? // "") == "peer")
+			| (.message.content // empty) as $content
+			| (if ($content | type) == "string" then $content
+			   elif ($content | type) == "array" then [$content[] | (.text // "")] | join("\n")
+			   else "" end) as $text
+			| select($text | contains($marker))
+			| (.origin // {}) as $origin
+			| "from=\($origin.from // "") pid=\($origin.verifiedPeerPid // "") name=\($origin.name // "")"
+		elif .type == "attachment" and (.attachment.type? // "") == "queued_command" then
+			select((.attachment.origin.kind? // "") == "peer")
+			| .attachment
+			| select((.prompt // "") | contains($marker))
+			| (.origin // {}) as $origin
+			| "from=\($origin.from // "") pid=\($origin.verifiedPeerPid // "") name=\($origin.name // "")"
+		else empty end
+	' "$file" 2>/dev/null | tail -n 1
+}
+
+# rs_wait_held_or_peer_turn waits up to SECONDS for WINDOW to show the handshake
+# dialog or for session SID to record MARKER as a peer turn, and prints "held",
+# "accepted" or "timeout"; it always returns 0.
+rs_wait_held_or_peer_turn() {
+	local window="$1" sid="$2" marker="$3" file="$4" seconds="$5"
+	local deadline=$((SECONDS + seconds)) pane
+	while ((SECONDS < deadline)); do
+		pane="$(tmux -L "$TMUX_SERVER" capture-pane -p -t "$window" 2>/dev/null || true)"
+		if [[ "$(rs_grep_status "$pane" -qF -- "$RS_HANDSHAKE_TITLE")" == 0 ]]; then
+			printf 'held\n'
+			return 0
+		fi
+		rs_excerpt "$sid" "$file"
+		if rs_has_peer_turn "$OUT/$file" "$marker"; then
+			printf 'accepted\n'
+			return 0
+		fi
+		sleep 1
+	done
+	printf 'timeout\n'
+	return 0
+}
+
+RS_INBOUND_SETTINGS_BACKUP=""
+RS_INBOUND_SETTINGS_HOOKED=0
+
+# rs_restore_inbound_settings restores the shared settings file from the backup
+# and fails when the restored sha256 differs from the recorded one.
+rs_restore_inbound_settings() {
+	local ok=0 before after
+	if ((RS_INBOUND_SETTINGS_HOOKED == 1)); then
+		if ! cp "$RS_INBOUND_SETTINGS_BACKUP" "$R/cfg/settings.json"; then
+			rs_obs "failed to restore settings.json"
+			ok=1
+		fi
+		before="$(awk '{print $1}' "$OUT/settings.before.sha256")"
+		after="$(sha256sum "$R/cfg/settings.json" | awk '{print $1}')"
+		printf '%s\n' "$after" >"$OUT/settings.after.sha256"
+		if [[ "$before" != "$after" ]]; then
+			rs_obs "settings.json sha256 differs after restore: before=$before after=$after"
+			ok=1
+		else
+			rs_obs "settings.json restored with sha256 $after"
+		fi
+	fi
+	return "$ok"
+}
+
+# rs_set_inbound_policy writes VALUE as crossSessionInbound in the shared
+# settings file, or removes the key for "none", always rewriting from the
+# untouched backup. The first call backs up the file and registers the restore.
+rs_set_inbound_policy() {
+	local value="$1" sha built
+	case "$value" in
+	hold|accept|refuse|none) ;;
+	*)
+		echo "rs_set_inbound_policy: refusing unknown value $value" >&2
+		return 1
+		;;
+	esac
+	if ((RS_INBOUND_SETTINGS_HOOKED == 0)); then
+		RS_INBOUND_SETTINGS_BACKUP="$OUT/settings.before.json"
+		if ! cp "$R/cfg/settings.json" "$RS_INBOUND_SETTINGS_BACKUP"; then
+			echo "rs_set_inbound_policy: failed to back up settings.json" >&2
+			return 1
+		fi
+		sha="$(sha256sum "$R/cfg/settings.json" | awk '{print $1}')"
+		printf '%s\n' "$sha" >"$OUT/settings.before.sha256"
+		rs_on_exit rs_restore_inbound_settings
+		rs_obs "backed up settings.json with sha256 $sha"
+		RS_INBOUND_SETTINGS_HOOKED=1
+	fi
+	built="$WORK/settings.$value.json"
+	if [[ "$value" == none ]]; then
+		if ! jq 'del(.crossSessionInbound)' "$RS_INBOUND_SETTINGS_BACKUP" >"$built"; then
+			rs_obs "jq failed to build settings with crossSessionInbound removed"
+			return 1
+		fi
+	else
+		if ! jq --arg value "$value" '.crossSessionInbound = $value' "$RS_INBOUND_SETTINGS_BACKUP" >"$built"; then
+			rs_obs "jq failed to build settings with crossSessionInbound=$value"
+			return 1
+		fi
+	fi
+	cp "$built" "$R/cfg/settings.json"
+	rs_obs "settings.json crossSessionInbound=$value"
 }

@@ -49,6 +49,10 @@ jobs:
             broker-down) ;;
             permissions) ;;
             ratelimit) ;;
+            adapter-delivery) ;;
+            adapter-token) ;;
+            adapter-lifecycle) ;;
+            registry-status) ;;
             *)
               echo "unknown probe: $p" >&2
               exit 1
