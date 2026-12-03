@@ -106,7 +106,7 @@ func childBrokerPids(t *testing.T) []int {
 		if pidErr != nil || ppidErr != nil || ppid != self {
 			continue
 		}
-		if strings.Contains(strings.Join(fields[2:], " "), "service run --user") {
+		if strings.Contains(strings.Join(fields[2:], " "), "service run") {
 			pids = append(pids, pid)
 		}
 	}

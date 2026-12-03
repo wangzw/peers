@@ -165,7 +165,7 @@ func TestBrokerProcessLocal(t *testing.T) {
 		}
 
 		other := host.FreeAddr(t)
-		second := host.Exec(t, []string{bin, "service", "run", "--user", "--listen", other}, nil)
+		second := host.Exec(t, []string{bin, "service", "run", "--listen", other}, nil)
 		if second.ExitCode != 3 {
 			t.Fatalf("a second Broker exited %d, want 3: %s", second.ExitCode, strings.TrimSpace(second.Stderr))
 		}

@@ -31,7 +31,7 @@ const (
 type BrokerSpec struct {
 	// Path is the peers binary.
 	Path string
-	// Args follow "service run --user" on the command line, for example
+	// Args follow "service run" on the command line, for example
 	// ["--listen", "127.0.0.1:41234"].
 	Args []string
 	// Env is the complete environment, normally built by BaseEnv.Build.
@@ -119,7 +119,7 @@ func StartBroker(ctx context.Context, spec BrokerSpec, bound time.Duration) (*Br
 		return nil, StartResult{}, fmt.Errorf("node: opening broker log %s: %w", spec.LogPath, err)
 	}
 
-	cmd := exec.Command(spec.Path, append([]string{"service", "run", "--user"}, spec.Args...)...)
+	cmd := exec.Command(spec.Path, append([]string{"service", "run"}, spec.Args...)...)
 	cmd.Env = spec.Env
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

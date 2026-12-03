@@ -71,7 +71,7 @@ func TestDegradedRun(t *testing.T) {
 
 	t.Run("REQ-broker-config-056 foreground failures exit", func(t *testing.T) {
 		host.WriteConfig(t, "broker: [unclosed\n")
-		res := drExec(t, []string{"/usr/local/bin/peers", "service", "run", "--user"}, nil)
+		res := drExec(t, []string{"/usr/local/bin/peers", "service", "run"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatalf("a Broker with an unparsable configuration exited 0: %s", res.Stderr)
 		}
@@ -80,7 +80,7 @@ func TestDegradedRun(t *testing.T) {
 		}
 		drNoSocket(t)
 
-		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run", "--user", "--allow-degraded"}, nil)
+		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatalf("a degraded Broker with an unparsable configuration exited 0: %s", res.Stderr)
 		}
@@ -91,7 +91,7 @@ func TestDegradedRun(t *testing.T) {
 
 		host.WriteConfig(t, drConfig(":17443"))
 		held := c.HoldPort(t, "hostA", ":17443")
-		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run", "--user"}, nil)
+		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run"}, nil)
 		if res.ExitCode != 4 {
 			t.Fatalf("the Broker exited %d with 17443 held, want 4: %s", res.ExitCode, res.Stderr)
 		}
@@ -108,7 +108,7 @@ func TestDegradedRun(t *testing.T) {
 		drStop(t)
 		drChmod(t, host, identity, "000")
 		t.Cleanup(func() { drChmod(t, host, identity, "600") })
-		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run", "--user"}, nil)
+		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatalf("a Broker with an unreadable identity exited 0: %s", res.Stderr)
 		}
@@ -119,15 +119,10 @@ func TestDegradedRun(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-060 before-lock failures exit", func(t *testing.T) {
-		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--user", "--allow-degraded"},
+		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"},
 			map[string]string{"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/inbox.sock"})
 		if res.ExitCode != 6 {
 			t.Fatalf("a degraded Broker inside a session exited %d, want 6: %s", res.ExitCode, res.Stderr)
-		}
-
-		res = host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--system", "--allow-degraded"}, nil)
-		if res.ExitCode != 7 {
-			t.Fatalf("a non-root system Broker exited %d, want 7: %s", res.ExitCode, res.Stderr)
 		}
 
 		host.WriteConfig(t, drConfig(":17443"))
@@ -135,7 +130,7 @@ func TestDegradedRun(t *testing.T) {
 		if !first.Running {
 			t.Fatalf("the first Broker did not start: exit %d: %s", first.ExitCode, first.StderrLast)
 		}
-		res = host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--user", "--allow-degraded"}, nil)
+		res = host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"}, nil)
 		if res.ExitCode != 3 {
 			t.Fatalf("a second degraded Broker exited %d, want 3: %s", res.ExitCode, res.Stderr)
 		}

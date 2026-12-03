@@ -144,7 +144,7 @@ type AgentMCPResult struct {
 
 // AgentBrokerSpec describes a Broker process to start through the node agent.
 type AgentBrokerSpec struct {
-	// Args follow "service run --user" on the command line.
+	// Args follow "service run" on the command line.
 	Args []string
 	// ConfigYAML, when not empty, replaces the account Broker configuration.
 	ConfigYAML string

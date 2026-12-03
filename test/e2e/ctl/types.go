@@ -211,7 +211,7 @@ type SessionWaitNoConnectionsResult struct {
 
 // BrokerStartRequest starts a Broker process.
 type BrokerStartRequest struct {
-	// Args follow "service run --user" on the command line.
+	// Args follow "service run" on the command line.
 	Args []string `json:"args,omitempty"`
 	// ConfigYAML is the Broker configuration written before start.
 	ConfigYAML string `json:"config_yaml,omitempty"`
