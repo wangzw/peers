@@ -184,11 +184,11 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 			run: func(w io.Writer) error { return d.runConfigGet(ctx, "broker.alias", w) },
 		},
 		{
-			name: "runConfigSet", method: "SetConfig", wantHead: "broker.alias: old -> new\n",
+			name: "runConfigSet", method: "SetConfig", wantHead: "Changed broker.alias on the Broker: old -> new\n",
 			run: func(w io.Writer) error { return d.runConfigSet(ctx, "broker.alias", "new", w) },
 		},
 		{
-			name: "runPairingKeyCreate", method: "CreatePairingKey", wantHead: "Key: one-time-key\n",
+			name: "runPairingKeyCreate", method: "CreatePairingKey", wantHead: "One-time pairing key of the Broker:\n",
 			run: func(w io.Writer) error { return d.runPairingKeyCreate(ctx, w) },
 		},
 		{
@@ -196,13 +196,13 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 			run: func(w io.Writer) error { return d.runPeerList(ctx, w) },
 		},
 		{
-			name: "runPeerConnect", method: "Connect", wantHead: "Paired with hostB (",
+			name: "runPeerConnect", method: "Connect", wantHead: "Paired the Broker with hostB (",
 			run: func(w io.Writer) error {
 				return d.runPeerConnect(ctx, "hostb.example:17443", "one-time-key", "", w)
 			},
 		},
 		{
-			name: "runPeerDisconnect", method: "Disconnect", wantHead: "Disconnected hostB\n",
+			name: "runPeerDisconnect", method: "Disconnect", wantHead: "Unpaired the Broker from hostB.\n",
 			run: func(w io.Writer) error { return d.runPeerDisconnect(ctx, "hostB", w) },
 		},
 	}

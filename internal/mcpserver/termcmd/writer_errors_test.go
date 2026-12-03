@@ -69,12 +69,14 @@ func TestWriteErrorsArePropagated(t *testing.T) {
 		{"WriteAuditEvent", func(w io.Writer) error { return WriteAuditEvent(w, auditEvent) }},
 		{"WriteConfigEntries", func(w io.Writer) error { return WriteConfigEntries(w, configEntries) }},
 		{"WriteConfigChange", func(w io.Writer) error {
-			return WriteConfigChange(w, "k", configEntries[0].GetValue(), configEntries[1].GetValue())
+			return WriteConfigChange(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, "k", configEntries[0].GetValue(), configEntries[1].GetValue())
 		}},
-		{"WritePairingKey", func(w io.Writer) error { return WritePairingKey(w, pairingKey) }},
+		{"WritePairingKey", func(w io.Writer) error {
+			return WritePairingKey(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, pairingKey)
+		}},
 		{"WriteBrokerList", func(w io.Writer) error { return WriteBrokerList(w, brokers, brokerListLocal) }},
 		{"WritePairingResult", func(w io.Writer) error {
-			return WritePairingResult(w, &localpb.ConnectResponse{Alias: "peer1"})
+			return WritePairingResult(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, &localpb.ConnectResponse{Alias: "peer1"})
 		}},
 	}
 
@@ -215,10 +217,10 @@ func TestWriteConfigChangeRendersDuration(t *testing.T) {
 	var buf bytes.Buffer
 	old := &localpb.ConfigValue{Value: &localpb.ConfigValue_DurationValue{DurationValue: durationpb.New(90 * time.Minute)}}
 	newValue := &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "x"}}
-	if err := WriteConfigChange(&buf, "k", old, newValue); err != nil {
+	if err := WriteConfigChange(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, "k", old, newValue); err != nil {
 		t.Fatalf("WriteConfigChange: %v", err)
 	}
-	if got, want := buf.String(), "k: 1h30m0s -> x\n"; got != want {
+	if got, want := buf.String(), "Changed k on the user-level Broker: 1h30m0s -> x\n"; got != want {
 		t.Fatalf("WriteConfigChange = %q, want %q", got, want)
 	}
 }

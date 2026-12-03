@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
 )
 
 // UnaryTimeout bounds a unary call to the Local service that has no deadline of
@@ -41,7 +42,7 @@ type Selector func(ctx context.Context) (socketPath string, dial Dialer, err err
 // ErrDiagnosticsOnly after writing the status lines when the Broker runs
 // diagnostics only.
 func RunStatus(ctx context.Context, sel Selector, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -67,7 +68,7 @@ func RunStatus(ctx context.Context, sel Selector, w io.Writer) error {
 // event as it arrives. limit is passed to the server, where zero means no
 // limit. Events written before a stream error stay in w.
 func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -94,7 +95,7 @@ func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer) erro
 // RunConfigGet connects to the selected Broker and writes the requested
 // configuration entries to w. An empty key asks for every entry.
 func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -113,7 +114,7 @@ func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer) er
 // RunConfigSet connects to the selected Broker, sets one configuration value
 // and writes the old and new values to w.
 func RunConfigSet(ctx context.Context, sel Selector, key, value string, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -126,13 +127,13 @@ func RunConfigSet(ctx context.Context, sel Selector, key, value string, w io.Wri
 	if err != nil {
 		return describedError(err)
 	}
-	return WriteConfigChange(w, key, resp.GetOldValue(), resp.GetNewValue())
+	return WriteConfigChange(w, level, key, resp.GetOldValue(), resp.GetNewValue())
 }
 
 // RunSetOnline connects to the selected Broker, sets broker.offline and
-// reports the new state in one line.
+// reports the new state in one line, saying whether it changed.
 func RunSetOnline(ctx context.Context, sel Selector, online bool, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -141,24 +142,37 @@ func RunSetOnline(ctx context.Context, sel Selector, online bool, w io.Writer) e
 	callCtx, cancel := context.WithTimeout(ctx, UnaryTimeout)
 	defer cancel()
 
-	value, message := "true", "The Broker is now offline."
+	value := "true"
 	if online {
-		value, message = "false", "The Broker is now online."
+		value = "false"
 	}
-	if _, err := client.SetConfig(callCtx, &localpb.SetConfigRequest{
+	resp, err := client.SetConfig(callCtx, &localpb.SetConfigRequest{
 		Key:   "broker.offline",
 		Value: value,
-	}); err != nil {
+	})
+	if err != nil {
 		return describedError(err)
 	}
-	_, err = fmt.Fprintln(w, message)
+	changed := resp.GetOldValue().GetBoolValue() != resp.GetNewValue().GetBoolValue()
+	_, err = fmt.Fprintln(w, brokerStateLine(level, online, changed))
 	return err
+}
+
+func brokerStateLine(level localpb.ServiceLevel, online, changed bool) string {
+	state := "offline"
+	if online {
+		state = "online"
+	}
+	if !changed {
+		return fmt.Sprintf("The %s was already %s; nothing changed.", levelBroker(level), state)
+	}
+	return fmt.Sprintf("The %s is now %s.", levelBroker(level), state)
 }
 
 // RunPairingKeyCreate connects to the selected Broker, creates a one-time
 // pairing key and writes the key, its expiry and the addresses to dial.
 func RunPairingKeyCreate(ctx context.Context, sel Selector, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -171,7 +185,7 @@ func RunPairingKeyCreate(ctx context.Context, sel Selector, w io.Writer) error {
 	if err != nil {
 		return errors.New(pairingKeyErrorText(err))
 	}
-	return WritePairingKey(w, resp)
+	return WritePairingKey(w, level, resp)
 }
 
 func pairingKeyErrorText(err error) string {
@@ -185,7 +199,7 @@ func pairingKeyErrorText(err error) string {
 // RunPeerList connects to the selected Broker and writes every Broker it knows
 // as a table sorted by alias.
 func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -204,7 +218,7 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
 // of the same length would cancel the call before the Broker could report a
 // pairing failure.
 func RunPeerConnect(ctx context.Context, sel Selector, address, key, alias string, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -218,7 +232,7 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key, alias strin
 	if err != nil {
 		return errors.New(connectErrorText(err))
 	}
-	return WritePairingResult(w, resp)
+	return WritePairingResult(w, level, resp)
 }
 
 func connectErrorText(err error) string {
@@ -232,7 +246,7 @@ func connectErrorText(err error) string {
 // RunPeerDisconnect connects to the selected Broker, removes one paired Broker
 // and writes the line naming it.
 func RunPeerDisconnect(ctx context.Context, sel Selector, broker string, w io.Writer) error {
-	client, closeConn, err := dial(ctx, sel)
+	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
 	}
@@ -244,7 +258,7 @@ func RunPeerDisconnect(ctx context.Context, sel Selector, broker string, w io.Wr
 	if _, err := client.Disconnect(callCtx, &localpb.DisconnectRequest{Broker: broker}); err != nil {
 		return errors.New(disconnectErrorText(err))
 	}
-	_, err = fmt.Fprintf(w, "Disconnected %s\n", broker)
+	_, err = fmt.Fprintf(w, "Unpaired the %s from %s.\n", levelBroker(level), broker)
 	return err
 }
 
@@ -261,7 +275,7 @@ func disconnectErrorText(err error) string {
 // but not paired contributes no candidate; it writes nothing and leaves the
 // meaning of a failure to the caller.
 func PeerNames(ctx context.Context, sel Selector) ([]string, error) {
-	client, closeConn, err := dial(ctx, sel)
+	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +335,7 @@ func IsFailedPrecondition(err error) bool {
 // restart itself. The request carries no version and has no deadline of its own;
 // cancelling ctx cancels the download and verification.
 func RunApplyUpdate(ctx context.Context, sel Selector) (ApplyUpdateResult, error) {
-	client, closeConn, err := dial(ctx, sel)
+	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return ApplyUpdateResult{}, err
 	}
@@ -341,7 +355,7 @@ func RunApplyUpdate(ctx context.Context, sel Selector) (ApplyUpdateResult, error
 // RunUpdateStatus returns the version the selected Broker runs now and the
 // newer release it knows of. The call is bounded by updateStatusTimeout.
 func RunUpdateStatus(ctx context.Context, sel Selector) (current, available string, err error) {
-	client, closeConn, err := dial(ctx, sel)
+	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return "", "", err
 	}
@@ -362,32 +376,35 @@ func listBrokers(ctx context.Context, client localpb.LocalClient) (*localpb.List
 	return client.ListBrokers(callCtx, &localpb.ListBrokersRequest{})
 }
 
-func dial(ctx context.Context, sel Selector) (localpb.LocalClient, func(), error) {
+func dial(ctx context.Context, sel Selector) (localpb.LocalClient, localpb.ServiceLevel, func(), error) {
 	path, open, err := sel(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot reach the Broker: %w", err)
+		return nil, 0, nil, fmt.Errorf("cannot reach the Broker: %w", err)
 	}
 
 	conn, client, err := open()
 	if err != nil {
-		return nil, nil, describedError(err)
+		return nil, 0, nil, describedError(err)
 	}
 	closeConn := func() { _ = conn.Close() }
 
 	callCtx, cancel := context.WithTimeout(ctx, UnaryTimeout)
 	defer cancel()
 
-	resp, err := client.Hello(callCtx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion})
+	res, err := localclient.Hello(callCtx, client)
 	if err != nil {
 		closeConn()
 		if st, ok := status.FromError(err); ok && st.Code() == codes.Unavailable {
-			return nil, nil, fmt.Errorf("cannot reach the Broker at %s: %s", path, sanitizeText(st.Message()))
+			return nil, 0, nil, fmt.Errorf("cannot reach the Broker at %s: %s", path, sanitizeText(st.Message()))
 		}
-		return nil, nil, describedError(err)
+		return nil, 0, nil, describedError(err)
 	}
-	if v := resp.GetProtocolVersion(); v != localpb.ProtocolVersion {
+	if !res.Compatible {
 		closeConn()
-		return nil, nil, &VersionMismatchError{Broker: v, Client: localpb.ProtocolVersion}
+		if res.Refusal != "" {
+			return nil, 0, nil, errors.New(versionMismatchText(res.Refusal))
+		}
+		return nil, 0, nil, &VersionMismatchError{Broker: res.BrokerVersion, Client: localpb.ProtocolVersion}
 	}
-	return client, closeConn, nil
+	return client, res.Level, closeConn, nil
 }

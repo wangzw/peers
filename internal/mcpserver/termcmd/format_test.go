@@ -386,41 +386,56 @@ func TestWriteConfigEntriesEmpty(t *testing.T) {
 	}
 }
 
-// TestWriteConfigChange checks the change line for a previous value and for an
-// unset old value.
+// TestWriteConfigChange checks the change line for a previous value, an unset
+// old value and each level.
 func TestWriteConfigChange(t *testing.T) {
-	tests := []struct {
+	levels := []struct {
+		name   string
+		level  localpb.ServiceLevel
+		broker string
+	}{
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "user-level Broker"},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "system-level Broker"},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "Broker"},
+	}
+	cases := []struct {
 		name     string
 		key      string
 		oldValue *localpb.ConfigValue
 		newValue *localpb.ConfigValue
-		want     string
+		oldText  string
+		newText  string
 	}{
 		{
 			name:     "from a previous value",
 			key:      "topics.auto_join",
 			oldValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: false}},
 			newValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: true}},
-			want:     "topics.auto_join: false -> true\n",
+			oldText:  "false",
+			newText:  "true",
 		},
 		{
 			name:     "from unset",
 			key:      "broker.alias",
 			oldValue: nil,
 			newValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "hostA"}},
-			want:     "broker.alias: - -> hostA\n",
+			oldText:  "-",
+			newText:  "hostA",
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if err := WriteConfigChange(&buf, tt.key, tt.oldValue, tt.newValue); err != nil {
-				t.Fatalf("WriteConfigChange: %v", err)
-			}
-			if got := buf.String(); got != tt.want {
-				t.Errorf("WriteConfigChange output = %q, want %q", got, tt.want)
-			}
-		})
+	for _, lv := range levels {
+		for _, tt := range cases {
+			t.Run(lv.name+"/"+tt.name, func(t *testing.T) {
+				var buf bytes.Buffer
+				if err := WriteConfigChange(&buf, lv.level, tt.key, tt.oldValue, tt.newValue); err != nil {
+					t.Fatalf("WriteConfigChange: %v", err)
+				}
+				want := fmt.Sprintf("Changed %s on the %s: %s -> %s\n", tt.key, lv.broker, tt.oldText, tt.newText)
+				if got := buf.String(); got != want {
+					t.Errorf("WriteConfigChange output = %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }
 
@@ -434,11 +449,12 @@ func TestWritePairingKey(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, resp); err != nil {
+	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
-	want := "Key: one-time-key\n" +
+	want := "One-time pairing key of the user-level Broker:\n" +
+		"Key: one-time-key\n" +
 		"Expires: 2026-11-18T10:15:00Z\n" +
 		"Addresses:\n" +
 		"  hostA:17443\n" +
@@ -464,11 +480,12 @@ func TestWritePairingKeySingleAddress(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, resp); err != nil {
+	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
-	want := "Key: one-time-key\n" +
+	want := "One-time pairing key of the user-level Broker:\n" +
+		"Key: one-time-key\n" +
 		"Expires: 2026-11-18T10:15:00Z\n" +
 		"Addresses:\n" +
 		"  laptop(10.12.72.11:17443)\n" +
@@ -491,7 +508,7 @@ func TestWritePairingKeyUsesSharedConnectPrompt(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, resp); err != nil {
+	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
@@ -507,10 +524,10 @@ func TestWritePairingKeyUsesSharedConnectPrompt(t *testing.T) {
 // TestWritePairingKeyEmpty checks the output for a nil response.
 func TestWritePairingKeyEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, nil); err != nil {
+	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, nil); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
-	want := "Key: -\nExpires: -\nAddresses:\n"
+	want := "One-time pairing key of the Broker:\nKey: -\nExpires: -\nAddresses:\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WritePairingKey output = %q, want %q", got, want)
 	}
@@ -522,11 +539,11 @@ func TestWritePairingKeyNoAddressNoPrompt(t *testing.T) {
 	resp := &localpb.CreatePairingKeyResponse{Key: "one-time-key"}
 
 	var buf bytes.Buffer
-	if err := WritePairingKey(&buf, resp); err != nil {
+	if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
 		t.Fatalf("WritePairingKey: %v", err)
 	}
 
-	want := "Key: one-time-key\nExpires: -\nAddresses:\n"
+	want := "One-time pairing key of the user-level Broker:\nKey: one-time-key\nExpires: -\nAddresses:\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WritePairingKey output = %q, want %q", got, want)
 	}
@@ -659,20 +676,94 @@ func TestWriteBrokerListBrokerState(t *testing.T) {
 }
 
 // TestWritePairingResult checks the pairing result line with alias and
-// fingerprint.
+// fingerprint for each level.
 func TestWritePairingResult(t *testing.T) {
+	levels := []struct {
+		name   string
+		level  localpb.ServiceLevel
+		broker string
+	}{
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "user-level Broker"},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "system-level Broker"},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "Broker"},
+	}
 	resp := &localpb.ConnectResponse{
 		Alias:       "hostB",
 		Fingerprint: bytes.Repeat([]byte{0xcd}, 32),
 	}
-	var buf bytes.Buffer
-	if err := WritePairingResult(&buf, resp); err != nil {
-		t.Fatalf("WritePairingResult: %v", err)
+	for _, tc := range levels {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := WritePairingResult(&buf, tc.level, resp); err != nil {
+				t.Fatalf("WritePairingResult: %v", err)
+			}
+			want := "Paired the " + tc.broker + " with hostB (" + strings.Repeat("cd", 32) + ").\n"
+			if got := buf.String(); got != want {
+				t.Errorf("WritePairingResult output = %q, want %q", got, want)
+			}
+		})
 	}
-	want := "Paired with hostB (" + strings.Repeat("cd", 32) + ")\n"
-	if got := buf.String(); got != want {
-		t.Errorf("WritePairingResult output = %q, want %q", got, want)
+}
+
+// TestUnknownLevelNamesNoLevel checks that a level this binary does not know
+// names no level: every line is the one written for SERVICE_LEVEL_UNSPECIFIED.
+func TestUnknownLevelNamesNoLevel(t *testing.T) {
+	const unknown = localpb.ServiceLevel(99)
+	oldValue := &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: false}}
+	newValue := &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: true}}
+	keyResp := &localpb.CreatePairingKeyResponse{Key: "one-time-key"}
+	pairResp := &localpb.ConnectResponse{
+		Alias:       "hostB",
+		Fingerprint: bytes.Repeat([]byte{0xcd}, 32),
 	}
+
+	lines := []struct {
+		name  string
+		write func(level localpb.ServiceLevel) (string, error)
+	}{
+		{"WriteConfigChange", func(level localpb.ServiceLevel) (string, error) {
+			var buf bytes.Buffer
+			err := WriteConfigChange(&buf, level, "topics.auto_join", oldValue, newValue)
+			return buf.String(), err
+		}},
+		{"WritePairingKey", func(level localpb.ServiceLevel) (string, error) {
+			var buf bytes.Buffer
+			err := WritePairingKey(&buf, level, keyResp)
+			return buf.String(), err
+		}},
+		{"WritePairingResult", func(level localpb.ServiceLevel) (string, error) {
+			var buf bytes.Buffer
+			err := WritePairingResult(&buf, level, pairResp)
+			return buf.String(), err
+		}},
+	}
+	for _, tc := range lines {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.write(unknown)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			want, err := tc.write(localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if got != want {
+				t.Errorf("%s with an unknown level = %q, want the line without a level %q", tc.name, got, want)
+			}
+		})
+	}
+
+	t.Run("brokerStateLine", func(t *testing.T) {
+		for _, online := range []bool{false, true} {
+			for _, changed := range []bool{false, true} {
+				got := brokerStateLine(unknown, online, changed)
+				want := brokerStateLine(localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, online, changed)
+				if got != want {
+					t.Errorf("brokerStateLine(unknown, %t, %t) = %q, want %q", online, changed, got, want)
+				}
+			}
+		}
+	})
 }
 
 // TestFormatConfigValueKinds checks the rendering of every ConfigValue kind and
@@ -825,7 +916,7 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 	t.Run("WritePairingKey address line", func(t *testing.T) {
 		resp := &localpb.CreatePairingKeyResponse{Key: "k", ShownAddresses: []string{"host(10.0.0.1:1)" + string(esc)}}
 		var buf bytes.Buffer
-		if err := WritePairingKey(&buf, resp); err != nil {
+		if err := WritePairingKey(&buf, localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, resp); err != nil {
 			t.Fatalf("WritePairingKey: %v", err)
 		}
 		for _, line := range strings.Split(buf.String(), "\n") {

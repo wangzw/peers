@@ -192,10 +192,22 @@ func WriteConfigEntries(w io.Writer, entries []*localpb.ConfigEntry) error {
 	return nil
 }
 
+func levelBroker(level localpb.ServiceLevel) string {
+	switch level {
+	case localpb.ServiceLevel_SERVICE_LEVEL_USER:
+		return "user-level Broker"
+	case localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM:
+		return "system-level Broker"
+	default:
+		return "Broker"
+	}
+}
+
 // WriteConfigChange writes the line shown after one configuration change:
-// "<key>: <old> -> <new>".
-func WriteConfigChange(w io.Writer, key string, oldValue, newValue *localpb.ConfigValue) error {
-	_, err := fmt.Fprintf(w, "%s: %s -> %s\n", key, configValueText(oldValue), configValueText(newValue))
+// "Changed <key> on the <level>-level Broker: <old> -> <new>".
+func WriteConfigChange(w io.Writer, level localpb.ServiceLevel, key string, oldValue, newValue *localpb.ConfigValue) error {
+	_, err := fmt.Fprintf(w, "Changed %s on the %s: %s -> %s\n",
+		key, levelBroker(level), configValueText(oldValue), configValueText(newValue))
 	return err
 }
 
@@ -211,13 +223,16 @@ func configValueText(v *localpb.ConfigValue) string {
 	return cell(FormatConfigValue(v))
 }
 
-// WritePairingKey writes a new one-time pairing key: the key, its expiry as
-// RFC 3339 in UTC, the addresses the other Broker can dial (each indented by two
-// spaces), and then the paste-ready connect prompt shared with the MCP tool. A
-// Broker with no address shows no prompt.
-func WritePairingKey(w io.Writer, resp *localpb.CreatePairingKeyResponse) error {
+// WritePairingKey writes a new one-time pairing key: the Broker's level, the key,
+// its expiry as RFC 3339 in UTC, the addresses the other Broker can dial (each
+// indented by two spaces), and then the paste-ready connect prompt shared with
+// the MCP tool. A Broker with no address shows no prompt.
+func WritePairingKey(w io.Writer, level localpb.ServiceLevel, resp *localpb.CreatePairingKeyResponse) error {
 	if resp == nil {
 		resp = &localpb.CreatePairingKeyResponse{}
+	}
+	if _, err := fmt.Fprintf(w, "One-time pairing key of the %s:\n", levelBroker(level)); err != nil {
+		return err
 	}
 	if _, err := fmt.Fprintf(w, "Key: %s\n", cell(resp.GetKey())); err != nil {
 		return err
@@ -283,13 +298,13 @@ func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo, local *localpb.
 }
 
 // WritePairingResult writes the line shown after a successful pairing:
-// "Paired with <alias> (<fingerprint>)".
-func WritePairingResult(w io.Writer, resp *localpb.ConnectResponse) error {
+// "Paired the <level>-level Broker with <alias> (<fingerprint>)."
+func WritePairingResult(w io.Writer, level localpb.ServiceLevel, resp *localpb.ConnectResponse) error {
 	if resp == nil {
 		resp = &localpb.ConnectResponse{}
 	}
-	_, err := fmt.Fprintf(w, "Paired with %s (%s)\n",
-		cell(resp.GetAlias()), cell(fingerprintHex(resp.GetFingerprint())))
+	_, err := fmt.Fprintf(w, "Paired the %s with %s (%s).\n",
+		levelBroker(level), cell(resp.GetAlias()), cell(fingerprintHex(resp.GetFingerprint())))
 	return err
 }
 

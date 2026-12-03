@@ -34,6 +34,54 @@ func fixedSelector(path string) Selector {
 	}
 }
 
+func helloWithLevel(level localpb.ServiceLevel) func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+	return func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+		return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion, Level: level}, nil
+	}
+}
+
+// withLevel adds a Hello handler answering level, except for an unspecified
+// level, which is left to the fake Broker's default answer.
+func withLevel(level localpb.ServiceLevel, h fakelocal.Handlers) fakelocal.Handlers {
+	if level != localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED {
+		h.Hello = helloWithLevel(level)
+	}
+	return h
+}
+
+func boolValue(v bool) *localpb.ConfigValue {
+	return &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: v}}
+}
+
+// TestDialHelloKeepsTheUnaryTimeout checks that dial answers Hello under the
+// unary timeout rather than a Connector's shorter bound, so the Broker sees more
+// than 3 seconds left.
+func TestDialHelloKeepsTheUnaryTimeout(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	remaining := make(chan time.Duration, 1)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				remaining <- -1
+			} else {
+				remaining <- time.Until(deadline)
+			}
+			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+		},
+	})
+
+	_, _, closeConn, err := dial(t.Context(), fixedSelector(path))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer closeConn()
+
+	if got := <-remaining; got <= 3*time.Second {
+		t.Errorf("Hello reached the Broker with %s left, want more than 3s", got)
+	}
+}
+
 func methodCalls(srv *fakelocal.Server, method string) int {
 	n := 0
 	for _, c := range srv.Calls() {
@@ -233,11 +281,9 @@ func TestRunStatusHelloVersionMismatchError(t *testing.T) {
 	if err == nil {
 		t.Fatal("RunStatus returned nil, want an error")
 	}
-	if !strings.HasPrefix(err.Error(), "version_mismatch: ") {
-		t.Errorf("RunStatus error = %q, want it to start with %q", err, "version_mismatch: ")
-	}
-	if !strings.Contains(err.Error(), "with this binary") {
-		t.Errorf("RunStatus error = %q, want it to say to restart the Broker with this binary", err)
+	want := "version_mismatch: local protocol version 1 is not supported by this Broker (version 2); restart the Broker with this binary"
+	if err.Error() != want {
+		t.Errorf("RunStatus error = %q, want %q", err, want)
 	}
 	if n := methodCalls(srv, "Status"); n != 0 {
 		t.Errorf("Status calls = %d, want 0", n)
@@ -510,29 +556,43 @@ func TestRunConfigGetEmpty(t *testing.T) {
 	}
 }
 
-// TestRunConfigSet checks that the old and new values are written and the key
-// and value are sent to the Broker.
+// TestRunConfigSet checks that the change line names the Broker's level, the old
+// and new values are written, and the key and value are sent to the Broker.
 func TestRunConfigSet(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
-		SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
-			return &localpb.SetConfigResponse{
-				OldValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: false}},
-				NewValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: true}},
-			}, nil
-		},
-	})
+	levels := []struct {
+		name  string
+		level localpb.ServiceLevel
+		want  string
+	}{
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "Changed topics.auto_join on the user-level Broker: false -> true\n"},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "Changed topics.auto_join on the system-level Broker: false -> true\n"},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "Changed topics.auto_join on the Broker: false -> true\n"},
+	}
+	for _, tc := range levels {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			h := withLevel(tc.level, fakelocal.Handlers{
+				SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
+					return &localpb.SetConfigResponse{
+						OldValue: boolValue(false),
+						NewValue: boolValue(true),
+					}, nil
+				},
+			})
+			srv := fakelocal.Start(t, path, h)
 
-	var got bytes.Buffer
-	if err := RunConfigSet(t.Context(), fixedSelector(path), "topics.auto_join", "true", &got); err != nil {
-		t.Fatalf("RunConfigSet: %v", err)
-	}
-	if want := "topics.auto_join: false -> true\n"; got.String() != want {
-		t.Errorf("RunConfigSet output = %q, want %q", got.String(), want)
-	}
-	req := requestOf[*localpb.SetConfigRequest](t, srv, "SetConfig")
-	if req.GetKey() != "topics.auto_join" || req.GetValue() != "true" {
-		t.Errorf("SetConfig request = (%q, %q), want (%q, %q)", req.GetKey(), req.GetValue(), "topics.auto_join", "true")
+			var got bytes.Buffer
+			if err := RunConfigSet(t.Context(), fixedSelector(path), "topics.auto_join", "true", &got); err != nil {
+				t.Fatalf("RunConfigSet: %v", err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("RunConfigSet output = %q, want %q", got.String(), tc.want)
+			}
+			req := requestOf[*localpb.SetConfigRequest](t, srv, "SetConfig")
+			if req.GetKey() != "topics.auto_join" || req.GetValue() != "true" {
+				t.Errorf("SetConfig request = (%q, %q), want (%q, %q)", req.GetKey(), req.GetValue(), "topics.auto_join", "true")
+			}
+		})
 	}
 }
 
@@ -564,41 +624,72 @@ func TestRunConfigSetPermissionDeniedIncludesPath(t *testing.T) {
 }
 
 // TestRunSetOnline checks that the stored broker.offline value is the opposite of
-// the requested state and the success line reports that state.
+// the requested state and that the line names the level and says whether the
+// state changed, decided from the old and new values.
 func TestRunSetOnline(t *testing.T) {
-	cases := []struct {
-		name     string
-		online   bool
-		wantVal  string
-		wantLine string
+	levels := []struct {
+		name   string
+		level  localpb.ServiceLevel
+		broker string
 	}{
-		{"offline", false, "true", "The Broker is now offline.\n"},
-		{"online", true, "false", "The Broker is now online.\n"},
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "user-level Broker"},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "system-level Broker"},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "Broker"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			srv := fakelocal.Start(t, path, fakelocal.Handlers{
-				SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
-					return &localpb.SetConfigResponse{
-						OldValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: !tc.online}},
-						NewValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: !tc.online}},
-					}, nil
-				},
-			})
+	states := []struct {
+		name      string
+		online    bool
+		oldValue  bool
+		newValue  bool
+		oldAbsent bool
+		changed   bool
+	}{
+		{"offline changed", false, false, true, false, true},
+		{"offline unchanged", false, true, true, false, false},
+		{"online changed", true, true, false, false, true},
+		{"online unchanged", true, false, false, false, false},
+		{"offline with no old value", false, false, true, true, true},
+	}
+	for _, lv := range levels {
+		for _, st := range states {
+			t.Run(lv.name+"/"+st.name, func(t *testing.T) {
+				path := fakelocal.SocketPath(t)
+				h := withLevel(lv.level, fakelocal.Handlers{
+					SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
+						resp := &localpb.SetConfigResponse{NewValue: boolValue(st.newValue)}
+						if !st.oldAbsent {
+							resp.OldValue = boolValue(st.oldValue)
+						}
+						return resp, nil
+					},
+				})
+				srv := fakelocal.Start(t, path, h)
 
-			var got bytes.Buffer
-			if err := RunSetOnline(t.Context(), fixedSelector(path), tc.online, &got); err != nil {
-				t.Fatalf("RunSetOnline: %v", err)
-			}
-			if got.String() != tc.wantLine {
-				t.Errorf("RunSetOnline output = %q, want %q", got.String(), tc.wantLine)
-			}
-			req := requestOf[*localpb.SetConfigRequest](t, srv, "SetConfig")
-			if req.GetKey() != "broker.offline" || req.GetValue() != tc.wantVal {
-				t.Errorf("SetConfig request = (%q, %q), want (%q, %q)", req.GetKey(), req.GetValue(), "broker.offline", tc.wantVal)
-			}
-		})
+				var got bytes.Buffer
+				if err := RunSetOnline(t.Context(), fixedSelector(path), st.online, &got); err != nil {
+					t.Fatalf("RunSetOnline: %v", err)
+				}
+				state := "offline"
+				if st.online {
+					state = "online"
+				}
+				want := fmt.Sprintf("The %s is now %s.\n", lv.broker, state)
+				if !st.changed {
+					want = fmt.Sprintf("The %s was already %s; nothing changed.\n", lv.broker, state)
+				}
+				if got.String() != want {
+					t.Errorf("RunSetOnline output = %q, want %q", got.String(), want)
+				}
+				req := requestOf[*localpb.SetConfigRequest](t, srv, "SetConfig")
+				wantVal := "true"
+				if st.online {
+					wantVal = "false"
+				}
+				if req.GetKey() != "broker.offline" || req.GetValue() != wantVal {
+					t.Errorf("SetConfig request = (%q, %q), want (%q, %q)", req.GetKey(), req.GetValue(), "broker.offline", wantVal)
+				}
+			})
+		}
 	}
 }
 
@@ -626,33 +717,50 @@ func TestRunSetOnlinePermissionDenied(t *testing.T) {
 }
 
 // TestRunPairingKeyCreate checks that a created key is written as the pairing key
-// output.
+// output, the first line naming the Broker's level.
 func TestRunPairingKeyCreate(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	levels := []struct {
+		name  string
+		level localpb.ServiceLevel
+		first string
+	}{
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "One-time pairing key of the user-level Broker:\n"},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "One-time pairing key of the system-level Broker:\n"},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "One-time pairing key of the Broker:\n"},
+	}
 	resp := &localpb.CreatePairingKeyResponse{
 		Key:            "one-time-key",
 		ExpiresAt:      timestamppb.New(time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)),
 		ShownAddresses: []string{"hostA:17443"},
 	}
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
-		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
-			return resp, nil
-		},
-	})
+	for _, tc := range levels {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			h := withLevel(tc.level, fakelocal.Handlers{
+				CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+					return resp, nil
+				},
+			})
+			srv := fakelocal.Start(t, path, h)
 
-	var got bytes.Buffer
-	if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), &got); err != nil {
-		t.Fatalf("RunPairingKeyCreate: %v", err)
-	}
-	var want bytes.Buffer
-	if err := WritePairingKey(&want, resp); err != nil {
-		t.Fatalf("WritePairingKey: %v", err)
-	}
-	if got.String() != want.String() {
-		t.Errorf("RunPairingKeyCreate output = %q, want %q", got.String(), want.String())
-	}
-	if n := methodCalls(srv, "CreatePairingKey"); n != 1 {
-		t.Errorf("CreatePairingKey calls = %d, want 1", n)
+			var got bytes.Buffer
+			if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), &got); err != nil {
+				t.Fatalf("RunPairingKeyCreate: %v", err)
+			}
+			if !strings.HasPrefix(got.String(), tc.first) {
+				t.Errorf("RunPairingKeyCreate output = %q, want it to start with %q", got.String(), tc.first)
+			}
+			var want bytes.Buffer
+			if err := WritePairingKey(&want, tc.level, resp); err != nil {
+				t.Fatalf("WritePairingKey: %v", err)
+			}
+			if got.String() != want.String() {
+				t.Errorf("RunPairingKeyCreate output = %q, want %q", got.String(), want.String())
+			}
+			if n := methodCalls(srv, "CreatePairingKey"); n != 1 {
+				t.Errorf("CreatePairingKey calls = %d, want 1", n)
+			}
+		})
 	}
 }
 
@@ -829,36 +937,51 @@ func TestRunPeerListBrokerDegraded(t *testing.T) {
 	}
 }
 
-// TestRunPeerConnect checks that the result line is written and the request
-// carries the address, key and alias.
+// TestRunPeerConnect checks that the result line names the Broker's level and
+// carries the alias and fingerprint, and that the request carries the address,
+// key and alias.
 func TestRunPeerConnect(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	levels := []struct {
+		name  string
+		level localpb.ServiceLevel
+		first string
+	}{
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "Paired the user-level Broker with hostB ("},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "Paired the system-level Broker with hostB ("},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "Paired the Broker with hostB ("},
+	}
 	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
-		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
-			return &localpb.ConnectResponse{
-				Alias:       "hostB",
-				Fingerprint: fingerprint,
-			}, nil
-		},
-	})
+	for _, tc := range levels {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			h := withLevel(tc.level, fakelocal.Handlers{
+				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+					return &localpb.ConnectResponse{
+						Alias:       "hostB",
+						Fingerprint: fingerprint,
+					}, nil
+				},
+			})
+			srv := fakelocal.Start(t, path, h)
 
-	var got bytes.Buffer
-	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", "lab-b", &got)
-	if err != nil {
-		t.Fatalf("RunPeerConnect: %v", err)
-	}
+			var got bytes.Buffer
+			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", "lab-b", &got)
+			if err != nil {
+				t.Fatalf("RunPeerConnect: %v", err)
+			}
 
-	wantLine := "Paired with hostB (" + strings.Repeat("cd", 32) + ")\n"
-	if got.String() != wantLine {
-		t.Errorf("RunPeerConnect output = %q, want %q", got.String(), wantLine)
-	}
+			wantLine := tc.first + strings.Repeat("cd", 32) + ").\n"
+			if got.String() != wantLine {
+				t.Errorf("RunPeerConnect output = %q, want %q", got.String(), wantLine)
+			}
 
-	req := requestOf[*localpb.ConnectRequest](t, srv, "Connect")
-	if req.GetAddress() != "hostb.example:17443" || req.GetKey() != "one-time-key" || req.GetLocalAlias() != "lab-b" {
-		t.Errorf("Connect request = (%q, %q, %q), want (%q, %q, %q)",
-			req.GetAddress(), req.GetKey(), req.GetLocalAlias(),
-			"hostb.example:17443", "one-time-key", "lab-b")
+			req := requestOf[*localpb.ConnectRequest](t, srv, "Connect")
+			if req.GetAddress() != "hostb.example:17443" || req.GetKey() != "one-time-key" || req.GetLocalAlias() != "lab-b" {
+				t.Errorf("Connect request = (%q, %q, %q), want (%q, %q, %q)",
+					req.GetAddress(), req.GetKey(), req.GetLocalAlias(),
+					"hostb.example:17443", "one-time-key", "lab-b")
+			}
+		})
 	}
 }
 
@@ -891,25 +1014,39 @@ func TestRunPeerConnectNeedsLocalAlias(t *testing.T) {
 	}
 }
 
-// TestRunPeerDisconnect checks that the disconnect line is written and the
-// reference is sent to the Broker.
+// TestRunPeerDisconnect checks that the disconnect line names the Broker's level
+// and the removed Broker, and the reference is sent to the Broker.
 func TestRunPeerDisconnect(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
-		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
-			return &localpb.DisconnectResponse{}, nil
-		},
-	})
+	levels := []struct {
+		name  string
+		level localpb.ServiceLevel
+		want  string
+	}{
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "Unpaired the user-level Broker from hostB.\n"},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "Unpaired the system-level Broker from hostB.\n"},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "Unpaired the Broker from hostB.\n"},
+	}
+	for _, tc := range levels {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			h := withLevel(tc.level, fakelocal.Handlers{
+				Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
+					return &localpb.DisconnectResponse{}, nil
+				},
+			})
+			srv := fakelocal.Start(t, path, h)
 
-	var got bytes.Buffer
-	if err := RunPeerDisconnect(t.Context(), fixedSelector(path), "hostB", &got); err != nil {
-		t.Fatalf("RunPeerDisconnect: %v", err)
-	}
-	if want := "Disconnected hostB\n"; got.String() != want {
-		t.Errorf("RunPeerDisconnect output = %q, want %q", got.String(), want)
-	}
-	if req := requestOf[*localpb.DisconnectRequest](t, srv, "Disconnect"); req.GetBroker() != "hostB" {
-		t.Errorf("Disconnect broker = %q, want %q", req.GetBroker(), "hostB")
+			var got bytes.Buffer
+			if err := RunPeerDisconnect(t.Context(), fixedSelector(path), "hostB", &got); err != nil {
+				t.Fatalf("RunPeerDisconnect: %v", err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("RunPeerDisconnect output = %q, want %q", got.String(), tc.want)
+			}
+			if req := requestOf[*localpb.DisconnectRequest](t, srv, "Disconnect"); req.GetBroker() != "hostB" {
+				t.Errorf("Disconnect broker = %q, want %q", req.GetBroker(), "hostB")
+			}
+		})
 	}
 }
 

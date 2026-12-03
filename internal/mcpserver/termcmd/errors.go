@@ -46,11 +46,12 @@ func Describe(err error) string {
 	}
 
 	if ed := errorDetailOf(st); ed != nil {
-		message := sanitizeText(ed.GetMessage())
+		var msg string
 		if ed.GetCode() == localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH {
-			message = strings.TrimSuffix(message, "; restart the Broker") + "; " + restartWithThisBinary
+			msg = versionMismatchText(ed.GetMessage())
+		} else {
+			msg = enumLabel(localpb.ErrorCode_name, "ERROR_CODE_", int32(ed.GetCode())) + ": " + sanitizeText(ed.GetMessage())
 		}
-		msg := enumLabel(localpb.ErrorCode_name, "ERROR_CODE_", int32(ed.GetCode())) + ": " + message
 		if fp := ed.GetOriginatingBrokerFingerprint(); len(fp) > 0 {
 			msg += " (reported by Broker " + hex.EncodeToString(fp) + ")"
 		}
@@ -65,6 +66,11 @@ func Describe(err error) string {
 
 func describedError(err error) error {
 	return errors.New(Describe(err))
+}
+
+func versionMismatchText(message string) string {
+	return enumLabel(localpb.ErrorCode_name, "ERROR_CODE_", int32(localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)) +
+		": " + strings.TrimSuffix(sanitizeText(message), "; restart the Broker") + "; " + restartWithThisBinary
 }
 
 func errorDetailOf(st *status.Status) *localpb.ErrorDetail {
