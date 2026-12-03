@@ -59,7 +59,7 @@ Run `peers service stop` and `peers service start` to stop and start the service
 
 ## Check the service
 
-Run `peers service status` in a terminal; it reports the Broker that serves your account, which is your own user Broker when one is running and the system Broker otherwise. The output has the Broker's header, which names its level, version, alias, fingerprint and advertised addresses, and an `Agents` table, or `Agents: none`. `peers broker list` lists the other Brokers and their link states. The service manager shows the Broker too: `systemctl --user status peers.service`, `systemctl status peers.service` or `launchctl print` with the label `io.github.wangzw.peers`.
+Run `peers service status` in a terminal; it reports the Broker that serves your account, which is your own user Broker when one is running and the system Broker otherwise. The output has the Broker's header, which names its level, version, alias, fingerprint and advertised addresses, then an `Agents` table and a `Relays` table, or `Agents: none` and `Relays: none` when each is empty. `peers broker list` lists the other Brokers and their link states. The service manager shows the Broker too: `systemctl --user status peers.service`, `systemctl status peers.service` or `launchctl print` with the label `io.github.wangzw.peers`.
 
 Keep one Broker per account. Starting a second Broker under the same account fails with an error that an instance is already running, whichever address it would use. When another account's Broker already holds the port, an install fails; a service that was installed and only later finds the port taken enters a local-only degraded run.
 

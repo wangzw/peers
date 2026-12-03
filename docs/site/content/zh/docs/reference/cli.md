@@ -49,11 +49,11 @@ Use "peers [command] --help" for more information about a command.
 peers broker list [flags]
 ```
 
-把正在运行的 Broker 已知的其他 Broker 列成表格，包括还不是对端的 Broker。列为 `ALIAS`、`FINGERPRINT`、`PEER`（`yes` 或 `no`）、`STATUS`、`DIRECTION`、`LINK`、`ADDRESSES` 与 `DETAIL`。表格不输出关于本 Broker 的任何一行，也不输出下线或降级的状态行。`ADDRESSES` 列用逗号连接各地址。各行保持 Broker 给出的顺序：先列对端，两组内部都先按别名、再按指纹；命令不再重新排序。没有任何 Broker 时输出 `Brokers: none`。
+把正在运行的 Broker 已知的其他 Broker 列成表格，包括还不是对端的 Broker。列为 `ALIAS`、`FINGERPRINT`、`PEER`（`yes` 或 `no`）、`STATUS`、`DIRECTION`、`LINK`、`PATH`、`ADDRESSES` 与 `DETAIL`。表格不输出关于本 Broker 的任何一行，也不输出下线或降级的状态行。`ADDRESSES` 列用逗号连接各地址。各行保持 Broker 给出的顺序：先列对端，两组内部都先按别名、再按指纹；命令不再重新排序。没有任何 Broker 时输出 `Brokers: none`。
 
-`STATUS` 是 Broker 的发现状态，取 `connected`、`connectable` 或 `not_directly_reachable`。`PEER` 为 `yes` 表示已配对，为 `no` 表示只从名片得知；后者在 `DIRECTION` 与 `LINK` 两列显示 `-`，`STATUS` 来自它的名片，通常是 `connectable`。`LINK` 是对端的链路状态，取 `dialing`、`waiting`、`handshaking`、`established`、`backoff` 或 `rejected`。
+`STATUS` 是 Broker 的发现状态，取 `connected`、`connectable` 或 `not_directly_reachable`。`PEER` 为 `yes` 表示已配对，为 `no` 表示只从名片得知；后者在 `DIRECTION` 与 `LINK` 两列显示 `-`，`STATUS` 来自它的名片，通常是 `connectable`。`LINK` 是对端的链路状态，取 `dialing`、`waiting`、`handshaking`、`established`、`backoff` 或 `rejected`。`PATH` 说明已建立的链路是直连还是经中继：`direct`、写明中继的 `relay <host:port>`，没有建立链路时写 `-`。
 
-`DETAIL` 给出对端没有连上的原因，Broker 没有原因时写 `-`。Broker 在五种情况下填写这一列：对端一侧已解除配对，`the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`；双方角色不符，`both Brokers consider themselves the dialer for this pair; pair again to fix the roles`；链路协议版本不兼容，`link protocol version incompatible with this peer; upgrade the older Broker`，本方是接受方时后面还有 `: peer speaks link protocol version <N>`；本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；以及对外地址列表因超过 8 个直连地址项而被拒绝的对端，这种列表整份拒绝，一个地址也不采用。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，`DETAIL` 写 `-`。
+`DETAIL` 给出对端没有连上的原因，Broker 没有原因时写 `-`。Broker 在七种情况下填写这一列：对端一侧已解除配对，`the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`；双方角色不符，`both Brokers consider themselves the dialer for this pair; pair again to fix the roles`；链路协议版本不兼容，`link protocol version incompatible with this peer; upgrade the older Broker`，本方是接受方时后面还有 `: peer speaks link protocol version <N>`；本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；拨号方最近一次经中继的尝试连到了别的端点，`the endpoint reached through relay <host:port> is not the Broker the address names`；拨号方最近一次经中继的尝试因限额被拒，`relay <host:port> refused: this relay user exceeded a limit` 或 `relay <host:port> cannot join the connection at this time`；以及对外地址列表被拒绝的对端，`the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，`DETAIL` 写 `-`。
 
 除 `-h`/`--help` 外没有选项。不需要权限，每个账户都能看到全部对端。用法错误以退出码 2 结束，其余失败以退出码 1 结束。Broker 以仅诊断降级运行时，命令不向标准输出写任何内容，以退出码 1 失败并输出 `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`。
 
@@ -297,7 +297,7 @@ peers service restart [flags]
 peers service status [flags]
 ```
 
-连接正在运行的 Broker，不会启动 Broker，描述本 Broker：一段头部，适用时的降级行与下线行，`Agents` 表，以及有更新版本时的一行更新提示。带 `--relay` 时改为描述执行者所在级别的中继服务。
+连接正在运行的 Broker，不会启动 Broker，描述本 Broker：一段头部，适用时的降级行与下线行，`Agents` 表、`Relays` 表，以及有更新版本时的一行更新提示。带 `--relay` 时改为描述执行者所在级别的中继服务。
 
 头部如下：
 
@@ -313,7 +313,9 @@ Broker service, <level> level
 
 降级行只在降级运行时出现，下线行只在本 Broker 下线且不处于仅诊断降级时出现。降级运行时输出 `Broker: degraded (local only): <reason>` 或 `Broker: degraded (diagnostics only): <reason>`，再输出 `Fix: <fix>`。本 Broker 下线时输出 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。
 
-空一行之后是 Agents 一节：`Agents (<n>):` 与一张表，列为 `ADDRESS`、`ACCOUNT`、`STATUS`、`TOPICS` 与 `PREVIOUS NAME`；没有 Agent 时写 `Agents: none`。Broker 列出全部已登记的 Agent；没有配置文件读权限时，只列出调用方自己的 Agent。凡是有权使用本 Broker 的账户，都能看到头部、状态行与更新提示。
+空一行之后是 Agents 一节：`Agents (<n>):` 与一张表，列为 `ADDRESS`、`ACCOUNT`、`STATUS`、`TOPICS` 与 `PREVIOUS NAME`；没有 Agent 时写 `Agents: none`。Broker 列出全部已登记的 Agent；没有配置文件读权限时，只列出调用方自己的 Agent。
+
+空一行之后是 Relays 一节：`Relays (<n>):` 与一张表，列为 `NAME`、`ADDRESS`、`STATE` 与 `DETAIL`；没有中继时写 `Relays: none`。这一节按配置顺序列出每个已配置的中继：`NAME` 是条目名，`ADDRESS` 是中继的 `host:port`，`STATE` 是其状态，写作 `registered`、`registering`、`registration failed` 或 `registration off`，`DETAIL` 是最近一次失败的原因，没有时写 `-`。表里不出现任何中继 API 密钥。凡是有权使用本 Broker 的账户，都能看到头部、状态行、中继与更新提示。
 
 有更新的正式发布版本时，空一行后再输出一行：
 
