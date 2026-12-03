@@ -216,7 +216,7 @@ An inbound policy of refuse or of hold for approval set explicitly for a Claude 
 
 - **Acceptance**: When the target session's inbound policy is to refuse, the message does not enter that session; when it is to hold for approval, the message waits for user approval.
 - **Status**: Implemented
-- **E2E test**: `test/realsession/probes/inbound.sh` (run through `.github/workflows/real-session.yml` pushing `probe/inbound`)
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
 
 ### REQ-agent-messaging-025
 
@@ -519,8 +519,8 @@ The MCP adapter MUST take the agent type through the parameter `--agent-type`, w
 A message for an agent of the Claude Code agent type MUST be written into its session's inbox socket by that session's own MCP adapter.
 
 - **Acceptance**: Real-session probe: in each scenario of `REQ-agent-messaging-064`, the message is written into the session's inbox socket by the session's MCP adapter and is delivered.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
 
 ### REQ-agent-messaging-063
 
@@ -535,8 +535,8 @@ The MCP adapter MUST NOT send the token Claude Code hands the session's child pr
 When a Claude Code target session has no inbound policy set, a message the system delivers MUST reach the session without waiting for user approval, also when the session skips permission confirmation and when it runs headless.
 
 - **Acceptance**: Real-session probe, on Linux and on macOS: an ordinary session, a session that skips permission confirmation and a headless session, each with no inbound policy set, receive a message and start processing it without any user approval.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
 
 ### REQ-agent-messaging-065
 
@@ -711,8 +711,8 @@ The MCP instructions MUST state that the peer's words quoted in an error, such a
 When the MCP adapter writes a message into its session's inbox socket, it MUST present the token Claude Code hands the session's child processes when that token is in the MCP adapter's own environment, and write without a token otherwise ([REF-claude-code-cross-session-messaging](../../references.md)).
 
 - **Acceptance**: Real-session probe: with the token's environment variable present in the MCP adapter's environment, the write carries that token; with it absent, the write carries none; in both cases the message is delivered.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realsession/probes/mcp-adapter-token.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-token`; the auth witness is Linux only)
 
 ### REQ-agent-messaging-087
 
@@ -744,7 +744,7 @@ An inbound policy of accept set explicitly for a Claude Code target session MUST
 
 - **Acceptance**: When the target session's inbound policy is to accept, a message sent to it is delivered into the session without waiting for user approval.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
 
 ### REQ-agent-messaging-091
 
