@@ -12,6 +12,8 @@ import (
 
 const invalidTopicNameMessage = "topic name must be 1 to 256 bytes of UTF-8 without control characters"
 
+const noDefaultTopicMessage = "this agent has no default topic; pass a topic name"
+
 const maxAccountTopics = 128
 
 type privateDirectory struct{}
@@ -37,6 +39,9 @@ func invalidTopicNameError() *Error {
 }
 
 func (b *Broker) checkTopicChange(a *agent, name string) *Error {
+	if name == "" {
+		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, noDefaultTopicMessage)
+	}
 	if topic.ValidateName(name) != nil {
 		return invalidTopicNameError()
 	}

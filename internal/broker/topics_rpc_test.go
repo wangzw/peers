@@ -260,6 +260,58 @@ func TestJoinInvalidName(t *testing.T) {
 	}
 }
 
+// TestJoinAndLeaveEmptyName checks that a topic call without a name gets the
+// no-default-topic text and is refused before it consumes a rate-limit token.
+func TestJoinAndLeaveEmptyName(t *testing.T) {
+	tb := newTestBroker(t)
+	id, _ := registerTopicAgent(t, tb, "no-default")
+	ctx := topicCallContext(t)
+
+	join := func(name string) (codes.Code, localpb.ErrorCode, string) {
+		_, err := tb.client.JoinTopic(ctx, &localpb.JoinTopicRequest{AgentId: id, Name: name})
+		return topicErrorDetail(t, err)
+	}
+	leave := func(name string) (codes.Code, localpb.ErrorCode, string) {
+		_, err := tb.client.LeaveTopic(ctx, &localpb.LeaveTopicRequest{AgentId: id, Name: name})
+		return topicErrorDetail(t, err)
+	}
+
+	if code, wire, msg := join(""); code != codes.InvalidArgument || wire != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT || msg != noDefaultTopicMessage {
+		t.Fatalf("JoinTopic(\"\") = %v/%v/%q, want InvalidArgument/INVALID_ARGUMENT/%q", code, wire, msg, noDefaultTopicMessage)
+	}
+	if code, wire, msg := leave(""); code != codes.InvalidArgument || wire != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT || msg != noDefaultTopicMessage {
+		t.Fatalf("LeaveTopic(\"\") = %v/%v/%q, want InvalidArgument/INVALID_ARGUMENT/%q", code, wire, msg, noDefaultTopicMessage)
+	}
+
+	for i := 0; i < topicRateBurst+1; i++ {
+		if i%2 == 0 {
+			join("")
+		} else {
+			leave("")
+		}
+	}
+
+	// The empty-name calls must have left the account's whole burst intact.
+	for i := 0; i < topicRateBurst; i++ {
+		name := fmt.Sprintf("after-empty-%d", i)
+		if _, err := tb.client.JoinTopic(ctx, &localpb.JoinTopicRequest{AgentId: id, Name: name}); err != nil {
+			t.Fatalf("JoinTopic(%s) after %d empty-name calls: %v", name, topicRateBurst+1, err)
+		}
+	}
+	if code, wire, _ := join("one-too-many"); code != codes.ResourceExhausted || wire != localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED {
+		t.Fatalf("JoinTopic past the full burst = %v/%v, want ResourceExhausted/QUOTA_EXCEEDED", code, wire)
+	}
+
+	// A long name keeps the general invalid-name text.
+	long := strings.Repeat("c", 257)
+	if code, wire, msg := join(long); code != codes.InvalidArgument || wire != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT || msg != invalidTopicNameMessage {
+		t.Fatalf("JoinTopic(257 bytes) = %v/%v/%q, want InvalidArgument/INVALID_ARGUMENT/%q", code, wire, msg, invalidTopicNameMessage)
+	}
+	if code, wire, msg := leave(long); code != codes.InvalidArgument || wire != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT || msg != invalidTopicNameMessage {
+		t.Fatalf("LeaveTopic(257 bytes) = %v/%v/%q, want InvalidArgument/INVALID_ARGUMENT/%q", code, wire, msg, invalidTopicNameMessage)
+	}
+}
+
 // TestTopicCallsRequireRegistration checks that topic calls with an unknown
 // agent return not_registered.
 func TestTopicCallsRequireRegistration(t *testing.T) {
