@@ -93,10 +93,10 @@ func TestAuditActorUnknownAgent(t *testing.T) {
 }
 
 // TestConnectEventSucceeded checks that a successful Connect yields a
-// pairing_succeeded record with the effective alias.
+// pairing_succeeded record with the peer's own alias.
 func TestConnectEventSucceeded(t *testing.T) {
 	actor := config.Actor{Account: "alice", Agent: "api-worker@hostA"}
-	peer := pairing.Peer{Alias: "hostB", LocalAlias: "b2"}
+	peer := pairing.Peer{Alias: "hostB"}
 
 	e, ok := connectEvent(actor, "198.51.100.4:17443", peer, nil)
 	if !ok {
@@ -111,8 +111,8 @@ func TestConnectEventSucceeded(t *testing.T) {
 	if e.Peer == nil {
 		t.Fatal("Peer = nil, want the peer reference")
 	}
-	if e.Peer.Alias != "b2" {
-		t.Fatalf("Peer.Alias = %q, want the effective alias %q", e.Peer.Alias, "b2")
+	if e.Peer.Alias != "hostB" {
+		t.Fatalf("Peer.Alias = %q, want the peer's own alias %q", e.Peer.Alias, "hostB")
 	}
 	if e.Detail != "" {
 		t.Fatalf("Detail = %q, want empty", e.Detail)
@@ -209,14 +209,12 @@ func TestConnectEventFailures(t *testing.T) {
 	}
 }
 
-// TestConnectEventArgumentErrorsNotAudited checks that argument, alias and
+// TestConnectEventArgumentErrorsNotAudited checks that argument and
 // cancellation errors are not audited.
 func TestConnectEventArgumentErrorsNotAudited(t *testing.T) {
 	actor := config.Actor{Account: "alice"}
 	tests := []error{
 		pairing.ErrInvalidAddress,
-		pairing.ErrInvalidAlias,
-		pairing.ErrNeedsLocalAlias,
 		pairing.ErrStore,
 		context.Canceled,
 	}
@@ -234,7 +232,7 @@ func TestAuditEventsNeverCarryKey(t *testing.T) {
 	actor := config.Actor{Account: "alice", Agent: "api-worker@hostA"}
 	const address = "1.2.3.4:5"
 
-	success, ok := connectEvent(actor, address, pairing.Peer{Alias: "hostB", LocalAlias: "b2"}, nil)
+	success, ok := connectEvent(actor, address, pairing.Peer{Alias: "hostB"}, nil)
 	if !ok {
 		t.Fatal("connectEvent(success) = not auditable, want auditable")
 	}

@@ -275,11 +275,11 @@ func TestLinkStateToProtoTable(t *testing.T) {
 // non-peer.
 func TestPeerViewEffectiveAlias(t *testing.T) {
 	pr := &fakePairing{peers: []pairing.Peer{
-		{Fingerprint: fp(2), Alias: "hostB", LocalAlias: "lab-b"},
+		{Fingerprint: fp(2), Alias: "hostB"},
 	}}
 	v := newPeerView(pr, &fakePeerLinks{}, nil)
-	if got, ok := v.EffectiveAlias(fp(2)); !ok || got != "lab-b" {
-		t.Fatalf("EffectiveAlias(peer) = %q, %v, want lab-b, true", got, ok)
+	if got, ok := v.EffectiveAlias(fp(2)); !ok || got != "hostB" {
+		t.Fatalf("EffectiveAlias(peer) = %q, %v, want hostB, true", got, ok)
 	}
 	if got, ok := v.EffectiveAlias(fp(3)); ok || got != "" {
 		t.Fatalf("EffectiveAlias(non-peer) = %q, %v, want \"\", false", got, ok)

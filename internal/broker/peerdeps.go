@@ -16,15 +16,15 @@ type PairingOps interface {
 	// Fingerprint returns this Broker's identity fingerprint, or the zero
 	// fingerprint when the instance has no identity.
 	Fingerprint() pairing.Fingerprint
-	// EffectiveAlias returns the alias used for fp: its local alias when one was
-	// assigned, otherwise its self-reported alias; empty when fp is not a peer.
-	EffectiveAlias(fp pairing.Fingerprint) string
 	// Alias returns the alias fp reports for itself, normalized, or its rendered
 	// fingerprint prefix when that alias is empty; ok is false when fp is not a
 	// committed peer.
 	Alias(fp pairing.Fingerprint) (string, bool)
-	// ResolveAlias resolves an effective alias to a committed peer's fingerprint
-	// and whether one was found.
+	// EffectiveAlias returns the alias used for fp, or an empty string when fp
+	// is not a peer.
+	EffectiveAlias(fp pairing.Fingerprint) string
+	// ResolveAlias resolves an alias to a committed peer's fingerprint and
+	// whether exactly one peer reports it.
 	ResolveAlias(alias string) (pairing.Fingerprint, bool)
 	// IsPeer reports whether fp is a committed peer.
 	IsPeer(fp pairing.Fingerprint) bool
@@ -33,29 +33,13 @@ type PairingOps interface {
 	// Connect dials address and completes the pairing handshake with the
 	// one-time key, returning the committed peer and the host name shown in the
 	// address.
-	Connect(ctx context.Context, address, key, localAlias string) (pairing.Peer, string, error)
+	Connect(ctx context.Context, address, key string) (pairing.Peer, string, error)
 	// CreateOneTimeKey creates a one-time pairing key and returns it with its
 	// expiry and the local addresses to show.
 	CreateOneTimeKey() (key string, expires time.Time, shown []string, err error)
 	// Unpair removes fp from the peer table and closes its link unless a new
 	// pairing replaced it.
 	Unpair(fp pairing.Fingerprint) error
-}
-
-// OwnAliasSync is the alias cache of *pairing.Pairing. AliasConflict takes only
-// the pairing lock and may be called while the config lock is held.
-type OwnAliasSync interface {
-	// SetOwnAlias caches alias as this side's self-reported alias.
-	SetOwnAlias(alias string)
-	// AliasConflict reports whether alias is already taken by a peer or an
-	// in-progress handshake.
-	AliasConflict(alias string) bool
-}
-
-// PeerStore is the whole pairing surface the broker keeps a reference to.
-type PeerStore interface {
-	PairingOps
-	OwnAliasSync
 }
 
 // LinkPhase mirrors link.Phase without importing link.

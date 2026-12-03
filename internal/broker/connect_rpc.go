@@ -14,9 +14,9 @@ const (
 )
 
 // Connect pairs with the Broker at req.Address using a one-time pairing key.
-// The response carries the peer's effective alias, fingerprint and the host
-// name from the address. A failure returns the local interface error and, once
-// dialing has started, writes one audit record.
+// The response carries the peer's own alias, fingerprint and the host name from
+// the address. A failure returns the local interface error and, once dialing has
+// started, writes one audit record.
 func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 	actor, err := b.auditActor(ctx, req.GetAgentId())
 	if err != nil {
@@ -28,12 +28,12 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 	}
 
 	address := req.GetAddress()
-	peer, shownHost, err := b.deps.Pairing.Connect(ctx, address, req.GetKey(), req.GetLocalAlias())
+	peer, shownHost, err := b.deps.Pairing.Connect(ctx, address, req.GetKey())
 	if ev, ok := connectEvent(actor, address, peer, err); ok {
 		b.deps.Config.Audit(ev)
 	}
 	if err != nil {
-		e := connectError(address, req.GetLocalAlias(), err)
+		e := connectError(address, err)
 		code := "canceled"
 		if e != nil {
 			code = errorCodeName(e.Code)
@@ -49,7 +49,7 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 	// does nothing on an established link or on the acceptor.
 	b.deps.PeerLinks.Kick(peer.Fingerprint)
 
-	alias := effectivePeerAlias(peer)
+	alias := displayPeerAlias(peer)
 	b.log.Info(EvPeerPaired, "fingerprint", peer.Fingerprint.String(), "alias", alias, "role", "dialer")
 
 	return &localpb.ConnectResponse{

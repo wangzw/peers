@@ -11,6 +11,10 @@ import (
 	"github.com/wangzw/peers/internal/config"
 )
 
+func stringValue(s string) config.Value {
+	return config.Value{Kind: config.KindString, String: s}
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

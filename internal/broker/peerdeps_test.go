@@ -44,7 +44,7 @@ func TestFakePairingCallsOmitKey(t *testing.T) {
 	p := &fakePairing{}
 	// The double has no connectFn, so this fails after recording the call; the
 	// record is what the test inspects.
-	if _, _, err := p.Connect(context.Background(), "h:1", "SECRET-KEY", ""); err == nil {
+	if _, _, err := p.Connect(context.Background(), "h:1", "SECRET-KEY"); err == nil {
 		t.Fatal("Connect with no connectFn returned no error")
 	}
 	if len(p.calls) != 1 {

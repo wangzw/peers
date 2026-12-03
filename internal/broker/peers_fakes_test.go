@@ -12,9 +12,7 @@ import (
 
 var (
 	_ PairingOps    = (*pairing.Pairing)(nil)
-	_ OwnAliasSync  = (*pairing.Pairing)(nil)
-	_ PeerStore     = (*pairing.Pairing)(nil)
-	_ PeerStore     = (*fakePairing)(nil)
+	_ PairingOps    = (*fakePairing)(nil)
 	_ PeerLinks     = (*fakePeerLinks)(nil)
 	_ BrokerCatalog = (*fakeCatalog)(nil)
 )
@@ -23,12 +21,10 @@ type fakePairing struct {
 	mu    sync.Mutex
 	peers []pairing.Peer
 
-	connectFn func(ctx context.Context, address, key, localAlias string) (pairing.Peer, string, error)
+	connectFn func(ctx context.Context, address, key string) (pairing.Peer, string, error)
 	keyFn     func() (string, time.Time, []string, error)
 	unpairErr error
 
-	ownAlias    string
-	taken       map[string]bool
 	calls       []string
 	keys        []string // keys Connect received; kept out of calls so logs stay key-free
 	fingerprint pairing.Fingerprint
@@ -56,10 +52,10 @@ func (f *fakePairing) EffectiveAlias(fp pairing.Fingerprint) string {
 	f.recordLocked("EffectiveAlias")
 	for _, p := range f.peers {
 		if p.Fingerprint == fp {
-			if p.LocalAlias != "" {
-				return p.LocalAlias
+			if p.Alias != "" {
+				return p.Alias
 			}
-			return p.Alias
+			return FingerprintPrefix(p.Fingerprint)
 		}
 	}
 	return ""
@@ -84,16 +80,18 @@ func (f *fakePairing) ResolveAlias(alias string) (pairing.Fingerprint, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recordLocked("ResolveAlias")
+	var found pairing.Fingerprint
+	n := 0
 	for _, p := range f.peers {
-		effective := p.Alias
-		if p.LocalAlias != "" {
-			effective = p.LocalAlias
-		}
-		if effective == alias {
-			return p.Fingerprint, true
+		if p.Alias == alias && alias != "" {
+			found = p.Fingerprint
+			n++
 		}
 	}
-	return pairing.Fingerprint{}, false
+	if n != 1 {
+		return pairing.Fingerprint{}, false
+	}
+	return found, true
 }
 
 func (f *fakePairing) IsPeer(fp pairing.Fingerprint) bool {
@@ -120,16 +118,16 @@ func (f *fakePairing) Role(fp pairing.Fingerprint) pairing.Role {
 	return pairing.RoleUnknown
 }
 
-func (f *fakePairing) Connect(ctx context.Context, address, key, localAlias string) (pairing.Peer, string, error) {
+func (f *fakePairing) Connect(ctx context.Context, address, key string) (pairing.Peer, string, error) {
 	f.mu.Lock()
-	f.recordLocked("Connect " + address + " " + localAlias)
+	f.recordLocked("Connect " + address)
 	f.keys = append(f.keys, key)
 	fn := f.connectFn
 	f.mu.Unlock()
 	if fn == nil {
 		return pairing.Peer{}, "", pairing.ErrNotOpen
 	}
-	return fn(ctx, address, key, localAlias)
+	return fn(ctx, address, key)
 }
 
 func (f *fakePairing) CreateOneTimeKey() (key string, expires time.Time, shown []string, err error) {
@@ -158,20 +156,6 @@ func (f *fakePairing) Unpair(fp pairing.Fingerprint) error {
 	}
 	f.peers = kept
 	return nil
-}
-
-func (f *fakePairing) SetOwnAlias(alias string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.recordLocked("SetOwnAlias")
-	f.ownAlias = alias
-}
-
-func (f *fakePairing) AliasConflict(alias string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.recordLocked("AliasConflict")
-	return f.taken[alias]
 }
 
 type fakePeerLinks struct {

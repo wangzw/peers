@@ -2,33 +2,45 @@ package broker
 
 import (
 	"context"
-	"encoding/hex"
 	"strings"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
 )
 
-func resolvePeerRef(p PairingOps, ref string) (pairing.Fingerprint, *Error) {
+// resolvePeerRef reads a peer Broker reference: an alias, or 8 or more hex
+// digits of a fingerprint. This Broker's own match is ignored. One peer must
+// match; several are an ambiguity that lists every candidate.
+func (b *Broker) resolvePeerRef(ref string) (pairing.Fingerprint, *Error) {
 	if ref == "" {
 		return pairing.Fingerprint{}, Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-			"broker is required: give the peer's alias or its 64-hex-digit fingerprint")
+			"broker is required: give the peer's alias or 8 or more hex digits of its fingerprint")
 	}
-	if fp, ok := p.ResolveAlias(ref); ok {
-		return fp, nil
+	brokerRef, ok := ParseBrokerRef(ref)
+	if !ok {
+		return pairing.Fingerprint{}, Errorf(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+			"no peer Broker has the alias or fingerprint %q", ref)
 	}
-	if len(ref) == 64 {
-		raw, err := hex.DecodeString(strings.ToLower(ref))
-		if err == nil {
-			var fp pairing.Fingerprint
-			copy(fp[:], raw)
-			if p.IsPeer(fp) {
-				return fp, nil
-			}
+	var peers []brokerMatch
+	for _, m := range b.matchBrokers(brokerRef) {
+		if !m.Self {
+			peers = append(peers, m)
 		}
 	}
-	return pairing.Fingerprint{}, Errorf(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
-		"no peer Broker has the alias or fingerprint %q", ref)
+	switch len(peers) {
+	case 0:
+		return pairing.Fingerprint{}, Errorf(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+			"no peer Broker has the alias or fingerprint %q", ref)
+	case 1:
+		return peers[0].Fingerprint, nil
+	default:
+		labels := make([]string, 0, len(peers))
+		for _, m := range peers {
+			labels = append(labels, brokerLabel(m))
+		}
+		return pairing.Fingerprint{}, Errorf(localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
+			"%q names several Brokers: %s", ref, strings.Join(labels, ", "))
+	}
 }
 
 // Disconnect removes one peer from the pairing table. The link is closed by
@@ -44,14 +56,14 @@ func (b *Broker) Disconnect(ctx context.Context, req *localpb.DisconnectRequest)
 			"peer management is not available in this Broker"))
 	}
 
-	fingerprint, refErr := resolvePeerRef(b.deps.Pairing, req.GetBroker())
+	fingerprint, refErr := b.resolvePeerRef(req.GetBroker())
 	if refErr != nil {
 		return nil, toStatus(refErr)
 	}
 
 	// Read the alias before Unpair removes the entry: the audit record and the
-	// log line name the peer by its alias before removal.
-	alias := b.deps.Pairing.EffectiveAlias(fingerprint)
+	// log line name the peer by the alias Alias returns.
+	alias, _ := b.deps.Pairing.Alias(fingerprint)
 	if err := b.deps.Pairing.Unpair(fingerprint); err != nil {
 		return nil, toStatus(unpairError(err))
 	}

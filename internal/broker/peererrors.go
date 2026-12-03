@@ -5,33 +5,17 @@ import (
 	"errors"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 )
 
 // connectError maps the error a pairing attempt returns to the local interface
 // error code and message. It returns nil for context.Canceled, which toStatus
 // reports as Canceled, so callers must pass the original error to toStatus.
-func connectError(address, localAlias string, err error) *Error {
+func connectError(address string, err error) *Error {
 	switch {
 	case errors.Is(err, pairing.ErrInvalidAddress):
 		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 			"invalid address %q: write it as address:port or hostname(address:port); an IPv6 address needs brackets", address)
-	case errors.Is(err, pairing.ErrInvalidAlias):
-		if !aliasCharsValid(localAlias) {
-			return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-				"invalid local alias: use 1 to %d letters, digits, '.', '-' or '_'", config.AliasMaxLen)
-		}
-		if len(localAlias) > config.AliasMaxLen {
-			return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-				"invalid local alias: longer than %d characters; use 1 to %d letters, digits, '.', '-' or '_'",
-				config.AliasMaxLen, config.AliasMaxLen)
-		}
-		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
-			"invalid local alias: use 1 to %d letters, digits, '.', '-' or '_'", config.AliasMaxLen)
-	case errors.Is(err, pairing.ErrNeedsLocalAlias):
-		return Errorf(localpb.ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS,
-			"the other Broker's alias is already this Broker's alias or a peer's alias")
 	}
 
 	// A *PairingError unwraps to ErrPairingRejected, so it has to be checked

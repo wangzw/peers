@@ -18,7 +18,7 @@ func TestOtherCallsNeverDial(t *testing.T) {
 		peers: []pairing.Peer{
 			{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer},
 		},
-		connectFn: func(context.Context, string, string, string) (pairing.Peer, string, error) {
+		connectFn: func(context.Context, string, string) (pairing.Peer, string, error) {
 			connects.Add(1)
 			return pairing.Peer{}, "", nil
 		},

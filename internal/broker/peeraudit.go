@@ -43,7 +43,7 @@ func connectEvent(actor config.Actor, address string, peer pairing.Peer, err err
 			Event:   config.EventPairingSucceeded,
 			Actor:   actor.Agent,
 			Account: actor.Account,
-			Peer:    &config.PeerRef{Fingerprint: peer.Fingerprint, Alias: effectivePeerAlias(peer)},
+			Peer:    &config.PeerRef{Fingerprint: peer.Fingerprint, Alias: displayPeerAlias(peer)},
 		}, true
 	}
 

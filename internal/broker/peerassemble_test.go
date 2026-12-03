@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
@@ -52,7 +53,7 @@ func newAssembleTest(t *testing.T) *assembleTest {
 	}
 	at.deps = &Deps{Config: cfg, Logger: runlog.NewLogger(&syncBuffer{}, level)}
 	at.a = &peerAssembler{
-		openPairing: func(tr pairing.Transport) (PeerStore, *pairing.Pairing, error) {
+		openPairing: func(tr pairing.Transport) (PairingOps, *pairing.Pairing, error) {
 			at.transport = tr
 			if at.openErr != nil {
 				return nil, nil, at.openErr
@@ -196,34 +197,6 @@ func TestPeerAssemblerFillsDepsAndAssembly(t *testing.T) {
 	}
 }
 
-// TestPeerAssemblerAliasWiredBeforeLink checks that broker.alias is cached and
-// its conflict check registered before link is built.
-func TestPeerAssemblerAliasWiredBeforeLink(t *testing.T) {
-	at := newAssembleTest(t)
-	var (
-		aliasAtLink string
-		checks      int
-	)
-	at.onNewLink = func(link.Options) {
-		at.store.mu.Lock()
-		aliasAtLink = at.store.ownAlias
-		at.store.mu.Unlock()
-		at.cfg.mu.Lock()
-		checks = len(at.cfg.validators["broker.alias"])
-		at.cfg.mu.Unlock()
-	}
-
-	if _, err := at.assemble(); err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
-	if aliasAtLink != "hostA" {
-		t.Fatalf("pairing own alias when link was built = %q, want %q", aliasAtLink, "hostA")
-	}
-	if checks != 1 {
-		t.Fatalf("broker.alias validators when link was built = %d, want 1", checks)
-	}
-}
-
 // TestPeerAssemblerPassesProtocolVersion checks that Run's link protocol version
 // reaches link unchanged, including zero.
 func TestPeerAssemblerPassesProtocolVersion(t *testing.T) {
@@ -285,6 +258,34 @@ func TestPeerAssemblerCatalogSetLater(t *testing.T) {
 	}
 }
 
+// TestBrokerAliasAcceptsPeerAlias checks that the peer assembler leaves
+// broker.alias unvalidated, so setting it to a peer's alias commits and reaches
+// the localAliasChanged push.
+func TestBrokerAliasAcceptsPeerAlias(t *testing.T) {
+	at := newAssembleTest(t)
+	at.store.peers = []pairing.Peer{{Fingerprint: fp(0xab), Alias: "hostB", Role: pairing.RoleAcceptor}}
+	if _, err := at.assemble(); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+
+	at.cfg.mu.Lock()
+	_, hasAliasValidator := at.cfg.validators["broker.alias"]
+	at.cfg.mu.Unlock()
+	if hasAliasValidator {
+		t.Fatal("the peer assembler registered a broker.alias validator")
+	}
+
+	rec := &wireRecorder{}
+	log, _ := newWireLog()
+	subscribeConfigChanges(at.cfg, rec, nil, rec, log, new(atomic.Bool))
+	if _, err := at.cfg.Set(config.Actor{}, "broker.alias", stringValue("hostB")); err != nil {
+		t.Fatalf("setting broker.alias to a peer's alias: %v", err)
+	}
+	if want := []string{"AnnounceAlias", "localAliasChanged"}; !slices.Equal(rec.calls, want) {
+		t.Fatalf("alias-change calls = %v, want %v", rec.calls, want)
+	}
+}
+
 // TestPeerAssemblerOpenFailure checks that a failure to open pairing names the
 // step and stops before link is created.
 func TestPeerAssemblerOpenFailure(t *testing.T) {
@@ -303,40 +304,6 @@ func TestPeerAssemblerOpenFailure(t *testing.T) {
 	}
 	if at.newLinkRan {
 		t.Fatal("link was created after pairing failed to open")
-	}
-}
-
-// TestPeerAssemblerAliasSubscribedFirst checks that pairing's broker.alias
-// subscription is registered before a later subscriber.
-func TestPeerAssemblerAliasSubscribedFirst(t *testing.T) {
-	at := newAssembleTest(t)
-	if _, err := at.assemble(); err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
-
-	var (
-		laterRan   bool
-		laterAlias string
-	)
-	at.cfg.Subscribe("broker.alias", func(_, new config.Value) {
-		laterRan = true
-		at.store.mu.Lock()
-		laterAlias = at.store.ownAlias
-		at.store.mu.Unlock()
-	})
-
-	at.cfg.setValue("broker.alias", config.Value{Kind: config.KindString, String: "hostY"})
-	if !laterRan {
-		t.Fatal("the later subscriber did not run")
-	}
-	if laterAlias != "hostY" {
-		t.Fatalf("pairing own alias when the later subscriber ran = %q, want %q", laterAlias, "hostY")
-	}
-	at.store.mu.Lock()
-	own := at.store.ownAlias
-	at.store.mu.Unlock()
-	if own != "hostY" {
-		t.Fatalf("pairing own alias = %q, want %q", own, "hostY")
 	}
 }
 

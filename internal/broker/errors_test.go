@@ -143,7 +143,6 @@ func TestToStatusCodeTable(t *testing.T) {
 		{localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, "inbox_unwritable", codes.Unavailable},
 		{localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, "delivery_unknown", codes.Unknown},
 		{localpb.ErrorCode_ERROR_CODE_PAIRING_REJECTED, "pairing_rejected", codes.FailedPrecondition},
-		{localpb.ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS, "needs_local_alias", codes.FailedPrecondition},
 		{localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "permission_denied", codes.PermissionDenied},
 		{localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED, "not_registered", codes.FailedPrecondition},
 		{localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH, "version_mismatch", codes.FailedPrecondition},
@@ -152,8 +151,8 @@ func TestToStatusCodeTable(t *testing.T) {
 		{localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE, "broker_offline", codes.FailedPrecondition},
 		{localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED, "broker_degraded", codes.FailedPrecondition},
 	}
-	if len(cases) != 18 {
-		t.Fatalf("table covers %d error codes, want all 18", len(cases))
+	if len(cases) != 17 {
+		t.Fatalf("table covers %d error codes, want all 17", len(cases))
 	}
 
 	for _, tc := range cases {

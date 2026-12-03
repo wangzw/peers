@@ -132,13 +132,13 @@ func TestDisconnectDoesNotDropDirectly(t *testing.T) {
 // the peer by its alias from before removal.
 func TestDisconnectAuditsAliasBeforeRemoval(t *testing.T) {
 	p := &fakePairing{peers: []pairing.Peer{
-		{Fingerprint: fp(2), Alias: "hostB", LocalAlias: "lab-b", Role: pairing.RoleDialer},
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer},
 	}}
 	l := &fakePeerLinks{}
 	tb := newTestBroker(t, withPeers(p, l))
 	id, address := auditRegister(t, tb, "api-worker")
 
-	if _, err := tb.client.Disconnect(context.Background(), &localpb.DisconnectRequest{Broker: "lab-b", AgentId: id}); err != nil {
+	if _, err := tb.client.Disconnect(context.Background(), &localpb.DisconnectRequest{Broker: "hostB", AgentId: id}); err != nil {
 		t.Fatalf("Disconnect: %v", err)
 	}
 
@@ -153,8 +153,8 @@ func TestDisconnectAuditsAliasBeforeRemoval(t *testing.T) {
 	if e.Peer.Fingerprint != fp(2) {
 		t.Fatalf("Peer.Fingerprint = %v, want %v", e.Peer.Fingerprint, fp(2))
 	}
-	if e.Peer.Alias != "lab-b" {
-		t.Fatalf("Peer.Alias = %q, want the alias before removal %q", e.Peer.Alias, "lab-b")
+	if e.Peer.Alias != "hostB" {
+		t.Fatalf("Peer.Alias = %q, want the alias before removal %q", e.Peer.Alias, "hostB")
 	}
 	if e.Actor != address {
 		t.Fatalf("Actor = %q, want the registered agent address %q", e.Actor, address)
@@ -198,39 +198,62 @@ func TestDisconnectBadAgentNoSideEffect(t *testing.T) {
 	}
 }
 
-// TestResolvePeerRef checks alias and fingerprint resolution and the rejection
-// of empty, unknown and prefix references.
-func TestResolvePeerRef(t *testing.T) {
-	p := &fakePairing{peers: []pairing.Peer{
-		disconnectTestPeer(fp(2), "hostB"),
-		{Fingerprint: fp(3), Alias: "hostC", LocalAlias: "lab-c", Role: pairing.RoleAcceptor},
+// resolveTestBroker builds a Broker whose pairing reports the given peers and
+// whose own identity is selfFP.
+func resolveTestBroker(t *testing.T, selfFP pairing.Fingerprint, selfAlias string, peers ...pairing.Peer) *Broker {
+	t.Helper()
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("broker.alias", stringValue(selfAlias))
+	return &Broker{deps: Deps{
+		Config:  cfg,
+		Pairing: &fingerprintPairing{fakePairing: &fakePairing{peers: peers}, fingerprint: selfFP},
 	}}
+}
+
+// TestResolvePeerRef covers alias, prefix and fingerprint forms, the self
+// exclusion and the ambiguity of an alias two peers report.
+func TestResolvePeerRef(t *testing.T) {
+	// Fingerprints whose hex contains letters, so upper-casing the input changes
+	// it and a missing case-insensitive prefix comparison is caught.
+	selfFP := fp(0x1a)
+	peerB := fp(0xab)
+	b := resolveTestBroker(t, selfFP, "self",
+		disconnectTestPeer(peerB, "hostB"),
+		disconnectTestPeer(fp(0xcd), "dup"),
+		disconnectTestPeer(fp(0xef), "dup"))
 
 	tests := []struct {
 		name     string
 		ref      string
 		want     pairing.Fingerprint
 		wantCode localpb.ErrorCode
+		wantText string
 	}{
-		{name: "alias", ref: "hostB", want: fp(2)},
-		{name: "effective alias", ref: "lab-c", want: fp(3)},
-		{name: "lower hex", ref: fp(2).String(), want: fp(2)},
-		{name: "upper hex", ref: strings.ToUpper(fp(2).String()), want: fp(2)},
-		{name: "empty", ref: "", wantCode: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT},
+		{name: "alias", ref: "hostB", want: peerB},
+		{name: "lower full fingerprint", ref: peerB.String(), want: peerB},
+		{name: "upper full fingerprint", ref: strings.ToUpper(peerB.String()), want: peerB},
+		{name: "upper prefix", ref: strings.ToUpper(peerB.String()[:8]), want: peerB},
+		{name: "empty", ref: "", wantCode: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, wantText: "broker is required"},
 		{name: "unknown alias", ref: "hostZ", wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
-		{name: "unknown fingerprint", ref: fp(9).String(), wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
-		{name: "prefix", ref: "0202", wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
+		{name: "unknown fingerprint", ref: fp(0x9a).String(), wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
+		{name: "short prefix", ref: "0a0a", wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
 		{name: "64 non-hex", ref: strings.Repeat("z", 64), wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
+		{name: "own alias", ref: "self", wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
+		{name: "own prefix", ref: strings.ToUpper(selfFP.String()[:8]), wantCode: localpb.ErrorCode_ERROR_CODE_NOT_FOUND},
+		{name: "ambiguous alias", ref: "dup", wantCode: localpb.ErrorCode_ERROR_CODE_AMBIGUOUS},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolvePeerRef(p, tt.ref)
+			got, err := b.resolvePeerRef(tt.ref)
 			if tt.wantCode != localpb.ErrorCode_ERROR_CODE_UNSPECIFIED {
 				if err == nil {
 					t.Fatalf("resolvePeerRef(%q) = %v, want code %v", tt.ref, got, tt.wantCode)
 				}
 				if err.Code != tt.wantCode {
 					t.Fatalf("resolvePeerRef(%q) code = %v, want %v", tt.ref, err.Code, tt.wantCode)
+				}
+				if tt.wantText != "" && !strings.Contains(err.Message, tt.wantText) {
+					t.Fatalf("resolvePeerRef(%q) message = %q, want %q", tt.ref, err.Message, tt.wantText)
 				}
 				return
 			}
@@ -241,6 +264,40 @@ func TestResolvePeerRef(t *testing.T) {
 				t.Fatalf("resolvePeerRef(%q) = %v, want %v", tt.ref, got, tt.want)
 			}
 		})
+	}
+
+	// This Broker's own alias equal to the only peer's alias resolves to that
+	// peer: the self entry is excluded before the match count.
+	t.Run("own alias equal to the only peer's alias", func(t *testing.T) {
+		own := resolveTestBroker(t, selfFP, "hostB", disconnectTestPeer(peerB, "hostB"))
+		got, err := own.resolvePeerRef("hostB")
+		if err != nil {
+			t.Fatalf("resolvePeerRef(hostB): %v", err)
+		}
+		if got != peerB {
+			t.Fatalf("resolvePeerRef(hostB) = %v, want %v", got, peerB)
+		}
+	})
+}
+
+// TestDisconnectAmbiguous checks that an alias two peers report is refused with
+// both labels and neither peer is unpaired.
+func TestDisconnectAmbiguous(t *testing.T) {
+	p := &fakePairing{peers: []pairing.Peer{
+		disconnectTestPeer(fp(3), "dup"),
+		disconnectTestPeer(fp(4), "dup"),
+	}}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+	_, err := tb.client.Disconnect(context.Background(), &localpb.DisconnectRequest{Broker: "dup"})
+	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_AMBIGUOUS)
+	for _, want := range []string{"dup (" + fp(3).String() + ")", "dup (" + fp(4).String() + ")"} {
+		if !strings.Contains(detail.GetMessage(), want) {
+			t.Fatalf("message = %q, want it to name %q", detail.GetMessage(), want)
+		}
+	}
+	if !p.IsPeer(fp(3)) || !p.IsPeer(fp(4)) {
+		t.Fatal("an ambiguous disconnect unpaired a peer")
 	}
 }
 

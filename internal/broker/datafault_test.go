@@ -30,7 +30,7 @@ func TestPeerAssemblerMarksIdentityAndPeerTableFailures(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &peerAssembler{openPairing: func(pairing.Transport) (PeerStore, *pairing.Pairing, error) {
+			a := &peerAssembler{openPairing: func(pairing.Transport) (PairingOps, *pairing.Pairing, error) {
 				return nil, nil, tc.err
 			}}
 			deps := Deps{Logger: runlog.NewLogger(io.Discard, new(slog.LevelVar))}
@@ -45,7 +45,7 @@ func TestPeerAssemblerMarksIdentityAndPeerTableFailures(t *testing.T) {
 		})
 	}
 
-	a := &peerAssembler{openPairing: func(pairing.Transport) (PeerStore, *pairing.Pairing, error) {
+	a := &peerAssembler{openPairing: func(pairing.Transport) (PairingOps, *pairing.Pairing, error) {
 		return nil, nil, errors.New("wiring exploded")
 	}}
 	deps := Deps{Logger: runlog.NewLogger(io.Discard, new(slog.LevelVar))}

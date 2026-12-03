@@ -80,15 +80,17 @@ func peerStatusDetail(st PeerLinkStatus, refused bool) string {
 	return detail
 }
 
-func effectivePeerAlias(p pairing.Peer) string {
-	if p.LocalAlias != "" {
-		return p.LocalAlias
+// displayPeerAlias is the alias a peer is shown under: its reported alias, or
+// its rendered fingerprint prefix when it reports none.
+func displayPeerAlias(p pairing.Peer) string {
+	if p.Alias != "" {
+		return p.Alias
 	}
-	return p.Alias
+	return FingerprintPrefix(p.Fingerprint)
 }
 
 func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, cardAddrs []config.AdvertisedAddr) *localpb.BrokerInfo {
-	alias := effectivePeerAlias(p)
+	alias := displayPeerAlias(p)
 	addrs := peerAddresses(p, cardAddrs)
 
 	status := localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE

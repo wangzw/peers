@@ -80,27 +80,25 @@ func connectSuccessPeer() pairing.Peer {
 	return pairing.Peer{
 		Fingerprint: fp(7),
 		Alias:       "hostA",
-		LocalAlias:  "lab-a",
 		Role:        pairing.RoleDialer,
 	}
 }
 
-func connectFunc(peer pairing.Peer, shownHost string, err error) func(context.Context, string, string, string) (pairing.Peer, string, error) {
-	return func(context.Context, string, string, string) (pairing.Peer, string, error) {
+func connectFunc(peer pairing.Peer, shownHost string, err error) func(context.Context, string, string) (pairing.Peer, string, error) {
+	return func(context.Context, string, string) (pairing.Peer, string, error) {
 		return peer, shownHost, err
 	}
 }
 
-// TestConnectPassesArgumentsThrough checks that the address, the pairing key
-// and the local alias reach pairing unchanged.
+// TestConnectPassesArgumentsThrough checks that the address and the pairing key
+// reach pairing unchanged.
 func TestConnectPassesArgumentsThrough(t *testing.T) {
 	p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "", nil)}
 	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
 
 	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{
-		Address:    "hostA(192.0.2.10:17443)",
-		Key:        "K",
-		LocalAlias: "lab-a",
+		Address: "hostA(192.0.2.10:17443)",
+		Key:     "K",
 	})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -108,14 +106,14 @@ func TestConnectPassesArgumentsThrough(t *testing.T) {
 	if got, want := connectKeys(p), []string{"K"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("pairing received keys %q, want %q", got, want)
 	}
-	want := []string{"Connect hostA(192.0.2.10:17443) lab-a"}
+	want := []string{"Connect hostA(192.0.2.10:17443)"}
 	if got := connectPairingCalls(p); !reflect.DeepEqual(got, want) {
 		t.Fatalf("pairing calls = %q, want %q", got, want)
 	}
 }
 
-// TestConnectSuccessResponse checks that a successful Connect returns the
-// effective alias, the fingerprint and the shown host, and kicks the link.
+// TestConnectSuccessResponse checks that a successful Connect returns the peer's
+// own alias, the fingerprint and the shown host, and kicks the link.
 func TestConnectSuccessResponse(t *testing.T) {
 	p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "hostA", nil)}
 	links := &fakePeerLinks{}
@@ -125,8 +123,8 @@ func TestConnectSuccessResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if resp.GetAlias() != "lab-a" {
-		t.Fatalf("Alias = %q, want the effective alias %q", resp.GetAlias(), "lab-a")
+	if resp.GetAlias() != "hostA" {
+		t.Fatalf("Alias = %q, want the peer's own alias %q", resp.GetAlias(), "hostA")
 	}
 	wantFP := fp(7)
 	if !bytes.Equal(resp.GetFingerprint(), wantFP[:]) {
@@ -152,24 +150,6 @@ func TestConnectAddressWithoutHostHasEmptyShownHost(t *testing.T) {
 	}
 	if resp.GetShownHost() != "" {
 		t.Fatalf("ShownHost = %q, want empty", resp.GetShownHost())
-	}
-}
-
-// TestConnectNeedsLocalAlias checks that an alias conflict returns
-// needs_local_alias without an audit record or a link call.
-func TestConnectNeedsLocalAlias(t *testing.T) {
-	p := &fakePairing{connectFn: connectFunc(pairing.Peer{}, "", pairing.ErrNeedsLocalAlias)}
-	links := &fakePeerLinks{}
-	tb := newTestBroker(t, withPeers(p, links))
-
-	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: "198.51.100.4:17443", Key: "K"})
-	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_NEEDS_LOCAL_ALIAS)
-
-	if got := connectLinkCalls(links); len(got) != 0 {
-		t.Fatalf("link calls = %q, want none", got)
-	}
-	if events := connectAuditEvents(tb); len(events) != 0 {
-		t.Fatalf("audit events = %v, want none", events)
 	}
 }
 
@@ -297,10 +277,9 @@ func TestConnectSucceededAudited(t *testing.T) {
 	id, address := auditRegister(t, tb, "api-worker")
 
 	_, err := callTestConnect(t, tb, &localpb.ConnectRequest{
-		Address:    "hostA(192.0.2.10:17443)",
-		Key:        key,
-		LocalAlias: "lab-a",
-		AgentId:    id,
+		Address: "hostA(192.0.2.10:17443)",
+		Key:     key,
+		AgentId: id,
 	})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -317,8 +296,8 @@ func TestConnectSucceededAudited(t *testing.T) {
 	if e.Peer.Fingerprint != fp(7) {
 		t.Fatalf("Peer.Fingerprint = %x, want %x", e.Peer.Fingerprint, fp(7))
 	}
-	if e.Peer.Alias != "lab-a" {
-		t.Fatalf("Peer.Alias = %q, want the effective alias %q", e.Peer.Alias, "lab-a")
+	if e.Peer.Alias != "hostA" {
+		t.Fatalf("Peer.Alias = %q, want the peer's own alias %q", e.Peer.Alias, "hostA")
 	}
 	if e.Actor != address {
 		t.Fatalf("Actor = %q, want the registered address %q", e.Actor, address)
@@ -359,7 +338,7 @@ func TestConnectCanceled(t *testing.T) {
 func TestConnectCancellationReachesPairing(t *testing.T) {
 	started := make(chan struct{})
 	returned := make(chan struct{})
-	p := &fakePairing{connectFn: func(ctx context.Context, _, _, _ string) (pairing.Peer, string, error) {
+	p := &fakePairing{connectFn: func(ctx context.Context, _, _ string) (pairing.Peer, string, error) {
 		close(started)
 		<-ctx.Done()
 		close(returned)
