@@ -35,6 +35,16 @@ message HelloRequest {
 
 message HelloResponse {
   uint32 protocol_version = 1;
+  // level is the form the answering Broker runs in; SERVICE_LEVEL_UNSPECIFIED
+  // from a Broker of an earlier release.
+  ServiceLevel level = 2;
+}
+
+// ServiceLevel names the form a Broker runs in.
+enum ServiceLevel {
+  SERVICE_LEVEL_UNSPECIFIED = 0; // answered by a Broker of an earlier release
+  SERVICE_LEVEL_USER = 1;
+  SERVICE_LEVEL_SYSTEM = 2;
 }
 
 message RegisterRequest {

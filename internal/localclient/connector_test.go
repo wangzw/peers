@@ -81,6 +81,37 @@ func TestConnectorConnect(t *testing.T) {
 	}
 }
 
+// TestConnectorHelloKeepsItsBound checks that the Connector bounds its own Hello
+// at helloTimeout whatever the caller's context.
+func TestConnectorHelloKeepsItsBound(t *testing.T) {
+	left := make(chan time.Duration, 1)
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			d, ok := ctx.Deadline()
+			if !ok {
+				left <- -1
+				return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+			}
+			left <- time.Until(d)
+			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+		},
+	})
+	conn, err := connectorAt(path, KindUser).Connect(context.Background())
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer closeConn(t, conn)
+	select {
+	case remaining := <-left:
+		if remaining <= 0 || remaining > helloTimeout {
+			t.Fatalf("the Broker saw %s left, want at most %s", remaining, helloTimeout)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect never reached the fake Broker")
+	}
+}
+
 // TestConnectorProtocolVersion checks that ConnectorOptions.ProtocolVersion is
 // sent in Hello and named in a version mismatch.
 func TestConnectorProtocolVersion(t *testing.T) {

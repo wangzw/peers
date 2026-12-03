@@ -23,6 +23,56 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// ServiceLevel names the form a Broker runs in.
+type ServiceLevel int32
+
+const (
+	ServiceLevel_SERVICE_LEVEL_UNSPECIFIED ServiceLevel = 0 // answered by a Broker of an earlier release
+	ServiceLevel_SERVICE_LEVEL_USER        ServiceLevel = 1
+	ServiceLevel_SERVICE_LEVEL_SYSTEM      ServiceLevel = 2
+)
+
+// Enum value maps for ServiceLevel.
+var (
+	ServiceLevel_name = map[int32]string{
+		0: "SERVICE_LEVEL_UNSPECIFIED",
+		1: "SERVICE_LEVEL_USER",
+		2: "SERVICE_LEVEL_SYSTEM",
+	}
+	ServiceLevel_value = map[string]int32{
+		"SERVICE_LEVEL_UNSPECIFIED": 0,
+		"SERVICE_LEVEL_USER":        1,
+		"SERVICE_LEVEL_SYSTEM":      2,
+	}
+)
+
+func (x ServiceLevel) Enum() *ServiceLevel {
+	p := new(ServiceLevel)
+	*p = x
+	return p
+}
+
+func (x ServiceLevel) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ServiceLevel) Descriptor() protoreflect.EnumDescriptor {
+	return file_internal_broker_localpb_local_proto_enumTypes[0].Descriptor()
+}
+
+func (ServiceLevel) Type() protoreflect.EnumType {
+	return &file_internal_broker_localpb_local_proto_enumTypes[0]
+}
+
+func (x ServiceLevel) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ServiceLevel.Descriptor instead.
+func (ServiceLevel) EnumDescriptor() ([]byte, []int) {
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{0}
+}
+
 type DeliveryOutcome int32
 
 const (
@@ -59,11 +109,11 @@ func (x DeliveryOutcome) String() string {
 }
 
 func (DeliveryOutcome) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[0].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[1].Descriptor()
 }
 
 func (DeliveryOutcome) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[0]
+	return &file_internal_broker_localpb_local_proto_enumTypes[1]
 }
 
 func (x DeliveryOutcome) Number() protoreflect.EnumNumber {
@@ -72,7 +122,7 @@ func (x DeliveryOutcome) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DeliveryOutcome.Descriptor instead.
 func (DeliveryOutcome) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{0}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{1}
 }
 
 type NotRegisteredReason int32
@@ -127,11 +177,11 @@ func (x NotRegisteredReason) String() string {
 }
 
 func (NotRegisteredReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[1].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[2].Descriptor()
 }
 
 func (NotRegisteredReason) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[1]
+	return &file_internal_broker_localpb_local_proto_enumTypes[2]
 }
 
 func (x NotRegisteredReason) Number() protoreflect.EnumNumber {
@@ -140,7 +190,7 @@ func (x NotRegisteredReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use NotRegisteredReason.Descriptor instead.
 func (NotRegisteredReason) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{1}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{2}
 }
 
 type AgentStatus int32
@@ -183,11 +233,11 @@ func (x AgentStatus) String() string {
 }
 
 func (AgentStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[2].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[3].Descriptor()
 }
 
 func (AgentStatus) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[2]
+	return &file_internal_broker_localpb_local_proto_enumTypes[3]
 }
 
 func (x AgentStatus) Number() protoreflect.EnumNumber {
@@ -196,7 +246,7 @@ func (x AgentStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AgentStatus.Descriptor instead.
 func (AgentStatus) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{2}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{3}
 }
 
 type BrokerStatus int32
@@ -235,11 +285,11 @@ func (x BrokerStatus) String() string {
 }
 
 func (BrokerStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[3].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[4].Descriptor()
 }
 
 func (BrokerStatus) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[3]
+	return &file_internal_broker_localpb_local_proto_enumTypes[4]
 }
 
 func (x BrokerStatus) Number() protoreflect.EnumNumber {
@@ -248,7 +298,7 @@ func (x BrokerStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use BrokerStatus.Descriptor instead.
 func (BrokerStatus) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{3}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{4}
 }
 
 type PeerRole int32
@@ -284,11 +334,11 @@ func (x PeerRole) String() string {
 }
 
 func (PeerRole) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[4].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[5].Descriptor()
 }
 
 func (PeerRole) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[4]
+	return &file_internal_broker_localpb_local_proto_enumTypes[5]
 }
 
 func (x PeerRole) Number() protoreflect.EnumNumber {
@@ -297,7 +347,7 @@ func (x PeerRole) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PeerRole.Descriptor instead.
 func (PeerRole) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{4}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{5}
 }
 
 type LinkState int32
@@ -345,11 +395,11 @@ func (x LinkState) String() string {
 }
 
 func (LinkState) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[5].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[6].Descriptor()
 }
 
 func (LinkState) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[5]
+	return &file_internal_broker_localpb_local_proto_enumTypes[6]
 }
 
 func (x LinkState) Number() protoreflect.EnumNumber {
@@ -358,7 +408,7 @@ func (x LinkState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use LinkState.Descriptor instead.
 func (LinkState) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{5}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{6}
 }
 
 type DegradedLevel int32
@@ -398,11 +448,11 @@ func (x DegradedLevel) String() string {
 }
 
 func (DegradedLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[6].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[7].Descriptor()
 }
 
 func (DegradedLevel) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[6]
+	return &file_internal_broker_localpb_local_proto_enumTypes[7]
 }
 
 func (x DegradedLevel) Number() protoreflect.EnumNumber {
@@ -411,7 +461,7 @@ func (x DegradedLevel) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DegradedLevel.Descriptor instead.
 func (DegradedLevel) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{6}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{7}
 }
 
 type AuditEventKind int32
@@ -489,11 +539,11 @@ func (x AuditEventKind) String() string {
 }
 
 func (AuditEventKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[7].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[8].Descriptor()
 }
 
 func (AuditEventKind) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[7]
+	return &file_internal_broker_localpb_local_proto_enumTypes[8]
 }
 
 func (x AuditEventKind) Number() protoreflect.EnumNumber {
@@ -502,7 +552,7 @@ func (x AuditEventKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AuditEventKind.Descriptor instead.
 func (AuditEventKind) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{7}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{8}
 }
 
 type ErrorCode int32
@@ -597,11 +647,11 @@ func (x ErrorCode) String() string {
 }
 
 func (ErrorCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_internal_broker_localpb_local_proto_enumTypes[8].Descriptor()
+	return file_internal_broker_localpb_local_proto_enumTypes[9].Descriptor()
 }
 
 func (ErrorCode) Type() protoreflect.EnumType {
-	return &file_internal_broker_localpb_local_proto_enumTypes[8]
+	return &file_internal_broker_localpb_local_proto_enumTypes[9]
 }
 
 func (x ErrorCode) Number() protoreflect.EnumNumber {
@@ -610,7 +660,7 @@ func (x ErrorCode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ErrorCode.Descriptor instead.
 func (ErrorCode) EnumDescriptor() ([]byte, []int) {
-	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{8}
+	return file_internal_broker_localpb_local_proto_rawDescGZIP(), []int{9}
 }
 
 type HelloRequest struct {
@@ -660,8 +710,11 @@ func (x *HelloRequest) GetProtocolVersion() uint32 {
 type HelloResponse struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	ProtocolVersion uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// level is the form the answering Broker runs in; SERVICE_LEVEL_UNSPECIFIED
+	// from a Broker of an earlier release.
+	Level         ServiceLevel `protobuf:"varint,2,opt,name=level,proto3,enum=internal.broker.localpb.ServiceLevel" json:"level,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HelloResponse) Reset() {
@@ -699,6 +752,13 @@ func (x *HelloResponse) GetProtocolVersion() uint32 {
 		return x.ProtocolVersion
 	}
 	return 0
+}
+
+func (x *HelloResponse) GetLevel() ServiceLevel {
+	if x != nil {
+		return x.Level
+	}
+	return ServiceLevel_SERVICE_LEVEL_UNSPECIFIED
 }
 
 type RegisterRequest struct {
@@ -4075,9 +4135,10 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\n" +
 	"#internal/broker/localpb/local.proto\x12\x17internal.broker.localpb\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"9\n" +
 	"\fHelloRequest\x12)\n" +
-	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\":\n" +
+	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\"w\n" +
 	"\rHelloResponse\x12)\n" +
-	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\"i\n" +
+	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12;\n" +
+	"\x05level\x18\x02 \x01(\x0e2%.internal.broker.localpb.ServiceLevelR\x05level\"i\n" +
 	"\x0fRegisterRequest\x12*\n" +
 	"\x11inbox_socket_path\x18\x01 \x01(\tR\x0finboxSocketPath\x12*\n" +
 	"\x11claude_config_dir\x18\x02 \x01(\tR\x0fclaudeConfigDir\"\xab\x02\n" +
@@ -4304,7 +4365,11 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x1eoriginating_broker_fingerprint\x18\x03 \x01(\fR\x1coriginatingBrokerFingerprint\";\n" +
 	"\x11AdvertisedAddress\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr*\x95\x01\n" +
+	"\x04addr\x18\x02 \x01(\tR\x04addr*_\n" +
+	"\fServiceLevel\x12\x1d\n" +
+	"\x19SERVICE_LEVEL_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12SERVICE_LEVEL_USER\x10\x01\x12\x18\n" +
+	"\x14SERVICE_LEVEL_SYSTEM\x10\x02*\x95\x01\n" +
 	"\x0fDeliveryOutcome\x12 \n" +
 	"\x1cDELIVERY_OUTCOME_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19DELIVERY_OUTCOME_ACCEPTED\x10\x01\x12!\n" +
@@ -4422,164 +4487,166 @@ func file_internal_broker_localpb_local_proto_rawDescGZIP() []byte {
 	return file_internal_broker_localpb_local_proto_rawDescData
 }
 
-var file_internal_broker_localpb_local_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_internal_broker_localpb_local_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
 var file_internal_broker_localpb_local_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
 var file_internal_broker_localpb_local_proto_goTypes = []any{
-	(DeliveryOutcome)(0),             // 0: internal.broker.localpb.DeliveryOutcome
-	(NotRegisteredReason)(0),         // 1: internal.broker.localpb.NotRegisteredReason
-	(AgentStatus)(0),                 // 2: internal.broker.localpb.AgentStatus
-	(BrokerStatus)(0),                // 3: internal.broker.localpb.BrokerStatus
-	(PeerRole)(0),                    // 4: internal.broker.localpb.PeerRole
-	(LinkState)(0),                   // 5: internal.broker.localpb.LinkState
-	(DegradedLevel)(0),               // 6: internal.broker.localpb.DegradedLevel
-	(AuditEventKind)(0),              // 7: internal.broker.localpb.AuditEventKind
-	(ErrorCode)(0),                   // 8: internal.broker.localpb.ErrorCode
-	(*HelloRequest)(nil),             // 9: internal.broker.localpb.HelloRequest
-	(*HelloResponse)(nil),            // 10: internal.broker.localpb.HelloResponse
-	(*RegisterRequest)(nil),          // 11: internal.broker.localpb.RegisterRequest
-	(*RegisterResponse)(nil),         // 12: internal.broker.localpb.RegisterResponse
-	(*AgentUp)(nil),                  // 13: internal.broker.localpb.AgentUp
-	(*Registration)(nil),             // 14: internal.broker.localpb.Registration
-	(*NameReport)(nil),               // 15: internal.broker.localpb.NameReport
-	(*StatusReport)(nil),             // 16: internal.broker.localpb.StatusReport
-	(*DeliveryReport)(nil),           // 17: internal.broker.localpb.DeliveryReport
-	(*AgentDown)(nil),                // 18: internal.broker.localpb.AgentDown
-	(*Delivery)(nil),                 // 19: internal.broker.localpb.Delivery
-	(*RegistrationComplete)(nil),     // 20: internal.broker.localpb.RegistrationComplete
-	(*RegistrationProblem)(nil),      // 21: internal.broker.localpb.RegistrationProblem
-	(*AgentChangedEvent)(nil),        // 22: internal.broker.localpb.AgentChangedEvent
-	(*ListAgentsRequest)(nil),        // 23: internal.broker.localpb.ListAgentsRequest
-	(*ListAgentsResponse)(nil),       // 24: internal.broker.localpb.ListAgentsResponse
-	(*AgentEntry)(nil),               // 25: internal.broker.localpb.AgentEntry
-	(*SendRequest)(nil),              // 26: internal.broker.localpb.SendRequest
-	(*SendResponse)(nil),             // 27: internal.broker.localpb.SendResponse
-	(*JoinTopicRequest)(nil),         // 28: internal.broker.localpb.JoinTopicRequest
-	(*JoinTopicResponse)(nil),        // 29: internal.broker.localpb.JoinTopicResponse
-	(*LeaveTopicRequest)(nil),        // 30: internal.broker.localpb.LeaveTopicRequest
-	(*LeaveTopicResponse)(nil),       // 31: internal.broker.localpb.LeaveTopicResponse
-	(*ListTopicsRequest)(nil),        // 32: internal.broker.localpb.ListTopicsRequest
-	(*ListTopicsResponse)(nil),       // 33: internal.broker.localpb.ListTopicsResponse
-	(*PublicTopic)(nil),              // 34: internal.broker.localpb.PublicTopic
-	(*ListBrokersRequest)(nil),       // 35: internal.broker.localpb.ListBrokersRequest
-	(*ListBrokersResponse)(nil),      // 36: internal.broker.localpb.ListBrokersResponse
-	(*LocalBrokerState)(nil),         // 37: internal.broker.localpb.LocalBrokerState
-	(*BrokerInfo)(nil),               // 38: internal.broker.localpb.BrokerInfo
-	(*ConnectRequest)(nil),           // 39: internal.broker.localpb.ConnectRequest
-	(*ConnectResponse)(nil),          // 40: internal.broker.localpb.ConnectResponse
-	(*DisconnectRequest)(nil),        // 41: internal.broker.localpb.DisconnectRequest
-	(*DisconnectResponse)(nil),       // 42: internal.broker.localpb.DisconnectResponse
-	(*CreatePairingKeyRequest)(nil),  // 43: internal.broker.localpb.CreatePairingKeyRequest
-	(*CreatePairingKeyResponse)(nil), // 44: internal.broker.localpb.CreatePairingKeyResponse
-	(*GetConfigRequest)(nil),         // 45: internal.broker.localpb.GetConfigRequest
-	(*GetConfigResponse)(nil),        // 46: internal.broker.localpb.GetConfigResponse
-	(*ConfigEntry)(nil),              // 47: internal.broker.localpb.ConfigEntry
-	(*ConfigValue)(nil),              // 48: internal.broker.localpb.ConfigValue
-	(*StringList)(nil),               // 49: internal.broker.localpb.StringList
-	(*SetConfigRequest)(nil),         // 50: internal.broker.localpb.SetConfigRequest
-	(*SetConfigResponse)(nil),        // 51: internal.broker.localpb.SetConfigResponse
-	(*StatusRequest)(nil),            // 52: internal.broker.localpb.StatusRequest
-	(*StatusResponse)(nil),           // 53: internal.broker.localpb.StatusResponse
-	(*DegradedState)(nil),            // 54: internal.broker.localpb.DegradedState
-	(*UpdateStatusRequest)(nil),      // 55: internal.broker.localpb.UpdateStatusRequest
-	(*UpdateStatusResponse)(nil),     // 56: internal.broker.localpb.UpdateStatusResponse
-	(*ApplyUpdateRequest)(nil),       // 57: internal.broker.localpb.ApplyUpdateRequest
-	(*ApplyUpdateResponse)(nil),      // 58: internal.broker.localpb.ApplyUpdateResponse
-	(*AgentStatusEntry)(nil),         // 59: internal.broker.localpb.AgentStatusEntry
-	(*AuditRequest)(nil),             // 60: internal.broker.localpb.AuditRequest
-	(*AuditEvent)(nil),               // 61: internal.broker.localpb.AuditEvent
-	(*PeerRef)(nil),                  // 62: internal.broker.localpb.PeerRef
-	(*ErrorDetail)(nil),              // 63: internal.broker.localpb.ErrorDetail
-	(*AdvertisedAddress)(nil),        // 64: internal.broker.localpb.AdvertisedAddress
-	(*timestamppb.Timestamp)(nil),    // 65: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),      // 66: google.protobuf.Duration
+	(ServiceLevel)(0),                // 0: internal.broker.localpb.ServiceLevel
+	(DeliveryOutcome)(0),             // 1: internal.broker.localpb.DeliveryOutcome
+	(NotRegisteredReason)(0),         // 2: internal.broker.localpb.NotRegisteredReason
+	(AgentStatus)(0),                 // 3: internal.broker.localpb.AgentStatus
+	(BrokerStatus)(0),                // 4: internal.broker.localpb.BrokerStatus
+	(PeerRole)(0),                    // 5: internal.broker.localpb.PeerRole
+	(LinkState)(0),                   // 6: internal.broker.localpb.LinkState
+	(DegradedLevel)(0),               // 7: internal.broker.localpb.DegradedLevel
+	(AuditEventKind)(0),              // 8: internal.broker.localpb.AuditEventKind
+	(ErrorCode)(0),                   // 9: internal.broker.localpb.ErrorCode
+	(*HelloRequest)(nil),             // 10: internal.broker.localpb.HelloRequest
+	(*HelloResponse)(nil),            // 11: internal.broker.localpb.HelloResponse
+	(*RegisterRequest)(nil),          // 12: internal.broker.localpb.RegisterRequest
+	(*RegisterResponse)(nil),         // 13: internal.broker.localpb.RegisterResponse
+	(*AgentUp)(nil),                  // 14: internal.broker.localpb.AgentUp
+	(*Registration)(nil),             // 15: internal.broker.localpb.Registration
+	(*NameReport)(nil),               // 16: internal.broker.localpb.NameReport
+	(*StatusReport)(nil),             // 17: internal.broker.localpb.StatusReport
+	(*DeliveryReport)(nil),           // 18: internal.broker.localpb.DeliveryReport
+	(*AgentDown)(nil),                // 19: internal.broker.localpb.AgentDown
+	(*Delivery)(nil),                 // 20: internal.broker.localpb.Delivery
+	(*RegistrationComplete)(nil),     // 21: internal.broker.localpb.RegistrationComplete
+	(*RegistrationProblem)(nil),      // 22: internal.broker.localpb.RegistrationProblem
+	(*AgentChangedEvent)(nil),        // 23: internal.broker.localpb.AgentChangedEvent
+	(*ListAgentsRequest)(nil),        // 24: internal.broker.localpb.ListAgentsRequest
+	(*ListAgentsResponse)(nil),       // 25: internal.broker.localpb.ListAgentsResponse
+	(*AgentEntry)(nil),               // 26: internal.broker.localpb.AgentEntry
+	(*SendRequest)(nil),              // 27: internal.broker.localpb.SendRequest
+	(*SendResponse)(nil),             // 28: internal.broker.localpb.SendResponse
+	(*JoinTopicRequest)(nil),         // 29: internal.broker.localpb.JoinTopicRequest
+	(*JoinTopicResponse)(nil),        // 30: internal.broker.localpb.JoinTopicResponse
+	(*LeaveTopicRequest)(nil),        // 31: internal.broker.localpb.LeaveTopicRequest
+	(*LeaveTopicResponse)(nil),       // 32: internal.broker.localpb.LeaveTopicResponse
+	(*ListTopicsRequest)(nil),        // 33: internal.broker.localpb.ListTopicsRequest
+	(*ListTopicsResponse)(nil),       // 34: internal.broker.localpb.ListTopicsResponse
+	(*PublicTopic)(nil),              // 35: internal.broker.localpb.PublicTopic
+	(*ListBrokersRequest)(nil),       // 36: internal.broker.localpb.ListBrokersRequest
+	(*ListBrokersResponse)(nil),      // 37: internal.broker.localpb.ListBrokersResponse
+	(*LocalBrokerState)(nil),         // 38: internal.broker.localpb.LocalBrokerState
+	(*BrokerInfo)(nil),               // 39: internal.broker.localpb.BrokerInfo
+	(*ConnectRequest)(nil),           // 40: internal.broker.localpb.ConnectRequest
+	(*ConnectResponse)(nil),          // 41: internal.broker.localpb.ConnectResponse
+	(*DisconnectRequest)(nil),        // 42: internal.broker.localpb.DisconnectRequest
+	(*DisconnectResponse)(nil),       // 43: internal.broker.localpb.DisconnectResponse
+	(*CreatePairingKeyRequest)(nil),  // 44: internal.broker.localpb.CreatePairingKeyRequest
+	(*CreatePairingKeyResponse)(nil), // 45: internal.broker.localpb.CreatePairingKeyResponse
+	(*GetConfigRequest)(nil),         // 46: internal.broker.localpb.GetConfigRequest
+	(*GetConfigResponse)(nil),        // 47: internal.broker.localpb.GetConfigResponse
+	(*ConfigEntry)(nil),              // 48: internal.broker.localpb.ConfigEntry
+	(*ConfigValue)(nil),              // 49: internal.broker.localpb.ConfigValue
+	(*StringList)(nil),               // 50: internal.broker.localpb.StringList
+	(*SetConfigRequest)(nil),         // 51: internal.broker.localpb.SetConfigRequest
+	(*SetConfigResponse)(nil),        // 52: internal.broker.localpb.SetConfigResponse
+	(*StatusRequest)(nil),            // 53: internal.broker.localpb.StatusRequest
+	(*StatusResponse)(nil),           // 54: internal.broker.localpb.StatusResponse
+	(*DegradedState)(nil),            // 55: internal.broker.localpb.DegradedState
+	(*UpdateStatusRequest)(nil),      // 56: internal.broker.localpb.UpdateStatusRequest
+	(*UpdateStatusResponse)(nil),     // 57: internal.broker.localpb.UpdateStatusResponse
+	(*ApplyUpdateRequest)(nil),       // 58: internal.broker.localpb.ApplyUpdateRequest
+	(*ApplyUpdateResponse)(nil),      // 59: internal.broker.localpb.ApplyUpdateResponse
+	(*AgentStatusEntry)(nil),         // 60: internal.broker.localpb.AgentStatusEntry
+	(*AuditRequest)(nil),             // 61: internal.broker.localpb.AuditRequest
+	(*AuditEvent)(nil),               // 62: internal.broker.localpb.AuditEvent
+	(*PeerRef)(nil),                  // 63: internal.broker.localpb.PeerRef
+	(*ErrorDetail)(nil),              // 64: internal.broker.localpb.ErrorDetail
+	(*AdvertisedAddress)(nil),        // 65: internal.broker.localpb.AdvertisedAddress
+	(*timestamppb.Timestamp)(nil),    // 66: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),      // 67: google.protobuf.Duration
 }
 var file_internal_broker_localpb_local_proto_depIdxs = []int32{
-	20, // 0: internal.broker.localpb.RegisterResponse.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
-	21, // 1: internal.broker.localpb.RegisterResponse.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
-	22, // 2: internal.broker.localpb.RegisterResponse.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
-	14, // 3: internal.broker.localpb.AgentUp.registration:type_name -> internal.broker.localpb.Registration
-	15, // 4: internal.broker.localpb.AgentUp.name_report:type_name -> internal.broker.localpb.NameReport
-	16, // 5: internal.broker.localpb.AgentUp.status_report:type_name -> internal.broker.localpb.StatusReport
-	17, // 6: internal.broker.localpb.AgentUp.delivery_report:type_name -> internal.broker.localpb.DeliveryReport
-	2,  // 7: internal.broker.localpb.Registration.status:type_name -> internal.broker.localpb.AgentStatus
-	2,  // 8: internal.broker.localpb.StatusReport.status:type_name -> internal.broker.localpb.AgentStatus
-	0,  // 9: internal.broker.localpb.DeliveryReport.outcome:type_name -> internal.broker.localpb.DeliveryOutcome
-	20, // 10: internal.broker.localpb.AgentDown.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
-	21, // 11: internal.broker.localpb.AgentDown.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
-	22, // 12: internal.broker.localpb.AgentDown.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
-	19, // 13: internal.broker.localpb.AgentDown.delivery:type_name -> internal.broker.localpb.Delivery
-	1,  // 14: internal.broker.localpb.RegistrationProblem.reason:type_name -> internal.broker.localpb.NotRegisteredReason
-	2,  // 15: internal.broker.localpb.AgentChangedEvent.status:type_name -> internal.broker.localpb.AgentStatus
-	25, // 16: internal.broker.localpb.ListAgentsResponse.agents:type_name -> internal.broker.localpb.AgentEntry
-	2,  // 17: internal.broker.localpb.AgentEntry.status:type_name -> internal.broker.localpb.AgentStatus
-	34, // 18: internal.broker.localpb.ListTopicsResponse.public_topics:type_name -> internal.broker.localpb.PublicTopic
-	38, // 19: internal.broker.localpb.ListBrokersResponse.brokers:type_name -> internal.broker.localpb.BrokerInfo
-	37, // 20: internal.broker.localpb.ListBrokersResponse.local:type_name -> internal.broker.localpb.LocalBrokerState
-	54, // 21: internal.broker.localpb.LocalBrokerState.degraded:type_name -> internal.broker.localpb.DegradedState
-	64, // 22: internal.broker.localpb.BrokerInfo.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
-	3,  // 23: internal.broker.localpb.BrokerInfo.status:type_name -> internal.broker.localpb.BrokerStatus
-	4,  // 24: internal.broker.localpb.BrokerInfo.role:type_name -> internal.broker.localpb.PeerRole
-	5,  // 25: internal.broker.localpb.BrokerInfo.link_state:type_name -> internal.broker.localpb.LinkState
-	65, // 26: internal.broker.localpb.CreatePairingKeyResponse.expires_at:type_name -> google.protobuf.Timestamp
-	47, // 27: internal.broker.localpb.GetConfigResponse.entries:type_name -> internal.broker.localpb.ConfigEntry
-	48, // 28: internal.broker.localpb.ConfigEntry.value:type_name -> internal.broker.localpb.ConfigValue
-	66, // 29: internal.broker.localpb.ConfigValue.duration_value:type_name -> google.protobuf.Duration
-	49, // 30: internal.broker.localpb.ConfigValue.string_list_value:type_name -> internal.broker.localpb.StringList
-	48, // 31: internal.broker.localpb.SetConfigResponse.old_value:type_name -> internal.broker.localpb.ConfigValue
-	48, // 32: internal.broker.localpb.SetConfigResponse.new_value:type_name -> internal.broker.localpb.ConfigValue
-	59, // 33: internal.broker.localpb.StatusResponse.agents:type_name -> internal.broker.localpb.AgentStatusEntry
-	38, // 34: internal.broker.localpb.StatusResponse.peers:type_name -> internal.broker.localpb.BrokerInfo
-	54, // 35: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
-	6,  // 36: internal.broker.localpb.DegradedState.level:type_name -> internal.broker.localpb.DegradedLevel
-	2,  // 37: internal.broker.localpb.AgentStatusEntry.status:type_name -> internal.broker.localpb.AgentStatus
-	65, // 38: internal.broker.localpb.AuditRequest.since:type_name -> google.protobuf.Timestamp
-	65, // 39: internal.broker.localpb.AuditEvent.time:type_name -> google.protobuf.Timestamp
-	7,  // 40: internal.broker.localpb.AuditEvent.event:type_name -> internal.broker.localpb.AuditEventKind
-	62, // 41: internal.broker.localpb.AuditEvent.peer:type_name -> internal.broker.localpb.PeerRef
-	48, // 42: internal.broker.localpb.AuditEvent.old_value:type_name -> internal.broker.localpb.ConfigValue
-	48, // 43: internal.broker.localpb.AuditEvent.new_value:type_name -> internal.broker.localpb.ConfigValue
-	8,  // 44: internal.broker.localpb.ErrorDetail.code:type_name -> internal.broker.localpb.ErrorCode
-	9,  // 45: internal.broker.localpb.Local.Hello:input_type -> internal.broker.localpb.HelloRequest
-	13, // 46: internal.broker.localpb.Local.RegisterAgent:input_type -> internal.broker.localpb.AgentUp
-	11, // 47: internal.broker.localpb.Local.Register:input_type -> internal.broker.localpb.RegisterRequest
-	23, // 48: internal.broker.localpb.Local.ListAgents:input_type -> internal.broker.localpb.ListAgentsRequest
-	26, // 49: internal.broker.localpb.Local.Send:input_type -> internal.broker.localpb.SendRequest
-	28, // 50: internal.broker.localpb.Local.JoinTopic:input_type -> internal.broker.localpb.JoinTopicRequest
-	30, // 51: internal.broker.localpb.Local.LeaveTopic:input_type -> internal.broker.localpb.LeaveTopicRequest
-	32, // 52: internal.broker.localpb.Local.ListTopics:input_type -> internal.broker.localpb.ListTopicsRequest
-	35, // 53: internal.broker.localpb.Local.ListBrokers:input_type -> internal.broker.localpb.ListBrokersRequest
-	39, // 54: internal.broker.localpb.Local.Connect:input_type -> internal.broker.localpb.ConnectRequest
-	41, // 55: internal.broker.localpb.Local.Disconnect:input_type -> internal.broker.localpb.DisconnectRequest
-	43, // 56: internal.broker.localpb.Local.CreatePairingKey:input_type -> internal.broker.localpb.CreatePairingKeyRequest
-	45, // 57: internal.broker.localpb.Local.GetConfig:input_type -> internal.broker.localpb.GetConfigRequest
-	50, // 58: internal.broker.localpb.Local.SetConfig:input_type -> internal.broker.localpb.SetConfigRequest
-	52, // 59: internal.broker.localpb.Local.Status:input_type -> internal.broker.localpb.StatusRequest
-	55, // 60: internal.broker.localpb.Local.UpdateStatus:input_type -> internal.broker.localpb.UpdateStatusRequest
-	57, // 61: internal.broker.localpb.Local.ApplyUpdate:input_type -> internal.broker.localpb.ApplyUpdateRequest
-	60, // 62: internal.broker.localpb.Local.Audit:input_type -> internal.broker.localpb.AuditRequest
-	10, // 63: internal.broker.localpb.Local.Hello:output_type -> internal.broker.localpb.HelloResponse
-	18, // 64: internal.broker.localpb.Local.RegisterAgent:output_type -> internal.broker.localpb.AgentDown
-	12, // 65: internal.broker.localpb.Local.Register:output_type -> internal.broker.localpb.RegisterResponse
-	24, // 66: internal.broker.localpb.Local.ListAgents:output_type -> internal.broker.localpb.ListAgentsResponse
-	27, // 67: internal.broker.localpb.Local.Send:output_type -> internal.broker.localpb.SendResponse
-	29, // 68: internal.broker.localpb.Local.JoinTopic:output_type -> internal.broker.localpb.JoinTopicResponse
-	31, // 69: internal.broker.localpb.Local.LeaveTopic:output_type -> internal.broker.localpb.LeaveTopicResponse
-	33, // 70: internal.broker.localpb.Local.ListTopics:output_type -> internal.broker.localpb.ListTopicsResponse
-	36, // 71: internal.broker.localpb.Local.ListBrokers:output_type -> internal.broker.localpb.ListBrokersResponse
-	40, // 72: internal.broker.localpb.Local.Connect:output_type -> internal.broker.localpb.ConnectResponse
-	42, // 73: internal.broker.localpb.Local.Disconnect:output_type -> internal.broker.localpb.DisconnectResponse
-	44, // 74: internal.broker.localpb.Local.CreatePairingKey:output_type -> internal.broker.localpb.CreatePairingKeyResponse
-	46, // 75: internal.broker.localpb.Local.GetConfig:output_type -> internal.broker.localpb.GetConfigResponse
-	51, // 76: internal.broker.localpb.Local.SetConfig:output_type -> internal.broker.localpb.SetConfigResponse
-	53, // 77: internal.broker.localpb.Local.Status:output_type -> internal.broker.localpb.StatusResponse
-	56, // 78: internal.broker.localpb.Local.UpdateStatus:output_type -> internal.broker.localpb.UpdateStatusResponse
-	58, // 79: internal.broker.localpb.Local.ApplyUpdate:output_type -> internal.broker.localpb.ApplyUpdateResponse
-	61, // 80: internal.broker.localpb.Local.Audit:output_type -> internal.broker.localpb.AuditEvent
-	63, // [63:81] is the sub-list for method output_type
-	45, // [45:63] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	0,  // 0: internal.broker.localpb.HelloResponse.level:type_name -> internal.broker.localpb.ServiceLevel
+	21, // 1: internal.broker.localpb.RegisterResponse.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
+	22, // 2: internal.broker.localpb.RegisterResponse.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
+	23, // 3: internal.broker.localpb.RegisterResponse.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
+	15, // 4: internal.broker.localpb.AgentUp.registration:type_name -> internal.broker.localpb.Registration
+	16, // 5: internal.broker.localpb.AgentUp.name_report:type_name -> internal.broker.localpb.NameReport
+	17, // 6: internal.broker.localpb.AgentUp.status_report:type_name -> internal.broker.localpb.StatusReport
+	18, // 7: internal.broker.localpb.AgentUp.delivery_report:type_name -> internal.broker.localpb.DeliveryReport
+	3,  // 8: internal.broker.localpb.Registration.status:type_name -> internal.broker.localpb.AgentStatus
+	3,  // 9: internal.broker.localpb.StatusReport.status:type_name -> internal.broker.localpb.AgentStatus
+	1,  // 10: internal.broker.localpb.DeliveryReport.outcome:type_name -> internal.broker.localpb.DeliveryOutcome
+	21, // 11: internal.broker.localpb.AgentDown.registration_complete:type_name -> internal.broker.localpb.RegistrationComplete
+	22, // 12: internal.broker.localpb.AgentDown.not_registered:type_name -> internal.broker.localpb.RegistrationProblem
+	23, // 13: internal.broker.localpb.AgentDown.agent_changed:type_name -> internal.broker.localpb.AgentChangedEvent
+	20, // 14: internal.broker.localpb.AgentDown.delivery:type_name -> internal.broker.localpb.Delivery
+	2,  // 15: internal.broker.localpb.RegistrationProblem.reason:type_name -> internal.broker.localpb.NotRegisteredReason
+	3,  // 16: internal.broker.localpb.AgentChangedEvent.status:type_name -> internal.broker.localpb.AgentStatus
+	26, // 17: internal.broker.localpb.ListAgentsResponse.agents:type_name -> internal.broker.localpb.AgentEntry
+	3,  // 18: internal.broker.localpb.AgentEntry.status:type_name -> internal.broker.localpb.AgentStatus
+	35, // 19: internal.broker.localpb.ListTopicsResponse.public_topics:type_name -> internal.broker.localpb.PublicTopic
+	39, // 20: internal.broker.localpb.ListBrokersResponse.brokers:type_name -> internal.broker.localpb.BrokerInfo
+	38, // 21: internal.broker.localpb.ListBrokersResponse.local:type_name -> internal.broker.localpb.LocalBrokerState
+	55, // 22: internal.broker.localpb.LocalBrokerState.degraded:type_name -> internal.broker.localpb.DegradedState
+	65, // 23: internal.broker.localpb.BrokerInfo.advertised_addresses:type_name -> internal.broker.localpb.AdvertisedAddress
+	4,  // 24: internal.broker.localpb.BrokerInfo.status:type_name -> internal.broker.localpb.BrokerStatus
+	5,  // 25: internal.broker.localpb.BrokerInfo.role:type_name -> internal.broker.localpb.PeerRole
+	6,  // 26: internal.broker.localpb.BrokerInfo.link_state:type_name -> internal.broker.localpb.LinkState
+	66, // 27: internal.broker.localpb.CreatePairingKeyResponse.expires_at:type_name -> google.protobuf.Timestamp
+	48, // 28: internal.broker.localpb.GetConfigResponse.entries:type_name -> internal.broker.localpb.ConfigEntry
+	49, // 29: internal.broker.localpb.ConfigEntry.value:type_name -> internal.broker.localpb.ConfigValue
+	67, // 30: internal.broker.localpb.ConfigValue.duration_value:type_name -> google.protobuf.Duration
+	50, // 31: internal.broker.localpb.ConfigValue.string_list_value:type_name -> internal.broker.localpb.StringList
+	49, // 32: internal.broker.localpb.SetConfigResponse.old_value:type_name -> internal.broker.localpb.ConfigValue
+	49, // 33: internal.broker.localpb.SetConfigResponse.new_value:type_name -> internal.broker.localpb.ConfigValue
+	60, // 34: internal.broker.localpb.StatusResponse.agents:type_name -> internal.broker.localpb.AgentStatusEntry
+	39, // 35: internal.broker.localpb.StatusResponse.peers:type_name -> internal.broker.localpb.BrokerInfo
+	55, // 36: internal.broker.localpb.StatusResponse.degraded:type_name -> internal.broker.localpb.DegradedState
+	7,  // 37: internal.broker.localpb.DegradedState.level:type_name -> internal.broker.localpb.DegradedLevel
+	3,  // 38: internal.broker.localpb.AgentStatusEntry.status:type_name -> internal.broker.localpb.AgentStatus
+	66, // 39: internal.broker.localpb.AuditRequest.since:type_name -> google.protobuf.Timestamp
+	66, // 40: internal.broker.localpb.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	8,  // 41: internal.broker.localpb.AuditEvent.event:type_name -> internal.broker.localpb.AuditEventKind
+	63, // 42: internal.broker.localpb.AuditEvent.peer:type_name -> internal.broker.localpb.PeerRef
+	49, // 43: internal.broker.localpb.AuditEvent.old_value:type_name -> internal.broker.localpb.ConfigValue
+	49, // 44: internal.broker.localpb.AuditEvent.new_value:type_name -> internal.broker.localpb.ConfigValue
+	9,  // 45: internal.broker.localpb.ErrorDetail.code:type_name -> internal.broker.localpb.ErrorCode
+	10, // 46: internal.broker.localpb.Local.Hello:input_type -> internal.broker.localpb.HelloRequest
+	14, // 47: internal.broker.localpb.Local.RegisterAgent:input_type -> internal.broker.localpb.AgentUp
+	12, // 48: internal.broker.localpb.Local.Register:input_type -> internal.broker.localpb.RegisterRequest
+	24, // 49: internal.broker.localpb.Local.ListAgents:input_type -> internal.broker.localpb.ListAgentsRequest
+	27, // 50: internal.broker.localpb.Local.Send:input_type -> internal.broker.localpb.SendRequest
+	29, // 51: internal.broker.localpb.Local.JoinTopic:input_type -> internal.broker.localpb.JoinTopicRequest
+	31, // 52: internal.broker.localpb.Local.LeaveTopic:input_type -> internal.broker.localpb.LeaveTopicRequest
+	33, // 53: internal.broker.localpb.Local.ListTopics:input_type -> internal.broker.localpb.ListTopicsRequest
+	36, // 54: internal.broker.localpb.Local.ListBrokers:input_type -> internal.broker.localpb.ListBrokersRequest
+	40, // 55: internal.broker.localpb.Local.Connect:input_type -> internal.broker.localpb.ConnectRequest
+	42, // 56: internal.broker.localpb.Local.Disconnect:input_type -> internal.broker.localpb.DisconnectRequest
+	44, // 57: internal.broker.localpb.Local.CreatePairingKey:input_type -> internal.broker.localpb.CreatePairingKeyRequest
+	46, // 58: internal.broker.localpb.Local.GetConfig:input_type -> internal.broker.localpb.GetConfigRequest
+	51, // 59: internal.broker.localpb.Local.SetConfig:input_type -> internal.broker.localpb.SetConfigRequest
+	53, // 60: internal.broker.localpb.Local.Status:input_type -> internal.broker.localpb.StatusRequest
+	56, // 61: internal.broker.localpb.Local.UpdateStatus:input_type -> internal.broker.localpb.UpdateStatusRequest
+	58, // 62: internal.broker.localpb.Local.ApplyUpdate:input_type -> internal.broker.localpb.ApplyUpdateRequest
+	61, // 63: internal.broker.localpb.Local.Audit:input_type -> internal.broker.localpb.AuditRequest
+	11, // 64: internal.broker.localpb.Local.Hello:output_type -> internal.broker.localpb.HelloResponse
+	19, // 65: internal.broker.localpb.Local.RegisterAgent:output_type -> internal.broker.localpb.AgentDown
+	13, // 66: internal.broker.localpb.Local.Register:output_type -> internal.broker.localpb.RegisterResponse
+	25, // 67: internal.broker.localpb.Local.ListAgents:output_type -> internal.broker.localpb.ListAgentsResponse
+	28, // 68: internal.broker.localpb.Local.Send:output_type -> internal.broker.localpb.SendResponse
+	30, // 69: internal.broker.localpb.Local.JoinTopic:output_type -> internal.broker.localpb.JoinTopicResponse
+	32, // 70: internal.broker.localpb.Local.LeaveTopic:output_type -> internal.broker.localpb.LeaveTopicResponse
+	34, // 71: internal.broker.localpb.Local.ListTopics:output_type -> internal.broker.localpb.ListTopicsResponse
+	37, // 72: internal.broker.localpb.Local.ListBrokers:output_type -> internal.broker.localpb.ListBrokersResponse
+	41, // 73: internal.broker.localpb.Local.Connect:output_type -> internal.broker.localpb.ConnectResponse
+	43, // 74: internal.broker.localpb.Local.Disconnect:output_type -> internal.broker.localpb.DisconnectResponse
+	45, // 75: internal.broker.localpb.Local.CreatePairingKey:output_type -> internal.broker.localpb.CreatePairingKeyResponse
+	47, // 76: internal.broker.localpb.Local.GetConfig:output_type -> internal.broker.localpb.GetConfigResponse
+	52, // 77: internal.broker.localpb.Local.SetConfig:output_type -> internal.broker.localpb.SetConfigResponse
+	54, // 78: internal.broker.localpb.Local.Status:output_type -> internal.broker.localpb.StatusResponse
+	57, // 79: internal.broker.localpb.Local.UpdateStatus:output_type -> internal.broker.localpb.UpdateStatusResponse
+	59, // 80: internal.broker.localpb.Local.ApplyUpdate:output_type -> internal.broker.localpb.ApplyUpdateResponse
+	62, // 81: internal.broker.localpb.Local.Audit:output_type -> internal.broker.localpb.AuditEvent
+	64, // [64:82] is the sub-list for method output_type
+	46, // [46:64] is the sub-list for method input_type
+	46, // [46:46] is the sub-list for extension type_name
+	46, // [46:46] is the sub-list for extension extendee
+	0,  // [0:46] is the sub-list for field type_name
 }
 
 func init() { file_internal_broker_localpb_local_proto_init() }
@@ -4618,7 +4685,7 @@ func file_internal_broker_localpb_local_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_broker_localpb_local_proto_rawDesc), len(file_internal_broker_localpb_local_proto_rawDesc)),
-			NumEnums:      9,
+			NumEnums:      10,
 			NumMessages:   56,
 			NumExtensions: 0,
 			NumServices:   1,

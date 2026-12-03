@@ -96,7 +96,7 @@ func NewConnectorWith(o ConnectorOptions) *Connector {
 		find:            Find,
 		probe:           inspectSocket,
 		dial:            Dial,
-		hello:           hello,
+		hello:           connectorHello,
 		waitNotReady:    waitNotReady,
 		protocolVersion: version,
 	}

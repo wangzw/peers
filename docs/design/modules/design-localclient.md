@@ -52,12 +52,14 @@ const SystemRetryDeadline = 10 * time.Second
 func Dial(t Target) (*grpc.ClientConn, localpb.LocalClient, error)
 
 // Hello exchanges protocol versions; Compatible is false on a version mismatch.
+// It is bounded only by ctx.
 func Hello(ctx context.Context, c localpb.LocalClient) (HelloResult, error)
 
 type HelloResult struct {
     Compatible    bool
     BrokerVersion uint32 // 0 when the Broker's refusal names none
     Level         localpb.ServiceLevel
+    Refusal       string // the ErrorDetail message of a version_mismatch refusal, as the Broker sent it; empty otherwise
 }
 
 // Phase classifies why a Connector returned no connection.
@@ -164,7 +166,7 @@ After connecting to a socket and before sending any byte, `localclient` reads th
 
 ### Version Check
 
-After connecting, the caller sends `Hello` with its `localpb.ProtocolVersion`. The Broker answers with its own version and level; when the versions differ the Broker keeps the connection open but answers every later call except `Hello` with `version_mismatch`. `Connect` then returns `PhaseVersionMismatch`, keeps the connection until it leaves the READY state (the Broker exited or restarted), and only then lets the caller connect again, so it neither polls a mismatched Broker nor loses the moment the Broker restarts. The remedy names what to restart: for a user Broker, restart this account's Broker with the same peers version, by `peers service install` as a user service or `peers service run` in a terminal; for a system Broker, ask the administrator to restart the system service with the same version.
+After connecting, the caller sends `Hello` with its `localpb.ProtocolVersion`. The Broker answers with its own version and level; when the versions differ the Broker keeps the connection open but answers every later call except `Hello` with `version_mismatch`. `Hello` is bounded only by the caller's context; a `Connector` bounds its own `Hello` at 3 seconds so that a Broker that stops answering cannot hold up `Connect`, and a terminal command bounds it at the 10 seconds a unary call has ([broker](design-broker.md) "External Interface Contract"). `Connect` then returns `PhaseVersionMismatch`, keeps the connection until it leaves the READY state (the Broker exited or restarted), and only then lets the caller connect again, so it neither polls a mismatched Broker nor loses the moment the Broker restarts. The remedy names what to restart: for a user Broker, restart this account's Broker with the same peers version, by `peers service install` as a user service or `peers service run` in a terminal; for a system Broker, ask the administrator to restart the system service with the same version.
 
 ### Reconnecting
 

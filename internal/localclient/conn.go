@@ -148,9 +148,16 @@ func unixPathFromAddress(address string) string {
 type HelloResult struct {
 	Compatible    bool
 	BrokerVersion uint32
+	// Level is the form the answering Broker runs in; SERVICE_LEVEL_UNSPECIFIED
+	// on a refusal or from a Broker of an earlier release.
+	Level localpb.ServiceLevel
+	// Refusal is the ErrorDetail message of a version_mismatch refusal, as the
+	// Broker sent it; empty otherwise.
+	Refusal string
 }
 
 // Hello exchanges protocol versions; Compatible is false on a version mismatch.
+// It is bounded only by ctx.
 func Hello(ctx context.Context, c localpb.LocalClient) (HelloResult, error) {
 	return hello(ctx, c, localpb.ProtocolVersion)
 }
@@ -159,18 +166,23 @@ func Hello(ctx context.Context, c localpb.LocalClient) (HelloResult, error) {
 // detail, hello returns no error: the caller keeps the connection and waits for
 // the Broker to go away rather than retry.
 func hello(ctx context.Context, c localpb.LocalClient, version uint32) (HelloResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, helloTimeout)
-	defer cancel()
-
 	resp, err := c.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: version})
 	if err != nil {
 		if d := errorDetail(err); d != nil && d.GetCode() == localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH {
-			return HelloResult{}, nil
+			return HelloResult{Refusal: d.GetMessage()}, nil
 		}
 		return HelloResult{}, err
 	}
 	v := resp.GetProtocolVersion()
-	return HelloResult{Compatible: v == version, BrokerVersion: v}, nil
+	return HelloResult{Compatible: v == version, BrokerVersion: v, Level: resp.GetLevel()}, nil
+}
+
+// connectorHello bounds Hello at helloTimeout so that a Broker that stops
+// answering cannot hold up Connect.
+func connectorHello(ctx context.Context, c localpb.LocalClient, version uint32) (HelloResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, helloTimeout)
+	defer cancel()
+	return hello(ctx, c, version)
 }
 
 func waitNotReady(ctx context.Context, cc *grpc.ClientConn) {

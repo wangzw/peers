@@ -170,6 +170,57 @@ func TestHello(t *testing.T) {
 		}
 	})
 
+	t.Run("reports the level", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			level localpb.ServiceLevel
+			hello func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error)
+		}{
+			{
+				name:  "user",
+				level: localpb.ServiceLevel_SERVICE_LEVEL_USER,
+				hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+					return &localpb.HelloResponse{
+						ProtocolVersion: localpb.ProtocolVersion,
+						Level:           localpb.ServiceLevel_SERVICE_LEVEL_USER,
+					}, nil
+				},
+			},
+			{
+				name:  "system",
+				level: localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM,
+				hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+					return &localpb.HelloResponse{
+						ProtocolVersion: localpb.ProtocolVersion,
+						Level:           localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM,
+					}, nil
+				},
+			},
+			{
+				name:  "none from an earlier release",
+				level: localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, conn := dialFakeConn(t, fakelocal.Handlers{Hello: tc.hello})
+				res, err := Hello(context.Background(), conn.c)
+				if err != nil {
+					t.Fatalf("Hello: %v", err)
+				}
+				if !res.Compatible {
+					t.Fatalf("Hello = %+v, want compatible", res)
+				}
+				if res.Level != tc.level {
+					t.Fatalf("Level = %v, want %v", res.Level, tc.level)
+				}
+				if res.Refusal != "" {
+					t.Fatalf("Refusal = %q, want empty", res.Refusal)
+				}
+			})
+		}
+	})
+
 	t.Run("different version in the response", func(t *testing.T) {
 		_, conn := dialFakeConn(t, fakelocal.Handlers{
 			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
@@ -185,6 +236,9 @@ func TestHello(t *testing.T) {
 		}
 		if res.BrokerVersion != 2 {
 			t.Fatalf("BrokerVersion = %d, want 2", res.BrokerVersion)
+		}
+		if res.Refusal != "" {
+			t.Fatalf("Refusal = %q, want empty", res.Refusal)
 		}
 	})
 
@@ -233,6 +287,12 @@ func TestHello(t *testing.T) {
 		if res.BrokerVersion != 0 {
 			t.Fatalf("BrokerVersion = %d, want 0", res.BrokerVersion)
 		}
+		if res.Level != localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED {
+			t.Fatalf("Level = %v, want unspecified", res.Level)
+		}
+		if res.Refusal != "protocol version mismatch" {
+			t.Fatalf("Refusal = %q, want the Broker's message", res.Refusal)
+		}
 	})
 
 	t.Run("other error is a connection failure", func(t *testing.T) {
@@ -280,6 +340,36 @@ func TestHello(t *testing.T) {
 			t.Fatalf("Hello did not return within %s of the caller context being cancelled", eventTimeout)
 		}
 	})
+}
+
+// TestHelloKeepsTheCallerDeadline checks that Hello passes the caller's own
+// deadline to the Broker rather than capping it at the Connector's bound.
+func TestHelloKeepsTheCallerDeadline(t *testing.T) {
+	left := make(chan time.Duration, 1)
+	_, conn := dialFakeConn(t, fakelocal.Handlers{
+		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			d, ok := ctx.Deadline()
+			if !ok {
+				left <- 0
+				return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+			}
+			left <- time.Until(d)
+			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := Hello(ctx, conn.c); err != nil {
+		t.Fatalf("Hello: %v", err)
+	}
+	select {
+	case remaining := <-left:
+		if remaining <= helloTimeout {
+			t.Fatalf("the Broker saw %s left of the caller's deadline, want more than %s", remaining, helloTimeout)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Hello never reached the fake Broker")
+	}
 }
 
 // TestWaitNotReady checks that waitNotReady returns when the connection leaves

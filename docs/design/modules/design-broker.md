@@ -90,6 +90,8 @@ The status and listing messages carry the following; field numbers continue the 
 
 | Message | Content |
 |---|---|
+| `HelloResponse` | `protocol_version = 1`, `ServiceLevel level = 2` |
+| `ServiceLevel` | `SERVICE_LEVEL_UNSPECIFIED = 0` (answered by a Broker of an earlier release), `SERVICE_LEVEL_USER = 1`, `SERVICE_LEVEL_SYSTEM = 2` |
 | `StatusResponse` | `agents = 1`; number 2 and the name `peers` reserved; `available_version = 3`, `current_version = 4`, `offline = 5`, `degraded = 6`; `alias = 7` (this Broker's effective alias); `bytes fingerprint = 8`; `repeated AdvertisedAddress advertised_addresses = 9` (this Broker's advertised address list in order, direct and relay items); `repeated RelayInfo relays = 10` |
 | `ListBrokersResponse` | `brokers = 1`, `local = 2`, `repeated RelayInfo relays = 3` |
 | `BrokerInfo` | the existing fields 1 to 8, plus `LinkPath link_path = 9` (`LINK_PATH_UNSPECIFIED`, `LINK_PATH_DIRECT`, `LINK_PATH_RELAYED`) and `string relay_address = 10` (the relay's `host:port`), both set only for an established link |
