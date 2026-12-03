@@ -8,10 +8,11 @@
 // test).
 //
 // A package under internal/<module>/<pb> counts as part of <module>, because
-// the generated protobuf packages live in such subdirectories. The two
-// protobuf packages under internal/broker are the exception: localpb and
-// deliverpb are nodes of their own, because mcpserver may only reach the local
-// interface and deliverpb itself depends on localpb.
+// the generated protobuf packages live in such subdirectories. The exceptions
+// are nodes of their own: localpb and deliverpb under internal/broker, because
+// mcpserver may only reach the local interface and deliverpb itself depends on
+// localpb, and relaypb under internal/relay, because relayclient imports it and
+// nothing else of relay.
 package main
 
 import (
@@ -33,16 +34,16 @@ const testkitNode = "testkit"
 // allowed maps each package in the module graph to the project packages it may
 // import. A package absent from this map may import no project package at all.
 var allowed = map[string][]string{
-	"cmd":         {"broker", "mcpserver", "localclient", "chat", "config", "service", "update"},
+	"cmd":         {"broker", "mcpserver", "localclient", "chat", "config", "service", "update", "relay"},
 	"mcpserver":   {"localpb", "localclient", "adapter", "inbox", "envelope"},
 	"adapter":     {"localclient", "localpb", "envelope"},
-	"broker":      {"topic", "directory", "link", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "update", "runlog"},
+	"broker":      {"topic", "directory", "link", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "update", "runlog", "relayclient"},
 	"deliverpb":   {"localpb"},
 	"topic":       {"link", "envelope"},
-	"directory":   {"link", "pairing", "config"},
-	"link":        {"pairing", "config"},
-	"pairing":     {"config"},
-	"config":      {"accountdb"},
+	"directory":   {"link", "pairing", "config", "relayaddr"},
+	"link":        {"pairing", "config", "relayclient", "relayaddr"},
+	"pairing":     {"config", "relayaddr"},
+	"config":      {"accountdb", "relayaddr"},
 	"localclient": {"localpb", "config"},
 	"service":     {"config", "accountdb", "procsig"},
 	"update":      {"service", "config", "procsig"},
@@ -53,6 +54,10 @@ var allowed = map[string][]string{
 	"procsig":     nil,
 	"localpb":     nil,
 	"envelope":    nil,
+	"relayaddr":   nil,
+	"relaypb":     nil,
+	"relay":       {"relaypb", "relayaddr", "update", "runlog", "procsig"},
+	"relayclient": {"relaypb", "config", "relayaddr"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.
@@ -254,6 +259,9 @@ func nodeOf(importPath string) (string, bool) {
 			case "deliverpb":
 				return "deliverpb", true
 			}
+		}
+		if parts[1] == "relay" && len(parts) >= 3 && parts[2] == "relaypb" {
+			return "relaypb", true
 		}
 		return parts[1], true
 	case "cmd":

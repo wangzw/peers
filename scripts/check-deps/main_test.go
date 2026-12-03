@@ -26,6 +26,12 @@ func TestNodeOf(t *testing.T) {
 		{"runlog is its own node", project("internal/runlog"), "runlog", true},
 		{"a proto subdirectory belongs to its module", project("internal/topic/topicpb"), "topic", true},
 		{"link proto belongs to link", project("internal/link/linkpb"), "link", true},
+		{"relaypb is its own node", project("internal/relay/relaypb"), "relaypb", true},
+		{"another package under relay is relay", project("internal/relay/relayusers"), "relay", true},
+		{"relay itself is relay", project("internal/relay"), "relay", true},
+		{"relayaddr", project("internal/relayaddr"), "relayaddr", true},
+		{"relayclient", project("internal/relayclient"), "relayclient", true},
+		{"relaytest belongs to testkit", project("internal/testkit/relaytest"), "testkit", true},
 		{"testkit", project("internal/testkit"), "testkit", true},
 		{"cmd", project("cmd/peers"), "cmd", true},
 		{"third_party is outside the graph", project("third_party/foo"), "", false},
@@ -176,6 +182,126 @@ func TestCheckEdge(t *testing.T) {
 		{
 			name: "a package may import its own package",
 			from: project("internal/broker"), to: project("internal/broker"),
+		},
+		{
+			name: "cmd may import relay",
+			from: project("cmd/peers"), to: project("internal/relay"),
+		},
+		{
+			name: "broker may import relayclient",
+			from: project("internal/broker"), to: project("internal/relayclient"),
+		},
+		{
+			name: "link may import relayclient",
+			from: project("internal/link"), to: project("internal/relayclient"),
+		},
+		{
+			name: "link may import relayaddr",
+			from: project("internal/link"), to: project("internal/relayaddr"),
+		},
+		{
+			name: "pairing may import relayaddr",
+			from: project("internal/pairing"), to: project("internal/relayaddr"),
+		},
+		{
+			name: "directory may import relayaddr",
+			from: project("internal/directory"), to: project("internal/relayaddr"),
+		},
+		{
+			name: "config may import relayaddr",
+			from: project("internal/config"), to: project("internal/relayaddr"),
+		},
+		{
+			name: "relay may import relaypb",
+			from: project("internal/relay"), to: project("internal/relay/relaypb"),
+		},
+		{
+			name: "relay may import relayaddr",
+			from: project("internal/relay"), to: project("internal/relayaddr"),
+		},
+		{
+			name: "relay may import update",
+			from: project("internal/relay"), to: project("internal/update"),
+		},
+		{
+			name: "relay may import runlog",
+			from: project("internal/relay"), to: project("internal/runlog"),
+		},
+		{
+			name: "relay may import procsig",
+			from: project("internal/relay"), to: project("internal/procsig"),
+		},
+		{
+			name: "relayclient may import relaypb",
+			from: project("internal/relayclient"), to: project("internal/relay/relaypb"),
+		},
+		{
+			name: "relayclient may import config",
+			from: project("internal/relayclient"), to: project("internal/config"),
+		},
+		{
+			name: "relayclient may import relayaddr",
+			from: project("internal/relayclient"), to: project("internal/relayaddr"),
+		},
+		{
+			name:    "relayclient may not import relay",
+			from:    project("internal/relayclient"),
+			to:      project("internal/relay"),
+			wantErr: true,
+		},
+		{
+			name:    "relayclient may not import link",
+			from:    project("internal/relayclient"),
+			to:      project("internal/link"),
+			wantErr: true,
+		},
+		{
+			name:    "relayclient may not import pairing",
+			from:    project("internal/relayclient"),
+			to:      project("internal/pairing"),
+			wantErr: true,
+		},
+		{
+			name:    "relay may not import config",
+			from:    project("internal/relay"),
+			to:      project("internal/config"),
+			wantErr: true,
+		},
+		{
+			name:    "relay may not import broker",
+			from:    project("internal/relay"),
+			to:      project("internal/broker"),
+			wantErr: true,
+		},
+		{
+			name:    "relay may not import link",
+			from:    project("internal/relay"),
+			to:      project("internal/link"),
+			wantErr: true,
+		},
+		{
+			name:    "relay may not import pairing",
+			from:    project("internal/relay"),
+			to:      project("internal/pairing"),
+			wantErr: true,
+		},
+		{
+			name:    "relay may not import relayclient",
+			from:    project("internal/relay"),
+			to:      project("internal/relayclient"),
+			wantErr: true,
+		},
+		{
+			name:    "relayaddr may not import config",
+			from:    project("internal/relayaddr"),
+			to:      project("internal/config"),
+			wantErr: true,
+		},
+		{
+			name:    "relaypb may not import relay",
+			from:    project("internal/relay/relaypb"),
+			to:      project("internal/relay"),
+			wantErr: true,
 		},
 	}
 	for _, tt := range tests {
