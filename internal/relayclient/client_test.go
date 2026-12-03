@@ -869,3 +869,34 @@ func TestClientClose(t *testing.T) {
 	}
 	c.Close()
 }
+
+// TestClientCloseDropsRegistration checks that Close leaves no relay in the
+// registered state: a closed client holds no registration anywhere, so
+// AnyRegistered is false and States returns nothing.
+func TestClientCloseDropsRegistration(t *testing.T) {
+	c, _, _ := newTestClient(t, newFakeSettings(
+		relayEntry("home", "relay.example.net:17444", "k", true),
+		relayEntry("off", "relay2.example.net:17444", "k", false),
+	), nil)
+	if !c.registered("home", 1, &clientCloser{}) {
+		t.Fatal("registered did not apply")
+	}
+	if !c.AnyRegistered() {
+		t.Fatal("AnyRegistered() = false before Close")
+	}
+
+	c.Close()
+
+	if c.AnyRegistered() {
+		t.Error("AnyRegistered() = true after Close")
+	}
+	states := c.States()
+	for _, s := range states {
+		if s.State == Registered {
+			t.Errorf("relay %q is registered after Close", s.Name)
+		}
+	}
+	if len(states) != 0 {
+		t.Errorf("States() returned %d records after Close, want none", len(states))
+	}
+}

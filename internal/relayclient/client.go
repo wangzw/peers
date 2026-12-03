@@ -294,7 +294,8 @@ func (c *Client) Usable(relay string) bool {
 	return err == nil
 }
 
-// AnyRegistered reports whether some relay is in the registered state.
+// AnyRegistered reports whether some relay is in the registered state; it is
+// false after Close.
 func (c *Client) AnyRegistered() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -307,7 +308,7 @@ func (c *Client) AnyRegistered() bool {
 }
 
 // States returns every configured relay's name, canonical address, state and
-// detail, in file order.
+// detail, in file order; after Close it returns nothing.
 func (c *Client) States() []Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -323,8 +324,9 @@ func (c *Client) States() []Status {
 	return states
 }
 
-// Close closes every leg and stops every loop; it returns after the goroutines
-// the client started have exited. A second call returns after the same.
+// Close closes every leg and stops every loop and drops every record; it
+// returns after the goroutines the client started have exited, so no relay is
+// registered afterwards. A second call returns after the same.
 func (c *Client) Close() {
 	c.mu.Lock()
 	already := c.closed
@@ -340,6 +342,7 @@ func (c *Client) Close() {
 				rec.regLeg = nil
 			}
 		}
+		c.records = nil
 	}
 	c.mu.Unlock()
 	for _, cancel := range cancels {

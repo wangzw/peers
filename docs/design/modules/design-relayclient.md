@@ -82,14 +82,16 @@ func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error)
 // wait running; link skips a relay candidate that is not usable.
 func (c *Client) Usable(relay string) bool
 
-// AnyRegistered reports whether some relay is in the registered state.
+// AnyRegistered reports whether some relay is in the registered state; it is
+// false after Close.
 func (c *Client) AnyRegistered() bool
 
 // States returns every configured relay's name, canonical address, state and
-// detail, in file order.
+// detail, in file order; after Close it returns nothing.
 func (c *Client) States() []Status
 
-// Close closes every leg and stops every loop; it returns after they exit.
+// Close closes every leg and stops every loop and drops every record; it
+// returns after the goroutines have exited.
 func (c *Client) Close()
 
 type Status struct {
@@ -218,6 +220,8 @@ One record per relay entry, in memory, keyed by the entry's name:
 | `registration failed` | Set to register, stopped: the relay rejected the API key or superseded the registration in use | Nothing: no registration leg and no dial through this relay until the entry changes or the Broker restarts | The pass was taken away; the phone stays on the hook |
 | `registration off` | Configured not to register | Dialing through the relay when `link` or `pairing` asks, unless a rejected key stopped that; the detail gives the latest dial failure or the stop | A public phone used only to call out |
 
+A closed client holds no record: `Close` drops every record, so after it no relay is registered and `States` returns nothing.
+
 ## Core Algorithms and Flows
 
 ### Worked Example
@@ -314,7 +318,7 @@ The detail contains no API key, and no relay message is shown verbatim. Failures
 
 ## Concurrency and Transaction Boundaries
 
-Each record set to register has one goroutine running its registration loop, with the leg's reader on a second goroutine while registered; each accept leg runs on its own goroutine; `Dial` runs on the caller's goroutine. All records are under one mutex, which is held only to read or change record fields and is never held across a network operation, a wait or a callback. Every result is applied only if the record's generation is still the one the operation started with. `Reconfigure` replaces records under the mutex and cancels the replaced records' loops after releasing it; `States` copies under the mutex. `OnAccepted` is called without the mutex held. `Close` cancels every loop and closes every leg, and returns after the goroutines have exited; no callback runs after it returns.
+Each record set to register has one goroutine running its registration loop, with the leg's reader on a second goroutine while registered; each accept leg runs on its own goroutine; `Dial` runs on the caller's goroutine. All records are under one mutex, which is held only to read or change record fields and is never held across a network operation, a wait or a callback. Every result is applied only if the record's generation is still the one the operation started with. `Reconfigure` replaces records under the mutex and cancels the replaced records' loops after releasing it; `States` copies under the mutex. `OnAccepted` is called without the mutex held. `Close` cancels every loop, closes every leg and drops every record, and returns after the goroutines have exited; no callback runs after it returns.
 
 ## Implementation Status
 
