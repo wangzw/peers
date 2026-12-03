@@ -66,8 +66,8 @@ func TestRunProcessServesMCP(t *testing.T) {
 	)
 	cs, _ := startRunProcess(t, env)
 
-	if got := len(listTools(t, cs)); got != 13 {
-		t.Fatalf("ListTools returned %d tools, want 13", got)
+	if got := len(listTools(t, cs)); got != 12 {
+		t.Fatalf("ListTools returned %d tools, want 12", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
@@ -91,8 +91,8 @@ func TestRunProcessSurvivesMissingBroker(t *testing.T) {
 	)
 	cs, cmd := startRunProcess(t, env)
 
-	if got := len(listTools(t, cs)); got != 13 {
-		t.Fatalf("ListTools returned %d tools, want 13", got)
+	if got := len(listTools(t, cs)); got != 12 {
+		t.Fatalf("ListTools returned %d tools, want 12", got)
 	}
 
 	var res *mcp.CallToolResult

@@ -26,7 +26,6 @@ func TestMirroredProductTimersMatch(t *testing.T) {
 		{"internal/mcpserver/handlers_messaging.go", "listAgentsRPCTimeout", listAgentsRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_messaging.go", "sendMessageRPCTimeout", sendMessageRPCTimeoutMirror},
 		{"internal/mcpserver/handlers_brokers.go", "connectBrokerRPCTimeout", connectBrokerRPCTimeoutMirror},
-		{"internal/mcpserver/handlers_update.go", "updateBrokerRPCTimeout", updateBrokerRPCTimeoutMirror},
 		{"internal/mcpserver/topics.go", "topicRPCTimeout", topicRPCTimeoutMirror},
 		{"internal/mcpserver/updatehint.go", "updateStatusTimeout", updateHintTimeoutMirror},
 	} {
@@ -53,7 +52,6 @@ func TestToolPollBoundsDeriveFromHandlerBound(t *testing.T) {
 		{"list_agents", listAgentsRPCTimeoutMirror},
 		{"send_message", sendMessageRPCTimeoutMirror},
 		{"connect_broker", connectBrokerRPCTimeoutMirror},
-		{"update_broker", updateBrokerRPCTimeoutMirror},
 		{"list_topics", topicRPCTimeoutMirror},
 		{"join_topic", topicRPCTimeoutMirror},
 		{"leave_topic", topicRPCTimeoutMirror},

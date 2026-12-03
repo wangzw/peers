@@ -9,6 +9,26 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// TestHintTextNamesOnlyTheCommand checks the user and system forms and that
+// neither names a tool.
+func TestHintTextNamesOnlyTheCommand(t *testing.T) {
+	for _, tc := range []struct {
+		system bool
+		want   string
+	}{
+		{false, wantHint},
+		{true, wantSystemHint},
+	} {
+		got := hintText("0.1.1", "0.1.0", tc.system)
+		if got != tc.want {
+			t.Errorf("hintText(system=%v) = %q, want %q", tc.system, got, tc.want)
+		}
+		if strings.Contains(got, "update_broker") || strings.Contains(got, "tool") {
+			t.Errorf("hintText(system=%v) = %q names a tool", tc.system, got)
+		}
+	}
+}
+
 // TestUpdateHintUsesFallbackCurrentVersion describes a Broker with no current
 // version using this process's version.
 func TestUpdateHintUsesFallbackCurrentVersion(t *testing.T) {

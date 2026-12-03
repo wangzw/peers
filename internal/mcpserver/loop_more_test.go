@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
 
 // TestLoopOnceStopsWhenContextEndsDuringConnect stops without recording a
@@ -96,5 +97,35 @@ func TestLoopWaitDefaultsToTimeAfter(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < d {
 		t.Fatalf("loopWait returned after %v, want at least the %v it was asked to wait", elapsed, d)
+	}
+}
+
+// TestRunLoopRecordsTheSelectedTargetKind checks that the stored status carries
+// whether the selected Broker is the system one, which the update hint reads.
+func TestRunLoopRecordsTheSelectedTargetKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind localclient.Kind
+		want bool
+	}{
+		{name: "system", kind: localclient.KindSystem, want: true},
+		{name: "user", kind: localclient.KindUser, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			fakelocal.Start(t, path, fakelocal.Handlers{})
+
+			st := &statusStore{}
+			deps := loopBaseDeps(st, newLoopClock())
+			deps.connector = loopConnectorAt(path, tc.kind)
+			loopStart(t, deps)
+
+			got := loopWaitStatus(t, st, "the connected status", func(s Status) bool {
+				return s.Phase == PhaseConnected
+			})
+			if got.System != tc.want {
+				t.Fatalf("status System for a %s target = %t, want %t", tc.name, got.System, tc.want)
+			}
+		})
 	}
 }

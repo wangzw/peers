@@ -54,6 +54,9 @@ type Status struct {
 	// RejectCode is the error code the Broker gave for a rejection, read only
 	// in PhaseBrokerRejected; internal when the refusal carried no ErrorDetail.
 	RejectCode localpb.ErrorCode
+	// System reports whether the selected Broker is the system Broker, whose
+	// update is run as root.
+	System bool
 }
 
 type statusStore struct {
@@ -112,7 +115,6 @@ type handlers struct {
 	listAgentsTimeout time.Duration
 	connectTimeout    time.Duration
 	sendTimeout       time.Duration
-	updateTimeout     time.Duration
 }
 
 // preflight returns the Status a tool call may use, or the error whose text is

@@ -19,9 +19,6 @@ description: "工具和命令改动 Broker 的范围，不超过调用账户手�
 | `create_pairing_key`、`peers key create` | 写 |
 | `connect_broker`、`peers broker connect` | 写 |
 | `disconnect_broker`、`peers broker disconnect` | 写 |
-| `update_broker`、经 Broker 执行的 `peers update` | 写 |
-
-`peers update` 在本地替换二进制时，改为检查二进制所在目录的写权限，情形是没有正在运行的 Broker，或选中的用户级 Broker 不在服务管理器下运行。
 
 用户级 Broker 的配置文件属于运行它的账户，所以这些检查对该账户自然通过。系统级 Broker 的文件是 `/etc/peers/config.yaml`。新安装会以属主 root、属组为默认的 `peers`、权限 `0660` 创建它；已存在的文件不改动。读权限还允许账户查看完整状态和审计日志；写权限允许它修改设置、管理配对。两级权限都由普通的文件权限决定，不另设管理员名单。
 
@@ -65,7 +62,6 @@ chgrp peers /etc/peers/config.yaml && chmod 0660 /etc/peers/config.yaml
 ## 其他前提
 
 - Claude Code 自己的权限设置决定一次工具调用是否需要你批准，这只管工具；终端命令不经过 Claude Code 的权限确认。文件权限检查与此独立，工具调用要文件权限检查和会话里的批准都允许才会执行。
-- 不要把 `update_broker` 加入 Claude Code 的自动批准名单。这条确认是升级前的最后一道人工检查；系统级安装时，Broker 替换的是以 root 运行的二进制。
 - 工具和终端命令都不能设置 `pairing.static_key`，也不能读取它的取值。`get_config` 与 `peers config list` 只报告它是否已设置，`set_config` 与 `peers config set` 对它总是失败。要设置、更换或删除它，直接编辑配置文件；Broker 无需重启就会采用改动。
 - 权限不足的错误不会改变任何状态：配置、对端和有效的配对密钥都保持原样。终端命令权限不足时，Broker 给出的错误会写到标准错误，其中包含配置文件的路径，命令以退出码 1 结束。
 - 配置文件权限检查在单独的进程里执行，槽位数量固定。槽位全部占用时，需要检查的命令会失败：`peers config set` 把 `peers config set: quota_exceeded: Too many configuration access checks are running; try again shortly.` 写到标准错误，以退出码 1 结束。稍后重试即可。

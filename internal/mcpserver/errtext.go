@@ -17,7 +17,6 @@ const (
 	callGeneric callKind = iota
 	callSend
 	callConnect
-	callUpdate
 )
 
 type permNeed int
@@ -65,8 +64,6 @@ func openingPhrase(tool string, kind callKind) string {
 		return "Not sent"
 	case callConnect:
 		return "Not connected"
-	case callUpdate:
-		return textUpdateFailed
 	default:
 		return tool + " failed"
 	}

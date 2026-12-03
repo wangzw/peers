@@ -6,13 +6,6 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 )
 
-// TestOpeningPhraseForUpdate prefixes an update failure with its own phrase.
-func TestOpeningPhraseForUpdate(t *testing.T) {
-	if got := openingPhrase("update_broker", callUpdate); got != textUpdateFailed {
-		t.Fatalf("openingPhrase(update) = %q, want %q", got, textUpdateFailed)
-	}
-}
-
 // TestAgentStatusNameNames names each agent status in words.
 func TestAgentStatusNameNames(t *testing.T) {
 	tests := []struct {

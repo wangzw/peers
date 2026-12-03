@@ -131,6 +131,29 @@ func TestQueryUpdateStatusDeadline(t *testing.T) {
 	}
 }
 
+// TestBrokerUpdateStatusCarriesTheSelectedKind checks that a query against the
+// system Broker reaches the hint as the system form.
+func TestBrokerUpdateStatusCarriesTheSelectedKind(t *testing.T) {
+	lis := startUpdateStatusServer(t, &updateStatusServer{respond: func(context.Context) (*localpb.UpdateStatusResponse, error) {
+		return &localpb.UpdateStatusResponse{CurrentVersion: "0.1.0", AvailableVersion: "0.1.1"}, nil
+	}})
+	cc := dialUpdateStatusServer(t, lis)
+	st := &statusStore{}
+	st.Update(func(s *Status) {
+		s.Phase = PhaseConnected
+		s.Conn = cc
+		s.System = true
+	})
+
+	got, err := brokerUpdateStatus(st)(context.Background())
+	if err != nil {
+		t.Fatalf("brokerUpdateStatus: %v", err)
+	}
+	if !got.System || got.AvailableVersion != "0.1.1" {
+		t.Errorf("updateStatus = %+v, want the system flag and 0.1.1", got)
+	}
+}
+
 // TestBrokerUpdateStatusWithoutConnection checks that the source fails before
 // the loop has a connection.
 func TestBrokerUpdateStatusWithoutConnection(t *testing.T) {

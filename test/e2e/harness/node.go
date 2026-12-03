@@ -46,7 +46,6 @@ const (
 	listAgentsRPCTimeoutMirror    = 20 * time.Second
 	sendMessageRPCTimeoutMirror   = 30 * time.Second
 	connectBrokerRPCTimeoutMirror = 30 * time.Second
-	updateBrokerRPCTimeoutMirror  = 4 * time.Minute
 	topicRPCTimeoutMirror         = 10 * time.Second
 	updateHintTimeoutMirror       = 3 * time.Second
 )
@@ -71,9 +70,6 @@ const (
 	SendMessagePollBound = sendMessageRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
 	// ConnectBrokerPollBound bounds one connect_broker call.
 	ConnectBrokerPollBound = connectBrokerRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
-	// UpdateBrokerPollBound bounds one update_broker call, whose handler bound
-	// is four minutes.
-	UpdateBrokerPollBound = updateBrokerRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
 	// TopicCallPollBound bounds one topic tool call: the handler may spend
 	// topicRPCTimeout before the update hint runs.
 	TopicCallPollBound = topicRPCTimeoutMirror + updateHintTimeoutMirror + pollBoundMargin
@@ -100,8 +96,6 @@ func ToolPollBound(tool string) time.Duration {
 		return SendMessagePollBound
 	case "connect_broker":
 		return ConnectBrokerPollBound
-	case "update_broker":
-		return UpdateBrokerPollBound
 	case "list_topics", "join_topic", "leave_topic":
 		return TopicCallPollBound
 	case "get_config", "set_config", "set_broker_online", "list_brokers", "disconnect_broker", "create_pairing_key":

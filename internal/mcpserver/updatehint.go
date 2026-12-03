@@ -22,6 +22,9 @@ type updateStatus struct {
 	CurrentVersion   string
 	AvailableVersion string
 	ReleaseURL       string
+	// System reports whether the answering Broker was selected as the system
+	// Broker, whose update is run as root.
+	System bool
 }
 
 type updateStatusSource func(ctx context.Context) (updateStatus, error)
@@ -109,7 +112,7 @@ func (u *updateHint) take(ctx context.Context) (string, bool) {
 		current = u.fallbackCurrent
 	}
 	u.mu.Unlock()
-	return hintText(st.AvailableVersion, current), true
+	return hintText(st.AvailableVersion, current, st.System), true
 }
 
 // query runs the source with the query timeout; a panic in the source becomes
@@ -132,8 +135,11 @@ func (u *updateHint) query(ctx context.Context) (st updateStatus, err error) {
 	return u.source(qctx)
 }
 
-func hintText(available, current string) string {
+func hintText(available, current string, system bool) string {
+	command := "peers update"
+	if system {
+		command = "sudo peers update"
+	}
 	return fmt.Sprintf("peers %s is available (this Broker runs %s). "+
-		"To upgrade, the user can ask you to call update_broker or run `peers update` in a terminal.",
-		available, current)
+		"To update, the user runs `%s` in a terminal.", available, current, command)
 }

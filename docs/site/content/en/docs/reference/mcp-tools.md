@@ -1,7 +1,7 @@
 ---
 title: MCP tools
 weight: 1
-description: "The MCP server peer exposes tools for agents, messages, topics, Brokers, configuration and updates, each with its parameters and config-file permission."
+description: "The MCP server peer exposes tools for agents, messages, topics, Brokers and configuration, each with its parameters and config-file permission."
 ---
 
 This page lists the MCP tools that the model calls on your behalf. You ask for what you want in natural language; the tools are not slash commands, and typing `/` does not list them. Use `/mcp` to check that the `peer` server is connected.
@@ -24,7 +24,6 @@ A Claude Code session reaches `peers` through the MCP server `peer`, which the i
 | `get_config` | Reads this Broker's configuration. | `key` (string, optional): one key such as `broker.alias`; omit it for every key. | Read |
 | `set_config` | Changes one configuration key. | `key` (string, required). `value` (string, required): the new value as text, such as `10m`, `true` or `[a, b]`. | Write |
 | `set_broker_online` | Sets whether this Broker accepts messages from other hosts; links and messages sent from this Broker are not affected. | `online` (boolean, required): `true` accepts them, `false` refuses them. | Write |
-| `update_broker` | Upgrades this Broker to the latest formal release and restarts it. | None. | Write |
 
 ## Results
 
@@ -45,9 +44,8 @@ Every tool call that reaches the Broker has a fixed limit, and the MCP server re
 | `list_agents` | 20 seconds |
 | `send_message` | 30 seconds |
 | `connect_broker` | 30 seconds |
-| `update_broker` | 4 minutes |
 
-The limits are fixed values in the MCP server. They do not follow `send.request_timeout`, `link.dial_timeout` or any other configuration key, so setting one of those past the matching limit makes the tool return first. The call's deadline also applies to the Broker, so the Broker stops its handling when the tool gives up, and whatever was sent before then may already have taken effect: the message may have been delivered or the pairing may have completed, and the Messages and Brokers sections say how to check. On timeout, `send_message` returns `Delivery unknown` with the code `delivery_unknown`, `connect_broker` returns `Not connected`, and `update_broker` returns `Upgrade failed`; every other tool returns `<tool> failed: the Broker did not answer: <error> (code: internal)`, except that a nameless `join_topic` or `leave_topic` names the topics it handled and the one it stopped at, as `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` or `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`, and leaves out the handled part when it handled none. The Messages, Brokers and Updates sections give the full text for those three tools.
+The limits are fixed values in the MCP server. They do not follow `send.request_timeout`, `link.dial_timeout` or any other configuration key, so setting one of those past the matching limit makes the tool return first. The call's deadline also applies to the Broker, so the Broker stops its handling when the tool gives up, and whatever was sent before then may already have taken effect: the message may have been delivered or the pairing may have completed, and the Messages and Brokers sections say how to check. On timeout, `send_message` returns `Delivery unknown` with the code `delivery_unknown`, and `connect_broker` returns `Not connected`; every other tool returns `<tool> failed: the Broker did not answer: <error> (code: internal)`, except that a nameless `join_topic` or `leave_topic` names the topics it handled and the one it stopped at, as `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` or `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`, and leaves out the handled part when it handled none. The Messages and Brokers sections give the full text for those two tools.
 
 ### Agents
 
@@ -71,35 +69,27 @@ The limits are fixed values in the MCP server. They do not follow `send.request_
 
 `get_config` returns `entries`, each with a `key` and a `value`. For a secret key the value is only `(set)` or `(not set)`. `set_config` returns the key with its `old_value` and `new_value`.
 
-### Updates
-
-`update_broker` returns `from_version`, `to_version`, `restarting` and a `result` sentence. When the Broker upgrades, `restarting` is true and the result is `Upgrading the Broker from <from> to <to>; the Broker will restart and the connection will recover automatically. Reopen this session to use the new MCP server.` When it is already up to date, `to_version` is empty, `restarting` is false and the result is `The Broker is already up to date (<from>).` The call returns as soon as the Broker answers, before the restart finishes.
-
-When the Broker rejects the update or the update fails, the call returns an error beginning `Upgrade failed`. When the Broker cannot update itself, the error ends with ``(code: failed_precondition). Run `peers update` in a terminal instead.``; when another update is already in progress, it says `another update is already in progress` and ends with `(code: aborted)`.
-
-An `update_broker` call waits at most 4 minutes (see [Tool time limits]({{< relref "/docs/reference/mcp-tools" >}}#tool-time-limits)). When the Broker does not finish in time, the call returns ``Upgrade failed: the Broker did not complete the upgrade within 4 minutes (code: internal). The upgrade was either abandoned, leaving the running version unchanged (a replacement that had started is rolled back), or completed, leaving the Broker restarting with the new version. To check the result, run `peers --version`, run `peers service status`, or run `peers update` in a terminal.``
-
 ### Update notice
 
 Each MCP server process queries the Broker for the update state on its first tool call, and then at most once every 10 minutes. When a newer formal release is known, that tool result ends with one more text block:
 
 ```text
-peers <latest> is available (this Broker runs <installed>). To upgrade, the user can ask you to call update_broker or run `peers update` in a terminal.
+peers <latest> is available (this Broker runs <installed>). To update, the user runs `peers update` in a terminal.
 ```
 
-`<latest>` is the newest release and `<installed>` is the installed version. A session shows the notice once for a given version; if a newer release appears while the session stays open, a later tool call carries the notice again. A tool call that ends in a tool error still carries it. The notice is omitted and the tool result is unchanged when the query fails or times out, or when `update.check` is off. A failed query is not counted, so the next tool call queries again.
+`<latest>` is the newest release and `<installed>` is the installed version. A session that uses the system Broker gets `sudo peers update` in place of `peers update`. A session shows the notice once for a given version; if a newer release appears while the session stays open, a later tool call carries the notice again. A tool call that ends in a tool error still carries it. The notice is omitted and the tool result is unchanged when the query fails or times out, or when `update.check` is off. A failed query is not counted, so the next tool call queries again.
 
 ## Config-file permission
 
 The permission column in the table names the level of access the calling account has to the Broker's configuration file. The account is taken from the process credentials the operating system reports for the local socket, not from anything the call says.
 
 - A user Broker's configuration file belongs to the account, so every call passes.
-- A system Broker uses the file to decide: read access allows `get_config`; write access allows `connect_broker`, `disconnect_broker`, `create_pairing_key`, `set_config`, `set_broker_online` and `update_broker`. An administrator delegates these operations by granting the `peers` group access to the file; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group.
+- A system Broker uses the file to decide: read access allows `get_config`; write access allows `connect_broker`, `disconnect_broker`, `create_pairing_key`, `set_config` and `set_broker_online`. An administrator delegates these operations by granting the `peers` group access to the file; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group.
 - The messaging and topic tools, and `list_brokers`, need no file permission.
 
 A system Broker runs each configuration-file permission check in a separate process with a limited number of slots. When every slot is busy, the call returns `Too many configuration access checks are running; try again shortly.` with the code `quota_exceeded`; retrying shortly is enough.
 
-Unlike the read-only tools, `update_broker` does not carry the read-only annotation and is declared destructive, so Claude Code asks for confirmation by default before the call runs. Do not add it to automatic approval: that confirmation is the last manual check before the Broker is replaced and restarted. `set_broker_online` is declared separately from `set_config`, so Claude Code's permission settings can allow it on its own.
+`set_broker_online` is declared separately from `set_config`, so Claude Code's permission settings can allow it on its own.
 
 `list_agents`, `send_message`, `list_topics`, `join_topic` and `leave_topic` act for the session and need a registered session. The discovery, pairing and configuration tools also work while registration is still pending.
 

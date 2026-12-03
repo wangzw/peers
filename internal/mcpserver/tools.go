@@ -257,20 +257,6 @@ type SetBrokerOnlineOut struct {
 	Changed bool `json:"changed"`
 }
 
-// UpdateBrokerOut is the result of update_broker. The version fields mirror the
-// Broker's ApplyUpdate reply; an empty ToVersion means the Broker is already
-// current, and Result carries the sentence shown to the model.
-type UpdateBrokerOut struct {
-	// FromVersion is the version before the upgrade.
-	FromVersion string `json:"from_version"`
-	// ToVersion is the target version; empty means the Broker is already current.
-	ToVersion string `json:"to_version"`
-	// Restarting reports whether the Broker is about to restart.
-	Restarting bool `json:"restarting"`
-	// Result is the sentence shown to the model.
-	Result string `json:"result"`
-}
-
 type toolSet interface {
 	ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsOut, error)
 	SendMessage(ctx context.Context, in SendMessageIn) (SendMessageOut, error)
@@ -284,7 +270,6 @@ type toolSet interface {
 	GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut, error)
 	SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut, error)
 	SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (SetBrokerOnlineOut, error)
-	UpdateBroker(ctx context.Context, in NoArgs) (UpdateBrokerOut, error)
 }
 
 func newMCPServer(version string, ts toolSet, log *slog.Logger) *mcp.Server {
@@ -330,10 +315,6 @@ func newMCPServer(version string, ts toolSet, log *slog.Logger) *mcp.Server {
 		"Set whether this Broker accepts messages from other hosts; links and messages sent from this Broker are not affected. "+
 			"Requires write permission on the Broker's config file.",
 		ts.SetBrokerOnline)
-	addDestructiveTool(s, log, "update_broker",
-		"Upgrade this Broker to the latest peers release and restart it; requires write permission on the Broker's config file. "+
-			"The connection recovers automatically, and this session's MCP server uses the new version only after the session is reopened.",
-		ts.UpdateBroker)
 	return s
 }
 
@@ -342,17 +323,9 @@ func addTool[In, Out any](s *mcp.Server, log *slog.Logger, name, description str
 	addAnnotatedTool(s, log, name, description, &mcp.ToolAnnotations{ReadOnlyHint: readOnly}, h)
 }
 
-func addDestructiveTool[In, Out any](s *mcp.Server, log *slog.Logger, name, description string,
-	h func(context.Context, In) (Out, error)) {
-	destructive := true
-	addAnnotatedTool(s, log, name, description,
-		&mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive}, h)
-}
-
 // addReversibleTool registers a tool that changes state but can undo the change
 // through the same tool. The destructive hint is explicitly false, because a
-// client would treat a missing value as destructive and confirm it like
-// update_broker.
+// client would treat a missing value as destructive.
 func addReversibleTool[In, Out any](s *mcp.Server, log *slog.Logger, name, description string,
 	h func(context.Context, In) (Out, error)) {
 	destructive := false

@@ -13,11 +13,16 @@ var errNoBrokerConnection = errors.New("the Broker connection is not ready")
 
 func brokerUpdateStatus(st *statusStore) updateStatusSource {
 	return func(ctx context.Context) (updateStatus, error) {
-		conn := st.Get().Conn
-		if conn == nil {
+		s := st.Get()
+		if s.Conn == nil {
 			return updateStatus{}, errNoBrokerConnection
 		}
-		return queryUpdateStatus(ctx, conn)
+		result, err := queryUpdateStatus(ctx, s.Conn)
+		if err != nil {
+			return updateStatus{}, err
+		}
+		result.System = s.System
+		return result, nil
 	}
 }
 

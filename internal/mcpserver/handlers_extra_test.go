@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -89,7 +88,6 @@ func TestHandlerPreflightErrors(t *testing.T) {
 		{"GetConfig", func() error { _, err := h.GetConfig(t.Context(), GetConfigIn{}); return err }, "get_config failed"},
 		{"SetConfig", func() error { _, err := h.SetConfig(t.Context(), SetConfigIn{}); return err }, "set_config failed"},
 		{"SetBrokerOnline", func() error { _, err := h.SetBrokerOnline(t.Context(), SetBrokerOnlineIn{}); return err }, "set_broker_online failed"},
-		{"UpdateBroker", func() error { _, err := h.UpdateBroker(t.Context(), NoArgs{}); return err }, "update_broker failed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,46 +97,6 @@ func TestHandlerPreflightErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.first) || !strings.Contains(err.Error(), textStarting) {
 				t.Fatalf("%s error = %q, want it to start with %q and name the starting state", tt.name, err, tt.first)
-			}
-		})
-	}
-}
-
-// TestUpdateBrokerErrorEmptyMessages checks the sentence permission denied, failed
-// precondition and aborted each produce for an empty message, and that other
-// status codes fall back to the generic text.
-func TestUpdateBrokerErrorEmptyMessages(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{
-			name: "permission denied",
-			err:  status.Error(codes.PermissionDenied, ""),
-			want: toolError(textUpdateFailed, "permission denied", localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED).Error() + ". " + textNeedWrite,
-		},
-		{
-			name: "failed precondition",
-			err:  status.Error(codes.FailedPrecondition, ""),
-			want: fmt.Sprintf("%s: %s (code: failed_precondition). %s", textUpdateFailed, "the Broker cannot update itself in its current state", textUpdateTerminal),
-		},
-		{
-			name: "aborted",
-			err:  status.Error(codes.Aborted, ""),
-			want: fmt.Sprintf("%s: %s (code: aborted)", textUpdateFailed, textUpdateAborted),
-		},
-		{
-			name: "other",
-			err:  status.Error(codes.Internal, "boom"),
-			want: fmt.Sprintf("%s: %s (code: internal)", textUpdateFailed, fmt.Sprintf(textGenericLost, "boom")),
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := updateBrokerError(tt.err)
-			if err == nil || err.Error() != tt.want {
-				t.Fatalf("updateBrokerError = %q, want %q", err, tt.want)
 			}
 		})
 	}

@@ -1,7 +1,7 @@
 ---
 title: MCP 工具
 weight: 1
-description: "MCP 服务 peer 提供 Agent、消息、topic、Broker、配置和更新相关的工具，并列出每个工具的参数和所需配置文件权限。"
+description: "MCP 服务 peer 提供 Agent、消息、topic、Broker 和配置相关的工具，并列出每个工具的参数和所需配置文件权限。"
 ---
 
 本页列出的是模型替你调用的 MCP 工具。你平时用自然语言提出要求即可；这些工具不是斜杠命令，输入 `/` 不会列出。用 `/mcp` 可以查看 `peer` 服务是否已连上。
@@ -24,7 +24,6 @@ Claude Code 会话经名为 `peer` 的 MCP 服务使用 peers，安装会为运�
 | `get_config` | 读取本 Broker 的配置。 | `key`（字符串，可选）：一个键，例如 `broker.alias`；省略则返回全部键。 | 读 |
 | `set_config` | 修改一个配置键。 | `key`（字符串，必填）。`value`（字符串，必填）：新值的文本形式，例如 `10m`、`true` 或 `[a, b]`。 | 写 |
 | `set_broker_online` | 设置本 Broker 是否接受其他主机发来的消息；链路和本 Broker 发出的消息不受影响。 | `online`（布尔，必填）：`true` 接受，`false` 拒绝。 | 写 |
-| `update_broker` | 把本 Broker 升级到最新的正式发布版本并重启。 | 无。 | 写 |
 
 ## 返回结果
 
@@ -45,9 +44,8 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 | `list_agents` | 20 秒 |
 | `send_message` | 30 秒 |
 | `connect_broker` | 30 秒 |
-| `update_broker` | 4 分钟 |
 
-这些时限是 MCP 服务里的固定值，不随 `send.request_timeout`、`link.dial_timeout` 等配置键变化；把其中任一配置调到超过对应时限，工具会先返回。工具调用的截止时间同样作用于 Broker，工具放弃时 Broker 侧的处理随之停止；超时前已发出的部分可能已经生效，消息可能已送达、配对可能已完成，核实办法见消息与 Broker 两节。超时时，`send_message` 返回 `Delivery unknown`，错误码为 `delivery_unknown`；`connect_broker` 返回 `Not connected`；`update_broker` 返回 `Upgrade failed`；其余工具返回 `<tool> failed: the Broker did not answer: <error> (code: internal)`，不带名字的 `join_topic` 或 `leave_topic` 会列出已处理的 topic 和出错的那个，写作 `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` 或 `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`，没有已处理的 topic 时省略这一段。这三个工具的完整原文见消息、Broker 与更新三节。
+这些时限是 MCP 服务里的固定值，不随 `send.request_timeout`、`link.dial_timeout` 等配置键变化；把其中任一配置调到超过对应时限，工具会先返回。工具调用的截止时间同样作用于 Broker，工具放弃时 Broker 侧的处理随之停止；超时前已发出的部分可能已经生效，消息可能已送达、配对可能已完成，核实办法见消息与 Broker 两节。超时时，`send_message` 返回 `Delivery unknown`，错误码为 `delivery_unknown`；`connect_broker` 返回 `Not connected`；其余工具返回 `<tool> failed: the Broker did not answer: <error> (code: internal)`，不带名字的 `join_topic` 或 `leave_topic` 会列出已处理的 topic 和出错的那个，写作 `join_topic failed: joined "<a>", "<b>"; joining "<topic>" failed: the Broker did not answer: <error> (code: internal)` 或 `leave_topic failed: left "<a>", "<b>"; leaving "<topic>" failed: the Broker did not answer: <error> (code: internal)`，没有已处理的 topic 时省略这一段。这两个工具的完整原文见消息与 Broker 两节。
 
 ### Agent
 
@@ -71,35 +69,27 @@ Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话
 
 `get_config` 返回 `entries`，每项有 `key` 和 `value`。密钥类键的值只显示 `(set)` 或 `(not set)`。`set_config` 返回该键的 `old_value` 和 `new_value`。
 
-### 更新
-
-`update_broker` 返回 `from_version`、`to_version`、`restarting` 与一句 `result`。Broker 升级时，`restarting` 为真，结果为 `Upgrading the Broker from <from> to <to>; the Broker will restart and the connection will recover automatically. Reopen this session to use the new MCP server.`。已经是最新版本时，`to_version` 为空，`restarting` 为假，结果为 `The Broker is already up to date (<from>).`。调用在 Broker 应答后立即返回，早于重启完成。
-
-Broker 拒绝更新或更新失败时，错误以 `Upgrade failed` 开头。Broker 不能自我更新时，错误以 ``(code: failed_precondition). Run `peers update` in a terminal instead.`` 结尾；已有更新在进行时，错误内容为 `another update is already in progress`，并以 `(code: aborted)` 结尾。
-
-`update_broker` 最多等 Broker 4 分钟（见[工具时限]({{< relref "/docs/reference/mcp-tools" >}}#工具时限)）。Broker 没有在时限内完成时，返回 ``Upgrade failed: the Broker did not complete the upgrade within 4 minutes (code: internal). The upgrade was either abandoned, leaving the running version unchanged (a replacement that had started is rolled back), or completed, leaving the Broker restarting with the new version. To check the result, run `peers --version`, run `peers service status`, or run `peers update` in a terminal.``
-
 ### 更新提示
 
 每个 MCP 服务进程在第一次工具调用时向 Broker 查询更新状态，此后最多每 10 分钟查询一次。已知有更新的正式发布版本时，该次工具结果的末尾多出一段文本：
 
 ```text
-peers <latest> is available (this Broker runs <installed>). To upgrade, the user can ask you to call update_broker or run `peers update` in a terminal.
+peers <latest> is available (this Broker runs <installed>). To update, the user runs `peers update` in a terminal.
 ```
 
-`<latest>` 是最新版本，`<installed>` 是已安装版本。同一个版本在一个会话中只提示一次；会话开着期间出了新版本，之后的工具调用会再提示一次。以工具错误结束的调用同样附带。查询失败或超时，或 `update.check` 关闭时，不附提示，工具结果保持原样。查询失败不计入查询间隔，下一次工具调用会重新查询。
+`<latest>` 是最新版本，`<installed>` 是已安装版本。使用系统级 Broker 的会话，提示里写的是 `sudo peers update`。同一个版本在一个会话中只提示一次；会话开着期间出了新版本，之后的工具调用会再提示一次。以工具错误结束的调用同样附带。查询失败或超时，或 `update.check` 关闭时，不附提示，工具结果保持原样。查询失败不计入查询间隔，下一次工具调用会重新查询。
 
 ## 配置文件权限
 
 表中的“无”“读”“写”指调用方账户对 Broker 配置文件的访问级别。账户取自操作系统为本机 socket 另一端进程提供的凭据，不采信调用方的陈述。
 
 - 用户级 Broker 的配置文件属于本账户，所以每次调用都通过。
-- 系统级 Broker 以该文件判定权限：读权限允许 `get_config`；写权限允许 `connect_broker`、`disconnect_broker`、`create_pairing_key`、`set_config`、`set_broker_online` 与 `update_broker`。管理员给组 `peers` 授予文件的相应权限，就把这些操作委托给了这个组；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。
+- 系统级 Broker 以该文件判定权限：读权限允许 `get_config`；写权限允许 `connect_broker`、`disconnect_broker`、`create_pairing_key`、`set_config` 与 `set_broker_online`。管理员给组 `peers` 授予文件的相应权限，就把这些操作委托给了这个组；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。
 - 消息与 topic 工具以及 `list_brokers` 不要求配置文件权限。
 
 系统级 Broker 在单独的进程里执行每一次配置文件权限检查，槽位数量有限。槽位全部占用时，调用返回 `Too many configuration access checks are running; try again shortly.`，错误码为 `quota_exceeded`；稍后重试即可。
 
-`update_broker` 不是只读工具：它的声明不带只读标记，并标为破坏性操作，Claude Code 默认会在执行前请你确认。不要把 `update_broker` 加入自动批准：这道确认是 Broker 被替换并重启前的最后一道人工检查。`set_broker_online` 与 `set_config` 分开声明，Claude Code 的权限设置可以单独放行它。
+`set_broker_online` 与 `set_config` 分开声明，Claude Code 的权限设置可以单独放行它。
 
 `list_agents`、`send_message`、`list_topics`、`join_topic` 和 `leave_topic` 代表会话行事，需要会话已经登记。发现、配对与配置类工具在登记完成之前也能使用。
 

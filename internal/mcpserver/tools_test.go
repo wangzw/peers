@@ -26,7 +26,6 @@ type stubToolSet struct {
 	getConfig        func(context.Context, GetConfigIn) (GetConfigOut, error)
 	setConfig        func(context.Context, SetConfigIn) (SetConfigOut, error)
 	setBrokerOnline  func(context.Context, SetBrokerOnlineIn) (SetBrokerOnlineOut, error)
-	updateBroker     func(context.Context, NoArgs) (UpdateBrokerOut, error)
 }
 
 func (s *stubToolSet) ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsOut, error) {
@@ -111,13 +110,6 @@ func (s *stubToolSet) SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn)
 		return SetBrokerOnlineOut{}, nil
 	}
 	return s.setBrokerOnline(ctx, in)
-}
-
-func (s *stubToolSet) UpdateBroker(ctx context.Context, in NoArgs) (UpdateBrokerOut, error) {
-	if s.updateBroker == nil {
-		return UpdateBrokerOut{}, nil
-	}
-	return s.updateBroker(ctx, in)
 }
 
 func connectTestClient(t *testing.T, ts toolSet) *mcp.ClientSession {
@@ -247,7 +239,7 @@ func TestToolsList(t *testing.T) {
 	want := []string{
 		"list_agents", "send_message", "list_topics", "join_topic", "leave_topic",
 		"list_brokers", "connect_broker", "disconnect_broker", "create_pairing_key",
-		"get_config", "set_config", "set_broker_online", "update_broker",
+		"get_config", "set_config", "set_broker_online",
 	}
 	if len(tools) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(tools), len(want))
@@ -315,7 +307,7 @@ func TestToolsList(t *testing.T) {
 		t.Errorf("connect_broker required = %v", required)
 	}
 
-	for _, name := range []string{"list_topics", "list_brokers", "create_pairing_key", "update_broker"} {
+	for _, name := range []string{"list_topics", "list_brokers", "create_pairing_key"} {
 		props, required = schemaProps(t, tools[name])
 		if len(props) != 0 {
 			t.Errorf("%s properties = %v, want none", name, keys(props))
@@ -360,7 +352,7 @@ func TestToolsList(t *testing.T) {
 		"join_topic": false, "leave_topic": false, "list_brokers": true,
 		"connect_broker": false, "disconnect_broker": false,
 		"create_pairing_key": false, "get_config": true, "set_config": false,
-		"set_broker_online": false, "update_broker": false,
+		"set_broker_online": false,
 	}
 	for name, wantRO := range readOnly {
 		tool := tools[name]
@@ -371,10 +363,6 @@ func TestToolsList(t *testing.T) {
 		if tool.Annotations.ReadOnlyHint != wantRO {
 			t.Errorf("%s ReadOnlyHint = %v, want %v", name, tool.Annotations.ReadOnlyHint, wantRO)
 		}
-	}
-
-	if ann := tools["update_broker"].Annotations; ann == nil || ann.DestructiveHint == nil || !*ann.DestructiveHint {
-		t.Errorf("update_broker DestructiveHint = %v, want true", ann)
 	}
 
 	if ann := tools["set_broker_online"].Annotations; ann == nil || ann.DestructiveHint == nil || *ann.DestructiveHint {
@@ -581,8 +569,8 @@ func TestToolResultErrorHasNoStructuredContent(t *testing.T) {
 	}
 }
 
-// TestToolResultFieldNames checks the JSON field names of the list, config,
-// pairing and update tool results.
+// TestToolResultFieldNames checks the JSON field names of the list, config and
+// pairing tool results.
 func TestToolResultFieldNames(t *testing.T) {
 	ts := &stubToolSet{
 		listAgents: func(context.Context, ListAgentsIn) (ListAgentsOut, error) {
@@ -622,14 +610,6 @@ func TestToolResultFieldNames(t *testing.T) {
 				Addresses:     []string{"h:1"},
 				Note:          "n",
 				ConnectPrompt: "p",
-			}, nil
-		},
-		updateBroker: func(context.Context, NoArgs) (UpdateBrokerOut, error) {
-			return UpdateBrokerOut{
-				FromVersion: "v0.1.0",
-				ToVersion:   "v0.1.1",
-				Restarting:  true,
-				Result:      "r",
 			}, nil
 		},
 	}
@@ -704,15 +684,6 @@ func TestToolResultFieldNames(t *testing.T) {
 		t.Errorf("connect_prompt = %v, want p", pairing["connect_prompt"])
 	}
 
-	update := structuredMap(t, callTool(t, cs, "update_broker", nil))
-	for _, field := range []string{"from_version", "to_version", "restarting", "result"} {
-		if _, ok := update[field]; !ok {
-			t.Errorf("update_broker has no %s: %v", field, update)
-		}
-	}
-	if update["from_version"] != "v0.1.0" || update["to_version"] != "v0.1.1" || update["restarting"] != true {
-		t.Errorf("update_broker result = %v", update)
-	}
 }
 
 // TestToolInputJSONNames checks that the input field names the model sends

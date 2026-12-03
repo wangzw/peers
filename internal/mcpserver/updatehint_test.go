@@ -19,7 +19,10 @@ import (
 )
 
 const wantHint = "peers 0.1.1 is available (this Broker runs 0.1.0). " +
-	"To upgrade, the user can ask you to call update_broker or run `peers update` in a terminal."
+	"To update, the user runs `peers update` in a terminal."
+
+const wantSystemHint = "peers 0.1.1 is available (this Broker runs 0.1.0). " +
+	"To update, the user runs `sudo peers update` in a terminal."
 
 func connectHintClient(t *testing.T, ts toolSet, source updateStatusSource, timeout time.Duration) *mcp.ClientSession {
 	t.Helper()
@@ -114,6 +117,28 @@ func TestUpdateHintFirstToolCallOnly(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Errorf("UpdateStatus called %d times, want 1", got)
+	}
+}
+
+// TestUpdateHintSystemBrokerNamesSudo checks that a session using the system
+// Broker is told to run the update as root.
+func TestUpdateHintSystemBrokerNamesSudo(t *testing.T) {
+	var calls atomic.Int32
+	ts := &stubToolSet{
+		listAgents: func(context.Context, ListAgentsIn) (ListAgentsOut, error) {
+			return ListAgentsOut{Self: "me@host"}, nil
+		},
+	}
+	cs := connectHintClient(t, ts, countingSource(&calls, updateStatus{
+		CurrentVersion:   "0.1.0",
+		AvailableVersion: "0.1.1",
+		System:           true,
+	}), updateStatusTimeout)
+
+	res := callTool(t, cs, "list_agents", nil)
+	texts := contentTexts(res)
+	if len(texts) < 2 || texts[len(texts)-1] != wantSystemHint {
+		t.Fatalf("last content = %q, want %q", texts, wantSystemHint)
 	}
 }
 

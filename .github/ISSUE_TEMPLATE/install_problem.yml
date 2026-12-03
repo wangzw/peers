@@ -14,7 +14,7 @@ body:
         - One-command install (curl ... | sh)
         - Install from the release archive (sh ./install.sh)
         - peers service install
-        - peers update or the update_broker tool
+        - peers update
         - peers uninstall
         - Other
     validations:

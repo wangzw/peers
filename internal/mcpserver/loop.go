@@ -122,6 +122,7 @@ func loopOnce(ctx context.Context, d loopDeps, conn *loopConnBackoff) (stop bool
 		s.Client = c.Client
 		s.Conn = c.CC
 		s.RejectCode = localpb.ErrorCode_ERROR_CODE_UNSPECIFIED
+		s.System = c.Target.Kind == localclient.KindSystem
 	})
 
 	regErr := d.register(ctx, c.Client, d.first, d.st, d.onComplete, d.log)

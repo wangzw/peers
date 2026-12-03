@@ -316,8 +316,8 @@ func TestBrokerProcessInContainer(t *testing.T) {
 		}
 
 		session = host.StartSession(t, harness.SessionSpec{Name: "s", StartMCP: true})
-		if tools := session.Tools(t); len(tools) != 13 {
-			t.Fatalf("the MCP server exposes %d tools, want 13: %v", len(tools), tools)
+		if tools := session.Tools(t); len(tools) != 12 {
+			t.Fatalf("the MCP server exposes %d tools, want 12: %v", len(tools), tools)
 		}
 
 		harness.EventuallyPoll(t, brokerReadyWait, "list_agents names the ways to start a Broker", func(deadline time.Time) (bool, string) {
