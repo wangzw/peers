@@ -413,7 +413,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [envelope](modules/design-envelope.md) | Implemented |
 | [mcpserver](modules/design-mcpserver.md) | Partially implemented |
 | [inbox](modules/design-inbox.md) | Partially implemented |
-| [chat](modules/design-chat.md) | Not implemented |
+| [chat](modules/design-chat.md) | Partially implemented |
 | [topic](modules/design-topic.md) | Partially implemented |
 | [link](modules/design-link.md) | Partially implemented |
 | [pairing](modules/design-pairing.md) | Partially implemented |

@@ -73,9 +73,11 @@ Failure texts (`<x>` is the argument as given, `<name>` the session's current na
 | The chat directory or a session directory is a symbolic link or not a directory | `<path> is not a directory owned by this account` |
 | The chat directory or a session directory is owned by another account | `<path> is owned by uid <uid>, not by this account` |
 | The chat directory or a session directory grants the group or others any permission | `<path> must not be accessible to other accounts; fix it with chmod 700 <path>` |
+| The chat directory cannot be opened for another reason | `cannot open the chat directory <path>: <error>` |
+| A session file written by a newer version | `chat session "<name>" (<id>) was written by a newer version of peers (format <n>)` |
 | Any other storage error | `cannot <action> chat session "<name>": <error>` |
 
-No failure on this list changes anything: a refused `new` creates no directory, a refused `rename` or `delete` leaves the session as it was (`REQ-human-channel-019`), and a refused `resume` registers no agent (`REQ-human-channel-035`).
+No failure on this list changes anything, with one exception: a `delete` whose removal fails after the session directory was renamed has already removed the session from listing and resolution, and the next `new` or `delete` removes what is left. A refused `new` creates no directory, a refused `rename` or `delete` leaves the session as it was (`REQ-human-channel-019`), and a refused `resume` registers no agent (`REQ-human-channel-035`).
 
 ### Interactive Interface
 
@@ -309,8 +311,8 @@ Between step 7 and step 8 the agent does not exist: a send to `alice@hostA` fail
 1. Check the name with the compliance check; a failure ends the command.
 2. Determine the default topic of the working directory through the adapter runtime: the topic list by the project configuration file, then `origin`, whatever the auto-join switches say, and whether the project configuration file allows auto-join. The `git` call runs here, once, and never again for this session.
 3. Lock `index.lock`. Remove any leftover `.creating-*` or `.deleting-*` directory. Read the name of every session; when one equals the new name, unlock and fail.
-4. Generate the identifier, create `.creating-<id>/` with `session.json` (`topics` empty), `fsync` both, and rename it to `<id>/`.
-5. Lock `<id>/run.lock`, then unlock `index.lock`, and run the session as below with "first run" set.
+4. Generate the identifier, create `.creating-<id>/` with `session.json` (`topics` empty) and `run.lock`, `fsync` the files and the directory, take `run.lock`, and rename the directory to `<id>/` while holding it.
+5. Sync the chat directory, unlock `index.lock`, and run the session as below with "first run" set.
 
 A crash before step 4's rename leaves only a `.creating-` directory, which is never listed; a crash after it leaves a complete session that has never run.
 
@@ -318,7 +320,7 @@ Names are unique within one account's chat directory only. Sessions of different
 
 ### Resolving a Name or Identifier
 
-Under `index.lock`: when the argument equals the identifier of a session directory, that session; otherwise the session whose stored name equals it; otherwise no session. A session whose `session.json` cannot be read is still found by its identifier, so `delete` can remove it. `resume` locks the found session's `run.lock` without waiting before it unlocks `index.lock`, and fails stating that the session is running when the lock is held.
+Under `index.lock`: when the argument equals the identifier of a session directory, that session; otherwise the session whose stored name equals it; otherwise no session. A session whose `session.json` cannot be read is still found by its identifier, so `delete` can remove it. `resume` locks the found session's `run.lock` without waiting before it unlocks `index.lock`, and fails stating that the session is running when the lock is held. Only directory entries named as a canonical lowercase UUID are sessions; the argument is compared with those names and never used as a path.
 
 ### Running a Session
 
@@ -362,7 +364,7 @@ Both unlock `run.lock` and `index.lock` at the end.
 
 ### Listing
 
-`list` reads every session directory without locking `index.lock`, since each `session.json` is replaced by `rename` and is always whole. A session is reported running when its `run.lock` cannot be locked without waiting; the probe releases the lock at once. A session whose `session.json` cannot be read is reported on standard error with its identifier and the reason and left out of the table; the command still exits 0.
+`list` reads every session directory without locking `index.lock`, since each `session.json` is replaced by `rename` and is always whole. A session is reported running when its `run.lock` cannot be locked without waiting; the probe releases the lock at once. `resume`, `rename` and `delete` retry taking the lock five times 10 ms apart before reporting the session as running, because `list` holds it only for the moment of its probe. A session whose `session.json` cannot be read is reported on standard error as `cannot read chat session <id>: <error>`, or with the directory or newer-format text, and left out of the table; the command still exits 0.
 
 ### Removal by Uninstallation
 
@@ -378,12 +380,12 @@ Chat sessions live in the account's peers data directory, so a user-level `peers
 | The Broker restarts | The registration is lost and reopened with backoff; the same identifier yields the same agent, and the stored membership is rejoined (`REQ-topics-034`) |
 | A topic join is refused definitely during restoration | The topic leaves the memory and `session.json`, and the refusal is shown |
 | A topic join meets `quota_exceeded` during restoration | The topic stays in the memory and in `session.json`, and the runtime retries it |
-| The message record cannot be appended | A warning line; the program continues |
-| `session.json` cannot be rewritten after a membership change | A warning line naming the file; the membership on the Broker is unaffected, and the next successful rewrite stores the current memory |
+| The message record cannot be appended | A warning line with `cannot append to the message record of chat session "<name>": <error>`; the program continues |
+| `session.json` cannot be rewritten after a membership change | A warning line naming the file with `cannot store the topics of chat session "<name>" in <path>: <error>`; the membership on the Broker is unaffected, and the next successful rewrite stores the current memory |
 | Standard output fails | The delivery in progress is reported per Receiving a Message, and the program ends with code 1 |
 | A session file of a newer format | The command fails naming the session; nothing is changed |
 
-Resending a `send` after `Delivery unknown` may deliver twice, as for any agent. Creating, renaming and deleting are not retried by `chat`; each either completes or leaves the session as it was.
+Resending a `send` after `Delivery unknown` may deliver twice, as for any agent. Creating, renaming and deleting are not retried by `chat`; each either completes or leaves the session as it was, except a `delete` whose removal fails after the rename, which reports the failure and leaves a `.deleting-` directory for the next `new` or `delete`.
 
 ## Concurrency and Transaction Boundaries
 
@@ -398,11 +400,11 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Capability | Status | Code |
 |---|---|---|
 | `peers chat` command tree and help group | Not implemented | — |
-| Session store: layout, permissions check, session file and atomic rewrite | Not implemented | — |
-| `index.lock` and `run.lock` | Not implemented | — |
-| Creating, resolving, renaming, deleting and listing sessions | Not implemented | — |
+| Session store: layout, permissions check, session file and atomic rewrite | Implemented | `internal/chat/dir.go` (`checkDir`, `prepareChatDir`), `internal/chat/session.go` (`writeSessionFile`, `readSessionFile`) |
+| `index.lock` and `run.lock` | Implemented | `internal/chat/lock.go` (`lockIndex`, `tryLockRun`) |
+| Creating, resolving, renaming, deleting and listing sessions | Partially implemented | `internal/chat/store.go` (`Store`) |
 | Running a session as one agent through the adapter runtime | Not implemented | — |
 | Default topic at creation, membership storage and restoration | Not implemented | — |
-| Message record | Not implemented | — |
+| Message record | Partially implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`) and `internal/chat/running.go` (`Running.Append`, `Running.Records`) |
 | Interactive interface | Not implemented | — |
 | Line mode | Not implemented | — |
