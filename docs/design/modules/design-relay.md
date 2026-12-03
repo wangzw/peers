@@ -555,7 +555,7 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 
 | Capability | Status | Code |
 |---|---|---|
-| Relay protocol messages | Not implemented | — |
+| Relay protocol messages | Implemented | `internal/relay/relaypb/relay.proto`, `internal/relay/relaypb/relay.pb.go` |
 | Listener, TLS with the configured certificate and its reload | Not implemented | — |
 | Authentication by relay API key | Not implemented | — |
 | Registration, supersession and keepalive | Not implemented | — |

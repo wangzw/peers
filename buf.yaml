@@ -20,6 +20,7 @@ lint:
       - internal/topic/topicpb/topic.proto
       - internal/directory/directorypb/directory.proto
       - internal/broker/helperpb/helper.proto
+      - internal/relay/relaypb/relay.proto
     # The design keeps the service names Local and Link.
     SERVICE_SUFFIX:
       - internal/broker/localpb/local.proto
