@@ -247,9 +247,9 @@ func TestListBrokersMergesNonPeers(t *testing.T) {
 	}
 }
 
-// TestStatusPeersMatchListBrokers checks that Status and ListBrokers report the
-// same peers, with card-only brokers left to ListBrokers.
-func TestStatusPeersMatchListBrokers(t *testing.T) {
+// TestListBrokersMatchesPeerInfos checks that ListBrokers reports the peer view's
+// entries, with card-only brokers left to ListBrokers.
+func TestListBrokersMatchesPeerInfos(t *testing.T) {
 	p := &fakePairing{peers: []pairing.Peer{
 		{
 			Fingerprint: fp(2),
@@ -290,13 +290,13 @@ func TestStatusPeersMatchListBrokers(t *testing.T) {
 		t.Fatalf("brokers = %v, want the two peers and hostD", resp.GetBrokers())
 	}
 
-	statusPeers := tb.b.deps.Peers.Peers(context.Background())
-	if len(statusPeers) != len(listPeers) {
-		t.Fatalf("Status peers = %d, ListBrokers peers = %d", len(statusPeers), len(listPeers))
+	infos := tb.b.peerInfos()
+	if len(infos) != len(listPeers) {
+		t.Fatalf("peer infos = %d, ListBrokers peers = %d", len(infos), len(listPeers))
 	}
 	for i := range listPeers {
-		if !proto.Equal(statusPeers[i], listPeers[i]) {
-			t.Fatalf("peer %d: Status = %v, ListBrokers = %v", i, statusPeers[i], listPeers[i])
+		if !proto.Equal(infos[i], listPeers[i]) {
+			t.Fatalf("peer %d: peer infos = %v, ListBrokers = %v", i, infos[i], listPeers[i])
 		}
 	}
 
@@ -317,10 +317,10 @@ func TestStatusPeersMatchListBrokers(t *testing.T) {
 	if hostC.GetStatus() != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
 		t.Fatalf("hostC status = %v, want CONNECTABLE", hostC.GetStatus())
 	}
-	for _, info := range statusPeers {
+	for _, info := range infos {
 		if proto.Equal(&localpb.BrokerInfo{Fingerprint: info.GetFingerprint()},
 			&localpb.BrokerInfo{Fingerprint: fingerprintBytes(4)}) {
-			t.Fatalf("Status peers = %v, contains the non-peer hostD", statusPeers)
+			t.Fatalf("peer infos = %v, contains the non-peer hostD", infos)
 		}
 	}
 }

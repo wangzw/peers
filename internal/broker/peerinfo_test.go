@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -304,7 +303,7 @@ func TestPeerViewInfosReadsCatalogEachTime(t *testing.T) {
 		return catalog
 	})
 
-	first := v.Peers(context.Background())
+	first := v.(peerView).infos()
 	if len(first) != 1 {
 		t.Fatalf("first listing has %d entries, want 1", len(first))
 	}
@@ -312,7 +311,7 @@ func TestPeerViewInfosReadsCatalogEachTime(t *testing.T) {
 		t.Fatalf("first listing has %d addresses, want 0 before the catalog exists", n)
 	}
 
-	second := v.Peers(context.Background())
+	second := v.(peerView).infos()
 	if len(second) != 1 {
 		t.Fatalf("second listing has %d entries, want 1", len(second))
 	}

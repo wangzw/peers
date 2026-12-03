@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -208,11 +209,15 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 	// A degraded run retries Load, so the fallback notice is written once.
 	fallbackLogged := false
+	// failureAlias is the effective broker.alias of the latest start attempt,
+	// captured after Load. It is empty when that attempt failed to load.
+	var failureAlias string
 
 	// On failure it undoes everything it acquired except the account lock, which
 	// the caller owns.
 	startOnce := func(reuseSock *LocalSocket, fallback config.PathSet, fallbackGroup, fallbackMode string) (*liveBroker, *startupFailure) {
 		d := baseDeps
+		failureAlias = ""
 		asm := &Assembly{System: system}
 		var (
 			started    []Component
@@ -277,6 +282,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 		loaded = true
 		paths = cfg.Paths()
+		if v, err := cfg.Get("broker.alias"); err == nil {
+			failureAlias = v.String
+		}
 		if fb := paths.RuntimeDirFallback; fb != nil && !fallbackLogged {
 			fallbackLogged = true
 			deps.Logger.Warn(EvRuntimeDirFallback,
@@ -694,6 +702,14 @@ func Run(ctx context.Context, opts RunOptions) error {
 		return err
 	}
 
+	// diagAlias is read by the degraded service on other goroutines and
+	// replaced on each entry into diagnostics only.
+	var diagAlias atomic.Value // string
+	diagAliasOnly := func() string {
+		s, _ := diagAlias.Load().(string)
+		return s
+	}
+
 	startDiagService := func(ln net.Listener) (*degradedService, error) {
 		geteuid := effectiveGeteuid(baseDeps)
 		readPeerCred := baseDeps.ReadPeerCred
@@ -702,7 +718,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			allow = func(Caller) bool { return true }
 		}
 		return startDegradedService(
-			ln, diagState.get, opts.Version, baseDeps.LocalProtocolVersion, system,
+			ln, diagState.get, diagAliasOnly, opts.Version, baseDeps.LocalProtocolVersion, system,
 			readPeerCred, allow, deps.Logger,
 		)
 	}
@@ -719,6 +735,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 
 	enterDiagnostics := func(sf *startupFailure) error {
+		diagAlias.Store(failureAlias)
 		state := degradedStateFor(sf)
 		changed := diagState.set(state)
 		switch {

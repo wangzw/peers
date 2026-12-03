@@ -148,15 +148,16 @@ type fakeConfig struct {
 	lockPath        string
 	lockCandidates  []string
 
-	values      map[string]config.Value
-	secretKeys  map[string]bool
-	validators  map[string][]func(old, new config.Value) error
-	subscribers map[string][]func(old, new config.Value)
-	advertised  []func(old, new []config.AdvertisedAddr)
-	audits      []config.Event
-	setActors   []config.Actor
-	setCalls    []setCall
-	parseCalls  int
+	values         map[string]config.Value
+	secretKeys     map[string]bool
+	validators     map[string][]func(old, new config.Value) error
+	subscribers    map[string][]func(old, new config.Value)
+	advertised     []func(old, new []config.AdvertisedAddr)
+	advertisedList []config.AdvertisedAddr
+	audits         []config.Event
+	setActors      []config.Actor
+	setCalls       []setCall
+	parseCalls     int
 
 	subscribedKeys []string
 	configFile     string
@@ -373,6 +374,18 @@ func (f *fakeConfig) SubscribeAdvertised(onChange func(old, new []config.Adverti
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.advertised = append(f.advertised, onChange)
+}
+
+func (f *fakeConfig) Advertised() []config.AdvertisedAddr {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]config.AdvertisedAddr(nil), f.advertisedList...)
+}
+
+func (f *fakeConfig) setAdvertised(addrs []config.AdvertisedAddr) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.advertisedList = append([]config.AdvertisedAddr(nil), addrs...)
 }
 
 func (f *fakeConfig) Audit(e config.Event) {
@@ -774,7 +787,6 @@ func (f *fakeDirectory) ResetCalls() {
 
 type fakePeers struct {
 	aliases map[[32]byte]string
-	infos   []*localpb.BrokerInfo
 }
 
 var _ PeerView = (*fakePeers)(nil)
@@ -786,8 +798,4 @@ func newFakePeers() *fakePeers {
 func (f *fakePeers) EffectiveAlias(fp [32]byte) (string, bool) {
 	alias, ok := f.aliases[fp]
 	return alias, ok
-}
-
-func (f *fakePeers) Peers(context.Context) []*localpb.BrokerInfo {
-	return f.infos
 }

@@ -27,10 +27,11 @@ type fakePairing struct {
 	keyFn     func() (string, time.Time, []string, error)
 	unpairErr error
 
-	ownAlias string
-	taken    map[string]bool
-	calls    []string
-	keys     []string // keys Connect received; kept out of calls so logs stay key-free
+	ownAlias    string
+	taken       map[string]bool
+	calls       []string
+	keys        []string // keys Connect received; kept out of calls so logs stay key-free
+	fingerprint pairing.Fingerprint
 }
 
 func (f *fakePairing) recordLocked(call string) { f.calls = append(f.calls, call) }
@@ -40,6 +41,13 @@ func (f *fakePairing) Peers() []pairing.Peer {
 	defer f.mu.Unlock()
 	f.recordLocked("Peers")
 	return append([]pairing.Peer(nil), f.peers...)
+}
+
+func (f *fakePairing) Fingerprint() pairing.Fingerprint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Fingerprint")
+	return f.fingerprint
 }
 
 func (f *fakePairing) EffectiveAlias(fp pairing.Fingerprint) string {

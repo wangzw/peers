@@ -432,7 +432,7 @@ Degradation has two degrees:
 | Degree | Entry condition | Local interface | Leaving degradation |
 |---|---|---|---|
 | local only (`local_only`) | Only the listen address fails to bind and the other steps succeed; a system low-port rule refusing the bind also falls in this degree | All calls as usual; `CreatePairingKey` returns `broker_degraded` with a description containing the address and `broker.listen`; `Status` and `ListBrokers` carry the fault; a send to a peer for which this side is the acceptor returns `peer_unreachable` by the existing rules, with the degradation reason appended to the description | The bind retry succeeds |
-| diagnostics only (`diagnostics_only`) | A failure after the account lock and before the listen bind, and the failure is that the data directory (identity, peer table, directory files) or the audit log is unavailable | `Hello` as usual; `Status` returns only the fault; `RegisterAgent` sends `not_registered` with reason `broker_degraded`, and the stream stays open; other calls return `broker_degraded` | The retry of all startup steps from the failed one succeeds |
+| diagnostics only (`diagnostics_only`) | A failure after the account lock and before the listen bind, and the failure is that the data directory (identity, peer table, directory files) or the audit log is unavailable | `Hello` as usual; `Status` returns `current_version`, `degraded` and `alias`; `RegisterAgent` sends `not_registered` with reason `broker_degraded`, and the stream stays open; other calls return `broker_degraded` | The retry of all startup steps from the failed one succeeds |
 
 During startup, the following failures are fatal even with `--allow-degraded`: the configuration file cannot be read or fails to parse, a value is invalid, advertised-address preparation fails, `broker.local_socket_group` names a nonexistent group, and an assembly or component startup failure unrelated to the data directory. When the configuration is untrusted, no diagnostic service is offered, to avoid deciding who can connect to the local socket with a misread value.
 
@@ -819,7 +819,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Relay failure reasons in `Connect` | Not implemented | — |
 | The address-list status detail in `ListBrokers` | Implemented | `internal/broker/peerinfo.go` (`peerStatusDetail`) |
 | `ListBrokers` link path, relay, relays and the relay status details | Not implemented | — |
-| `Status` describing this Broker only: header fields and relays, no peers | Not implemented | — |
+| `Status` describing this Broker only: header fields and relays, no peers | Partially implemented | `internal/broker/status.go` (`Status`), `internal/broker/degradedsvc.go` (`Status`) |
 | Configuration read/write and audit local calls | Implemented | `internal/broker/configrpc.go`, `internal/broker/auditrpc.go` |
 | Terminal commands that call the local interface, with the level in their output | Partially implemented | `internal/mcpserver/termcmd/client.go` (`RunStatus`, `RunPeerList`, `RunSetOnline`, `RunConfigSet`, `RunPairingKeyCreate`, `RunPeerConnect`, `RunPeerDisconnect`, `dial`), `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `cmd/peers/termcmd_cmd.go` (`serviceStatusCommand`) |
 | Version check and `UpdateStatus` | Implemented | `internal/broker/updatecheck.go` (`startUpdateChecks`, `UpdateStatus`), `internal/update/checker.go` (`Checker`) |

@@ -9,7 +9,6 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/update"
 )
 
@@ -100,13 +99,10 @@ type PublicTopicDirectory interface {
 	PublicTopics() []PublicTopic
 }
 
-// PeerView is the broker's view of paired Brokers: their effective local
-// aliases and their information for Status.
+// PeerView is the broker's view of paired Brokers' effective local aliases.
 type PeerView interface {
 	// EffectiveAlias returns the local alias for fp, and whether one is known.
 	EffectiveAlias(fp [32]byte) (alias string, ok bool)
-	// Peers returns the paired Brokers' information for Status.
-	Peers(ctx context.Context) []*localpb.BrokerInfo
 }
 
 // LinkRunner is the link lifecycle Run drives at startup and shutdown.

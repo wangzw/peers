@@ -105,8 +105,11 @@ func TestRunDataUnavailableEntersDiagnosticsAndRecovers(t *testing.T) {
 	if resp.GetCurrentVersion() != "1.2.3" {
 		t.Errorf("current version = %q", resp.GetCurrentVersion())
 	}
-	if len(resp.GetAgents()) != 0 || len(resp.GetPeers()) != 0 {
-		t.Errorf("diagnostics Status returned agents or peers: %+v", resp)
+	if len(resp.GetAgents()) != 0 || len(resp.GetFingerprint()) != 0 || len(resp.GetAdvertisedAddresses()) != 0 {
+		t.Errorf("diagnostics Status carried more than the version, fault and alias: %+v", resp)
+	}
+	if got := resp.GetAlias(); got != "" {
+		t.Errorf("alias = %q, want empty when the configuration load failed", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
@@ -297,11 +300,58 @@ func TestRunAssemblerDataUnavailableDegrades(t *testing.T) {
 	rt.start()
 	sock := rt.socketPath()
 	waitForAnswer(t, sock)
-	waitForStatus(t, sock, func(s *localpb.StatusResponse) bool {
+	resp := waitForStatus(t, sock, func(s *localpb.StatusResponse) bool {
 		return s.GetDegraded() != nil &&
 			s.GetDegraded().GetLevel() == localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY &&
 			s.GetDegraded().GetStep() == "identity"
 	})
+	if got := resp.GetAlias(); got != "hostA" {
+		t.Errorf("alias = %q, want the alias captured after Load", got)
+	}
+	rt.cancel()
+	if err := rt.waitErr(); err != nil {
+		t.Fatalf("Run after cancel: %v", err)
+	}
+}
+
+// TestRunDiagnosticsReentryClearsAlias checks that a retry that fails to load
+// the configuration clears the alias captured by the attempt before it, so the
+// diagnostics reply never shows an alias from a configuration that is no longer
+// loaded.
+func TestRunDiagnosticsReentryClearsAlias(t *testing.T) {
+	var failIdentity atomic.Bool
+	failIdentity.Store(true)
+	rt := newRunTest(t, func(rt *runTest) {
+		rt.opts.AllowDegraded = true
+		rt.opts.Assemblers = []Assembler{&fakeAssembler{name: "pairing", fn: func(_ context.Context, _ ConfigSource, _ *Deps, _ *Assembly) ([]Component, error) {
+			if failIdentity.Load() {
+				return nil, wrapDataUnavailable(dataKindIdentity, errors.New("open identity.key: permission denied"))
+			}
+			return nil, nil
+		}}}
+	})
+	rt.start()
+
+	sock := rt.socketPath()
+	waitForAnswer(t, sock)
+	resp := waitForStatus(t, sock, func(s *localpb.StatusResponse) bool {
+		return s.GetDegraded() != nil &&
+			s.GetDegraded().GetLevel() == localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY &&
+			s.GetDegraded().GetStep() == "identity"
+	})
+	if got := resp.GetAlias(); got != "hostA" {
+		t.Fatalf("alias before the retry = %q, want hostA", got)
+	}
+
+	rt.cfg.setLoadErr(fmt.Errorf("%w: broker.listen: bad", config.ErrInvalidValue))
+	rt.ticks <- time.Now()
+	resp = waitForStatus(t, sock, func(s *localpb.StatusResponse) bool {
+		return s.GetDegraded() != nil && strings.Contains(s.GetDegraded().GetReason(), "broker.listen")
+	})
+	if got := resp.GetAlias(); got != "" {
+		t.Errorf("alias after a retry that failed to load the configuration = %q, want empty", got)
+	}
+
 	rt.cancel()
 	if err := rt.waitErr(); err != nil {
 		t.Fatalf("Run after cancel: %v", err)

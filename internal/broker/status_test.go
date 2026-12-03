@@ -12,8 +12,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
@@ -82,21 +85,65 @@ func TestStatusListsAgentsAndTopics(t *testing.T) {
 	}
 }
 
-// TestStatusIncludesPeers checks that Status carries the peer list.
-func TestStatusIncludesPeers(t *testing.T) {
-	tb := newTestBroker(t)
-	info := &localpb.BrokerInfo{Alias: "hostB", IsPeer: true}
-	tb.peers.infos = []*localpb.BrokerInfo{info}
+// TestStatusCarriesOwnHeader checks that Status reports this Broker's effective
+// alias, identity fingerprint and advertised addresses in order.
+func TestStatusCarriesOwnHeader(t *testing.T) {
+	wantFP := fp(7)
+	p := &fakePairing{fingerprint: wantFP}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+	tb.cfg.setValue("broker.alias", config.Value{Kind: config.KindString, String: "labA"})
+	tb.cfg.setAdvertised([]config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"},
+		{Kind: config.AdvertisedKindDirect, Addr: "a.example:17443"},
+	})
 
 	resp, err := tb.client.Status(context.Background(), &localpb.StatusRequest{})
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if len(resp.Peers) != 1 {
-		t.Fatalf("Status returned %d peers, want 1: %v", len(resp.Peers), resp.Peers)
+	if got := resp.GetAlias(); got != "labA" {
+		t.Errorf("alias = %q, want labA", got)
 	}
-	if resp.Peers[0].Alias != "hostB" || !resp.Peers[0].IsPeer {
-		t.Fatalf("Status peer = %+v, want alias hostB and is_peer", resp.Peers[0])
+	if got := resp.GetFingerprint(); !bytes.Equal(got, wantFP[:]) {
+		t.Errorf("fingerprint = %x, want %x", got, wantFP[:])
+	}
+	addrs := resp.GetAdvertisedAddresses()
+	if len(addrs) != 2 {
+		t.Fatalf("advertised addresses = %v, want two", addrs)
+	}
+	if addrs[0].GetAddr() != "192.0.2.10:17443" || addrs[1].GetAddr() != "a.example:17443" {
+		t.Errorf("advertised addresses = %v, want the configuration order", addrs)
+	}
+}
+
+// TestStatusOmitsOtherBrokers checks that a peer and a non-peer card leave no
+// alias or fingerprint in the Status reply.
+func TestStatusOmitsOtherBrokers(t *testing.T) {
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer},
+	}}
+	catalog := &fakeCatalog{nonPeers: []*localpb.BrokerInfo{
+		{Alias: "hostD", Fingerprint: fingerprintBytes(4)},
+	}}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Catalog = catalog })
+
+	resp, err := tb.client.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	raw, err := proto.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal Status: %v", err)
+	}
+	for _, alias := range []string{"hostB", "hostD"} {
+		if bytes.Contains(raw, []byte(alias)) {
+			t.Errorf("Status reply contains the other Broker's alias %q", alias)
+		}
+	}
+	for _, fingerprint := range [][]byte{fingerprintBytes(2), fingerprintBytes(4)} {
+		if bytes.Contains(raw, fingerprint) {
+			t.Errorf("Status reply contains the other Broker's fingerprint %x", fingerprint)
+		}
 	}
 }
 
@@ -195,7 +242,7 @@ func TestStatusNeedsNoAgent(t *testing.T) {
 	if len(resp.Agents) != 0 {
 		t.Fatalf("Status returned agents on an empty Broker: %v", resp.Agents)
 	}
-	if len(resp.Peers) != 0 {
-		t.Fatalf("Status returned peers on an empty Broker: %v", resp.Peers)
+	if got := resp.GetAlias(); got != "hostA" {
+		t.Errorf("alias = %q, want the effective hostA", got)
 	}
 }

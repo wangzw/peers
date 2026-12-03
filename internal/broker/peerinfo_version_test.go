@@ -33,9 +33,9 @@ func TestStatusDetailVersionWithPeerVersion(t *testing.T) {
 	}
 }
 
-// TestListBrokersAndStatusShareDetail checks that ListBrokers and Status show the
-// same version detail for a backing-off peer.
-func TestListBrokersAndStatusShareDetail(t *testing.T) {
+// TestListBrokersCarriesVersionDetail checks that ListBrokers shows the version
+// detail for a backing-off peer.
+func TestListBrokersCarriesVersionDetail(t *testing.T) {
 	want := "link protocol version incompatible with this peer; upgrade the older Broker: peer speaks link protocol version 2"
 	p := &fakePairing{peers: []pairing.Peer{
 		{Fingerprint: fp(5), Alias: "hostB", Role: pairing.RoleDialer},
@@ -59,16 +59,5 @@ func TestListBrokersAndStatusShareDetail(t *testing.T) {
 	}
 	if got := peers[0].GetStatusDetail(); got != want {
 		t.Errorf("ListBrokers status_detail = %q, want %q", got, want)
-	}
-
-	status, err := tb.client.Status(context.Background(), &localpb.StatusRequest{})
-	if err != nil {
-		t.Fatalf("Status: %v", err)
-	}
-	if len(status.GetPeers()) != 1 {
-		t.Fatalf("Status returned %d peers, want 1: %v", len(status.GetPeers()), status.GetPeers())
-	}
-	if got := status.GetPeers()[0].GetStatusDetail(); got != want {
-		t.Errorf("Status status_detail = %q, want %q", got, want)
 	}
 }

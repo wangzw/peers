@@ -275,7 +275,7 @@ func TestPeerAssemblerCatalogSetLater(t *testing.T) {
 		fp(2): {{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"}},
 	}}
 
-	infos := at.deps.Peers.Peers(context.Background())
+	infos := at.deps.Peers.(peerView).infos()
 	if len(infos) != 1 {
 		t.Fatalf("peers = %d, want 1", len(infos))
 	}

@@ -8,19 +8,19 @@ import (
 )
 
 // Status returns the local part of the process status: every local agent with
-// its membership, plus the peers reported by Deps.Peers. It does not reread
-// session records, and a caller without read permission on the configuration
-// file gets only its own agents while peers stay visible. In diagnostics-only
-// degradation it returns the version and the fault only. Status needs no agent
-// identity.
+// its membership and this Broker's own header, never another Broker. A caller
+// without read permission on the configuration file gets only its own agents;
+// the header stays complete for every caller. In diagnostics-only degradation
+// it returns the version, the fault and the effective alias only. Status needs
+// no agent identity and does not reread session records.
 func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 	current := b.deps.Version
 	if degraded := b.degradedState(); degraded != nil &&
 		degraded.Level == localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY {
-		// Diagnostics only: the Broker has no agent table or peers.
 		return &localpb.StatusResponse{
 			CurrentVersion: current,
 			Degraded:       degraded,
+			Alias:          b.effectiveAlias(),
 		}, nil
 	}
 
@@ -41,11 +41,6 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 	b.mu.Unlock()
 
 	sort.Slice(agents, func(i, j int) bool { return agents[i].Address < agents[j].Address })
-
-	var peers []*localpb.BrokerInfo
-	if b.deps.Peers != nil {
-		peers = b.deps.Peers.Peers(ctx)
-	}
 
 	if !readAccessGranted(ctx) {
 		caller, ok := CallerFrom(ctx)
@@ -68,13 +63,49 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 		available = ""
 	}
 	return &localpb.StatusResponse{
-		Agents:           agents,
-		Peers:            peers,
-		AvailableVersion: available,
-		CurrentVersion:   current,
-		Degraded:         b.degradedState(),
-		Offline:          b.offline(),
+		Agents:              agents,
+		Alias:               b.effectiveAlias(),
+		Fingerprint:         b.ownFingerprint(),
+		AdvertisedAddresses: b.advertisedAddresses(),
+		AvailableVersion:    available,
+		CurrentVersion:      current,
+		Degraded:            b.degradedState(),
+		Offline:             b.offline(),
 	}, nil
+}
+
+// effectiveAlias returns the effective broker.alias; a failed read is logged
+// and answers empty.
+func (b *Broker) effectiveAlias() string {
+	v, err := b.deps.Config.Get("broker.alias")
+	if err != nil {
+		configSettings{log: b.log}.readFailed("broker.alias", err)
+		return ""
+	}
+	return v.String
+}
+
+// ownFingerprint returns this Broker's identity fingerprint, empty when the
+// Broker has no pairing or the instance has no identity.
+func (b *Broker) ownFingerprint() []byte {
+	if b.deps.Pairing == nil {
+		return nil
+	}
+	f := b.deps.Pairing.Fingerprint()
+	if f.IsZero() {
+		return nil
+	}
+	return append([]byte(nil), f[:]...)
+}
+
+// advertisedAddresses returns the advertised address list in order.
+func (b *Broker) advertisedAddresses() []*localpb.AdvertisedAddress {
+	addrs := b.deps.Config.Advertised()
+	out := make([]*localpb.AdvertisedAddress, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, &localpb.AdvertisedAddress{Kind: a.Kind, Addr: a.Addr})
+	}
+	return out
 }
 
 func (b *Broker) offline() bool {

@@ -23,6 +23,7 @@ type degradedService struct {
 	localpb.UnimplementedLocalServer
 
 	state    func() *localpb.DegradedState
+	alias    func() string
 	version  string
 	protocol uint32
 	system   bool
@@ -40,6 +41,7 @@ type degradedService struct {
 func startDegradedService(
 	ln net.Listener,
 	state func() *localpb.DegradedState,
+	alias func() string,
 	version string,
 	protocol uint32,
 	system bool,
@@ -80,6 +82,7 @@ func startDegradedService(
 
 	s := &degradedService{
 		state:    state,
+		alias:    alias,
 		version:  version,
 		protocol: protocol,
 		system:   system,
@@ -154,10 +157,14 @@ func (s *degradedService) Hello(ctx context.Context, req *localpb.HelloRequest) 
 }
 
 func (s *degradedService) Status(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
-	return &localpb.StatusResponse{
+	resp := &localpb.StatusResponse{
 		CurrentVersion: s.version,
 		Degraded:       s.currentState(),
-	}, nil
+	}
+	if s.alias != nil {
+		resp.Alias = s.alias()
+	}
+	return resp, nil
 }
 
 func (s *degradedService) Register(stream localpb.Local_RegisterServer) error {

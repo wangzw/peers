@@ -2,7 +2,6 @@ package broker
 
 import (
 	"bytes"
-	"context"
 	"sort"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -163,11 +162,6 @@ func (v peerView) EffectiveAlias(f [32]byte) (string, bool) {
 	}
 	a := v.p.EffectiveAlias(pairing.Fingerprint(f))
 	return a, a != ""
-}
-
-// Peers lists this Broker's peers for Status.
-func (v peerView) Peers(context.Context) []*localpb.BrokerInfo {
-	return v.infos()
 }
 
 func (v peerView) infos() []*localpb.BrokerInfo {

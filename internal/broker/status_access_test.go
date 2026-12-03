@@ -1,11 +1,12 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"google.golang.org/protobuf/proto"
+	"github.com/wangzw/peers/internal/config"
 )
 
 func statusAccessAgents(t *testing.T, tb *testBroker) (mine, other AgentID) {
@@ -18,14 +19,40 @@ func statusAccessAgents(t *testing.T, tb *testBroker) (mine, other AgentID) {
 	tb.b.agents[other].caller.UID = 1001
 	tb.b.mu.Unlock()
 
-	tb.peers.infos = []*localpb.BrokerInfo{{Alias: "hostB", IsPeer: true}}
 	return mine, other
 }
 
+// statusHeaderBroker returns a Broker with an alias, a fingerprint and two
+// advertised addresses.
+func statusHeaderBroker(t *testing.T) (*testBroker, [32]byte) {
+	t.Helper()
+	wantFP := fp(7)
+	tb := newTestBroker(t, withPeers(&fakePairing{fingerprint: wantFP}, &fakePeerLinks{}))
+	tb.cfg.setAdvertised([]config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"},
+		{Kind: config.AdvertisedKindDirect, Addr: "a.example:17443"},
+	})
+	return tb, wantFP
+}
+
+func assertStatusHeader(t *testing.T, resp *localpb.StatusResponse, wantFP [32]byte) {
+	t.Helper()
+	if got := resp.GetAlias(); got != "hostA" {
+		t.Errorf("alias = %q, want hostA", got)
+	}
+	if got := resp.GetFingerprint(); !bytes.Equal(got, wantFP[:]) {
+		t.Errorf("fingerprint = %x, want %x", got, wantFP[:])
+	}
+	addrs := resp.GetAdvertisedAddresses()
+	if len(addrs) != 2 || addrs[0].GetAddr() != "192.0.2.10:17443" || addrs[1].GetAddr() != "a.example:17443" {
+		t.Errorf("advertised addresses = %v, want the configuration list", addrs)
+	}
+}
+
 // TestStatusWithoutReadAccess checks that Status without read permission returns
-// only the caller's agents while the peer list stays visible.
+// only the caller's agents while the header stays complete.
 func TestStatusWithoutReadAccess(t *testing.T) {
-	tb := newTestBroker(t)
+	tb, wantFP := statusHeaderBroker(t)
 	mine, _ := statusAccessAgents(t, tb)
 
 	ctx := withReadGranted(accessCallerContext(1000, "alice"), false)
@@ -36,37 +63,29 @@ func TestStatusWithoutReadAccess(t *testing.T) {
 	if len(resp.Agents) != 1 || resp.Agents[0].AgentId != string(mine) {
 		t.Fatalf("Status agents = %v, want only %s", resp.Agents, mine)
 	}
-	if len(resp.Peers) == 0 {
-		t.Fatalf("Status returned no peers without read access: %v", resp.Peers)
-	}
+	assertStatusHeader(t, resp, wantFP)
 
 	grantedCtx := withReadGranted(accessCallerContext(1000, "alice"), true)
 	granted, err := tb.b.Status(grantedCtx, &localpb.StatusRequest{})
 	if err != nil {
 		t.Fatalf("Status with read access: %v", err)
 	}
-	if len(resp.Peers) != len(granted.Peers) {
-		t.Fatalf("Status returned %d peers without read access, want the %d returned with read access", len(resp.Peers), len(granted.Peers))
-	}
-	for i := range resp.Peers {
-		if !proto.Equal(resp.Peers[i], granted.Peers[i]) {
-			t.Fatalf("Status peer %d without read access = %v, want %v", i, resp.Peers[i], granted.Peers[i])
-		}
+	assertStatusHeader(t, granted, wantFP)
+	if len(granted.GetAgents()) != 2 {
+		t.Fatalf("Status with read access returned %d agents, want 2", len(granted.GetAgents()))
 	}
 }
 
 // TestStatusWithoutCallerIdentity checks that Status returns no agents when the
 // context carries no caller identity, rather than falling back to uid 0, while
-// the peer list stays visible.
+// the header stays complete.
 func TestStatusWithoutCallerIdentity(t *testing.T) {
-	tb := newTestBroker(t)
-	root := registerAgentAs(t, tb, nil, "root").id
+	tb, wantFP := statusHeaderBroker(t)
+	root, _ := statusRegisterAgent(t, tb, "root")
 
 	tb.b.mu.Lock()
 	tb.b.agents[root].caller.UID = 0
 	tb.b.mu.Unlock()
-
-	tb.peers.infos = []*localpb.BrokerInfo{{Alias: "hostB", IsPeer: true}}
 
 	ctx := withReadGranted(context.Background(), false)
 	resp, err := tb.b.Status(ctx, &localpb.StatusRequest{})
@@ -76,15 +95,13 @@ func TestStatusWithoutCallerIdentity(t *testing.T) {
 	if len(resp.Agents) != 0 {
 		t.Fatalf("Status returned %d agents without caller identity, want 0: %v", len(resp.Agents), resp.Agents)
 	}
-	if len(resp.Peers) != 1 {
-		t.Fatalf("Status returned %d peers without caller identity, want 1: %v", len(resp.Peers), resp.Peers)
-	}
+	assertStatusHeader(t, resp, wantFP)
 }
 
-// TestStatusWithReadAccess checks that Status returns every account's agents and
-// the peers when the caller has read permission.
+// TestStatusWithReadAccess checks that Status returns every account's agents
+// and the full header when the caller has read permission.
 func TestStatusWithReadAccess(t *testing.T) {
-	tb := newTestBroker(t)
+	tb, wantFP := statusHeaderBroker(t)
 	mine, other := statusAccessAgents(t, tb)
 
 	ctx := withReadGranted(accessCallerContext(1000, "alice"), true)
@@ -102,7 +119,5 @@ func TestStatusWithReadAccess(t *testing.T) {
 	if !seen[string(mine)] || !seen[string(other)] {
 		t.Fatalf("Status agents = %v, want %s and %s", resp.Agents, mine, other)
 	}
-	if len(resp.Peers) != 1 {
-		t.Fatalf("Status returned %d peers with read access, want 1", len(resp.Peers))
-	}
+	assertStatusHeader(t, resp, wantFP)
 }

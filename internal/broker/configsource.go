@@ -46,6 +46,8 @@ type ConfigSource interface {
 	// SubscribeAdvertised registers a callback for changes to the advertised
 	// addresses.
 	SubscribeAdvertised(onChange func(old, new []config.AdvertisedAddr))
+	// Advertised returns a copy of the advertised address list.
+	Advertised() []config.AdvertisedAddr
 	// Audit appends an event to the audit log.
 	Audit(e config.Event)
 	// ReadAudit returns the events recorded since the given time.
@@ -100,6 +102,8 @@ func (packageConfig) Subscribe(key string, onChange func(old, new config.Value))
 func (packageConfig) SubscribeAdvertised(onChange func(old, new []config.AdvertisedAddr)) {
 	config.SubscribeAdvertised(onChange)
 }
+
+func (packageConfig) Advertised() []config.AdvertisedAddr { return config.Advertised() }
 
 func (packageConfig) Audit(e config.Event) { config.Audit(e) }
 

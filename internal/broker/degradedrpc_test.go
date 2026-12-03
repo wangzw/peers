@@ -1,13 +1,17 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 )
@@ -31,6 +35,11 @@ func degradedTestBroker(t *testing.T) *Broker {
 // ListBrokers return the local-only degraded state.
 func TestBrokerStatusAndListBrokersCarryDegraded(t *testing.T) {
 	b := degradedTestBroker(t)
+	wantFP := fp(7)
+	b.deps.Pairing = &fakePairing{fingerprint: wantFP}
+	b.deps.Config.(*fakeConfig).setAdvertised([]config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"},
+	})
 	state := &localpb.DegradedState{
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
 		Step:   "listen",
@@ -48,6 +57,16 @@ func TestBrokerStatusAndListBrokersCarryDegraded(t *testing.T) {
 	}
 	if status.GetDegraded().GetLevel() != localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY {
 		t.Errorf("Status.Degraded.Level = %v", status.GetDegraded().GetLevel())
+	}
+	// Local-only degradation keeps the full header.
+	if got := status.GetAlias(); got != "hostA" {
+		t.Errorf("Status.Alias = %q, want hostA", got)
+	}
+	if got := status.GetFingerprint(); !bytes.Equal(got, wantFP[:]) {
+		t.Errorf("Status.Fingerprint = %x, want %x", got, wantFP[:])
+	}
+	if addrs := status.GetAdvertisedAddresses(); len(addrs) != 1 || addrs[0].GetAddr() != "192.0.2.10:17443" {
+		t.Errorf("Status.AdvertisedAddresses = %v, want the configuration list", addrs)
 	}
 
 	list, err := b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
@@ -120,7 +139,7 @@ func TestCreatePairingKeyRefusedLocallyOnly(t *testing.T) {
 }
 
 // TestBrokerDiagnosticsStatusIsMinimal checks that diagnostics-only Status
-// returns the version and the fault without agents or peers.
+// returns exactly the version, the fault and the effective alias.
 func TestBrokerDiagnosticsStatusIsMinimal(t *testing.T) {
 	b := degradedTestBroker(t)
 	b.deps.Version = "1.2.3"
@@ -133,14 +152,13 @@ func TestBrokerDiagnosticsStatusIsMinimal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if status.GetCurrentVersion() != "1.2.3" {
-		t.Errorf("CurrentVersion = %q", status.GetCurrentVersion())
+	want := &localpb.StatusResponse{
+		CurrentVersion: "1.2.3",
+		Degraded:       status.GetDegraded(),
+		Alias:          "hostA",
 	}
-	if len(status.GetAgents()) != 0 || len(status.GetPeers()) != 0 {
-		t.Errorf("diagnostics Status returned agents or peers: %+v", status)
-	}
-	if status.GetDegraded() == nil {
-		t.Error("diagnostics Status has no degraded state")
+	if !proto.Equal(status, want) {
+		t.Errorf("diagnostics Status = %v, want only the version, fault and alias %v", status, want)
 	}
 }
 

@@ -13,6 +13,9 @@ import (
 type PairingOps interface {
 	// Peers lists the committed peers.
 	Peers() []pairing.Peer
+	// Fingerprint returns this Broker's identity fingerprint, or the zero
+	// fingerprint when the instance has no identity.
+	Fingerprint() pairing.Fingerprint
 	// EffectiveAlias returns the alias used for fp: its local alias when one was
 	// assigned, otherwise its self-reported alias; empty when fp is not a peer.
 	EffectiveAlias(fp pairing.Fingerprint) string
