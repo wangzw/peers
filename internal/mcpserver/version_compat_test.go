@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
 
@@ -42,18 +43,17 @@ func (a *versionAfter) recorded() []time.Duration {
 	return append([]time.Duration(nil), a.waits...)
 }
 
-func versionOptions(t *testing.T, userSocket, systemSocket string) (Options, *versionAfter) {
+func versionOptions(t *testing.T, userSocket string) (Options, *versionAfter) {
 	t.Helper()
 	after := &versionAfter{}
 	dir := t.TempDir()
 	return Options{
-		Logger:       loopTestLogger(),
-		getenv:       func(string) string { return "" },
-		getwd:        func() (string, error) { return dir, nil },
-		userSocket:   userSocket,
-		systemSocket: systemSocket,
-		readOrigin:   func(context.Context, string) (string, error) { return "", errors.New("no origin") },
-		after:        after.after,
+		Logger:     loopTestLogger(),
+		getenv:     func(string) string { return "" },
+		getwd:      func() (string, error) { return dir, nil },
+		target:     &localclient.Target{Path: userSocket, Kind: localclient.KindUser},
+		readOrigin: func(context.Context, string) (string, error) { return "", errors.New("no origin") },
+		after:      after.after,
 	}, after
 }
 
@@ -94,24 +94,14 @@ func versionAssertNoRegister(t *testing.T, srv *fakelocal.Server, what string) {
 	}
 }
 
-// TestMismatchDoesNotRegisterOrSwitch checks that a version mismatch neither
-// registers nor switches to the system Broker.
-func TestMismatchDoesNotRegisterOrSwitch(t *testing.T) {
+// TestMismatchDoesNotRegister checks that a version mismatch does not register.
+func TestMismatchDoesNotRegister(t *testing.T) {
 	userSock := fakelocal.SocketPath(t)
-	systemSock := fakelocal.SocketPath(t)
 
 	var userHellos atomic.Int64
 	userSrv := fakelocal.Start(t, userSock, versionMismatchRejecter(&userHellos))
 
-	var systemHellos atomic.Int64
-	systemSrv := fakelocal.Start(t, systemSock, fakelocal.Handlers{
-		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
-			systemHellos.Add(1)
-			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
-		},
-	})
-
-	opts, _ := versionOptions(t, userSock, systemSock)
+	opts, _ := versionOptions(t, userSock)
 	h := startRunClient(t, opts)
 	versionWaitMismatch(t, h.cs)
 
@@ -130,10 +120,6 @@ func TestMismatchDoesNotRegisterOrSwitch(t *testing.T) {
 	}
 
 	versionAssertNoRegister(t, userSrv, "the user Broker")
-	versionAssertNoRegister(t, systemSrv, "the system Broker")
-	if got := systemHellos.Load(); got != 0 {
-		t.Errorf("the system Broker received %d Hello calls; a mismatch must not switch to it", got)
-	}
 	if h.finished() {
 		t.Fatalf("Run returned after a version mismatch: %v", h.errValue())
 	}
@@ -145,7 +131,7 @@ func TestMismatchBrokerOlder(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
 
-	opts, _ := versionOptions(t, sock, fakelocal.SocketPath(t))
+	opts, _ := versionOptions(t, sock)
 	opts.LocalProtocolVersion = 2
 	h := startRunClient(t, opts)
 
@@ -169,7 +155,7 @@ func TestMismatchNoHelloPolling(t *testing.T) {
 	var hellos atomic.Int64
 	fakelocal.Start(t, sock, versionMismatchRejecter(&hellos))
 
-	opts, after := versionOptions(t, sock, fakelocal.SocketPath(t))
+	opts, after := versionOptions(t, sock)
 	h := startRunClient(t, opts)
 	versionWaitMismatch(t, h.cs)
 
@@ -202,7 +188,7 @@ func TestMismatchRejectionNamesNoBrokerVersion(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	startMismatchBroker(t, sock)
 
-	opts, _ := versionOptions(t, sock, fakelocal.SocketPath(t))
+	opts, _ := versionOptions(t, sock)
 	h := startRunClient(t, opts)
 
 	text := versionWaitMismatch(t, h.cs)
@@ -244,7 +230,7 @@ func TestMismatchRecoversAfterBrokerRestart(t *testing.T) {
 		},
 	})
 
-	opts, _ := versionOptions(t, sock, fakelocal.SocketPath(t))
+	opts, _ := versionOptions(t, sock)
 	h := startRunClient(t, opts)
 	versionWaitMismatch(t, h.cs)
 

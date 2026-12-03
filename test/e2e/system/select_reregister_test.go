@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -32,7 +33,7 @@ const (
 	srSystemService = "peers.service"
 	// srLaunchBudget is the reconnect deadline after a selection round that probed a
 	// stale system socket; waits add harness.EventTimeout as the fallback.
-	srLaunchBudget = mcpserver.SystemRetryDeadline + mcpserver.ConnBackoffCap + 5*time.Second
+	srLaunchBudget = localclient.SystemRetryDeadline + mcpserver.ConnBackoffCap + 5*time.Second
 	// srRestartBudget is systemd's RestartSec=5 plus a small margin; a wait that
 	// uses it adds harness.EventTimeout, and its list_agents waits also cover
 	// ListAgentsWaitBound because one stalled poll can run for

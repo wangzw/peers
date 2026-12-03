@@ -1,4 +1,4 @@
-package mcpserver
+package localclient
 
 import (
 	"context"
@@ -144,27 +144,33 @@ func unixPathFromAddress(address string) string {
 	return address
 }
 
-type helloResult struct {
+// HelloResult is the answer to a Hello exchange.
+type HelloResult struct {
 	Compatible    bool
 	BrokerVersion uint32
+}
+
+// Hello exchanges protocol versions; Compatible is false on a version mismatch.
+func Hello(ctx context.Context, c localpb.LocalClient) (HelloResult, error) {
+	return hello(ctx, c, localpb.ProtocolVersion)
 }
 
 // On a version mismatch, whether in the response or a VERSION_MISMATCH error
 // detail, hello returns no error: the caller keeps the connection and waits for
 // the Broker to go away rather than retry.
-func hello(ctx context.Context, c localpb.LocalClient, version uint32) (helloResult, error) {
+func hello(ctx context.Context, c localpb.LocalClient, version uint32) (HelloResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, helloTimeout)
 	defer cancel()
 
 	resp, err := c.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: version})
 	if err != nil {
 		if d := errorDetail(err); d != nil && d.GetCode() == localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH {
-			return helloResult{}, nil
+			return HelloResult{}, nil
 		}
-		return helloResult{}, err
+		return HelloResult{}, err
 	}
 	v := resp.GetProtocolVersion()
-	return helloResult{Compatible: v == version, BrokerVersion: v}, nil
+	return HelloResult{Compatible: v == version, BrokerVersion: v}, nil
 }
 
 func waitNotReady(ctx context.Context, cc *grpc.ClientConn) {

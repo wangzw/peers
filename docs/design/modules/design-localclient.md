@@ -35,6 +35,18 @@ type Target struct {
 // socket is answered by an account that may not serve it.
 func Find(ctx context.Context) (Target, error)
 
+// ErrNoBroker reports that no Broker answers for the calling account; its text
+// is the "No Broker Available" text.
+var ErrNoBroker error
+
+// PeerMismatchError reports a socket answered by an account that may not serve
+// the Broker at its path; its Error names the path and the answering uid.
+type PeerMismatchError struct{ /* unexported fields */ }
+
+// SystemRetryDeadline is how long Find keeps retrying a system socket that
+// exists and may be connected to but has no process answering.
+const SystemRetryDeadline = 10 * time.Second
+
 // Dial opens a gRPC connection to t whose every underlying socket connection is
 // checked by process credentials before gRPC writes a byte.
 func Dial(t Target) (*grpc.ClientConn, localpb.LocalClient, error)
@@ -48,21 +60,54 @@ type HelloResult struct {
     Level         localpb.ServiceLevel
 }
 
+// Phase classifies why a Connector returned no connection.
+type Phase int // PhaseNoBroker, PhaseUnavailable, PhaseRejected, PhaseVersionMismatch
+
 // Connector selects a Broker on its first Connect and dials only that target
 // afterwards.
 type Connector struct{ ... }
 
 func NewConnector() *Connector
 
+// NewConnectorWith returns a Connector configured by o; NewConnector() equals
+// NewConnectorWith(ConnectorOptions{}).
+func NewConnectorWith(o ConnectorOptions) *Connector
+
+// ConnectorOptions configures a Connector.
+type ConnectorOptions struct {
+    Target          *Target // non-nil: the selection is already made; the Connector dials only this target
+    ProtocolVersion uint32  // sent in Hello and named in a mismatch; 0 means localpb.ProtocolVersion
+}
+
 // Connect returns a connection whose Hello succeeded and was compatible, or an
-// *Unavailable describing why there is none.
+// *Unavailable describing why there is none. It returns ctx.Err() when ctx ends.
 func (c *Connector) Connect(ctx context.Context) (*Conn, error)
+
+// Conn is a connection whose Hello succeeded and was compatible.
+type Conn struct {
+    CC     *grpc.ClientConn // the caller closes it when done
+    Client localpb.LocalClient
+    Target Target
+    Hello  HelloResult
+}
 
 type Unavailable struct {
     Phase  Phase  // PhaseNoBroker, PhaseUnavailable, PhaseRejected, PhaseVersionMismatch
     Detail string // what is wrong, for the user
     Remedy string // what to do, for the user; may be empty
 }
+
+// Error returns Detail, then ". To fix it, " and Remedy when Remedy is not
+// empty.
+func (u *Unavailable) Error() string
+
+// Lost classifies, by probing the selected target, a connection from Connect
+// that ended without an ErrorDetail from the Broker; it is never nil.
+func (c *Connector) Lost(ctx context.Context) *Unavailable
+
+// WaitMismatchEnd blocks until the connection kept after a PhaseVersionMismatch
+// leaves READY or ctx ends, then closes it; it returns at once when none is kept.
+func (c *Connector) WaitMismatchEnd(ctx context.Context)
 
 // UserSocketPath returns the calling account's user Broker socket; for root it
 // is the system socket.
@@ -149,16 +194,16 @@ When a socket is missing or refuses the connection, the text never states that a
 
 ## Concurrency and Transaction Boundaries
 
-`Find`, `Dial` and `Hello` hold no shared state and may run concurrently. A `Connector` serializes its own `Connect` calls; the selected target is fixed after the first successful selection and is never changed by a later call.
+`Find`, `Dial` and `Hello` hold no shared state and may run concurrently. A `Connector` serializes its `Connect`, `Lost` and `WaitMismatchEnd` calls; the selected target is fixed after the first successful selection and is never changed by a later call.
 
 ## Implementation Status
 
 | Capability | Status | Code |
 |---|---|---|
-| Package `internal/localclient` | Not implemented | — |
-| Selecting the Broker by account | Implemented | `internal/mcpserver/select.go` `selector.Find`, `FindBroker`, `FindBrokerWithDial` |
-| Checking the answering account | Implemented | `internal/mcpserver/conn.go` `dialUnixChecked`, `inspectSocket`; `internal/mcpserver/peercred.go` `systemPeerUID` |
-| Version check | Implemented | `internal/mcpserver/conn.go` `hello`, `waitNotReady` |
+| Package `internal/localclient` | Implemented | `internal/localclient` |
+| Selecting the Broker by account | Implemented | `internal/localclient/select.go` `Find` |
+| Checking the answering account | Implemented | `internal/localclient/select.go` `Dial`; `internal/localclient/conn.go` `inspectSocket`; `internal/localclient/peercred.go` `systemPeerUID` |
+| Version check | Implemented | `internal/localclient/conn.go` `Hello`; `internal/localclient/connector.go` `Connect`, `WaitMismatchEnd` |
 | Level reported by `Hello` | Not implemented | — |
-| Reconnecting to the selected Broker only | Implemented | `internal/mcpserver/loop.go` `runLoop`, `loopOnce` |
-| Classified failure states and texts | Implemented | `internal/mcpserver/loop.go` `loopFailureStatus`, `loopProbeFailureStatus`; `internal/mcpserver/errtext.go` |
+| Reconnecting to the selected Broker only | Implemented | `internal/localclient/connector.go` `Connector` |
+| Classified failure states and texts | Implemented | `internal/localclient/connector.go` `Connect`, `Lost`; `internal/localclient/texts.go` |

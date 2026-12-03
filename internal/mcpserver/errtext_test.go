@@ -33,6 +33,8 @@ func TestPreflight(t *testing.T) {
 	const unavailableDetail = "the Broker is unavailable: " + detail + "; retrying in the background."
 	const mismatchDetail = "the running Broker speaks local protocol version 2; this MCP server speaks version 1"
 	const remedy = "restart the Broker of this account with the same peers version as this MCP server; this session reconnects by itself"
+	const noBroker = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
+	const noSystemBroker = "the system Broker is unavailable; ask the administrator to start it"
 
 	tests := []struct {
 		name      string
@@ -76,14 +78,21 @@ func TestPreflight(t *testing.T) {
 			status: Status{Phase: PhaseNoBroker},
 			tool:   "list_agents",
 			kind:   callGeneric,
-			want:   "list_agents failed: " + textNoBroker + " (code: internal)",
+			want:   "list_agents failed: " + noBroker + " (code: internal)",
 		},
 		{
 			name:   "no system Broker",
-			status: Status{Phase: PhaseNoBroker, Detail: textNoSystemBroker},
+			status: Status{Phase: PhaseNoBroker, Detail: noSystemBroker},
 			tool:   "list_agents",
 			kind:   callGeneric,
-			want:   "list_agents failed: " + textNoSystemBroker + " (code: internal)",
+			want:   "list_agents failed: " + noSystemBroker + " (code: internal)",
+		},
+		{
+			name:   "no system Broker as root",
+			status: Status{Phase: PhaseNoBroker, Detail: "the system Broker is unavailable; start it with `peers service start --system`"},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: the system Broker is unavailable; start it with `peers service start --system` (code: internal)",
 		},
 		{
 			name: "Broker rejected the registration",
@@ -199,52 +208,6 @@ func TestPreflight(t *testing.T) {
 			}
 			if got := err.Error(); got != tt.want {
 				t.Errorf("preflight error = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-// TestNoSystemBrokerTextNamesTheRightActor checks which actor each empty
-// system-Broker text names.
-func TestNoSystemBrokerTextNamesTheRightActor(t *testing.T) {
-	cases := []struct {
-		name string
-		root bool
-		text string
-	}{
-		{name: "non-root asks the administrator", text: textNoSystemBrokerNonRoot},
-		{name: "root runs the command", root: true, text: textNoSystemBrokerRoot},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := systemBrokerText(tc.root); got != tc.text {
-				t.Fatalf("systemBrokerText(%t) = %q, want %q", tc.root, got, tc.text)
-			}
-			st := &statusStore{}
-			st.Update(func(s *Status) {
-				s.Phase = PhaseNoBroker
-				s.Detail = tc.text
-			})
-			h := &handlers{st: st}
-
-			_, err := h.preflight("list_agents", callGeneric, false)
-			if err == nil {
-				t.Fatal("preflight returned nil for PhaseNoBroker")
-			}
-			want := "list_agents failed: " + tc.text + " (code: internal)"
-			if got := err.Error(); got != want {
-				t.Fatalf("preflight error = %q, want %q", got, want)
-			}
-			for _, unwanted := range []string{"peers service install", "peers service run"} {
-				if strings.Contains(err.Error(), unwanted) {
-					t.Fatalf("error = %q, must not mention %q", err, unwanted)
-				}
-			}
-			if tc.root && !strings.Contains(err.Error(), "peers service start --system") {
-				t.Fatalf("error = %q, want it to name the command root runs", err)
-			}
-			if !tc.root && !strings.Contains(err.Error(), "ask the administrator") {
-				t.Fatalf("error = %q, want it to name the administrator", err)
 			}
 		})
 	}

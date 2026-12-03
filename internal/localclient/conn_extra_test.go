@@ -1,4 +1,4 @@
-package mcpserver
+package localclient
 
 import (
 	"context"
@@ -102,7 +102,7 @@ func TestDialUnixCheckedPeerUIDError(t *testing.T) {
 func TestProbePathUsesInspectSocketByDefault(t *testing.T) {
 	path := filepath.Join(shortTempDir(t), "missing.sock")
 	s := &selector{}
-	got := s.probePath(context.Background(), path, kindUser)
+	got := s.probePath(context.Background(), path, KindUser)
 	if got.Outcome != probeMissing {
 		t.Fatalf("probePath = %+v, want probeMissing through inspectSocket", got)
 	}

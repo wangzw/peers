@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"google.golang.org/grpc/status"
@@ -34,16 +33,12 @@ const (
 const (
 	textStarting = "the connection to the Broker is still being set up; retry shortly"
 	// textUnavailable is the whole sentence for a failed attempt at a user or
-	// test-named Broker, with the original error substituted.
+	// test-named Broker, with the original error substituted; register.go
+	// builds its copy of it when a registration stream ends.
 	textUnavailable         = "the Broker is unavailable: %s; retrying in the background."
 	textUnavailableNoReason = "the Broker is unavailable; retrying in the background."
-	// textBrokerRefusedConnection replaces the unavailable text when the socket
-	// answered but the Broker closed the handshake.
-	textBrokerRefusedConnection   = "the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly."
-	textNoBroker                  = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
-	textNoUserBrokerSystemRunning = "no user Broker is running for this account; a system Broker is running, so retry with `--system`"
-	textVersionMismatch           = "%s. To fix it, %s"
-	textNotRegistered             = "this session is not registered as an agent: %s"
+	textVersionMismatch     = "%s. To fix it, %s"
+	textNotRegistered       = "this session is not registered as an agent: %s"
 
 	textSendLost    = "lost contact with the Broker before it answered; the message may have been delivered, and sending it again may deliver it twice"
 	textConnectLost = "lost contact with the Broker before it answered. The pairing may still have completed; call list_brokers to check."
@@ -56,47 +51,13 @@ const (
 	textNoDefaultTopic = "this session has no default topic; pass a topic in `name` to choose one"
 )
 
-// The text for an empty system selection depends on whether the account is
-// root.
-const (
-	textNoSystemBrokerNonRoot = "the system Broker is unavailable; ask the administrator to start it"
-	textNoSystemBrokerRoot    = "the system Broker is unavailable; start it with `peers service start --system`"
-)
-
-func systemBrokerText(isRoot bool) string {
-	if isRoot {
-		return textNoSystemBrokerRoot
-	}
-	return textNoSystemBrokerNonRoot
-}
-
-var textNoSystemBroker = systemBrokerText(os.Geteuid() == 0)
-
-// textSystemBrokerUnresponsive replaces the no-Broker text when the system
-// Broker's socket answered but the attempt still failed.
-const textSystemBrokerUnresponsive = "the system Broker is running but is not answering: %s; this session retries in the background, and if this persists, ask the administrator to check it."
-
-// textSystemBrokerUnreachable replaces the unresponsive text when the probe
-// could not reach the system Broker's socket at all.
-const textSystemBrokerUnreachable = "cannot reach the system Broker at %s: %s; this session retries in the background."
+// loopLostText is the status register.go publishes when a registration stream
+// ends; the connection loop takes the same sentence from localclient.
+const loopLostText = "the connection to the Broker was lost; reconnecting"
 
 func unavailableText(reason string) string {
 	return fmt.Sprintf(textUnavailable, reason)
 }
-
-func systemBrokerUnresponsiveText(reason string) string {
-	return fmt.Sprintf(textSystemBrokerUnresponsive, reason)
-}
-
-func systemBrokerUnreachableText(path, reason string) string {
-	return fmt.Sprintf(textSystemBrokerUnreachable, path, reason)
-}
-
-var errNoBroker = errors.New(textNoBroker)
-
-var errNoSystemBroker = errors.New(textNoSystemBroker)
-
-var errNoUserBrokerSystemRunning = errors.New(textNoUserBrokerSystemRunning)
 
 func openingPhrase(tool string, kind callKind) string {
 	switch kind {

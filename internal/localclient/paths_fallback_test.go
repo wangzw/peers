@@ -1,4 +1,4 @@
-package mcpserver
+package localclient
 
 import (
 	"os"
@@ -135,7 +135,7 @@ func TestRuntimeDirTreatsAnotherAccountsDirectoryAsOccupied(t *testing.T) {
 	}
 }
 
-// TestRuntimeDirFallbackTable pins where the MCP server looks for the Broker's
+// TestRuntimeDirFallbackTable pins where the local client looks for the Broker's
 // local socket, per the shared scenarios.
 func TestRuntimeDirFallbackTable(t *testing.T) {
 	if os.Geteuid() == 0 {

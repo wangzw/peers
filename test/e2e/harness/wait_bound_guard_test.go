@@ -136,8 +136,8 @@ type boundGuardDispatch struct {
 }
 
 // boundGuardExternDurations resolves a duration constant a wait bound names from
-// another package; the mcpserver entries are product timers the harness values
-// do not cover.
+// another package; the mcpserver and localclient entries are product timers the
+// harness values do not cover.
 var boundGuardExternDurations = map[string]time.Duration{
 	"EventTimeout":            EventTimeout,
 	"ToolCallWaitBound":       ToolCallWaitBound,
@@ -152,7 +152,7 @@ var boundGuardExternDurations = map[string]time.Duration{
 	"PollInterval":            PollInterval,
 	"FastReconnectMax":        FastReconnectMax,
 	"FastDialTimeout":         FastDialTimeout,
-	"SystemRetryDeadline":     10 * time.Second, // mcpserver.SystemRetryDeadline
+	"SystemRetryDeadline":     10 * time.Second, // localclient.SystemRetryDeadline
 	"ConnBackoffCap":          5 * time.Second,  // mcpserver.ConnBackoffCap
 }
 
@@ -467,7 +467,7 @@ func boundGuardCheckSkips(t *testing.T, skips []string) {
 
 // boundGuardDuration evaluates expr as a duration, understanding integer
 // literals, time units, arithmetic, the max and min builtins, package-level
-// constants in consts and the harness and mcpserver constants above.
+// constants in consts and the harness, mcpserver and localclient constants above.
 func boundGuardDuration(expr ast.Expr, consts map[string]ast.Expr, stack map[string]bool) (time.Duration, bool) {
 	value, ok := boundGuardValue(expr, consts, stack)
 	if !ok || !value.duration {
@@ -507,7 +507,7 @@ func boundGuardValue(expr ast.Expr, consts map[string]ast.Expr, stack map[string
 			}
 			return boundGuardNumber{}, false
 		}
-		if pkg.Name != "harness" && pkg.Name != "mcpserver" {
+		if pkg.Name != "harness" && pkg.Name != "mcpserver" && pkg.Name != "localclient" {
 			return boundGuardNumber{}, false
 		}
 		if d, ok := boundGuardExternDurations[e.Sel.Name]; ok {

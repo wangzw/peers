@@ -9,6 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
 )
 
 // Options configures Run. Zero values select the production behaviour; the
@@ -25,11 +26,9 @@ type Options struct {
 
 	getenv       func(string) string
 	getwd        func() (string, error)
-	userSocket   string
-	systemSocket string
+	target       *localclient.Target
 	readOrigin   originReader
 	after        func(time.Duration) <-chan time.Time
-	probe        func(context.Context, string) probeInfo
 	updateStatus updateStatusSource
 }
 
@@ -51,10 +50,6 @@ func Run(ctx context.Context, opts Options) error {
 	version := opts.Version
 	if version == "" {
 		version = "dev"
-	}
-	protoVersion := opts.LocalProtocolVersion
-	if protoVersion == 0 {
-		protoVersion = localpb.ProtocolVersion
 	}
 
 	getenv := opts.getenv
@@ -117,48 +112,23 @@ func Run(ctx context.Context, opts Options) error {
 	if after == nil {
 		after = time.After
 	}
-	userSockets := userSocketCandidates(os.Geteuid())
-	if opts.userSocket != "" {
-		userSockets = []string{opts.userSocket}
-	}
-	systemSocket := opts.systemSocket
-	if systemSocket == "" {
-		systemSocket = systemSocketPath()
-	}
-	probe := opts.probe
-	if probe == nil {
-		probe = inspectSocket
-	}
-
-	sel := &selector{
-		getenv:       getenv,
-		userSocket:   userSockets[0],
-		systemSocket: systemSocket,
-		probe:        inspectSocket,
-		after:        after,
-		lockHeld:     accountLockHeld,
-	}
-	if len(userSockets) > 1 {
-		sel.altUserSocket = userSockets[1]
-	}
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target:          opts.target,
+		ProtocolVersion: opts.LocalProtocolVersion,
+	})
 
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
 		runLoop(loopCtx, loopDeps{
-			selectTarget: sel.Find,
-			probe:        probe,
-			dial:         dialLocal,
-			hello:        hello,
-			waitNotReady: waitNotReady,
-			version:      protoVersion,
-			register:     runRegistration,
-			first:        first,
-			st:           st,
-			onComplete:   restore.onComplete,
-			after:        after,
-			log:          log,
+			connector:  connector,
+			register:   runRegistration,
+			first:      first,
+			st:         st,
+			onComplete: restore.onComplete,
+			after:      after,
+			log:        log,
 		})
 	}()
 

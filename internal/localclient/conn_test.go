@@ -1,4 +1,4 @@
-package mcpserver
+package localclient
 
 import (
 	"context"
@@ -22,9 +22,9 @@ func dialFakeConn(t *testing.T, h fakelocal.Handlers) (*fakelocal.Server, *connP
 	t.Helper()
 	path := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, path, h)
-	cc, c, err := dialLocal(path)
+	cc, c, err := Dial(Target{Path: path, Kind: KindUser})
 	if err != nil {
-		t.Fatalf("dialLocal: %v", err)
+		t.Fatalf("Dial: %v", err)
 	}
 	t.Cleanup(func() { _ = cc.Close() })
 	return srv, &connPair{cc: cc, c: c}
@@ -125,18 +125,18 @@ func TestDialLocalRefusesForeignPeer(t *testing.T) {
 	peerUID = func(net.Conn) (uint32, error) { return uint32(os.Geteuid()) + 1, nil }
 	t.Cleanup(func() { peerUID = old })
 
-	cc, c, err := dialLocal(path)
+	cc, c, err := Dial(Target{Path: path, Kind: KindUser})
 	if err != nil {
-		t.Fatalf("dialLocal: %v", err)
+		t.Fatalf("Dial: %v", err)
 	}
 	t.Cleanup(func() { _ = cc.Close() })
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	if _, err := hello(ctx, c, localpb.ProtocolVersion); err == nil {
-		t.Fatal("hello succeeded on a connection served by another account")
+	if _, err := Hello(ctx, c); err == nil {
+		t.Fatal("Hello succeeded on a connection served by another account")
 	} else if errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("hello timed out instead of refusing the foreign peer: %v", err)
+		t.Fatalf("Hello timed out instead of refusing the foreign peer: %v", err)
 	}
 }
 
@@ -147,12 +147,12 @@ func TestDialLocal(t *testing.T) {
 	if got := srv.Path(); got == "" {
 		t.Fatal("fake server has no path")
 	}
-	res, err := hello(context.Background(), conn.c, localpb.ProtocolVersion)
+	res, err := Hello(context.Background(), conn.c)
 	if err != nil {
-		t.Fatalf("hello over the dialed connection: %v", err)
+		t.Fatalf("Hello over the dialed connection: %v", err)
 	}
 	if !res.Compatible {
-		t.Fatalf("hello over the dialed connection is incompatible: %+v", res)
+		t.Fatalf("Hello over the dialed connection is incompatible: %+v", res)
 	}
 }
 
@@ -161,12 +161,12 @@ func TestDialLocal(t *testing.T) {
 func TestHello(t *testing.T) {
 	t.Run("compatible version", func(t *testing.T) {
 		_, conn := dialFakeConn(t, fakelocal.Handlers{})
-		res, err := hello(context.Background(), conn.c, localpb.ProtocolVersion)
+		res, err := Hello(context.Background(), conn.c)
 		if err != nil {
-			t.Fatalf("hello: %v", err)
+			t.Fatalf("Hello: %v", err)
 		}
 		if !res.Compatible || res.BrokerVersion != localpb.ProtocolVersion {
-			t.Fatalf("hello = %+v, want compatible version %d", res, localpb.ProtocolVersion)
+			t.Fatalf("Hello = %+v, want compatible version %d", res, localpb.ProtocolVersion)
 		}
 	})
 
@@ -176,12 +176,12 @@ func TestHello(t *testing.T) {
 				return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 			},
 		})
-		res, err := hello(context.Background(), conn.c, localpb.ProtocolVersion)
+		res, err := Hello(context.Background(), conn.c)
 		if err != nil {
-			t.Fatalf("hello: %v", err)
+			t.Fatalf("Hello: %v", err)
 		}
 		if res.Compatible {
-			t.Fatalf("hello = %+v, want incompatible", res)
+			t.Fatalf("Hello = %+v, want incompatible", res)
 		}
 		if res.BrokerVersion != 2 {
 			t.Fatalf("BrokerVersion = %d, want 2", res.BrokerVersion)
@@ -223,12 +223,12 @@ func TestHello(t *testing.T) {
 				})
 			},
 		})
-		res, err := hello(context.Background(), conn.c, localpb.ProtocolVersion)
+		res, err := Hello(context.Background(), conn.c)
 		if err != nil {
-			t.Fatalf("hello returned %v, want nil for a reported mismatch", err)
+			t.Fatalf("Hello returned %v, want nil for a reported mismatch", err)
 		}
 		if res.Compatible {
-			t.Fatalf("hello = %+v, want incompatible", res)
+			t.Fatalf("Hello = %+v, want incompatible", res)
 		}
 		if res.BrokerVersion != 0 {
 			t.Fatalf("BrokerVersion = %d, want 0", res.BrokerVersion)
@@ -241,8 +241,8 @@ func TestHello(t *testing.T) {
 				return nil, errors.New("unavailable")
 			},
 		})
-		if _, err := hello(context.Background(), conn.c, localpb.ProtocolVersion); err == nil {
-			t.Fatal("hello returned nil, want an error")
+		if _, err := Hello(context.Background(), conn.c); err == nil {
+			t.Fatal("Hello returned nil, want an error")
 		}
 	})
 
@@ -259,25 +259,25 @@ func TestHello(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := hello(ctx, conn.c, localpb.ProtocolVersion)
+			_, err := Hello(ctx, conn.c)
 			done <- err
 		}()
 		select {
 		case <-started:
 		case <-time.After(eventTimeout):
-			t.Fatalf("hello never reached the fake Broker within %s", eventTimeout)
+			t.Fatalf("Hello never reached the fake Broker within %s", eventTimeout)
 		}
 		cancel()
 		select {
 		case err := <-done:
 			if err == nil {
-				t.Fatal("hello returned nil, want an error")
+				t.Fatal("Hello returned nil, want an error")
 			}
 			if code := status.Code(err); code != codes.Canceled {
-				t.Fatalf("hello returned %v (code %s), want Canceled from the caller context", err, code)
+				t.Fatalf("Hello returned %v (code %s), want Canceled from the caller context", err, code)
 			}
 		case <-time.After(eventTimeout):
-			t.Fatalf("hello did not return within %s of the caller context being cancelled", eventTimeout)
+			t.Fatalf("Hello did not return within %s of the caller context being cancelled", eventTimeout)
 		}
 	})
 }
@@ -287,8 +287,8 @@ func TestHello(t *testing.T) {
 func TestWaitNotReady(t *testing.T) {
 	t.Run("waits while the connection is ready", func(t *testing.T) {
 		_, conn := dialFakeConn(t, fakelocal.Handlers{})
-		if _, err := hello(context.Background(), conn.c, localpb.ProtocolVersion); err != nil {
-			t.Fatalf("hello: %v", err)
+		if _, err := Hello(context.Background(), conn.c); err != nil {
+			t.Fatalf("Hello: %v", err)
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -307,8 +307,8 @@ func TestWaitNotReady(t *testing.T) {
 
 	t.Run("returns when the Broker goes away", func(t *testing.T) {
 		srv, conn := dialFakeConn(t, fakelocal.Handlers{})
-		if _, err := hello(context.Background(), conn.c, localpb.ProtocolVersion); err != nil {
-			t.Fatalf("hello: %v", err)
+		if _, err := Hello(context.Background(), conn.c); err != nil {
+			t.Fatalf("Hello: %v", err)
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)

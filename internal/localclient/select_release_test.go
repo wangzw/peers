@@ -1,6 +1,6 @@
 //go:build !peers_testenv
 
-package mcpserver
+package localclient
 
 import (
 	"context"
@@ -37,8 +37,8 @@ func TestReleaseBuildIgnoresSocketEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Find: %v", err)
 	}
-	if got.Kind != kindUser || got.Path != userPath {
-		t.Fatalf("Find = %+v, want {%s kindUser}", got, userPath)
+	if got.Kind != KindUser || got.Path != userPath {
+		t.Fatalf("Find = %+v, want {%s KindUser}", got, userPath)
 	}
 	if len(asked) != 0 {
 		t.Fatalf("the release selector looked up %q; it must read no socket environment variable", asked)

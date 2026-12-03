@@ -1,6 +1,6 @@
 //go:build peers_testenv
 
-package mcpserver
+package localclient
 
 import (
 	"os"

@@ -1,6 +1,6 @@
 //go:build peers_testenv
 
-package mcpserver
+package localclient
 
 import (
 	"context"
@@ -12,26 +12,26 @@ import (
 // findNamedSocket uses the socket PEERS_TEST_SOCKET names, read only in
 // peers_testenv builds: a socket that does not answer is an error rather than a
 // fall-through to account selection, and the peer must be this account or root.
-func (s *selector) findNamedSocket(ctx context.Context) (target, bool, error) {
+func (s *selector) findNamedSocket(ctx context.Context) (Target, bool, error) {
 	raw := s.environment("PEERS_TEST_SOCKET")
 	if raw == "" {
-		return target{}, false, nil
+		return Target{}, false, nil
 	}
 	path, err := filepath.Abs(raw)
 	if err != nil {
-		return target{}, false, fmt.Errorf(
+		return Target{}, false, fmt.Errorf(
 			"the socket %s named by PEERS_TEST_SOCKET is unavailable (%v)", raw, err)
 	}
 	r := s.probePath(ctx, path, kindTest)
 	switch r.Outcome {
 	case probeOK:
-		return target{Path: path, Kind: kindTest}, true, nil
+		return Target{Path: path, Kind: kindTest}, true, nil
 	case probeWrongPeer:
-		return target{}, false, fmt.Errorf(
+		return Target{}, false, fmt.Errorf(
 			"the socket %s named by PEERS_TEST_SOCKET is served by uid %d, not this account (%d) or root",
 			path, r.PeerUID, os.Geteuid())
 	default:
-		return target{}, false, fmt.Errorf(
+		return Target{}, false, fmt.Errorf(
 			"the socket %s named by PEERS_TEST_SOCKET is unavailable (%s)", path, probeDescription(r.Outcome))
 	}
 }

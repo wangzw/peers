@@ -1,0 +1,903 @@
+package localclient
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
+)
+
+const connectorWaitLimit = eventTimeout
+
+func connectorAt(path string, kind Kind) *Connector {
+	return NewConnectorWith(ConnectorOptions{Target: &Target{Path: path, Kind: kind}})
+}
+
+func closeConn(t *testing.T, conn *Conn) {
+	t.Helper()
+	if conn != nil && conn.CC != nil {
+		_ = conn.CC.Close()
+	}
+}
+
+func closeMismatch(t *testing.T, c *Connector) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	c.WaitMismatchEnd(ctx)
+}
+
+func wantUnavailable(t *testing.T, err error, phase Phase, detail, remedy string) {
+	t.Helper()
+	var u *Unavailable
+	if !errors.As(err, &u) {
+		t.Fatalf("error = %v, want an *Unavailable", err)
+	}
+	if u.Phase != phase || u.Detail != detail || u.Remedy != remedy {
+		t.Fatalf("Unavailable = %+v, want phase %v, detail %q, remedy %q", u, phase, detail, remedy)
+	}
+}
+
+// TestConnectorConnect checks that a compatible Hello yields a connection that
+// names its target and broker version.
+func TestConnectorConnect(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := connectorAt(path, KindUser)
+	c.find = func(context.Context) (Target, error) {
+		t.Fatal("Connect selected a Broker although a target was given")
+		return Target{}, nil
+	}
+
+	conn, err := c.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer closeConn(t, conn)
+	if conn.Target != (Target{Path: path, Kind: KindUser}) {
+		t.Fatalf("Conn.Target = %+v, want the selected target", conn.Target)
+	}
+	if conn.Client == nil || conn.CC == nil {
+		t.Fatalf("Conn = %+v, want a client and a connection", conn)
+	}
+	if !conn.Hello.Compatible || conn.Hello.BrokerVersion != localpb.ProtocolVersion {
+		t.Fatalf("Conn.Hello = %+v, want a compatible version", conn.Hello)
+	}
+	if got := srv.Calls(); len(got) != 1 || got[0].Method != "Hello" {
+		t.Fatalf("calls = %+v, want one Hello", got)
+	}
+}
+
+// TestConnectorProtocolVersion checks that ConnectorOptions.ProtocolVersion is
+// sent in Hello and named in a version mismatch.
+func TestConnectorProtocolVersion(t *testing.T) {
+	t.Run("sent in Hello", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		srv := fakelocal.Start(t, path, fakelocal.Handlers{
+			Hello: func(_ context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+				return &localpb.HelloResponse{ProtocolVersion: req.GetProtocolVersion()}, nil
+			},
+		})
+		c := NewConnectorWith(ConnectorOptions{Target: &Target{Path: path, Kind: KindUser}, ProtocolVersion: 7})
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer closeConn(t, conn)
+		calls := srv.Calls()
+		if len(calls) != 1 {
+			t.Fatalf("calls = %+v, want one Hello", calls)
+		}
+		req, ok := calls[0].Request.(*localpb.HelloRequest)
+		if !ok || req.GetProtocolVersion() != 7 {
+			t.Fatalf("Hello request = %+v, want protocol version 7", calls[0].Request)
+		}
+	})
+
+	t.Run("zero means the package version", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		srv := fakelocal.Start(t, path, fakelocal.Handlers{
+			Hello: func(_ context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+				return &localpb.HelloResponse{ProtocolVersion: req.GetProtocolVersion()}, nil
+			},
+		})
+		c := connectorAt(path, KindUser)
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer closeConn(t, conn)
+		calls := srv.Calls()
+		if len(calls) != 1 {
+			t.Fatalf("calls = %+v, want one Hello", calls)
+		}
+		req, ok := calls[0].Request.(*localpb.HelloRequest)
+		if !ok || req.GetProtocolVersion() != localpb.ProtocolVersion {
+			t.Fatalf("Hello request = %+v, want protocol version %d", calls[0].Request, localpb.ProtocolVersion)
+		}
+	})
+
+	t.Run("named in the mismatch detail", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		fakelocal.Start(t, path, fakelocal.Handlers{
+			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+				return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+			},
+		})
+		c := NewConnectorWith(ConnectorOptions{Target: &Target{Path: path, Kind: KindUser}, ProtocolVersion: 7})
+		t.Cleanup(func() { closeMismatch(t, c) })
+		_, err := c.Connect(context.Background())
+		wantUnavailable(t, err, PhaseVersionMismatch,
+			"the running Broker speaks local protocol version 2; this MCP server speaks version 7",
+			loopRemedyUser)
+	})
+}
+
+// TestConnectorSelectionFailures checks how a failed Find is classified.
+func TestConnectorSelectionFailures(t *testing.T) {
+	const (
+		path = "/run/peers/broker.sock"
+		uid  = 4242
+	)
+	cases := []struct {
+		name   string
+		err    error
+		phase  Phase
+		detail string
+	}{
+		{
+			name:   "no Broker",
+			err:    ErrNoBroker,
+			phase:  PhaseNoBroker,
+			detail: ErrNoBroker.Error(),
+		},
+		{
+			name:   "user peer mismatch",
+			err:    peerMismatchError(path, KindUser, uid),
+			phase:  PhaseUnavailable,
+			detail: peerMismatchError(path, KindUser, uid).Error(),
+		},
+		{
+			name:   "system peer mismatch names how to start a Broker",
+			err:    peerMismatchError(path, KindSystem, uid),
+			phase:  PhaseUnavailable,
+			detail: peerMismatchError(path, KindSystem, uid).Error() + "; " + textNoBroker,
+		},
+		{
+			name:   "another selection error",
+			err:    errors.New("selection broke"),
+			phase:  PhaseUnavailable,
+			detail: unavailableText("selection broke"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewConnector()
+			c.find = func(context.Context) (Target, error) { return Target{}, tc.err }
+			if _, err := c.Connect(context.Background()); err != nil {
+				wantUnavailable(t, err, tc.phase, tc.detail, "")
+			} else {
+				t.Fatal("Connect succeeded, want a selection failure")
+			}
+		})
+	}
+}
+
+// TestConnectorSelectionRetries checks that a failed selection is tried again on
+// the next Connect and that a target stays fixed once selected.
+func TestConnectorSelectionRetries(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{})
+	var calls atomic.Int32
+	c := NewConnector()
+	c.find = func(context.Context) (Target, error) {
+		if calls.Add(1) == 1 {
+			return Target{}, ErrNoBroker
+		}
+		return Target{Path: path, Kind: KindUser}, nil
+	}
+
+	if _, err := c.Connect(context.Background()); err == nil {
+		t.Fatal("first Connect succeeded, want ErrNoBroker")
+	} else {
+		wantUnavailable(t, err, PhaseNoBroker, ErrNoBroker.Error(), "")
+	}
+	conn, err := c.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("second Connect: %v", err)
+	}
+	defer closeConn(t, conn)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("selection ran %d times, want 2", got)
+	}
+}
+
+// TestConnectorKeepsSelectedTarget checks that reconnects dial the selected
+// target for a user and a system Broker without selecting again.
+func TestConnectorKeepsSelectedTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind Kind
+	}{
+		{"user", KindUser},
+		{"system", KindSystem},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+			var calls atomic.Int32
+			c := NewConnector()
+			c.find = func(context.Context) (Target, error) {
+				calls.Add(1)
+				return Target{Path: path, Kind: tc.kind}, nil
+			}
+
+			first, err := c.Connect(context.Background())
+			if err != nil {
+				t.Fatalf("first Connect: %v", err)
+			}
+			closeConn(t, first)
+			srv.Stop()
+			fakelocal.Start(t, path, fakelocal.Handlers{})
+
+			second, err := c.Connect(context.Background())
+			if err != nil {
+				t.Fatalf("second Connect: %v", err)
+			}
+			defer closeConn(t, second)
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("selection ran %d times, want once", got)
+			}
+			if second.Target != (Target{Path: path, Kind: tc.kind}) {
+				t.Fatalf("Conn.Target = %+v, want the first selection", second.Target)
+			}
+		})
+	}
+}
+
+// TestConnectorMismatchDoesNotSwitch checks that a version mismatch at the user
+// target never moves the Connector to an answering system Broker.
+func TestConnectorMismatchDoesNotSwitch(t *testing.T) {
+	userPath := fakelocal.SocketPath(t)
+	systemPath := fakelocal.SocketPath(t)
+	userSrv := fakelocal.Start(t, userPath, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+		},
+	})
+	var systemHellos atomic.Int32
+	fakelocal.Start(t, systemPath, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			systemHellos.Add(1)
+			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+		},
+	})
+
+	var calls atomic.Int32
+	c := NewConnector()
+	c.find = func(context.Context) (Target, error) {
+		calls.Add(1)
+		return Target{Path: userPath, Kind: KindUser}, nil
+	}
+
+	_, err := c.Connect(context.Background())
+	if err == nil {
+		t.Fatal("Connect succeeded against a mismatched Broker")
+	}
+	var u *Unavailable
+	if !errors.As(err, &u) || u.Phase != PhaseVersionMismatch {
+		t.Fatalf("Connect error = %v, want a version mismatch", err)
+	}
+	if got := systemHellos.Load(); got != 0 {
+		t.Fatalf("the system Broker received %d Hello calls after the mismatch", got)
+	}
+
+	userSrv.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), connectorWaitLimit)
+	defer cancel()
+	c.WaitMismatchEnd(ctx)
+	fakelocal.Start(t, userPath, fakelocal.Handlers{})
+
+	conn, err := c.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("Connect after the mismatch: %v", err)
+	}
+	defer closeConn(t, conn)
+	if conn.Target.Path != userPath || conn.Target.Kind != KindUser {
+		t.Fatalf("reconnected target = %+v, want the user Broker", conn.Target)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("selection ran %d times, want once", got)
+	}
+	if got := systemHellos.Load(); got != 0 {
+		t.Fatalf("the system Broker received %d Hello calls, want none", got)
+	}
+}
+
+// TestConnectorConnectWaitsForMismatchEnd checks that Connect does not dial
+// again while the kept mismatched connection is still READY.
+func TestConnectorConnectWaitsForMismatchEnd(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+		},
+	})
+	c := connectorAt(path, KindUser)
+	t.Cleanup(func() { closeMismatch(t, c) })
+
+	if _, err := c.Connect(context.Background()); err == nil {
+		t.Fatal("Connect succeeded against a mismatched Broker")
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	c.waitNotReady = func(context.Context, *grpc.ClientConn) {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Connect(context.Background())
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(connectorWaitLimit):
+		t.Fatal("the second Connect never waited for the mismatched connection")
+	}
+	if got := connectorCountCalls(srv, "Hello"); got != 1 {
+		t.Fatalf("Hello calls while the mismatch is kept = %d, want 1", got)
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the second Connect succeeded, want another mismatch")
+		}
+	case <-time.After(connectorWaitLimit):
+		t.Fatal("the second Connect did not return after the wait ended")
+	}
+	if got := connectorCountCalls(srv, "Hello"); got != 2 {
+		t.Fatalf("Hello calls after the wait = %d, want 2", got)
+	}
+}
+
+// TestConnectorWaitMismatchEnd checks that WaitMismatchEnd returns at once with
+// no kept connection and when its context ends.
+func TestConnectorWaitMismatchEnd(t *testing.T) {
+	t.Run("none kept", func(t *testing.T) {
+		c := NewConnector()
+		done := make(chan struct{})
+		go func() {
+			c.WaitMismatchEnd(context.Background())
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(connectorWaitLimit):
+			t.Fatal("WaitMismatchEnd blocked although no connection was kept")
+		}
+	})
+
+	t.Run("context ends", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		srv := fakelocal.Start(t, path, fakelocal.Handlers{
+			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+				return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+			},
+		})
+		c := connectorAt(path, KindUser)
+		t.Cleanup(func() { closeMismatch(t, c) })
+		if _, err := c.Connect(context.Background()); err == nil {
+			t.Fatal("Connect succeeded against a mismatched Broker")
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			c.WaitMismatchEnd(ctx)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(connectorWaitLimit):
+			t.Fatal("WaitMismatchEnd ignored its ending context")
+		}
+
+		if _, err := c.Connect(context.Background()); err == nil {
+			t.Fatal("Connect succeeded after a mismatch")
+		}
+		if got := connectorCountCalls(srv, "Hello"); got != 2 {
+			t.Fatalf("Hello calls after the kept connection was closed = %d, want 2", got)
+		}
+	})
+}
+
+// TestConnectorCanceledContext checks that an ended context is returned as its
+// error rather than as an *Unavailable.
+func TestConnectorCanceledContext(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	c := connectorAt(path, KindUser)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.Connect(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Connect error = %v, want context.Canceled", err)
+	}
+
+	c = NewConnector()
+	selectCtx, cancelSelect := context.WithCancel(context.Background())
+	c.find = func(context.Context) (Target, error) {
+		cancelSelect()
+		return Target{}, context.Canceled
+	}
+	if _, err := c.Connect(selectCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Connect error = %v, want context.Canceled from the selection", err)
+	}
+}
+
+// TestConnectorDialFailureClassifiesByProbe checks the phase, detail and remedy
+// for a failed dial under each probe outcome.
+func TestConnectorDialFailureClassifiesByProbe(t *testing.T) {
+	const (
+		path = "/run/peers/broker.sock"
+		uid  = 4242
+	)
+	const dialErr = "dial failed"
+	cases := []struct {
+		name   string
+		kind   Kind
+		probe  probeResult
+		phase  Phase
+		detail string
+	}{
+		{"user socket missing", KindUser, probeMissing, PhaseNoBroker, textNoBroker},
+		{"user socket refusing", KindUser, probeRefused, PhaseNoBroker, textNoBroker},
+		{"system socket missing", KindSystem, probeMissing, PhaseNoBroker, textNoSystemBroker},
+		{"system socket refusing", KindSystem, probeRefused, PhaseNoBroker, textNoSystemBroker},
+		{"user socket with the wrong peer", KindUser, probeWrongPeer, PhaseUnavailable,
+			peerMismatchError(path, KindUser, uid).Error()},
+		{"system socket with the wrong peer", KindSystem, probeWrongPeer, PhaseUnavailable,
+			peerMismatchError(path, KindSystem, uid).Error()},
+		{"user socket that denies the account", KindUser, probeDenied, PhaseUnavailable, unavailableText(dialErr)},
+		{"user socket with another probe failure", KindUser, probeOther, PhaseUnavailable, unavailableText(dialErr)},
+		{"user socket that answers", KindUser, probeOK, PhaseUnavailable, unavailableText(dialErr)},
+		{"system socket that denies the account", KindSystem, probeDenied, PhaseUnavailable,
+			systemBrokerUnreachableText(path, dialErr)},
+		{"system socket with another probe failure", KindSystem, probeOther, PhaseUnavailable,
+			systemBrokerUnreachableText(path, dialErr)},
+		{"system socket that answers", KindSystem, probeOK, PhaseUnavailable,
+			systemBrokerUnresponsiveText(dialErr)},
+		{"test target", kindTest, probeOK, PhaseUnavailable, unavailableText(dialErr)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := connectorAt(path, tc.kind)
+			c.dial = func(Target) (*grpc.ClientConn, localpb.LocalClient, error) {
+				return nil, nil, errors.New(dialErr)
+			}
+			var probed atomic.Bool
+			c.probe = func(context.Context, string) probeInfo {
+				probed.Store(true)
+				return probeInfo{Outcome: tc.probe, PeerUID: uid, PeerKnown: true}
+			}
+			_, err := c.Connect(context.Background())
+			wantUnavailable(t, err, tc.phase, tc.detail, "")
+			if wantProbe := tc.kind == KindUser || tc.kind == KindSystem; probed.Load() != wantProbe {
+				t.Fatalf("probe called = %v, want %v", probed.Load(), wantProbe)
+			}
+		})
+	}
+}
+
+// TestConnectorHelloFailureClassifiesByProbe checks the phase and detail for a
+// failed Hello under each probe outcome.
+func TestConnectorHelloFailureClassifiesByProbe(t *testing.T) {
+	const (
+		helloErr = "the Broker rejected the handshake"
+		uid      = 4242
+	)
+	cases := []struct {
+		name   string
+		kind   Kind
+		probe  probeResult
+		phase  Phase
+		detail string
+	}{
+		{"user socket missing", KindUser, probeMissing, PhaseNoBroker, textNoBroker},
+		{"user socket refusing", KindUser, probeRefused, PhaseNoBroker, textNoBroker},
+		{"system socket missing", KindSystem, probeMissing, PhaseNoBroker, textNoSystemBroker},
+		{"system socket refusing", KindSystem, probeRefused, PhaseNoBroker, textNoSystemBroker},
+		{"user socket with the wrong peer", KindUser, probeWrongPeer, PhaseUnavailable,
+			peerMismatchError(fakelocalSocketPlaceholder, KindUser, uid).Error()},
+		{"user socket that denies the account", KindUser, probeDenied, PhaseUnavailable, unavailableText(helloErr)},
+		{"user socket with another probe failure", KindUser, probeOther, PhaseUnavailable, unavailableText(helloErr)},
+		{"system socket with the wrong peer", KindSystem, probeWrongPeer, PhaseUnavailable,
+			peerMismatchError(fakelocalSocketPlaceholder, KindSystem, uid).Error()},
+		{"system socket that denies the account", KindSystem, probeDenied, PhaseUnavailable,
+			systemBrokerUnreachableText(fakelocalSocketPlaceholder, helloErr)},
+		{"system socket with another probe failure", KindSystem, probeOther, PhaseUnavailable,
+			systemBrokerUnreachableText(fakelocalSocketPlaceholder, helloErr)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			fakelocal.Start(t, path, fakelocal.Handlers{})
+			c := connectorAt(path, tc.kind)
+			c.hello = func(context.Context, localpb.LocalClient, uint32) (HelloResult, error) {
+				return HelloResult{}, errors.New(helloErr)
+			}
+			c.probe = func(context.Context, string) probeInfo {
+				return probeInfo{Outcome: tc.probe, PeerUID: uid, PeerKnown: true}
+			}
+			_, err := c.Connect(context.Background())
+			want := strings.ReplaceAll(tc.detail, fakelocalSocketPlaceholder, path)
+			wantUnavailable(t, err, tc.phase, want, "")
+		})
+	}
+}
+
+const fakelocalSocketPlaceholder = "<socket>"
+
+// TestConnectorHelloFailureOnAnsweringSocket checks that an answering socket
+// whose Hello fails is reported as running, for a user and a system target.
+func TestConnectorHelloFailureOnAnsweringSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   Kind
+		detail func(string) string
+	}{
+		{
+			name:   "user",
+			kind:   KindUser,
+			detail: func(reason string) string { return unavailableText(reason) },
+		},
+		{
+			name:   "system",
+			kind:   KindSystem,
+			detail: func(reason string) string { return systemBrokerUnresponsiveText(reason) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			helloErr := status.Error(codes.Unavailable, "the Broker is busy")
+			fakelocal.Start(t, path, fakelocal.Handlers{
+				Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+					return nil, helloErr
+				},
+			})
+			c := connectorAt(path, tc.kind)
+			_, err := c.Connect(context.Background())
+			wantUnavailable(t, err, PhaseUnavailable, tc.detail(helloErr.Error()), "")
+			if strings.Contains(err.Error(), "ask the administrator to start it") {
+				t.Fatalf("error = %q, want no advice to start a running Broker", err)
+			}
+		})
+	}
+}
+
+// TestConnectorHandshakeRejection checks that a Broker closing the handshake is
+// rejected with the local refusal text.
+func TestConnectorHandshakeRejection(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	connectorClosingSocket(t, path)
+	c := connectorAt(path, KindSystem)
+
+	_, err := c.Connect(context.Background())
+	wantUnavailable(t, err, PhaseRejected, textBrokerRefusedConnection, "")
+	if strings.Contains(err.Error(), "no Broker is available") {
+		t.Fatalf("error = %q, want no no-Broker wording", err)
+	}
+}
+
+// TestConnectorHandshakeRejectionDetail keeps the Broker's sentence from an
+// ErrorDetail and falls back to the local refusal text without one.
+func TestConnectorHandshakeRejectionDetail(t *testing.T) {
+	const message = "another connection is being set up"
+	err := fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+		Message: message,
+	})
+	if got := handshakeRejectionDetail(err); got != message {
+		t.Fatalf("handshakeRejectionDetail = %q, want the Broker's sentence %q", got, message)
+	}
+	if got := handshakeRejectionDetail(errors.New("closed")); got != textBrokerRefusedConnection {
+		t.Fatalf("handshakeRejectionDetail without a detail = %q, want %q", got, textBrokerRefusedConnection)
+	}
+}
+
+// TestConnectorVersionMismatchRemedies checks the remedy for a user, system and
+// test target and the detail that names the versions.
+func TestConnectorVersionMismatchRemedies(t *testing.T) {
+	cases := []struct {
+		name       string
+		kind       Kind
+		remedy     func(path string) bool
+		remedyText func(path string) string
+	}{
+		{
+			name: "user",
+			kind: KindUser,
+			remedy: func(string) bool {
+				return strings.Contains(loopRemedyUser, "peers service install") &&
+					strings.Contains(loopRemedyUser, "peers service run")
+			},
+			remedyText: func(string) string { return loopRemedyUser },
+		},
+		{
+			name:       "system",
+			kind:       KindSystem,
+			remedy:     func(string) bool { return strings.Contains(loopRemedySystem, "administrator") },
+			remedyText: func(string) string { return loopRemedySystem },
+		},
+		{
+			name:       "test",
+			kind:       kindTest,
+			remedy:     func(string) bool { return true },
+			remedyText: func(path string) string { return strings.ReplaceAll(loopRemedyTest, "%s", path) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			fakelocal.Start(t, path, fakelocal.Handlers{
+				Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+					return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+				},
+			})
+			c := connectorAt(path, tc.kind)
+			t.Cleanup(func() { closeMismatch(t, c) })
+			_, err := c.Connect(context.Background())
+			want := "the running Broker speaks local protocol version 2; this MCP server speaks version " +
+				itoa(localpb.ProtocolVersion)
+			wantUnavailable(t, err, PhaseVersionMismatch, want, tc.remedyText(path))
+			if !tc.remedy(path) {
+				t.Fatalf("remedy = %q, want the %s wording", tc.remedyText(path), tc.name)
+			}
+		})
+	}
+}
+
+// TestConnectorMismatchNamesNoBrokerVersion checks that a refusal without a
+// version does not name version 0.
+func TestConnectorMismatchNamesNoBrokerVersion(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
+				Message: "protocol version mismatch",
+			})
+		},
+	})
+	c := connectorAt(path, KindUser)
+	t.Cleanup(func() { closeMismatch(t, c) })
+
+	_, err := c.Connect(context.Background())
+	want := "the running Broker speaks a different local protocol version; this MCP server speaks version " +
+		itoa(localpb.ProtocolVersion)
+	wantUnavailable(t, err, PhaseVersionMismatch, want, loopRemedyUser)
+	if strings.Contains(err.Error(), "version 0") {
+		t.Fatalf("error = %q, must not name version 0", err)
+	}
+}
+
+// TestConnectorLost checks that Lost probes the selected target and classifies
+// the connection as lost.
+func TestConnectorLost(t *testing.T) {
+	t.Run("user socket gone", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := connectorAt(path, KindUser)
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		closeConn(t, conn)
+		srv.Stop()
+		wantUnavailable(t, c.Lost(context.Background()), PhaseNoBroker, textNoBroker, "")
+	})
+
+	t.Run("system socket gone", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := connectorAt(path, KindSystem)
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		closeConn(t, conn)
+		srv.Stop()
+		wantUnavailable(t, c.Lost(context.Background()), PhaseNoBroker, textNoSystemBroker, "")
+	})
+
+	t.Run("probing an answering socket reports the lost text", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := connectorAt(path, KindUser)
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		closeConn(t, conn)
+
+		var probedPath string
+		c.probe = func(_ context.Context, p string) probeInfo {
+			probedPath = p
+			return probeInfo{Outcome: probeOK, PeerUID: uint32(os.Geteuid()), PeerKnown: true}
+		}
+		wantUnavailable(t, c.Lost(context.Background()), PhaseUnavailable, unavailableText(loopLostText), "")
+		if probedPath != path {
+			t.Fatalf("Lost probed %q, want the selected target %q", probedPath, path)
+		}
+	})
+
+	t.Run("system socket that answers reports the system lost text", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := connectorAt(path, KindSystem)
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		closeConn(t, conn)
+		c.probe = func(context.Context, string) probeInfo {
+			return probeInfo{Outcome: probeOK, PeerUID: 0, PeerKnown: true}
+		}
+		wantUnavailable(t, c.Lost(context.Background()), PhaseUnavailable,
+			systemBrokerUnresponsiveText(loopLostText), "")
+	})
+
+	t.Run("wrong peer", func(t *testing.T) {
+		const uid = 4242
+		path := fakelocal.SocketPath(t)
+		fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := connectorAt(path, KindUser)
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		closeConn(t, conn)
+		c.probe = func(context.Context, string) probeInfo {
+			return probeInfo{Outcome: probeWrongPeer, PeerUID: uid, PeerKnown: true}
+		}
+		wantUnavailable(t, c.Lost(context.Background()), PhaseUnavailable,
+			peerMismatchError(path, KindUser, uid).Error(), "")
+	})
+
+	t.Run("test target is not probed", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := connectorAt(path, kindTest)
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		closeConn(t, conn)
+		c.probe = func(context.Context, string) probeInfo {
+			t.Fatal("Lost probed a test target")
+			return probeInfo{}
+		}
+		wantUnavailable(t, c.Lost(context.Background()), PhaseUnavailable, unavailableText(loopLostText), "")
+	})
+}
+
+// TestUnavailableError checks the sentence Unavailable.Error builds.
+func TestUnavailableError(t *testing.T) {
+	cases := []struct {
+		u    Unavailable
+		want string
+	}{
+		{Unavailable{Phase: PhaseNoBroker, Detail: "no Broker"}, "no Broker"},
+		{Unavailable{Phase: PhaseVersionMismatch, Detail: "versions differ", Remedy: "restart it"},
+			"versions differ. To fix it, restart it"},
+	}
+	for _, tc := range cases {
+		if got := tc.u.Error(); got != tc.want {
+			t.Fatalf("Unavailable.Error() = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// TestConnectorMismatchErrorText checks that Error() joins the mismatch detail
+// and remedy the way a tool error shows them.
+func TestConnectorMismatchErrorText(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+		},
+	})
+	c := connectorAt(path, KindUser)
+	t.Cleanup(func() { closeMismatch(t, c) })
+	_, err := c.Connect(context.Background())
+	var u *Unavailable
+	if !errors.As(err, &u) {
+		t.Fatalf("error = %v, want an *Unavailable", err)
+	}
+	want := u.Detail + ". To fix it, " + u.Remedy
+	if got := u.Error(); got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if strings.Contains(u.Detail, ". To fix it") {
+		t.Fatalf("Detail = %q, want the version sentence alone", u.Detail)
+	}
+}
+
+// TestConnectorConnectDoesNotPollWithoutANewCall checks that a kept mismatch
+// connection is not polled by the Connector on its own.
+func TestConnectorConnectDoesNotPollWithoutANewCall(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+		},
+	})
+	c := connectorAt(path, KindUser)
+	if _, err := c.Connect(context.Background()); err == nil {
+		t.Fatal("Connect succeeded against a mismatched Broker")
+	}
+	if got := connectorCountCalls(srv, "Hello"); got != 1 {
+		t.Fatalf("Hello calls after the mismatch = %d, want 1", got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, err := c.Connect(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Connect during the mismatch = %v, want the context deadline", err)
+	}
+	if got := connectorCountCalls(srv, "Hello"); got != 1 {
+		t.Fatalf("Hello calls while the mismatch was kept = %d, want 1", got)
+	}
+}
+
+func connectorCountCalls(srv *fakelocal.Server, method string) int {
+	n := 0
+	for _, c := range srv.Calls() {
+		if c.Method == method {
+			n++
+		}
+	}
+	return n
+}
+
+// connectorClosingSocket accepts and closes every connection, reproducing a
+// refusal at gRPC's server handshake.
+func connectorClosingSocket(t *testing.T, path string) {
+	t.Helper()
+	lis, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listening on %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = lis.Close() })
+	go func() {
+		for {
+			conn, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+}
+
+func itoa(v uint32) string {
+	return strconv.FormatUint(uint64(v), 10)
+}

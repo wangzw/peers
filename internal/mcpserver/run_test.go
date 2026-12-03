@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
@@ -105,13 +106,12 @@ func runTestOptions(t *testing.T, clock *loopClock, env map[string]string) Optio
 	t.Helper()
 	dir := t.TempDir()
 	return Options{
-		Logger:       loopTestLogger(),
-		getenv:       func(name string) string { return env[name] },
-		getwd:        func() (string, error) { return dir, nil },
-		userSocket:   socktest.Path(t, "user.sock"),
-		systemSocket: socktest.Path(t, "system.sock"),
-		readOrigin:   func(context.Context, string) (string, error) { return "", errors.New("no origin") },
-		after:        clock.after,
+		Logger:     loopTestLogger(),
+		getenv:     func(name string) string { return env[name] },
+		getwd:      func() (string, error) { return dir, nil },
+		target:     &localclient.Target{Path: socktest.Path(t, "user.sock"), Kind: localclient.KindUser},
+		readOrigin: func(context.Context, string) (string, error) { return "", errors.New("no origin") },
+		after:      clock.after,
 	}
 }
 
@@ -185,7 +185,7 @@ func TestRunHandshakeWithoutBroker(t *testing.T) {
 	clock := newLoopClock()
 	missing := socktest.Path(t, "missing.sock")
 	opts := runTestOptions(t, clock, nil)
-	opts.userSocket = missing
+	opts.target = &localclient.Target{Path: missing, Kind: localclient.KindUser}
 
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	opts.Transport = serverTransport
@@ -239,7 +239,7 @@ func TestRunToolErrorsWhenBrokerIsUnavailable(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	h := startRunClient(t, opts)
 
 	res := runWaitUnavailableError(t, h.cs)
@@ -293,7 +293,7 @@ func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
@@ -328,7 +328,7 @@ func TestRunNamelessLeaveUsesTheTopicsJoinedAtRegistration(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
@@ -382,7 +382,7 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 
 	handlers := fakelocal.Handlers{
@@ -435,7 +435,7 @@ func TestRunRestoresTopicsAfterBrokerRestart(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 
 	handlers := fakelocal.Handlers{
@@ -484,7 +484,7 @@ func TestRunForgetsManualTopicsAcrossProcesses(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
 
 	handlers := fakelocal.Handlers{
@@ -552,7 +552,7 @@ func TestRunCancelClosesRegisterStream(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
 	h := startRunClient(t, opts)
 
@@ -576,7 +576,7 @@ func TestRunInstallsNoSignalHandler(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	startRunClient(t, opts)
 
 	if signal.Ignored(syscall.SIGTERM) {
@@ -625,7 +625,7 @@ func TestRunSendsInjectedProtocolVersion(t *testing.T) {
 	opts := runTestOptions(t, clock, map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/s",
 	})
-	opts.userSocket = sock
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.LocalProtocolVersion = 7
 
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{

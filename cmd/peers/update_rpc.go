@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 )
 
@@ -19,7 +19,7 @@ var errNoRunningBroker = errors.New("no running Broker")
 
 // updateUserSocketPath is a variable so a test can decide which selected Broker
 // counts as this account's own.
-var updateUserSocketPath = mcpserver.UserSocketPath
+var updateUserSocketPath = localclient.UserSocketPath
 
 func applyUpdateThroughBroker(ctx context.Context, euid func() int) (brokerUpdateResult, error) {
 	var selectedPath string

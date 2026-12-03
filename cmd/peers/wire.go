@@ -8,6 +8,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/broker/update"
+	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 )
@@ -21,15 +22,43 @@ var protocolOverrides = func() (local, link uint32) { return 0, 0 }
 // so a test can record the RunOptions without starting a real Broker.
 var brokerRun = broker.Run
 
-var _ termcmd.Selector = mcpserver.FindBrokerWithDial
+// bindDial adapts localclient.Dial, which takes the selected target, to the
+// terminal commands' zero-argument dialer. Its type parameters keep the
+// protobuf client type out of this package's imports; the result is exactly
+// termcmd.Dialer.
+func bindDial[T, C, P any](dial func(T) (C, P, error), t T) func() (C, P, error) {
+	return func() (C, P, error) { return dial(t) }
+}
+
+// selectBroker is the account-based selector built from localclient.Find and
+// localclient.Dial.
+func selectBroker(ctx context.Context) (string, termcmd.Dialer, error) {
+	t, err := localclient.Find(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	return t.Path, bindDial(localclient.Dial, t), nil
+}
+
+var _ termcmd.Selector = selectBroker
 
 // findBroker is the account-based selector the terminal commands use; it is a
 // variable so a test can point the real dep closures at a fake Broker.
-var findBroker termcmd.Selector = mcpserver.FindBrokerWithDial
+var findBroker termcmd.Selector = selectBroker
+
+// selectBrokerForLevel is the selector for commands that take --system or
+// --user, built from localclient.FindForLevel and localclient.Dial.
+func selectBrokerForLevel(ctx context.Context, system, explicit bool) (string, termcmd.Dialer, error) {
+	t, err := localclient.FindForLevel(ctx, system, explicit)
+	if err != nil {
+		return "", nil, err
+	}
+	return t.Path, bindDial(localclient.Dial, t), nil
+}
 
 // findBrokerForLevel is the selector for commands that take --system or --user;
 // it is a variable for the same reason as findBroker.
-var findBrokerForLevel = mcpserver.FindBrokerWithDialForLevel
+var findBrokerForLevel = selectBrokerForLevel
 
 var _ func(context.Context, bool, bool) (string, termcmd.Dialer, error) = findBrokerForLevel
 

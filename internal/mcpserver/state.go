@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
 )
 
 // Phase is the state of the background connection to the Broker.
@@ -22,8 +23,7 @@ const (
 	// the whole text shown to the model.
 	PhaseUnavailable
 	// PhaseNoBroker means no Broker is available for this account; Detail holds
-	// the system Broker text when the session was using it, and is empty
-	// otherwise.
+	// the no-Broker text for the selected kind.
 	PhaseNoBroker
 	// PhaseVersionMismatch means Hello found an incompatible local protocol
 	// version; Detail names both versions and Remedy says how to fix it.
@@ -132,7 +132,7 @@ func (h *handlers) preflight(tool string, kind callKind, needAgent bool) (Status
 	case PhaseNoBroker:
 		body := st.Detail
 		if body == "" {
-			body = textNoBroker
+			body = localclient.ErrNoBroker.Error()
 		}
 		return st, toolError(phrase, body, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 	case PhaseVersionMismatch:

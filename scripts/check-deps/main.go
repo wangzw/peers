@@ -33,20 +33,21 @@ const testkitNode = "testkit"
 // allowed maps each package in the module graph to the project packages it may
 // import. A package absent from this map may import no project package at all.
 var allowed = map[string][]string{
-	"cmd":       {"broker", "mcpserver"},
-	"mcpserver": {"localpb"},
-	"broker":    {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope"},
-	"deliverpb": {"localpb"},
-	"topic":     {"link", "envelope"},
-	"directory": {"link", "pairing", "config"},
-	"link":      {"pairing", "config"},
-	"pairing":   {"config"},
-	"config":    {"accountdb"},
-	"inbox":     {"envelope"},
-	"accountdb": nil,
-	"procsig":   nil,
-	"localpb":   nil,
-	"envelope":  nil,
+	"cmd":         {"broker", "mcpserver", "localclient"},
+	"mcpserver":   {"localpb", "localclient"},
+	"broker":      {"topic", "directory", "link", "inbox", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope"},
+	"deliverpb":   {"localpb"},
+	"topic":       {"link", "envelope"},
+	"directory":   {"link", "pairing", "config"},
+	"link":        {"pairing", "config"},
+	"pairing":     {"config"},
+	"config":      {"accountdb"},
+	"localclient": {"localpb", "config"},
+	"inbox":       {"envelope"},
+	"accountdb":   nil,
+	"procsig":     nil,
+	"localpb":     nil,
+	"envelope":    nil,
 }
 
 // packageInfo holds the imports of one package as reported by go list.

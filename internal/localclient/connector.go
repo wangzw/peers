@@ -1,0 +1,304 @@
+package localclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
+)
+
+// Phase classifies why a Connect returned no connection.
+type Phase int
+
+const (
+	// PhaseNoBroker means no Broker answered for this account.
+	PhaseNoBroker Phase = iota + 1
+	// PhaseUnavailable means the selected Broker could not be reached or did
+	// not answer.
+	PhaseUnavailable
+	// PhaseRejected means the Broker answered but closed the connection during
+	// the handshake.
+	PhaseRejected
+	// PhaseVersionMismatch means the Broker speaks another local protocol
+	// version.
+	PhaseVersionMismatch
+)
+
+// Unavailable reports why a Connector returned no connection. Detail and
+// Remedy are complete sentences shown to the user as they are.
+type Unavailable struct {
+	Phase  Phase  // PhaseNoBroker, PhaseUnavailable, PhaseRejected or PhaseVersionMismatch
+	Detail string // what is wrong, for the user
+	Remedy string // what to do, for the user; may be empty
+}
+
+// Error returns Detail, followed by ". To fix it, " and Remedy when Remedy is
+// not empty.
+func (u *Unavailable) Error() string {
+	if u.Remedy == "" {
+		return u.Detail
+	}
+	return u.Detail + ". To fix it, " + u.Remedy
+}
+
+// Conn is a connection whose Hello succeeded and was compatible. The caller
+// closes CC when done.
+type Conn struct {
+	CC     *grpc.ClientConn
+	Client localpb.LocalClient
+	Target Target
+	Hello  HelloResult
+}
+
+// ConnectorOptions configures a Connector.
+type ConnectorOptions struct {
+	// Target, when non-nil, is the selection already made; the Connector dials
+	// only this target and never selects one.
+	Target *Target
+	// ProtocolVersion is sent in Hello and named in a version mismatch; 0 means
+	// localpb.ProtocolVersion.
+	ProtocolVersion uint32
+}
+
+// Connector selects a Broker once and dials only that target afterwards. It
+// holds no backoff: the caller waits between Connect calls.
+type Connector struct {
+	mu sync.Mutex
+
+	find         func(context.Context) (Target, error)
+	probe        func(context.Context, string) probeInfo
+	dial         func(Target) (*grpc.ClientConn, localpb.LocalClient, error)
+	hello        func(context.Context, localpb.LocalClient, uint32) (HelloResult, error)
+	waitNotReady func(context.Context, *grpc.ClientConn)
+
+	protocolVersion uint32
+	target          *Target
+	mismatchCC      *grpc.ClientConn
+}
+
+// NewConnector returns a Connector that selects the Broker with Find.
+func NewConnector() *Connector {
+	return NewConnectorWith(ConnectorOptions{})
+}
+
+// NewConnectorWith returns a Connector configured by o.
+func NewConnectorWith(o ConnectorOptions) *Connector {
+	version := o.ProtocolVersion
+	if version == 0 {
+		version = localpb.ProtocolVersion
+	}
+	c := &Connector{
+		find:            Find,
+		probe:           inspectSocket,
+		dial:            Dial,
+		hello:           hello,
+		waitNotReady:    waitNotReady,
+		protocolVersion: version,
+	}
+	if o.Target != nil {
+		t := *o.Target
+		c.target = &t
+	}
+	return c
+}
+
+// Connect returns a connection whose Hello succeeded and was compatible, or an
+// *Unavailable describing why there is none. It returns ctx.Err() when ctx
+// ends. When a connection from a version mismatch is still kept, Connect first
+// waits for it to leave READY.
+func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	c.waitMismatchEndLocked(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	if c.target == nil {
+		t, err := c.find(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, selectionUnavailable(err)
+		}
+		c.target = &t
+	}
+	t := *c.target
+
+	cc, client, err := c.dial(t)
+	if err != nil {
+		if cc != nil {
+			_ = cc.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, c.failureStatus(ctx, t, err.Error())
+	}
+
+	res, err := c.hello(ctx, client, c.protocolVersion)
+	if err != nil {
+		info, probed := c.probeInfo(ctx, t)
+		// Only an answering socket plus a connection that is not READY means the
+		// Broker closed the transport during the handshake; a returned gRPC
+		// status keeps the connection READY.
+		closedDuringHandshake := cc.GetState() != connectivity.Ready
+		_ = cc.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		switch {
+		case probed && info.Outcome == probeOK && closedDuringHandshake:
+			return nil, &Unavailable{Phase: PhaseRejected, Detail: handshakeRejectionDetail(err)}
+		case probed:
+			return nil, probeFailureStatus(t, info, err.Error())
+		default:
+			return nil, failureStatusForTarget(t, err.Error())
+		}
+	}
+
+	if !res.Compatible {
+		// The Broker keeps the connection open on a version mismatch, so keep it
+		// and wait for it to leave READY before connecting again.
+		c.mismatchCC = cc
+		return nil, &Unavailable{
+			Phase:  PhaseVersionMismatch,
+			Detail: versionMismatchDetail(res.BrokerVersion, c.protocolVersion),
+			Remedy: loopRemedy(t),
+		}
+	}
+
+	return &Conn{CC: cc, Client: client, Target: t, Hello: res}, nil
+}
+
+// Lost classifies, by probing the selected target, a connection from Connect
+// that ended without an ErrorDetail from the Broker; it is never nil.
+func (c *Connector) Lost(ctx context.Context) *Unavailable {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.target == nil {
+		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(loopLostText)}
+	}
+	return c.failureStatus(ctx, *c.target, loopLostText)
+}
+
+// WaitMismatchEnd blocks until the connection kept after a PhaseVersionMismatch
+// leaves READY or ctx ends, then closes it; it returns at once when none is
+// kept.
+func (c *Connector) WaitMismatchEnd(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.waitMismatchEndLocked(ctx)
+}
+
+func (c *Connector) waitMismatchEndLocked(ctx context.Context) {
+	if c.mismatchCC == nil {
+		return
+	}
+	c.waitNotReady(ctx, c.mismatchCC)
+	_ = c.mismatchCC.Close()
+	c.mismatchCC = nil
+}
+
+func selectionUnavailable(err error) *Unavailable {
+	var mismatch *PeerMismatchError
+	switch {
+	case errors.Is(err, ErrNoBroker):
+		return &Unavailable{Phase: PhaseNoBroker, Detail: ErrNoBroker.Error()}
+	case errors.As(err, &mismatch):
+		return &Unavailable{Phase: PhaseUnavailable, Detail: selectionMismatchText(mismatch)}
+	default:
+		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(err.Error())}
+	}
+}
+
+func (c *Connector) failureStatus(ctx context.Context, t Target, detail string) *Unavailable {
+	if info, probed := c.probeInfo(ctx, t); probed {
+		return probeFailureStatus(t, info, detail)
+	}
+	return failureStatusForTarget(t, detail)
+}
+
+func (c *Connector) probeInfo(ctx context.Context, t Target) (probeInfo, bool) {
+	if t.Kind != KindUser && t.Kind != KindSystem {
+		return probeInfo{}, false
+	}
+	return c.probe(ctx, t.Path), true
+}
+
+func selectionMismatchText(m *PeerMismatchError) string {
+	if m.kind != KindSystem {
+		return m.Error()
+	}
+	return m.Error() + "; " + textNoBroker
+}
+
+func noBrokerStatus(t Target) *Unavailable {
+	if t.Kind == KindSystem {
+		return &Unavailable{Phase: PhaseNoBroker, Detail: textNoSystemBroker}
+	}
+	return &Unavailable{Phase: PhaseNoBroker, Detail: textNoBroker}
+}
+
+func probeFailureStatus(t Target, info probeInfo, detail string) *Unavailable {
+	switch info.Outcome {
+	case probeMissing, probeRefused:
+		return noBrokerStatus(t)
+	case probeWrongPeer:
+		return &Unavailable{Phase: PhaseUnavailable, Detail: peerMismatchError(t.Path, t.Kind, info.PeerUID).Error()}
+	case probeOK:
+		if t.Kind == KindSystem {
+			return &Unavailable{Phase: PhaseUnavailable, Detail: systemBrokerUnresponsiveText(detail)}
+		}
+		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(detail)}
+	default: // probeDenied, probeOther
+		if t.Kind == KindSystem {
+			return &Unavailable{Phase: PhaseUnavailable, Detail: systemBrokerUnreachableText(t.Path, detail)}
+		}
+		return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(detail)}
+	}
+}
+
+func failureStatusForTarget(t Target, detail string) *Unavailable {
+	if t.Kind == KindSystem {
+		return &Unavailable{Phase: PhaseUnavailable, Detail: systemBrokerUnresponsiveText(detail)}
+	}
+	return &Unavailable{Phase: PhaseUnavailable, Detail: unavailableText(detail)}
+}
+
+func loopRemedy(t Target) string {
+	switch t.Kind {
+	case KindSystem:
+		return loopRemedySystem
+	case kindTest:
+		return fmt.Sprintf(loopRemedyTest, t.Path)
+	default:
+		return loopRemedyUser
+	}
+}
+
+func versionMismatchDetail(brokerVersion, version uint32) string {
+	if brokerVersion != 0 {
+		return fmt.Sprintf("the running Broker speaks local protocol version %d; this MCP server speaks version %d",
+			brokerVersion, version)
+	}
+	return fmt.Sprintf("the running Broker speaks a different local protocol version; this MCP server speaks version %d",
+		version)
+}
+
+func handshakeRejectionDetail(err error) string {
+	if d := errorDetail(err); d != nil {
+		return d.GetMessage()
+	}
+	return textBrokerRefusedConnection
+}

@@ -1,6 +1,6 @@
 //go:build peers_testenv
 
-package mcpserver
+package localclient
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
@@ -95,19 +94,19 @@ func TestSelectRejectsForeignTestSocket(t *testing.T) {
 	}
 }
 
-// TestFindBrokerWithDialRefusesForeignPeer refuses, before Hello, a socket taken
+// TestConnectorDialRefusesForeignPeer refuses, before Hello, a socket taken
 // over by another account after selection.
-func TestFindBrokerWithDialRefusesForeignPeer(t *testing.T) {
+func TestConnectorDialRefusesForeignPeer(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
 	t.Setenv("PEERS_TEST_SOCKET", path)
 
-	gotPath, dial, err := FindBrokerWithDial(context.Background())
+	target, err := Find(context.Background())
 	if err != nil {
-		t.Fatalf("FindBrokerWithDial: %v", err)
+		t.Fatalf("Find: %v", err)
 	}
-	if gotPath != path {
-		t.Fatalf("FindBrokerWithDial path = %q, want %q", gotPath, path)
+	if target.Path != path {
+		t.Fatalf("Find path = %q, want %q", target.Path, path)
 	}
 
 	foreign := uint32(os.Geteuid()) + 1
@@ -115,15 +114,15 @@ func TestFindBrokerWithDialRefusesForeignPeer(t *testing.T) {
 	peerUID = func(net.Conn) (uint32, error) { return foreign, nil }
 	t.Cleanup(func() { peerUID = old })
 
-	cc, client, err := dial()
+	cc, client, err := Dial(target)
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatalf("Dial: %v", err)
 	}
 	defer func() { _ = cc.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
-	_, err = client.Hello(ctx, &localpb.HelloRequest{ProtocolVersion: localpb.ProtocolVersion})
+	_, err = Hello(ctx, client)
 	if err == nil {
 		t.Fatal("the dialer connected to a Broker socket served by another account")
 	}
@@ -186,73 +185,27 @@ func TestProbeDescriptionNamesEveryFailure(t *testing.T) {
 	}
 }
 
-// TestFindAtLevelReportsDeadTestSocket reports a dead test socket as an error at
-// the user level.
-func TestFindAtLevelReportsDeadTestSocket(t *testing.T) {
-	missing := filepath.Join(shortTempDir(t), "absent.sock")
-	t.Setenv("PEERS_TEST_SOCKET", missing)
-	s := &selector{}
-	_, _, err := s.findAtLevel(context.Background(), false)
-	if err == nil || !strings.Contains(err.Error(), "PEERS_TEST_SOCKET") {
-		t.Fatalf("findAtLevel error = %v, want it to name PEERS_TEST_SOCKET", err)
-	}
-}
-
-// TestFindBrokerFunctionsReportDeadTestSocket reports a dead PEERS_TEST_SOCKET
-// with the path from every finder.
-func TestFindBrokerFunctionsReportDeadTestSocket(t *testing.T) {
+// TestFindFunctionsReportDeadTestSocket reports a dead PEERS_TEST_SOCKET with
+// the path from every finder.
+func TestFindFunctionsReportDeadTestSocket(t *testing.T) {
 	missing := filepath.Join(shortTempDir(t), "absent.sock")
 	t.Setenv("PEERS_TEST_SOCKET", missing)
 	ctx := context.Background()
 
 	errs := map[string]error{}
-	if _, err := FindBroker(ctx); err != nil {
-		errs["FindBroker"] = err
+	if _, err := Find(ctx); err != nil {
+		errs["Find"] = err
 	} else {
-		t.Fatal("FindBroker returned nil error for a dead test socket")
+		t.Fatal("Find returned nil error for a dead test socket")
 	}
-	if _, err := FindBrokerForLevel(ctx, false, true); err != nil {
-		errs["FindBrokerForLevel"] = err
+	if _, err := FindForLevel(ctx, false, true); err != nil {
+		errs["FindForLevel"] = err
 	} else {
-		t.Fatal("FindBrokerForLevel returned nil error for a dead test socket")
-	}
-	if _, _, err := FindBrokerWithDial(ctx); err != nil {
-		errs["FindBrokerWithDial"] = err
-	} else {
-		t.Fatal("FindBrokerWithDial returned nil error for a dead test socket")
-	}
-	if _, _, err := FindBrokerWithDialForLevel(ctx, false, true); err != nil {
-		errs["FindBrokerWithDialForLevel"] = err
-	} else {
-		t.Fatal("FindBrokerWithDialForLevel returned nil error for a dead test socket")
+		t.Fatal("FindForLevel returned nil error for a dead test socket")
 	}
 	for name, err := range errs {
 		if !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "PEERS_TEST_SOCKET") {
 			t.Fatalf("%s error = %q, want it to name %s and PEERS_TEST_SOCKET", name, err, missing)
 		}
 	}
-}
-
-// TestFindBrokerWithDialForLevelReturnsDialer selects a live test socket and
-// returns a dialer that opens a connection to it.
-func TestFindBrokerWithDialForLevelReturnsDialer(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
-	t.Setenv("PEERS_TEST_SOCKET", path)
-
-	got, dial, err := FindBrokerWithDialForLevel(context.Background(), false, true)
-	if err != nil {
-		t.Fatalf("FindBrokerWithDialForLevel: %v", err)
-	}
-	if got != path {
-		t.Fatalf("path = %q, want %q", got, path)
-	}
-	cc, client, err := dial()
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	if client == nil {
-		t.Fatal("dial returned no client")
-	}
-	_ = cc.Close()
 }

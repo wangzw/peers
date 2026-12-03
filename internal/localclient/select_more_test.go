@@ -1,9 +1,8 @@
-package mcpserver
+package localclient
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,108 +58,6 @@ func TestUserLockHeldWithoutSeam(t *testing.T) {
 	}
 	if s.userLockHeld(dir) {
 		t.Fatal("userLockHeld reported an unlocked file as held")
-	}
-}
-
-// TestFindAtLevelSharedSocketPath selects a usable shared socket for root and
-// reports one served by another account as a mismatch.
-func TestFindAtLevelSharedSocketPath(t *testing.T) {
-	shared := filepath.Join(shortTempDir(t), "broker.sock")
-
-	t.Run("usable", func(t *testing.T) {
-		s := &selector{
-			userSocket:   shared,
-			systemSocket: shared,
-			probe: func(context.Context, string) probeInfo {
-				return probeInfo{Outcome: probeOK, PeerUID: 0, PeerKnown: true}
-			},
-		}
-		got, found, err := s.findAtLevel(context.Background(), true)
-		if err != nil || !found {
-			t.Fatalf("findAtLevel = (%+v, %v, %v), want the shared socket", got, found, err)
-		}
-		if got.Path != shared || got.Kind != kindSystem {
-			t.Fatalf("findAtLevel = %+v, want {%s kindSystem}", got, shared)
-		}
-	})
-
-	t.Run("wrong peer", func(t *testing.T) {
-		const foreign = uint32(7)
-		s := &selector{
-			userSocket:   shared,
-			systemSocket: shared,
-			probe: func(context.Context, string) probeInfo {
-				return probeInfo{Outcome: probeWrongPeer, PeerUID: foreign, PeerKnown: true}
-			},
-		}
-		_, found, err := s.findAtLevel(context.Background(), true)
-		if found || err == nil {
-			t.Fatalf("findAtLevel = (found %v, err %v), want the peer mismatch", found, err)
-		}
-		want := fmt.Sprintf("the system Broker socket %s is served by uid %d, not root", shared, foreign)
-		if err.Error() != want {
-			t.Fatalf("error = %q, want %q", err, want)
-		}
-	})
-}
-
-// TestFindAtLevelSystemWrongPeerDifferingPaths reports a system socket served by
-// another account as a mismatch rather than a missing Broker.
-func TestFindAtLevelSystemWrongPeerDifferingPaths(t *testing.T) {
-	const foreign = uint32(11)
-	userPath := filepath.Join(shortTempDir(t), "user.sock")
-	systemPath := filepath.Join(shortTempDir(t), "system.sock")
-	s := &selector{
-		userSocket:   userPath,
-		systemSocket: systemPath,
-		probe: func(_ context.Context, path string) probeInfo {
-			if path == systemPath {
-				return probeInfo{Outcome: probeWrongPeer, PeerUID: foreign, PeerKnown: true}
-			}
-			return probeInfo{Outcome: probeMissing}
-		},
-	}
-	_, found, err := s.findAtLevel(context.Background(), true)
-	if found || err == nil {
-		t.Fatalf("findAtLevel = (found %v, err %v), want the peer mismatch", found, err)
-	}
-	want := fmt.Sprintf("the system Broker socket %s is served by uid %d, not root", systemPath, foreign)
-	if err.Error() != want {
-		t.Fatalf("error = %q, want %q", err, want)
-	}
-}
-
-// TestFindAtLevelSystemRefusedThenUp retries a refused system socket and selects
-// it after the first wait.
-func TestFindAtLevelSystemRefusedThenUp(t *testing.T) {
-	userPath := filepath.Join(shortTempDir(t), "user.sock")
-	systemPath := filepath.Join(shortTempDir(t), "system.sock")
-	after, waits := recordingAfter()
-
-	s := &selector{
-		userSocket:   userPath,
-		systemSocket: systemPath,
-		after:        after,
-		probe: func(_ context.Context, path string) probeInfo {
-			if path != systemPath {
-				return probeInfo{Outcome: probeMissing}
-			}
-			if len(waits()) == 0 {
-				return probeInfo{Outcome: probeRefused}
-			}
-			return probeInfo{Outcome: probeOK, PeerUID: 0, PeerKnown: true}
-		},
-	}
-
-	got, found, err := s.findAtLevel(context.Background(), true)
-	if err != nil || !found {
-		t.Fatalf("findAtLevel = (%+v, %v, %v), want the system socket", got, found, err)
-	}
-	if got.Path != systemPath || got.Kind != kindSystem {
-		t.Fatalf("findAtLevel = %+v, want {%s kindSystem}", got, systemPath)
-	}
-	if len(waits()) != 1 {
-		t.Fatalf("waits = %v, want one retry wait", waits())
 	}
 }
 
