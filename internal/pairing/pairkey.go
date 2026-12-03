@@ -8,6 +8,9 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 const (
@@ -266,10 +269,12 @@ func (k *keyTable) recordVerificationFailure(m keyMatch, maxFailures int, now ti
 }
 
 // CreateOneTimeKey generates a one-time pairing key and returns it with its
-// expiry and the display spellings of this Broker's advertised direct addresses,
-// each as hostname(addr). It returns ErrNotListening when no listen address is
-// configured, ErrNotOpen before Open, ErrStore when the settings cannot be read,
-// and the random source's error unchanged when entropy fails.
+// expiry and the display spellings of this Broker's advertised direct and relay
+// addresses, each as hostname(addr). A Broker that does not listen creates a key
+// while it holds a relay registration and then shows the relay items only. It
+// returns ErrNotListening when no listen address is configured and no relay
+// registration is held, ErrNotOpen before Open, ErrStore when the settings
+// cannot be read, and the random source's error unchanged when entropy fails.
 func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []string, err error) {
 	if p == nil || p.settings == nil || p.clock == nil || p.keys == nil {
 		return "", time.Time{}, nil, ErrNotOpen
@@ -278,7 +283,7 @@ func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []str
 	if err != nil {
 		return "", time.Time{}, nil, fmt.Errorf("%w: %v", ErrStore, err)
 	}
-	if listen == "" {
+	if listen == "" && !p.relayRegistered() {
 		return "", time.Time{}, nil, ErrNotListening
 	}
 
@@ -296,10 +301,25 @@ func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []str
 	if err != nil {
 		return "", time.Time{}, nil, fmt.Errorf("%w: %v", ErrStore, err)
 	}
-	known := filterKnown(advertised)
-	shown = make([]string, 0, len(known))
-	for _, addr := range known {
-		shown = append(shown, hostname+"("+addr.Addr+")")
+	shown = make([]string, 0, len(advertised))
+	for _, item := range advertised {
+		addr := item.Addr
+		switch item.Kind {
+		case config.AdvertisedKindDirect:
+			// A Broker that does not listen shows relay items only.
+			if listen == "" || addr == "" {
+				continue
+			}
+		case config.AdvertisedKindRelay:
+			relay, id, parseErr := relayaddr.Parse(addr)
+			if parseErr != nil {
+				continue
+			}
+			addr = relayaddr.Format(relay, id)
+		default:
+			continue
+		}
+		shown = append(shown, hostname+"("+addr+")")
 	}
 
 	now := p.clock.Now()

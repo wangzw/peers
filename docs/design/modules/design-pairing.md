@@ -383,7 +383,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 |---|---|---|
 | Identity generation and loading | Implemented | `internal/pairing/identity.go` (`loadIdentity`, `generateIdentity`) |
 | Creating, showing and invalidating a one-time pairing key | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`, `keyTable`, `expireLocked`, `expiredKey`) |
-| Creating a pairing key while not listening and holding a relay registration, and showing relay addresses | Not implemented | — |
+| Creating a pairing key while not listening and holding a relay registration, and showing relay addresses | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`), `internal/pairing/relayreg.go` (`SetRelayRegistered`, `relayRegistered`) |
 | Enabling, replacing and disabling the pre-provisioned static key | Implemented | `internal/pairing/pairkey.go` (`lookupAtRequest`, `verifyAtConfirm`) |
 | Pairing handshake | Implemented | `internal/pairing/handshake.go` (`Connect`, `Accept`, `rejectReasonFromPB`) |
 | Pairing with a relay address and returning the relay's failure reasons | Not implemented | — |

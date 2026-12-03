@@ -531,7 +531,7 @@ func assertDirDoesNotContain(t *testing.T, dir, needle string) {
 }
 
 // TestREQBrokerPairing028_ShownAddressesOrderAndFormat checks that shown
-// addresses are the direct ones, in order, in hostname(address:port) form.
+// addresses are the direct and relay ones, in order, in hostname(address) form.
 func TestREQBrokerPairing028_ShownAddressesOrderAndFormat(t *testing.T) {
 	clk := newHSClock()
 	s := newHSSettings(t)
@@ -541,6 +541,7 @@ func TestREQBrokerPairing028_ShownAddressesOrderAndFormat(t *testing.T) {
 		config.AdvertisedAddr{Kind: "relay", Addr: "relay.example:17443"},
 		direct(""),
 		direct("[2001:db8::1]:17443"),
+		config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: "relay://Relay.Example:17444/0123456789ABCDEFGHJKMNPQRSTVWXYZ"},
 	)
 	p := hsNewPairing(t, s, &hsTransport{}, clk)
 
@@ -551,6 +552,7 @@ func TestREQBrokerPairing028_ShownAddressesOrderAndFormat(t *testing.T) {
 	want := []string{
 		"nodeA(192.0.2.20:17443)",
 		"nodeA([2001:db8::1]:17443)",
+		"nodeA(relay://relay.example:17444/0123456789abcdefghjkmnpqrstvwxyz)",
 	}
 	if len(shown) != len(want) {
 		t.Fatalf("shown = %v, want %v", shown, want)

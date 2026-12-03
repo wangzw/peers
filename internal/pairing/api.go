@@ -173,6 +173,12 @@ type Pairing struct {
 	// no lock held.
 	cardsMu sync.RWMutex
 	cards   CardIndex
+
+	// relayMu guards relayReg, which SetRelayRegistered writes during assembly
+	// and CreateOneTimeKey reads. relayRegistered copies the query under the
+	// lock and calls it without it.
+	relayMu  sync.RWMutex
+	relayReg func() bool
 }
 
 // Verify checks an Ed25519 signature made by the key behind pub. pub is either a
