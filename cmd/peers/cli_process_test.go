@@ -116,7 +116,7 @@ func startMCP(t *testing.T, sb *sandbox) *mcpProc {
 	}
 
 	stderr := &lockedBuffer{}
-	cmd := exec.Command(testBinary, "mcp")
+	cmd := exec.Command(testBinary, "mcp", "--agent-type", "claude-code")
 	cmd.Env = sb.env()
 	cmd.Dir = sb.home
 	cmd.Stdin = inR
@@ -454,6 +454,25 @@ func TestAuditPermissionDenied(t *testing.T) {
 	}
 	if want := "peers service audit: permission_denied: not allowed\n"; res.stderr != want {
 		t.Fatalf("stderr = %q, want %q", res.stderr, want)
+	}
+	if res.stdout != "" {
+		t.Fatalf("stdout = %q, want empty", res.stdout)
+	}
+}
+
+// TestMCPUnsupportedAgentType checks that an unsupported --agent-type makes the
+// process exit 2 with an error naming the value and the supported values.
+func TestMCPUnsupportedAgentType(t *testing.T) {
+	t.Parallel()
+
+	res := runCLI(t, newSandbox(t), processTimeout, "mcp", "--agent-type", "opencode")
+	if res.code != exitUsage {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitUsage, res.stderr)
+	}
+	for _, want := range []string{"opencode", "claude-code"} {
+		if !strings.Contains(res.stderr, want) {
+			t.Fatalf("stderr = %q, want it to name %q", res.stderr, want)
+		}
 	}
 	if res.stdout != "" {
 		t.Fatalf("stdout = %q, want empty", res.stdout)

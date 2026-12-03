@@ -554,10 +554,12 @@ Some arguments complete dynamically: `broker disconnect` offers the aliases and 
 ## peers mcp
 
 ```
-peers mcp
+peers mcp --agent-type claude-code
 ```
 
 Runs the MCP server for one Claude Code session over the process's standard input and standard output. Claude Code starts this process from the MCP registration, so there is normally no reason to run it by hand. The command is hidden from the help listing. The session uses this account's user Broker when one is running; otherwise it uses the system Broker if this account may connect to it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings. A running user Broker takes precedence over the system Broker; on an account that can use the system Broker, installing the user service makes its sessions use the user Broker instead of the system Broker. When no Broker is available, tool calls return an error that says what to do; [the no-Broker question in the FAQ]({{< relref "/docs/faq" >}}#what-happens-when-no-broker-is-running) has the details.
+
+- `--agent-type` is required and names the agent program this server adapts. Its only value is `claude-code`. Without the option, or with any other value, the command prints an error naming the supported values and exits with code 2.
 
 A usage error exits with code 2; a failure to run the server exits with code 1.
 

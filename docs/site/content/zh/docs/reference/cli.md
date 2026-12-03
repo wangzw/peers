@@ -554,10 +554,12 @@ peers completion [command]
 ## peers mcp
 
 ```
-peers mcp
+peers mcp --agent-type claude-code
 ```
 
 在进程的标准输入与标准输出上为一个 Claude Code 会话运行 MCP 服务。Claude Code 按 MCP 注册启动这个进程，通常不必手动运行。这个命令不出现在帮助列表里。本账户有用户级 Broker 在运行时，会话使用这个用户级 Broker；否则，本账户有权连接系统级 Broker 时，会话使用系统级 Broker。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。正在运行的用户级 Broker 优先于系统级 Broker；在能使用系统级 Broker 的账户上安装用户级服务，这些账户的会话就会改连用户级 Broker，不再使用系统级 Broker。没有 Broker 可用时，工具调用返回说明下一步怎么做的错误，详见 [FAQ 的没有 Broker 一问]({{< relref "/docs/faq" >}}#没有-broker-在运行时会怎样)。
+
+- `--agent-type` 必填，指明这个服务适配的 agent 程序。它唯一的值是 `claude-code`。不带这个选项，或它的值不是 `claude-code` 时，命令会打印一条指出受支持值的错误，并以退出码 2 结束。
 
 用法错误以退出码 2 结束；运行服务失败以退出码 1 结束。
 
