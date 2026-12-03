@@ -489,7 +489,7 @@ When an account other than root runs `peers service start`, `stop`, `restart` or
 
 - **Acceptance**: On a host with only the system Broker service installed and running, an ordinary account runs each of `peers service start`, `stop`, `restart` and `remove`: each exits with 1, its output states that the service is installed at the system level, names sudo and contains no `--system`, and the system service is unchanged: it keeps running with the same process id and its service definition is in place. On a host with only a system-level relay service, the same holds for each command run with the parameter that selects the relay service.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-101` (the Broker half; the relay half belongs to the relay units)
 
 ### REQ-broker-config-102
 
@@ -817,7 +817,7 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 
 - **Acceptance**: Run every `peers service` subcommand, `peers service run` with and without the parameter that selects the relay service included, and every subcommand of `peers` that its help does not list, with `--system` and again with `--user`: each fails with a usage error, and no service, configuration or offline state changes. The help of `peers` and of each of its subcommands lists no parameter that selects a level. The parameter that selects the relay service and the install script's own `--system` option are not affected.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand and the hidden `mcp` subtest)
 
 ### REQ-broker-config-098
 
@@ -840,8 +840,8 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 When `peers service install`, `start` or `restart` leaves the service running with the Broker in degraded run, the command MUST state in one sentence that the Broker is degraded and point to `peers service status`, without stating the reason or the fix.
 
 - **Acceptance**: In the setup of `REQ-broker-config-064`, run `peers service install`; in the setup of `REQ-broker-config-102`, run `peers service start`, and with that service running degraded, run `peers service restart`. Each output contains one sentence stating that the Broker is degraded and naming `peers service status`, and contains neither the degraded reason nor a `Fix:` line. `peers service status` then shows the reason and the fix.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-104` (the setups of `REQ-broker-config-064` and `-102` at the system level)
 
 ### REQ-broker-config-105
 
@@ -849,7 +849,7 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 
 - **Acceptance**: Run each of these commands once against a user-level and once against a system-level peers service: each output names the level it acted on, user or system, and the level named is the level of the service whose state changed.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-105` (the service-management commands and `peers uninstall`; the relay halves and the remaining commands complete it)
 
 ### REQ-broker-config-106
 
@@ -864,8 +864,8 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 `peers service remove` and `peers uninstall` MUST describe the removal of a service in the same words, both when a service was removed and when none was installed.
 
 - **Acceptance**: On two identical hosts with the Broker service installed at the same level, run `peers service remove` on one and `peers uninstall` on the other: the line `peers service remove` prints about removing the service and the line `peers uninstall` prints for its service step are identical. On two hosts with no service installed at that level, the line each command prints about the service is likewise identical.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-107`
 
 ### REQ-broker-config-108
 
@@ -969,7 +969,7 @@ The start command in a service definition that peers writes MUST carry no parame
 
 - **Acceptance**: As an ordinary account and with sudo, run `peers service install` without and with the parameter that selects the relay service, on Linux and on macOS: the start command of each service definition the service manager loaded contains neither `--system` nor `--user`, each service runs at the level of the account that installed it, and the relay service's start command carries the parameter that selects the relay service.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half) and `test/e2e/darwinservice/darwin_test.go` `TestSystemService` and `TestUserService` (the macOS half, which assert `ProgramArguments`); the relay half belongs to the relay units
 
 ### REQ-broker-config-121
 
