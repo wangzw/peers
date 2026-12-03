@@ -118,7 +118,8 @@ message Delivery {
   uint64 delivery_id = 1;
   // message_id is a canonical UUID.
   string message_id = 2;
-  // sender is the sender's agent address as this Broker sees it.
+  // sender is the sender field: the sender's display address, "#" and 12 hex
+  // digits of the sender Broker's fingerprint.
   string sender = 3;
   // text is the body as sent.
   string text = 4;
@@ -128,8 +129,11 @@ message Delivery {
 
 message RegistrationComplete {
   string agent_id = 1;
+  // agent_address is the agent's display address, name@alias.
   string agent_address = 2;
   bool auto_join = 3;
+  // agent_unique_address is the agent's unique address, name [ref]@fingerprint.
+  string agent_unique_address = 4;
 }
 
 message RegistrationProblem {
@@ -142,9 +146,12 @@ message RegistrationProblem {
 
 message AgentChangedEvent {
   string agent_id = 1;
+  // agent_address is the agent's display address, name@alias.
   string agent_address = 2;
   AgentStatus status = 3;
   string previous_name = 4;
+  // agent_unique_address is the agent's unique address, name [ref]@fingerprint.
+  string agent_unique_address = 5;
 }
 
 enum NotRegisteredReason {
@@ -164,6 +171,8 @@ enum NotRegisteredReason {
 message ListAgentsRequest {
   string agent_id = 1;
   string topic = 2;
+  // broker keeps only agents on Brokers named by this reference: an alias, or
+  // the fingerprint prefix of 8 to 64 hex digits.
   string broker = 3;
   string name = 4;
 }
@@ -171,9 +180,12 @@ message ListAgentsRequest {
 message ListAgentsResponse {
   string self_address = 1;
   repeated AgentEntry agents = 2;
+  // self_unique_address is the caller's unique address, which always routes.
+  string self_unique_address = 3;
 }
 
 message AgentEntry {
+  // address is the agent's display address, name@alias.
   string address = 1;
   repeated string shared_topics = 2;
   AgentStatus status = 3;
@@ -181,6 +193,9 @@ message AgentEntry {
   // account is the name of the account that registered the agent, for display
   // only. It plays no part in addressing, filtering or resolution.
   string account = 5;
+  // unique_address is the agent's unique address, name [ref]@fingerprint; it
+  // always routes.
+  string unique_address = 6;
 }
 
 enum AgentStatus {
@@ -194,6 +209,8 @@ enum AgentStatus {
 
 message SendRequest {
   string agent_id = 1;
+  // to_address is any agent address form: a display address name@alias, a
+  // unique address name [ref]@fingerprint, or a sender field name@alias#fingerprint.
   string to_address = 2;
   string message = 3;
 }
@@ -424,6 +441,7 @@ message UpdateStatusResponse {
 message AgentStatusEntry {
   string agent_id = 1;
   string account = 2;
+  // address is the agent's display address, name@alias.
   string address = 3;
   repeated string topics = 4;
   AgentStatus status = 5;

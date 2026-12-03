@@ -1348,7 +1348,8 @@ type Delivery struct {
 	DeliveryId uint64 `protobuf:"varint,1,opt,name=delivery_id,json=deliveryId,proto3" json:"delivery_id,omitempty"`
 	// message_id is a canonical UUID.
 	MessageId string `protobuf:"bytes,2,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
-	// sender is the sender's agent address as this Broker sees it.
+	// sender is the sender field: the sender's display address, "#" and 12 hex
+	// digits of the sender Broker's fingerprint.
 	Sender string `protobuf:"bytes,3,opt,name=sender,proto3" json:"sender,omitempty"`
 	// text is the body as sent.
 	Text string `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
@@ -1424,12 +1425,15 @@ func (x *Delivery) GetTimeLimitMs() uint32 {
 }
 
 type RegistrationComplete struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	AgentAddress  string                 `protobuf:"bytes,2,opt,name=agent_address,json=agentAddress,proto3" json:"agent_address,omitempty"`
-	AutoJoin      bool                   `protobuf:"varint,3,opt,name=auto_join,json=autoJoin,proto3" json:"auto_join,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	AgentId string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	// agent_address is the agent's display address, name@alias.
+	AgentAddress string `protobuf:"bytes,2,opt,name=agent_address,json=agentAddress,proto3" json:"agent_address,omitempty"`
+	AutoJoin     bool   `protobuf:"varint,3,opt,name=auto_join,json=autoJoin,proto3" json:"auto_join,omitempty"`
+	// agent_unique_address is the agent's unique address, name [ref]@fingerprint.
+	AgentUniqueAddress string `protobuf:"bytes,4,opt,name=agent_unique_address,json=agentUniqueAddress,proto3" json:"agent_unique_address,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RegistrationComplete) Reset() {
@@ -1481,6 +1485,13 @@ func (x *RegistrationComplete) GetAutoJoin() bool {
 		return x.AutoJoin
 	}
 	return false
+}
+
+func (x *RegistrationComplete) GetAgentUniqueAddress() string {
+	if x != nil {
+		return x.AgentUniqueAddress
+	}
+	return ""
 }
 
 type RegistrationProblem struct {
@@ -1539,13 +1550,16 @@ func (x *RegistrationProblem) GetDetail() string {
 }
 
 type AgentChangedEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	AgentAddress  string                 `protobuf:"bytes,2,opt,name=agent_address,json=agentAddress,proto3" json:"agent_address,omitempty"`
-	Status        AgentStatus            `protobuf:"varint,3,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus" json:"status,omitempty"`
-	PreviousName  string                 `protobuf:"bytes,4,opt,name=previous_name,json=previousName,proto3" json:"previous_name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	AgentId string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	// agent_address is the agent's display address, name@alias.
+	AgentAddress string      `protobuf:"bytes,2,opt,name=agent_address,json=agentAddress,proto3" json:"agent_address,omitempty"`
+	Status       AgentStatus `protobuf:"varint,3,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus" json:"status,omitempty"`
+	PreviousName string      `protobuf:"bytes,4,opt,name=previous_name,json=previousName,proto3" json:"previous_name,omitempty"`
+	// agent_unique_address is the agent's unique address, name [ref]@fingerprint.
+	AgentUniqueAddress string `protobuf:"bytes,5,opt,name=agent_unique_address,json=agentUniqueAddress,proto3" json:"agent_unique_address,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *AgentChangedEvent) Reset() {
@@ -1606,12 +1620,21 @@ func (x *AgentChangedEvent) GetPreviousName() string {
 	return ""
 }
 
+func (x *AgentChangedEvent) GetAgentUniqueAddress() string {
+	if x != nil {
+		return x.AgentUniqueAddress
+	}
+	return ""
+}
+
 type ListAgentsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	Topic         string                 `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
-	Broker        string                 `protobuf:"bytes,3,opt,name=broker,proto3" json:"broker,omitempty"`
-	Name          string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	AgentId string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	Topic   string                 `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
+	// broker keeps only agents on Brokers named by this reference: an alias, or
+	// the fingerprint prefix of 8 to 64 hex digits.
+	Broker        string `protobuf:"bytes,3,opt,name=broker,proto3" json:"broker,omitempty"`
+	Name          string `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1675,11 +1698,13 @@ func (x *ListAgentsRequest) GetName() string {
 }
 
 type ListAgentsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SelfAddress   string                 `protobuf:"bytes,1,opt,name=self_address,json=selfAddress,proto3" json:"self_address,omitempty"`
-	Agents        []*AgentEntry          `protobuf:"bytes,2,rep,name=agents,proto3" json:"agents,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	SelfAddress string                 `protobuf:"bytes,1,opt,name=self_address,json=selfAddress,proto3" json:"self_address,omitempty"`
+	Agents      []*AgentEntry          `protobuf:"bytes,2,rep,name=agents,proto3" json:"agents,omitempty"`
+	// self_unique_address is the caller's unique address, which always routes.
+	SelfUniqueAddress string `protobuf:"bytes,3,opt,name=self_unique_address,json=selfUniqueAddress,proto3" json:"self_unique_address,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ListAgentsResponse) Reset() {
@@ -1726,15 +1751,26 @@ func (x *ListAgentsResponse) GetAgents() []*AgentEntry {
 	return nil
 }
 
+func (x *ListAgentsResponse) GetSelfUniqueAddress() string {
+	if x != nil {
+		return x.SelfUniqueAddress
+	}
+	return ""
+}
+
 type AgentEntry struct {
-	state        protoimpl.MessageState `protogen:"open.v1"`
-	Address      string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
-	SharedTopics []string               `protobuf:"bytes,2,rep,name=shared_topics,json=sharedTopics,proto3" json:"shared_topics,omitempty"`
-	Status       AgentStatus            `protobuf:"varint,3,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus" json:"status,omitempty"`
-	PreviousName string                 `protobuf:"bytes,4,opt,name=previous_name,json=previousName,proto3" json:"previous_name,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// address is the agent's display address, name@alias.
+	Address      string      `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	SharedTopics []string    `protobuf:"bytes,2,rep,name=shared_topics,json=sharedTopics,proto3" json:"shared_topics,omitempty"`
+	Status       AgentStatus `protobuf:"varint,3,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus" json:"status,omitempty"`
+	PreviousName string      `protobuf:"bytes,4,opt,name=previous_name,json=previousName,proto3" json:"previous_name,omitempty"`
 	// account is the name of the account that registered the agent, for display
 	// only. It plays no part in addressing, filtering or resolution.
-	Account       string `protobuf:"bytes,5,opt,name=account,proto3" json:"account,omitempty"`
+	Account string `protobuf:"bytes,5,opt,name=account,proto3" json:"account,omitempty"`
+	// unique_address is the agent's unique address, name [ref]@fingerprint; it
+	// always routes.
+	UniqueAddress string `protobuf:"bytes,6,opt,name=unique_address,json=uniqueAddress,proto3" json:"unique_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1804,11 +1840,20 @@ func (x *AgentEntry) GetAccount() string {
 	return ""
 }
 
+func (x *AgentEntry) GetUniqueAddress() string {
+	if x != nil {
+		return x.UniqueAddress
+	}
+	return ""
+}
+
 type SendRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	ToAddress     string                 `protobuf:"bytes,2,opt,name=to_address,json=toAddress,proto3" json:"to_address,omitempty"`
-	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	AgentId string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	// to_address is any agent address form: a display address name@alias, a
+	// unique address name [ref]@fingerprint, or a sender field name@alias#fingerprint.
+	ToAddress     string `protobuf:"bytes,2,opt,name=to_address,json=toAddress,proto3" json:"to_address,omitempty"`
+	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3610,13 +3655,14 @@ func (x *UpdateStatusResponse) GetReleaseUrl() string {
 }
 
 type AgentStatusEntry struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	Account       string                 `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
-	Address       string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`
-	Topics        []string               `protobuf:"bytes,4,rep,name=topics,proto3" json:"topics,omitempty"`
-	Status        AgentStatus            `protobuf:"varint,5,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus" json:"status,omitempty"`
-	PreviousName  string                 `protobuf:"bytes,6,opt,name=previous_name,json=previousName,proto3" json:"previous_name,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	AgentId string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	Account string                 `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
+	// address is the agent's display address, name@alias.
+	Address       string      `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`
+	Topics        []string    `protobuf:"bytes,4,rep,name=topics,proto3" json:"topics,omitempty"`
+	Status        AgentStatus `protobuf:"varint,5,opt,name=status,proto3,enum=internal.broker.localpb.AgentStatus" json:"status,omitempty"`
+	PreviousName  string      `protobuf:"bytes,6,opt,name=previous_name,json=previousName,proto3" json:"previous_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4080,34 +4126,38 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"message_id\x18\x02 \x01(\tR\tmessageId\x12\x16\n" +
 	"\x06sender\x18\x03 \x01(\tR\x06sender\x12\x12\n" +
 	"\x04text\x18\x04 \x01(\tR\x04text\x12\"\n" +
-	"\rtime_limit_ms\x18\x05 \x01(\rR\vtimeLimitMs\"s\n" +
+	"\rtime_limit_ms\x18\x05 \x01(\rR\vtimeLimitMs\"\xa5\x01\n" +
 	"\x14RegistrationComplete\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
 	"\ragent_address\x18\x02 \x01(\tR\fagentAddress\x12\x1b\n" +
-	"\tauto_join\x18\x03 \x01(\bR\bautoJoin\"s\n" +
+	"\tauto_join\x18\x03 \x01(\bR\bautoJoin\x120\n" +
+	"\x14agent_unique_address\x18\x04 \x01(\tR\x12agentUniqueAddress\"s\n" +
 	"\x13RegistrationProblem\x12D\n" +
 	"\x06reason\x18\x01 \x01(\x0e2,.internal.broker.localpb.NotRegisteredReasonR\x06reason\x12\x16\n" +
-	"\x06detail\x18\x02 \x01(\tR\x06detail\"\xb6\x01\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"\xe8\x01\n" +
 	"\x11AgentChangedEvent\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
 	"\ragent_address\x18\x02 \x01(\tR\fagentAddress\x12<\n" +
 	"\x06status\x18\x03 \x01(\x0e2$.internal.broker.localpb.AgentStatusR\x06status\x12#\n" +
-	"\rprevious_name\x18\x04 \x01(\tR\fpreviousName\"p\n" +
+	"\rprevious_name\x18\x04 \x01(\tR\fpreviousName\x120\n" +
+	"\x14agent_unique_address\x18\x05 \x01(\tR\x12agentUniqueAddress\"p\n" +
 	"\x11ListAgentsRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x14\n" +
 	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x16\n" +
 	"\x06broker\x18\x03 \x01(\tR\x06broker\x12\x12\n" +
-	"\x04name\x18\x04 \x01(\tR\x04name\"t\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\"\xa4\x01\n" +
 	"\x12ListAgentsResponse\x12!\n" +
 	"\fself_address\x18\x01 \x01(\tR\vselfAddress\x12;\n" +
-	"\x06agents\x18\x02 \x03(\v2#.internal.broker.localpb.AgentEntryR\x06agents\"\xc8\x01\n" +
+	"\x06agents\x18\x02 \x03(\v2#.internal.broker.localpb.AgentEntryR\x06agents\x12.\n" +
+	"\x13self_unique_address\x18\x03 \x01(\tR\x11selfUniqueAddress\"\xef\x01\n" +
 	"\n" +
 	"AgentEntry\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12#\n" +
 	"\rshared_topics\x18\x02 \x03(\tR\fsharedTopics\x12<\n" +
 	"\x06status\x18\x03 \x01(\x0e2$.internal.broker.localpb.AgentStatusR\x06status\x12#\n" +
 	"\rprevious_name\x18\x04 \x01(\tR\fpreviousName\x12\x18\n" +
-	"\aaccount\x18\x05 \x01(\tR\aaccount\"a\n" +
+	"\aaccount\x18\x05 \x01(\tR\aaccount\x12%\n" +
+	"\x0eunique_address\x18\x06 \x01(\tR\runiqueAddress\"a\n" +
 	"\vSendRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1d\n" +
 	"\n" +
