@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2112,6 +2114,381 @@ func TestRatelimitQueueCounts(t *testing.T) {
 	}
 }
 
+// TestRsSessionPIDOf checks that a session's pid is read from the record that
+// carries its name and that an unknown name is not found.
+func TestRsSessionPIDOf(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_session_pid_of reads session records with jq")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "cfg", "sessions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating the session registry: %v", err)
+	}
+	for name, data := range map[string]string{
+		"11.json": `{"pid":11,"name":"alpha"}`,
+		"12.json": `{"pid":12,"name":"beta one"}`,
+		"13.json": `not json`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatalf("writing %s: %v", name, err)
+		}
+	}
+	const body = `rc=0; pid="$(rs_session_pid_of "$2")" || rc=$?; printf '%s\nrc=%s\n' "$pid" "$rc"`
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"alpha", "11\nrc=0\n"},
+		{"beta one", "12\nrc=0\n"},
+		{"missing", "\nrc=1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runProbeBash(t, root, nil, body, tc.name)
+			if err != nil {
+				t.Fatalf("rs_session_pid_of %q: %v\n%s", tc.name, err, out)
+			}
+			if out != tc.want {
+				t.Errorf("rs_session_pid_of %q = %q, want %q", tc.name, out, tc.want)
+			}
+		})
+	}
+}
+
+// TestRsAdapterPIDs checks that only a session's direct child running the
+// adapter command is reported, and that a sibling without it is ignored.
+func TestRsAdapterPIDs(t *testing.T) {
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "child.pid")
+	const parentScript = `sleep 10 & bash -c 'printf "%s" "$$" > "$1"; sleep 10; :' child "$1" mcp --agent-type claude-code & wait`
+	parent := exec.Command("bash", "-c", parentScript, "bash", pidFile)
+	if err := parent.Start(); err != nil {
+		t.Fatalf("starting the parent process: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = parent.Process.Signal(os.Kill)
+		_, _ = parent.Process.Wait()
+	})
+	want := waitForPIDFile(t, pidFile)
+
+	const body = `rc=0; pids="$(rs_adapter_pids "$2")" || rc=$?; printf '%s\nrc=%s\n' "$pids" "$rc"`
+	out, err := runProbeBash(t, root, nil, body, strconv.Itoa(parent.Process.Pid))
+	if err != nil {
+		t.Fatalf("rs_adapter_pids: %v\n%s", err, out)
+	}
+	if wantOut := want + "\nrc=0\n"; out != wantOut {
+		t.Errorf("rs_adapter_pids = %q, want %q", out, wantOut)
+	}
+
+	out, err = runProbeBash(t, root, nil, body, "99999999")
+	if err != nil {
+		t.Fatalf("rs_adapter_pids for a missing parent: %v\n%s", err, out)
+	}
+	if wantOut := "\nrc=1\n"; out != wantOut {
+		t.Errorf("rs_adapter_pids for a missing parent = %q, want %q", out, wantOut)
+	}
+}
+
+// TestRsAdapterMCPConfig checks both config variants and that the without-token
+// command execs the binary in the shell's pid without the child token.
+func TestRsAdapterMCPConfig(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_adapter_mcp_config writes JSON with jq")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("creating the binary directory: %v", err)
+	}
+	outPath := filepath.Join(root, "standin.out")
+	const standin = "#!/bin/sh\nprintf 'pid=%s token=%s args=%s\\n' \"$$\" \"${CLAUDE_CODE_MESSAGING_TOKEN+set}\" \"$*\" > \"$RS_TEST_OUT\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "peers"), []byte(standin), 0o755); err != nil {
+		t.Fatalf("writing the peers stand-in: %v", err)
+	}
+	withFile := filepath.Join(root, "with.json")
+	withoutFile := filepath.Join(root, "without.json")
+	const body = `rs_adapter_mcp_config "$2" with-token; rs_adapter_mcp_config "$3" without-token`
+	if out, err := runProbeBash(t, root, nil, body, withFile, withoutFile); err != nil {
+		t.Fatalf("rs_adapter_mcp_config: %v\n%s", err, out)
+	}
+
+	type server struct {
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+	}
+	type config struct {
+		Servers map[string]server `json:"mcpServers"`
+	}
+	read := func(path string) config {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		var cfg config
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("parsing %s as JSON: %v\n%s", path, err, data)
+		}
+		return cfg
+	}
+	wantBin := filepath.Join(bin, "peers")
+	with := read(withFile)
+	if len(with.Servers) != 1 {
+		t.Fatalf("with-token config has servers %v, want only peer", with.Servers)
+	}
+	peer := with.Servers["peer"]
+	if peer.Command != wantBin {
+		t.Errorf("with-token command = %q, want %q", peer.Command, wantBin)
+	}
+	if got := strings.Join(peer.Args, " "); got != "mcp --agent-type claude-code" {
+		t.Errorf("with-token args = %v, want [mcp --agent-type claude-code]", peer.Args)
+	}
+
+	without := read(withoutFile)
+	peer = without.Servers["peer"]
+	if peer.Command != "/bin/sh" {
+		t.Errorf("without-token command = %q, want /bin/sh", peer.Command)
+	}
+	if len(peer.Args) != 3 || peer.Args[0] != "-c" {
+		t.Fatalf("without-token args = %v, want [-c script binary]", peer.Args)
+	}
+	if !strings.Contains(peer.Args[1], "unset CLAUDE_CODE_MESSAGING_TOKEN") {
+		t.Errorf("without-token script does not unset the child token: %q", peer.Args[1])
+	}
+	if !strings.Contains(peer.Args[1], "exec ") {
+		t.Errorf("without-token script does not exec the binary: %q", peer.Args[1])
+	}
+	if peer.Args[2] != wantBin {
+		t.Errorf("without-token script argument = %q, want %q", peer.Args[2], wantBin)
+	}
+
+	cmd := exec.Command(peer.Command, peer.Args...)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"CLAUDE_CODE_MESSAGING_TOKEN=secret",
+		"RS_TEST_OUT=" + outPath,
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the without-token command: %v", err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("running the without-token command: %v", err)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("reading the stand-in output: %v", err)
+	}
+	wantOut := fmt.Sprintf("pid=%d token= args=mcp --agent-type claude-code\n", pid)
+	if string(data) != wantOut {
+		t.Errorf("without-token command output = %q, want %q", data, wantOut)
+	}
+}
+
+// TestRsWaitAgent checks that both address forms are matched and that a session
+// that never appears times out.
+func TestRsWaitAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		agent map[string]any
+		want  string
+	}{
+		{"plain address", map[string]any{"address": "alpha@hostA"}, "alpha@hostA\nrc=0\n"},
+		{"disambiguated address", map[string]any{"address": "alpha [a1]@hostA"}, "alpha [a1]@hostA\nrc=0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRunStub(t, root)
+			probeOutDir(t, root)
+			empty := writeTextFile(t, root, "empty.jsonl", listReply(t))
+			list := writeTextFile(t, root, "list.jsonl", listReply(t, tc.agent))
+			const body = `rc=0; addr="$(rs_wait_agent sender alpha 5)" || rc=$?; printf '%s\nrc=%s\n' "$addr" "$rc"`
+			out, err := runProbeBash(t, root, []string{
+				"STUB_STATE=" + filepath.Join(root, "state"),
+				"STUB_AFTER=1",
+				"STUB_EMPTY=" + empty,
+				"STUB_LIST=" + list,
+			}, body)
+			if err != nil {
+				t.Fatalf("rs_wait_agent: %v\n%s", err, out)
+			}
+			if out != tc.want {
+				t.Errorf("rs_wait_agent = %q, want %q", out, tc.want)
+			}
+		})
+	}
+
+	t.Run("timeout", func(t *testing.T) {
+		root := t.TempDir()
+		writeRunStub(t, root)
+		probeOutDir(t, root)
+		empty := writeTextFile(t, root, "empty.jsonl", listReply(t))
+		const body = `rc=0; addr="$(rs_wait_agent sender alpha 1)" || rc=$?; printf '%s\nrc=%s\n' "$addr" "$rc"`
+		out, err := runProbeBash(t, root, []string{
+			"STUB_STATE=" + filepath.Join(root, "state"),
+			"STUB_AFTER=1000",
+			"STUB_EMPTY=" + empty,
+			"STUB_LIST=" + empty,
+		}, body)
+		if err != nil {
+			t.Fatalf("rs_wait_agent: %v\n%s", err, out)
+		}
+		if want := "timeout\nrc=1\n"; out != want {
+			t.Errorf("rs_wait_agent on timeout = %q, want %q", out, want)
+		}
+	})
+}
+
+// TestRsAgentStatus checks a listed status, an entry without one, an explicit
+// empty status and an address that is not listed.
+func TestRsAgentStatus(t *testing.T) {
+	root := t.TempDir()
+	writeRunStub(t, root)
+	probeOutDir(t, root)
+	list := writeTextFile(t, root, "list.jsonl", listReply(t,
+		map[string]any{"address": "alpha@hostA", "status": "busy"},
+		map[string]any{"address": "beta@hostA"},
+		map[string]any{"address": "gamma@hostA", "status": ""},
+	))
+	const body = `printf '%s\n' "$(rs_agent_status sender alpha@hostA)" "$(rs_agent_status sender beta@hostA)" "$(rs_agent_status sender gamma@hostA)" "$(rs_agent_status sender delta@hostA)"`
+	out, err := runProbeBash(t, root, []string{
+		"STUB_STATE=" + filepath.Join(root, "state"),
+		"STUB_AFTER=0",
+		"STUB_EMPTY=" + list,
+		"STUB_LIST=" + list,
+	}, body)
+	if err != nil {
+		t.Fatalf("rs_agent_status: %v\n%s", err, out)
+	}
+	if want := "busy\n<empty>\n<empty>\nabsent\n"; out != want {
+		t.Errorf("rs_agent_status = %q, want %q", out, want)
+	}
+
+	failed := writeTextFile(t, root, "failed.jsonl", callReplyLine(t, false, "Not sent: no agent"))
+	out, err = runProbeBash(t, root, []string{
+		"STUB_STATE=" + filepath.Join(root, "state2"),
+		"STUB_AFTER=0",
+		"STUB_EMPTY=" + failed,
+		"STUB_LIST=" + failed,
+	}, `printf '%s\n' "$(rs_agent_status sender alpha@hostA)"`)
+	if err != nil {
+		t.Fatalf("rs_agent_status with a failed call: %v\n%s", err, out)
+	}
+	if want := "absent\n"; out != want {
+		t.Errorf("rs_agent_status with a failed call = %q, want %q", out, want)
+	}
+}
+
+// TestRsWaitAgentGone checks the elapsed measurement when the address leaves,
+// when it was never listed, and on timeout.
+func TestRsWaitAgentGone(t *testing.T) {
+	numeric := regexp.MustCompile(`^[0-9]+\nrc=0\n$`)
+	cases := []struct {
+		name        string
+		after       int
+		emptyAgents []map[string]any
+		listAgents  []map[string]any
+		seconds     string
+		want        string
+	}{
+		{"absent at the first call", 0, nil, nil, "5", ""},
+		{"gone after one call", 1, nil, []map[string]any{{"address": "alpha@hostA"}}, "5", ""},
+		{"timeout", 0,
+			[]map[string]any{{"address": "alpha@hostA"}},
+			[]map[string]any{{"address": "alpha@hostA"}}, "1", "timeout\nrc=0\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRunStub(t, root)
+			probeOutDir(t, root)
+			empty := writeTextFile(t, root, "empty.jsonl", listReply(t, tc.emptyAgents...))
+			list := writeTextFile(t, root, "list.jsonl", listReply(t, tc.listAgents...))
+			const body = `rc=0; ms="$(rs_wait_agent_gone sender alpha@hostA "$2")" || rc=$?; printf '%s\nrc=%s\n' "$ms" "$rc"`
+			out, err := runProbeBash(t, root, []string{
+				"STUB_STATE=" + filepath.Join(root, "state"),
+				"STUB_AFTER=" + strconv.Itoa(tc.after),
+				"STUB_EMPTY=" + empty,
+				"STUB_LIST=" + list,
+			}, body, tc.seconds)
+			if err != nil {
+				t.Fatalf("rs_wait_agent_gone: %v\n%s", err, out)
+			}
+			if tc.want != "" {
+				if out != tc.want {
+					t.Errorf("rs_wait_agent_gone = %q, want %q", out, tc.want)
+				}
+				return
+			}
+			if !numeric.MatchString(out) {
+				t.Errorf("rs_wait_agent_gone = %q, want elapsed milliseconds", out)
+			}
+		})
+	}
+}
+
+// TestRsSend checks each reply class, the raw reply file and the arguments the
+// helper sends to send_message.
+func TestRsSend(t *testing.T) {
+	cases := []struct {
+		name   string
+		ok     bool
+		text   string
+		status int
+		want   string
+	}{
+		{"sent", true, `{"result":"Delivered","to":"alpha@hostA"}`, 0, "sent"},
+		{"not sent", false, "Not sent: no shared topic (code: not_visible)", 1, "not-sent"},
+		{"delivery unknown", false, "Delivery unknown: no answer (code: delivery_unknown)", 1, "delivery-unknown"},
+		{"other error", false, "some other failure", 1, "error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRunStub(t, root)
+			out := probeOutDir(t, root)
+			reply := callReplyLine(t, tc.ok, tc.text)
+			replyFile := writeTextFile(t, root, "reply.jsonl", reply)
+			statusFile := writeTextFile(t, root, "status", strconv.Itoa(tc.status))
+			argsFile := filepath.Join(root, "args.json")
+			const body = `rc=0; class="$(rs_send sender alpha@hostA "hello world" reply.txt)" || rc=$?; printf '%s\nrc=%s\n' "$class" "$rc"`
+			got, err := runProbeBash(t, root, []string{
+				"STUB_STATE=" + filepath.Join(root, "state"),
+				"STUB_AFTER=0",
+				"STUB_EMPTY=" + replyFile,
+				"STUB_LIST=" + replyFile,
+				"STUB_REPLY=" + replyFile,
+				"STUB_STATUS=" + statusFile,
+				"STUB_ARGS=" + argsFile,
+			}, body)
+			if err != nil {
+				t.Fatalf("rs_send: %v\n%s", err, got)
+			}
+			if want := tc.want + "\nrc=0\n"; got != want {
+				t.Errorf("rs_send = %q, want %q", got, want)
+			}
+			raw, err := os.ReadFile(filepath.Join(out, "reply.txt"))
+			if err != nil {
+				t.Fatalf("reading the appended reply: %v", err)
+			}
+			if string(raw) != reply {
+				t.Errorf("appended reply = %q, want %q", raw, reply)
+			}
+			args, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatalf("reading the recorded args: %v", err)
+			}
+			var sent map[string]string
+			if err := json.Unmarshal(args, &sent); err != nil {
+				t.Fatalf("send_message args are not JSON: %v\n%s", err, args)
+			}
+			if sent["to"] != "alpha@hostA" || sent["message"] != "hello world" {
+				t.Errorf("send_message args = %v, want the address and message", sent)
+			}
+		})
+	}
+}
+
 // environmentDumpFindings returns the non-comment lines that dump an
 // environment or enable shell tracing; allowProcEnvReads exempts only the
 // /proc/<pid>/environ read that lib.sh's rs_proc_vars needs.
@@ -2335,4 +2712,155 @@ func mapKeys(m map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// libPath returns the absolute path of probes/lib.sh.
+func libPath(t *testing.T) string {
+	t.Helper()
+	lib, err := filepath.Abs(filepath.Join(probeScriptsDir, "lib.sh"))
+	if err != nil {
+		t.Fatalf("resolving the lib.sh path: %v", err)
+	}
+	return lib
+}
+
+// portableFallbackPrelude defines the portable helpers of the unit that this
+// item calls when the branch under test does not provide them yet; the
+// portable-helpers item adds them to lib.sh, and both items start in parallel.
+// A sourced lib.sh that already defines them wins.
+const portableFallbackPrelude = `
+if ! declare -F rs_now_ms >/dev/null 2>&1; then
+	rs_now_ms() {
+		local ms
+		if ms="$(date +%s%3N 2>/dev/null)" && [[ "$ms" =~ ^[0-9]+$ ]]; then
+			printf '%s\n' "$ms"
+			return 0
+		fi
+		perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'
+	}
+fi
+if ! declare -F rs_proc_cmdline >/dev/null 2>&1; then
+	rs_proc_cmdline() {
+		local pid="$1"
+		if [[ -r "/proc/$pid/cmdline" ]]; then
+			tr '\0' ' ' <"/proc/$pid/cmdline" | sed 's/ $//'
+			return 0
+		fi
+		ps -o command= -p "$pid"
+	}
+fi
+`
+
+// runProbeBash runs a bash snippet with lib.sh sourced; extra is added to the
+// environment, and args are passed after lib.sh's path as $2 and on.
+func runProbeBash(t *testing.T, root string, extra []string, body string, args ...string) (string, error) {
+	t.Helper()
+	script := `source "$1";` + portableFallbackPrelude + body
+	cmdArgs := append([]string{"-c", script, "bash", libPath(t)}, args...)
+	cmd := exec.Command("bash", cmdArgs...)
+	cmd.Dir = root
+	cmd.Env = append([]string{
+		"R=" + root,
+		"PROBE=selftest",
+		"PATH=" + os.Getenv("PATH"),
+	}, extra...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// writeRunStub writes $ROOT/run, which answers rsprobe agent call from the
+// files and counters named by the STUB_* environment variables.
+func writeRunStub(t *testing.T, root string) {
+	t.Helper()
+	const stub = `#!/bin/sh
+case "$6" in
+list_agents)
+	n=0
+	if [ -f "$STUB_STATE" ]; then
+		n=$(cat "$STUB_STATE")
+	fi
+	printf '%s' "$((n + 1))" >"$STUB_STATE"
+	if [ "$n" -lt "$STUB_AFTER" ]; then
+		cat "$STUB_EMPTY"
+	else
+		cat "$STUB_LIST"
+	fi
+	;;
+send_message)
+	printf '%s' "$7" >"$STUB_ARGS"
+	cat "$STUB_REPLY"
+	exit "$(cat "$STUB_STATUS")"
+	;;
+*)
+	exit 1
+	;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "run"), []byte(stub), 0o755); err != nil {
+		t.Fatalf("writing the run stub: %v", err)
+	}
+}
+
+// probeOutDir creates and returns the output directory of the selftest probe.
+func probeOutDir(t *testing.T, root string) string {
+	t.Helper()
+	out := filepath.Join(root, "out", "selftest")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatalf("creating the probe output directory: %v", err)
+	}
+	return out
+}
+
+// writeTextFile writes content to DIR/NAME and returns the path.
+func writeTextFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	return path
+}
+
+// callReplyLine renders one rsprobe agent call reply line.
+func callReplyLine(t *testing.T, ok bool, text string) string {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{
+		"ok":       ok,
+		"text":     text,
+		"started":  "2026-01-01T00:00:00Z",
+		"returned": "2026-01-01T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("rendering a call reply: %v", err)
+	}
+	return string(data) + "\n"
+}
+
+// listReply renders a list_agents reply line carrying agents.
+func listReply(t *testing.T, agents ...map[string]any) string {
+	t.Helper()
+	if agents == nil {
+		agents = []map[string]any{}
+	}
+	data, err := json.Marshal(map[string]any{"self_address": "sender@hostA", "agents": agents})
+	if err != nil {
+		t.Fatalf("rendering a list_agents result: %v", err)
+	}
+	return callReplyLine(t, true, string(data))
+}
+
+// waitForPIDFile waits up to five seconds for a pid file to carry a value.
+func waitForPIDFile(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(path); err == nil {
+			if pid := strings.TrimSpace(string(data)); pid != "" {
+				return pid
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("the pid file %s did not appear within 5s", path)
+	return ""
 }

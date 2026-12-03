@@ -316,6 +316,159 @@ rs_call() {
 	printf '%s\n' "$reply"
 }
 
+# rs_session_pid_of prints the pid of the session record in $R/cfg/sessions
+# whose name equals NAME, or returns 1 when no record carries that name.
+rs_session_pid_of() {
+	local name="$1" file pid
+	for file in "$R"/cfg/sessions/*.json; do
+		if [[ ! -e "$file" ]]; then
+			continue
+		fi
+		pid="$(jq -r --arg name "$name" 'select(.name == $name) | .pid // empty' "$file" 2>/dev/null || true)"
+		if [[ -n "$pid" ]]; then
+			printf '%s\n' "$pid"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# rs_adapter_pids prints one pid per direct child of SESSION_PID whose command
+# line runs the session's MCP adapter, or returns 1 when there is none.
+rs_adapter_pids() {
+	local session_pid="$1" child cmd found=1
+	while IFS= read -r child; do
+		if [[ -z "$child" ]]; then
+			continue
+		fi
+		cmd="$(rs_proc_cmdline "$child" 2>/dev/null || true)"
+		case "$cmd" in
+		*"mcp --agent-type claude-code"*)
+			printf '%s\n' "$child"
+			found=0
+			;;
+		esac
+	done < <(ps -eo pid=,ppid= 2>/dev/null | awk -v parent="$session_pid" '$2 == parent { print $1 }')
+	return "$found"
+}
+
+# rs_adapter_mcp_config writes an --mcp-config file whose only server, peer,
+# starts the session's MCP adapter. VARIANT without-token runs the binary
+# through sh after unsetting the child token; the sh execs the binary in place,
+# so the adapter keeps the shell's pid and stays the session's direct child.
+rs_adapter_mcp_config() {
+	local file="$1" variant="$2" bin="$R/bin/peers"
+	case "$variant" in
+	with-token)
+		jq -n --arg bin "$bin" \
+			'{mcpServers: {peer: {command: $bin, args: ["mcp", "--agent-type", "claude-code"]}}}' >"$file"
+		;;
+	without-token)
+		jq -n --arg bin "$bin" \
+			--arg script 'unset CLAUDE_CODE_MESSAGING_TOKEN; exec "$0" mcp --agent-type claude-code' \
+			'{mcpServers: {peer: {command: "/bin/sh", args: ["-c", $script, $bin]}}}' >"$file"
+		;;
+	*)
+		printf 'rs_adapter_mcp_config: unknown variant %s\n' "$variant" >&2
+		return 1
+		;;
+	esac
+}
+
+# rs_agent_list_text prints the list_agents result object the sender sees and
+# returns 1 when the call fails or its text is not such an object.
+rs_agent_list_text() {
+	local reply text
+	reply="$(rs_call "$1" list_agents '{}' 2>/dev/null || true)"
+	text="$(printf '%s\n' "$reply" | jq -er '.text // empty' 2>/dev/null || true)"
+	if [[ -z "$text" ]]; then
+		return 1
+	fi
+	printf '%s\n' "$text" | jq -ce 'if type == "object" then . else empty end' 2>/dev/null
+}
+
+# rs_wait_agent prints the address the sender lists for session NAME in either
+# address form, or timeout; it returns 1 on timeout.
+rs_wait_agent() {
+	local sender="$1" name="$2" seconds="$3"
+	local deadline=$((SECONDS + seconds)) list address
+	while ((SECONDS < deadline)); do
+		if list="$(rs_agent_list_text "$sender")"; then
+			address="$(printf '%s\n' "$list" | jq -r --arg name "$name" '
+				[.agents[]? | .address | select(startswith($name + "@") or startswith($name + " ["))]
+				| first // empty' 2>/dev/null || true)"
+			if [[ -n "$address" ]]; then
+				printf '%s\n' "$address"
+				return 0
+			fi
+		fi
+		sleep 0.5
+	done
+	printf '%s\n' timeout
+	return 1
+}
+
+# rs_wait_agent_gone prints the milliseconds from its first list_agents call
+# until the sender no longer lists ADDRESS, or timeout; it always returns 0.
+rs_wait_agent_gone() {
+	local sender="$1" address="$2" seconds="$3"
+	local start deadline=$((SECONDS + seconds)) list present
+	start="$(rs_now_ms)"
+	while ((SECONDS < deadline)); do
+		if list="$(rs_agent_list_text "$sender")"; then
+			present="$(printf '%s\n' "$list" | jq -r --arg address "$address" '[.agents[]? | select(.address == $address)] | length' 2>/dev/null || true)"
+			if [[ "$present" == 0 ]]; then
+				printf '%s\n' "$(( $(rs_now_ms) - start ))"
+				return 0
+			fi
+		fi
+		sleep 0.5
+	done
+	printf '%s\n' timeout
+	return 0
+}
+
+# rs_agent_status prints ADDRESS's status as the sender lists it, <empty> when
+# the entry carries none, or absent when the sender does not list it.
+rs_agent_status() {
+	local sender="$1" address="$2" list
+	if ! list="$(rs_agent_list_text "$sender")"; then
+		printf '%s\n' absent
+		return 0
+	fi
+	if ! printf '%s\n' "$list" | jq -r --arg address "$address" '
+		[.agents[]? | select(.address == $address)] | first
+		| if . == null then "absent"
+		  elif ((.status // "") | length) == 0 then "<empty>"
+		  else .status end' 2>/dev/null; then
+		printf '%s\n' absent
+	fi
+	return 0
+}
+
+# rs_send sends MESSAGE from SENDER to ADDRESS, appends the raw reply to
+# $OUT/FILE and prints sent, not-sent, delivery-unknown or error. It reads the
+# reply whatever the call's status and always returns 0.
+rs_send() {
+	local sender="$1" address="$2" message="$3" file="$4" reply ok text class args
+	args="$(jq -cn --arg to "$address" --arg message "$message" '{to: $to, message: $message}')"
+	reply="$(rs_call "$sender" send_message "$args" 2>/dev/null || true)"
+	printf '%s\n' "$reply" >>"$OUT/$file"
+	ok="$(printf '%s\n' "$reply" | jq -r '.ok // false' 2>/dev/null || true)"
+	text="$(printf '%s\n' "$reply" | jq -r '.text // empty' 2>/dev/null || true)"
+	if [[ "$ok" == true ]]; then
+		class=sent
+	elif [[ "$text" == "Not sent"* ]]; then
+		class=not-sent
+	elif [[ "$text" == "Delivery unknown"* ]]; then
+		class=delivery-unknown
+	else
+		class=error
+	fi
+	printf '%s\n' "$class"
+	return 0
+}
+
 rs_excerpt() {
 	local marker="$1" file="$2" src
 	: >"$OUT/$file"
