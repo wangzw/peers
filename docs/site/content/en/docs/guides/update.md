@@ -70,8 +70,8 @@ When the Broker applies an update, the download runs in the Broker service proce
 
 A system Broker reads them from its service environment:
 
-- Linux: run `sudo systemctl edit peers.service`, add `[Service]` and `Environment=HTTPS_PROXY=http://proxy.example:8080` (plus `HTTP_PROXY` and `NO_PROXY` as needed), then run `sudo peers service restart --system`. The drop-in survives a reinstall.
-- macOS: add an `EnvironmentVariables` dictionary to `/Library/LaunchDaemons/io.github.wangzw.peers.plist` with `HTTPS_PROXY` and any other variables, then run `sudo peers service restart --system`, which reads the plist again. A reinstall rewrites the plist, so add the dictionary again afterwards; an update keeps this dictionary.
+- Linux: run `sudo systemctl edit peers.service`, add `[Service]` and `Environment=HTTPS_PROXY=http://proxy.example:8080` (plus `HTTP_PROXY` and `NO_PROXY` as needed), then run `sudo peers service restart`. The drop-in survives a reinstall.
+- macOS: add an `EnvironmentVariables` dictionary to `/Library/LaunchDaemons/io.github.wangzw.peers.plist` with `HTTPS_PROXY` and any other variables, then run `sudo peers service restart`, which reads the plist again. A reinstall rewrites the plist, so add the dictionary again afterwards; an update keeps this dictionary.
 
 The user service works the same way: on Linux, edit the drop-in with `systemctl --user edit peers.service` and restart the service with `peers service restart`; on macOS, add the dictionary to `~/Library/LaunchAgents/io.github.wangzw.peers.plist` and run `peers service restart`, which reads the plist again. A reinstall rewrites that plist too, so add the dictionary again afterwards; an update keeps it as well.
 

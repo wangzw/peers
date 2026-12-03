@@ -9,6 +9,8 @@ Claude Code 会话只连接 Broker，不会启动它。启动 Broker 有两种�
 
 安装命令已经安装并启动服务，所以本页介绍手动安装，以及用 `--no-service` 安装后补装服务。先停掉自己在终端启动的 Broker、卸载服务这两节，对所有安装方式都适用。
 
+`peers service` 中安装、移除和控制服务的每条命令都按执行它的账户确定级别：以 root 运行（包括 `sudo`）时作用于系统级服务，其他账户运行则作用于该账户的用户级服务。任何命令都没有选择级别的选项；要用系统级服务，就加 `sudo`。
+
 ## 先停掉自己在终端启动的 Broker
 
 如果你在这个账户下用终端运行过 `peers service run`，先在那个终端里停掉它，再安装服务。安装时如果已有 Broker 正在应答，而且不是这个服务启动的，安装会失败，因为这个 Broker 占着账户锁。
@@ -29,7 +31,7 @@ peers service install
 
 在装有 systemd 的 Linux 上，单元文件是 `~/.config/systemd/user/peers.service`（或位于 `$XDG_CONFIG_HOME` 下）。在 macOS 上，LaunchAgent 是 `~/Library/LaunchAgents/io.github.wangzw.peers.plist`，安装只能在图形登录会话里执行；没有图形会话的主机改用系统级服务。
 
-单元或 plist 以该账户身份运行 `peers service run --user --allow-degraded`，所以 Broker 无法绑定监听地址时会进入仅本机降级，继续服务这个账户。它在账户登录时启动，Broker 退出后重新启动。
+单元或 plist 以该账户身份运行 `peers service run --allow-degraded`，所以 Broker 无法绑定监听地址时会进入仅本机降级，继续服务这个账户。它在账户登录时启动，Broker 退出后重新启动。
 
 ## 安装系统级服务
 
@@ -40,7 +42,7 @@ peers service install
 ```sh
 VERSION={{< release >}}
 sudo install -o root -g 0 -m 0755 peers-${VERSION}/peers /usr/local/bin/peers
-sudo /usr/local/bin/peers service install --system
+sudo /usr/local/bin/peers service install
 ```
 
 安装会解析二进制路径里的符号链接，把真实路径写进服务定义，并拒绝位于临时目录里的二进制，然后立即启动 Broker。
@@ -49,14 +51,14 @@ sudo /usr/local/bin/peers service install --system
 
 ## 卸载服务
 
-用同一个账户运行 `peers service remove`，可以卸载用户级服务。卸载系统级服务用 `sudo /usr/local/bin/peers service remove --system`。命令停止 Broker 并只删除服务定义；二进制与 MCP 注册都会保留。没有安装过服务时，命令照常成功，并报告未安装，所以可以放心重复执行。要卸载整个安装，运行 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)，系统级安装加 `sudo`。
+用同一个账户运行 `peers service remove`，可以卸载用户级服务。卸载系统级服务用 `sudo /usr/local/bin/peers service remove`。命令停止 Broker 并只删除服务定义；二进制与 MCP 注册都会保留。没有安装过服务时，命令照常成功，并报告未安装，所以可以放心重复执行。root 以外的账户，用户级没有服务而系统级有服务时，命令以退出码 1 结束，并提示改用 `sudo peers service remove`；细节见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-remove)。要卸载整个安装，运行 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)，系统级安装加 `sudo`。
 
 ## 启停服务
 
-用 `peers service stop` 与 `peers service start` 停止和启动服务，用 `peers service restart` 重启；系统级服务加 `--system`，并用 `sudo` 运行。退出码见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart)。
+用 `peers service stop` 与 `peers service start` 停止和启动服务，用 `peers service restart` 重启；系统级服务用 `sudo` 运行。退出码见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart)。
 
 ## 检查服务
 
-在终端运行 `peers service status`，系统级服务加 `--system`。输出包含一张 `Agents` 表和一张 `Peers` 表，没有内容时分别写 `Agents: none` 和 `Peers: none`。服务管理器里也能看到 Broker：`systemctl --user status peers.service`、`systemctl status peers.service`，或者用 `launchctl print` 查看标签 `io.github.wangzw.peers`。
+在终端运行 `peers service status`，它报告服务本账户的 Broker：本账户有用户级 Broker 在运行时用它，否则用系统级 Broker。输出包含一张 `Agents` 表和一张 `Peers` 表，没有内容时分别写 `Agents: none` 和 `Peers: none`。服务管理器里也能看到 Broker：`systemctl --user status peers.service`、`systemctl status peers.service`，或者用 `launchctl print` 查看标签 `io.github.wangzw.peers`。
 
 每个账户只保留一个 Broker。用同一个账户再启动一个 Broker 会失败，错误说明已有实例在运行，无论它要绑定哪个地址。另一个账户的 Broker 已占了端口时，安装失败；已装好的服务之后才遇到端口被占用时，进入仅本机降级。

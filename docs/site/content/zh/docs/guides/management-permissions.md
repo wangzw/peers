@@ -25,13 +25,13 @@ description: "工具和命令改动 Broker 的范围，不超过调用账户手�
 
 用户级 Broker 的配置文件属于运行它的账户，所以这些检查对该账户自然通过。系统级 Broker 的文件是 `/etc/peers/config.yaml`。新安装会以属主 root、属组为默认的 `peers`、权限 `0660` 创建它；已存在的文件不改动。读权限还允许账户查看完整状态和审计日志；写权限允许它修改设置、管理配对。两级权限都由普通的文件权限决定，不另设管理员名单。
 
-拥有配置文件的组的成员不用 `sudo` 就能管理 Broker。`peers service status`、`audit`、`online`、`offline` 加 `--system` 连到系统级 Broker。本账户没有用户级 Broker 时，`peers config`、`peers key`、`peers broker` 也直接连到系统级 Broker；本账户运行着用户级 Broker 时，这三条连到那个用户级 Broker，要管理系统级 Broker 就得加 `sudo`。`peers service start`、`stop`、`restart` 直接调用 `systemctl` 或 `launchctl`，`peers service install`、`remove` 创建或删除系统级服务，这几条仍需 `sudo`。管理员用 `sudo` 执行终端命令时按 root 的权限判定，所以无论文件的属组是什么，管理员都能用这种方式管理 Broker。[会话或命令使用哪个 Broker]({{< relref "system-broker.md" >}}#会话或命令使用哪个-broker)一节介绍选择顺序。
+拥有配置文件的组的成员不用 `sudo` 就能管理 Broker。`peers service status`、`audit`、`online`、`offline` 连到服务本账户的 Broker；与 `peers config`、`peers key`、`peers broker` 一样，本账户没有用户级 Broker 时直接连到系统级 Broker，运行着用户级 Broker 时则连到那个用户级 Broker，要管理系统级 Broker 就得加 `sudo`。`peers service start`、`stop`、`restart` 直接调用 `systemctl` 或 `launchctl`，`peers service install`、`remove` 创建或删除系统级服务，这几条仍需 `sudo`。管理员用 `sudo` 执行终端命令时按 root 的权限判定，所以无论文件的属组是什么，管理员都能用这种方式管理 Broker。[会话或命令使用哪个 Broker]({{< relref "system-broker.md" >}}#会话或命令使用哪个-broker)一节介绍选择顺序。
 
 检查识别的是操作系统账户，不是人，也不是模型。同一账户下的任何进程，无论经工具还是从终端，都能发起同样的调用。
 
 ## 管理组
 
-`peers service install --system` 默认会创建 `peers` 组（不存在时），已存在的组直接使用，不改成员。用 `--admin-group <name>` 可以改用别的组名：组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。系统级安装新建的配置文件属于该组，权限为 `0660`，所以组成员不用 `sudo` 就能管理 Broker。这个组的可信程度等同于“能手工编辑配置文件”，它不等于 root。
+`sudo peers service install` 默认会创建 `peers` 组（不存在时），已存在的组直接使用，不改成员。用 `--admin-group <name>` 可以改用别的组名：组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。系统级安装新建的配置文件属于该组，权限为 `0660`，所以组成员不用 `sudo` 就能管理 Broker。这个组的可信程度等同于“能手工编辑配置文件”，它不等于 root。
 
 已有同名组且组内已有成员时，如果本次安装要新生成配置文件、管理员又没有用 `--admin-group` 指定这个组、此前也没有安装记录过这个组，安装会拒绝：否则这些成员会在管理员不知情的情况下获得系统级 Broker 的管理权。安装不写任何文件，以退出码 1 结束，报错为
 

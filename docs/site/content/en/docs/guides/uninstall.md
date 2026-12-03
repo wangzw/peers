@@ -31,4 +31,4 @@ The command removes the MCP registration of the account that ran `sudo`, or of t
 
 ## Remove only the service
 
-To stop and remove the service but keep the binary, run `peers service remove`, or `sudo peers service remove --system` for the system service. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) gives the exit codes and the rest of the behavior.
+To stop and remove the service but keep the binary, run `peers service remove`, or `sudo peers service remove` for the system service. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) gives the exit codes and the rest of the behavior.

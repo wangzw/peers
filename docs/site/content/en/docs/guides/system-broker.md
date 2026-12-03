@@ -51,7 +51,7 @@ If none is available, tool calls return an error that says what to do, and the M
 
 An account that may use the system Broker but has its own user Broker running registers on the user Broker. To have its sessions use the system Broker instead, do not run a user Broker on that account.
 
-The terminal commands `peers config`, `peers key` and `peers broker` choose a Broker in the same order, look only for a Broker that is running and never start one. The commands under `peers service` do not follow this order: they act only on the level selected by `--system` or `--user`, and never fall back to the other level. If this account has a user Broker running, use `sudo` to manage the system Broker with `peers config`, `peers key` or `peers broker`; root selects the system Broker directly.
+The terminal commands `peers config`, `peers key` and `peers broker` choose a Broker in the same order, look only for a Broker that is running and never start one. `peers service status`, `audit`, `online` and `offline` choose in the same way. The other `peers service` commands, which install, remove, start, stop and restart a service, do not choose a Broker: they act on the level of the account that runs them, the system level as root including `sudo` and the account's user level otherwise, and never fall back to the other level. No command takes an option that selects a level. If this account has a user Broker running, use `sudo` to manage the system Broker with `peers config`, `peers key` or `peers broker`; root selects the system Broker directly.
 
 ## One identity for several accounts
 

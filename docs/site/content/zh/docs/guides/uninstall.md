@@ -31,4 +31,4 @@ sudo peers uninstall
 
 ## 只卸载服务
 
-只想停止并移除服务、保留二进制时，运行 `peers service remove`，系统级服务用 `sudo peers service remove --system`。退出码与其余行为见 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)。
+只想停止并移除服务、保留二进制时，运行 `peers service remove`，系统级服务用 `sudo peers service remove`。退出码与其余行为见 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)。

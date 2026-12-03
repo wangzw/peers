@@ -9,6 +9,8 @@ A Claude Code session connects to a Broker but never starts one. You start a Bro
 
 The install command already installs and starts the service, so this page covers a manual installation or installing the service after `--no-service`. The sections on stopping a Broker you started in a terminal and on uninstalling a service apply to every installation.
 
+Every `peers service` command that installs, removes or controls a service takes its level from the account that runs it: run as root, `sudo` included, it acts on the system service, and run as any other account, on that account's user service. No command takes an option that selects a level; `sudo` is how you ask for the system service.
+
 ## Stop a Broker you started in a terminal
 
 If you have run `peers service run` in a terminal for this account, stop it there before installing the service. The install fails while a Broker that this service did not start is answering, because that Broker holds the account lock.
@@ -29,7 +31,7 @@ When `~/.peers/config.yaml` does not exist, the install generates it as a templa
 
 On Linux with systemd, the unit is `~/.config/systemd/user/peers.service` (or under `$XDG_CONFIG_HOME`). On macOS, the LaunchAgent is `~/Library/LaunchAgents/io.github.wangzw.peers.plist`, and the install must run in a graphical login session; a host without one uses the system service instead.
 
-The unit or plist runs `peers service run --user --allow-degraded` as that account, so a Broker that cannot bind its listen address keeps serving this account in a local-only degraded run. It starts when the account logs in and restarts the Broker if it exits.
+The unit or plist runs `peers service run --allow-degraded` as that account, so a Broker that cannot bind its listen address keeps serving this account in a local-only degraded run. It starts when the account logs in and restarts the Broker if it exits.
 
 ## Install the system service
 
@@ -40,7 +42,7 @@ The service starts the binary as root, so install it owned by root and not writa
 ```sh
 VERSION={{< release >}}
 sudo install -o root -g 0 -m 0755 peers-${VERSION}/peers /usr/local/bin/peers
-sudo /usr/local/bin/peers service install --system
+sudo /usr/local/bin/peers service install
 ```
 
 The install resolves symbolic links in the binary's path, writes the real path into the service definition and refuses a binary inside the temporary directory, then starts the Broker immediately.
@@ -49,14 +51,14 @@ On Linux the command writes `/etc/systemd/system/peers.service`, enables it and 
 
 ## Uninstall a service
 
-Run `peers service remove` as the same account to remove the user service. For the system service, run `sudo /usr/local/bin/peers service remove --system`. The command stops the Broker and removes only the service definition; the binary and the MCP registration stay. If no service is installed, it succeeds and reports that nothing is installed, so it can be run again safely. To remove the whole installation, run [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall), with `sudo` for the system installation.
+Run `peers service remove` as the same account to remove the user service. For the system service, run `sudo /usr/local/bin/peers service remove`. The command stops the Broker and removes only the service definition; the binary and the MCP registration stay. If no service is installed, it succeeds and reports that nothing is installed, so it can be run again safely. An account other than root whose user level has no service while the system level has one exits with code 1 and is told to run `sudo peers service remove`; [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-remove) gives the details. To remove the whole installation, run [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall), with `sudo` for the system installation.
 
 ## Start and stop the service
 
-Run `peers service stop` and `peers service start` to stop and start the service, and `peers service restart` to restart it; for the system service, pass `--system` and run it with `sudo`. [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart) gives the exit codes.
+Run `peers service stop` and `peers service start` to stop and start the service, and `peers service restart` to restart it; for the system service, run it with `sudo`. [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart) gives the exit codes.
 
 ## Check the service
 
-Run `peers service status` in a terminal, adding `--system` for the system service. The output has an `Agents` table and a `Peers` table, or `Agents: none` and `Peers: none`. The service manager shows the Broker too: `systemctl --user status peers.service`, `systemctl status peers.service` or `launchctl print` with the label `io.github.wangzw.peers`.
+Run `peers service status` in a terminal; it reports the Broker that serves your account, which is your own user Broker when one is running and the system Broker otherwise. The output has an `Agents` table and a `Peers` table, or `Agents: none` and `Peers: none`. The service manager shows the Broker too: `systemctl --user status peers.service`, `systemctl status peers.service` or `launchctl print` with the label `io.github.wangzw.peers`.
 
 Keep one Broker per account. Starting a second Broker under the same account fails with an error that an instance is already running, whichever address it would use. When another account's Broker already holds the port, an install fails; a service that was installed and only later finds the port taken enters a local-only degraded run.

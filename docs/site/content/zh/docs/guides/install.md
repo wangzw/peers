@@ -11,6 +11,8 @@ description: "按系统级或用户级安装 peers，可用安装脚本、发布
 
 一条命令安装与发布包里的 `sh ./install.sh` 两种级别都能装。以 root 运行时，脚本不经询问直接装系统级。其他账户在终端里运行、又没有给出指定级别的选项时，会看到询问 `Install for every account on this host? [y/N]`：回答 y 经 `sudo` 安装为系统级，其他回答装成本账户的用户级。没有终端时，非 root 账户装用户级。主机上已有系统级服务时，询问改为 `Upgrade the system installation? [Y/n]`：直接回车或回答 y 升级系统级安装，回答 n 时主机不做任何改动，以退出码 0 结束，并输出 `install.sh: the system installation was left unchanged.`。`--system` 与 `--user` 跳过询问；同时给出两个是用法错误，以 root 给出 `--user` 会被拒绝并提示去掉它。回答 y 之后 `sudo` 不可用时，脚本失败，并给出 `a system install needs sudo, which was not found; install sudo, or pass --user for a user install`。经 `sudo` 安装失败时，脚本输出 `install.sh: the system installation did not complete.` 与 `Fix the error above and run the script again.`；`sudo` 没有运行安装程序时，例如密码输错，输出 `install.sh: the system installation did not complete: sudo did not run the installer.` 与 `Fix the problem sudo reported above, or pass --user for a user install.`。两者都以退出码 1 结束。
 
+无论装成哪一级，`peers` 命令都按执行它的账户确定级别：以 root 运行（包括 `sudo`）时作用于系统级，其他账户运行则作用于该账户的用户级。任何命令都没有选择级别的选项。与正在运行的 Broker 打交道的命令，`peers service status`、`audit`、`online`、`offline`，连到服务该账户的 Broker：本账户有用户级 Broker 在运行时用它，否则用系统级 Broker。
+
 ## 用一条命令安装
 
 安装指定版本时，先设好版本号，再传 `--version`：
@@ -144,9 +146,9 @@ install.sh: warning: could not write the man pages <page>, <page> into <dir>; co
 
 ## 安装输出
 
-安装成功的汇总以 `peers <version> installed (<level> service, starts at <login|boot>)` 开头。脚本替换已安装的版本时，会在汇总之前先输出一行：新版本更晚时输出 `Upgraded from <old>.`，更早时输出 `Downgraded from <old>.`，相同时输出 `Reinstalled peers <version>.`，两个版本无法比较先后时输出 `Replaced peers <old>.`。带 `--no-service` 时，汇总以 `peers <version> installed (no service)` 开头。汇总给出级别、二进制路径、版本、配置文件路径、运行日志位置、审计日志路径，以及启动、停止、重启与卸载 Broker 的命令。系统级安装的汇总还有一行 `admin group:`，给出管理组和本次安装得到它的方式：`(created)`、`(existing, members: <a, b>)`、`(existing, no members listed)`，安装没有读成员名单时为 `(existing)`。系统级安装的启动、停止、重启命令带 `sudo`。[文件与路径]({{< relref "/docs/reference/files" >}})列出配置、运行日志、审计日志与运行时目录的路径。
+安装成功的汇总以 `peers <version> Broker service installed (<level> level, starts at <login|boot>)` 开头。脚本替换已安装的版本时，会在汇总之前先输出一行：新版本更晚时输出 `Upgraded from <old>.`，更早时输出 `Downgraded from <old>.`，相同时输出 `Reinstalled peers <version>.`，两个版本无法比较先后时输出 `Replaced peers <old>.`。带 `--no-service` 时，汇总以 `peers <version> installed (no service)` 开头。汇总给出级别、二进制路径、版本、配置文件路径、运行日志位置、审计日志路径，以及启动、停止、重启与卸载 Broker 的命令。系统级安装的汇总还有一行 `admin group:`，给出管理组和本次安装得到它的方式：`(created)`、`(existing, members: <a, b>)`、`(existing, no members listed)`，安装没有读成员名单时为 `(existing)`。系统级安装的启动、停止、重启与卸载命令带 `sudo`。[文件与路径]({{< relref "/docs/reference/files" >}})列出配置、运行日志、审计日志与运行时目录的路径。
 
-安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务、给出修复命令，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
+安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务，输出一句指向 `peers service status` 的话，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
 
 卸载安装见 [peers uninstall]({{< relref "/docs/reference/cli" >}}#peers-uninstall)；启动、停止与重启服务见 [service start, stop and restart]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart)。
 
@@ -206,7 +208,7 @@ claude mcp get peer
 peers service install
 ```
 
-用户级安装不能用 root 运行；在 macOS 上还需要图形登录会话，没有图形会话的主机改用系统级服务：以 root 或请管理员执行 `peers service install --system`，做法见[运行系统级 Broker]({{< relref "system-broker.md" >}})。另一种做法是在 Claude Code 之外的终端里运行 Broker，并保持运行：
+用户级安装不能用 root 运行；在 macOS 上还需要图形登录会话，没有图形会话的主机改用系统级服务：以 root 或请管理员执行 `sudo peers service install`，做法见[运行系统级 Broker]({{< relref "system-broker.md" >}})。另一种做法是在 Claude Code 之外的终端里运行 Broker，并保持运行：
 
 ```sh
 peers service run
