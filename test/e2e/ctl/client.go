@@ -16,6 +16,14 @@ const (
 	defaultTimeout   = 30 * time.Second
 	callTimeoutSlack = 5 * time.Second
 	maxAnswerBody    = 64 << 20
+
+	// defaultRelayBound mirrors the node agent's readiness bound when a relay
+	// start or wait names none.
+	defaultRelayBound = 20 * time.Second
+	// relayProcAnswerSlack keeps a relay start or wait request alive past its
+	// bound plus the agent's wait for a killed relay to exit, so the agent's
+	// answer reaches the caller instead of the request being cancelled.
+	relayProcAnswerSlack = 10 * time.Second
 )
 
 // Client drives a node agent over its control socket. A request whose context
@@ -270,6 +278,39 @@ func (c *Client) CertRecorderStats(ctx context.Context) (CertRecorderStatsResult
 	return out, err
 }
 
+// StartRelayProc starts the product relay process. The request outlives the
+// bound it carries, so a bound above the client's default timeout is not
+// truncated.
+func (c *Client) StartRelayProc(ctx context.Context, req RelayProcStartRequest) (RelayProcStartResult, error) {
+	var out RelayProcStartResult
+	ctx, cancel := relayProcContext(ctx, req.BoundMS)
+	defer cancel()
+	err := c.do(ctx, "/v1/relayproc/start", req, &out)
+	return out, err
+}
+
+// SignalRelayProc sends a signal to the current relay process.
+func (c *Client) SignalRelayProc(ctx context.Context, req RelayProcSignalRequest) error {
+	return c.do(ctx, "/v1/relayproc/signal", req, nil)
+}
+
+// WaitRelayProc waits for the current relay process to exit. The request
+// outlives the bound it carries, like StartRelayProc.
+func (c *Client) WaitRelayProc(ctx context.Context, req RelayProcWaitRequest) (RelayProcWaitResult, error) {
+	var out RelayProcWaitResult
+	ctx, cancel := relayProcContext(ctx, req.BoundMS)
+	defer cancel()
+	err := c.do(ctx, "/v1/relayproc/wait", req, &out)
+	return out, err
+}
+
+// RelayProcLog returns the current relay log, or every log so far.
+func (c *Client) RelayProcLog(ctx context.Context, req RelayProcLogRequest) (RelayProcLogResult, error) {
+	var out RelayProcLogResult
+	err := c.do(ctx, "/v1/relayproc/log", req, &out)
+	return out, err
+}
+
 // Exec runs a one-off command as the node account.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	var out ExecResult
@@ -316,6 +357,16 @@ func (c *Client) ChatWait(ctx context.Context, req ChatWaitRequest) (ChatWaitRes
 // Shutdown asks the node agent to stop.
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, "/v1/shutdown", struct{}{}, nil)
+}
+
+// relayProcContext bounds a relay start or wait request by its own bound plus
+// the agent's kill wait and a margin. A zero bound uses the agent's default.
+func relayProcContext(ctx context.Context, boundMS int64) (context.Context, context.CancelFunc) {
+	bound := time.Duration(boundMS) * time.Millisecond
+	if bound <= 0 {
+		bound = defaultRelayBound
+	}
+	return context.WithTimeout(ctx, bound+relayProcAnswerSlack)
 }
 
 func (c *Client) do(ctx context.Context, path string, req, out any) error {

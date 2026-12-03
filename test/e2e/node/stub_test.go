@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -22,6 +24,7 @@ func registerStub(name string, fn func() int) {
 
 func init() {
 	registerStub("mcp", runMCPStub)
+	registerStub("relay-proc", runRelayProcStub)
 }
 
 // TestMain re-executes the test binary as a stand-in program when
@@ -79,6 +82,65 @@ func runMCPStub() int {
 		return 1
 	}
 	return 0
+}
+
+// runRelayProcStub stands in for `peers service run --relay`. STUB_RELAY_MODE
+// selects its behaviour: ready writes the status record at once, later writes a
+// record naming another pid first and its own after a delay, fail exits with a
+// failure line, and never writes no record. A ready, later or never process
+// parks until a signal ends it.
+func runRelayProcStub() int {
+	watchStubSignals()
+
+	// STUB_RELAY_PID_DELAY postpones the stand-in's bookkeeping, so a test can
+	// keep the relay from writing anything within its readiness bound.
+	if delay := os.Getenv("STUB_RELAY_PID_DELAY"); delay != "" {
+		if d, err := time.ParseDuration(delay); err == nil {
+			time.Sleep(d)
+		}
+	}
+	writeStubFile(os.Getenv("STUB_RELAY_ARGS"), strings.Join(os.Args[1:], " "))
+	writeStubFile(os.Getenv("STUB_RELAY_PIDFILE"), strconv.Itoa(os.Getpid()))
+
+	statusPath := os.Getenv("STUB_RELAY_STATUS")
+	tag := os.Getenv("STUB_RELAY_TAG")
+	switch os.Getenv("STUB_RELAY_MODE") {
+	case "fail":
+		fmt.Fprintln(os.Stderr, brokerStderrPrefix+"boom")
+		return 1
+	case "later":
+		writeRelayStatusRecord(statusPath, os.Getpid()+1)
+		time.Sleep(500 * time.Millisecond)
+		// The log line goes before the record naming the process itself, so a
+		// start that reports ready always has it.
+		_, _ = fmt.Fprintln(os.Stdout, "relay-stub:"+tag)
+		writeRelayStatusRecord(statusPath, os.Getpid())
+	case "never":
+		_, _ = fmt.Fprintln(os.Stdout, "relay-stub:"+tag)
+	default:
+		_, _ = fmt.Fprintln(os.Stdout, "relay-stub:"+tag)
+		writeRelayStatusRecord(statusPath, os.Getpid())
+	}
+
+	// Park until the signal handler exits the process. Sleeping in a loop keeps
+	// the runtime from reporting a deadlock for a permanently blocked select.
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+func writeRelayStatusRecord(path string, pid int) {
+	if path == "" {
+		return
+	}
+	_ = os.WriteFile(path, []byte(fmt.Sprintf(`{"pid":%d}`, pid)), 0o600)
+}
+
+func writeStubFile(path, value string) {
+	if path == "" {
+		return
+	}
+	_ = os.WriteFile(path, []byte(value), 0o644)
 }
 
 func watchStubSignals() {

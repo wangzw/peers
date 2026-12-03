@@ -500,6 +500,60 @@ type CertRecorderStatsResult struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// RelayProcStartRequest starts the product relay process.
+type RelayProcStartRequest struct {
+	// Args follow "service run --relay" on the command line.
+	Args []string `json:"args,omitempty"`
+	// Env adds environment variables to the relay process.
+	Env map[string]string `json:"env,omitempty"`
+	// StatusFile is the status record whose pid proves the relay is ready.
+	StatusFile string `json:"status_file"`
+	// BoundMS bounds the wait for readiness; zero uses 20 seconds.
+	BoundMS int64 `json:"bound_ms,omitempty"`
+}
+
+// RelayProcStartResult reports how a relay start ended.
+type RelayProcStartResult struct {
+	// Running reports whether the relay wrote a status record naming its own pid.
+	Running bool `json:"running"`
+	// PID is the relay's pid.
+	PID int `json:"pid,omitempty"`
+	// ExitCode is the relay's exit code when it exited before becoming ready.
+	ExitCode int `json:"exit_code,omitempty"`
+	// StderrLast is the last relay failure line from its log, without the prefix.
+	StderrLast string `json:"stderr_last,omitempty"`
+}
+
+// RelayProcSignalRequest sends a signal to the current relay process.
+type RelayProcSignalRequest struct {
+	// Signal is the signal name or number.
+	Signal string `json:"signal"`
+}
+
+// RelayProcWaitRequest waits for the current relay process to exit.
+type RelayProcWaitRequest struct {
+	// BoundMS bounds the wait; zero uses 20 seconds.
+	BoundMS int64 `json:"bound_ms,omitempty"`
+}
+
+// RelayProcWaitResult reports the relay exit code.
+type RelayProcWaitResult struct {
+	// ExitCode is the relay's exit code.
+	ExitCode int `json:"exit_code"`
+}
+
+// RelayProcLogRequest asks for the current relay log, or every log so far.
+type RelayProcLogRequest struct {
+	// All asks for every log rather than only the current one.
+	All bool `json:"all,omitempty"`
+}
+
+// RelayProcLogResult carries the log bytes, base64 encoded by encoding/json.
+type RelayProcLogResult struct {
+	// Data holds the log bytes.
+	Data []byte `json:"data"`
+}
+
 // ExecRequest runs a one-off command as the node account.
 type ExecRequest struct {
 	// Argv is the command and its arguments.

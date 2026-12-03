@@ -464,6 +464,62 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			BytesAfterHandshake: stats.BytesAfterHandshake,
 			Fingerprint:         stats.Fingerprint,
 		}, nil
+	case "/v1/relayproc/start":
+		req, err := decode[RelayProcStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		result, err := h.agent.StartRelayProc(node.AgentRelayProcSpec{
+			Args:       req.Args,
+			Env:        req.Env,
+			StatusFile: req.StatusFile,
+			Bound:      time.Duration(req.BoundMS) * time.Millisecond,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return RelayProcStartResult{
+			Running:    result.Running,
+			PID:        result.PID,
+			ExitCode:   result.ExitCode,
+			StderrLast: result.StderrLast,
+		}, nil
+
+	case "/v1/relayproc/signal":
+		req, err := decode[RelayProcSignalRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		signal, err := parseSignal(req.Signal)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.SignalRelayProc(signal); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayproc/wait":
+		req, err := decode[RelayProcWaitRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		code, err := h.agent.WaitRelayProc(time.Duration(req.BoundMS) * time.Millisecond)
+		if err != nil {
+			return nil, err
+		}
+		return RelayProcWaitResult{ExitCode: code}, nil
+
+	case "/v1/relayproc/log":
+		req, err := decode[RelayProcLogRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		data, err := h.agent.RelayProcLog(req.All)
+		if err != nil {
+			return nil, err
+		}
+		return RelayProcLogResult{Data: data}, nil
 
 	case "/v1/exec":
 		req, err := decode[ExecRequest](body)

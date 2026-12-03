@@ -222,26 +222,32 @@ type Agent struct {
 	logDir  string
 	release string
 
-	mu           sync.Mutex
-	brokerSock   string
-	sessions     map[string]*agentSession
-	sessionSeq   int
-	broker       *BrokerProc
-	brokerLog    string
-	brokerLogs   []string
-	brokerSeq    int
-	ports        map[string]net.Listener
-	portSeq      int
-	conns        map[string]net.Conn
-	connSeq      int
-	testAdapters *TestAdapters
-	flood        *floodRun
-	relay        *Relay
-	recorder     *CertRecorder
-	shutdown     chan struct{}
-	shutdownOne  sync.Once
-	closeOne     sync.Once
-	closeErr     error
+	mu            sync.Mutex
+	brokerSock    string
+	sessions      map[string]*agentSession
+	sessionSeq    int
+	broker        *BrokerProc
+	brokerLog     string
+	brokerLogs    []string
+	brokerSeq     int
+	relayStarting bool
+	relayProc     *BrokerProc
+	relayProcLog  string
+	relayProcLogs []string
+	relayProcSeq  int
+	closed        bool
+	ports         map[string]net.Listener
+	portSeq       int
+	conns         map[string]net.Conn
+	connSeq       int
+	testAdapters  *TestAdapters
+	flood         *floodRun
+	relay         *Relay
+	recorder      *CertRecorder
+	shutdown      chan struct{}
+	shutdownOne   sync.Once
+	closeOne      sync.Once
+	closeErr      error
 }
 
 // NewAgent returns a node agent that starts sessions and Brokers from binary,
@@ -303,6 +309,7 @@ func (a *Agent) Shutdown() {
 func (a *Agent) Close() error {
 	a.closeOne.Do(func() {
 		a.mu.Lock()
+		a.closed = true
 		sessions := make([]*agentSession, 0, len(a.sessions))
 		for _, s := range a.sessions {
 			sessions = append(sessions, s)
@@ -310,6 +317,8 @@ func (a *Agent) Close() error {
 		a.sessions = nil
 		broker := a.broker
 		a.broker = nil
+		relayProc := a.relayProc
+		a.relayProc = nil
 		relay := a.relay
 		a.relay = nil
 		recorder := a.recorder
@@ -333,6 +342,13 @@ func (a *Agent) Close() error {
 			if _, err := broker.Wait(agentBrokerStopBound); err != nil {
 				_ = broker.Signal(syscall.SIGKILL)
 				_, _ = broker.Wait(agentBrokerStopBound)
+			}
+		}
+		if relayProc != nil {
+			_ = relayProc.Signal(syscall.SIGTERM)
+			if _, err := relayProc.Wait(agentBrokerStopBound); err != nil {
+				_ = relayProc.Signal(syscall.SIGKILL)
+				_, _ = relayProc.Wait(agentBrokerStopBound)
 			}
 		}
 		if relay != nil {
