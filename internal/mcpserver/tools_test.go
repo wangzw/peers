@@ -731,3 +731,25 @@ func structuredMap(t *testing.T, res *mcp.CallToolResult) map[string]any {
 	}
 	return raw
 }
+
+// TestToolDescriptionsNameBothAddressForms checks the exact words the model sees
+// for the two-address fields.
+func TestToolDescriptionsNameBothAddressForms(t *testing.T) {
+	cs := connectTestClient(t, &stubToolSet{})
+	tools := listTools(t, cs)
+
+	sendProps, _ := schemaProps(t, tools["send_message"])
+	const wantTo = "the agent's address, copied verbatim from a message's sender (name@alias#fingerprint) or from list_agents' unique_address (name [ref]@fingerprint); a display address name@alias also works when it names one agent"
+	if got := sendProps["to"].(map[string]any)["description"]; got != wantTo {
+		t.Errorf("send_message.to description = %v, want %q", got, wantTo)
+	}
+
+	listProps, _ := schemaProps(t, tools["list_agents"])
+	const wantBroker = "only agents on Brokers with this alias, or on the Broker whose fingerprint starts with these 8 or more hex digits"
+	if got := listProps["broker"].(map[string]any)["description"]; got != wantBroker {
+		t.Errorf("list_agents.broker description = %v, want %q", got, wantBroker)
+	}
+	if got := tools["list_agents"].Description; !strings.Contains(got, "fingerprint prefix") {
+		t.Errorf("list_agents description = %q, want it to name the fingerprint prefix", got)
+	}
+}
