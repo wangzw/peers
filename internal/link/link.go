@@ -14,6 +14,7 @@ import (
 type Link struct {
 	peers    Peers
 	settings Settings
+	relays   RelayDialer
 	clock    Clock
 	logger   *slog.Logger
 

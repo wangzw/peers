@@ -1,8 +1,10 @@
 package link
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
@@ -76,6 +78,9 @@ type Options struct {
 	Peers Peers
 	// Settings is the configuration view; required.
 	Settings Settings
+	// Relays reaches endpoints through a relay client; nil skips relay
+	// candidates and accepts no relayed connection.
+	Relays RelayDialer
 	// Clock is the time source; real time when nil.
 	Clock Clock
 	// Logger receives diagnostic logs; slog.Default when nil.
@@ -83,4 +88,14 @@ type Options struct {
 	// ProtocolVersion is the link protocol version advertised in Hello and
 	// compared on receipt; zero means linkpb.ProtocolVersion.
 	ProtocolVersion uint32
+}
+
+// RelayDialer is the link's narrow interface to the relay client; *relayclient.Client
+// satisfies it. Dial returns the outer connection to the relay after the relay
+// joined it to the target; that connection's RemoteAddr has network "relay" and
+// string "relay://<host:port>". Usable reports whether a dial through relay may
+// be attempted now.
+type RelayDialer interface {
+	Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error)
+	Usable(relay string) bool
 }

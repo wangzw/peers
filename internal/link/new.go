@@ -39,6 +39,7 @@ func New(opts Options) (*Link, error) {
 	l := &Link{
 		peers:    opts.Peers,
 		settings: opts.Settings,
+		relays:   opts.Relays,
 		clock:    clock,
 		logger:   logger,
 

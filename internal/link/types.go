@@ -55,6 +55,33 @@ const (
 	FailInboundLimit
 )
 
+// RelayFailReason is the outcome of the latest dial attempt through a relay;
+// RelayFailNone for every other outcome.
+type RelayFailReason uint8
+
+// Relay failure outcomes.
+const (
+	// RelayFailNone means no attempt through a relay failed in a reported way.
+	RelayFailNone RelayFailReason = iota
+	// RelayFailWrongEndpoint means the endpoint reached through the relay is not
+	// the peer.
+	RelayFailWrongEndpoint
+	// RelayFailUserLimit means the relay refused because this side's relay user
+	// exceeded a limit.
+	RelayFailUserLimit
+	// RelayFailCannotJoin means the relay cannot join the connection at this
+	// time.
+	RelayFailCannotJoin
+)
+
+// RelayFailure is the latest dial attempt through a relay.
+type RelayFailure struct {
+	// Reason is the attempt's outcome.
+	Reason RelayFailReason
+	// Relay is the relay's canonical host:port; empty with RelayFailNone.
+	Relay string
+}
+
 // LinkState is the state of the link to one peer.
 type LinkState struct {
 	// Phase is the current phase.
@@ -64,6 +91,12 @@ type LinkState struct {
 	LastFailure FailReason // most recent failure; reset to FailNone once established
 	PeerVersion uint32     // peer's version when LastFailure is FailVersionIncompatible, 0 if unknown
 	NextDial    time.Time  // PhaseBackoff only
+	// Via is the relay's canonical host:port when the link is established
+	// through a relay; PhaseEstablished only, empty when direct.
+	Via string
+	// LastRelayFailure is the outcome of the latest dial attempt through a
+	// relay; only a dialer record has one, and establishment resets it.
+	LastRelayFailure RelayFailure
 }
 
 var (

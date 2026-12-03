@@ -1,0 +1,360 @@
+package link
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/internal/testkit/linktest"
+)
+
+// relayAddr is the RemoteAddr of a relayed connection.
+type relayAddr struct{ relay string }
+
+func (a relayAddr) Network() string { return "relay" }
+func (a relayAddr) String() string  { return relayaddr.Scheme + a.relay }
+
+// relayedConn presents a relay RemoteAddr and reports whether it was closed.
+type relayedConn struct {
+	net.Conn
+	relay  string
+	closed atomic.Bool
+}
+
+func (c *relayedConn) RemoteAddr() net.Addr { return relayAddr{c.relay} }
+
+func (c *relayedConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+// fakeRelayDialer joins each Dial to serve over a net.Pipe and remembers the
+// client ends it handed out.
+type fakeRelayDialer struct {
+	serve   func(net.Conn)
+	dialErr error
+
+	mu    sync.Mutex
+	calls int
+	conns []*relayedConn
+}
+
+func (d *fakeRelayDialer) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
+	d.mu.Lock()
+	d.calls++
+	d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if d.dialErr != nil {
+		return nil, d.dialErr
+	}
+	client, server := net.Pipe()
+	go d.serve(newBufferedWriteConn(server))
+	c := &relayedConn{Conn: client, relay: relay}
+	d.mu.Lock()
+	d.conns = append(d.conns, c)
+	d.mu.Unlock()
+	return c, nil
+}
+
+func (d *fakeRelayDialer) Usable(string) bool { return true }
+
+func (d *fakeRelayDialer) lastConn() *relayedConn {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.conns) == 0 {
+		return nil
+	}
+	return d.conns[len(d.conns)-1]
+}
+
+// bufferedWriteConn queues Writes and drains them in order, so a TLS server
+// writing its flight does not block a client that aborts the handshake and
+// writes an alert into the same unbuffered net.Pipe.
+type bufferedWriteConn struct {
+	net.Conn
+	writes chan []byte
+	done   chan struct{}
+	once   sync.Once
+}
+
+func newBufferedWriteConn(c net.Conn) *bufferedWriteConn {
+	b := &bufferedWriteConn{Conn: c, writes: make(chan []byte, 64), done: make(chan struct{})}
+	go b.drain()
+	return b
+}
+
+func (b *bufferedWriteConn) drain() {
+	for {
+		select {
+		case p := <-b.writes:
+			if _, err := b.Conn.Write(p); err != nil {
+				return
+			}
+		case <-b.done:
+			return
+		}
+	}
+}
+
+func (b *bufferedWriteConn) Write(p []byte) (int, error) {
+	select {
+	case b.writes <- append([]byte(nil), p...):
+		return len(p), nil
+	case <-b.done:
+		return 0, io.ErrClosedPipe
+	}
+}
+
+func (b *bufferedWriteConn) Close() error {
+	b.once.Do(func() { close(b.done) })
+	return b.Conn.Close()
+}
+
+// relayTLSRecorder runs the server side of a relayed TLS handshake and records
+// whether the client presented a certificate.
+type relayTLSRecorder struct {
+	id          linktest.Identity
+	finished    atomic.Int32
+	completed   atomic.Int32
+	clientCerts atomic.Int32
+}
+
+func (r *relayTLSRecorder) serve(raw net.Conn) {
+	defer r.finished.Add(1)
+	defer func() { _ = raw.Close() }()
+	tc := tls.Server(raw, r.id.TLSConfig())
+	if err := tc.Handshake(); err != nil {
+		return
+	}
+	if len(tc.ConnectionState().PeerCertificates) > 0 {
+		r.clientCerts.Add(1)
+	}
+	r.completed.Add(1)
+	_, _ = io.Copy(io.Discard, tc)
+}
+
+// TestDialRelayTLSHandshake checks that the relayed dial runs the TLS handshake
+// with the caller's identity check over the connection the relay joined.
+func TestDialRelayTLSHandshake(t *testing.T) {
+	t.Run("passing check presents the certificate", func(t *testing.T) {
+		serverID := linktest.NewIdentity(t)
+		recorder := &relayTLSRecorder{id: serverID}
+		dialer := &fakeRelayDialer{serve: recorder.serve}
+		l := newTransportTestLink(t)
+		l.relays = dialer
+		const relay = "r.example:17444"
+
+		tc, id, err := l.dialRelayTLS(context.Background(), relay, "rendezvous", func(presented Fingerprint) bool {
+			return presented == serverID.Fingerprint
+		})
+		if err != nil {
+			t.Fatalf("dialRelayTLS: %v", err)
+		}
+		t.Cleanup(func() { _ = tc.Close() })
+		if id.fp != serverID.Fingerprint {
+			t.Fatalf("identity = %s, want %s", id.fp, serverID.Fingerprint)
+		}
+		if want := relayaddr.Scheme + relay; id.remote != want {
+			t.Fatalf("identity remote = %q, want %q", id.remote, want)
+		}
+		waitFor(t, func() bool { return recorder.completed.Load() >= 1 })
+		if n := recorder.clientCerts.Load(); n < 1 {
+			t.Fatalf("server saw %d client certificates, want 1", n)
+		}
+	})
+
+	t.Run("failing check presents no certificate", func(t *testing.T) {
+		serverID := linktest.NewIdentity(t)
+		recorder := &relayTLSRecorder{id: serverID}
+		dialer := &fakeRelayDialer{serve: recorder.serve}
+		l := newTransportTestLink(t)
+		l.relays = dialer
+
+		_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", func(Fingerprint) bool {
+			return false
+		})
+		var mismatch *identityMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("dialRelayTLS error = %v, want *identityMismatchError", err)
+		}
+		if mismatch.Presented != serverID.Fingerprint {
+			t.Fatalf("mismatch presented = %s, want %s", mismatch.Presented, serverID.Fingerprint)
+		}
+		waitFor(t, func() bool { return recorder.finished.Load() >= 1 })
+		if n := recorder.clientCerts.Load(); n != 0 {
+			t.Fatalf("server saw %d client certificates, want 0", n)
+		}
+	})
+}
+
+// TestDialRelayTLSReturnsDialError checks that a relay client error comes back
+// unchanged so errors.As reaches it.
+func TestDialRelayTLSReturnsDialError(t *testing.T) {
+	want := &relayclient.Error{Reason: relayclient.KeyRejected, Relay: "r.example:17444", Name: "relay-one"}
+	dialer := &fakeRelayDialer{dialErr: want}
+	l := newTransportTestLink(t)
+	l.relays = dialer
+
+	_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", nil)
+	var relayErr *relayclient.Error
+	if !errors.As(err, &relayErr) {
+		t.Fatalf("dialRelayTLS error = %v, want *relayclient.Error", err)
+	}
+	if relayErr != want {
+		t.Fatalf("dialRelayTLS error = %p, want the Dial error %p unchanged", relayErr, want)
+	}
+}
+
+// TestDialRelayTLSHonorsDialTimeout checks that a server which never answers
+// leaves the handshake bounded by link.dial_timeout and closes the connection.
+func TestDialRelayTLSHonorsDialTimeout(t *testing.T) {
+	dialer := &fakeRelayDialer{serve: func(server net.Conn) {
+		defer func() { _ = server.Close() }()
+		_, _ = io.Copy(io.Discard, server)
+	}}
+	l := newTransportTestLink(t)
+	l.relays = dialer
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := l.dialRelayTLS(context.Background(), "r.example:17444", "rendezvous", nil)
+		done <- err
+	}()
+
+	waitFor(t, func() bool { return l.clock.Pending() >= 1 })
+	select {
+	case err := <-done:
+		t.Fatalf("dialRelayTLS returned before the dial timeout: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	l.clock.Advance(l.settings.DialTimeout())
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("dialRelayTLS succeeded against a silent server")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("dialRelayTLS did not return after the dial timeout")
+	}
+	if c := dialer.lastConn(); c == nil || !c.closed.Load() {
+		t.Fatal("the relayed connection was not closed after the timeout")
+	}
+}
+
+// newRemoteRecordConn builds a connection with the given remote address.
+func newRemoteRecordConn(t *testing.T, peer Fingerprint, role pairing.Role, remote string) *conn {
+	t.Helper()
+	a, _ := newPipe(t)
+	c := newConn(a, func() {}, peerIdentity{fp: peer, pub: make([]byte, 32), remote: remote}, 8)
+	c.role = role
+	return c
+}
+
+// TestRecordTracksViaAndRelayFailure checks that a record reports the relay of
+// its established connection and the latest relay outcome per its role.
+func TestRecordTracksViaAndRelayFailure(t *testing.T) {
+	t.Run("relayed connection sets Via", func(t *testing.T) {
+		h := newRecordHarness(t)
+		peer := Fingerprint{21}
+		c := newRemoteRecordConn(t, peer, pairing.RoleDialer, "relay://r.example:17444")
+
+		delivered, ok := h.l.install(peer, pairing.RoleDialer, c, []byte("s"), h.l.dropGeneration(peer))
+		if !ok {
+			t.Fatal("install returned false")
+		}
+		<-delivered
+
+		state := h.l.State(peer)
+		if state.Phase != PhaseEstablished {
+			t.Fatalf("phase = %v, want established", state.Phase)
+		}
+		if state.Via != "r.example:17444" {
+			t.Fatalf("Via = %q, want %q", state.Via, "r.example:17444")
+		}
+	})
+
+	t.Run("direct connection leaves Via empty", func(t *testing.T) {
+		h := newRecordHarness(t)
+		peer := Fingerprint{22}
+		c := newRemoteRecordConn(t, peer, pairing.RoleDialer, "127.0.0.1:1234")
+
+		delivered, ok := h.l.install(peer, pairing.RoleDialer, c, []byte("s"), h.l.dropGeneration(peer))
+		if !ok {
+			t.Fatal("install returned false")
+		}
+		<-delivered
+
+		if got := h.l.State(peer).Via; got != "" {
+			t.Fatalf("Via = %q, want empty", got)
+		}
+	})
+
+	t.Run("teardown clears Via", func(t *testing.T) {
+		h := newRecordHarness(t)
+		peer := Fingerprint{23}
+		c := newRemoteRecordConn(t, peer, pairing.RoleDialer, "relay://r.example:17444")
+
+		delivered, ok := h.l.install(peer, pairing.RoleDialer, c, []byte("s"), h.l.dropGeneration(peer))
+		if !ok {
+			t.Fatal("install returned false")
+		}
+		<-delivered
+		c.closeAsync(FailConnectionLost)
+		c.markStateDone()
+		h.l.teardown(c)
+
+		if got := h.l.State(peer).Via; got != "" {
+			t.Fatalf("Via after teardown = %q, want empty", got)
+		}
+	})
+
+	t.Run("install resets LastRelayFailure", func(t *testing.T) {
+		h := newRecordHarness(t)
+		peer := Fingerprint{24}
+		h.l.mu.Lock()
+		rec := h.l.ensureRecord(peer, pairing.RoleDialer, PhaseDialing)
+		h.l.mu.Unlock()
+
+		failure := RelayFailure{Reason: RelayFailWrongEndpoint, Relay: "r.example:17444"}
+		h.l.setLastRelayFailure(rec, failure)
+		if got := h.l.State(peer).LastRelayFailure; got != failure {
+			t.Fatalf("LastRelayFailure = %+v, want %+v", got, failure)
+		}
+
+		c := newRemoteRecordConn(t, peer, pairing.RoleDialer, "relay://r.example:17444")
+		delivered, ok := h.l.install(peer, pairing.RoleDialer, c, []byte("s"), h.l.dropGeneration(peer))
+		if !ok {
+			t.Fatal("install returned false")
+		}
+		<-delivered
+
+		if got := h.l.State(peer).LastRelayFailure; got != (RelayFailure{}) {
+			t.Fatalf("LastRelayFailure after install = %+v, want none", got)
+		}
+	})
+
+	t.Run("acceptor record reports no relay failure", func(t *testing.T) {
+		h := newRecordHarness(t)
+		peer := Fingerprint{25}
+		h.l.mu.Lock()
+		rec := h.l.ensureRecord(peer, pairing.RoleAcceptor, PhaseWaiting)
+		rec.lastRelayFailure = RelayFailure{Reason: RelayFailUserLimit, Relay: "r.example:17444"}
+		h.l.mu.Unlock()
+
+		if got := h.l.State(peer).LastRelayFailure; got != (RelayFailure{}) {
+			t.Fatalf("LastRelayFailure = %+v, want none", got)
+		}
+	})
+}

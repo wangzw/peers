@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayaddr"
 )
 
 // record is the link state for one peer; every field is guarded by Link.mu.
@@ -18,6 +19,10 @@ type record struct {
 
 	conn *conn
 	salt []byte
+	// relay is the canonical host:port of the relay the current connection was
+	// established through; empty when direct or with no connection.
+	relay            string
+	lastRelayFailure RelayFailure
 
 	// kick signals the dial loop to end a backoff early; its capacity one keeps
 	// Kick from blocking.
@@ -45,13 +50,20 @@ func (l *Link) State(peer Fingerprint) LinkState {
 	if rec == nil {
 		return LinkState{Phase: PhaseNone}
 	}
-	return LinkState{
+	state := LinkState{
 		Phase:       rec.phase,
 		Role:        rec.role,
 		LastFailure: rec.lastFailure,
 		PeerVersion: rec.peerVersion,
 		NextDial:    rec.nextDial,
 	}
+	if rec.phase == PhaseEstablished {
+		state.Via = rec.relay
+	}
+	if rec.role == pairing.RoleDialer {
+		state.LastRelayFailure = rec.lastRelayFailure
+	}
+	return state
 }
 
 // Drop forgets the peer and closes its connection without waiting; the down
@@ -164,8 +176,10 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 
 		rec.conn = c
 		rec.salt = append([]byte(nil), salt...)
+		rec.relay = connectionRelay(c.id.remote)
 		rec.phase = PhaseEstablished
 		rec.lastFailure = FailNone
+		rec.lastRelayFailure = RelayFailure{}
 		rec.peerVersion = 0
 		// A next dial left over from an earlier backoff would outlive the timer
 		// that was armed for it. Only waitBackoff publishes a non-zero NextDial,
@@ -190,6 +204,7 @@ func (l *Link) teardown(c *conn) {
 	}
 	rec.conn = nil
 	rec.salt = nil
+	rec.relay = ""
 	rec.lastFailure = c.reason()
 	if rec.role == pairing.RoleDialer {
 		rec.phase = PhaseBackoff
@@ -218,4 +233,25 @@ func (l *Link) setPhase(rec *record, phase Phase, failure FailReason) {
 	}
 	rec.phase = phase
 	rec.lastFailure = failure
+}
+
+// setLastRelayFailure records the outcome of the latest attempt through a relay
+// on rec; it does nothing unless rec still covers the peer as a dialer with no
+// connection installed.
+func (l *Link) setLastRelayFailure(rec *record, failure RelayFailure) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if rec.role != pairing.RoleDialer || !l.recordLiveLocked(rec) {
+		return
+	}
+	rec.lastRelayFailure = failure
+}
+
+// connectionRelay returns the relay's canonical host:port for a relayed remote
+// address, or the empty string for a direct one.
+func connectionRelay(remote string) string {
+	if !isRelayAddress(remote) {
+		return ""
+	}
+	return remote[len(relayaddr.Scheme):]
 }
