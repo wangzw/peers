@@ -53,7 +53,7 @@ peers broker list [flags]
 peers broker connect <address> [flags]
 ```
 
-把本 Broker 与另一个 Broker 配对，并打印一行 `Paired with <alias> (<fingerprint>)`。
+把本 Broker 与另一个 Broker 配对，并打印一行 `Paired the <level>-level Broker with <alias> (<fingerprint>).`。
 
 - `address` 写成 `host:port` 或 `hostname(host:port)`。它可以写在选项之前或之后。
 - `--key <key>` 是对方 Broker 上生成的一次性配对密钥，或对方配置的预置静态密钥。必须给出，且只接受双横线写法。
@@ -69,7 +69,7 @@ peers broker connect <address> [flags]
 peers broker disconnect <broker> [flags]
 ```
 
-解除与一个 Broker 的配对，并打印一行 `Disconnected <broker>`。
+解除与一个 Broker 的配对，并打印一行 `Unpaired the <level>-level Broker from <broker>.`。
 
 - `broker` 写对端的别名或完整的 64 位十六进制指纹。shell 补全会给出已配对 Broker 的别名与指纹。
 
@@ -81,9 +81,10 @@ peers broker disconnect <broker> [flags]
 peers key create [flags]
 ```
 
-在正在运行的 Broker 上生成一次性配对密钥，并输出密钥、失效时间、本 Broker 的对外地址与一段可直接粘贴的连接提示词：
+在正在运行的 Broker 上生成一次性配对密钥，并输出本 Broker 的级别、密钥、失效时间、本 Broker 的对外地址与一段可直接粘贴的连接提示词：
 
 ```text
+One-time pairing key of the user-level Broker:
 Key: 4F2A-9C1E-7B3D-5086
 Expires: 2026-11-22T09:30:00Z
 Addresses:
@@ -103,6 +104,8 @@ Or run this on the other host:
 
 `config` 与 `broker` 两组命令以及 `key create` 连接正在运行的 Broker，不会启动 Broker。它们按执行命令的操作系统账户选择 Broker，没有按级别指定 Broker 的命令行选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。本账户运行着自己的用户级 Broker、又要管理系统级 Broker 时，必须以 `sudo` 执行命令。`peers update` 遵循同一账户选择规则。与正在运行的 Broker 通信的 `service` 命令，即 `status`、`audit`、`online` 与 `offline`，同样按账户选择，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
 
+改变 Broker 状态的命令，即 `config set`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在输出行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。
+
 Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含配置文件的路径，命令以退出码 1 结束。
 
 这些命令的输出沿用 `peers service status` 的约定：空值写 `-`。
@@ -115,7 +118,7 @@ peers config list [flags]
 
 打印正在运行的 Broker 的全部配置项，每项一行，写成 `<key> = <value>`，按 `key` 排序。
 
-`pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。
+`pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印，例如 `10m0s`；`get_config` 会把它缩成 `10m`。
 
 除 `-h`/`--help` 外没有选项。需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -127,7 +130,7 @@ peers config get <key> [flags]
 
 打印指定的配置项，写成 `<key> = <value>`。只读取一个键；要打印全部，用 `peers config list`。
 
-`pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。未知的键会失败。shell 补全会给出配置键。
+`pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印（`10m0s`），与 `peers config list` 相同；`get_config` 会把它缩成 `10m`。未知的键会失败。shell 补全会给出配置键。
 
 需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -137,7 +140,7 @@ peers config get <key> [flags]
 peers config set <key> <value> [flags]
 ```
 
-修改一个配置项，并打印改动，写成 `<key>: <old> -> <new>`。
+修改一个配置项，并打印改动，写成 `Changed <key> on the <level>-level Broker: <old> -> <new>`。
 
 - `key` 与 `value` 都必须给出。shell 补全会给出配置键。
 - `pairing.static_key` 不能在这里修改，只能在配置文件里设置。
@@ -285,7 +288,7 @@ peers service online [flags]
 peers service offline [flags]
 ```
 
-`peers service offline` 让本 Broker 拒绝其他主机发来的消息，`peers service online` 恢复接收。两个命令分别输出 `The Broker is now offline.` 与 `The Broker is now online.`。
+`peers service offline` 让本 Broker 拒绝其他主机发来的消息，`peers service online` 恢复接收。两个命令分别输出 `The <level>-level Broker is now offline.` 与 `The <level>-level Broker is now online.`。Broker 本来就处于所要求的状态时，命令输出 `The <level>-level Broker was already offline; nothing changed.` 或 `The <level>-level Broker was already online; nothing changed.`；无论状态是否改变，命令都发送这次改动。
 
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
 

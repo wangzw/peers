@@ -53,7 +53,7 @@ The command takes no options apart from `-h`/`--help`. It requires no permission
 peers broker connect <address> [flags]
 ```
 
-Pairs this Broker with another Broker and prints one line, `Paired with <alias> (<fingerprint>)`.
+Pairs this Broker with another Broker and prints one line, `Paired the <level>-level Broker with <alias> (<fingerprint>).`
 
 - `address` is written `host:port` or `hostname(host:port)`. It may come before or after the options.
 - `--key <key>` is a one-time pairing key created on the other Broker, or its pre-provisioned static key. The value is required, and only the double-dash form is accepted.
@@ -69,7 +69,7 @@ Requires write permission on the Broker's configuration file. A usage error exit
 peers broker disconnect <broker> [flags]
 ```
 
-Removes the pairing with a Broker and prints one line, `Disconnected <broker>`.
+Removes the pairing with a Broker and prints one line, `Unpaired the <level>-level Broker from <broker>.`
 
 - `broker` is the peer's alias or its full 64-character hexadecimal fingerprint. The shell completion offers the aliases and fingerprints of the paired Brokers.
 
@@ -81,9 +81,10 @@ The command takes no options apart from `-h`/`--help`. Requires write permission
 peers key create [flags]
 ```
 
-Creates a one-time pairing key on a running Broker and prints the key, its expiry time, this Broker's advertised addresses and a paste-ready connect prompt:
+Creates a one-time pairing key on a running Broker and prints the level of the Broker, the key, its expiry time, this Broker's advertised addresses and a paste-ready connect prompt:
 
 ```text
+One-time pairing key of the user-level Broker:
 Key: 4F2A-9C1E-7B3D-5086
 Expires: 2026-11-22T09:30:00Z
 Addresses:
@@ -103,6 +104,8 @@ The command takes no options apart from `-h`/`--help`. Requires write permission
 
 The `config` and `broker` commands and `key create` connect to a running Broker, without starting one. They choose the Broker by the operating system account that runs them, with no command-line option to select a level: this account's running user Broker first, then the system Broker this account may use. An account that runs its own user Broker and wants to manage the system Broker must run the command with `sudo`. `peers update` uses the same account-based choice. The `service` commands that talk to a running Broker, namely `status`, `audit`, `online` and `offline`, use the same account-based choice; their sections describe it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings.
 
+The commands that change the Broker's state, namely `config set`, `key create`, `broker connect` and `broker disconnect`, and also `service online` and `service offline`, name the level of the Broker they acted on, `user` or `system`, in the line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes.
+
 The Broker decides the permission of each command from the account that runs it, using the same rules as the matching tool. In the audit records left by the write commands, `account` is the account that ran the command and `actor` is empty. When an administrator runs a command with `sudo`, a system Broker authorizes it against root's permissions. A member of the system Broker's admin group can manage it without `sudo` when the account runs no user Broker of its own; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group. These commands do not pass through Claude Code's approval. When the Broker denies a command, its error message, which contains the path of the configuration file, is written to standard error and the command exits with code 1.
 
 These commands follow the output conventions of `peers service status`: an empty value is written `-`.
@@ -115,7 +118,7 @@ peers config list [flags]
 
 Prints every configuration item of a running Broker, one per line as `<key> = <value>`, sorted by `key`.
 
-`pairing.static_key` is printed as `set` or `unset`, never by value.
+`pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form, for example `10m0s`; `get_config` trims it to `10m`.
 
 The command takes no options apart from `-h`/`--help`. Requires read permission on the Broker's configuration file; on a user Broker the account has it. A usage error exits with code 2; any other failure exits with code 1.
 
@@ -127,7 +130,7 @@ peers config get <key> [flags]
 
 Prints the named configuration item as `<key> = <value>`. Only one key is read; to print every item, use `peers config list`.
 
-`pairing.static_key` is printed as `set` or `unset`, never by value. An unknown key fails. The shell completion offers the configuration keys.
+`pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form (`10m0s`), as in `peers config list`, unlike `get_config` (`10m`). An unknown key fails. The shell completion offers the configuration keys.
 
 Requires read permission on the Broker's configuration file; on a user Broker the account has it. A usage error exits with code 2; any other failure exits with code 1.
 
@@ -137,7 +140,7 @@ Requires read permission on the Broker's configuration file; on a user Broker th
 peers config set <key> <value> [flags]
 ```
 
-Changes one configuration item and prints the change as `<key>: <old> -> <new>`.
+Changes one configuration item and prints the change as `Changed <key> on the <level>-level Broker: <old> -> <new>`.
 
 - `key` and `value` are both required. The shell completion offers the configuration keys.
 - `pairing.static_key` cannot be changed here; it is set in the configuration file only.
@@ -285,7 +288,7 @@ peers service online [flags]
 peers service offline [flags]
 ```
 
-`peers service offline` makes this Broker refuse messages sent by other hosts, and `peers service online` accepts them again. The commands print `The Broker is now offline.` and `The Broker is now online.` respectively.
+`peers service offline` makes this Broker refuse messages sent by other hosts, and `peers service online` accepts them again. They print `The <level>-level Broker is now offline.` and `The <level>-level Broker is now online.` respectively. When the Broker was already in the requested state, the command prints `The <level>-level Broker was already offline; nothing changed.` or `The <level>-level Broker was already online; nothing changed.`; it sends the change either way.
 
 The commands talk to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use.
 
