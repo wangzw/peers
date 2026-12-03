@@ -432,6 +432,8 @@ const (
 	AuditEventKind_AUDIT_EVENT_KIND_CONFIG_REJECTED      AuditEventKind = 12
 	AuditEventKind_AUDIT_EVENT_KIND_UPDATE_APPLIED       AuditEventKind = 13
 	AuditEventKind_AUDIT_EVENT_KIND_UPDATE_FAILED        AuditEventKind = 14
+	AuditEventKind_AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED AuditEventKind = 15
+	AuditEventKind_AUDIT_EVENT_KIND_CARD_INVALID         AuditEventKind = 16
 )
 
 // Enum value maps for AuditEventKind.
@@ -452,6 +454,8 @@ var (
 		12: "AUDIT_EVENT_KIND_CONFIG_REJECTED",
 		13: "AUDIT_EVENT_KIND_UPDATE_APPLIED",
 		14: "AUDIT_EVENT_KIND_UPDATE_FAILED",
+		15: "AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED",
+		16: "AUDIT_EVENT_KIND_CARD_INVALID",
 	}
 	AuditEventKind_value = map[string]int32{
 		"AUDIT_EVENT_KIND_UNSPECIFIED":          0,
@@ -469,6 +473,8 @@ var (
 		"AUDIT_EVENT_KIND_CONFIG_REJECTED":      12,
 		"AUDIT_EVENT_KIND_UPDATE_APPLIED":       13,
 		"AUDIT_EVENT_KIND_UPDATE_FAILED":        14,
+		"AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED": 15,
+		"AUDIT_EVENT_KIND_CARD_INVALID":         16,
 	}
 )
 
@@ -4338,7 +4344,7 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\rDegradedLevel\x12\x1e\n" +
 	"\x1aDEGRADED_LEVEL_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19DEGRADED_LEVEL_LOCAL_ONLY\x10\x01\x12#\n" +
-	"\x1fDEGRADED_LEVEL_DIAGNOSTICS_ONLY\x10\x02*\xbc\x04\n" +
+	"\x1fDEGRADED_LEVEL_DIAGNOSTICS_ONLY\x10\x02*\x8a\x05\n" +
 	"\x0eAuditEventKind\x12 \n" +
 	"\x1cAUDIT_EVENT_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bAUDIT_EVENT_KIND_CONFIG_SET\x10\x01\x12(\n" +
@@ -4355,7 +4361,9 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"%AUDIT_EVENT_KIND_LOCAL_ALIAS_ASSIGNED\x10\v\x12$\n" +
 	" AUDIT_EVENT_KIND_CONFIG_REJECTED\x10\f\x12#\n" +
 	"\x1fAUDIT_EVENT_KIND_UPDATE_APPLIED\x10\r\x12\"\n" +
-	"\x1eAUDIT_EVENT_KIND_UPDATE_FAILED\x10\x0e*\xfe\x04\n" +
+	"\x1eAUDIT_EVENT_KIND_UPDATE_FAILED\x10\x0e\x12)\n" +
+	"%AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED\x10\x0f\x12!\n" +
+	"\x1dAUDIT_EVENT_KIND_CARD_INVALID\x10\x10*\xfe\x04\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bERROR_CODE_INVALID_ARGUMENT\x10\x01\x12\x18\n" +

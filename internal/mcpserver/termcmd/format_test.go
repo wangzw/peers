@@ -289,6 +289,52 @@ func TestWriteAuditEventQuotingAndCount(t *testing.T) {
 	}
 }
 
+// TestWriteAuditEventRefusalKinds checks that the refusal audit events are
+// written with their event names, peer and count fields.
+func TestWriteAuditEventRefusalKinds(t *testing.T) {
+	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
+	cases := []struct {
+		name string
+		ev   *localpb.AuditEvent
+		want string
+	}{
+		{
+			name: "address_list_refused",
+			ev: &localpb.AuditEvent{
+				Time:   timestamppb.New(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)),
+				Event:  localpb.AuditEventKind_AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED,
+				Peer:   &localpb.PeerRef{Alias: "host-b", Fingerprint: fingerprint},
+				Count:  100,
+				Detail: "advertised address list exceeds 8 direct or 4 relay items",
+			},
+			want: "2026-11-18T10:00:00Z address_list_refused peer=host-b(" + strings.Repeat("cd", 32) +
+				`) count=100 detail="advertised address list exceeds 8 direct or 4 relay items"` + "\n",
+		},
+		{
+			name: "card_invalid",
+			ev: &localpb.AuditEvent{
+				Time:   timestamppb.New(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)),
+				Event:  localpb.AuditEventKind_AUDIT_EVENT_KIND_CARD_INVALID,
+				Peer:   &localpb.PeerRef{Fingerprint: fingerprint},
+				Detail: "card advertised address list exceeds 8 direct or 4 relay items",
+			},
+			want: "2026-11-18T10:00:00Z card_invalid peer=" + strings.Repeat("cd", 32) +
+				` detail="card advertised address list exceeds 8 direct or 4 relay items"` + "\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := WriteAuditEvent(&buf, tc.ev); err != nil {
+				t.Fatalf("WriteAuditEvent: %v", err)
+			}
+			if got := buf.String(); got != tc.want {
+				t.Errorf("WriteAuditEvent output = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestWriteConfigEntries checks that entries are sorted by key, a secret shows
 // "set" and an unset value shows "-".
 func TestWriteConfigEntries(t *testing.T) {

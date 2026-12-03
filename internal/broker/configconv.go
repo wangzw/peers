@@ -74,6 +74,10 @@ func toAuditEventKind(k config.EventKind) localpb.AuditEventKind {
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_UPDATE_APPLIED
 	case config.EventUpdateFailed:
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_UPDATE_FAILED
+	case config.EventAddressListRefused:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED
+	case config.EventCardInvalid:
+		return localpb.AuditEventKind_AUDIT_EVENT_KIND_CARD_INVALID
 	default:
 		return localpb.AuditEventKind_AUDIT_EVENT_KIND_UNSPECIFIED
 	}

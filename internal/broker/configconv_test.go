@@ -219,6 +219,8 @@ func TestAuditEventKindMappingIsComplete(t *testing.T) {
 		config.EventConfigRejected,
 		config.EventUpdateApplied,
 		config.EventUpdateFailed,
+		config.EventAddressListRefused,
+		config.EventCardInvalid,
 	}
 	seen := make(map[localpb.AuditEventKind]config.EventKind, len(kinds))
 	for _, kind := range kinds {
@@ -248,6 +250,27 @@ func TestUpdateAuditEventNumbersMatchTheProtocol(t *testing.T) {
 	}{
 		{config.EventUpdateApplied, localpb.AuditEventKind_AUDIT_EVENT_KIND_UPDATE_APPLIED, 13},
 		{config.EventUpdateFailed, localpb.AuditEventKind_AUDIT_EVENT_KIND_UPDATE_FAILED, 14},
+	}
+	for _, tc := range cases {
+		if got := toAuditEventKind(tc.kind); got != tc.wire {
+			t.Errorf("%s maps to %s, want %s", tc.kind, got, tc.wire)
+		}
+		if got := int32(tc.wire); got != tc.number {
+			t.Errorf("%s has protocol number %d, want %d", tc.wire, got, tc.number)
+		}
+	}
+}
+
+// TestRefusalAuditEventNumbersMatchTheProtocol checks that the refusal audit
+// events keep their assigned local-protocol numbers.
+func TestRefusalAuditEventNumbersMatchTheProtocol(t *testing.T) {
+	cases := []struct {
+		kind   config.EventKind
+		wire   localpb.AuditEventKind
+		number int32
+	}{
+		{config.EventAddressListRefused, localpb.AuditEventKind_AUDIT_EVENT_KIND_ADDRESS_LIST_REFUSED, 15},
+		{config.EventCardInvalid, localpb.AuditEventKind_AUDIT_EVENT_KIND_CARD_INVALID, 16},
 	}
 	for _, tc := range cases {
 		if got := toAuditEventKind(tc.kind); got != tc.wire {
