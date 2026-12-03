@@ -116,8 +116,8 @@ The relay service MUST check, at the configured interval, whether this project h
 When a new version is available, a user viewing the relay service's status in the terminal MUST see the current version, the available version and the method to update.
 
 - **Acceptance**: When a new version is available, running `peers service status` with the parameter that selects the relay service produces output that contains both version numbers and the update command; when there is no new version, the update hint does not appear in the output.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceStatus/REQ-update-013`
 
 ### REQ-update-014
 
@@ -133,7 +133,7 @@ When a new version is available, a user viewing the relay service's status in th
 
 - **Acceptance**: On a host with both the Broker service and the relay service installed and no newer official release, run `peers service status` without and with the parameter that selects the relay service: each output contains the version `peers --version` prints. With a newer official release available, both outputs still contain that version. In the setup of `REQ-update-031`, after root updates the system level, `peers service status` run by account U, which acts on U's user Broker (`REQ-broker-config-099`), shows the old version while `peers --version` prints the new one.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-update-019` (the Broker half, no newer release: the version line holds `peers --version`), `test/e2e/system/update_test.go` `TestREQUpdate002_StatusShowsAvailableVersion` (the version line with a newer release available); the relay half belongs to the relay units
+- **E2E test**: `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-update-019` (the Broker half, no newer release: the version line holds `peers --version`), `test/e2e/system/update_test.go` `TestREQUpdate002_StatusShowsAvailableVersion` (the version line with a newer release available), `test/e2e/system/relay_service_control_test.go` `TestRelayServiceStatus/REQ-update-019` (the relay half), `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateOtherLevelUntouched` (the `REQ-update-031` setup)
 
 ### REQ-update-026
 

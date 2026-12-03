@@ -488,8 +488,8 @@ When no Broker service is installed at the level it acts on, `peers service star
 When an account other than root runs `peers service start`, `stop`, `restart` or `remove` and the service is not installed at that account's user level but is installed at the system level, the command MUST fail, state that the service is installed at the system level, and tell the user to run it with sudo.
 
 - **Acceptance**: On a host with only the system Broker service installed and running, an ordinary account runs each of `peers service start`, `stop`, `restart` and `remove`: each exits with 1, its output states that the service is installed at the system level, names sudo and contains no `--system`, and the system service is unchanged: it keeps running with the same process id and its service definition is in place. On a host with only a system-level relay service, the same holds for each command run with the parameter that selects the relay service.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-101` (the Broker half; the relay half belongs to the relay units)
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-101` (the Broker half), `test/e2e/system/relay_service_control_test.go` `TestRelayServiceBothLevels/REQ-broker-config-101` (the relay half)
 
 ### REQ-broker-config-102
 
@@ -704,16 +704,16 @@ When the relay configuration makes the relay items of the advertised address lis
 `peers service start`, `stop`, `restart`, `remove` and `status` MUST act on the relay service when given the parameter that selects the relay service.
 
 - **Acceptance**: On a host with both the Broker service and the relay service installed and running, run each command with the parameter that selects the relay service: `stop` stops the relay service, `start` starts it, `restart` runs it with a new process id, `status` shows the relay service as running (`REQ-broker-config-113`), and `remove` removes its service definition so that the service manager no longer knows the relay service. Throughout, the Broker service keeps running with the same process id.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceControl/REQ-broker-config-081`
 
 ### REQ-broker-config-082
 
 The Broker service and the relay service MUST be installable, controllable and removable on one host independently of each other.
 
 - **Acceptance**: On a host with only the relay service installed, the relay service runs and accepts relay registrations, and `peers service status` without the parameter that selects the relay service states that no Broker service is installed. On a host with both services installed, stopping or restarting either service, or removing it with `peers service remove` with the parameter that selects the relay service (relay service) or without it (Broker service), leaves the other running with the same process id and with its service definition unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceControl`, `TestRelayServiceAlone`
 
 ### REQ-broker-config-083
 
@@ -745,7 +745,7 @@ The relay service MUST be installable and controllable at system level and at us
 
 - **Acceptance**: As an ordinary account, run `peers service install` with the parameter that selects the relay service: a relay service of that account runs and accepts relay registrations. On another host, run it with sudo: a system-level relay service runs. On a host with a Broker service and a relay service at each level, `stop`, `start`, `restart`, `status` and `remove` with the parameter that selects the relay service act only on the account's user-level relay service when run by an ordinary account, and only on the system-level relay service when run with sudo. Throughout, the Broker service at each level keeps running with the same process id.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the install sentences), `test/e2e/system/relay_service_control_test.go` `TestRelayServiceBothLevels/REQ-broker-config-088` (the both-levels sentence)
 
 ### REQ-broker-config-089
 
@@ -768,8 +768,8 @@ The relay service of a level MUST have its own configuration file, users and key
 A change to the configuration file of one peers service MUST NOT change the configuration or the running state of the other peers service.
 
 - **Acceptance**: With both services running at one level, change an option in the relay's configuration file, for example the update check interval of `REQ-update-034`: reading the Broker's configuration gives the same values as before, the Broker's audit log gains no record, and the Broker's process id is unchanged. Change the Broker's alias in its configuration file: the relay service keeps its process id and keeps accepting relay registrations.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceConfigurationApart/REQ-broker-config-091`
 
 ### REQ-broker-config-092
 
@@ -872,8 +872,8 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 `peers service status` MUST show the kind of the peers service it describes, Broker service or relay service, and its level.
 
 - **Acceptance**: Run `peers service status` without the parameter that selects the relay service as an ordinary account that runs a user Broker, as an ordinary account without one on a host with a system Broker, and with sudo: the outputs name the Broker service and the levels user, system and system. Run it with the parameter that selects the relay service on a host with a relay service: the output names the relay service and its level. The version of peers the output shows is specified by `REQ-update-019`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-108` (the Broker half; the relay half belongs to the relay units)
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-108` (the Broker half), `test/e2e/system/relay_service_control_test.go` `TestRelayServiceStatus/REQ-broker-config-108` (the relay half, both levels)
 
 ### REQ-broker-config-109
 
@@ -912,16 +912,16 @@ When the Broker is in [diagnostics only](../../glossary.md) degraded run, `peers
 `peers service status` with the parameter that selects the relay service MUST show whether the relay service runs.
 
 - **Acceptance**: With the relay service running, run `peers service status` with the parameter that selects the relay service: the output states that the relay service runs. Stop the relay service with `peers service stop` and the same parameter, then run the same status command: the output states that the relay service does not run. The kind and level it shows are specified by `REQ-broker-config-108`, and the version and update hint by `REQ-update-019` and `REQ-update-013`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceControl/REQ-broker-config-113`
 
 ### REQ-broker-config-114
 
 `peers service status` with the parameter that selects the relay service MUST NOT show an Agents table or a Relays table.
 
 - **Acceptance**: On a host with the Broker service and the relay service running at one level, a registered agent and a relay on another host configured on the Broker, run `peers service status` with the parameter that selects the relay service: the output contains neither an Agents table nor a Relays table and names neither the agent nor the configured relay, while `peers service status` without the parameter shows both tables.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceStatus/REQ-broker-config-114`
 
 ### REQ-broker-config-115
 
