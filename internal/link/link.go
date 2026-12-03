@@ -68,8 +68,9 @@ type Link struct {
 	slots map[Fingerprint]chan struct{}
 
 	// --- listening and closing ---
-	server *grpc.Server
-	lis    *trackingListener
+	server   *grpc.Server
+	lis      *trackingListener
+	relayLis *relayListener
 
 	// --- dial loop, Start, rejection and PairDial ---
 	started bool

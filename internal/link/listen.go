@@ -41,10 +41,6 @@ func (l *Link) Listen(address string) error {
 		return ErrClosed
 	}
 	server := l.server
-	if server == nil {
-		server = l.newGRPCServer(l.acceptStream)
-		l.server = server
-	}
 	tl := &trackingListener{Listener: ln, reg: l.unauth}
 	old := l.lis
 	l.lis = tl
@@ -83,6 +79,8 @@ func (l *Link) Close() {
 	l.closed = true
 	lis := l.lis
 	l.lis = nil
+	relayLis := l.relayLis
+	l.relayLis = nil
 	server := l.server
 	var conns []*conn
 	for _, rec := range l.records {
@@ -95,6 +93,9 @@ func (l *Link) Close() {
 	l.cancelRoot()
 	if lis != nil {
 		_ = lis.Close()
+	}
+	if relayLis != nil {
+		_ = relayLis.Close()
 	}
 	if server != nil {
 		server.Stop()

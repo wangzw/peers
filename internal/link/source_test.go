@@ -21,6 +21,8 @@ func TestSourcePrefix(t *testing.T) {
 		{"empty", "", ""},
 		{"non-ip", "pipe", ""},
 		{"hostname", "example.com:443", ""},
+		{"relay", "relay://r1.example:17444", "relay://r1.example:17444"},
+		{"relay other case", "RELAY://r1.example:17444", "RELAY://r1.example:17444"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

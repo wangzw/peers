@@ -88,6 +88,27 @@ func TestNewDefaults(t *testing.T) {
 	if l.closed {
 		t.Error("closed is true on a fresh Link")
 	}
+	if l.server == nil {
+		t.Error("server is nil, want one created by New")
+	}
+	if l.lis != nil {
+		t.Error("lis is not nil, want none before Listen")
+	}
+	if l.Addr() != nil {
+		t.Error("Addr is non-nil before Listen")
+	}
+
+	server := l.server
+	if err := l.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("Listen after New: %v", err)
+	}
+	if l.server != server {
+		t.Error("Listen replaced the server created by New")
+	}
+	if l.Addr() == nil {
+		t.Error("Addr returned nil after Listen")
+	}
+	l.Close()
 }
 
 // TestNewProtocolVersionFromOptions checks that Options.ProtocolVersion

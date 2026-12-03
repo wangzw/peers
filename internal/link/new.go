@@ -74,5 +74,9 @@ func New(opts Options) (*Link, error) {
 	// frame dispatch and send API
 	l.stateHandlers = make(map[FrameKind]func(peer Fingerprint, f Frame))
 	l.requestHandlers = make(map[FrameKind]func(ctx context.Context, peer Fingerprint, f Frame) Frame)
+
+	// The server serves relayed connections from now on and TCP connections
+	// once Listen binds; it starts no goroutine.
+	l.server = l.newGRPCServer(l.acceptStream)
 	return l, nil
 }

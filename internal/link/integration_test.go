@@ -838,8 +838,10 @@ func TestProtocolVersionIncompatible(t *testing.T) {
 // closes a link whose peer stopped answering, using gRPC's real keepalive
 // timers.
 func TestAcceptorDetectsSilentPeerByKeepalive(t *testing.T) {
-	acceptor := newNode(t, "a")
-	acceptor.Settings.SetKeepalive(time.Second, 500*time.Millisecond)
+	// The server reads the keepalive settings when New creates it.
+	acceptor := newNode(t, "a", func(o *link.Options) {
+		o.Settings.(*linktest.FakeSettings).SetKeepalive(time.Second, 500*time.Millisecond)
+	})
 	dialer := newNode(t, "b")
 
 	addr := listenAt(t, acceptor)

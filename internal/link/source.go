@@ -3,6 +3,10 @@ package link
 import "net/netip"
 
 func sourcePrefix(remote string) string {
+	// Each relay is one source, named by the whole relayed remote address.
+	if isRelayAddress(remote) {
+		return remote
+	}
 	ap, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return ""
