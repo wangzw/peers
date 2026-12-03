@@ -2,7 +2,7 @@
 
 ## Context
 
-For two [Broker](../glossary.md)s to communicate, at least one side must be able to connect to the other. Some hosts sit behind NAT and have no advertised address the other side can connect to. Trust between Brokers is established by the user pairing them one pair at a time, and a Broker authenticates only the peers it has paired with.
+For two [Broker](../glossary.md)s to communicate, at least one side must be able to connect to the other. Some hosts sit behind NAT and have no advertised address the other side can connect to. Trust between Brokers is established by the user pairing them one pair at a time, and a Broker authenticates only the peers it has paired with. How the connection under a link is made is a separate matter: two Brokers that cannot reach each other can have their link's bytes carried by a relay, with TLS and authentication end to end between them ([ADR-connection-layer-relay](adr-connection-layer-relay.md)); they are still peers communicating over their own link.
 
 ## Options Considered
 
@@ -16,7 +16,7 @@ When A and C have no link, B, which is connected to both, relays the roster and 
 
 Every Broker connects to a central service that maintains a network-wide list of Brokers for each Broker to query for discovery.
 
-**Not adopted**: it needs a separately deployed component. When one of a pair of hosts is reachable, the other initiates pairing and a direct link already covers it. Discovery can be left to a long-running public Broker through the publication and propagation of broker cards; relaying at the connection layer is outside this decision, and the two relayed Brokers still communicate over an end-to-end authenticated link on which the relay cannot see or change the content, so it does not amount to a Broker relaying messages or rosters. Either can be added without changing this decision.
+**Not adopted**: it needs a central service that every Broker reaches. When one of a pair of hosts is reachable, the other initiates pairing and a direct link already covers it, and discovery can be left to a long-running public Broker through the publication and propagation of broker cards. A registry can be added without changing this decision.
 
 ### Direct links only, with discovery left to card propagation
 
@@ -26,7 +26,7 @@ Messages travel only over the link between sender and receiver. A public Broker 
 
 ## Decision
 
-Brokers connect directly only. A Broker does not relay messages or rosters: messages and rosters travel only over the link between two Brokers that are peers. How the underlying connection of a link is established is outside this decision.
+Brokers connect directly only. A Broker does not relay messages or rosters: messages and rosters travel only over the link between two Brokers that are peers. How the underlying connection of a link is established, directly or through a relay, is outside this decision.
 
 ## Consequences
 
@@ -34,10 +34,10 @@ A message crosses at most one link, and trust and links correspond one to one: e
 
 **Costs accepted:**
 
-- Two hosts that both lack an advertised address the other can connect to cannot communicate.
+- Two hosts that both lack an advertised address the other can connect to communicate only through a relay that both can reach and for which both hold a relay API key.
 - When several hosts must all reach one another, the user pairs each pair once.
 - A Broker learned from a card cannot communicate directly; it must be paired first.
 
 ## Invalidation Conditions
 
-The decision no longer holds when communication between hosts that are both unreachable becomes a common case and relaying at the connection layer cannot satisfy it.
+The decision no longer holds when messages must routinely reach Brokers that are not peers of the sender, or when hosts that are both unreachable commonly have no relay that both can reach.

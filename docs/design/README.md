@@ -1,6 +1,6 @@
 # peers design documentation
 
-peers lets Claude Code sessions on different hosts discover each other and send text messages.
+peers lets agents on different hosts, Claude Code sessions and people among them, discover each other and exchange text messages, also between hosts that can reach each other only through a relay.
 
 ## Index
 
@@ -14,10 +14,19 @@ peers lets Claude Code sessions on different hosts discover each other and send 
 | Module | Document |
 |---|---|
 | `broker` | [broker](modules/design-broker.md) |
+| `adapter` | [adapter](modules/design-adapter.md) |
+| `localclient` | [localclient](modules/design-localclient.md) |
+| `envelope` | [envelope](modules/design-envelope.md) |
 | `mcpserver` | [mcpserver](modules/design-mcpserver.md) |
 | `inbox` | [inbox](modules/design-inbox.md) |
+| `chat` | [chat](modules/design-chat.md) |
 | `topic` | [topic](modules/design-topic.md) |
 | `link` | [link](modules/design-link.md) |
 | `pairing` | [pairing](modules/design-pairing.md) |
 | `directory` | [directory](modules/design-directory.md) |
 | `config` | [config](modules/design-config.md) |
+| `relayaddr` | [relayaddr](modules/design-relayaddr.md) |
+| `relayclient` | [relayclient](modules/design-relayclient.md) |
+| `relay` | [relay](modules/design-relay.md) |
+| `service` | [service](modules/design-service.md) |
+| `update` | [update](modules/design-update.md) |

@@ -2,7 +2,7 @@
 
 ## Context
 
-The system Broker runs as root and serves several accounts on one host. Operations that need write permission on the configuration file, including generating pairing keys, changing configuration, initiating pairing and updating the Broker, could originally be performed only by root. Production environments do not use root for day-to-day management; administrators need an ordinary account to complete these operations, with usage similar to the docker group.
+The system Broker runs as root and serves several accounts on one host. Operations that need write permission on the configuration file, such as generating pairing keys, changing configuration and initiating pairing, are otherwise open only to root. Production environments do not use root for day-to-day management; administrators need an ordinary account to complete these operations, with usage similar to the docker group.
 
 The admin group is not root: what accounts in the group can do must be what an administrator could already do by editing the configuration file by hand. The Broker runs as root, so any configuration item that lets an account in the group use it to execute arbitrary code, write arbitrary files or gain root capability would turn the admin group into de facto root. The privilege-escalation review is therefore a precondition for adopting this decision.
 
@@ -32,9 +32,15 @@ Management operations are authenticated through a token over the local interface
 
 **Rejected**: the token has to be issued, kept and revoked, and the configuration file's file permissions are no longer the only basis. It conflicts with [ADR-management-by-config-file-permission](adr-management-by-config-file-permission.md).
 
+### Extend the group to the system-level relay's files
+
+Installing the system-level relay service also makes its configuration file and its users and keys file group-writable by the admin group.
+
+**Rejected**: the relay's configuration names the certificate and key files that the relay, running as root, opens, and its users and keys file decides who may use a service exposed to the network. A member who can write them chooses files a root process reads and grants relay use to anyone, which is more than editing the Broker's configuration file; the privilege-escalation review below covers the Broker's configuration only.
+
 ## Decision
 
-Adopt creating and authorizing a group at install time. The admin group is named `peers` by default and can be specified with `service install --system --admin-group <name>`; if the group does not exist it is created, and if it exists it is reused without changing its members, with the members checked against the rules below before reuse. A newly generated system configuration file takes root as its owner and the admin group as its owning group, with mode `0660`; an existing configuration file's contents, owning group and mode are left untouched, and the install output gives the commands that hand it to the admin group. The release package's install script, under `--system`, asks whether to add the account running the install to the admin group, and does not add it by default; `--join-admin-group` adds it directly, and `--no-admin-group` skips it.
+Adopt creating and authorizing a group at install time for the system-level Broker service. The admin group is named `peers` by default and can be specified with `sudo peers service install --admin-group <name>`; if the group does not exist it is created, and if it exists it is reused without changing its members, with the members checked against the rules below before reuse. A newly generated system configuration file takes root as its owner and the admin group as its owning group, with mode `0660`; an existing configuration file's contents, owning group and mode are left untouched, and the install output gives the commands that hand it to the admin group. The release package's install script, under `--system`, asks whether to add the account running the install to the admin group, and does not add it by default; `--join-admin-group` adds it directly, and `--no-admin-group` skips it.
 
 When an existing group is reused, a group with gid 0 is always refused, because that group is root's group and accounts in it would also gain permission on the configuration file. Installation is also refused when all of the following hold: the group already exists and was not created this time; `/var/lib/peers/admin-group` does not record this group name, meaning it was not created by a previous peers installation; a new configuration file is about to be generated; the administrator did not explicitly specify the group name with `--admin-group`; and the group lists members. Those members would gain management authority over the system Broker without the administrator knowing, and explicitly specifying the group name is treated as the administrator confirming them, so no further question is asked. The refusal happens before any file is written and, like a failure to create the group, leaves no configuration file.
 
@@ -42,7 +48,7 @@ Membership includes the supplementary members the account database lists and acc
 
 Whether the group is new or reused, the install summary lists an `admin group:` line stating the group name and its source: `peers (created)`, `peers (existing)`, `peers (existing, members: alice, bob)` or `peers (existing, no members listed)`. `existing` alone means membership reading was skipped this time.
 
-The admin group is equivalent to "can edit the configuration file by hand".
+The admin group is equivalent to "can edit the Broker's configuration file by hand". It grants nothing else: updating the system installation needs root ([ADR-self-update](adr-self-update.md)), and the system-level relay's configuration file and users and keys file belong to root with mode `0600`; installing the relay service creates no group (`REQ-relay-062`, `REQ-broker-config-124`).
 
 ### Conclusions of the privilege-escalation review
 
@@ -52,7 +58,7 @@ After reviewing each configuration item, only the low-port path gives an admin g
 - The path that writes the configuration file is opened with `O_NOFOLLOW`; when the configuration file is a symbolic link, the write fails and the original file is unchanged. This rule rests on a hard premise: the configuration directory `/etc/peers` is owned by root and not writable by the group.
 - A reload triggered by editing the configuration file directly has no account attribution: the audit record states only that the source is a file, with `account` and `actor` empty; a change through the local interface records the caller's account. This is a known boundary and does not change the implementation.
 
-The other configuration items have no privilege-escalation path. The admin group therefore cannot gain the ability to execute code as root or write arbitrary files. The `peers update` command for the system installation has the Broker download, verify and replace the binary itself ([adr-self-update](adr-self-update.md)); the admin group's write permission therefore also allows updating the system installation's binary, and the trust scope widens to that action accordingly. Members still cannot specify the source or version, or request a downgrade, and cannot write files other than the configuration file.
+The other configuration items have no privilege-escalation path. The admin group therefore cannot gain the ability to execute code as root or write arbitrary files. No running Broker replaces its own binary, so write permission on the configuration file gives no path to the binary root runs.
 
 Difference from the docker group: members of the docker group can make docker run arbitrary code as root, so the group permission equals root; this group can only read and write one configuration file, and once the low-port path is eliminated by the rules above, members cannot use the Broker to execute arbitrary code or write files other than the configuration file.
 
@@ -68,7 +74,8 @@ An admin group member can perform operations that need read and write permission
 - The privilege-escalation review depends on the constraint that "a port below 1024 requires root"; when a configuration item is added or a key's meaning changes, it has to be reviewed again to see whether it gives an account in the group root capability or the ability to write arbitrary files.
 - A change triggered by editing the configuration file directly has no account attribution in the audit and can be traced only to the file.
 - An existing installation is not migrated automatically: the configuration file's owning group and permissions stay as they are, and the administrator has to authorize by hand with the commands the install output gives.
+- Membership does not cover updating the system installation or administering a system-level relay; both need root. A member who runs a user Broker of its own reaches the system Broker only with `sudo` ([ADR-level-from-account](adr-level-from-account.md)).
 
 ## Invalidation Conditions
 
-When the admin group is no longer equivalent to "can edit the configuration file by hand", for example when some configuration item lets an account in the group execute arbitrary code or write any file other than the configuration file, this decision no longer holds and the authorization method has to be redesigned. The same applies when the system Broker changes to not run as root and the permission premise of management operations is no longer the configuration file's file permissions.
+When the admin group is no longer equivalent to "can edit the Broker's configuration file by hand", for example when some configuration item lets an account in the group execute arbitrary code or write any file other than the configuration file, this decision no longer holds and the authorization method has to be redesigned. The same applies when the system Broker changes to not run as root and the permission premise of management operations is no longer the configuration file's file permissions.

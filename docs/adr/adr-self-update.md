@@ -1,86 +1,86 @@
-# Install self-updates from this project's GitHub releases
+# Update in the process that runs `peers update`, from this project's GitHub releases
 
 ## Context
 
-The user requires peers to discover and install a new version of itself: the Broker periodically checks whether a new official release exists, and the user runs the update command after seeing a hint in the terminal to complete the installation (`REQ-update-001` to `REQ-update-006`). An update can also be started from a session: the MCP tool `update_broker` makes the Broker perform the upgrade through the local interface, and Claude Code's confirmation of that tool call is the human confirmation for this upgrade (`REQ-update-008`).
+peers discovers and installs new versions of itself: a running Broker or relay checks for a newer official release and shows a hint, and the user installs it with `peers update` in a terminal after confirming (`REQ-update-001` to `REQ-update-004`). Installing a new version replaces a binary that [peers services](../glossary.md) of two kinds run, and at the system level they run it as root. The binary that performs an update downloads and runs new code; for a system installation this is the most privileged external input in the system.
 
-A system installation runs as a service, and day-to-day management is carried out by an ordinary account in the admin group without gaining root (`REQ-broker-config-043`). The updater downloads and runs a piece of new code, the most privileged external input in the system. The project publishes on GitHub, and the release artifacts are per-platform `tar.gz` installers and a `checksums.txt`, with no release signature at present.
+The project publishes on GitHub. A release carries per-platform `tar.gz` archives and a `checksums.txt`, and no signature. Versions are compared only between official releases; prereleases, drafts and non-release builds do not take part.
 
-The update must be decided by the user and must not silently replace a running process. Both the installer and the checksum come from outside, so the source, the naming, the checksum and the size limit are part of the decision. Versions are compared only between official releases; pre-releases and drafts do not take part.
+An update must be decided by a person, must not silently replace a running process, and must leave the services of a level on one version: the restarted services all run the new version, or the old binary and definitions are back and the services that were running run the old version (`REQ-update-011`, `REQ-update-035`, `REQ-update-036`). The command can report that outcome only if it is still running when the restarted services come up.
 
 ## Options Considered
 
 ### Silent install
 
-After the Broker finds a new version it downloads, verifies and replaces the binary directly, with no user involvement.
+A running service downloads, verifies and replaces the binary when it finds a new version, with no user involved.
 
-**Rejected**: it conflicts with the user confirmation that `REQ-update-004` requires; when replacing the running process fails, the user has no chance to keep the status quo, and when the download source is compromised there is no human judgment in the loop.
+**Rejected**: installation must be confirmed (`REQ-update-004`), and a compromised download source would reach every host with no person in the loop.
 
-### Show only the version and let the user download and install by hand
+### Show the version only
 
-The Broker and the terminal command show only the new version number, and installation is still done by hand following the README steps.
+The hint and the command show the new version, and the user installs it by hand.
 
-**Rejected**: `REQ-update-004` requires the command to download, verify and replace the binary automatically, and showing only the version does not satisfy it.
+**Rejected**: the command must download, verify and replace the binary itself (`REQ-update-004`).
+
+### A running service performs the update for its caller
+
+The terminal command or a session's tool asks a running Broker over the local interface to download and replace its own binary and to exit for the service manager to restart it; write permission on the Broker's configuration file is enough to ask.
+
+**Rejected**: it gives an account that is not root, such as a member of the admin group, a path to replace a binary that root runs, and it keeps code that downloads and installs releases inside a long-running root process that every permitted account can call. The service that replaces its own binary exits before it can see whether its successor starts, so nothing remains to roll back when the new version fails to come up. A Broker cannot restart the relay service, which runs independently of it, so the services of a level could not move together.
+
+### Start an update from a session
+
+A tool lets the model start the update, with Claude Code's confirmation of the tool call as the human decision.
+
+**Rejected**: a session runs as an ordinary account, so it could update a system installation only through a running service, the option rejected above; and adding the tool to the auto-approve list removes the only human confirmation before code is installed. A session receives the hint and the command to run (`REQ-update-003`).
+
+### Update every level of the host in one run
+
+Root updates the system level and every account's user level, restarting all services that run the binary.
+
+**Rejected**: a user-level service belongs to its account, and its configuration, environment and timing of restarts are that account's decision; a service of another level that runs the same file keeps its old code until it restarts and reports the version it runs (`REQ-update-019`, `REQ-update-031`).
 
 ### Distribute and upgrade through a system package manager
 
-Install and upgrade through Homebrew, apt or another package manager, with peers not downloading by itself.
+Homebrew, apt or another package manager installs and upgrades peers.
 
-**Not adopted**: it is compatible with this decision, but it requires maintaining packaging and release processes for each package manager, which the present scope does not need. It can be added without replacing this decision.
+**Not adopted**: it requires packaging and a release process per package manager, which the present scope does not need. It is compatible with the adopted option and can be added beside it.
 
 ### Release signing and verification
 
-Sign at release time with a key held by the project, and have the updater verify the signature before installing.
+Releases are signed with a project key and the updater verifies the signature before installing.
 
-**Not adopted**: it requires a process for keeping and publishing a signing key, and the current release has no signature. It is compatible with this decision and can be added without replacing it; the observable condition for adding it is in Invalidation Conditions.
+**Not adopted**: it requires keeping and publishing a signing key, and releases are not signed. It is compatible with the adopted option and can be added to it without replacing it.
 
-### Allow updates to be started only in the terminal
+### The process that runs `peers update` updates one level from this project's GitHub releases
 
-A session shows only an update hint, and the upgrade must be run in the terminal.
-
-**Rejected**: the user requires driving the upgrade from a session; a tool call still goes through Claude Code's human confirmation, and the terminal is not the only place to obtain confirmation.
-
-### Download from this project's official GitHub releases and verify SHA-256
-
-Access only the hard-coded repository `wangzw/peers`, take the installer and `checksums.txt` from the latest official release's assets, and replace the binary after comparing with SHA-256.
+The command, run by the account whose level it updates, or by root for the system level, downloads, verifies and replaces the binary itself, lets the new binary rewrite the definitions, restarts the services of that level that were running, waits for them to report the new version, and rolls everything back on any later failure.
 
 **Adopted**; see Decision.
 
 ## Decision
 
-The only source of self-updates is the official GitHub releases of this project's repository `wangzw/peers`, and access always uses HTTPS.
+Adopt updating in the process that runs `peers update`. It acts on one level, the level of the account that runs it ([ADR-level-from-account](adr-level-from-account.md)): a system installation is updated only as root, and an account that is not root updates only binaries it can write. It refuses, before any download, an identity that does not own the level. No running service performs any part of an update, the local interface has no call that starts one, and no tool starts one.
 
-Version information comes from the GitHub REST API's `GET /repos/wangzw/peers/releases/latest` ([REF-github-rest-api](../references.md)), which returns only the latest official release and no pre-release or draft. Checking for a new version uses `releases/latest`; installing fetches the tag the user confirmed through `GET /repos/wangzw/peers/releases/tags/<tag>`, so that a change of latest after the user's confirmation does not install a different version. The installer and `checksums.txt` are taken from that release's assets and downloaded through `browser_download_url`. The installer's name must be exactly `peers_<version>_<GOOS>_<GOARCH>.tar.gz`.
+The only source is the official GitHub releases of the hard-coded repository `wangzw/peers`, over HTTPS. The latest version comes from `GET /repos/wangzw/peers/releases/latest` of the GitHub REST API ([REF-github-rest-api](../references.md)), which returns no prerelease or draft; after the user confirms, the command fetches that tag through `GET /repos/wangzw/peers/releases/tags/<tag>`, so a newer release published in between does not change what is installed. The archive must be named exactly `peers_<version>_<GOOS>_<GOARCH>.tar.gz`. It is compared by SHA-256 with its line in `checksums.txt`; both downloads have size limits written as named constants; extraction takes only the regular file `peers` and refuses path traversal and symbolic links; the extracted binary must print exactly `peers <version>` for `--version` before it replaces the target, through a temporary file in the target's directory that keeps the original's mode and owner and is synced and renamed.
 
-Downloaded content is compared by SHA-256 against the matching line in `checksums.txt`, and a mismatch fails. `checksums.txt` and the installer each have a download size limit, the `checksums.txt` limit smaller and scanned by line; these limits are written as named constants. Extraction takes only the regular file named `peers` and rejects path traversal and symbolic links. The new binary is first run with `--version` in a temporary location, and the output must be exactly `peers <version>`, only after which the target is replaced. Replacement writes a temporary file in the target's directory, keeps the original binary's mode and owner, `fsync`s and `rename`s, and keeps no old version.
-
-Releases have no signature yet, so the updater provides the same level of trust as a manual download by the user. Release signing and verification are outside this decision's scope.
-
-### Delegated upgrade
-
-A system or user Broker running as a service performs the upgrade itself: the Broker takes this project's latest official release version, downloads, verifies and replaces its own binary, replies to the caller and exits normally, and the service manager restarts it with the new binary. The terminal command asks the Broker to perform it on a system installation and no longer replaces the binary locally.
-
-Starting an upgrade requires write permission on the Broker's configuration file, at the same level as changing configuration. A member of the admin group can therefore make a Broker running as root replace its own binary without gaining root, with the same level of trust as root running `peers update` itself; this path gives them no permission beyond editing the configuration file. The upgrade takes only this project's latest official release version: the caller cannot specify the source or version, or request a downgrade.
-
-Releases are not signed yet, and this path's trust depends on GitHub's HTTPS and the checksums in `checksums.txt`.
-
-When an upgrade is started from a session through the MCP tool `update_broker`, Claude Code's confirmation of that tool call is the last human confirmation before the upgrade. The tool is not allowed by default and is not added to the auto-approve list: once added, the model could make a Broker running as root install a new version without human confirmation.
+The command keeps the old binary under a hard link and the old service definitions in memory until every service it restarted reports the new version within 60 seconds. Any failure after the replacement restores both and brings the services that were running back on the old version; a failed restore is reported with the actual state and not retried.
 
 ## Consequences
 
-Updating relies only on this project's own release channel and introduces no third-party distribution or package manager. No new key has to be kept, and the release process is unchanged. A wrongly named installer, a missing checksum, an oversized download or an archive with an abnormal path all fail before replacement, and the target binary is unchanged (`REQ-update-005`).
+An update relies only on this project's release channel and the user's identity on the host; no service needs code that installs releases, and no account gains through peers a way to change a binary it could not write itself. The command that replaced the binary is still running when the services come up, so it can roll back and report a failure honestly.
 
 **Costs accepted:**
 
-- When GitHub is unavailable or the account or release assets are compromised, SHA-256 cannot provide trust independent of that account; the level of trust is the same as a manual download by the user. The same applies when a third-party action or cache used by the release job is compromised, either of which can replace a binary installed as root; the project narrows this path by pinning actions to commits and not using a cache in the release job.
-- Only one installer naming is recognized; changing the naming of release artifacts would prevent the old version's updater from installing a new version.
-- The installer's download limit refuses an installer larger than that, even when it is otherwise legitimate.
-- The replacement requires the target directory to be writable; a terminal update of a user installation therefore requires the account running it to have write permission on that directory (`REQ-update-006`).
-- A member of the admin group can make a Broker running as root replace its own binary, with the same level of trust as root running the update itself. Before release signing exists, compromising this project's GitHub account or release pipeline is enough to replace a binary installed as root through this path.
-- An agent in a session can start an upgrade; whether it runs depends on the user's confirmation of the tool call, and adding it to the auto-approve list would cancel that confirmation.
-- After the update completes, the Broker restarts, and open sessions automatically recover their connection to it; the MCP server process in a session is still the old version, and the new version is only used after reconnecting the MCP server or reopening the session.
-- Non-release builds, such as the `dev` and `e2e` versions, do not take part in checking and updating.
+- When GitHub, the project's account or its release pipeline is compromised, SHA-256 adds no trust independent of them; the trust equals a manual download. The release job pins its actions to commits and uses no cache to narrow this path.
+- A member of the admin group cannot update a system installation; root, through `sudo`, has to.
+- Every running service of the level restarts during an update, and a failure rolls back also the services that came up on the new version. Restarting the relay service drops every relay registration and relayed connection on it.
+- An update must be run on the host, in a terminal, by the account that owns the level or by root. The download uses the proxy settings of that process's environment, which `sudo` resets unless they are kept.
+- A service of the other level that runs the replaced file keeps its old code until its own account or root restarts it.
+- Only one archive naming is recognized; renaming release artifacts would stop earlier releases from installing later ones. An oversized archive is refused even when otherwise legitimate.
+- Open sessions keep their MCP server process, and so the old code, until they are reopened.
+- Non-release builds such as `dev` and `e2e` neither check nor update.
 
 ## Invalidation Conditions
 
-When releases start carrying a signature, this decision changes to require verifying the signature before installing. When the project's releases move to a channel other than GitHub Releases, or no longer name artifacts `peers_<version>_<GOOS>_<GOARCH>.tar.gz`, the hard-coded repository, interface and naming premises no longer hold, and this decision has to be re-evaluated. When Claude Code no longer requires confirmation by default for tools carrying `destructiveHint`, a session upgrade loses its last human confirmation, and delegated upgrade has to be re-evaluated.
+Releases start carrying a signature, which the command then verifies before installing. Releases move off GitHub Releases or change their artifact naming. A requirement appears to update a host without a person in a terminal, such as unattended fleets, which this decision does not serve.

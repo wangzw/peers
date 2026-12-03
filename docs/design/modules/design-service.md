@@ -1,0 +1,406 @@
+# service
+
+`service` is the package `internal/service`: it installs, controls and removes the two kinds of [peers service](../../glossary.md), the Broker service and the relay service, at the system level and at the user level, and it owns the service definitions the service manager (systemd on Linux, launchd on macOS) starts them from. It decides which level a command acts on, writes each definition in this binary's format, waits until a service it started is ready, rewrites every installed definition of a level after an update, and removes services and their data on uninstallation. It knows no Broker or relay internals: whether a started Broker or relay is ready is answered by probes the caller injects. The mental model is a two-by-two grid of service slots, kind by level, each slot holding at most one definition file that names one binary and carries no level, with the level of every operation fixed by the account that runs the command.
+
+On first reading, take Core Concepts, Responsibilities, External Interface Contract and the Worked Example in order; Core Data Structures, the remaining flows and Error and Failure Semantics are reference. The update procedure that calls this module's rewrite and restart operations is in [update](design-update.md).
+
+## Core Concepts
+
+A host runs at most one service of each kind at each level. The system level runs as root and is managed by root; the user level of an account runs as that account and is managed by it. The service manager keys a service by its definition's location and name (the unit name, or the launchd label in a domain), so the kind and the level of a slot are fixed by where its definition lives, not by anything inside it.
+
+The level of a service-management command follows from the account that runs it: run as root, which includes `sudo`, the command acts on the system level; run as any other account, on that account's user level ([ADR-level-from-account](../../adr/adr-level-from-account.md), `REQ-broker-config-096`, `REQ-broker-config-088`). No command accepts a parameter that selects a level, and no definition passes one to the process it starts (`REQ-broker-config-097`, `REQ-broker-config-120`). `peers service run` applies the same rule when the service manager starts it, so a definition installed at a level runs the service at that level because the service manager runs it as root or as the account. The only selector a service command takes is `--relay`, which chooses the kind.
+
+A definition names the binary it starts, and the binary's format decides what a definition contains. Only the binary that will run a service knows the definition it needs, so the definitions of a level are written by `service install` of the binary being installed, and after an update by the new binary's post-update step, which rewrites in place every definition installed at the caller's level ([ADR-post-update-contract](../../adr/adr-post-update-contract.md)).
+
+## Responsibilities
+
+- Determine the level of a service-management command from the effective user id of the process that runs it: 0 is the system level, any other is that account's user level (`REQ-broker-config-096`, `REQ-broker-config-088`, `REQ-broker-config-115`, `REQ-broker-config-118`, `REQ-broker-config-119`).
+- Install the Broker service or, with `--relay`, the relay service at that level: generate the kind's configuration file and, for the relay, its users and keys file when absent, create the kind's data directory, check the kind's listen address, write and register the definition, start the service and wait until it is ready; install the relay service without starting it when its configuration names no certificate file or no key file, and state what to set and how to start it (`REQ-broker-config-040`, `REQ-broker-config-050`, `REQ-broker-config-063`, `REQ-broker-config-064`, `REQ-broker-config-080`, `REQ-broker-config-090`, `REQ-broker-config-103`, `REQ-broker-config-123`).
+- At the system level, provide the admin group when installing the Broker service and make it the group of a newly generated Broker configuration file; installing the relay service creates no group and grants none on the relay's files ([ADR-admin-group](../../adr/adr-admin-group.md), `REQ-broker-config-043`, `REQ-broker-config-124`, `REQ-relay-062`, `REQ-relay-063`).
+- Start, stop and restart one service of the level, and remove it, reporting the kind and level acted on; fail with a `sudo` hint when the caller's user level has no such service and the system level has one (`REQ-broker-config-055`, `REQ-broker-config-081`, `REQ-broker-config-082`, `REQ-broker-config-100`, `REQ-broker-config-101`, `REQ-broker-config-102`, `REQ-broker-config-104`, `REQ-broker-config-105`, `REQ-broker-config-107`, `REQ-broker-config-116`, `REQ-broker-config-117`).
+- Answer whether a service of a kind is installed at a level, which binary its definition starts, and whether the service manager runs it with which main process id; these answers feed the update procedure and `peers uninstall`.
+- Show the relay service's own condition from the service manager and the relay's status record (`REQ-broker-config-108`, `REQ-broker-config-113`, `REQ-broker-config-114`, `REQ-update-013`, `REQ-update-019`).
+- Rewrite, as the post-update step of the new binary, every definition installed at the caller's level in this binary's format, keeping what the user added, and restore them when the step fails (`REQ-update-009`, `REQ-update-010`).
+- Save and restore the definitions of a level byte for byte for the update procedure's rollback, and report on Linux whether the service manager has loaded the definitions on disk (`REQ-update-011`).
+- Uninstall a level with `peers uninstall`: remove both services, the binaries their definitions start, the caller's MCP registration, completions, man pages and the runtime directory, and on request the data of both kinds, the account's chat sessions included at the user level; touch no account's peers data directory at the system level (`REQ-broker-config-051` through `REQ-broker-config-054`, `REQ-broker-config-092`, `REQ-broker-config-093`, `REQ-broker-config-125` through `REQ-broker-config-128`).
+
+### Non-Responsibilities
+
+- It does not run a Broker or a relay. `peers service run` hands the process to [broker](design-broker.md) or to [relay](design-relay.md); this module only decides the level and the kind.
+- It does not decide which running Broker a command talks to; that is the account selector of [localclient](design-localclient.md) (`REQ-broker-config-098`, `REQ-broker-config-099`).
+- It does not download, verify or replace a binary and does not decide when services restart during an update; [update](design-update.md) does, and calls this module's operations.
+- It does not define the content of the configuration files it generates: the Broker's template comes from [config](design-config.md) and the relay's two templates from [relay](design-relay.md), injected through `Options`.
+- It does not define the relay status record; [relay](design-relay.md) writes it and this module reads the fields named under Core Data Structures.
+- It does not install the binary or register the MCP adapter; the install script does, and calls `peers service install` for the Broker service (`REQ-broker-config-041`, `REQ-broker-config-083`). The script's design is described under Core Algorithms and Flows because its only service step is this module's command.
+
+## External Interface Contract
+
+### Commands
+
+| Command | Acts on | Purpose |
+|---|---|---|
+| `peers service install [--relay] [--admin-group <name>]` | Level of the caller | Install, register and start the Broker service, or with `--relay` the relay service. `--admin-group` applies only to the system-level Broker service and is a usage error with `--relay` or when not run as root |
+| `peers service start [--relay]`, `stop [--relay]`, `restart [--relay]` | Level of the caller | Control one service of the level |
+| `peers service remove [--relay]` | Level of the caller | Stop the service, unregister it and delete its definition; configuration and data stay |
+| `peers service status --relay` | Level of the caller | Show the relay service's kind, level, condition, version, counters and update hint |
+| `peers service run [--relay] [--listen <address>] [--allow-degraded]` | Level of the caller | Run the Broker or, with `--relay`, the relay in the foreground; `--listen` and `--allow-degraded` apply to the Broker only and are a usage error with `--relay` |
+| `peers uninstall [--purge] [--yes]` | Level of the caller | Remove both services of the level, the installation files, and on request the data of both kinds |
+| `peers internal post-update` (hidden) | Level of the caller | The post-update step, a cross-version contract (below) |
+
+`peers service status` without `--relay`, `audit`, `online` and `offline` talk to the Broker the account selector chooses and are specified in [broker](design-broker.md). No `peers service` subcommand defines `--system` or `--user`; given one, cobra reports an unknown flag and the command exits 2 with nothing changed (`REQ-broker-config-097`).
+
+Output of the control commands, written to standard output; `<kind>` is `Broker` or `relay` and `<level>` is `user` or `system`:
+
+| Event | Line |
+|---|---|
+| Started, stopped, restarted | `The <level>-level <kind> service has started.`, `… has stopped.`, `… has restarted.` |
+| Removed, by `service remove` and by `peers uninstall` alike | `Removed the <level>-level <kind> service (<unit name or launchd label>).` |
+| Nothing to remove, by `service remove` and by `peers uninstall` alike | `No <kind> service is installed at the <level> level; nothing was removed.` |
+| Broker service running degraded after `install`, `start` or `restart` (standard error, exit 3) | `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.` |
+
+`sudo ` is written when the level is system. The degraded sentence names neither the reason nor the fix (`REQ-broker-config-104`), and no output of `install`, `start` or `restart` states whether the Broker is offline (`REQ-broker-config-117`). `service remove` with nothing installed at the level, the system level included, exits 0 with the nothing-to-remove line, except in the case below.
+
+When `start`, `stop`, `restart` or `remove` run by an account other than root find no service of the kind at that account's user level and one at the system level, the command exits 1 with `no <kind> service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>[ --relay]` and changes nothing (`REQ-broker-config-101`). Otherwise `start`, `stop` and `restart` with nothing installed at the level exit 1 with `no <kind> service is installed at the <level> level; install it with [sudo ]peers service install[ --relay]` (`REQ-broker-config-100`, `REQ-broker-config-116`).
+
+Exit codes of these commands: 0 success; 1 failure, the reason on standard error; 2 usage error; 3 the Broker service is installed and running but the Broker runs degraded (`REQ-broker-config-064`, `REQ-broker-config-102`).
+
+### Go interface
+
+The callers are `cmd/peers` and [update](design-update.md). The signatures are a sketch; names that carry the design are kept.
+
+```go
+type Kind int  // KindBroker, KindRelay
+type Level int // LevelUser, LevelSystem
+
+func LevelOf(euid int) Level // 0 is LevelSystem
+
+type Options struct {
+    Kind  Kind
+    Level Level
+    Exe   string // the binary the definition will start, symbolic links resolved
+    // Injected by cmd/peers; the module imports neither broker nor relay.
+    Ready  func(ctx context.Context, mainPID int) (ReadyState, error) // Broker: local socket answers from mainPID, then Status; relay: status record names mainPID
+    Relay  RelayHooks                                                 // the relay module's paths, templates, certificate check and status reader
+    ...                                                               // command runner, filesystem root and clocks for tests
+}
+
+type RelayHooks struct {
+    Paths            func(euid int) RelayPaths      // relay.PathsFor
+    ConfigTemplate   func() []byte                  // relay.ConfigTemplate
+    UsersTemplate    func() []byte                  // relayusers.Template
+    CertificateNamed func(configFile string) (bool, error) // LoadConfig(...).CertificateNamed()
+    ReadStatus       func(statusFile string) (RelayStatus, error)
+}
+
+func Install(Options) (Result, error)
+func Start(Options) (Result, error)
+func Stop(Options) (Result, error)
+func Restart(Options) (Result, error)
+func Remove(Options) (Result, error)
+
+func Installed(Options) (bool, error)
+func DefinitionBinary(Options) (path string, ok bool, err error)
+func MainPID(Options) (pid int, running bool)
+
+// Update support, called by the update procedure and the post-update step.
+func SaveDefinitions(Level) (Saved, error) // bytes and mode of every installed definition of the level
+func (Saved) Restore() error               // write them back atomically, then reload on Linux
+func RewriteDefinitions(Level, exe string) error // the post-update step's work
+func DefinitionsLoaded(Level) error        // Linux: the service manager reports no pending reload for any installed unit
+
+// Uninstallation support.
+func PurgeData(Level, Options) (removed []string, err error)
+```
+
+The module promises its callers the paths, names and definition contents under Core Data Structures, the command output above and the post-update contract below. Everything else is internal.
+
+### The post-update contract
+
+The update procedure of the binary being replaced runs the new binary's hidden subcommand once, after the replacement and before any restart. Its name, arguments, effect and exit codes are a contract between consecutive releases ([ADR-post-update-contract](../../adr/adr-post-update-contract.md)):
+
+- Invocation: `<new binary> internal post-update`, with no positional argument and no required option, working directory `/`, environment inherited from `peers update`. The step acts on the level of the account that runs it: the system level as root, that account's user level otherwise. It accepts no option that selects a level.
+- Effect: rewrite in place, in this binary's format and naming this binary, the definition of every service installed at that level, Broker and relay. A slot whose definition file does not exist is left empty; no definition file is created or deleted. A systemd drop-in directory is never touched, and a plist's `EnvironmentVariables` dictionary is carried into the rewritten plist. On Linux the step then runs `systemctl daemon-reload` (with `--user` at the user level). On macOS it runs no `launchctl` command: a running service loads the rewritten plist when the caller restarts it, and a stopped service when it is next started.
+- Failure: the step restores every definition it rewrote to its bytes and mode before the call, runs `daemon-reload` again on Linux, writes one line `peers internal post-update: <reason>` to standard error and exits 1.
+- Exit codes: 0 the definitions are rewritten and, on Linux, reloaded; 1 any failure, usage errors included; 2 never produced by the step. A binary without the subcommand exits 2 through cobra's unknown-command path, and the caller reads 2 as "no post-update step" and continues (`REQ-update-010`).
+- Evolution: a later release may add only optional options, written `--name=value`. The step ignores an option name it does not recognize, together with a value attached by `=`; a positional argument, including a value written apart from its option name, is a usage error and exits 1.
+- The step starts, stops and restarts nothing and reads or writes no configuration file.
+
+## Dependencies
+
+`service` references `config` (paths, the runtime directory rule, the Broker configuration template and `broker.listen`), `accountdb` for group lookups ([ADR-account-database-source](../../adr/adr-account-database-source.md)) and `procsig` to test whether a process id is alive. It references neither `broker` nor `relay`: `cmd/peers` injects the readiness probes and the relay module's paths, templates, certificate check and status reader. An import of `relay` would close a cycle, since `relay` and `broker` use the version checker of `update` and `update` uses `service`. It is referenced by `cmd/peers` and `update`. The direction keeps the service package below every process it manages and satisfies the architecture's bottom-up dependency rule. The service managers are reached only through their command-line tools, `systemctl` and `launchctl`.
+
+## UML Diagrams
+
+The state diagram shows one service slot, one kind at one level, as the service manager sees it. Every transition is a command of this module except boot or login, where the service manager starts every enabled Linux unit and every plist launchd finds in its directories. `install` of the relay service without a certificate configured leads to `disabled`, a definition the service manager knows but does not start at boot or login; `start` enables before it starts, so it leaves `disabled` for `running`. `stop` keeps the service enabled, so a stopped service starts again at the next boot or login. An update changes no state in this diagram: a running service is restarted and stays running, a stopped or disabled one stays as it is.
+
+```mermaid
+stateDiagram-v2
+    [*] --> NotInstalled
+    NotInstalled --> Running: install
+    NotInstalled --> Disabled: install --relay without certificate
+    Disabled --> Running: start
+    Running --> Stopped: stop
+    Stopped --> Running: start, restart, boot or login
+    Running --> Running: restart, update
+    Running --> NotInstalled: remove, uninstall
+    Stopped --> NotInstalled: remove, uninstall
+    Disabled --> NotInstalled: remove, uninstall
+```
+
+## Core Data Structures
+
+### Names and Paths
+
+Every path below is fixed and read by other components: the install script reads the Broker definition to find the binary's directory, `peers uninstall` and the update procedure read both kinds' definitions, and the website's file reference lists them.
+
+| Item | User level | System level |
+|---|---|---|
+| Broker unit (Linux) | `$XDG_CONFIG_HOME/systemd/user/peers.service`, `~/.config` when `XDG_CONFIG_HOME` is empty or not absolute | `/etc/systemd/system/peers.service` |
+| Relay unit (Linux) | `$XDG_CONFIG_HOME/systemd/user/peers-relay.service` | `/etc/systemd/system/peers-relay.service` |
+| Broker plist (macOS), label `io.github.wangzw.peers` | `~/Library/LaunchAgents/io.github.wangzw.peers.plist`, domain `gui/<uid>` | `/Library/LaunchDaemons/io.github.wangzw.peers.plist`, domain `system` |
+| Relay plist (macOS), label `io.github.wangzw.peers.relay` | `~/Library/LaunchAgents/io.github.wangzw.peers.relay.plist` | `/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist` |
+| Broker configuration, data, audit log | `~/.peers/config.yaml`, `~/.peers/` | `/etc/peers/config.yaml`, `/var/lib/peers/`, `/var/log/peers/audit.log` |
+| Relay configuration file | `~/.peers/relay.yaml`, the account's, mode `0600` | `/etc/peers/relay.yaml`, root's, mode `0600` |
+| Relay users and keys file | `~/.peers/relay-users.yaml`, the account's, mode `0600` | `/etc/peers/relay-users.yaml`, root's, mode `0600` |
+| Relay data directory | `~/.peers/relay/`, mode `0700` | `/var/lib/peers/relay/`, mode `0700` |
+| Runtime files | `broker.sock`, `broker.lock`, `relay.lock`, `relay-status.json`, `update.lock` in the account's runtime directory | the same names in `/run/peers/` (macOS `/var/run/peers/`) |
+| Broker run log | Linux `journalctl --user -u peers.service`; macOS `~/Library/Logs/peers/broker.log` | Linux `journalctl -u peers.service`; macOS `/var/log/peers/broker.log` |
+| Relay run log | Linux `journalctl --user -u peers-relay.service`; macOS `~/Library/Logs/peers/relay.log` | Linux `journalctl -u peers-relay.service`; macOS `/var/log/peers/relay.log` |
+| Chat sessions | `~/.peers/chat/` | none |
+
+The runtime directory follows [config](design-config.md)'s rule. The relay's files lie in the same level's configuration and data directories as the Broker's and share no path with them (`REQ-broker-config-090`). At the system level the relay's two files belong to root with mode `0600` and no group permission, so the admin group grants nothing on them (`REQ-relay-062`).
+
+### Service Definitions
+
+Start commands carry no level parameter (`REQ-broker-config-120`):
+
+| Kind | Linux `ExecStart`, macOS `ProgramArguments` |
+|---|---|
+| Broker | `<binary> service run --allow-degraded` |
+| Relay | `<binary> service run --relay` |
+
+`<binary>` is the installed binary with symbolic links resolved; in a unit it is written in the escaped form the install script decodes (`%` and `$` doubled, and in the double-quoted form `\` and `"` escaped). The definitions contain:
+
+| Definition | Content besides the start command |
+|---|---|
+| Broker user unit | `Type=simple`, `Restart=always`, `RestartSec=5`, `UMask=0077`, `WantedBy=default.target` |
+| Broker system unit | `Wants=` and `After=network-online.target`, `Type=simple`, `Restart=always`, `RestartSec=5`, `UMask=0022`, `NoNewPrivileges=yes`, `TasksMax=8192`, `LimitNOFILE=65536`, `WantedBy=multi-user.target` |
+| Relay user unit | `Type=simple`, `Restart=always`, `RestartSec=5`, `UMask=0077`, `LimitNOFILE=65536`, `WantedBy=default.target` |
+| Relay system unit | `Wants=` and `After=network-online.target`, `Type=simple`, `Restart=always`, `RestartSec=5`, `UMask=0077`, `NoNewPrivileges=yes`, `TasksMax=4096`, `LimitNOFILE=65536`, `CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=yes`, `PrivateDevices=yes`, `RuntimeDirectory=peers`, `RuntimeDirectoryPreserve=yes`, `ReadWritePaths=/var/lib/peers/relay`, `WantedBy=multi-user.target` |
+| Broker plists | `RunAtLoad`, `KeepAlive`, `Umask` 63 (user) or 18 (system), `ProcessType` `Background` (user), `UserName` `root` (system), standard output and error to the Broker run log |
+| Relay plists | `RunAtLoad`, `KeepAlive`, `Umask` 63, `ProcessType` `Background` (user), `UserName` `root` (system), `SoftResourceLimits` and `HardResourceLimits` with `NumberOfFiles` 65536, standard output and error to the relay run log |
+
+The system relay unit keeps the process at user id 0 (`REQ-broker-config-089`) while confining it: the file system is read-only except the relay's data directory and the runtime directory, home directories are readable for certificate files a user keeps there, and the capability set allows binding a port below 1024 and reading a certificate file whatever its owner. The Broker's system unit carries no such confinement and sets no `MemoryMax`, since its memory grows with the accounts it serves and is bounded inside the process. launchd has no per-service equivalent of a cgroup limit, and its `NumberOfProcesses` counts per user id, so no plist limits processes.
+
+### State at a Glance
+
+The state of a service slot is computed on demand from the definition file and the service manager; this module stores none.
+
+| State | What it means | What the service manager is doing | Mental image |
+|---|---|---|---|
+| not installed | No definition file exists and the service manager neither loads nor enables one under the kind's name | Nothing | An empty slot |
+| disabled | A definition is registered but not enabled: the relay service installed before a certificate was configured, or a service whose install failed after registration | Keeping the definition without starting it, also at boot or login | A plugged-in machine with its switch taped off |
+| stopped | A definition is registered and enabled, no process runs | Waiting for the next boot or login, or a `start` | A machine switched off at the wall but set to come on in the morning |
+| running | The service manager reports a main process id for the service | Supervising the process and restarting it if it exits | A machine running under a watchman |
+
+Readiness is a property of `running`, checked by the injected probe: the Broker is ready when its local socket at the level answers from the main process id, and the relay when its status record names the main process id.
+
+### The Relay Status Record Fields Read Here
+
+[relay](design-relay.md) defines `relay-status.json` in the runtime directory of the relay's level. This module reads these fields and ignores the rest: `pid`, `version`, `available_version`, `started_at`, `updated_at`, `listen`, `certificate_fingerprint`, `certificate_not_after`, `users`, `keys`, `registrations`, `relayed_connections`, `throttled_connections`. A record counts as describing the running relay service only when `pid` equals the main process id the service manager reports and that process is alive (`procsig.Alive`); a record that fails this test is ignored.
+
+## Core Algorithms and Flows
+
+### Worked Example
+
+Account `alice` on a Linux host has nothing installed. She installs a user-level relay service, configures a certificate and starts it.
+
+| Step | Command or event | On disk | Service manager |
+|---|---|---|---|
+| 1 | `peers service install --relay` as `alice` | `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` generated (`0600`, owned by `alice`, no certificate named), `~/.peers/relay/` created (`0700`), `~/.config/systemd/user/peers-relay.service` written with `ExecStart=/home/alice/.local/bin/peers service run --relay` | `daemon-reload`; unit known, not enabled, not started: disabled |
+| 2 | `alice` sets `relay.tls_cert_file` and `relay.tls_key_file` in `~/.peers/relay.yaml` | `relay.yaml` names the files | Unchanged |
+| 3 | `peers service start --relay` | — | `systemctl --user enable peers-relay.service`, then `start`; main process id 4242 |
+| 4 | The relay binds `:17444` and writes its status record | `relay-status.json` with `pid` 4242 in `alice`'s runtime directory | Running |
+| 5 | The start command reads the record, finds `pid` 4242 equal to the main process id, prints `The user-level relay service has started.` | Unchanged | Running |
+| 6 | `sudo peers service install` by `alice` | `/etc/peers/config.yaml` generated, group `peers`, mode `0660`; `/etc/systemd/system/peers.service` written | System Broker running; `alice`'s relay untouched |
+
+Step 1 prints the relay summary, whose first line ends in `not started)`, and closes with `The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.` and `Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.`. At step 6 `sudo` makes the command act on the system level, so the relay slot of `alice`'s user level and the Broker slot of the system level are separate.
+
+### Installing a Service
+
+Common to both kinds, in order:
+
+1. Determine the level from the effective user id and the kind from `--relay`. Resolve the symbolic links of the running binary; refuse a binary under the temporary directory. Check no owner or write permission of the binary or its directories ([ADR-system-install-without-ownership-check](../../adr/adr-system-install-without-ownership-check.md)).
+2. Generate missing files, each created exclusively and left unchanged when it exists: the Broker writes its configuration from `config.Template` (system: root, the admin group, `0660`; user: the account, `0600`) (`REQ-broker-config-040`); the relay writes its configuration and its users and keys file from the relay module's templates (system: root, `0600`; user: the account, `0600`) and creates its data directory with `0700`.
+3. Precheck the kind's listen address, `broker.listen` or `relay.listen` (default `:17444`), by binding and releasing it. When the address is occupied, identify the occupant: only when the service manager's main process id for this slot equals the occupant's process id is it this service (a reinstall), which is stopped and waited for until the address is free, at most 20 seconds; any other occupant fails the installation with the address, `already in use`, the configuration file and the key, and registers nothing (`REQ-broker-config-103`).
+4. Write the definition and register it with the service manager (below per platform).
+5. Decide whether to start. The Broker service always starts. The relay service starts only when its configuration names both `relay.tls_cert_file` and `relay.tls_key_file`; otherwise the definition stays registered and disabled, a running relay service of the slot is stopped and disabled, and the summary closes with the two lines of the Worked Example (`REQ-broker-config-123`).
+6. Wait for readiness with the injected probe, at most 20 seconds (`readyBound`), covering the service's startup and launchd's 10-second throttle. For the Broker, a degraded run keeps the service installed and running and exits 3 (`REQ-broker-config-064`).
+7. Print the summary.
+
+A readiness timeout fails the installation; the error names the run log and folds in the `error` field of the last `startup_failed` record the service wrote after this installation began (Linux: `journalctl --since` bounds the query, then record times are compared; macOS: record times in the log file are compared). Without such a record it gives the service manager's state and last exit status (`systemctl show -p ActiveState -p SubState -p ExecMainStatus`, or `state` and `last exit code` of `launchctl print`) (`REQ-broker-config-049`). The relay writes the same `startup_failed` record with an `error` field to its run log.
+
+On Linux, step 4 writes the unit only after the precheck passes, then runs `daemon-reload`, `enable` and `restart` (with `--user` at the user level); `restart` starts a stopped service and swaps in the new binary on a reinstall. A relay installed without a certificate gets `daemon-reload` only.
+
+On macOS, the user level uses only the `gui/<uid>` domain, and when that domain does not exist the installation fails before writing the plist, saying that a user service is installed in a graphical login session and a host without one uses `sudo`. The plist is written before the precheck, because a reinstall uses the same file to unload and reload. Whether the label is loaded is read with `launchctl print <domain>/<label>` before any change. After the precheck, `launchctl bootout <domain>/<label>` runs once; exit status 3 (not loaded) is ignored and any other error fails. The installation then polls `launchctl print` every 100 milliseconds until it reports the service gone, which only exit status 113 or the output `Could not find service` mean; when the address belonged to this service it keeps polling the address until it can be bound, the unload wait and the address wait sharing one 20-second limit. It then runs `launchctl enable <domain>/<label>` and `launchctl bootstrap <domain> <plist>`, retrying a bootstrap that exits 5 (it raced the teardown) every 200 milliseconds within its own 10-second limit (`bootstrapRetryBound`). The worst case is 50 seconds: unload and address wait, bootstrap retry, readiness. A relay installed without a certificate gets the plist written and `launchctl disable <domain>/<label>`, with no bootstrap, so launchd does not start it at the next login or boot either.
+
+A failure after the definition was written or enabled leaves nothing that starts at boot or login: Linux runs `systemctl disable --now`; on macOS a plist created by this run is deleted, and one that existed before is kept with `bootout` and `launchctl disable`. The error says whether a service that was running was stopped and gives the command that restores it (`launchctl enable` then `bootstrap`, or `service install` again). Configuration files and the Linux unit file are kept. A precheck failure on macOS deletes only a plist created by this run; on Linux it happens before the unit is written. When the occupant of the address is not this service, the installed service keeps running in its original state.
+
+Before writing a Broker definition, the installation checks the local socket of the level: when a Broker answers and its process id differs from the service manager's main process id, or the service manager runs nothing, it is a foreign Broker and the installation refuses and says to stop it first.
+
+The Broker summary (`REQ-broker-config-050`):
+
+```
+peers <version> Broker service installed (<level> level, starts at <login|boot>)
+  binary:      <path>
+  config:      <path> (generated|kept)
+  admin group: <name> (created | existing | existing, members: <names> | existing, no members listed)
+  run log:     <journalctl command | log file>
+  audit log:   <path>
+  start:       [sudo ]peers service start
+  stop:        [sudo ]peers service stop
+  restart:     [sudo ]peers service restart
+  uninstall:   [sudo ]peers uninstall
+```
+
+The relay summary:
+
+```
+peers <version> relay service installed (<level> level, starts at <login|boot> | not started)
+  binary:      <path>
+  config:      <relay.yaml path> (generated|kept)
+  users:       <relay-users.yaml path> (generated|kept)
+  run log:     <journalctl command | log file>
+  start:       [sudo ]peers service start --relay
+  stop:        [sudo ]peers service stop --relay
+  restart:     [sudo ]peers service restart --relay
+  remove:      [sudo ]peers service remove --relay
+  uninstall:   [sudo ]peers uninstall
+```
+
+`sudo ` appears at the system level; `admin group:` only for the system-level Broker service. When a system installation keeps an existing Broker configuration file, the command that hands it to the admin group, `chgrp <group> <path> && chmod 0660 <path>`, follows the summary on its own line.
+
+### The Admin Group
+
+Installing the system-level Broker service provides the admin group ([ADR-admin-group](../../adr/adr-admin-group.md), `REQ-broker-config-043`). The name is `peers` unless `--admin-group` names another. A missing group is created (Linux `groupadd --system`, macOS `dseditgroup`), and on macOS only a record-not-found answer from the directory service counts as missing; any other lookup failure fails the installation. An existing group is reused without changing its members, with two refusals, both before any file is written. A group with gid 0 is always refused. A group is also refused when all of these hold: it existed before this run; `/var/lib/peers/admin-group` does not record its name; a new configuration file is about to be generated; `--admin-group` did not name it; and it lists members. The error lists the members and offers `--admin-group <name>` to accept them or another name. Members are the account database's supplementary members, the accounts whose primary group it is and, on macOS, nested groups; a failure to read them refuses. When `--admin-group` names the group or an existing configuration file is kept, the check and the member read are skipped. A created group's name is written to `/var/lib/peers/admin-group`.
+
+### The Install Script
+
+The release archive's `install.sh` puts the binary in place, runs `peers service install` with it for the Broker service, and registers the MCP adapter for the account that runs it (`REQ-broker-config-041`). Writing, starting and reinstalling the service definition stay `service install`'s job, which is idempotent, so the script makes no decision about the service itself. The remote install script downloads the release archive, verifies its SHA-256 and runs the archive's `install.sh`, which performs every check (`REQ-broker-config-042`).
+
+Level. The script has its own `--system` and `--user` options. Without either it chooses: the system level when run as root; when it can ask on a terminal, `Upgrade the system installation? [Y/n]` if a system Broker definition exists on the host, otherwise `Install for every account on this host? [y/N]`; the user level when it cannot ask. Both options together are a usage error, and `--user` as root is refused with a hint to drop it. At the system level a run that is not root re-executes itself as `sudo sh <script> --via-sudo --system <arguments>`; without `sudo` on the host it exits non-zero, saying `sudo` is needed and suggesting `--user`. `--via-sudo` is internal: a run as root that carries it exits 4 wherever it would exit 1, because `sudo` itself exits 1 when it fails or cannot run the command ([REF-sudo](../../references.md)). The outer run maps 4 to `install.sh: the system installation did not complete.` and `Fix the error above and run the script again.`, 1 to `install.sh: the system installation did not complete: sudo did not run the installer.` and `Fix the problem sudo reported above, or pass --user for a user install.`, passes 0 and 3 through, and reports any other status N as `install.sh: the system installation did not complete: the installer exited with status N.`. Answering n to the upgrade question changes nothing, exits 0 and says the system installation was not changed (`REQ-broker-config-044` through `REQ-broker-config-048`).
+
+The script expresses the level to `peers` only through its identity: the system-level run, already root, calls `"$prefix/peers" service install [--admin-group <name>]`, and the user-level run calls it as the account. It forwards only an administrator-given `--admin-group`, and at the system level asks whether to add the account that ran `sudo` to the admin group, defaulting to no (`--join-admin-group` adds it, `--no-admin-group` skips the question; without a terminal it does not add it and prints the command). When `service install` exits 3, the script still registers the MCP adapter and prints its own summary, then exits 3.
+
+Binary directory. With `--prefix` the binary goes there. Without it, when a Broker definition of the level exists at the path `service install` writes, it goes into the directory of the binary that definition starts, so a reinstall keeps an earlier `--prefix` and the service and the MCP registration name one binary; otherwise into `/usr/local/bin` (system) or `~/.local/bin` (user). The script reads the definition without running the binary being installed: on macOS the first element of `ProgramArguments` through `plutil`, on Linux the first field of `ExecStart`, decoded from the escaped forms `service install` writes. When the definition cannot be read, names no absolute path, names a directory that does not exist or, at the user level, a directory the account cannot write or a binary another account owns, the script warns with `install.sh: warning:` naming the definition file and uses the default (`REQ-broker-config-070`). A system installation writes the binary owned by root, group 0, mode `0755`, creating a missing directory and its parents as root with `0755`, and checks no owner or permission of the directory or those above it ([ADR-system-install-without-ownership-check](../../adr/adr-system-install-without-ownership-check.md)). When a binary already exists at the target, the script compares versions and prints `Upgraded from <old>.`, `Downgraded from <old>.`, `Reinstalled peers <version>.` or `Replaced peers <old>.` when the order cannot be told. With `--no-service` it prints the binary path and version and runs no `service install`.
+
+MCP registration. When the account has no registration named `peer`, the script runs `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code`; an existing registration is left unchanged, with or without `--agent-type`, so a rerun never registers twice (`REQ-broker-config-083`). At the system level the account is the one that ran `sudo`.
+
+Completions and man pages. The script writes the fish completion only when fish is installed and never creates fish's configuration directory otherwise. A system installation walks each level from `${DESTDIR:-}/usr/local` to the target directory, creating missing levels with mode `0755` once the level above is walked, and reads each level's owner only to decide who writes: the account `SUDO_USER` names when it owns the directory, root otherwise. Neither owner nor permission bits make it skip a file. A level that is a symbolic link or not a directory, or whose owner cannot be read, makes it skip that kind of file with one warning that gives the command to install it by hand. In a directory owned by the `SUDO_USER` account, that account creates the missing levels and writes the files through `sudo -u`, so root creates, writes or renames nothing there. A symbolic link at a file's place is replaced, not followed; a target that is a directory is not written; every write goes through a temporary file and `rename` with mode `0644`. A file that cannot be written gives one warning per shell or one for all man pages, and the script's exit status is unchanged.
+
+### Starting, Stopping and Restarting
+
+| Command | Linux | macOS |
+|---|---|---|
+| `start` | `systemctl [--user] enable <unit>`, then `start <unit>` | when loaded, `launchctl kickstart <domain>/<label>`; otherwise `launchctl enable`, then `bootstrap <domain> <plist>` |
+| `stop` | `systemctl [--user] stop <unit>` | `launchctl bootout <domain>/<label>`, then wait until launchd reports it unloaded |
+| `restart` | `systemctl [--user] restart <unit>` | `bootout`, wait until unloaded (exit 3 ignored when not loaded), `enable`, `bootstrap` |
+
+`start` enables because a relay installed without a certificate, and a service whose install failed, are disabled. `stop` does not disable. A macOS `restart` rereads the plist, so a rewritten definition takes effect, and a `restart` never uses `kickstart -k`, which restarts with the definition already loaded. After `start` and `restart` the command waits for readiness as installation does and, for the Broker, reports a degraded run with exit 3 (`REQ-broker-config-102`). A relay that does not become ready within 20 seconds fails the command with the reason from its run log.
+
+### Removing a Service
+
+`service remove` stops and unregisters the service and deletes the definition only after that succeeds; a failed stop keeps the file and returns the error. Linux runs `systemctl [--user] disable --now <unit>`, deletes the unit and runs `daemon-reload`, restoring the unit file when `daemon-reload` fails so that a later removal can complete. macOS runs `bootout`, with the same error handling as installation, and deletes the plist. A slot counts as installed when its definition file exists or the service manager still enables or loads it, so a deleted file with a loaded service is still removed. Configuration, users and keys, data and logs stay.
+
+### Showing the Relay Service
+
+`peers service status --relay` reads the service manager and the status record of the caller's level and prints:
+
+```
+Relay service, <level> level
+  state:        running (pid <pid>)
+  version:      peers <version>
+  listen:       <listen address>
+  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
+  started:      <RFC 3339 UTC>
+  users:        <n> (<k> API keys)
+  registrations: <n>
+  relayed connections: <n> (<m> held to a bandwidth limit)
+
+Update: <available> available (running <version>); run [sudo ]peers update
+```
+
+`state` is `running (pid N)` when the record describes the running service; `starting` when the service manager runs it and no record does yet; `not running; start it with [sudo ]peers service start --relay` when the slot is stopped or disabled, followed by nothing else. When the record's `updated_at` is more than 30 seconds old, `  note:         the relay has not updated its status since <time>` follows `state`. The update line appears when `available_version` is not empty. The output has no Agents table and no Relays table and names no relay user or key (`REQ-broker-config-114`). With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. Exit codes: 0 running or starting, 1 otherwise.
+
+### Rewriting Definitions After an Update
+
+`RewriteDefinitions` is the post-update step's work. For each kind whose definition file exists at the level, it reads the file, renders this binary's definition of that kind and level naming this binary, carries over a plist's `EnvironmentVariables`, and writes it through a temporary file and `rename`, keeping the file's mode. It writes nothing for a kind with no file. On Linux it then runs `daemon-reload`. Any failure restores every file already rewritten from the bytes and mode read before, reloads again on Linux, and returns the first failure with any restore failure appended. On macOS the stopped service's plist is rewritten but not loaded: loading a plist with `RunAtLoad` starts the service, and a stopped service stays stopped through an update ([ADR-launchd-definition-loaded-on-restart](../../adr/adr-launchd-definition-loaded-on-restart.md)); it loads the new plist at its next `start`.
+
+`DefinitionsLoaded` asks systemd, for each installed unit of the level, `systemctl [--user] show <unit> -p NeedDaemonReload -p FragmentPath`, and fails unless every unit reports `NeedDaemonReload=no` and the expected unit path. On macOS it returns success; the caller's restart is the load.
+
+### Uninstallation
+
+`peers uninstall [--purge] [--yes]` acts on the caller's level and prints `Removing the <level>-level installation.` first. Every step after the first prints its result, and a failed step stops the command with the step, path and reason, exit 1, without undoing earlier steps; running it again continues (`REQ-broker-config-049`).
+
+1. Determine the target. Root acts on the system level. An account other than root acts on its user level when a definition of either kind exists there, or when its MCP registration names the binary at the default user prefix `~/.local/bin/peers` and that is the running executable. Otherwise, when the system level has an installation, the account first removes its own peers data directory if `--purge` is given (step 2's confirmation applies), then reruns the command through `sudo`: directly with `--yes`, after asking on a terminal, and without a terminal and without `--yes` it exits 1 with the rerunnable `sudo peers uninstall[ --purge] --yes` (`REQ-broker-config-052`, `REQ-broker-config-127`). With neither, it removes the account's peers data directory when `--purge` is given and it exists, and otherwise reports that nothing is installed and exits 0.
+2. Decide on data. `--purge` removes data. `--yes` without `--purge` keeps it. Otherwise the command asks once. Root is asked `Also remove configuration, identity, audit and service logs? [y/N]`; any other account is asked `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]` (`REQ-broker-config-053`, `REQ-broker-config-126`). An account other than root that gives `--purge` without `--yes` is asked `Remove <data directory>, including the chat sessions and their message records? [y/N]`, and a refusal removes nothing. Without a terminal and without `--yes` the command exits 1 and removes nothing, `--purge` included. A `$HOME` that is not absolute fails the command before anything is removed.
+3. Read the binary each existing definition starts: the first field of `ExecStart` after the prefix characters systemd allows (`-@+!:`), or the first element of `ProgramArguments`.
+4. Remove the relay service, then the Broker service, each printing the removal line or the nothing-to-remove line of `service remove` (`REQ-broker-config-092`, `REQ-broker-config-107`).
+5. Remove the MCP registration of the account running the command at the user level, or of `SUDO_USER` at the system level (skipped with a manual command when it is empty or root): only when `claude mcp get peer` reports a command whose binary is one read in step 3, `claude mcp remove -s user peer` runs; a registration with or without `--agent-type` matches. When `claude` is not found the command prints the manual command.
+6. Remove the completion files the install script writes and, at the system level, the man pages `peers.1` and `peers-*.1`; a completion file is removed only when it carries the marker cobra generates for this program, and a directory in a file's place is kept with the reason.
+7. Remove the runtime directory of the level.
+8. When data is removed, remove the paths of the table below. At the system level the admin group is deleted only when `/var/lib/peers/admin-group` records it, the recorded name is the Broker configuration file's current group, its gid is not 0 and it is no account's primary group; otherwise it is kept with the reason and the command that deletes it by hand. The record is read before the data directory is removed.
+9. At the system level, warn with the account names when another account's Broker answers on `/tmp/peers-*/broker.sock`, and continue.
+10. Remove each distinct binary read in step 3 that is an absolute path named `peers` and the same file (device and inode) as the running executable; keep any other with the reason and `rm <path>`. Without a definition, the running executable counts only when step 1 found it at the default prefix.
+
+| Data | Linux user | Linux system | macOS user | macOS system |
+|---|---|---|---|---|
+| Configuration, relay configuration, users and keys | in `~/.peers/` | `/etc/peers/` | in `~/.peers/` | `/etc/peers/` |
+| Data, audit log, relay data, chat sessions | `~/.peers/` | `/var/lib/peers/`, `/var/log/peers/audit.log` | `~/.peers/` | `/var/lib/peers/`, `/var/log/peers/audit.log` |
+| Run logs | journal | journal | `~/Library/Logs/peers/` | `/var/log/peers/` |
+| Drop-in directories | `peers.service.d/`, `peers-relay.service.d/` beside the units | the same | none | none |
+| Admin group | none | by the rule above | none | by the rule above |
+
+A drop-in directory is removed only with data, because it may hold settings such as a proxy that the user wrote. At the user level the whole data directory goes, so the account's chat sessions and their records go with it (`REQ-broker-config-125`). A system-level uninstallation removes no path under any account's home directory, so no account's peers data directory or chat session changes (`REQ-broker-config-128`); the MCP registration of `SUDO_USER` in step 5 is the one change it makes on an account's behalf.
+
+## Error and Failure Semantics
+
+| Situation | Command result |
+|---|---|
+| `--system` or `--user` given to any command | Unknown flag, exit 2, nothing changed |
+| `--admin-group` with `--relay`, or run by an account other than root | Usage error, exit 2 |
+| The listen address of the kind is held by a process other than this slot's service | Exit 1 naming the address, `already in use`, the configuration file and the key; nothing registered |
+| The service does not become ready within 20 seconds | Exit 1 with the run log location and the last `startup_failed` reason or the service manager's state; the slot left disabled |
+| The Broker becomes ready but runs degraded | Exit 3 with the degraded sentence; the service stays installed and running |
+| A service manager command fails | Exit 1 naming the command and its error output |
+| No such service at the user level, one at the system level | Exit 1 with the `sudo` hint |
+| The post-update step fails | Exit 1 with one line on standard error; every rewritten definition restored |
+| An uninstallation step fails | Exit 1 naming the step, path and reason; completed steps stay done |
+
+Every command is idempotent in its result: installing again rewrites the definition and restarts a running service, removing a removed service reports nothing to remove, and uninstalling again continues where a failed run stopped.
+
+## Concurrency and Transaction Boundaries
+
+The module keeps no state between commands; concurrent commands on the same slot are serialized by the service manager only. `peers service` commands do not take the update lock of [update](design-update.md). The post-update step and `SaveDefinitions` treat the set of definitions of one level as one unit: either every rewritten file is in the new format or each is restored to its saved bytes. Writing a definition goes through a temporary file in the same directory and `rename`, so a reader sees the old or the new file, never a partial one.
+
+## Implementation Status
+
+| Capability | Status | Code |
+|---|---|---|
+| Package `internal/service`, independent of `broker` | Not implemented | — |
+| Level from the effective user id, no level parameter on any command or definition | Not implemented | — |
+| Broker service install, readiness, degraded exit, summary | Implemented | `internal/broker/service/install.go` `Install`, `waitReady`, `precheckListen` |
+| Admin group at system-level installation | Implemented | `internal/broker/service/admin_group.go` `ensureAdminGroup`, `checkReusedAdminGroup` |
+| Broker service start, stop, restart | Implemented | `internal/broker/service/control.go` `Start`, `Stop`, `Restart` |
+| `start` enabling a disabled service on Linux | Not implemented | — |
+| Broker service removal | Implemented | `internal/broker/service/uninstall.go` `Uninstall` |
+| Installed query, definition binary, main process id | Implemented | `internal/broker/service/installed.go` `Installed`, `internal/broker/service/remove.go` `ServiceBinary`, `internal/broker/service/mainpid.go` `MainPID` |
+| Relay service kind: definitions, install, install without certificate, control, removal | Not implemented | — |
+| `peers service status --relay` | Not implemented | — |
+| Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Not implemented | — |
+| Post-update step without arguments, rewriting every installed definition of the level | Not implemented | — |
+| Saving and restoring the definitions of a level, loaded check | Not implemented | — |
+| Install script: level choice, `sudo` re-execution, binary directory, completions and man pages | Implemented | `scripts/install.sh` `service_binary_directory`, `ensure_install_dir`, `install_completion` |
+| Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Not implemented | — |
+| `peers uninstall` of the Broker service level | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallCmd`, `uninstallLevel`, `internal/broker/service/remove.go` `PurgeData` |
+| `peers uninstall` of the relay service, chat session confirmation, data-only purge | Not implemented | — |

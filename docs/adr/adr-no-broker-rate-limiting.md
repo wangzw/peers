@@ -12,7 +12,7 @@ The receiving-side rules observed on Claude Code v2.1.327 are as follows, and Cl
 - Queueing: at most 50 unprocessed cross-session messages.
 - Loop detection: Claude Code's own messages record the path they have traveled in the signature wrapper, and loop detection relies on that record.
 
-These rules identify the sender by the writing process, and every message the Broker delivers enters the session through the same writing process, so the receiving side cannot tell which paired peer they come from. A paired peer can also run out of control or be malicious: one peer can fill the token bucket the receiving side prepares for this writing process, so messages from other sources are dropped after their send returned success. Only the Broker knows which peer each delivery came from, so limiting by source can only be done by the Broker.
+These rules identify the sender by the writing process, and every message peers delivers into a session is written by that session's own MCP adapter ([ADR-inbox-write-by-mcp-adapter](adr-inbox-write-by-mcp-adapter.md)), so the receiving side cannot tell which agent or paired peer a message comes from. A paired peer can also run out of control or be malicious: one peer can fill the token bucket the receiving side prepares for this writing process, so messages from other sources are dropped after their send returned success. Only the Broker knows which peer each delivery came from, so limiting by source can only be done by the Broker.
 
 ## Options Considered
 
@@ -30,7 +30,7 @@ The Broker imposes no send-rate limit and carries no hop count or call chain. Th
 
 ## Decision
 
-The Broker does not rate-limit sends or detect message loops; Claude Code's receiving-side inbound controls carry both. For deliveries from a peer, the Broker limits by (peer, session), so one peer cannot exhaust the quota the receiving side shares, as recorded in [ADR-peer-resource-limits](adr-peer-resource-limits.md).
+The Broker does not rate-limit sends or detect message loops; Claude Code's receiving-side inbound controls carry both. For deliveries from a peer, the Broker limits by (peer, target agent), so one peer cannot exhaust the quota the receiving side shares, as recorded in [ADR-peer-resource-limits](adr-peer-resource-limits.md).
 
 ## Consequences
 
@@ -38,7 +38,7 @@ Messages on a link carry no hop count or call chain. Send limits match Claude Co
 
 **Costs accepted:**
 
-- Messages this system writes carry no reply address, so the receiving side identifies the sender by the writing process: every message written through the same user Broker, or through the same account helper process of a system Broker, belongs to one sender regardless of which agent it came from, and shares one token bucket. The Broker's inbound limit lets each peer take at most a part of it, but several peers colluding can still exhaust the bucket.
+- Messages this system writes carry no reply address, so the receiving side identifies the sender by the writing process: every message written into one session by its MCP adapter belongs to one sender regardless of which agent it came from, and shares one token bucket. The Broker's inbound limit lets each peer take at most a part of it, but several peers colluding, or local agents sending at a high rate, can still exhaust the bucket.
 - When one agent sends two identical messages to the same session within 30 seconds, the receiving side drops the later one even though the send call already returned success. Different signatures make different content, so different agents do not cause each other's messages to be dropped this way.
 - Messages from this system carry no record of the path they traveled, so Claude Code's built-in loop detection does not act on them; the system has no loop defense of its own, and only the receiving side's rate limiting constrains loops.
 - These receiving-side rules and numbers are not a public commitment, and the system's behavior changes when Claude Code adjusts them.

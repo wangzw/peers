@@ -20,7 +20,7 @@ Use this Go library to construct the frame, the signature wrapper, address encod
 
 ## Decision
 
-Use claude-code-socket-transport to construct and write inbox frames, vendor the source at a fixed commit into this repository, and keep calls to it in one package. The session registry is not read through the library: the system depends on only a few of its fields, must keep the previous result when it reads a half-written record, and therefore reads it itself.
+Use claude-code-socket-transport to construct and write inbox frames, vendor the source at a fixed commit into this repository, and keep calls to it in one package, used only by the MCP adapter that writes into its own session. The session registry is not read through the library: the system depends on only a few of its fields, must keep the previous result when it reads a half-written record, and therefore reads it itself.
 
 ## Consequences
 
@@ -29,7 +29,7 @@ The system does not maintain knowledge of Claude Code's internal formats itself.
 **Costs accepted:**
 
 - The library is a personally maintained project, and its protocol implementation is based on Claude Code v2.1.233, behind the version in use; when upstream stops updating it, the vendored source must be maintained here.
-- The library's default behavior differs from this system's requirements and must be set explicitly item by item when called: by default it reads and presents the target session's token, the opposite of [ADR-inbox-delivery-without-auth-token](adr-inbox-delivery-without-auth-token.md).
+- The library's default behavior differs from this system's requirements and must be set explicitly item by item when called: given no token, it falls back to reading and presenting the token the target session publishes for other local sessions, so every write must set either the child token from the MCP adapter's own environment or the option that sends no auth line ([ADR-inbox-write-by-mcp-adapter](adr-inbox-write-by-mcp-adapter.md)).
 - The library has more functionality than needed, including receiving delivery status, reading the session registry and enumerating all sessions, and the unused parts enter the repository along with the source.
 - The library's rule for cleaning the name in a signature differs from current Claude Code: it truncates at 200 bytes, while the Claude Code receiver truncates at 64 code points and does not recognize the whole signature wrapper when cleaning changes the name. Signature generation and validation are therefore the system's own responsibility, not the library's cleaning logic; the system must ensure the signature is unchanged after the receiver's cleaning and still points back uniquely to the sender.
 

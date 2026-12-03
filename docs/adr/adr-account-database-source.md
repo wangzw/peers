@@ -2,9 +2,9 @@
 
 ## Context
 
-A system Broker needs account and group information: resolving `broker.local_socket_group`, spawning a helper process that switches to an account, and spawning a process running with that account's effective identity for permission checks. This information all comes from the account database. The account database on Linux is determined by the NSS configuration, and `/etc/passwd` and `/etc/group` are only one source of it; sources such as LDAP, SSSD and extrausers can answer queries just as well.
+A system Broker needs account and group information: resolving `broker.local_socket_group`, naming the account behind each local connection and counting per-account limits by it, and spawning a process running with the caller account's effective identity for permission checks. This information all comes from the account database. The account database on Linux is determined by the NSS configuration, and `/etc/passwd` and `/etc/group` are only one source of it; sources such as LDAP, SSSD and extrausers can answer queries just as well.
 
-Release builds always use `CGO_ENABLED=0`, so the binary is static and deployment does not depend on the host's C library version. Under this build, `os/user` reads local files only and does not go through NSS. Accounts provided through NSS therefore cannot be resolved: the system Broker cannot spawn helper processes for these accounts, permission checks always deny, and a group named in the configuration that comes from such a source is also judged not to exist.
+Release builds always use `CGO_ENABLED=0`, so the binary is static and deployment does not depend on the host's C library version. Under this build, `os/user` reads local files only and does not go through NSS. Accounts provided through NSS therefore cannot be resolved: permission checks for these accounts always deny, and a group named in the configuration that comes from such a source is also judged not to exist.
 
 ## Options Considered
 
@@ -42,7 +42,7 @@ Exit code 2 means the entry does not exist in the account database and maps to `
 
 ## Consequences
 
-- Each query adds one process spawn. Permission checks and helper process derivation happen far less often than message delivery, so this cost does not change the latency design of the call path.
+- Each query adds one process spawn. Permission checks and the account lookup of a new local connection happen far less often than message delivery, and account names are cached, so this cost does not change the latency design of the call path.
 - The account source follows the system's NSS configuration. When `nsswitch.conf` is misconfigured, the Broker sees exactly the data that configuration points to; after an administrator changes group membership, the next call takes effect.
 - The build still uses `CGO_ENABLED=0`, so release binaries stay static and introduce no C library version constraint.
 - Falling back to `os/user` sees only local files. When getent is missing or fails, accounts from NSS sources are still invisible, and the Warn in the log is the only clue; permission checks then deny rather than allow. When supplementary groups fall back to the local source, the uid is checked, so an account with the same name but a different uid is not mixed in; when the check fails or the account is also absent locally, the original query failure is reported as a temporary error, and permission checks fail as `internal` rather than reporting the account as absent.

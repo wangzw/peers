@@ -25,7 +25,7 @@ Reorder the commands with a third-party framework, keeping old spellings such as
 
 ### Introduce cobra, reorder the commands as noun + verb, and keep no old command
 
-cobra generates the command tree, help groups, usage and shell completion, as well as man pages ([REF-cobra](../references.md)). The nouns match the MCP tools and the glossary: a peer is `broker`, a pairing key is `key`, all operations on the local Broker fall under `service`, and configuration falls under `config`; actions on the whole installation stay at the top level as `update`, `uninstall` and `completion`.
+cobra generates the command tree, help groups, usage and shell completion, as well as man pages ([REF-cobra](../references.md)). The nouns match the MCP tools and the glossary: a peer is `broker`, a pairing key is `key`, all operations on the local peers services fall under `service`, and configuration falls under `config`; actions on the whole installation stay at the top level as `update`, `uninstall` and `completion`.
 
 **Adopted**; see Decision.
 
@@ -43,7 +43,7 @@ The command line is defined by one command tree, so help, usage, completion and 
 
 - Breaking change: old command spellings stop working at once, with no alias and no migration hint.
 - cobra becomes an external dependency, and release artifacts must carry its license; some command-line behavior depends on cobra's default conventions, such as how usage errors are handled and the format of completion output.
-- Help is grouped by pairing, local Broker and installation, and a new command must belong to one of these groups; hidden commands do not appear in help. The shape of the command tree becomes part of the external contract.
+- Help is grouped by noun family, and a new command must belong to a help group; hidden commands do not appear in help. The shape of the command tree becomes part of the external contract.
 - Man pages become generated artifacts; a generation check rejects a merge when they disagree with the code.
 
 ## Invalidation Conditions

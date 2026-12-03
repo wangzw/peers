@@ -1,46 +1,51 @@
-# Count a successful inbox socket write as sent
+# Count a message as sent once the target's adapter accepts it
 
 ## Context
 
-After a message is written to the target session's [inbox socket](../glossary.md), Claude Code may hand it to the model at once, queue it because the session is busy, hold it for user approval or drop it under the inbound policy ([REF-claude-code-cross-session-messaging](../references.md)). When the sender includes a local socket in the message as a reply address, the session reports these states back to it, and a refusal or expiry may occur several minutes after the write ([REF-claude-code-socket-transport](../references.md)). Sending is a synchronous call, so the point at which it returns and what it returns must be settled.
+Sending is a synchronous call that returns success, not sent, or Delivery unknown ([ADR-synchronous-delivery](adr-synchronous-delivery.md)), so the point at which it returns success must be settled. The message is handed to the [adapter](../glossary.md) holding the target agent, which reports whether it accepted it ([ADR-agents-as-adapter-registrations](adr-agents-as-adapter-registrations.md)). What happens after the adapter takes the message differs by kind of agent:
+
+- For a Claude Code session, the adapter writes the message into the session's [inbox socket](../glossary.md). Claude Code may then hand it to the model at once, queue it because the session is busy, hold it for user approval or drop it under the inbound policy ([REF-claude-code-cross-session-messaging](../references.md)). When the writer includes a local socket as a reply address, the session reports these states back to it, and a refusal or expiry may come minutes after the write ([REF-claude-code-socket-transport](../references.md)).
+- For a person, the command-line client shows the message; whether the person reads it is unknowable.
+- For an IM conversation, the IM service posts it; whether anyone reads it is the service's business.
 
 ## Options Considered
 
-### Wait for the terminal state before returning
+### Wait for a final state before returning
 
-The send call waits until the session reports the message delivered, refused or expired.
+The send waits until the target reports the message delivered to the model, refused or expired.
 
-**Rejected**: When a message is held for user approval, the call blocks until the user acts or the message expires, which can take minutes.
+**Rejected**: a message held for approval blocks the call until the user acts or the hold expires, which can take minutes; a person or an IM conversation has no such state at all.
 
 ### Wait briefly and return the first state
 
-After the write, wait a few seconds and return the first state received to the sender; on timeout return an unknown state, and report no later change.
+After the hand-off, wait a few seconds and return the first state the target reports; on timeout return an unknown state, and report no later change.
 
-**Rejected**: The target session may be working on a previous turn, so a state obtained shortly after the write does not show how the message was finally handled. The receiving Broker would also have to bind a local socket for each message to receive the state. Whether the other side handled the message is upper-layer semantics, expressed by the other agent's reply.
+**Rejected**: the target session may still be busy with an earlier turn, so an early state does not show how the message was finally handled, and the receiving side would bind a local socket per message to receive the states. Whether the other side handled the message is shown by the other agent's reply.
 
-### Bind a proxy inbox for a remote agent
+### Bind a proxy inbox for each remote agent
 
-The receiving Broker binds a local socket for each remote agent, serving as the message's reply address, both receiving the reported states and letting the target session reply directly with Claude Code's built-in send tool.
+The receiving Broker binds a local socket per remote agent as the reply address, receiving the states and letting the session reply with Claude Code's built-in send tool.
 
-**Rejected**: The Broker would bind and maintain a local socket for each remote agent, while a reply can be made with this system's send tool.
+**Rejected**: the Broker would bind and keep a local socket for every remote agent, while a reply can be sent with peers' send tool.
 
-### Return success on a successful write
+### Return success when the target's adapter reports acceptance
 
-When the message is written to the target session's inbox socket, the send call returns success, carries no reply address and receives no reported state. A reply is another message the target agent sends on its own.
+The send succeeds when the adapter holding the target agent reports that it accepted the message; for a Claude Code session the adapter accepts once the frame is written into the inbox socket and the session closes the connection. No reply address is carried and no reported state is received; a reply is a separate message the target sends.
 
-**Adopted**; see Decision.
+**Adopted** — see Decision.
 
 ## Decision
 
-A message written to the target session's inbox socket counts as sent. The system ignores the delivery state the session reports and binds no local socket for a remote agent.
+Adopt the adapter's acceptance as the point of success: a message counts as sent when the target agent's adapter reports that it accepted it, which for a Claude Code session means the frame was written into the session's inbox socket. peers ignores any delivery state a session could report and binds no local socket for a remote agent.
 
 ## Consequences
 
-A successful send means the same as with Claude Code's built-in cross-session send: the message reached the session, which does not mean the model read it. After the write, the receiving Broker keeps no state about the message beyond the deduplication record.
+For a Claude Code session, success means what it means for Claude Code's built-in cross-session send: the message reached the session, not that the model read it. After the hand-off, the receiving Broker keeps no state about the message beyond its deduplication record.
 
 **Costs accepted:**
 
-- The sender cannot tell whether the message was handed to the model, held for user approval or dropped under the inbound policy. When the target session is set to refuse, the message disappears silently.
-- After reading a frame, the receiving side also applies per-sender rate limiting and deduplication, and a dropped message is not reported to the sender: a message over the rate limit and the second of two identical messages one agent sends to the same session within 30 seconds both disappear silently after the send has already returned success ([ADR-no-broker-rate-limiting](adr-no-broker-rate-limiting.md)).
-- The sender learns that the message was handled only from the other side's reply, and the other side may not reply.
-- A message the target session receives carries no reply address, so the model must use this system's send tool and address the reply to the agent address in the signature; whether the model does so depends on how the tool description works, and its default is to reply with Claude Code's built-in send tool, which cannot reach such an address.
+- The sender cannot tell whether a message was handed to the model, held for approval or dropped under the inbound policy; with the target session set to refuse, the message disappears silently.
+- After reading a frame, the receiving session also applies per-sender rate limiting and deduplication, and drops are not reported: a message over the rate limit, and the second of two identical messages one agent sends to the same session within 30 seconds, disappear after the send already returned success ([ADR-no-broker-rate-limiting](adr-no-broker-rate-limiting.md)).
+- The sender learns that a message was handled only from a reply, and the other side may not reply.
+- A message a session receives carries no reply address, so the model must reply with peers' send tool to the agent address in the signature; that depends on the tool instructions working, because the model's default is Claude Code's built-in send tool, which cannot reach such an address.
+- Success means something different for each kind of agent, and the sender cannot tell which kind it reached.

@@ -1,54 +1,72 @@
 # link
 
-`link` maintains the [link](../../glossary.md) between this Broker and each peer: who dials, how authentication works, who re-establishes it after a disconnect, and how frames are sent and received. It does not parse whether a frame carries a roster, a directory record or a message; it only provides an identity-authenticated bidirectional frame channel and tells the upper layer when a link is established or goes down. A peer pair has only one link, established by the dialer and re-established after a disconnect, while the acceptor only waits for the other side to connect in ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)). It can be thought of as "one pipe per peer, always reconnected from the same end".
+`link` maintains the [link](../../glossary.md) between this Broker and each peer: who dials, how the other side's identity is checked, who re-establishes the link after a disconnect, and how frames are sent and received. It does not parse whether a frame carries a roster, a directory record or a message; it only provides an identity-authenticated bidirectional frame channel and tells the upper layer when a link is established or goes down. A peer pair has only one link, established by the dialer and re-established after a disconnect, while the acceptor only waits for the other side to connect in ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)). The connection under a link is made directly to one of the acceptor's direct addresses or, when none answers, through a [relay](../../glossary.md) named by one of its relay addresses; everything above the connection is the same on both paths. It can be thought of as "one pipe per peer, always reconnected from the same end, laid straight when possible and around through a relay otherwise".
 
-On a first read, read Responsibilities, State at a Glance under Core Data Structures, and Core Algorithms and Flows in order; the External Interface Contract is for reference.
+On a first read, read Core Concepts, Responsibilities, State at a Glance under Core Data Structures, and the two worked examples and "Dialing and Re-Establishing" under Core Algorithms and Flows in order; the External Interface Contract and the remaining flows are for reference.
+
+## Core Concepts
+
+A dial names an expected identity whenever this side already knows whom it wants to reach: the peer's fingerprint when re-establishing a link, the fingerprint a [rendezvous id](../../glossary.md) is derived from when pairing through a relay, and the fingerprints of the cards this Broker holds for a globally unique direct address when pairing with that address. The check against the expected identity runs inside the TLS handshake, after the other side has presented its certificate and before this side presents its own. An endpoint that is not the expected Broker therefore receives neither this side's certificate nor any pairing material, whether it was reached directly at a private address repeated in another network, through a relay that joined the dial to the wrong Broker, or at an address a card attributes to someone else ([ADR-advertised-address](../../adr/adr-advertised-address.md)). Only a pairing to a direct address for which no expected identity exists presents this side's certificate before knowing who answered; the pairing handshake then authenticates the other side with the pairing key ([pairing](design-pairing.md)).
+
+The relay is outside the link's trust: it carries the bytes of a TLS session that runs end to end between the two Brokers, and it cannot complete that session as the expected Broker. `link` treats a connection obtained from the relay client exactly as a TCP connection: the same TLS, the same identity check, the same frames.
 
 ## Responsibilities
 
-- Accept inbound connections on this run's listen address, which under the default configuration means listening on every local address ([ADR-listen-by-default](../../adr/adr-listen-by-default.md), `REQ-broker-config-028`), and accept no inbound connection when the listen address is configured empty.
+- Accept inbound connections on this run's listen address, which under the default configuration means listening on every local address ([ADR-listen-by-default](../../adr/adr-listen-by-default.md), `REQ-broker-config-028`), and accept no inbound TCP connection when the listen address is configured empty.
 - Bind the listen address and return the bind result to the caller truthfully, not switching to another address or port on a bind failure.
-- For a peer on which this side is the dialer, dial to establish a link, dialing at Broker startup and re-establishing at the backoff interval after a disconnect; for a peer on which this side is the acceptor, never dial and only wait for the other side to connect (`REQ-broker-pairing-018`, `REQ-broker-pairing-019`, `REQ-broker-pairing-027`). That the side that initiated pairing can reach the other side means the two have a usable link (`REQ-broker-pairing-020`).
-- When dialing, try candidate addresses one by one in order, trying each address with its own deadline; when the peer certificate's fingerprint is not that peer's, abandon the address; a candidate address contains only address items this version recognizes ([ADR-advertised-address](../../adr/adr-advertised-address.md)).
+- Accept the relayed connections the relay client hands over, whether or not a TCP listener exists, and admit them under the same rules as a direct connection (`REQ-relay-005`).
+- For a peer on which this side is the dialer, dial to establish a link, dialing at Broker startup and re-establishing it after a disconnect without user action, at a wait that starts at `link.reconnect_min`, doubles up to `link.reconnect_max` and resets once the link is established; no time within which a link is restored is promised. For a peer on which this side is the acceptor, never dial and only wait for the other side to connect (`REQ-broker-pairing-018`, `REQ-broker-pairing-019`, `REQ-broker-pairing-027`). That the side that initiated pairing can reach the other side means the two have a usable link (`REQ-broker-pairing-020`).
+- When dialing, try the peer's direct candidate addresses first and then its relay candidate addresses, skipping a relay address whose relay this Broker holds no relay API key for or has stopped using, whatever this Broker's registration setting for that relay (`REQ-relay-014`, `REQ-relay-056`, `REQ-broker-pairing-045`).
+- Check the expected identity inside the TLS handshake on every dial that has one, before presenting this side's certificate: re-establishing a link directly or through a relay, pairing through a relay, and pairing to a direct address for which `pairing` gives the fingerprints of held cards (`REQ-relay-003`, `REQ-relay-004`, `REQ-broker-pairing-052`, `REQ-broker-pairing-053`). Abandon an address whose endpoint fails the check.
 - Authenticate the other side with mutual TLS: a link is established when the other certificate's fingerprint is in the peer table; a connection whose certificate fingerprint is not in the peer table is allowed only to do a pairing handshake, done by [pairing](design-pairing.md) (`REQ-broker-pairing-013`, `REQ-broker-pairing-015`).
+- While a link on which this side is the dialer runs through a relay, try the peer's direct candidate addresses every `link.direct_probe_interval` and move the link to the first direct connection that passes the identity check and the `Hello` exchange; an interval of 0 turns this off (`REQ-relay-015`, `REQ-broker-config-074`, `REQ-broker-config-094`).
+- Record for each established link whether it is direct or relayed and through which relay, and for each dialed peer the outcome of the latest attempt through a relay that the peer's status detail reports (`REQ-broker-discovery-019`, `REQ-broker-discovery-024`, `REQ-broker-discovery-028`).
 - Guarantee at most one established link per peer: when this side is the acceptor, a new connection from the same peer replaces the old one.
 - Stop dialing when the other side rejects with "not a peer", until the user pairs again (`REQ-broker-pairing-035`).
 - Detect a failed connection with a keepalive probe and close it.
 - Send and receive frames for the upper layer: send in order, process state frames serially in arrival order, and process request frames concurrently, matching replies to requests.
 - When a link is established, each side contributes half a nonce, concatenated into this link's salt; and hand the other side's self-reported alias to `pairing`.
-- When this side is the acceptor, tell the dialer this side's advertised address list in `Hello`, and in `PeerInfo` when the advertised address list changes; when this side is the dialer, hand the received list to `pairing` to update candidate addresses ([ADR-advertised-address](../../adr/adr-advertised-address.md), `REQ-broker-config-030`, `REQ-broker-config-031`, `REQ-broker-pairing-034`).
+- When this side is the acceptor, tell the dialer this side's advertised address list in `Hello`, and in `PeerInfo` when the advertised address list changes; when this side is the dialer, hand the received list to `pairing`, which adopts or refuses it as a whole ([ADR-advertised-address](../../adr/adr-advertised-address.md), `REQ-broker-config-030`, `REQ-broker-config-031`, `REQ-broker-pairing-034`, `REQ-broker-pairing-048`).
+- Count the unauthenticated connections arriving through one relay as one source, separate from every direct source and every other relay (`REQ-broker-pairing-043`).
 
 Changing only the host part of `broker.listen` (for example from `:17443` to `127.0.0.1:17443`) is refused: when validation probes binding with the new value, the old listener still holds the same port, so the probe fails. Changing this item requires changing the port at the same time, or editing the configuration file and restarting the Broker; on a failed change `link` keeps listening on the original address (`REQ-broker-config-034`).
 
 ### Non-Responsibilities
 
 - Does not parse an upper-layer frame's content and does no visibility check; the package that registers the frame type, [topic](design-topic.md), [directory](design-directory.md) or [broker](design-broker.md), owns those.
-- Does not store the peer table, roles or candidate addresses and does not verify pairing keys; `pairing` owns those.
-- Does not consult the directory. The dial target comes only from the peer table's candidate addresses, and an address a card brings is handed by `broker` to `pairing` to record as a candidate address.
+- Does not store the peer table, roles or candidate addresses, does not decide whether a received advertised address list is adopted, and does not verify pairing keys; `pairing` owns those.
+- Does not consult the directory. The dial target comes only from the peer table's candidate addresses; the fingerprints a card gives for a pairing address reach `link` only through `pairing` as the expected identity of that pairing dial.
+- Does not authenticate to relays, hold relay registrations, keep the relay state or decide whether a relay is usable; the relay client owns those ([relayclient](design-relayclient.md)), and `link` only calls it through `RelayDialer`.
+- Does not parse or derive relay addresses and rendezvous ids itself; it uses [relayaddr](design-relayaddr.md).
 - Does not decide which address to listen on, does not compute this side's advertised address list, and does not decide whether the process exits after a bind failure. The address and list are given by [config](design-config.md), and `broker` implements exiting on a bind failure at startup.
 - Does not use the other side's address seen on the connection, does not store it, and does not tell it to the other side.
 - Does not cache frames that cannot be sent. When the link is not in the established state a send fails immediately, and the caller decides whether to retry or wait.
-- Does not forward frames between links; the system has no forwarding ([ADR-direct-links-only](../../adr/adr-direct-links-only.md)).
+- Does not forward frames between links; the system has no forwarding through a Broker ([ADR-direct-links-only](../../adr/adr-direct-links-only.md)).
 
 ## External Interface Contract
 
-Called by `broker`, `topic` and `directory`; the signatures are stable. The methods below except `New` are all defined on `*Link`; the other declarations are the types these methods' signatures use, and the `RealClock` and `ConfigSettings` an `Options` depends on.
+Called by `broker`, `topic`, `directory` and the relay client's accept callback that `broker` wires; the signatures are stable. The methods below except `New` are all defined on `*Link`; the other declarations are the types these methods' signatures use, and the `RealClock` and `ConfigSettings` an `Options` depends on.
 
 ```go
-// New constructs a link that has not started working. It returns an error when Peers
-// or Settings is nil. The protocol version is Options.ProtocolVersion, or
-// linkpb.ProtocolVersion when 0.
+// New constructs a link that has not started working and creates its gRPC server,
+// which serves relayed connections from then on and TCP connections once Listen
+// binds. It returns an error when Peers or Settings is nil. The protocol version is
+// Options.ProtocolVersion, or linkpb.ProtocolVersion when 0.
 func New(opts Options) (*Link, error)
 
 // Start makes the peers on which this side is the dialer begin dialing; broker calls it
 // after writing ok.
 func (l *Link) Start()
 
-// Listen binds on address and begins accepting inbound connections; a bind failure
+// Listen binds on address and begins accepting inbound TCP connections; a bind failure
 // returns an error and the existing listener is unchanged. When address's host part is
 // empty it listens on every local address; an empty address means stop listening.
 // broker calls it at startup and when broker.listen changes.
 func (l *Link) Listen(address string) error
+
+// AcceptRelayed hands a relayed connection that the relay client has joined to the
+// inbound path. It does not block on the handshake; c is closed when it is not admitted.
+func (l *Link) AcceptRelayed(c net.Conn)
 
 // Addr returns the current listen address; nil when not listening.
 func (l *Link) Addr() net.Addr
@@ -117,9 +135,12 @@ func (l *Link) AnnounceAddresses()
 // does not wait for the close to complete.
 func (l *Link) Drop(peer Fingerprint)
 
-// PairDial connects to address and hands it to run for the pairing handshake; after run
-// returns successfully the connection becomes a link. Implements pairing.Transport.
-func (l *Link) PairDial(ctx context.Context, address string, run func(pairing.PairConn) error) error
+// PairDial connects to address, a direct host:port or a relay address, and hands the
+// connection to run for the pairing handshake; after run returns successfully the
+// connection becomes a link. expect, when non-empty, lists the fingerprints the endpoint
+// may present; for a relay address the endpoint must also match the rendezvous id.
+// Implements pairing.Transport.
+func (l *Link) PairDial(ctx context.Context, address string, expect []Fingerprint, run func(pairing.PairConn) error) error
 
 // Frame is one frame on a link; request_id and is_reply are not exposed to the upper layer.
 type Frame struct {
@@ -160,12 +181,29 @@ const (
     FailInboundLimit
 )
 
+// RelayFailReason is the outcome of the latest dial attempt through a relay that the
+// peer's status detail reports; RelayFailNone for every other outcome.
+type RelayFailReason uint8
+const (
+    RelayFailNone          RelayFailReason = iota
+    RelayFailWrongEndpoint // the endpoint reached through the relay is not the peer
+    RelayFailUserLimit     // the relay refused: this side's relay user exceeded a limit
+    RelayFailCannotJoin    // the relay cannot join the connection at this time
+)
+
+type RelayFailure struct {
+    Reason RelayFailReason
+    Relay  string // the relay's canonical host:port; empty with RelayFailNone
+}
+
 type LinkState struct {
-    Phase       Phase
-    Role        pairing.Role
-    LastFailure FailReason // the latest failure; reset to FailNone after establishment
-    PeerVersion uint32     // the version the other side reported when LastFailure is FailVersionIncompatible, 0 when unknown
-    NextDial    time.Time  // PhaseBackoff only
+    Phase            Phase
+    Role             pairing.Role
+    LastFailure      FailReason   // the latest failure; reset to FailNone after establishment
+    PeerVersion      uint32       // the version the other side reported when LastFailure is FailVersionIncompatible, 0 when unknown
+    NextDial         time.Time    // PhaseBackoff only
+    Via              string       // PhaseEstablished only: empty when direct, else the relay's canonical host:port
+    LastRelayFailure RelayFailure // dialer only; reset after establishment
 }
 
 var (
@@ -185,9 +223,19 @@ func (e *UnsupportedError) Error() string
 type Options struct {
     Peers           Peers
     Settings        Settings
+    Relays          RelayDialer  // nil: relay candidates are skipped and no relayed connection is accepted
     Clock           Clock        // RealClock() when nil
     Logger          *slog.Logger // slog.Default() when nil
     ProtocolVersion uint32       // 0 means linkpb.ProtocolVersion
+}
+
+// RelayDialer is the link's narrow interface to the relay client; *relayclient.Client
+// satisfies it. Dial returns the outer connection to the relay after the relay joined it
+// to the target; RemoteAddr of that connection has network "relay" and string
+// "relay://<host:port>". Usable reports whether a dial through relay may be attempted now.
+type RelayDialer interface {
+    Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error)
+    Usable(relay string) bool
 }
 
 // Peers is the link's narrow interface to pairing; *pairing.Pairing satisfies it.
@@ -213,6 +261,7 @@ type Settings interface {
     ReconnectMax() time.Duration
     KeepaliveInterval() time.Duration
     KeepaliveTimeout() time.Duration
+    DirectProbeInterval() time.Duration
     Audit(e config.Event)
 }
 
@@ -226,7 +275,9 @@ func RealClock() Clock
 func ConfigSettings() Settings
 ```
 
-`*Link` also implements `pairing.Transport`. `pairing.Open` needs this interface at construction, while `link.New` needs an already-opened `*pairing.Pairing`, so the two are assembled through an adapter object: the adapter implements `pairing.Transport`, and `PairDial` and `Drop` forward to a `*Link` filled in later; after `pairing.Open` gets the adapter, `link.New` constructs `*Link` and fills in the adapter. `broker`'s `Run` runs in order the packages registering frame types and subscriptions, the components' `Start`, `Listen`, binding the local socket, writing `ok` and `Start`. `link` does not send an establishment notification for a link already established before `Subscribe`; `Run` orders `Listen` after all components' `Start` and `Start` after writing `ok`. On the production path this is also `Listen` before `Start`, and an incompatible-version inbound failure falling in this window before the acceptor creates its peer record is not recorded this time, but the dialer redials after backoff, by which time the record exists and the failure is recorded, so the window lasts at most one backoff interval and then recovers on its own.
+`*Link` also implements `pairing.Transport`. `pairing.Open` needs this interface at construction, while `link.New` needs an already-opened `*pairing.Pairing`, so the two are assembled through an adapter object: the adapter implements `pairing.Transport`, and `PairDial` and `Drop` forward to a `*Link` filled in later; after `pairing.Open` gets the adapter, `link.New` constructs `*Link` and fills in the adapter. The relay client is constructed after `link.New`, and its accept callback is wired by `broker` to `AcceptRelayed`; `Options.Relays` is filled the same way through an adapter, so neither package references the other's constructor. `broker`'s `Run` runs in order the packages registering frame types and subscriptions, the components' `Start`, `Listen`, binding the local socket, writing `ok` and `Start`. `link` does not send an establishment notification for a link already established before `Subscribe`; `Run` orders `Listen` after all components' `Start` and `Start` after writing `ok`. On the production path this is also `Listen` before `Start`, and an incompatible-version inbound failure falling in this window before the acceptor creates its peer record is not recorded this time, but the dialer redials after backoff, by which time the record exists and the failure is recorded, so the window lasts at most one backoff interval and then recovers on its own.
+
+When `PairDial` aborts because the endpoint does not present an expected identity, it returns `*pairing.EndpointMismatchError`, which carries the fingerprint the endpoint presented and, for a relay address, the relay's canonical `host:port`. An error from `RelayDialer.Dial` is returned wrapped with `pairing.ErrDialFailed`, so `errors.As` still finds the relay client's error (`*relayclient.Error`) and its reason. A dial that fails to connect for any other reason is wrapped with `pairing.ErrDialFailed` as before.
 
 The transport protocol between Brokers is one bidirectional-stream method on gRPC over TLS 1.3 ([ADR-grpc-stream-links](../../adr/adr-grpc-stream-links.md)):
 
@@ -243,6 +294,8 @@ message Frame {
 }
 ```
 
+The protocol runs unchanged inside a relayed connection: the relay carries the TLS records between the two Brokers and does not take part in them.
+
 The frames this package defines:
 
 | Frame | Class | Content | Use |
@@ -252,34 +305,35 @@ The frames this package defines:
 | `Reject` | state frame | Reason: protocol version incompatible, not a peer, or role mismatch | Sent when the side accepting a connection rejects it, and when the dialer finds the protocol version incompatible, then the connection is closed |
 | `Unsupported` (kind 4) | reply frame | The kind of the request being replied to, only this item | Sent as the reply when an unrecognized request frame is received, with `is_reply` true and `request_id` the request's request id |
 
-The advertised address list comes from [config](design-config.md), at most 8 items, each carrying a kind; the list this side sends contains only direct items, in the form `host:port`. An item of an unrecognized kind in a received list is not used for dialing and does not affect the rest of the frame's content or the recognized items in the list. When the sender is the dialer this item is empty, and the receiver does not read it.
+The advertised address list comes from [config](design-config.md): at most 8 direct items, written `host:port`, followed by at most 4 relay items, written as relay addresses `relay://<host:port>/<rendezvous id>`, each item carrying its kind. An item of an unrecognized kind in a received list is not used for dialing and does not affect the rest of the frame's content or the recognized items in the list. When the sender is the dialer this item is empty, and the receiver does not read it. `link` hands a received list to `pairing` unchanged; whether it is adopted is `pairing`'s decision, and a refused list affects neither the frame's other content nor the link (`REQ-broker-pairing-049`).
 
-The first frame on the stream is sent by the side that initiates the connection and is `Hello` or the pairing handshake's `PairRequest`. The side accepting the connection sends no frame before verifying the other side. After accepting, it closes the connection after a deadline for not reading the first frame. Connections simultaneously in the unauthenticated state follow source quotas ([ADR-unauthenticated-connection-limits](../../adr/adr-unauthenticated-connection-limits.md)): the source is the network prefix of the other side's address, a /32 for IPv4 and the /64 for IPv6, an IPv4-mapped IPv6 address handled as IPv4, the IPv6 zone removed, and connections whose address has no IP address gathered into one source. When one source exceeds its per-source cap, that source's earliest-established connection is closed; when all sources combined exceed the global cap, the earliest-established connection of the source with the most connections is closed, and on a tie the source whose earliest connection is oldest. The protocol version in `Hello` is an integer, and a link is established only when the two versions are equal; otherwise it replies `Reject` and closes. The pairing handshake uses the same version: `PairConn.ProtocolVersion` returns the version this link actually uses (including a test-injected override), and `pairing` writes it into `PairRequest` and compares it at the acceptor, see [pairing](design-pairing.md). An additive-only change does not change the protocol version: adding a frame type, and adding a field to an existing frame; an unrecognized state frame is dropped, an unrecognized request frame is answered with an "unsupported" reply, and unrecognized fields are ignored. Only a change that alters the meaning of an existing frame or field raises the protocol version. The frame type's number space is divided by package.
+The first frame on the stream is sent by the side that initiates the connection and is `Hello` or the pairing handshake's `PairRequest`. The side accepting the connection sends no frame before verifying the other side. After accepting, it closes the connection after a deadline for not reading the first frame. Connections simultaneously in the unauthenticated state follow source quotas ([ADR-unauthenticated-connection-limits](../../adr/adr-unauthenticated-connection-limits.md)): the source of a TCP connection is the network prefix of the other side's address, a /32 for IPv4 and the /64 for IPv6, an IPv4-mapped IPv6 address handled as IPv4, the IPv6 zone removed, and connections whose address has no IP address gathered into one source; the source of a relayed connection is `relay://<host:port>` of the relay that joined it, one source per relay, separate from every TCP source. When one source exceeds its per-source cap, that source's earliest-established connection is closed; when all sources combined exceed the global cap, the earliest-established connection of the source with the most connections is closed, and on a tie the source whose earliest connection is oldest. The protocol version in `Hello` is an integer, and a link is established only when the two versions are equal; otherwise it replies `Reject` and closes. The pairing handshake uses the same version: `PairConn.ProtocolVersion` returns the version this link actually uses (including a test-injected override), and `pairing` writes it into `PairRequest` and compares it at the acceptor, see [pairing](design-pairing.md). An additive-only change does not change the protocol version: adding a frame type, adding a field to an existing frame, and adding an address kind; an unrecognized state frame is dropped, an unrecognized request frame is answered with an "unsupported" reply, and unrecognized fields are ignored. Only a change that alters the meaning of an existing frame or field raises the protocol version. The frame type's number space is divided by package.
 
-The first-frame deadline is 10 seconds, counted from the TCP accept. The per-source cap is 8 and the global cap 64. A connection whose TLS handshake completes and whose certificate fingerprint is in this side's peer table moves into the known-peer pool and is not counted toward these two caps; each fingerprint's known-peer pool has at most 2 connections, and beyond that the fingerprint's earliest-established connection is closed. The bytes read from a connection before authentication (including the TLS handshake, HTTP/2 preface and frames) are capped at 64 KiB, closed on exceeding; the HTTP/2 header list is capped at 16 KiB. The unauthenticated range runs from the TCP accept until the first `Hello` verifies, or until the first `PairRequest` is handed to `pairing` and the handshake succeeds; a connection during the pairing handshake still counts toward its pool's cap: a connection whose fingerprint is not in the peer table counts toward the unknown-source pool's per-source and global caps, and a connection whose fingerprint is already in the peer table counts toward that fingerprint's known-peer pool cap. Each TCP connection carries only one `Connect` stream, and a second stream on the same connection ends with an error. After `Reject` is sent, the connection is kept for at most 1 second more. After authentication the cap on one sent or received message is `MaxMessageSize`, that is 4 MiB. Evicting an over-limit connection, closing a connection for exceeding the known-peer pool cap, and reading over budget before authentication each write one run log at Debug level `link: closed an unauthenticated connection`, with field `source` the source prefix and `cause` the close reason (`source_limit`, `global_limit`, `known_peer_limit` or `byte_budget`); an expired first-frame deadline does not write this log.
+The first-frame deadline is 10 seconds, counted from the TCP accept, or from `AcceptRelayed` for a relayed connection. The per-source cap is 8 and the global cap 64, relayed and TCP connections counted together toward the global cap. A connection whose TLS handshake completes and whose certificate fingerprint is in this side's peer table moves into the known-peer pool and is not counted toward these two caps; each fingerprint's known-peer pool has at most 2 connections, direct and relayed counted together, and beyond that the fingerprint's earliest-established connection is closed. The bytes read from a connection before authentication (including the TLS handshake, HTTP/2 preface and frames) are capped at 64 KiB, closed on exceeding; the HTTP/2 header list is capped at 16 KiB. The unauthenticated range runs from the accept until the first `Hello` verifies, or until the first `PairRequest` is handed to `pairing` and the handshake succeeds; a connection during the pairing handshake still counts toward its pool's cap: a connection whose fingerprint is not in the peer table counts toward the unknown-source pool's per-source and global caps, and a connection whose fingerprint is already in the peer table counts toward that fingerprint's known-peer pool cap. Each connection carries only one `Connect` stream, and a second stream on the same connection ends with an error. After `Reject` is sent, the connection is kept for at most 1 second more. After authentication the cap on one sent or received message is `MaxMessageSize`, that is 4 MiB. Evicting an over-limit connection, closing a connection for exceeding the known-peer pool cap, and reading over budget before authentication each write one run log at Debug level `link: closed an unauthenticated connection`, with field `source` the source and `cause` the close reason (`source_limit`, `global_limit`, `known_peer_limit` or `byte_budget`); an expired first-frame deadline does not write this log.
 
 ## Dependencies
 
-`link` references `pairing` to get the local identity certificate, to query the peers in the peer table, this side's role and candidate addresses, to submit the other side's self-reported alias, the advertised address list the acceptor told and this connection's address, and to hand it a connection whose first frame is `PairRequest` for the handshake; and it references `config` to read the listen address, this side's advertised address list, the dial deadline and the various intervals. It references neither `topic`, `directory` nor `broker`; those packages register frame types on top of it, matching the module dependency graph's direction.
+`link` references `pairing` to get the local identity certificate, to query the peers in the peer table, this side's role and candidate addresses, to submit the other side's self-reported alias, the advertised address list the acceptor told and this connection's address, and to hand it a connection whose first frame is `PairRequest` for the handshake; it references `config` to read the listen address, this side's advertised address list, the dial deadline and the various intervals; it references `relayaddr` to split a relay address into the relay's `host:port` and the rendezvous id and to check a presented fingerprint against a rendezvous id; and it references `relayclient` only for its error type, to tell which relay refusals the peer's status detail reports. The relay client itself is reached through `RelayDialer`, injected by `broker`. It references neither `topic`, `directory` nor `broker`; those packages register frame types on top of it, matching the module dependency graph's direction. `relayclient` references neither `link` nor `pairing`.
 
 ## UML Diagrams
 
-A link's state belongs to "the link with a peer", not to a connection, and the states it can take are decided by this side's role in the pair. The diagram below is the state change when this side is the [dialer](../../glossary.md). One round of dialing tries every candidate address in turn, and enters handshaking as soon as one address establishes TLS with the peer certificate's fingerprint matching.
+A link's state belongs to "the link with a peer", not to a connection, and the states it can take are decided by this side's role in the pair. The diagram below is the state change when this side is the [dialer](../../glossary.md). One round of dialing tries the direct candidate addresses and then the relay candidate addresses in turn, and enters handshaking as soon as one attempt establishes TLS with the expected fingerprint checked inside the handshake. Moving a relayed link to a direct connection keeps the link established: the replacement is a pair of notifications, not a pass through backoff.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Dialing: Broker starts
     [*] --> Handshaking: pairing handshake succeeds
-    Dialing --> Handshaking: TLS established on a candidate address with matching fingerprint
-    Dialing --> Backoff: every candidate address failed
+    Dialing --> Handshaking: TLS established directly or through a relay, fingerprint checked in the handshake
+    Dialing --> Backoff: every candidate address failed or was skipped
     Handshaking --> Established: Hello exchange complete
     Handshaking --> Backoff: version incompatible, role mismatch or connection interrupted
     Handshaking --> Rejected: received Reject, reason not a peer
+    Established --> Established: direct probe replaces the relayed connection
     Established --> Backoff: stream interrupted, keepalive timeout or send queue full
     Backoff --> Dialing: interval expired or Kick
 ```
 
-The diagram below is the state change when this side is the [acceptor](../../glossary.md). The acceptor does not dial and has no dialing, backoff or rejected states; when the link is not established it stays waiting for the other side.
+The diagram below is the state change when this side is the [acceptor](../../glossary.md). The acceptor does not dial and has no dialing, backoff or rejected states; when the link is not established it stays waiting for the other side, which may connect in directly or through a relay.
 
 ```mermaid
 stateDiagram-v2
@@ -288,25 +342,49 @@ stateDiagram-v2
     Waiting --> Handshaking: the other side connects in, first frame is Hello
     Handshaking --> Established: Hello exchange complete
     Handshaking --> Waiting: version incompatible or connection interrupted
+    Established --> Established: a newer connection from the same peer replaces the old one
     Established --> Waiting: stream interrupted, keepalive timeout or send queue full
 ```
 
 Both diagrams omit `Drop`: calling it in any state closes the connection and deletes this link record. After the pairing handshake succeeds, the connection carrying the handshake enters handshaking directly; when the same pair of Brokers pairs again, the existing link record is rebuilt by the new roles, see "A New Connection from the Same Peer".
 
+The diagram below is one attempt at a relay candidate during a dialer's round. The relay client reaches the relay and has it join the dial to the Broker registered under the rendezvous id; `link` then runs its own TLS handshake over that connection and checks the presented certificate before presenting its own. The relay sees only the outer connection and the bytes of the inner TLS session.
+
+```mermaid
+sequenceDiagram
+    participant L as link (dialer)
+    participant C as relayclient
+    participant R as Relay
+    participant A as Peer Broker
+    L->>C: Usable(relay)
+    C-->>L: true
+    L->>C: Dial(relay, rendezvous id)
+    C->>R: outer TLS, API key, dial request
+    R-->>A: join offer on A's registration
+    A->>R: accept connection
+    R-->>C: joined
+    C-->>L: net.Conn through the relay
+    L->>A: inner TLS 1.3 ClientHello
+    A-->>L: server certificate
+    L->>L: fingerprint equals the peer's, else abort before sending a certificate
+    L->>A: client certificate, then Hello
+    A-->>L: Hello
+```
+
 ## Core Data Structures
 
-One link record per peer, existing only in memory: the other side's fingerprint, this side's role, the current state, the current stream, the salt, the ordered send queue, the time of the next dial, the candidate addresses not yet tried in this round of dialing, the wait table of unanswered requests, and the latest failure reason.
+One link record per peer, existing only in memory: the other side's fingerprint, this side's role, the current state, the current stream and whether it runs directly or through which relay, the salt, the ordered send queue, the time of the next dial, the candidate addresses not yet tried in this round of dialing, the wait table of unanswered requests, the latest failure reason, the outcome of the latest attempt through a relay, the time of the next direct probe and whether a replacement is in progress.
 
 ### State at a Glance
 
 | State | What it means | What is happening (link) | Mental image |
 |---|---|---|---|
-| Dialing | This side is the dialer, connecting the other side's candidate addresses in order | Establish TCP and TLS for each address and check the certificate fingerprint, each address bounded by `link.dial_timeout` | Dialing the numbers in the address book one after another |
-| Waiting | This side is the acceptor, the link is not established, only waiting for the other side to connect in | None; the listening port accepts connections as usual | Sitting by the phone waiting for the call |
-| Handshaking | The connection is up, confirming identity and version | Check the certificate fingerprint and role, exchange `Hello` | Saying your name first after the call connects |
-| Established | The link is usable | Send and receive frames, keepalive on a timer; when this side is the acceptor, a new connection from the same peer switches to the new one | On the call |
+| Dialing | This side is the dialer, connecting the other side's candidate addresses in order | Try each direct address with TCP and TLS, then each usable relay address through the relay client, checking the expected fingerprint inside every TLS handshake | Dialing the numbers in the address book, then asking the switchboard to put the call through |
+| Waiting | This side is the acceptor, the link is not established, only waiting for the other side to connect in | None; the listening port and the relay client's accepted connections are admitted as usual | Sitting by the phone waiting for the call |
+| Handshaking | The connection is up, confirming identity and version | Check the role, exchange `Hello` | Each caller saying its name first after the call connects |
+| Established | The link is usable | Send and receive frames, keepalive on a timer; when relayed and this side is the dialer, probe the direct addresses at `link.direct_probe_interval`; when this side is the acceptor, a new connection from the same peer switches to the new one | On the call, and when it was put through the switchboard, trying the direct number now and then |
 | Backoff | This side is the dialer, the last round of dialing failed or the link was interrupted, waiting for the next round | Timing; `Kick` ends it early | Calling again a little while after hanging up |
-| Rejected | This side is the dialer, the other side no longer regards this side as a peer | No more dialing, recording the reason to show when listing Brokers | The other side says it does not know you, so stop calling |
+| Rejected | This side is the dialer, the other side no longer regards this side as a peer | No more dialing, recording the reason to show when listing Brokers | The other side says it does not know the caller, so the calls stop |
 
 ## Core Algorithms and Flows
 
@@ -318,17 +396,32 @@ Broker B sits behind NAT, its listen address configured empty, and has paired us
 |---|---|---|---|
 | 1 | A's process exits | none | established |
 | 2 | B's stream is interrupted | none | backoff, interval 1 second |
-| 3 | The interval expires, B first tries the last connected `203.0.113.5:17443`, A has not started and the connection is refused; then tries `10.0.0.5:17443` on its own subnet, connects to C, C's certificate fingerprint is not A's, and B closes the connection | none | backoff, interval 2 seconds |
+| 3 | The interval expires, B first tries the last connected `203.0.113.5:17443`, A has not started and the connection is refused; then tries `10.0.0.5:17443` on its own subnet, connects to C, C presents a certificate whose fingerprint is not A's, and B aborts the TLS handshake before presenting its own certificate | none | backoff, interval 2 seconds |
 | 4 | A starts, loads the peer table, this side is B's acceptor | waiting | backoff |
-| 5 | The interval expires, B first tries `203.0.113.5:17443`, TLS is established and the fingerprint is A's; B sends `Hello`, A checks that B's fingerprint is in the peer table and that this side is its acceptor | handshaking | handshaking |
+| 5 | The interval expires, B first tries `203.0.113.5:17443`, A presents a certificate with A's fingerprint, B presents its own and TLS completes; B sends `Hello`, A checks that B's fingerprint is in the peer table and that this side is its acceptor | handshaking | handshaking |
 | 6 | A replies `Hello` with this side's advertised address list; the salt is B's nonce concatenated with A's nonce | established, salt `s2` | established, salt `s2` |
 | 7 | B hands A's list to `pairing` and records this connection's `203.0.113.5:17443`; `link` notifies subscribers the link is established, and `topic` and `directory` begin exchanging | established | established |
 
-A never initiates a connection to B and does not know any of B's addresses. At step 3 B sends C no frame: the same private address points to another Broker in B's network and does not make B connect to the wrong party. The list A gives in `Hello` is the same as before, so B's candidate addresses are unchanged. The salt `s2` differs from before the restart, and every digest exchanged before the restart is void.
+A never initiates a connection to B and does not know any of B's addresses. At step 3 C receives neither B's certificate nor any frame: the same private address points to another Broker in B's network and does not make B connect to the wrong party or reveal itself to it. The list A gives in `Hello` is the same as before, so B's candidate addresses are unchanged. The salt `s2` differs from before the restart, and every digest exchanged before the restart is void.
+
+### Worked Example: a Relayed Link and Its Return to Direct
+
+Broker A listens on `198.51.100.7:17443` and is set to register at relay `relay.example.net:17444`, so its advertised address list is `198.51.100.7:17443` and `relay://relay.example.net:17444/<A's rendezvous id>`. B is A's dialer, holds a relay API key for that relay, and has both items as A's candidate addresses from source `acceptor`. `link.direct_probe_interval` is `5m`. A firewall between the two hosts drops B's connections to `198.51.100.7:17443`.
+
+| Step | Event | B's link record for A |
+|---|---|---|
+| 1 | The link goes down; B enters backoff at 1 second | backoff; `Via` empty |
+| 2 | The interval expires; B tries `198.51.100.7:17443`, which times out after `link.dial_timeout` | dialing |
+| 3 | `Relays.Usable("relay.example.net:17444")` is true; `Relays.Dial` returns a connection the relay joined to A; B's inner TLS handshake receives A's certificate, the fingerprint is A's, B presents its own certificate, `Hello` is exchanged | established, `Via` `relay.example.net:17444`, `LastRelayFailure` none; next probe in 5 minutes |
+| 4 | B hands A's list to `pairing` and records `relay://relay.example.net:17444/<id>` as the last connected address; subscribers receive `onUp` | established through the relay |
+| 5 | The firewall rule is removed; 5 minutes after step 3 the probe dials `198.51.100.7:17443`, A presents A's fingerprint, the TLS handshake and `Hello` complete on the new connection, and A, as acceptor, adopts the newer connection and closes the relayed one | replacement in progress |
+| 6 | B installs the direct connection and closes the relayed one; subscribers receive `onDown` for the relayed connection and then `onUp` with the new salt | established, `Via` empty; no further probe |
+
+The probe at step 5 changes nothing when it fails: the link stays relayed, no failure reason or detail changes, and the next probe follows one interval later. Had the relay joined B's dial at step 3 to a Broker C, B's handshake would have stopped when C's certificate arrived, `LastRelayFailure` would read "wrong endpoint at `relay.example.net:17444`", and the round would have ended in backoff like any failed round.
 
 ### Handling an Inbound Connection
 
-The TLS handshake stage accepts any peer certificate, and immediately after the handshake completes it takes the peer certificate's fingerprint. A connection whose fingerprint is in this side's peer table moves into the known-peer pool and is not pushed out by an unknown-source connection before the first-frame verification; a connection whose fingerprint is not in the peer table stays in the unknown-source pool, subject to the per-source and global caps. It then reads the first frame:
+A TCP connection from the listener and a relayed connection from `AcceptRelayed` enter the same path, with the source taken as described in the External Interface Contract. The TLS handshake stage accepts any peer certificate, and immediately after the handshake completes it takes the peer certificate's fingerprint. A connection whose fingerprint is in this side's peer table moves into the known-peer pool and is not pushed out by an unknown-source connection before the first-frame verification; a connection whose fingerprint is not in the peer table stays in the unknown-source pool, subject to the per-source and global caps. It then reads the first frame:
 
 - The first frame is `PairRequest`: hand the connection to `pairing` for the handshake, whether or not the fingerprint is already in the peer table. After the handshake succeeds the initiator then sends `Hello` on the same connection; `pairing` commits this side's acceptor role when it receives that `Hello`, and the connection then becomes a link.
 - The first frame is `Hello`, the fingerprint is in the peer table and this side is that peer's acceptor: reply `Hello` and the link is established. When there is already an established link, handle it as "A New Connection from the Same Peer".
@@ -336,35 +429,44 @@ The TLS handshake stage accepts any peer certificate, and immediately after the 
 - The first frame is `Hello` but the fingerprint is not in the peer table: reply `Reject` with reason "not a peer" and close, writing audit `connection_rejected` with `Peer` carrying only the fingerprint, merged by source (`REQ-broker-pairing-015`, `REQ-broker-pairing-022`, `REQ-broker-config-069`).
 - The first frame is neither `Hello` nor `PairRequest`: when the fingerprint is not in the peer table, reply `Reject` with reason "not a peer" and close, writing audit `connection_rejected`, likewise merged by source; when the fingerprint is in the peer table, close directly.
 
-Before reading and verifying the first frame, this side sends nothing on the stream, so information such as the other side's self-reported alias or this side's advertised address list is not handed to an unverified connection.
+Before reading and verifying the first frame, this side sends nothing on the stream, so information such as the other side's self-reported alias or this side's advertised address list is not handed to an unverified connection. The relay API key the other Broker used at the relay plays no part in admitting the connection (`REQ-relay-005`). An established link records `Via` from the connection's remote address: empty for TCP, the relay's `host:port` for a relayed connection.
 
 ### Dialing and Re-Establishing
 
-For a peer on which this side is the dialer, this side dials while the link is not established. Each round takes that peer's candidate addresses from `pairing`, keeping only the address items this version recognizes, and tries them one by one in the following order, the round ending as soon as one address establishes TCP and TLS and the peer certificate's fingerprint is that peer's:
+For a peer on which this side is the dialer, this side dials while the link is not established. Each round takes that peer's candidate addresses from `pairing`, keeping only the address items this version recognizes, splits them by kind, and tries them one by one in the following order, the round ending as soon as one attempt completes the TLS handshake with the peer's fingerprint:
 
-1. The last connected address.
-2. Addresses whose host is an IP address in the same subnet as one of this host's interface addresses.
-3. The remaining addresses, in the order `pairing` gives.
+1. The direct addresses: the last connected address when it is direct, then addresses whose host is an IP address in the same subnet as one of this host's interface addresses, then the remaining direct addresses in the order `pairing` gives.
+2. The relay addresses: the last connected address when it is a relay address, then the remaining relay addresses in the order `pairing` gives. A relay address is skipped without any connection when `Options.Relays` is nil or `Relays.Usable` reports false for its relay: this Broker holds no relay API key for it, has stopped using it, or the relay stated a wait that has not passed (`REQ-relay-014`, `REQ-relay-034`, `REQ-relay-053`, `REQ-relay-056`).
 
-Each address's TCP connection and TLS handshake are bounded by `link.dial_timeout`, so one round of dialing takes no longer than the number of candidate addresses times this deadline. An address that cannot connect, times out, or has a certificate fingerprint that is not that peer's is abandoned and the next tried; on a fingerprint mismatch this side sends no frame on the connection, but the other side has already seen this side's certificate and fingerprint in the TLS handshake; a private address duplicated in different networks therefore does not make this side connect to another Broker ([ADR-advertised-address](../../adr/adr-advertised-address.md)). When one candidate address matches the fingerprint, the round ends and `Hello` is exchanged on the same connection; when the `Hello` exchange fails it enters backoff or rejected by the failure reason.
+Each direct attempt's TCP connection and TLS handshake are bounded by `link.dial_timeout`. Each relay attempt is bounded by the relay client while it reaches the relay and waits for the join ([relayclient](design-relayclient.md)), and its inner TLS handshake by `link.dial_timeout`. The TLS client of every attempt carries the expectation that the leaf certificate's fingerprint equals the peer's; the check runs in the client's connection verification, which in TLS 1.3 runs after the server's certificate is read and before the client sends its own, so an endpoint that fails it receives no certificate and no frame from this side. A unit test in this package asserts that the server side sees no client certificate when the check fails, so a change of the TLS library cannot reverse this order unnoticed. An attempt that cannot connect, times out, fails the check, or fails at the relay is abandoned and the next tried ([ADR-advertised-address](../../adr/adr-advertised-address.md)). When one attempt passes, the round ends and `Hello` is exchanged on the same connection; when the `Hello` exchange fails it enters backoff or rejected by the failure reason.
 
-When every address in a round fails, or after the link is interrupted, it enters backoff, the interval starting at `link.reconnect_min` and doubling each time up to `link.reconnect_max`; after the link is established the interval resets, and this connection's address is handed to `pairing` to record as the last connected address. `Kick` ends the backoff immediately. The two boundary values of backoff are read from the configuration at the start of each round, and modifying `link.reconnect_min` or `link.reconnect_max` takes effect on the next round. After receiving a `Reject` with reason "not a peer" it enters the rejected state, no longer dials and writes audit `rejected_by_peer` (`REQ-broker-pairing-035`); with reason "role mismatch" or protocol version incompatible it enters backoff and records the reason to show when listing Brokers. When both sides regard themselves as the dialer, "role mismatch" persists, and the result of listing Brokers hints that pairing again is needed ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)).
+Each relay attempt sets `LastRelayFailure` to its own outcome, so the record always reflects the latest attempt through a relay: an endpoint that fails the check sets `RelayFailWrongEndpoint`; a relay client error whose reason is that this side's relay user exceeded a limit sets `RelayFailUserLimit`; one whose reason is that the relay cannot join the connection sets `RelayFailCannotJoin`; every other outcome sets `RelayFailNone`. A skipped relay address is not an attempt and changes nothing. Establishing the link resets it to `RelayFailNone`. A relay's refusal does not change the round's backoff, and the round still ends in backoff when every attempt fails (`REQ-relay-037`, `REQ-relay-052`); a wait the relay states is enforced by the relay client through `Usable`.
 
-`PairDial` is `pairing.Transport`'s dial entry point. When `run` returns successfully the pairing has been committed by `pairing`, and `PairDial` always returns nil; it then completes the `Hello` exchange on the same connection with `Link`'s root context and a 10-second deadline, and on success installs the link, while on failure it enters backoff or rejected by the ordinary dialer's result and leaves it to the dial loop to continue.
+When every attempt in a round fails, or after the link is interrupted, it enters backoff, the interval starting at `link.reconnect_min` and doubling each time up to `link.reconnect_max`, with no random offset; after the link is established the interval resets, and this connection's address, direct or relay, is handed to `pairing` to record as the last connected address. Retrying continues without user action and without a limit on its total duration; it stops only on a `Reject` with reason "not a peer" (`REQ-broker-pairing-018`). `Kick` ends the backoff immediately. The two boundary values of backoff are read from the configuration at the start of each round, and modifying `link.reconnect_min` or `link.reconnect_max` takes effect on the next round. After receiving a `Reject` with reason "not a peer" it enters the rejected state, no longer dials and writes audit `rejected_by_peer` (`REQ-broker-pairing-035`); with reason "role mismatch" or protocol version incompatible it enters backoff and records the reason to show when listing Brokers. When both sides regard themselves as the dialer, "role mismatch" persists, and the result of listing Brokers hints that pairing again is needed ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)). After a restart, `Start` begins dialing every peer on which this side is the dialer, and peers on which this side is the acceptor are accepted as they dial in (`REQ-broker-pairing-019`).
+
+### Pairing Dial
+
+`PairDial` is `pairing.Transport`'s dial entry point. For a direct address it dials TCP and runs the TLS handshake with the expectation `pairing` gives: when `expect` is non-empty the presented fingerprint must be one of them, and when it is empty the handshake has no expectation and this side presents its certificate to whoever answers. For a relay address it calls `Relays.Dial` with the relay's `host:port` and the rendezvous id, without consulting `Usable`, so the relay client returns its own reason for a relay it has no key for or has stopped using without connecting to the relay; it then runs the TLS handshake with the expectation that the presented fingerprint matches the rendezvous id (`relayaddr.Matches`) and, when `expect` is non-empty, is one of `expect`. An endpoint that fails the expectation receives no certificate and no pairing material, and `PairDial` returns `*pairing.EndpointMismatchError`. When `run` returns successfully the pairing has been committed by `pairing`, and `PairDial` always returns nil; it then completes the `Hello` exchange on the same connection with `Link`'s root context and a 10-second deadline, and on success installs the link with `Via` set by the path, while on failure it enters backoff or rejected by the ordinary dialer's result and leaves it to the dial loop to continue. `PairDial` makes one attempt and does not retry; a pairing that fails at the relay, including a refusal for a limit, is not repeated without a new call (`REQ-relay-051`).
+
+### Direct Probe
+
+While this side is the dialer and the established link's `Via` is not empty, a timer fires every `link.direct_probe_interval`, read each time the timer is armed; a value of 0 arms no timer, and changing the value takes effect at the next arming. At most one probe per record runs at a time. A probe takes the direct candidate addresses from `pairing` in the order of "Dialing and Re-Establishing" and tries them with the same per-attempt deadline and the same in-handshake check. On the first that passes, it marks the record as replacing and runs the `Hello` exchange on the new connection; the acceptor treats it as a new connection from the same peer and adopts it.
+
+When the `Hello` exchange completes, the record installs the new connection and closes the relayed one: subscribers receive exactly one `onDown` for the relayed connection and then `onUp` with the new salt, the same order as the acceptor's replacement, and the audit log gains `link_down` with detail `moved_to_direct` followed by `link_up`. The end of the relayed connection while the record is marked does not enter backoff. When the `Hello` exchange on the new connection fails, the mark is cleared and the new connection closed; if the relayed connection ended meanwhile, the record enters backoff as after any interruption. A probe that finds no direct address passing changes no state, no failure reason and no detail. A send in flight on the relayed connection when it is closed ends with the result the existing rules give for a link that goes down after the write, which `broker` reports as an unknown delivery result.
 
 ### The Acceptor's Wait
 
-For a peer on which this side is the acceptor, this side never dials and stays waiting for the other side while the link is not established; `Kick` has no effect on it, and the handling after the dialer connects in is in "Handling an Inbound Connection". While the link is up, this side tells the dialer its list in `Hello` and in the `PeerInfo` sent when the advertised address list changes, so the dialer holds this side's latest advertised addresses. When this side changes its address after the link goes down and before it is re-established, and the dialer has not obtained the new address from a card, the link cannot recover on its own and pairing again is required ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)).
+For a peer on which this side is the acceptor, this side never dials and stays waiting for the other side while the link is not established; `Kick` has no effect on it, and the handling after the dialer connects in is in "Handling an Inbound Connection". While the link is up, this side tells the dialer its list in `Hello` and in the `PeerInfo` sent when the advertised address list changes, so the dialer holds this side's latest advertised addresses. When this side changes its address after the link goes down and before it is re-established, and the dialer has not obtained the new address from a card, the link cannot recover on its own and pairing again is required ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)); a relay item stays the same as long as the relay entry's address does, since the rendezvous id depends only on the relay's address and this Broker's fingerprint.
 
 ### Telling the Advertised Address List
 
-When this side is the acceptor, the advertised address list in `Hello` and `PeerInfo` is this side's list from `config`; when this side is the dialer this item is empty, and the dialer does not report its own address to the acceptor. `broker` calls `AnnounceAddresses` when this side's advertised address list changes, making each established link on which this side is the acceptor receive `PeerInfo`.
+When this side is the acceptor, the advertised address list in `Hello` and `PeerInfo` is this side's list from `config`, relay items included; when this side is the dialer this item is empty, and the dialer does not report its own address to the acceptor. `broker` calls `AnnounceAddresses` when this side's advertised address list changes, including a change of relay entries that adds or removes a relay item, making each established link on which this side is the acceptor receive `PeerInfo`.
 
-When this side is the dialer, on receiving the list in the other side's `Hello` or `PeerInfo` it hands it to `pairing` as candidate addresses from the acceptor source, replacing that source's previous list, and dialing after the link goes down follows the new list (`REQ-broker-pairing-034`); an item of an unrecognized kind in the list is skipped by `pairing` when recording, while the rest of `Hello` and `PeerInfo` such as the alias and nonce are handled as usual; the list in `Hello` is delivered before the link-establishment notification. When this side is the acceptor, it ignores this item in the other side's frame. This package does not verify whether the addresses in the list are reachable; the fingerprint check after connecting makes a wrong address only fail to connect.
+When this side is the dialer, on receiving the list in the other side's `Hello` or `PeerInfo` it hands it to `pairing` as candidate addresses from the acceptor source; `pairing` adopts it in place of that source's previous list, or refuses it as a whole when it holds more than 8 direct or more than 4 relay items, and dialing after the link goes down follows the adopted list (`REQ-broker-pairing-034`, `REQ-broker-pairing-048`). An item of an unrecognized kind in the list is skipped by `pairing` when recording, while the rest of `Hello` and `PeerInfo` such as the alias and nonce are handled as usual; the list in `Hello` is delivered before the link-establishment notification. When this side is the acceptor, it ignores this item in the other side's frame. This package does not verify whether the addresses in the list are reachable; the identity check during the handshake makes a wrong address only fail to connect.
 
 ### A New Connection from the Same Peer
 
-When this side is the acceptor, a new connection from the same peer completes the `Hello` exchange while there is already an established link, and the new one is adopted and the old one closed. This situation arises after the dialer restarts and reconnects while this side has not yet found the old connection stale. The dialer dials only while the link is not established and does not create a second connection by itself.
+When this side is the acceptor, a new connection from the same peer completes the `Hello` exchange while there is already an established link, and the new one is adopted and the old one closed. This situation arises after the dialer restarts and reconnects while this side has not yet found the old connection stale, and when the dialer's direct probe moves a relayed link to a direct connection. The dialer dials only while the link is not established, or for a direct probe, and does not otherwise create a second connection.
 
 When the pairing handshake succeeds and the connection carrying the handshake becomes a link, if the same peer already has a link record, the record is rebuilt by the new role in the peer table and the original connection is closed.
 
@@ -390,9 +492,9 @@ A connection's `onDown` is delivered only after that connection's state-frame ha
 
 ### Keepalive
 
-A gRPC keepalive probe is sent every `link.keepalive_interval`, and a connection with no reply within `link.keepalive_timeout` is judged failed and closed, entering backoff. A connection through NAT keeps its address mapping alive by the probes.
+A gRPC keepalive probe is sent every `link.keepalive_interval`, and a connection with no reply within `link.keepalive_timeout` is judged failed and closed, entering backoff. A connection through NAT keeps its address mapping alive by the probes, and a relayed connection stays within the relay's idle timeout by them as long as `link.keepalive_interval` is below that timeout.
 
-The server's keepalive enforcement policy is a probe interval of at least 5 seconds, allowing probes with no active stream; this floor is below the gRPC client's 10-second minimum probe interval, so the peer does not trigger `too_many_pings` however it configures `link.keepalive_interval`. The gRPC client sends a probe interval under 10 seconds at 10 seconds. The acceptor side's keepalive parameters are read when first listening and creating the gRPC server, so modifying `link.keepalive_interval` or `link.keepalive_timeout` takes effect on the acceptor side after a restart; the dialer side's parameters are read on each new outgoing connection, taking effect on the next connection.
+The server's keepalive enforcement policy is a probe interval of at least 5 seconds, allowing probes with no active stream; this floor is below the gRPC client's 10-second minimum probe interval, so the peer does not trigger `too_many_pings` however it configures `link.keepalive_interval`. The gRPC client sends a probe interval under 10 seconds at 10 seconds. The acceptor side's keepalive parameters are read when `New` creates the gRPC server, so modifying `link.keepalive_interval` or `link.keepalive_timeout` takes effect on the acceptor side after a restart; the dialer side's parameters are read on each new outgoing connection, taking effect on the next connection.
 
 ### Requests and Replies
 
@@ -406,19 +508,24 @@ The server's keepalive enforcement policy is a probe interval of at least 5 seco
 | The encoded frame exceeds `MaxMessageSize` (`Send`, `SendLatest`, `SendLatestKey` or `Request`) | Return `ErrFrameTooLarge`, the frame not queued, the link not broken; `Request`'s `sent` false |
 | A reply frame exceeds `MaxMessageSize` | Drop the reply, record Warn run log `link: dropping a reply` (reason `frame_too_large`), the requester handling it by timeout |
 | The link is interrupted or the context expires while waiting for a reply | Return an error, `sent` true; whether the other side processed the request is unknown, which [broker](design-broker.md) reduces to an unknown result and makes resend-safe with the message identifier |
-| A candidate address cannot connect, times out, or its certificate fingerprint is not that peer's | Abandon the address and try the next; after all fail in one round, enter backoff |
+| A direct candidate address cannot connect, times out, or its endpoint presents another fingerprint | Abandon the address before presenting this side's certificate and try the next; after all fail in one round, enter backoff |
+| A relay candidate's relay is not usable | Skip it without connecting |
+| A relay candidate fails at the relay, or its endpoint presents another fingerprint | Abandon it, set `LastRelayFailure` by the outcome, try the next; after all fail in one round, enter backoff with the unchanged interval |
+| A pairing dial's endpoint presents a fingerprint outside the expectation | Abort the handshake before presenting a certificate; return `*pairing.EndpointMismatchError` |
+| A pairing dial through a relay fails at the relay | Return the relay client's error wrapped with `pairing.ErrDialFailed`; no retry |
 | The certificate fingerprint is not in the peer table and the first frame is not `PairRequest` | Reply `Reject` with reason "not a peer", close the connection, write audit |
 | A peer on which this side is the dialer connects in | Reply `Reject` with reason "role mismatch", close the connection, record in the run log; the other side enters backoff on receiving it, and listing Brokers shows this reason |
 | The other side's protocol version is incompatible | Reply `Reject`, close the stream; when this side is the dialer enter backoff, when the acceptor return to waiting; the run log records both versions |
 | An unpaired party connects in again | Its fingerprint is not in the peer table, handled as the unknown fingerprint above; the other side stops dialing after receiving `Reject` |
+| A direct probe finds no direct address, or its `Hello` exchange fails | The link stays relayed; no state, reason or detail changes, unless the relayed connection ended meanwhile, in which case enter backoff |
 | The send queue is full | Close the connection; when this side is the dialer enter backoff, when the acceptor return to waiting |
 | `Send` called while the send queue is full | Return `ErrQueueFull`, which is a `peer_unreachable` |
 | The state-frame queue exceeds 4096 frames or the 64 MiB payload cap | Close the connection; audit `link_down`'s `detail` is `inbound_limit`, run log `link_inbound_limit` with `peer` and `limit` (`state_frames` or `state_bytes`); when this side is the dialer enter backoff, when the acceptor return to waiting |
-| A second `Connect` stream opened on the same TCP connection | The second stream ends with an error, and the link already established on the connection is unaffected |
+| A second `Connect` stream opened on the same connection | The second stream ends with an error, and the link already established on the connection is unaffected |
 
-`link` itself writes four kinds of audit events: `link_up`, `link_down`, `connection_rejected` and `rejected_by_peer`. `link_up` and `link_down` are each written once per delivery of an establishment or teardown notification, `Peer` carrying the peer fingerprint and effective alias, and `link_down`'s `detail` being the name of the teardown reason; these two kinds do not fill in `MergeKey` and are not merged. `connection_rejected` is written when a connection with an unknown fingerprint is rejected, `Peer` carrying only the fingerprint, merged by source, with `detail` written `not a peer from <source prefix>` (`REQ-broker-pairing-015`, `REQ-broker-config-069`); `rejected_by_peer` is written on receiving a `Reject` with reason "not a peer" (`REQ-broker-pairing-035`).
+`link` itself writes four kinds of audit events: `link_up`, `link_down`, `connection_rejected` and `rejected_by_peer`. `link_up` and `link_down` are each written once per delivery of an establishment or teardown notification, `Peer` carrying the peer fingerprint and effective alias, and `link_down`'s `detail` being the name of the teardown reason, `moved_to_direct` for a direct probe's replacement; these two kinds do not fill in `MergeKey` and are not merged. `connection_rejected` is written when a connection with an unknown fingerprint is rejected, `Peer` carrying only the fingerprint, merged by source, with `detail` written `not a peer from <source>` (`REQ-broker-pairing-015`, `REQ-broker-config-069`); `rejected_by_peer` is written on receiving a `Reject` with reason "not a peer" (`REQ-broker-pairing-035`).
 
-The link protocol and frames are unchanged, and the link protocol version is not raised. The `broker_offline` in a delivery reply is interpreted by [broker](design-broker.md); this package only forwards the reply frame and is not changed by the new error code; an unupgraded sender treats an unrecognized numeric error code as `internal`, and the message still carries the receiver's explanation. Degradation appears only in the local interface, and link frames gain no new error code. Going offline does not change the link state, and a peer's status in `list_brokers` does not reflect whether the peer is offline. In local-only degraded run this package does not listen, a peer on which this side is the acceptor stays waiting, and a peer on which this side is the dialer dials as usual.
+Relaying adds no frame and no field to the link protocol, and the link protocol version is the same for direct and relayed links; a Broker that does not recognize the relay kind skips relay items (`REQ-broker-discovery-017`). The `broker_offline` in a delivery reply is interpreted by [broker](design-broker.md); this package only forwards the reply frame and is not changed by the new error code; an unupgraded sender treats an unrecognized numeric error code as `internal`, and the message still carries the receiver's explanation. Degradation appears only in the local interface, and link frames gain no new error code. Going offline does not change the link state, and a peer's status in `list_brokers` does not reflect whether the peer is offline. In local-only degraded run this package does not listen on TCP, a peer on which this side is the acceptor stays waiting for whatever reaches it, and a peer on which this side is the dialer dials as usual; whether the relay client runs in a degraded run, and so whether relayed connections arrive and relay candidates are usable, is decided by `broker`'s assembly, and `link` admits whatever `AcceptRelayed` receives under the rules above.
 
 ## Concurrency and Transaction Boundaries
 
@@ -428,20 +535,22 @@ Each link has one read goroutine, one write goroutine, one routing goroutine and
 
 All of one peer's connections together run at most 64 request handler goroutines at once; when the slots run out the routing goroutine stops at taking a slot and no longer reads frames, and the pressure is passed back to the peer through HTTP/2 flow control. When replacing a connection the old connection's handlers may still be running, so the new connection first waits for these slots, and reconnecting cannot stack a second concurrency. A connection closing makes a routing goroutine waiting for a slot exit immediately, so `Close` does not hang because of it. A handler must not wait for a reply on the same link, or when all slots are taken the routing goroutine stops reading frames and the reply can never arrive.
 
-The establishment and teardown notifications are delivered serially by one notification goroutine, the events first-in-first-out, and subscribers are called in `Subscribe` order. A connection's state frames begin to be processed only after all of its `onUp` have returned; a connection's `onDown` is enqueued only after that connection's state-frame handler goroutine exits, so the upper layer never receives this connection's state frames after `onDown`. `onDown` never runs on the caller's stack of `Send`, `Drop`, `Kick` or a queue overflow. When the acceptor replaces an old connection with a new one, it sends exactly one `onDown` then the new connection's `onUp`.
+The establishment and teardown notifications are delivered serially by one notification goroutine, the events first-in-first-out, and subscribers are called in `Subscribe` order. A connection's state frames begin to be processed only after all of its `onUp` have returned; a connection's `onDown` is enqueued only after that connection's state-frame handler goroutine exits, so the upper layer never receives this connection's state frames after `onDown`. `onDown` never runs on the caller's stack of `Send`, `Drop`, `Kick` or a queue overflow. When the acceptor replaces an old connection with a new one, and when the dialer's direct probe replaces a relayed connection, it sends exactly one `onDown` then the new connection's `onUp`: the new connection is installed only after the replaced connection's `onDown` is enqueued.
 
-Link state transitions are protected by a lock on the link record. While holding the lock it calls no `Peers`, `Settings`, subscriber callback or frame handler, and does no blocking network operation; closing is always asynchronous. `Drop` does not wait: it deletes the record and closes the connection asynchronously, sending `onDown` after that connection's state-frame handler goroutine exits; the same peer cannot install a new connection before this `onDown` is enqueued, so the upper layer always sees `onDown` before `onUp`. After `Close` returns there are no callbacks; a subscriber's callback must not call `Close`, and a frame handler must not call `Close` either (`Close` waits for it to return).
-
-## Extension Points
-
-How the connection underlying a link is established is an extension point, reserved for relaying through a third party at the connection layer. The current way is only one: the dialer connects directly to the acceptor's listen address, corresponding to a direct address item; the address item's kind leaves room for other establishment ways, and an unrecognized kind is skipped ([ADR-advertised-address](../../adr/adr-advertised-address.md)). A link's authentication, frame sending and receiving, and who is responsible for re-establishing it do not depend on how the connection is established: on a connection established in any way it does the same mutual TLS and fingerprint check, a peer pair still has only one link, and it is still established and re-established only by the dialer.
+Link state transitions are protected by a lock on the link record. While holding the lock it calls no `Peers`, `Settings`, `RelayDialer`, subscriber callback or frame handler, and does no blocking network operation; closing is always asynchronous. A direct probe runs on its own goroutine, at most one per record, and takes the record lock only to mark the replacement and to install the new connection. `Drop` does not wait: it deletes the record and closes the connection asynchronously, sending `onDown` after that connection's state-frame handler goroutine exits; the same peer cannot install a new connection before this `onDown` is enqueued, so the upper layer always sees `onDown` before `onUp`; a probe in flight for a dropped record discards its connection. `AcceptRelayed` returns at once and runs the inbound path on its own goroutine, as the listener does for a TCP connection. After `Close` returns there are no callbacks; a subscriber's callback must not call `Close`, and a frame handler must not call `Close` either (`Close` waits for it to return).
 
 ## Implementation Status
 
 | Capability | Status | Code |
 |---|---|---|
 | Binding the listen address and handling inbound connections | Implemented | `internal/link/listen.go`, `internal/link/handshake.go`, `internal/link/unauth.go`, `internal/link/source.go` (`Listen`, `acceptStream`, `serveInbound`, `unauthRegistry`, `sourcePrefix`) |
-| Dialing candidate addresses, backoff and re-establishing | Implemented | `internal/link/dial.go`, `internal/link/order.go`, `internal/link/transport.go` (`startDialLoop`, `orderCandidates`, `backoffDelay`, `dialTLS`) |
+| Dialing direct candidate addresses, backoff and re-establishing | Implemented | `internal/link/dial.go`, `internal/link/order.go`, `internal/link/transport.go` (`startDialLoop`, `orderCandidates`, `backoffDelay`, `dialTLS`) |
+| Checking the expected identity inside the TLS handshake | Not implemented | — |
+| Dialing relay candidate addresses and recording the outcome of the latest attempt through a relay | Not implemented | — |
+| Pairing dial with an expectation and through a relay | Not implemented | — |
+| Accepting relayed connections and counting each relay as one source | Not implemented | — |
+| Recording whether a link is direct or relayed | Not implemented | — |
+| Direct probe and replacement of a relayed connection | Not implemented | — |
 | The acceptor's wait and replacement by a new connection from the same peer | Implemented | `internal/link/record.go`, `internal/link/handshake.go` (`install`, `teardown`, `serveInbound`) |
 | Keepalive | Implemented | `internal/link/transport.go` (`serverOptions`, `newGRPCServer`, `clientKeepalive`) |
 | Ordered sending, serial state-frame handling and request/reply | Implemented | `internal/link/conn.go`, `internal/link/dispatch.go`, `internal/link/api.go` (`conn`, `runConn`, `Send`, `SendLatest`, `SendLatestKey`, `Request`, `enqueueLatest`) |

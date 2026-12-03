@@ -10,7 +10,7 @@ What each side sends is the digest set of the topics it currently has members in
 
 ## Responsibilities
 
-- Record each local agent's topics, handle joining and leaving, and clear all of an agent's memberships when it unregisters (`REQ-topics-001` to `REQ-topics-004`, `REQ-topics-022`).
+- Record each local agent's topics, handle joining and leaving, and clear all of an agent's memberships when [broker](design-broker.md) removes the agent after its last registration ends (`REQ-topics-001` to `REQ-topics-004`, `REQ-topics-022`, `REQ-agent-messaging-056`).
 - Exchange salted digests with the peer on each link, compute the shared topics, and send this side's rosters only for those topics; two sides computing the same digest for the same name by the same sender fingerprint and salt means the same topic (`REQ-topics-007`, `REQ-topics-009`, `REQ-topics-014`).
 - Store the roster each link's peer sends, discarding it whole when the link goes down.
 - Decide whether two agents are visible ([ADR-topic-scoped-visibility](../../adr/adr-topic-scoped-visibility.md), `REQ-topics-005`, `REQ-topics-006`).
@@ -18,7 +18,7 @@ What each side sends is the digest set of the topics it currently has members in
 
 ### Non-Responsibilities
 
-- Does not decide the default topic; [mcpserver](design-mcpserver.md) computes it and joins through a `broker` call.
+- Does not decide the default topic or restore membership after an agent registers again; the [adapter](design-adapter.md) holding the agent determines the default topic, remembers what it joined and joins through `broker` calls. An agent that has no default topic is refused by `broker` before this package is called.
 - Does not publish or propagate public topic declarations; [directory](design-directory.md) owns those. A public declaration at join time is handed by [broker](design-broker.md) to `directory` first, and only after success does it call this package to join. All topics in this package are treated as not public (`REQ-topics-008`).
 - Does not send a roster beyond the link that produced it; the system has no such forwarding ([ADR-direct-links-only](../../adr/adr-direct-links-only.md)).
 - Does not read the configuration and does not assemble agent addresses. Aliases and addresses are handled by `broker`.
@@ -29,9 +29,8 @@ Called by `broker`; the signatures are stable. Except `New` and `ValidateName`, 
 
 ```go
 // MaxMemberNameBytes is the longest byte count allowed for a member entry's name or
-// previous name. It equals inbox.MaxNameBytes; topic cannot reference inbox, so a test in
-// internal/broker guarantees the two are equal.
-const MaxMemberNameBytes = 128
+// previous name.
+const MaxMemberNameBytes = envelope.MaxNameBytes
 
 func New(t Transport, opts Options) *Registry
 func ValidateName(name string) error
@@ -68,7 +67,7 @@ type Transport interface {
 }
 ```
 
-`AgentID` is broker's internal agent identifier, the lowercase hex SHA-256 of `"session:" + socket path`. `AgentRef` names an agent: when `Peer` is the zero value it is a local agent identified by `ID`; when `Peer` is non-zero it is a remote agent on this link, `Ref` being its disambiguator in the peer roster and `ID` ignored.
+`AgentID` is broker's agent identifier, 64 lowercase hexadecimal digits: the SHA-256 of `session:` followed by the agent's identity input, which is the cleaned inbox socket path for an agent registered with one and `acct/<uid>/<stable identifier string>` otherwise ([ADR-agent-identity-from-stable-identifier](../../adr/adr-agent-identity-from-stable-identifier.md)). This package treats it as opaque. `AgentRef` names an agent: when `Peer` is the zero value it is a local agent identified by `ID`; when `Peer` is non-zero it is a remote agent on this link, `Ref` being its disambiguator in the peer roster and `ID` ignored.
 
 `Member` is a member entry whose fields are the name, the disambiguator, the status, the previous name, the publisher account name (`Account`, for display only) and `RefRequired` (the publisher requires that this member be addressed by its disambiguator, so name resolution must not select it). `Status` is one of `idle`, `busy`, `waiting`, `shell`, an empty string meaning unknown; an empty `PrevName` means no previous name.
 
@@ -86,7 +85,7 @@ type Transport interface {
 
 ## Dependencies
 
-`topic` references `link` to send and receive its own frame types and to subscribe to link establishment and teardown, and references no other package, matching the module dependency graph's direction.
+`topic` references `link` to send and receive its own frame types and to subscribe to link establishment and teardown, and [envelope](design-envelope.md) for the longest name a member entry may carry, so a local agent's name and a peer's member name share one limit; it references no other package, matching the module dependency graph's direction.
 
 ## UML Diagrams
 
@@ -229,3 +228,4 @@ The source of the peer roster is an extension point, reserved for interoperation
 | Local topic count and member count caps | Implemented | `internal/topic/local.go` (`maxLocalTopics`, `maxLocalTopicMembers`, `localTable.join`), `internal/topic/api.go` (`ErrTopicLimit`) |
 | Merged sending of digests and rosters, and send-failure logging | Implemented | `internal/topic/state.go` (`sendLatestLocked`, `sendRosterLocked`, `sendDeltaLocked`, `deliverLatestKeyLocked`, `logSendError`), `internal/topic/publish.go` (`Registry.Join`, `Registry.Leave`, `Registry.LeaveAll`, `Registry.AgentChanged`), `internal/topic/registry.go` (`Registry.handleDigests`) |
 | Visibility decision | Implemented | `internal/topic/query.go` (`visible`, `visibleAgents`, `remoteMembers`) |
+| Member name limit taken from `envelope.MaxNameBytes` | Not implemented | — |
