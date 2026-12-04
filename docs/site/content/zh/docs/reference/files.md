@@ -4,7 +4,7 @@ weight: 4
 description: "用户级和系统级 Broker 把配置、身份、对端表、名录、审计日志、服务定义、补全脚本和日志放在固定位置，聊天客户端把聊天会话放在账户的主目录下；中继服务则把配置、用户与密钥、数据和状态放在自己的固定位置。"
 ---
 
-Broker 把配置、身份、对端表、名录和审计日志放在固定位置；命令行聊天客户端把聊天会话放在账户的主目录下。Broker 的位置取决于部署形态：用户级 Broker 只服务一个账户；系统级 Broker 以 root 运行，服务本机上获准使用它的各个账户。
+Broker 把配置、身份、对端表、名录和审计日志放在固定位置；命令行聊天客户端把聊天会话放在账户的主目录下。Broker 的位置取决于部署级别：用户级 Broker 只服务一个账户；系统级 Broker 以 root 运行，服务本机上获准使用它的各个账户。
 
 ## 用户级 Broker
 
@@ -101,7 +101,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 
 `peers service install` 写入一个服务定义：
 
-| 平台 | 形态 | 路径 |
+| 平台 | 级别 | 路径 |
 |---|---|---|
 | Linux | 用户级 | `~/.config/systemd/user/peers.service`；`XDG_CONFIG_HOME` 为绝对路径时是 `$XDG_CONFIG_HOME/systemd/user/peers.service` |
 | Linux | 系统级 | `/etc/systemd/system/peers.service` |
@@ -112,7 +112,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 
 加 `--relay` 时，`peers service install` 写入的是中继服务的定义：
 
-| 平台 | 形态 | 路径 |
+| 平台 | 级别 | 路径 |
 |---|---|---|
 | Linux | 用户级 | `~/.config/systemd/user/peers-relay.service`；`XDG_CONFIG_HOME` 为绝对路径时是 `$XDG_CONFIG_HOME/systemd/user/peers-relay.service` |
 | Linux | 系统级 | `/etc/systemd/system/peers-relay.service` |

@@ -24,7 +24,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 `--version` 必须写在所有其他参数之前。它指定一个已发布的版本；这个版本没有可安装的发布包时，脚本中止并报 `version <version> not found`。其余参数原样传给发布包里的 `install.sh`，所以下一节的选项在这里同样可用。
 
-这条命令要求 macOS 或 Linux、amd64 或 arm64；用 `curl` 取脚本，脚本内部下载发布包时用 `curl` 或 `wget`；有 `tar`；有 `sha256sum` 或 `shasum`；能访问 github.com。系统级形式还需要 `sudo`。
+这条命令要求 macOS 或 Linux、amd64 或 arm64；用 `curl` 取脚本，脚本内部下载发布包时用 `curl` 或 `wget`；有 `tar`；有 `sha256sum` 或 `shasum`；能访问 github.com。系统级安装还需要 `sudo`。
 
 除非用 `--version` 指定了版本，脚本会取最新正式版本的版本号，然后把本平台的发布包和同一版本的 `checksums.txt` 下载到临时目录，校验发布包，解压后执行其中的 `install.sh`。脚本的每次下载都只走 HTTPS；无论用 `curl` 还是 `wget`，遇到跳转到 http 地址都会拒绝。下载失败或校验和不符时，脚本中止，主机上不留任何改动；脚本退出或被中断时，临时目录会被删除。脚本自身没下载完整时什么都不会执行，因为它的工作在最后一行才开始。
 
@@ -83,7 +83,7 @@ sh ./install.sh
 
 脚本会像在线命令一样询问级别；见[选择安装级别](#选择安装级别)。
 
-用户级形式把二进制装到 `~/.local/bin`，安装并启动用户级 Broker 服务，并为你的账户注册 MCP 服务。系统级形式把二进制装到 `/usr/local/bin`，安装并启动系统级 Broker 服务，并为执行安装的账户注册 MCP 服务；它还会创建 `peers` 组，并询问是否把这个账户加入组内。管理组的含义、这个询问及其效果见[管理组]({{< relref "management-permissions.md" >}}#管理组)。
+用户级安装把二进制装到 `~/.local/bin`，安装并启动用户级 Broker 服务，并为你的账户注册 MCP 服务。系统级安装把二进制装到 `/usr/local/bin`，安装并启动系统级 Broker 服务，并为执行安装的账户注册 MCP 服务；它还会创建 `peers` 组，并询问是否把这个账户加入组内。管理组的含义、这个询问及其效果见[管理组]({{< relref "management-permissions.md" >}}#管理组)。
 
 脚本接受这些选项：
 
@@ -214,7 +214,7 @@ peers service install
 peers service run
 ```
 
-启动 Broker 之后，会话不必重新连接 MCP 服务。系统级与用户级两种服务形态以及卸载方法见[把 Broker 安装为服务]({{< relref "run-as-service.md" >}})。
+启动 Broker 之后，会话不必重新连接 MCP 服务。用户级与系统级，以及如何卸载服务，见[把 Broker 安装为服务]({{< relref "run-as-service.md" >}})。
 
 ## 从源码构建
 

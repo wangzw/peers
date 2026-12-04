@@ -4,7 +4,7 @@ weight: 4
 description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, and the chat client keeps its sessions in the account's home directory. The relay service keeps its configuration, users and keys, data and status in fixed locations of its own."
 ---
 
-The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the deployment form: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host.
+The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the deployment level: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host.
 
 ## User Broker
 
@@ -101,7 +101,7 @@ The record carries no user name, key, key id or rendezvous id, and its times are
 
 `peers service install` writes one service definition:
 
-| Platform | Form | Path |
+| Platform | Level | Path |
 |---|---|---|
 | Linux | user | `~/.config/systemd/user/peers.service`, or `$XDG_CONFIG_HOME/systemd/user/peers.service` when `XDG_CONFIG_HOME` is set to an absolute path |
 | Linux | system | `/etc/systemd/system/peers.service` |
@@ -112,7 +112,7 @@ Every definition starts the binary with `service run --allow-degraded`. The leve
 
 With `--relay`, `peers service install` writes the relay service's definition instead:
 
-| Platform | Form | Path |
+| Platform | Level | Path |
 |---|---|---|
 | Linux | user | `~/.config/systemd/user/peers-relay.service`, or `$XDG_CONFIG_HOME/systemd/user/peers-relay.service` when `XDG_CONFIG_HOME` is set to an absolute path |
 | Linux | system | `/etc/systemd/system/peers-relay.service` |
