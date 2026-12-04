@@ -145,16 +145,16 @@ A relay MUST join a dialer only to a Broker registered at that same relay.
 A dialer MUST try a peer's direct addresses first and then, except as `REQ-relay-034` provides, the relay addresses of relays for which it holds a relay API key, whatever its registration setting for that relay.
 
 - **Acceptance**: A peer reachable directly is linked directly. With the direct path blocked, the link is relayed through a relay for which the dialer holds a key. With the direct path blocked and the dialer's registration set off for relay R (`REQ-broker-config-073`), the dialer still dials the peer's relay address at R and the link is established through R.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`, `test/e2e/relay_candidates_test.go` `TestRelayCandidates`
 
 ### REQ-relay-015
 
 While a link is relayed, the dialer MUST try the peer's direct addresses at the direct probe interval (`REQ-broker-config-074`) and move the link to a direct connection when one succeeds.
 
 - **Acceptance**: With the direct path blocked, the dialer's `list_brokers` result shows the link as relayed (`REQ-broker-discovery-019`). Unblock the direct path: within one interval the `list_brokers` result shows the link as direct, with no user action. With the interval set to 0, the link stays relayed after the direct path is unblocked.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`, `TestRelayDirectProbeOff`
 
 ### REQ-relay-016
 
@@ -401,16 +401,16 @@ When a pairing through a relay fails because the relay refused the dial for a li
 When a relay refuses, because of a limit, a dialer's attempt to re-establish the link with a peer, the dialer MUST keep trying to re-establish it as `REQ-broker-pairing-018` specifies.
 
 - **Acceptance**: R refuses every attempt of B to re-establish its link with A for a limit: B's attempts keep reaching R, the waits between them grow until they reach `link.reconnect_max`, and while R keeps refusing no wait between two consecutive attempts exceeds `link.reconnect_max`. When the limit no longer applies, the link is re-established with no user action.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits`
 
 ### REQ-relay-053
 
 When a relay's refusal of a dial for a limit states a time to wait, the dialer re-establishing a link MUST wait at least that time before its next attempt.
 
 - **Acceptance**: A test relay refuses B's attempt to re-establish its link and states a wait longer than `link.reconnect_max`: B's next attempt reaches the relay no earlier than that wait after the refusal.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits`
 
 ### REQ-relay-054
 

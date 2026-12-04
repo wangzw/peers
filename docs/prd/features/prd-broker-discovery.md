@@ -174,8 +174,8 @@ When a card contains a direct address item written in a nonconforming way, this 
 For each connected peer, `list_brokers` MUST show whether the link is direct or relayed and, for a relayed link, through which relay.
 
 - **Acceptance**: Broker A is linked to peer B directly and to peer C through relay R: in A's `list_brokers` result, B is shown as direct and C as relayed through R. After the link with C moves to a direct connection as `REQ-relay-015` specifies, it shows C as direct.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`
 
 ### REQ-broker-discovery-020
 
@@ -246,8 +246,8 @@ A Broker MUST treat a card whose advertised address list holds more than 8 direc
 When the dialer's latest attempt to re-establish the link with a peer through a relay was refused by the relay because of a limit, that peer's `status_detail` in `list_brokers` and its status detail in `peers broker list` MUST state the relay's reason.
 
 - **Acceptance**: B is the dialer of peer A, the direct path between them is blocked and the link is relayed through R. With B's relay user at R at its limit on [relayed connections](../../glossary.md), cut the link: A's `status_detail` in B's `list_brokers` result and A's status detail in B's `peers broker list` state that the relay refused because this relay user exceeded a limit (`REQ-relay-016`). With A's relay user at R at its limit instead, cut the link: A's detail in both states that the relay cannot join the connection at this time, and names neither A's relay user nor the limit. In both cases A's status is not connected. The detail is text for people; the check is that each reason is stated, not that the text matches a fixed string.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits`
 
 ### REQ-broker-discovery-029
 
@@ -270,8 +270,8 @@ A Broker MUST write each card it treats as invalid under `REQ-broker-discovery-0
 For each connected peer, `peers broker list` MUST show whether the link is direct or relayed and, for a relayed link, through which relay.
 
 - **Acceptance**: Broker A is linked to peer B directly and to peer C through relay R: in A's `peers broker list` output, B is shown as direct and C as relayed through R. After the link with C moves to a direct connection as `REQ-relay-015` specifies, it shows C as direct.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`
 
 ### REQ-broker-discovery-032
 
