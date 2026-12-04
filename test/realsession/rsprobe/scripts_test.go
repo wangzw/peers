@@ -331,6 +331,69 @@ func TestProbeScriptsUseTheLibraryCleanupChain(t *testing.T) {
 	}
 }
 
+// TestProbeScriptsAvoidBash32CaseExpansions checks that the probe scripts use
+// no case-modifying parameter expansion: bash 3.2, which macOS ships as
+// /bin/bash, rejects ${x,,}, ${x^^}, ${x,} and ${x^} with "bad substitution".
+// The rsprobe tests source lib.sh through exec.Command("bash"), so such a
+// construct in the library fails the macOS test job.
+func TestProbeScriptsAvoidBash32CaseExpansions(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join(probeScriptsDir, "*.sh"))
+	if err != nil {
+		t.Fatalf("globbing probe scripts: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatalf("no probe scripts found in %s", probeScriptsDir)
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		for _, finding := range bash32CaseExpansionFindings(string(data)) {
+			t.Errorf("%s uses a case-modifying expansion bash 3.2 rejects: %q", path, finding)
+		}
+	}
+
+	for _, line := range []string{
+		`if [[ "${zone,,}" != z ]]; then`,
+		`upper="${name^^}"`,
+		`first="${name,}"`,
+		`first="${name^}"`,
+		`lower="${NAME,,}"`,
+		`stripped="${name,pat}"`,
+		`folded="${name^pat}"`,
+	} {
+		if findings := bash32CaseExpansionFindings(line); len(findings) == 0 {
+			t.Errorf("the check does not report %q", line)
+		}
+	}
+	for _, line := range []string{
+		`if [[ "$zone" != z && "$zone" != Z ]]; then`,
+		`local off_hour=$((10#${zone:1:2}))`,
+		`local frac="${BASH_REMATCH[8]}" zone="${BASH_REMATCH[9]}"`,
+		`printf '%s' "${value@Q}"`,
+	} {
+		if findings := bash32CaseExpansionFindings(line); len(findings) != 0 {
+			t.Errorf("the check reports a bash 3.2 line %q as %v", line, findings)
+		}
+	}
+}
+
+// bash32CaseExpansionFindings returns the non-comment lines that use ${x,,},
+// ${x^^}, ${x,}, ${x^}, ${x,pat} or ${x^pat}, in a plain or subscripted
+// expansion.
+func bash32CaseExpansionFindings(text string) []string {
+	pattern := regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(\^\^|,,|\^|,)[^}]*\}`)
+	var findings []string
+	for _, line := range strings.Split(text, "\n") {
+		line = stripShellComment(line)
+		if pattern.MatchString(line) {
+			findings = append(findings, strings.TrimSpace(line))
+		}
+	}
+	return findings
+}
+
 // TestProbeNamesMatchScripts checks that the probe scripts and the Linux workflow
 // case list equal probeNames and the macOS case list is a subset of it.
 func TestProbeNamesMatchScripts(t *testing.T) {

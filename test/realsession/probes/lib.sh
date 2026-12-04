@@ -595,7 +595,7 @@ rs_iso_to_ms() {
 		return 1
 	fi
 	local offset=0
-	if [[ "${zone,,}" != z ]]; then
+	if [[ "$zone" != z && "$zone" != Z ]]; then
 		local sign=1
 		if [[ "${zone:0:1}" == "-" ]]; then
 			sign=-1
