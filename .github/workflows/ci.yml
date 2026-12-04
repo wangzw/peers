@@ -224,27 +224,53 @@ jobs:
         with:
           go-version: "1.27"
           cache: true
-      - name: Run the macOS service end-to-end tests
-        run: make e2e-darwin
-      - name: Clean up the installed services
+      - name: Run the user-level macOS service tests without sudo
+        run: |
+          bin="$RUNNER_TEMP/e2e-nosudo-bin"
+          log="$RUNNER_TEMP/e2e-nosudo-calls"
+          mkdir -p "$bin"
+          : > "$log"
+          cat > "$bin/sudo" <<EOF
+          #!/bin/sh
+          printf '%s\n' "\$*" >> "$log"
+          exit 1
+          EOF
+          chmod +x "$bin/sudo"
+          rc=0
+          PATH="$bin:$PATH" make e2e-darwin || rc=$?
+          if [ -s "$log" ]; then
+            echo "the user-level service tests called sudo:" >&2
+            cat "$log" >&2
+            exit 1
+          fi
+          exit "$rc"
+      - name: Run the system-level macOS service tests
+        if: ${{ !cancelled() }}
+        run: make e2e-darwin-system
+      - name: Clean up the user-level services
         if: always()
         run: |
           uid="$(id -u)"
           launchctl bootout "gui/$uid/io.github.wangzw.peers" 2>/dev/null || true
-          sudo launchctl bootout "system/io.github.wangzw.peers" 2>/dev/null || true
-          sudo pkill -f 'peers-test broker --system --listen :17446' 2>/dev/null || true
           rm -f "$HOME/Library/LaunchAgents/io.github.wangzw.peers.plist"
-          sudo rm -f "/Library/LaunchDaemons/io.github.wangzw.peers.plist"
           launchctl bootout "gui/$uid/io.github.wangzw.peers.relay" 2>/dev/null || true
-          sudo launchctl bootout "system/io.github.wangzw.peers.relay" 2>/dev/null || true
           rm -f "$HOME/Library/LaunchAgents/io.github.wangzw.peers.relay.plist"
+          rm -f "$HOME/.peers/relay.yaml" "$HOME/.peers/relay-users.yaml"
+          rm -rf "$HOME/.peers/relay"
+          rm -rf "$HOME"/peers-darwin-e2e-* "$HOME/update-test" "$HOME/uninstall-test"
+          rm -rf "$RUNNER_TEMP/e2e-nosudo-bin" "$RUNNER_TEMP/e2e-nosudo-calls"
+      - name: Clean up the system-level services
+        if: always()
+        run: |
+          sudo launchctl bootout "system/io.github.wangzw.peers" 2>/dev/null || true
+          sudo rm -f "/Library/LaunchDaemons/io.github.wangzw.peers.plist"
+          sudo launchctl bootout "system/io.github.wangzw.peers.relay" 2>/dev/null || true
           sudo rm -f "/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist"
           sudo rm -f /etc/peers/relay.yaml /etc/peers/relay-users.yaml
           sudo rm -rf /var/lib/peers/relay
-          rm -f "$HOME/.peers/relay.yaml" "$HOME/.peers/relay-users.yaml"
-          rm -rf "$HOME/.peers/relay"
           sudo rm -f /usr/local/libexec/peers-test
           sudo rm -f /usr/local/libexec/peers-e2e
+          sudo dseditgroup -o delete peers-admin-probe 2>/dev/null || true
           # Remove the many-group test account and groups only when the name
           # still carries the id the test uses. A real account with a different
           # id is left alone and reported.

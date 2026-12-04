@@ -101,7 +101,7 @@ RELEASE_NOTES_VERSION ?= v0.7.0
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint test test-root e2e e2e-darwin cover-report cover-check docs-check check site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint test test-root e2e e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -369,15 +369,25 @@ cover-check:
 	rm -f '$(COVER_DIR)/coverage.txt'; \
 	go run ./scripts/coverreport -i '$(COVER_INPUT_DIRS)' -root '$(CURDIR)' -o '$(COVER_DIR)/coverage.txt' -format '$(COVER_FORMAT)' -total '$(COVER_TOTAL)' -package '$(COVER_PACKAGE)'
 
-# The macOS service end-to-end tests exercise launchd on the host, so they run
-# on macOS only and use the real launchctl and sudo. The system and
-# user tests run serially because both use the same launchd label.
+# The user-level macOS service end-to-end tests exercise launchd on the host, so
+# they run on macOS only. They use no sudo; the system-level tests are the
+# e2e-darwin-system target.
 e2e-darwin:
 	@if [ "$$(go env GOOS)" != darwin ]; then \
 		echo "e2e-darwin: requires macOS (go env GOOS is $$(go env GOOS))" >&2; \
 		exit 1; \
 	fi
 	go test -v -tags e2e_darwin -count=1 -timeout $(E2E_TIMEOUT) -p 1 -parallel 1 ./test/e2e/darwinservice
+
+# The system-level macOS service end-to-end tests install root-owned files and
+# run the product as root, so they run on macOS only. They run serially because
+# the tests share the launchd label.
+e2e-darwin-system:
+	@if [ "$$(go env GOOS)" != darwin ]; then \
+		echo "e2e-darwin-system: requires macOS (go env GOOS is $$(go env GOOS))" >&2; \
+		exit 1; \
+	fi
+	go test -v -tags e2e_darwin -count=1 -timeout $(E2E_TIMEOUT) -p 1 -parallel 1 ./test/e2e/darwinservice/system
 
 # Document standards plus a render of every Mermaid diagram in the docs that
 # differ from origin/main. scripts/docs-check.sh owns the details, including
