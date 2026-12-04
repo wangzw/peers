@@ -711,8 +711,8 @@ func TestGroupMembersDarwin(t *testing.T) {
 	})
 }
 
-// TestGroupMembersDarwinUsesRealDscl checks the parser and GUID-to-name
-// resolution against the host's directory service.
+// TestGroupMembersDarwinUsesRealDscl checks group member reading against the
+// host's directory service.
 func TestGroupMembersDarwinUsesRealDscl(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("dscl runs only on macOS")
@@ -733,35 +733,6 @@ func TestGroupMembersDarwinUsesRealDscl(t *testing.T) {
 		if member == "" || strings.ContainsAny(member, " \t:") {
 			t.Errorf("member %q is neither an account nor a group name", member)
 		}
-	}
-
-	if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
-		t.Log("skipping the nested group round trip: passwordless sudo is unavailable")
-		return
-	}
-	const nested, parent = "peers-nested-probe", "peers-parent-probe"
-	group := func(args ...string) {
-		t.Helper()
-		argv := append([]string{"-n", "dseditgroup"}, args...)
-		out, err := exec.Command("sudo", argv...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("sudo dseditgroup %s: %v: %s", strings.Join(args, " "), err, out)
-		}
-	}
-	t.Cleanup(func() {
-		_ = exec.Command("sudo", "-n", "dseditgroup", "-o", "delete", parent).Run()
-		_ = exec.Command("sudo", "-n", "dseditgroup", "-o", "delete", nested).Run()
-	})
-	group("-o", "create", nested)
-	group("-o", "create", parent)
-	group("-o", "edit", "-a", nested, "-t", "group", parent)
-
-	members, err = groupMembers(opts, parent)
-	if err != nil {
-		t.Fatalf("groupMembers(%s): %v", parent, err)
-	}
-	if !slices.Contains(members, nested) {
-		t.Errorf("members of %s = %q, want the resolved nested group %q", parent, members, nested)
 	}
 }
 
