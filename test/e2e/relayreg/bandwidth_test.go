@@ -3,8 +3,6 @@
 package relayreg
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,12 +10,12 @@ import (
 )
 
 // bandwidthDrain is how long each connection writes at full speed; at the
-// limits below it leaves far more queued than the relay can drain inside the
-// status writer's one-second period, so the throttled count stays up.
+// limits below it leaves far more queued than the relay can drain before the
+// connection closes.
 const bandwidthDrain = 2 * time.Second
 
 // TestREQRelay066_BandwidthThrottlesAndStaysOpen checks the three acceptance
-// cases of REQ-relay-066 through the relay's throttled-connection count and the
+// cases of REQ-relay-066 through the relay's throttled-connection record and the
 // open connection: the target user's limit below the dialer's slows the
 // connection, the dialer's limit below the target's slows it, and a second
 // connection of the target's user using its whole bandwidth slows this one
@@ -48,7 +46,7 @@ func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
 		target, targetReg := openScriptedRegisteredLeg(t, rc.c, "hostA", rn, "bwTargetLower", rc.key(t, "relay1", "bob"))
 		leg := openScriptedDial(t, rc.c, "hostA", rn, rc.key(t, "relay1", "alice"), target)
 		accept := joinAcceptLeg(t, rc.c, "hostA", targetReg.Leg)
-		pumpAndWaitThrottled(t, rc.c, rn, leg)
+		pumpRelayLeg(t, rc, leg)
 		if events := rc.c.RelayClientEvents(t, "hostA", leg); events.Closed {
 			t.Errorf("the connection throttled to the target user's limit closed")
 		}
@@ -56,20 +54,20 @@ func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
 		// written without draining the slow connection's buffered data.
 		rc.c.RelayClientClose(t, "hostA", accept)
 		rc.c.RelayClientClose(t, "hostA", leg)
-		waitRelayRecordThrottled(t, rn, "alice", "bob")
+		harness.WaitRelayThrottledRecord(t, harness.EventTimeout, "alice", "bob", relayRecords(t, rn))
 	})
 
 	t.Run("dialer lower", func(t *testing.T) {
 		target, targetReg := openScriptedRegisteredLeg(t, rc.c, "hostA", rn, "bwDialerLower", rc.key(t, "relay1", "dave"))
 		leg := openScriptedDial(t, rc.c, "hostA", rn, rc.key(t, "relay1", "carol"), target)
 		accept := joinAcceptLeg(t, rc.c, "hostA", targetReg.Leg)
-		pumpAndWaitThrottled(t, rc.c, rn, leg)
+		pumpRelayLeg(t, rc, leg)
 		if events := rc.c.RelayClientEvents(t, "hostA", leg); events.Closed {
 			t.Errorf("the connection throttled to the dialer user's limit closed")
 		}
 		rc.c.RelayClientClose(t, "hostA", accept)
 		rc.c.RelayClientClose(t, "hostA", leg)
-		waitRelayRecordThrottled(t, rn, "carol", "dave")
+		harness.WaitRelayThrottledRecord(t, harness.EventTimeout, "carol", "dave", relayRecords(t, rn))
 	})
 
 	t.Run("shared target bucket", func(t *testing.T) {
@@ -80,54 +78,38 @@ func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
 
 		// The dialer is erin, below her own limit; the target is bob, whose
 		// bandwidth the drain connection already uses.
-		target := openScriptedRegistered(t, rc.c, "hostA", rn, "bwSharedTarget", rc.key(t, "relay1", "bob"))
+		target, targetReg := openScriptedRegisteredLeg(t, rc.c, "hostA", rn, "bwSharedTarget", rc.key(t, "relay1", "bob"))
 		leg := openScriptedDial(t, rc.c, "hostA", rn, rc.key(t, "relay1", "erin"), target)
-		pumpAndWaitThrottled(t, rc.c, rn, leg)
+		accept := joinAcceptLeg(t, rc.c, "hostA", targetReg.Leg)
+		pumpRelayLeg(t, rc, leg)
 		if events := rc.c.RelayClientEvents(t, "hostA", leg); events.Closed {
 			t.Errorf("the connection slowed by the target user's shared bandwidth closed")
 		}
 		if events := rc.c.RelayClientEvents(t, "hostA", drain); events.Closed {
 			t.Errorf("the connection using the target user's bandwidth closed")
 		}
-		// The throttled count is relay-wide, so it cannot attribute the wait to
-		// this connection; TestSpliceBandwidthSharedTarget checks that the shared
-		// bucket, not the dialer's own limit, is what slows it.
+		// Closing the accept leg ends the copy at once, so the record is
+		// written without draining the slow connection's buffered data.
+		rc.c.RelayClientClose(t, "hostA", accept)
 		rc.c.RelayClientClose(t, "hostA", leg)
 		rc.c.RelayClientClose(t, "hostA", drain)
+		// The record shows the erin/bob connection was throttled; that the
+		// shared bucket, not the dialer's own limit, is what slows it is
+		// checked by TestSpliceBandwidthSharedTarget.
+		harness.WaitRelayThrottledRecord(t, harness.EventTimeout, "erin", "bob", relayRecords(t, rn))
 	})
 }
 
-// pumpAndWaitThrottled writes leg at full speed on hostA and waits until the
-// relay counts a relayed connection waiting for bandwidth.
-func pumpAndWaitThrottled(t *testing.T, c *harness.Cluster, rn *harness.RelayNode, leg string) {
+// pumpRelayLeg writes leg at full speed for bandwidthDrain.
+func pumpRelayLeg(t *testing.T, rc *relayCluster, leg string) {
 	t.Helper()
-	c.RelayClientPump(t, "hostA", leg, harness.RelayClientPumpSpec{Duration: bandwidthDrain})
-	harness.Eventually(t, harness.EventTimeout, "the relay to report a throttled connection", func() (bool, string) {
-		status, ok := rn.Status(t)
-		if !ok {
-			return false, "no status record"
-		}
-		return status.ThrottledConnections > 0, fmt.Sprintf("throttled connections = %d", status.ThrottledConnections)
-	})
+	rc.c.RelayClientPump(t, "hostA", leg, harness.RelayClientPumpSpec{Duration: bandwidthDrain})
 }
 
-// waitRelayRecordThrottled waits until the relay's connection log holds a
-// relayed record for the dialer user and target user with a non-zero throttled
-// time.
-func waitRelayRecordThrottled(t *testing.T, rn *harness.RelayNode, dialerUser, targetUser string) {
-	t.Helper()
-	harness.Eventually(t, harness.EventTimeout, "a relayed record with throttled time", func() (bool, string) {
+// relayRecords returns a reader of the relay's connection records.
+func relayRecords(t *testing.T, rn *harness.RelayNode) func() []harness.RelayConnRecord {
+	return func() []harness.RelayConnRecord {
 		records, _ := rn.ConnLog(t)
-		var seen []string
-		for _, record := range records {
-			if record.Kind != "relayed" {
-				continue
-			}
-			seen = append(seen, strings.Join([]string{record.User, record.PeerUser}, "/"))
-			if record.User == dialerUser && record.PeerUser == targetUser && record.Throttled > 0 {
-				return true, ""
-			}
-		}
-		return false, "relayed records are " + strings.Join(seen, ", ")
-	})
+		return records
+	}
 }

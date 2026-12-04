@@ -467,6 +467,7 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("discovery_test.go", "discWaitPublicTopicGone", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass discBound(1) 31s or discBound(2) 32s for list_topics (28s), checked by hand"),
 	boundGuardSkipAt("harness/wait.go", "WaitConnected", "EventuallyPoll", 1, "bound is not static: liftWaitBound(bound, list_brokers) is at least ToolWaitBound 28s for list_brokers (28s), checked by hand"),
 	boundGuardSkipAt("harness/wait.go", "WaitRegistered", "EventuallyPoll", 1, "bound is not static: liftWaitBound(bound, list_agents) is at least ListAgentsWaitBound 48s for list_agents (48s), checked by hand"),
+	boundGuardSkipAt("harness/relaythrottle_test.go", "TestWaitRelayThrottledRecordReadsPastTheTransfer", "WaitRelayThrottledRecord", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("harness/wait_test.go", "TestCallUntilOKDoesNotRetryTransportError", "CallUntilOK", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("harness/wait_test.go", "TestCallUntilOKRetriesToolError", "CallUntilOK", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("harness/wait_test.go", "TestEventuallyPollKeepsLongerBound", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
