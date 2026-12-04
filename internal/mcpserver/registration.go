@@ -55,8 +55,12 @@ type registrationController struct {
 	membership      []adapter.Topic
 	pending         []string
 	defaultsSettled bool
-	ended           bool
-	stopped         bool
+	// userSettled holds every topic the user joined or left through a tool. A
+	// topic in this set is never recorded as a default again, so no default join
+	// adds it back or replaces the declaration the user gave.
+	userSettled map[string]bool
+	ended       bool
+	stopped     bool
 	// stopCtx ends the Broker calls the controller owns, such as joining a
 	// default topic recorded before its handle was attached.
 	stopCtx    context.Context
@@ -404,8 +408,10 @@ func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Re
 		}
 		// Record the automatic defaults in the controller, so a handle that is
 		// not attached yet joins them at attach and this call's join removes
-		// each one only once it succeeds.
-		c.pending = appendUnique(c.pending, res.Automatic(autoJoin)...)
+		// each one only once it succeeds. A topic the user joined or left
+		// through a tool is not a default again: recording it would let a
+		// default join undo the user's leave or replace the user's declaration.
+		c.pending = appendUnique(c.pending, c.keepUnsettledLocked(res.Automatic(autoJoin))...)
 		c.mu.Unlock()
 	}
 
@@ -530,6 +536,33 @@ func (c *registrationController) forgetPendingLocked(name string) {
 	}
 }
 
+// settleUserTopicLocked records that the user joined or left name through a
+// tool and drops it from the pending defaults. A later completion does not
+// record it as a default again, so a default join neither adds it back nor
+// replaces the declaration the user gave. The caller holds c.mu.
+func (c *registrationController) settleUserTopicLocked(name string) {
+	if c.userSettled == nil {
+		c.userSettled = make(map[string]bool)
+	}
+	c.userSettled[name] = true
+	c.forgetPendingLocked(name)
+}
+
+// keepUnsettledLocked drops from names every topic the user has settled. The
+// caller holds c.mu.
+func (c *registrationController) keepUnsettledLocked(names []string) []string {
+	if len(c.userSettled) == 0 {
+		return names
+	}
+	kept := make([]string, 0, len(names))
+	for _, name := range names {
+		if !c.userSettled[name] {
+			kept = append(kept, name)
+		}
+	}
+	return kept
+}
+
 func appendUnique(have []string, add ...string) []string {
 	for _, name := range add {
 		found := false
@@ -612,6 +645,10 @@ func (c *registrationController) Client(ctx context.Context) (localpb.LocalClien
 func (c *registrationController) Join(ctx context.Context, name string, public bool, description string) ([]string, error) {
 	c.mu.Lock()
 	reg := c.reg
+	// The user's join settles the topic before the adapter call, so a default
+	// join already in flight or started later sends nothing for it and cannot
+	// replace this declaration.
+	c.settleUserTopicLocked(name)
 	c.mu.Unlock()
 	if reg == nil {
 		return nil, registrationNotRegisteredError()
@@ -622,10 +659,10 @@ func (c *registrationController) Join(ctx context.Context, name string, public b
 func (c *registrationController) Leave(ctx context.Context, name string) ([]string, error) {
 	c.mu.Lock()
 	reg := c.reg
-	// A default topic the user leaves must not be joined by a pending or
-	// in-flight default join, so drop it from the pending list before the leave
-	// reaches the adapter.
-	c.forgetPendingLocked(name)
+	// The user's leave settles the topic before the leave reaches the adapter,
+	// so a default join already in flight or started later does not add it back,
+	// even when the Broker refuses the leave.
+	c.settleUserTopicLocked(name)
 	c.mu.Unlock()
 	if reg == nil {
 		return nil, registrationNotRegisteredError()
