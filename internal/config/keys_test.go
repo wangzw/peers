@@ -12,7 +12,7 @@ import (
 // TestKeyTableCompleteAndDefaults checks that every key's type and default
 // match the table and that no entry is missing.
 func TestKeyTableCompleteAndDefaults(t *testing.T) {
-	if got, want := len(keyTable), 33; got != want {
+	if got, want := len(keyTable), 34; got != want {
 		t.Fatalf("key table has %d keys, want %d", got, want)
 	}
 	type expectation struct {
