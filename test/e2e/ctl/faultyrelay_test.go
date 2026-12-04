@@ -139,6 +139,29 @@ func ctlStartJoin(t *testing.T, addr string, reg *tls.Conn, dialID string) (*tls
 	return dial, accept
 }
 
+// waitCtlFaultyRelayLeg waits until the faulty relay has recorded an answer on
+// its one leg and returns that leg. The relay records the answer after it has
+// written the answer to the leg, so a test that has already read the answer from
+// the connection can still find the relay's own record without one. It re-reads
+// the record every 10ms, bounded, rather than asserting once.
+func waitCtlFaultyRelayLeg(t *testing.T, ctx context.Context, client *ctl.Client) ctl.FaultyRelayLeg {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		legs, err := client.FaultyRelayLegs(ctx)
+		if err != nil {
+			t.Fatalf("reading the legs: %v", err)
+		}
+		if len(legs.Legs) == 1 && legs.Legs[0].Answer != "" {
+			return legs.Legs[0]
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("legs = %+v, want one leg with an answer within 5s", legs.Legs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestCtlFaultyRelayJoinToTakesEffect checks that a join_to control set through
 // the control client makes a dial of one id join another id's registration.
 func TestCtlFaultyRelayJoinToTakesEffect(t *testing.T) {
@@ -290,14 +313,7 @@ func TestCtlFaultyRelay(t *testing.T) {
 		t.Fatal("supersede(id) = false with a current registration")
 	}
 
-	legs, err := client.FaultyRelayLegs(ctx)
-	if err != nil {
-		t.Fatalf("reading the legs: %v", err)
-	}
-	if len(legs.Legs) != 1 {
-		t.Fatalf("legs = %+v, want one", legs.Legs)
-	}
-	leg := legs.Legs[0]
+	leg := waitCtlFaultyRelayLeg(t, ctx, client)
 	if leg.Kind != "register" || leg.APIKey != "key" || leg.RendezvousID != "id" {
 		t.Fatalf("leg = %+v, want the register leg", leg)
 	}
