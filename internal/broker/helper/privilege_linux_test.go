@@ -64,7 +64,7 @@ func TestRootAccessCheckUsesTargetCredentials(t *testing.T) {
 func requireRoot(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() != 0 {
-		t.Skip("requires root: run with sudo to exercise credential derivation")
+		t.Skip("requires root: runs as root in the plain e2e container through TestBrokerHelperRealIdentity (REQ-broker-config-129)")
 	}
 }
 

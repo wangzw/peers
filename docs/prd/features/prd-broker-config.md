@@ -1040,8 +1040,8 @@ A system-level `peers uninstall`, with or without `--purge`, MUST NOT remove or 
 A system Broker MUST decide whether a caller's account may read or write the Broker's configuration file in a check process that runs as root with that account's effective user id, effective group id and groups, while the process's real and saved user ids remain root.
 
 - **Acceptance**: On a Linux host, start a system Broker's permission check for account A: while it runs, the check process's real and saved user ids are 0, its effective user id, effective group id and groups are A's, and a process of A that sends signal 0 to the check process gets "operation not permitted". For files owned by root: a file of mode 0640 whose group is A's primary group is judged readable for A and not readable for an account outside that group, a file of mode 0757 whose group is root is judged writable for A, and a file of mode 0750 whose group is root is judged not writable for A.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/root_helper_test.go` `TestBrokerHelperRealIdentity`
 
 ## Data Requirements
 
