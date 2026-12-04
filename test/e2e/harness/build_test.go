@@ -36,6 +36,67 @@ func TestImageTagCarriesAccountAndOwner(t *testing.T) {
 	}
 }
 
+// TestAccountImageTag checks that an account image tag is in the peers-e2e
+// repository with the owner marker and a distinct digest per base, account and
+// Dockerfile.
+func TestAccountImageTag(t *testing.T) {
+	current := currentOwner()
+	dockerfile := []byte("ARG BASE\nFROM ${BASE}\nARG ACCOUNT\nUSER ${ACCOUNT}\n")
+	tag := accountImageReference("peers-e2e:base", "alice", dockerfile, 1234, 5678, current)
+	if !strings.HasPrefix(tag, "peers-e2e:ape2e-") {
+		t.Fatalf("account image tag = %q, want the peers-e2e repository and owner marker", tag)
+	}
+	if !strings.Contains(tag, "-u1234-g5678-") {
+		t.Fatalf("account image tag = %q, want the uid and gid in the tag", tag)
+	}
+	if imageTagOwnerGone(tag) {
+		t.Fatalf("imageTagOwnerGone(%q) = true; the owner is this live process", tag)
+	}
+	dead := accountImageReference("peers-e2e:base", "alice", dockerfile, 1234, 5678, owner{pid: 999999999, start: 1, ns: current.ns})
+	if !imageTagOwnerGone(dead) {
+		t.Fatalf("imageTagOwnerGone(%q) = false; want the dead owner reported", dead)
+	}
+
+	others := map[string]string{
+		"a different account": accountImageReference("peers-e2e:base", "bob", dockerfile, 1234, 5678, current),
+		"a different base":    accountImageReference("peers-e2e:other", "alice", dockerfile, 1234, 5678, current),
+		"a different Dockerfile": accountImageReference("peers-e2e:base", "alice",
+			[]byte("ARG BASE\nFROM ${BASE}\n"), 1234, 5678, current),
+	}
+	for name, other := range others {
+		if other == tag {
+			t.Errorf("%s gave the same tag %q", name, tag)
+		}
+	}
+}
+
+// TestValidAccountName checks the names AccountImage accepts and refuses,
+// including the base image's own accounts and the length bound.
+func TestValidAccountName(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"alice", true},
+		{"a_b-c9", true},
+		{strings.Repeat("a", 32), true},
+		{"", false},
+		{strings.Repeat("a", 33), false},
+		{"peer", false},
+		{"root", false},
+		{"other", false},
+		{"Alice", false},
+		{"2alice", false},
+		{"a/b", false},
+		{"a;b", false},
+	}
+	for _, tc := range cases {
+		if got := validAccountName(tc.name); got != tc.want {
+			t.Errorf("validAccountName(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestBuildBinaryCachesAndInjectsVersion checks that a build is reused for the same parameters and that the default version is stamped into the binary.
 func TestBuildBinaryCachesAndInjectsVersion(t *testing.T) {
 	pkg := "./test/e2e/harness/testdata/hello"

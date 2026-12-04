@@ -104,6 +104,96 @@ func buildImage(peersBinary, e2eNode string) (string, error) {
 	return tag, nil
 }
 
+var (
+	accountImageMu       sync.Mutex
+	accountImageByKey    = map[string]string{}
+	accountImageErrByKey = map[string]error{}
+)
+
+// AccountImage builds, once per test process and account, an image derived from
+// Image in which the peer account is renamed to account, and returns its tag.
+// The account keeps the peer uid, gid and home directory.
+func AccountImage(tb testing.TB, account string) string {
+	tb.Helper()
+	if !validAccountName(account) {
+		tb.Fatalf("harness: AccountImage: %q is not a valid account name", account)
+	}
+	base := Image(tb)
+	key := base + "\x00" + account
+	accountImageMu.Lock()
+	defer accountImageMu.Unlock()
+	if err, ok := accountImageErrByKey[key]; ok {
+		tb.Fatalf("harness: %v", err)
+	}
+	if image, ok := accountImageByKey[key]; ok {
+		return image
+	}
+	image, err := buildAccountImage(base, account)
+	if err != nil {
+		accountImageErrByKey[key] = err
+		tb.Fatalf("harness: %v", err)
+	}
+	accountImageByKey[key] = image
+	return image
+}
+
+func buildAccountImage(base, account string) (string, error) {
+	dockerfilePath, err := composeSourcePath(filepath.Join("account", "Dockerfile"))
+	if err != nil {
+		return "", fmt.Errorf("locating the account Dockerfile: %w", err)
+	}
+	dockerfile, err := os.ReadFile(dockerfilePath)
+	if err != nil {
+		return "", fmt.Errorf("reading the account Dockerfile: %w", err)
+	}
+	uid, gid := imageUIDGID()
+	tag := accountImageReference(base, account, dockerfile, uid, gid, currentOwner())
+	if imageExists(tag) {
+		return tag, nil
+	}
+	cmd := exec.Command("docker", "build",
+		"--build-arg", "BASE="+base,
+		"--build-arg", "ACCOUNT="+account,
+		"-t", tag,
+		"-f", dockerfilePath,
+		filepath.Dir(dockerfilePath),
+	)
+	cmd.Env = os.Environ()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("docker build of the account image for %q: %w\n%s", account, err, strings.TrimSpace(string(out)))
+	}
+	return tag, nil
+}
+
+// accountImageReference is the tag of the account image for account built from
+// base: imageReference's owner-marked form over a digest of the base tag, the
+// account and the account Dockerfile.
+func accountImageReference(base, account string, dockerfile []byte, uid, gid int, o owner) string {
+	hash := sha256.New()
+	hash.Write([]byte(base))
+	hash.Write([]byte{0})
+	hash.Write([]byte(account))
+	hash.Write([]byte{0})
+	hash.Write(dockerfile)
+	return imageReference(hex.EncodeToString(hash.Sum(nil))[:12], uid, gid, o)
+}
+
+// validAccountName reports whether name can be substituted into the account
+// Dockerfile's sed expression: it has an account name's shape and is not peer
+// (the entry being renamed) or one of the base image's existing accounts, root
+// or other, which would leave a duplicate or a privileged entry.
+func validAccountName(name string) bool {
+	if !accountNameShape(name) {
+		return false
+	}
+	switch name {
+	case "peer", "root", "other":
+		return false
+	}
+	return true
+}
+
 func imageReference(digest string, uid, gid int, o owner) string {
 	return fmt.Sprintf("peers-e2e:ape2e-%s-u%d-g%d-%s", o.String(), uid, gid, digest)
 }
