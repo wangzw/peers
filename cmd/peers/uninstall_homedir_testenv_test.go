@@ -37,7 +37,7 @@ func TestUninstallPurgesTheAccountDatabaseHome(t *testing.T) {
 		uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
-		removeMCP:     func(string, string) (string, error) { return "removed", nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
 		executable:    func() (string, error) { return "/usr/local/bin/peers", nil },
 		evalSymlinks:  func(path string) (string, error) { return path, nil },
