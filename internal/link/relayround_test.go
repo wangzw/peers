@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,6 +161,80 @@ func TestDialRoundEstablishesThroughRelay(t *testing.T) {
 	}
 	obs := dialer.peers.Observed(fpAcceptor)
 	if len(obs.Connected) == 0 || obs.Connected[len(obs.Connected)-1] != candidate {
+		t.Fatalf("ObserveConnected = %v, want the relay candidate last", obs.Connected)
+	}
+}
+
+// observeGatePeers wraps FakePeers so its first ObserveConnected call announces
+// itself and waits for the test to release it.
+type observeGatePeers struct {
+	*linktest.FakePeers
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *observeGatePeers) ObserveConnected(fp Fingerprint, address string) {
+	p.once.Do(func() {
+		close(p.entered)
+		<-p.release
+	})
+	p.FakePeers.ObserveConnected(fp, address)
+}
+
+// TestDialRoundRecordsConnectedBeforeEstablished checks that an onUp
+// subscriber cannot see the link established before the connection's address is
+// recorded: the recording call is held, and an up notification that arrives
+// meanwhile means the established state was published first.
+func TestDialRoundRecordsConnectedBeforeEstablished(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "b", relays)
+	acceptor, addr := newListeningAcceptor(t, "a")
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "b")
+
+	fpAcceptor := acceptor.peers.Fingerprint()
+	candidate := relayCandidateFor(t, roundRelayOne, fpAcceptor)
+	registerProxy(t, relays, roundRelayOne, relayIDFor(t, roundRelayOne, fpAcceptor), addr)
+	dialer.peers.Add(fpAcceptor, pairing.RoleDialer, "a", failingDirectAddr(t), candidate)
+
+	gate := &observeGatePeers{
+		FakePeers: dialer.peers,
+		entered:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	var releaseGate sync.Once
+	release := func() { releaseGate.Do(func() { close(gate.release) }) }
+	// Release the gate even when the test fails before its success-path close:
+	// the dialing goroutine would otherwise stay blocked in ObserveConnected and
+	// the link's Close would wait for it until the package timeout.
+	t.Cleanup(release)
+	dialer.Link.peers = gate
+	up := make(chan struct{}, 1)
+	dialer.Subscribe(func(Fingerprint, []byte) {
+		select {
+		case up <- struct{}{}:
+		default:
+		}
+	}, func(Fingerprint) {})
+	dialer.Start()
+
+	select {
+	case <-gate.entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the link never recorded a connected address")
+	}
+	select {
+	case <-up:
+		t.Fatalf("onUp ran before ObserveConnected returned; connected = %v", dialer.peers.Observed(fpAcceptor).Connected)
+	case <-time.After(time.Second):
+	}
+	release()
+
+	st := waitEstablished(t, dialer.Link, fpAcceptor)
+	if st.Via != roundRelayOne {
+		t.Fatalf("Via = %q, want %q", st.Via, roundRelayOne)
+	}
+	if obs := dialer.peers.Observed(fpAcceptor); len(obs.Connected) == 0 || obs.Connected[len(obs.Connected)-1] != candidate {
 		t.Fatalf("ObserveConnected = %v, want the relay candidate last", obs.Connected)
 	}
 }

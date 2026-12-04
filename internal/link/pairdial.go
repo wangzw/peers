@@ -133,12 +133,12 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 		return nil
 	}
 
+	l.peers.ObserveConnected(fp, address)
 	delivered, ok := l.install(fp, pairing.RoleDialer, c, salt, gen)
 	if !ok {
 		c.closeAsync(FailConnectionLost)
 		return nil
 	}
-	l.peers.ObserveConnected(fp, address)
 	// The connection is installed, so it must run even if Drop removed the
 	// record before the loop starts; startDialLoop handles that case.
 	l.startDialLoop(fp, c, delivered, false)

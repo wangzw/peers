@@ -238,12 +238,12 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 			return roundFailed
 		}
 
+		l.peers.ObserveConnected(fp, addr)
 		delivered, ok := l.install(fp, pairing.RoleDialer, c, salt, gen)
 		if !ok {
 			c.closeAsync(FailConnectionLost)
 			return roundRejected
 		}
-		l.peers.ObserveConnected(fp, addr)
 		l.runConn(c, delivered)
 		return roundEstablished
 	}

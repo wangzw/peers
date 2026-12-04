@@ -99,13 +99,13 @@ func (l *Link) directProbe(ctx context.Context, rec *record, relayed *conn) {
 			l.beforeProbeInstall()
 		}
 		l.setProbeConn(rec, nil)
+		l.peers.ObserveConnected(fp, addr)
 		delivered, ok := l.install(fp, pairing.RoleDialer, c, salt, gen)
 		if !ok {
 			c.closeAsync(FailConnectionLost)
 			l.clearReplacing(rec)
 			return
 		}
-		l.peers.ObserveConnected(fp, addr)
 		l.startDialLoop(fp, c, delivered, false)
 		return
 	}
