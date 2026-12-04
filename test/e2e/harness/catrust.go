@@ -8,27 +8,32 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/test/e2e/ctl"
+	"github.com/wangzw/peers/test/e2e/node"
 )
 
-const caCertificatesDir = "/usr/local/share/ca-certificates"
-
-// TrustCA installs caPEM into the node's system certificate store as a root
-// authority and rebuilds the bundle, so every process started afterwards
-// verifies certificates issued by it. The node agent may write only the
-// account home and /tmp, so the file is staged in /tmp and moved into place as
-// root. Installing the same certificate twice is harmless.
-func (c *Cluster) TrustCA(t testing.TB, node string, caPEM []byte) {
+// TrustCA makes host trust the authority in caPEM for every process the harness
+// starts after the call. The file goes through the node agent into the trust
+// directory, which a child reads as SSL_CERT_DIR; a process already running
+// keeps the roots it started with, and installing the same certificate twice is
+// harmless. The directory is created 0755 and must belong to the node's account
+// and not be writable by group or others, so a process of another uid can read
+// it and no other account can add authorities to it.
+func (c *Cluster) TrustCA(t testing.TB, host string, caPEM []byte) {
 	t.Helper()
-	client, ok := c.clients[node]
+	client, ok := c.clients[host]
 	if !ok {
-		t.Fatalf("harness: cluster %s has no node %q", c.project, node)
+		t.Fatalf("harness: cluster %s has no node %q", c.project, host)
+	}
+	if err := client.EnsureTrustDir(context.Background()); err != nil {
+		t.Fatalf("harness: preparing the trust directory on node %s: %v", host, err)
 	}
 	sum := sha256.Sum256(caPEM)
 	name := "peers-test-ca-" + hex.EncodeToString(sum[:]) + ".crt"
-	staged := path.Join("/tmp", name)
-	if err := client.WriteFile(context.Background(), ctl.FileWriteRequest{Path: staged, Data: caPEM, Mode: 0o644}); err != nil {
-		t.Fatalf("harness: staging the test CA on node %s: %v", node, err)
+	if err := client.WriteFile(context.Background(), ctl.FileWriteRequest{
+		Path: path.Join(node.TrustDir, name),
+		Data: caPEM,
+		Mode: 0o644,
+	}); err != nil {
+		t.Fatalf("harness: writing the test CA on node %s: %v", host, err)
 	}
-	c.Root(t, node, "mv", staged, path.Join(caCertificatesDir, name))
-	c.Root(t, node, "update-ca-certificates")
 }

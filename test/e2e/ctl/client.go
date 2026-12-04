@@ -190,6 +190,12 @@ func (c *Client) WriteFile(ctx context.Context, req FileWriteRequest) error {
 	return c.do(ctx, "/v1/file/write", req, nil)
 }
 
+// EnsureTrustDir asks the node agent to create and validate the trust
+// directory its child processes read.
+func (c *Client) EnsureTrustDir(ctx context.Context) error {
+	return c.do(ctx, "/v1/trustdir/ensure", struct{}{}, nil)
+}
+
 // ListFiles lists a directory.
 func (c *Client) ListFiles(ctx context.Context, req FileListRequest) (FileListResult, error) {
 	var out FileListResult

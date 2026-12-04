@@ -1312,6 +1312,56 @@ func (a *Agent) trustDir() string {
 	return ""
 }
 
+// agentTrustDir is the directory EnsureTrustDir prepares. A test redirects it
+// so it does not touch the fixed host path.
+var agentTrustDir = TrustDir
+
+// EnsureTrustDir creates node.TrustDir with mode 0755 and refuses a directory
+// it may not use: it must be a real directory owned by the agent's uid that
+// group and others cannot write. WriteFile would otherwise create it 0700, so
+// a process of another uid could not read it, and MkdirAll would accept one
+// another account made and can add authorities to.
+func (a *Agent) EnsureTrustDir() error {
+	return Guard(func() { a.ensureTrustDir() })
+}
+
+func (a *Agent) ensureTrustDir() {
+	dir := agentTrustDir
+	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		a.tb.Fatalf("node: creating the trust directory %s: %v", dir, err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		a.tb.Fatalf("node: inspecting the trust directory %s: %v", dir, err)
+	}
+	if problem := trustDirProblem(info, os.Geteuid()); problem != "" {
+		a.tb.Fatalf("node: the trust directory %s %s", dir, problem)
+	}
+	if perm := info.Mode().Perm(); perm != 0o755 {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			a.tb.Fatalf("node: setting the trust directory %s to mode 0755: %v", dir, err)
+		}
+	}
+}
+
+// trustDirProblem reports why info does not describe a trust directory usable
+// by uid, or the empty string when it does.
+func trustDirProblem(info os.FileInfo, uid int) string {
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		return "is a symlink"
+	case !info.IsDir():
+		return "is not a directory"
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != uid {
+		return fmt.Sprintf("is not owned by uid %d", uid)
+	}
+	if perm := info.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Sprintf("has mode %04o, which lets group or others write it", perm)
+	}
+	return ""
+}
+
 // StartRelay starts the man-in-the-middle relay.
 func (a *Agent) StartRelay(listen, upstream string) error {
 	return Guard(func() {

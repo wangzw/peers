@@ -310,6 +310,15 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return struct{}{}, nil
 
+	case "/v1/trustdir/ensure":
+		if _, err := decode[struct{}](body); err != nil {
+			return nil, err
+		}
+		if err := h.agent.EnsureTrustDir(); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
 	case "/v1/file/list":
 		req, err := decode[FileListRequest](body)
 		if err != nil {
