@@ -132,6 +132,13 @@ func establishRelayed(t *testing.T, dialer, acceptor *probeNode, relays *relayli
 	})
 	dialer.waitEvents(t, 1)
 	acceptor.waitEvents(t, 1)
+	// install publishes the record and posts its up event before armDirectProbe
+	// registers the probe timer, so a caller that advances the fake clock next
+	// can beat the registration and leave the timer armed one interval past the
+	// advance, where it never fires.
+	if interval := dialer.settings.DirectProbeInterval(); interval > 0 {
+		waitProbeArmed(t, dialer, interval)
+	}
 }
 
 // waitProbeArmed waits until n has exactly one pending timer, the probe armed
