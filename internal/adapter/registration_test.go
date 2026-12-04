@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -461,6 +462,74 @@ func TestOnCompleteSerialized(t *testing.T) {
 	case <-allDone:
 	case <-time.After(testTimeout):
 		t.Fatal("the second OnComplete did not return")
+	}
+}
+
+// joinRecordingClient implements only JoinTopic and answers at once, so the
+// caller's goroutine never yields between the call and the memory write.
+type joinRecordingClient struct {
+	localpb.LocalClient
+	mu    sync.Mutex
+	joins []string
+}
+
+func (c *joinRecordingClient) JoinTopic(_ context.Context, req *localpb.JoinTopicRequest, _ ...grpc.CallOption) (*localpb.JoinTopicResponse, error) {
+	c.mu.Lock()
+	c.joins = append(c.joins, req.GetName())
+	c.mu.Unlock()
+	return &localpb.JoinTopicResponse{}, nil
+}
+
+func (c *joinRecordingClient) joined() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.joins...)
+}
+
+// TestRestoreKeepsTheMemoryOfTheCompletion checks that a topic joined by
+// OnComplete during one completion is not rejoined by that completion's
+// restoring round. The round works from the topic memory as it was when the
+// completion arrived, before OnComplete can add to it.
+func TestRestoreKeepsTheMemoryOfTheCompletion(t *testing.T) {
+	// One P runs OnComplete before the restoring round in every round without
+	// the race detector and in about half of the rounds with it. The test passes
+	// in either order: the completion handler takes the round's topics before
+	// OnComplete starts.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	client := &joinRecordingClient{}
+	stop, stopCancel := context.WithCancel(context.Background())
+	defer stopCancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	r := &Registration{
+		opts: Options{
+			OnComplete: func(ctx context.Context, reg *Registration, first, autoJoin bool) {
+				if !first || !autoJoin {
+					return
+				}
+				if _, err := reg.Join(ctx, "t1", false, ""); err != nil {
+					t.Errorf("Join: %v", err)
+				}
+			},
+		},
+		log:     slog.New(slog.DiscardHandler),
+		stop:    stop,
+		stateCh: make(chan State, 8),
+		name:    "bot",
+		local:   client,
+	}
+	r.memory = newTopicMemory(nil, nil, r.log)
+
+	s := &streamState{ctx: ctx, client: client, name: "bot"}
+	var completed bool
+	var completion *completionState
+	r.handleComplete(s, &localpb.RegistrationComplete{AgentId: "agent-1", AgentAddress: "bot@hostB", AutoJoin: true}, &completed, &completion)
+	r.work.Wait()
+
+	if got := client.joined(); len(got) != 1 || got[0] != "t1" {
+		t.Fatalf("JoinTopic calls = %v, want exactly one join of t1", got)
 	}
 }
 

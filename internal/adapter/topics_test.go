@@ -238,7 +238,7 @@ func TestTopicRestoreRejoins(t *testing.T) {
 		{Name: "b", Public: false, Description: "db"},
 	}
 	m := newTopicMemory(initial, nil, nil)
-	m.restore(context.Background(), client, "agent-1")
+	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	joins := topicsJoinRequests(srv)
 	if len(joins) != 2 {
@@ -278,7 +278,7 @@ func TestTopicRestoreSequential(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}, {Name: "c"}}, nil, nil)
-	m.restore(context.Background(), client, "agent-1")
+	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	if got := atomic.LoadInt32(&maxActive); got != 1 {
 		t.Fatalf("maximum concurrent JoinTopic calls = %d, want 1", got)
@@ -303,7 +303,7 @@ func TestTopicRestoreDropsPublicDeclaration(t *testing.T) {
 	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, func(topics []Topic) {
 		snapshots = append(snapshots, topics)
 	}, nil)
-	m.restore(context.Background(), client, "agent-1")
+	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	joins := topicsJoinRequests(srv)
 	if len(joins) != 2 {
@@ -378,7 +378,7 @@ func TestTopicRestorePublicFallbackOutcomes(t *testing.T) {
 			logs := &topicsLogHandler{}
 			m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, nil, slog.New(logs))
 			m.wait = func(context.Context, time.Duration) error { return nil }
-			m.restore(context.Background(), client, "agent-1")
+			m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 			if got := m.list(); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("memory = %+v, want %+v", got, tt.want)
@@ -413,7 +413,7 @@ func TestTopicRestoreQuotaDefersAndOthersProceed(t *testing.T) {
 		return nil
 	}
 
-	m.restore(context.Background(), client, "agent-1")
+	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	var slow, fast int
 	for _, q := range topicsJoinRequests(srv) {
@@ -450,7 +450,7 @@ func TestTopicRestoreDefiniteRefusalForgetsAndWarns(t *testing.T) {
 
 	logs := &topicsLogHandler{}
 	m := newTopicMemory([]Topic{{Name: "a"}}, nil, slog.New(logs))
-	m.restore(context.Background(), client, "agent-1")
+	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	if got := m.list(); len(got) != 0 {
 		t.Fatalf("memory = %+v, want the topic removed", got)
@@ -489,7 +489,7 @@ func TestTopicRestoreKeepsTopicOnUncertainEnd(t *testing.T) {
 
 			memory := []Topic{{Name: "a"}, {Name: "b"}}
 			m := newTopicMemory(memory, nil, nil)
-			m.restore(context.Background(), client, "agent-1")
+			m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 			if got := m.list(); !reflect.DeepEqual(got, memory) {
 				t.Fatalf("memory = %+v, want %+v", got, memory)
@@ -528,7 +528,7 @@ func TestTopicRestoreWarnsOnceAfterThreeQuotaRefusals(t *testing.T) {
 		return nil
 	}
 
-	m.restore(ctx, client, "agent-1")
+	m.restore(ctx, client, "agent-1", topicNames(m.list()))
 
 	warnings := logs.warnings()
 	if len(warnings) != 1 || !strings.Contains(warnings[0].msg, "quota") {
@@ -560,7 +560,7 @@ func TestTopicRestoreContextCancel(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.restore(ctx, client, "agent-1")
+		m.restore(ctx, client, "agent-1", topicNames(m.list()))
 	}()
 
 	<-entered
@@ -600,7 +600,7 @@ func TestTopicRestoreLeaveDuringRound(t *testing.T) {
 	restoreDone := make(chan struct{})
 	go func() {
 		defer close(restoreDone)
-		m.restore(context.Background(), client, "agent-1")
+		m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 	}()
 	<-bEntered
 
@@ -663,7 +663,7 @@ func TestTopicRestoreBackoffSequence(t *testing.T) {
 		}
 		return nil
 	}
-	m.restore(ctx, client, "agent-1")
+	m.restore(ctx, client, "agent-1", topicNames(m.list()))
 
 	mu.Lock()
 	got := append([]time.Duration(nil), waits...)
