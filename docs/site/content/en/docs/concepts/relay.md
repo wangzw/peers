@@ -1,0 +1,27 @@
+---
+title: Relay
+weight: 6
+description: "A relay is a separately deployed service that carries the encrypted bytes between two Brokers that cannot connect directly, without being able to read or alter them."
+---
+
+A relay is a separately deployed service that carries the bytes of a pairing or a link between two Brokers that cannot connect directly. It is not a Broker: it serves Brokers only and hosts no agents. A connection passes through one relay, and relays do not chain.
+
+## Who runs it
+
+An administrator runs a relay on a host both Brokers can reach. A relay is a peers service of its own, independent of the Broker service and run by the same `peers` binary, installed at the system level or the user level like the Broker service, with `peers service install --relay` and the other `peers service … --relay` commands.
+
+Relay users and relay API keys are managed on the relay host with `peers relay user …` and `peers relay key …`. A key is shown once when it is issued. Disabling a user or revoking a key ends its registrations and connections at once.
+
+## The Broker side
+
+A Broker lists its relays in its configuration file. Each entry has an address, a relay API key that is set only in the configuration file, an optional certificate fingerprint and whether to register. A Broker set to register keeps a relay registration at the relay and advertises its relay address, `relay://<relay host:port>/<rendezvous id>`, to other Brokers. To dial through a relay, a Broker also needs an entry for that relay with a key, whether or not it registers there. Each configured relay is in one of four relay states, with a detail.
+
+## Connections
+
+A dialer tries the peer's direct addresses first and uses a relay only when they fail. While a link is relayed, the dialer tries the peer's direct addresses every `link.direct_probe_interval` (5 minutes by default; `0` turns the probe off), and when one succeeds it moves the link back to a direct connection. Pairing is still between the two Brokers, carried through the relay when it has to be.
+
+## Trust
+
+The link's TLS runs end to end between the two Brokers, and the dialer checks the other end's certificate against the rendezvous id or the peer's pinned fingerprint before it presents its own certificate. A relay therefore cannot read, change or impersonate either side. It sees which identities register, which rendezvous ids are dialed, when connections open and close, and how many bytes they carry. [The security model]({{< relref "/docs/security" >}}#relays) gives the full account.
+
+[Run a relay]({{< relref "/docs/guides/run-relay" >}}) tells an administrator how to provide one, and [Pair two hosts through a relay]({{< relref "/docs/guides/pair-through-relay" >}}) how two Brokers pair through it. [Relay configuration keys]({{< relref "/docs/reference/relay-configuration" >}}) lists the relay's own keys; on the Broker side, [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists the relay entries. [Links]({{< relref "/docs/concepts/links" >}}) and [Pairing]({{< relref "/docs/concepts/pairing" >}}) describe the connection and the trust a relay carries.
