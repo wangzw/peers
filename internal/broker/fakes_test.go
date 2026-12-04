@@ -502,6 +502,12 @@ type fakeTopics struct {
 	leaveErrs    map[string]error
 	calls        []topicCall
 	notify       chan struct{}
+
+	// blockAgentChanged, when set, makes AgentChanged signal
+	// agentChangedEntered and then wait for blockAgentChanged to close before
+	// recording the call.
+	blockAgentChanged   chan struct{}
+	agentChangedEntered chan struct{}
 }
 
 var _ TopicTable = (*fakeTopics)(nil)
@@ -585,6 +591,15 @@ func (f *fakeTopics) topicsOfLocked(agent AgentID) []string {
 }
 
 func (f *fakeTopics) AgentChanged(agent AgentID, m Member) {
+	if f.agentChangedEntered != nil {
+		select {
+		case f.agentChangedEntered <- struct{}{}:
+		default:
+		}
+	}
+	if f.blockAgentChanged != nil {
+		<-f.blockAgentChanged
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.introduced[agent] = true

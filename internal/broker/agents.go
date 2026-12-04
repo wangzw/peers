@@ -285,10 +285,10 @@ func (b *Broker) recomputeRefsLocked() {
 		a.ref = ref
 		address := b.formatDisplayLocked(a, needRef)
 		unique := b.uniqueAddressOf(a)
-		if refChanged || mandatoryChanged {
-			b.deps.Topics.AgentChanged(id, member)
-		}
 		if refChanged || mandatoryChanged || address != a.lastAddress || unique != a.lastUniqueAddress {
+			// The topic table must see the roster before a client can observe
+			// the event on its stream.
+			b.deps.Topics.AgentChanged(id, member)
 			b.pushAgentChangedLocked(a)
 		}
 	}

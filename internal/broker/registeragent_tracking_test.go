@@ -2,6 +2,7 @@ package broker
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +37,44 @@ func TestRegisterAgentRenameUpdatesAddressAndPrevName(t *testing.T) {
 	}
 	if call.Name != "api-v2" || call.PrevName != "api-worker" || call.Status != "" {
 		t.Fatalf("AgentChanged = %+v, want name api-v2, prev api-worker, empty status", call)
+	}
+}
+
+// TestRegisterAgentRenameUpdatesTopicBeforeStreamEvent checks that the topic
+// table is updated with the rename before a registration can observe its
+// agent_changed: while the table's update is held back, no event arrives.
+func TestRegisterAgentRenameUpdatesTopicBeforeStreamEvent(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "api-worker",
+		withStableID("api-1"), withStatus(localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED))
+	drainNotify(tb.topics.notify)
+
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 2)
+	tb.topics.blockAgentChanged = gate
+	tb.topics.agentChangedEntered = entered
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+
+	a.rename("api-v2")
+
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the topic table never saw the rename")
+	}
+	// The table's update is still in progress, so the event that announces it
+	// must not have been sent.
+	a.expectNoChange(200 * time.Millisecond)
+	release()
+
+	event := a.changed(eventTimeout)
+	if got := event.GetAgentAddress(); got != "api-v2@hostA" {
+		t.Fatalf("agent_address = %q, want api-v2@hostA", got)
+	}
+	call, ok := tb.topics.LastAgentChanged(a.id)
+	if !ok || call.Name != "api-v2" || call.PrevName != "api-worker" {
+		t.Fatalf("AgentChanged = %+v, want name api-v2, prev api-worker", call)
 	}
 }
 
