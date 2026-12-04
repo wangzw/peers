@@ -276,15 +276,15 @@ func TestAliases(t *testing.T) {
 		b1 = alSession(t, bNode, "b1")
 
 		// Both B and C report hostC, so their agents share the display alias;
-		// the unique addresses tell them apart.
-		var bAddr string
+		// each unique address carries its own Broker's fingerprint prefix.
+		var bAddr, bUnique, cUnique string
 		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A lists B and C under the shared alias hostC", func(deadline time.Time) (bool, string) {
 			out, state := alListAgentsPoll(t, deadline, a1)
 			if state != "" {
 				return false, state
 			}
-			var cAddr, bUnique, cUnique string
-			bAddr = ""
+			var cAddr string
+			bAddr, bUnique, cUnique = "", "", ""
 			for _, agent := range out.Agents {
 				switch alAgentName(agent.Address) {
 				case "c1":
@@ -325,12 +325,25 @@ func TestAliases(t *testing.T) {
 			return false, "B is not listed"
 		})
 
+		// Each unique address ends in its own Broker's fingerprint prefix, and
+		// the sender field names B's Broker after "#": B and C share hostC, so
+		// only that part tells the two senders apart.
+		if !strings.HasSuffix(bUnique, "@"+alFingerprintPrefix(t, bNode)) {
+			t.Fatalf("B's unique address is %q, want hostB's prefix", bUnique)
+		}
+		if !strings.HasSuffix(cUnique, "@"+alFingerprintPrefix(t, cNode)) {
+			t.Fatalf("C's unique address is %q, want hostC's prefix", cUnique)
+		}
+
 		alWaitAgent(t, b1, "a1")
 		selfA := alSelfAddress(t, a1, "a1")
 		b1.Call(t, "send_message", map[string]any{"to": selfA, "message": "renamed"}).MustOK(t)
 		frame := a1.WaitFrame(t, alWaitBound)
 		if !senderFieldHas(t, frame.FromName, bAddr) {
 			t.Fatalf("the message is signed %q, want %q and a fingerprint", frame.FromName, bAddr)
+		}
+		if got := senderFingerprint(t, frame.FromName); got != bFP[:12] {
+			t.Fatalf("the message is signed %q, want B's fingerprint %q", frame.FromName, bFP[:12])
 		}
 	})
 

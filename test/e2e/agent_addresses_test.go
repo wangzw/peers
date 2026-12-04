@@ -349,6 +349,74 @@ func TestAgentAddresses(t *testing.T) {
 		if got := senderFingerprint(t, frame.FromName); got != selfFP {
 			t.Fatalf("the sender fingerprint is %q, want A's %q", got, selfFP)
 		}
+
+		// The receiver's second peer reports the same alias, so only the part
+		// after "#" tells the two Brokers' messages apart.
+		shared := harness.Up(t, harness.TopoFlat(3))
+		xNode, yNode, zNode := shared.Node("hostA"), shared.Node("hostB"), shared.Node("hostC")
+		vrStartBroker(t, xNode, vrConfig())
+		vrStartBroker(t, yNode, vrConfig())
+		vrStartBroker(t, zNode, vrConfig("broker:\n  alias: hostA.peer"))
+		opX, opY, opZ := vrOperator(t, xNode), vrOperator(t, yNode), vrOperator(t, zNode)
+
+		// Both peers dial B, so B accepts them and assigns the second peer a
+		// local alias on its own instead of asking the dialer for one.
+		keyX := vrCreateKey(t, opY)
+		vrConnect(t, opX, aaShownAddress(t, shared, "hostB", keyX.Addresses), keyX.Key, "").MustOK(t)
+		keyZ := vrCreateKey(t, opY)
+		vrConnect(t, opZ, aaShownAddress(t, shared, "hostB", keyZ.Addresses), keyZ.Key, "").MustOK(t)
+
+		x1 := vrStartSession(t, xNode, "x1", vrTopic)
+		z1 := vrStartSession(t, zNode, "z1", vrTopic)
+		yb := vrStartSession(t, yNode, "yb", vrTopic)
+		defer x1.End(t)
+		defer z1.End(t)
+		defer yb.End(t)
+
+		var toX, toZ string
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "both hostA peers see the receiver", func(deadline time.Time) (bool, string) {
+			outX, state := vrListAgentsPoll(t, deadline, x1)
+			if state != "" {
+				return false, state
+			}
+			entryX, ok := vrFindAgent(outX, "yb")
+			if !ok {
+				return false, "x1 does not list yb"
+			}
+			outZ, state := vrListAgentsPoll(t, deadline, z1)
+			if state != "" {
+				return false, state
+			}
+			entryZ, ok := vrFindAgent(outZ, "yb")
+			if !ok {
+				return false, "z1 does not list yb"
+			}
+			toX, toZ = entryX.UniqueAddress, entryZ.UniqueAddress
+			return true, ""
+		})
+
+		xFP := alIdentityFingerprint(t, xNode)
+		zFP := alIdentityFingerprint(t, zNode)
+		x1.Call(t, "send_message", map[string]any{"to": toX, "message": vrMark("shared-x-")}).MustOK(t)
+		fromX := yb.WaitFrame(t, vrWaitBound)
+		if !senderFieldHas(t, fromX.FromName, "x1@hostA.peer") {
+			t.Fatalf("x1's message is signed %q, want x1@hostA.peer and a fingerprint", fromX.FromName)
+		}
+		if got := senderFingerprint(t, fromX.FromName); got != xFP[:12] {
+			t.Fatalf("x1's sender fingerprint is %q, want X's %q", got, xFP[:12])
+		}
+
+		z1.Call(t, "send_message", map[string]any{"to": toZ, "message": vrMark("shared-z-")}).MustOK(t)
+		fromZ := yb.WaitFrame(t, vrWaitBound)
+		if !senderFieldHas(t, fromZ.FromName, "z1@hostA.peer") {
+			t.Fatalf("z1's message is signed %q, want z1@hostA.peer and a fingerprint", fromZ.FromName)
+		}
+		if got := senderFingerprint(t, fromZ.FromName); got != zFP[:12] {
+			t.Fatalf("z1's sender fingerprint is %q, want Z's %q", got, zFP[:12])
+		}
+		if gotX, gotZ := senderFingerprint(t, fromX.FromName), senderFingerprint(t, fromZ.FromName); gotX == gotZ {
+			t.Fatalf("both hostA peers signed after # with %q, want different fingerprints", gotX)
+		}
 	})
 
 	t.Run("REQ-agent-messaging-099 list_agents broker filter", func(t *testing.T) {

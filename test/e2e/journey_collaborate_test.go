@@ -18,7 +18,7 @@ const collabTopic = "github.com/org/repo"
 // TestJourneyCollaborateInTopic covers two paired hosts whose workspaces name
 // the same repository in two spellings, sessions visible through the automatic
 // topic, and a message and its reply signed with the sender's address, whose
-// alias is the receiving Broker's name for the sender's Broker.
+// alias is the sending Broker's self-reported alias.
 func TestJourneyCollaborateInTopic(t *testing.T) {
 	t.Parallel()
 

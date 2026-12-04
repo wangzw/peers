@@ -54,6 +54,8 @@ func TestREQBrokerConfig018_TwoAccountsShareSystemBroker(t *testing.T) {
 
 	aSelf := e2eSysSelfAddress(t, a)
 	bSelf := e2eSysSelfAddress(t, b)
+	aFP := e2eSysSelfFingerprint(t, a)
+	bFP := e2eSysSelfFingerprint(t, b)
 	e2eSysWaitVisible(t, a, topic, bSelf)
 	e2eSysWaitVisible(t, b, topic, aSelf)
 
@@ -64,8 +66,8 @@ func TestREQBrokerConfig018_TwoAccountsShareSystemBroker(t *testing.T) {
 	if !ok {
 		t.Fatalf("other's session did not receive the message within the fallback")
 	}
-	if !e2eSysSenderFieldHas(frame.FromName, aSelf) {
-		t.Errorf("the message is signed %q, want peer's display address %q and a fingerprint", frame.FromName, aSelf)
+	if !e2eSysSenderFieldHas(frame.FromName, aSelf, aFP) {
+		t.Errorf("the message is signed %q, want peer's display address %q and fingerprint %q", frame.FromName, aSelf, aFP)
 	}
 	if !strings.Contains(frame.Content, "ping-018") {
 		t.Errorf("the delivered content %q does not contain %q", frame.Content, "ping-018")
@@ -78,8 +80,8 @@ func TestREQBrokerConfig018_TwoAccountsShareSystemBroker(t *testing.T) {
 	if !ok {
 		t.Fatalf("peer's session did not receive the reply within the fallback")
 	}
-	if !e2eSysSenderFieldHas(reply.FromName, bSelf) {
-		t.Errorf("the reply is signed %q, want other's display address %q and a fingerprint", reply.FromName, bSelf)
+	if !e2eSysSenderFieldHas(reply.FromName, bSelf, bFP) {
+		t.Errorf("the reply is signed %q, want other's display address %q and fingerprint %q", reply.FromName, bSelf, bFP)
 	}
 	if !strings.Contains(reply.Content, "pong-018") {
 		t.Errorf("the delivered content %q does not contain %q", reply.Content, "pong-018")
@@ -184,18 +186,28 @@ func e2eSysStatusLine(t *testing.T, out, address string) string {
 	return ""
 }
 
-// e2eSysSenderFieldHas reports whether sig is display, "#" and 12 lowercase hex
-// digits of the sending Broker's fingerprint.
-func e2eSysSenderFieldHas(sig, display string) bool {
-	prefix := display + "#"
-	if !strings.HasPrefix(sig, prefix) || len(sig)-len(prefix) != 12 {
-		return false
-	}
-	for i := len(prefix); i < len(sig); i++ {
-		c := sig[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
+// e2eSysSelfFingerprint returns the 12-hex fingerprint prefix that addresses
+// the session's Broker, read from its own unique address.
+func e2eSysSelfFingerprint(t *testing.T, session *syscontainer.Session) string {
+	t.Helper()
+	var fp string
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "session "+session.Account+" to report its fingerprint", func(deadline time.Time) (bool, string) {
+		out, state := e2eSysListAgentsPoll(t, deadline, session, nil)
+		if state != "" {
+			return false, state
 		}
-	}
-	return true
+		at := strings.LastIndexByte(out.SelfUniqueAddress, '@')
+		if at < 0 || len(out.SelfUniqueAddress)-at-1 != 12 {
+			return false, "self_unique_address is " + out.SelfUniqueAddress
+		}
+		fp = out.SelfUniqueAddress[at+1:]
+		return true, ""
+	})
+	return fp
+}
+
+// e2eSysSenderFieldHas reports whether sig is display, "#" and the sending
+// Broker's fingerprint prefix.
+func e2eSysSenderFieldHas(sig, display, fp string) bool {
+	return sig == display+"#"+fp
 }
