@@ -110,6 +110,21 @@ func TestServerKeyRejected(t *testing.T) {
 	}
 }
 
+// TestServerKeyRejectedWithoutARequest checks that the key is authenticated
+// before the request is inspected: a requestless ClientHello with an unknown key
+// is refused KEY_REJECTED, not BAD_REQUEST. The harness's requestless key probe
+// relies on this order to tell a key the relay has not adopted from one it has.
+func TestServerKeyRejectedWithoutARequest(t *testing.T) {
+	r := newTestRelay(t, nil)
+	addr := r.start(t)
+	c := dialTestClient(t, addr)
+
+	c.sendHello(testHello(relaypb.ProtocolVersion, strangerKey))
+	if got := c.readMessage().GetRefused().GetReason(); got != relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED {
+		t.Fatalf("refused with %v, want KEY_REJECTED", got)
+	}
+}
+
 // TestServerBadRequest checks that a ClientHello with no request and a
 // malformed ClientHello are refused BAD_REQUEST, and that an authenticated
 // refusal writes its connection log line.
