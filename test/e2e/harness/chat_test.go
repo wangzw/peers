@@ -116,7 +116,7 @@ func TestChatControlRoundTrip(t *testing.T) {
 	agent := node.NewAgent(node.NewTB("chat-ctl", t.TempDir()), node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH")}, standIn, dir)
 	t.Cleanup(func() { _ = agent.Close() })
 
-	socket := filepath.Join(dir, "ctl.sock")
+	socket := filepath.Join(newSocketTempDir(t, "ctl.sock"), "ctl.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatalf("listening on %s: %v", socket, err)
