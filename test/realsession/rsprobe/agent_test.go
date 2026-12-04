@@ -191,8 +191,25 @@ func (a *testAgent) recordPath() string {
 	return filepath.Join(a.dir, "sessions", strconv.Itoa(os.Getpid())+".json")
 }
 
-// waitReady polls for the control socket the Agent creates once its MCP
-// process has connected.
+// controlProbeTimeout bounds one readiness dial. A local unix dial either
+// connects or fails at once, so this only keeps a pathological hang from
+// outliving the overall agentReadyTimeout.
+const controlProbeTimeout = time.Second
+
+// controlReady reports whether the control socket at path accepts a
+// connection. net.Listen creates the file at bind and listens just after, so
+// the file's existence does not mean the listener is up; only a dial does.
+func controlReady(path string) bool {
+	conn, err := net.DialTimeout("unix", path, controlProbeTimeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// waitReady waits until the control socket the Agent creates once its MCP
+// process has connected accepts a connection.
 func (a *testAgent) waitReady(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(agentReadyTimeout)
@@ -203,13 +220,44 @@ func (a *testAgent) waitReady(t *testing.T) {
 			t.Fatalf("agent run exited before becoming ready: %v", a.runErr)
 		default:
 		}
-		if _, err := os.Stat(a.ctl); err == nil {
+		if controlReady(a.ctl) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("control socket %s did not appear", a.ctl)
+			t.Fatalf("control socket %s did not accept a connection", a.ctl)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestControlReadyWaitsForTheListener checks that a socket file that exists
+// but has not been listened on is not reported ready. net.Listen creates the
+// file at bind and listens just after, so a check that only stats the path can
+// pass before the socket accepts a connection and the next dial is refused.
+func TestControlReadyWaitsForTheListener(t *testing.T) {
+	dir := testSocketDir(t, t.TempDir(), "ctl.sock")
+	path := filepath.Join(dir, "ctl.sock")
+
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("creating a unix socket: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: path}); err != nil {
+		t.Fatalf("binding %s: %v", path, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("a bound socket file should exist: %v", err)
+	}
+	if controlReady(path) {
+		t.Fatalf("controlReady reported ready before the socket was listening")
+	}
+
+	if err := syscall.Listen(fd, 4); err != nil {
+		t.Fatalf("listening on %s: %v", path, err)
+	}
+	if !controlReady(path) {
+		t.Fatalf("controlReady did not report ready on a listening socket")
 	}
 }
 
