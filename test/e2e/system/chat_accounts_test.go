@@ -186,6 +186,14 @@ func TestREQHumanChannel031_SameNameAcrossAccounts(t *testing.T) {
 	secondAddress := chatAccWaitRegistered(t, second)
 	chatAccJoinTopic(t, second, topic)
 
+	firstUnique := chatAccSelfUnique(t, first, "self-first")
+	secondUnique := chatAccSelfUnique(t, second, "self-second")
+	if _, _, suffix, ok := chatAccSplitUnique(firstUnique); !ok {
+		t.Fatalf("the first account's unique address is %q, want alice [ref]@<fingerprint>", firstUnique)
+	} else if _, _, otherSuffix, ok := chatAccSplitUnique(secondUnique); !ok || suffix != otherSuffix {
+		t.Fatalf("the unique addresses %q and %q do not share a Broker fingerprint", firstUnique, secondUnique)
+	}
+
 	var entries []chatAccAgentEntry
 	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "two agents named alice are visible in t1", func(deadline time.Time) (bool, string) {
 		out, state := sysPollDecode[chatAccListOut](t, deadline, observer, "list_agents", map[string]any{"topic": topic})
@@ -228,6 +236,16 @@ func TestREQHumanChannel031_SameNameAcrossAccounts(t *testing.T) {
 	if withoutRef != 1 {
 		t.Fatalf("%d listed addresses carry no reference, want the first account's: %v",
 			withoutRef, chatAccAddresses(entries))
+	}
+	for _, entry := range entries {
+		_, ref, _ := chatAccSplitAddress(entry.Address)
+		want := firstUnique
+		if ref == secondRef {
+			want = secondUnique
+		}
+		if entry.UniqueAddress != want {
+			t.Fatalf("the listed address %q carries the unique address %q, want %q", entry.Address, entry.UniqueAddress, want)
+		}
 	}
 
 	chatAccEnd(t, first)
@@ -444,13 +462,15 @@ type chatAccTopicsData struct {
 }
 
 type chatAccAgentEntry struct {
-	Address string `json:"address"`
-	Account string `json:"account"`
+	Address       string `json:"address"`
+	UniqueAddress string `json:"unique_address"`
+	Account       string `json:"account"`
 }
 
 type chatAccListOut struct {
-	Self   string              `json:"self_address"`
-	Agents []chatAccAgentEntry `json:"agents"`
+	Self              string              `json:"self_address"`
+	SelfUniqueAddress string              `json:"self_unique_address"`
+	Agents            []chatAccAgentEntry `json:"agents"`
 }
 
 type chatAccRow struct {
@@ -703,4 +723,39 @@ func chatAccHex(s string) bool {
 		}
 	}
 	return true
+}
+
+// chatAccSelfUnique asks a chat session for its own unique address.
+func chatAccSelfUnique(t *testing.T, proc *node.ChatProc, id string) string {
+	t.Helper()
+	chatAccWriteOperation(t, proc, map[string]any{"op": "list_agents", "id": id})
+	result := chatAccWaitResult(t, proc, id)
+	if !result.OK {
+		t.Fatalf("list_agents failed: %s", chatAccResultErrorText(result))
+	}
+	var data chatAccListOut
+	if err := json.Unmarshal(result.Data, &data); err != nil {
+		t.Fatalf("decoding the list_agents result: %v", err)
+	}
+	return data.SelfUniqueAddress
+}
+
+// chatAccSplitUnique splits name [ref]@fingerprint.
+func chatAccSplitUnique(address string) (name, ref, fingerprint string, ok bool) {
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		return "", "", "", false
+	}
+	fingerprint = address[at+1:]
+	head := address[:at]
+	open := strings.LastIndexByte(head, '[')
+	if open < 0 || !strings.HasSuffix(head, "]") {
+		return "", "", "", false
+	}
+	name = strings.TrimSpace(head[:open])
+	ref = head[open+1 : len(head)-1]
+	if name == "" || len(ref) < 6 || len(ref) > 12 || len(fingerprint) != 12 {
+		return "", "", "", false
+	}
+	return name, ref, fingerprint, true
 }

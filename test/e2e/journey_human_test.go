@@ -33,6 +33,8 @@ func TestJourneyMessageAgentsAsHuman(t *testing.T) {
 	t.Run("two hosts", func(t *testing.T) {
 		hostA, hostB := humanPairedHosts(t)
 		worker, workerAddr := humanWorkerSession(t, hostB)
+		fpA := chatHostFingerprint(t, hostA)
+		fpB := chatHostFingerprint(t, hostB)
 
 		chat, session := humanNewChat(t, hostA)
 		if addr := humanWaitRegistered(t, chat); addr != humanPersonsAddress {
@@ -40,12 +42,13 @@ func TestJourneyMessageAgentsAsHuman(t *testing.T) {
 		}
 		humanJoin(t, chat, "j1")
 		humanWaitSharesTopic(t, chat, workerAddr)
+		unique := humanSeesUnique(t, worker, humanPersonsAddress)
 
 		request := "can you take the release notes?"
 		humanSend(t, chat, "s1", workerAddr, request)
 		frame := worker.WaitFrame(t, harness.EventTimeout)
-		if frame.FromName != humanPersonsAddress {
-			t.Fatalf("the message is signed %q, want %q", frame.FromName, humanPersonsAddress)
+		if !senderFieldHas(t, frame.FromName, humanPersonsAddress) || senderFingerprint(t, frame.FromName) != fpA[:12] {
+			t.Fatalf("the message is signed %q, want %s with A's fingerprint %s", frame.FromName, humanPersonsAddress, fpA[:12])
 		}
 		if frame.Auth {
 			t.Fatal("the delivered frame carries an authentication line")
@@ -58,8 +61,8 @@ func TestJourneyMessageAgentsAsHuman(t *testing.T) {
 		worker.Call(t, "send_message", map[string]any{"to": frame.FromName, "message": reply}).MustOK(t)
 
 		message := humanWaitMessage(t, chat)
-		if message.From != workerAddr {
-			t.Fatalf("the reply is shown from %q, want %q", message.From, workerAddr)
+		if !senderFieldHas(t, message.From, workerAddr) || senderFingerprint(t, message.From) != fpB[:12] {
+			t.Fatalf("the reply is shown from %q, want %s with B's fingerprint %s", message.From, workerAddr, fpB[:12])
 		}
 		if message.Text != reply {
 			t.Fatalf("the reply text is %q, want %q", message.Text, reply)
@@ -69,9 +72,12 @@ func TestJourneyMessageAgentsAsHuman(t *testing.T) {
 		humanQuit(t, chat)
 
 		resumed := humanResumeChat(t, hostA, session)
-		humanWaitReplay(t, resumed, workerAddr, request, reply)
+		humanWaitReplay(t, resumed, workerAddr, workerAddr+"#"+fpB[:12], request, reply)
 		if addr := humanWaitRegistered(t, resumed); addr != humanPersonsAddress {
 			t.Fatalf("the resumed session registered as %q, want %q", addr, humanPersonsAddress)
+		}
+		if got := humanSeesUnique(t, worker, humanPersonsAddress); got != unique {
+			t.Fatalf("the resumed session's unique address is %q, want the earlier %q", got, unique)
 		}
 		humanWaitJoined(t, resumed, humanTopic)
 		humanQuit(t, resumed)
@@ -111,6 +117,7 @@ func TestJourneyMessageAgentsAsHuman(t *testing.T) {
 		c := harness.Up(t, harness.TopoSingle)
 		host := c.Node("hostA")
 		pairStartBroker(t, host, "")
+		fpA := chatHostFingerprint(t, host)
 
 		worker, workerAddr := humanWorkerSession(t, host)
 		if workerAddr != "worker@hostA.peer" {
@@ -127,8 +134,8 @@ func TestJourneyMessageAgentsAsHuman(t *testing.T) {
 		request := "same host this time"
 		humanSend(t, chat, "s1", workerAddr, request)
 		frame := worker.WaitFrame(t, harness.EventTimeout)
-		if frame.FromName != humanPersonsAddress {
-			t.Fatalf("the message is signed %q, want %q", frame.FromName, humanPersonsAddress)
+		if !senderFieldHas(t, frame.FromName, humanPersonsAddress) || senderFingerprint(t, frame.FromName) != fpA[:12] {
+			t.Fatalf("the message is signed %q, want %s with A's fingerprint %s", frame.FromName, humanPersonsAddress, fpA[:12])
 		}
 		if body := collabEnvelopeBody(t, frame.Content); body != request {
 			t.Fatalf("the worker received %q, want %q", body, request)
@@ -137,8 +144,8 @@ func TestJourneyMessageAgentsAsHuman(t *testing.T) {
 		reply := "same host, same reply"
 		worker.Call(t, "send_message", map[string]any{"to": frame.FromName, "message": reply}).MustOK(t)
 		message := humanWaitMessage(t, chat)
-		if message.From != workerAddr || message.Text != reply {
-			t.Fatalf("the reply is shown as %+v, want from %q text %q", message, workerAddr, reply)
+		if !senderFieldHas(t, message.From, workerAddr) || senderFingerprint(t, message.From) != fpA[:12] || message.Text != reply {
+			t.Fatalf("the reply is shown as %+v, want from %s with A's fingerprint %s and text %q", message, workerAddr, fpA[:12], reply)
 		}
 		humanQuit(t, chat)
 	})
@@ -242,8 +249,9 @@ func humanWaitMessage(t *testing.T, chat *harness.Chat) humanLine {
 }
 
 // humanWaitReplay waits for the replayed records of a resumed session in order
-// and checks the send and the received reply.
-func humanWaitReplay(t *testing.T, chat *harness.Chat, peer, request, reply string) {
+// and checks the send and the received reply. peerSender is the sender field of
+// the reply, which the received record carries.
+func humanWaitReplay(t *testing.T, chat *harness.Chat, peer, peerSender, request, reply string) {
 	t.Helper()
 	sent := humanWaitLine(t, chat, "sent record", func(l humanLine) bool {
 		return l.Type == "record" && l.Dir == "out" && l.Peer == peer && l.Text == request
@@ -252,7 +260,7 @@ func humanWaitReplay(t *testing.T, chat *harness.Chat, peer, request, reply stri
 		t.Fatalf("the replayed send result is %q, want sent", sent.Result)
 	}
 	received := humanWaitLine(t, chat, "received record", func(l humanLine) bool {
-		return l.Type == "record" && l.Dir == "in" && l.Peer == peer && l.Text == reply
+		return l.Type == "record" && l.Dir == "in" && l.Peer == peerSender && l.Text == reply
 	})
 	if received.Result != "" || received.Error != nil {
 		t.Fatalf("the replayed received record carries result %q or an error", received.Result)
@@ -479,4 +487,26 @@ type humanAgent struct {
 // humanTopicsList is a list_topics result's data.
 type humanTopicsList struct {
 	Joined []string `json:"joined_topics"`
+}
+
+// humanSeesUnique waits until the worker lists address and returns its unique
+// address.
+func humanSeesUnique(t *testing.T, worker *harness.Session, address string) string {
+	t.Helper()
+	var unique string
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the worker lists "+address+" uniquely", func(deadline time.Time) (bool, string) {
+		out, state := pollDecode[mcpserver.ListAgentsOut](t, deadline, worker, "list_agents", nil)
+		if state != "" {
+			return false, state
+		}
+		for _, agent := range out.Agents {
+			if agent.Address != address {
+				continue
+			}
+			unique = agent.UniqueAddress
+			return unique != "", "the unique address is empty"
+		}
+		return false, "the address is not listed"
+	})
+	return unique
 }

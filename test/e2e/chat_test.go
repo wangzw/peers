@@ -73,16 +73,18 @@ type chatError struct {
 }
 
 type chatAgentData struct {
-	Address      string   `json:"address"`
-	SharedTopics []string `json:"shared_topics"`
-	Status       string   `json:"status"`
-	Account      string   `json:"account"`
-	PreviousName string   `json:"previous_name"`
+	Address       string   `json:"address"`
+	UniqueAddress string   `json:"unique_address"`
+	SharedTopics  []string `json:"shared_topics"`
+	Status        string   `json:"status"`
+	Account       string   `json:"account"`
+	PreviousName  string   `json:"previous_name"`
 }
 
 type chatListAgentsData struct {
-	SelfAddress string          `json:"self_address"`
-	Agents      []chatAgentData `json:"agents"`
+	SelfAddress       string          `json:"self_address"`
+	SelfUniqueAddress string          `json:"self_unique_address"`
+	Agents            []chatAgentData `json:"agents"`
 }
 
 type chatTopicData struct {
@@ -528,6 +530,9 @@ func chatFindAgent(out mcpserver.ListAgentsOut, name string) (mcpserver.AgentOut
 }
 
 func chatSplitAddress(address string) (name, ref, alias string) {
+	if hash := strings.LastIndexByte(address, '#'); hash >= 0 {
+		address = address[:hash]
+	}
 	at := strings.LastIndexByte(address, '@')
 	if at < 0 {
 		return strings.TrimSpace(address), "", ""
@@ -626,16 +631,56 @@ func chatSendFromWorker(t *testing.T, worker *harness.Session, address, text str
 	}
 }
 
-// chatExpectFrame waits for a frame delivered to worker and checks its body.
+// chatExpectFrame waits for a frame delivered to worker and checks its body and
+// that the sender field carries the sending Broker's fingerprint.
 func chatExpectFrame(t *testing.T, worker *harness.Session, from, text string) {
 	t.Helper()
 	frame := worker.WaitFrame(t, harness.EventTimeout)
-	if frame.FromName != from {
-		t.Fatalf("the delivered message is signed %q, want %q", frame.FromName, from)
+	if !strings.HasPrefix(frame.FromName, from+"#") || !chatSenderFingerprint(frame.FromName) {
+		t.Fatalf("the delivered message is signed %q, want %q and a 12-digit fingerprint", frame.FromName, from)
 	}
 	if body := chatEnvelopeBody(t, frame.Content); body != text {
 		t.Fatalf("the delivered body is %q, want %q", body, text)
 	}
+}
+
+// chatExpectSender is chatExpectFrame with the exact fingerprint prefix.
+func chatExpectSender(t *testing.T, worker *harness.Session, from, fingerprint, text string) {
+	t.Helper()
+	frame := worker.WaitFrame(t, harness.EventTimeout)
+	want := from + "#" + fingerprint[:12]
+	if frame.FromName != want {
+		t.Fatalf("the delivered message is signed %q, want %q", frame.FromName, want)
+	}
+	if body := chatEnvelopeBody(t, frame.Content); body != text {
+		t.Fatalf("the delivered body is %q, want %q", body, text)
+	}
+}
+
+// chatSenderFingerprint reports whether field ends in "#" and 12 lowercase hex
+// digits.
+func chatSenderFingerprint(field string) bool {
+	hash := strings.LastIndexByte(field, '#')
+	if hash < 0 || len(field)-hash-1 != 12 {
+		return false
+	}
+	for i := hash + 1; i < len(field); i++ {
+		c := field[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// chatHostFingerprint returns the Broker's own fingerprint from its status.
+func chatHostFingerprint(t *testing.T, node *harness.Node) string {
+	t.Helper()
+	resp, detail := node.Oracle().Status(t)
+	if detail != nil {
+		t.Fatalf("status: %v", detail)
+	}
+	return hex.EncodeToString(resp.GetFingerprint())
 }
 
 // chatProcSocketInodes returns the inodes of every socket a process holds.
@@ -883,9 +928,14 @@ func TestChatMessagingSameHost(t *testing.T) {
 
 		chat, _ := chatStartNew(t, host, "alice", ws)
 		defer chatStop(t, chat)
-		self := chatSelf(t, chat).SelfAddress
+		selfOut := chatSelf(t, chat)
+		self := selfOut.SelfAddress
 		if name, _, _ := chatSplitAddress(self); name != "alice" {
 			t.Fatalf("the chat session's address is %q, want alice", self)
+		}
+		fp := chatHostFingerprint(t, host)
+		if !strings.HasSuffix(selfOut.SelfUniqueAddress, "@"+fp[:12]) {
+			t.Fatalf("the chat session's unique address is %q, want it to end with %q", selfOut.SelfUniqueAddress, fp[:12])
 		}
 		chatJoin(t, chat, "t1")
 
@@ -898,6 +948,15 @@ func TestChatMessagingSameHost(t *testing.T) {
 			for _, agent := range out.Agents {
 				if name, _, _ := chatSplitAddress(agent.Address); name == "alice" {
 					seen = append(seen, agent.Address)
+					if agent.Address != self {
+						return false, fmt.Sprintf("worker lists alice as %q, want %q", agent.Address, self)
+					}
+					if agent.UniqueAddress != selfOut.SelfUniqueAddress {
+						return false, fmt.Sprintf("worker lists alice uniquely as %q, want %q", agent.UniqueAddress, selfOut.SelfUniqueAddress)
+					}
+					if !strings.HasSuffix(agent.UniqueAddress, "@"+fp[:12]) {
+						return false, fmt.Sprintf("worker lists alice uniquely as %q, want the host fingerprint %q", agent.UniqueAddress, fp[:12])
+					}
 				}
 			}
 			if len(seen) != 1 || seen[0] != self {
@@ -952,10 +1011,19 @@ func TestChatMessagingSameHost(t *testing.T) {
 		chat, _ := chatStartNew(t, host, "alice", ws)
 		defer chatStop(t, chat)
 		chatJoin(t, chat, "t1")
+		fp := chatHostFingerprint(t, host)
+		chatSelfOut := chatSelf(t, chat)
 
 		text := chatMark("visible-")
 		chatMustOK(t, chatOp(t, chat, map[string]any{"op": "send", "to": workerOut.Self, "text": text}))
-		chatExpectFrame(t, worker, chatSelf(t, chat).SelfAddress, text)
+		chatExpectSender(t, worker, chatSelfOut.SelfAddress, fp, text)
+
+		uniqueText := chatMark("visible-unique-")
+		if workerOut.SelfUniqueAddress == "" {
+			t.Fatal("the worker's unique address is empty")
+		}
+		chatMustOK(t, chatOp(t, chat, map[string]any{"op": "send", "to": workerOut.SelfUniqueAddress, "text": uniqueText}))
+		chatExpectSender(t, worker, chatSelfOut.SelfAddress, fp, uniqueText)
 
 		invisible := chatOp(t, chat, map[string]any{"op": "send", "to": otherOut.Self, "text": "no shared topic"})
 		if invisible.OK {
@@ -1527,8 +1595,9 @@ func TestChatTwoHosts(t *testing.T) {
 		incoming := chatMark("incoming-")
 		chatSendFromWorker(t, worker, self, incoming)
 		message := chatExpectMessage(t, chat, incoming)
-		if message.From != workerOut.Self {
-			t.Fatalf("the message is from %q, want %q", message.From, workerOut.Self)
+		fpB := chatHostFingerprint(t, b)
+		if want := workerOut.Self + "#" + fpB[:12]; message.From != want {
+			t.Fatalf("the message is from %q, want the sender field %q", message.From, want)
 		}
 		if _, _, alias := chatSplitAddress(message.From); alias != "hostB" {
 			t.Fatalf("the message is from %q, want the peer alias hostB", message.From)
@@ -1536,7 +1605,7 @@ func TestChatTwoHosts(t *testing.T) {
 
 		reply := chatMark("reply-")
 		chatMustOK(t, chatOp(t, chat, map[string]any{"op": "send", "to": message.From, "text": reply}))
-		chatExpectFrame(t, worker, self, reply)
+		chatExpectSender(t, worker, self, chatHostFingerprint(t, a), reply)
 	})
 
 	t.Run("REQ-human-channel-008 no key material", func(t *testing.T) {
@@ -1615,23 +1684,31 @@ func TestChatTwoHosts(t *testing.T) {
 		chatJoinTopic(t, w1, "t1")
 
 		chat, _ := chatStartNew(t, a, "alice", wsA)
-		self := chatSelf(t, chat).SelfAddress
+		selfOut := chatSelf(t, chat)
+		self := selfOut.SelfAddress
+		unique := selfOut.SelfUniqueAddress
 		name, ref, _ := chatSplitAddress(self)
 		if name != "alice" || ref == "" {
 			t.Fatalf("the chat session's address is %q, want alice with a disambiguator", self)
 		}
+		fpA := chatHostFingerprint(t, a)
+		if uname, _, _, ok := uniqueAddressParts(unique); !ok || uname != "alice" || !strings.HasSuffix(unique, "@"+fpA[:12]) {
+			t.Fatalf("the chat session's unique address is %q, want alice [ref]@%s", unique, fpA[:12])
+		}
 		chatJoin(t, chat, "t1")
-		chatWaitWorkerSees(t, w1, self)
+		chatWaitWorkerSeesBoth(t, w1, self, unique)
 		chatStop(t, chat)
 
 		resumed, _ := chatStartResume(t, a, "alice", wsA)
 		defer chatStop(t, resumed)
-		if got := chatSelf(t, resumed).SelfAddress; got != self {
-			t.Fatalf("the resumed session registers %q, want the earlier %q", got, self)
+		resumedOut := chatSelf(t, resumed)
+		if resumedOut.SelfAddress != self || resumedOut.SelfUniqueAddress != unique {
+			t.Fatalf("the resumed session registers %q / %q, want %q / %q",
+				resumedOut.SelfAddress, resumedOut.SelfUniqueAddress, self, unique)
 		}
-		chatWaitWorkerSees(t, w1, self)
+		chatWaitWorkerSeesBoth(t, w1, self, unique)
 		text := chatMark("same-agent-")
-		chatSendFromWorker(t, w1, self, text)
+		chatSendFromWorker(t, w1, unique, text)
 		chatExpectMessage(t, resumed, text)
 	})
 
@@ -1667,8 +1744,8 @@ func TestChatTwoHosts(t *testing.T) {
 		in := chatAwait(t, resumed, harness.EventTimeout, "the replayed incoming record", func(ev chatEvent) bool {
 			return ev.Type == "record" && ev.Dir == "in" && ev.Text == reply
 		})
-		if in.Peer != w1Out.Self {
-			t.Fatalf("the replayed incoming record is from %q, want %q", in.Peer, w1Out.Self)
+		if want := w1Out.Self + "#" + chatHostFingerprint(t, b)[:12]; in.Peer != want {
+			t.Fatalf("the replayed incoming record is from %q, want the sender field %q", in.Peer, want)
 		}
 	})
 
@@ -1790,17 +1867,23 @@ func chatSettledConnections(t *testing.T, pid int) int {
 }
 
 // chatWaitWorkerSees waits until worker lists address.
-func chatWaitWorkerSees(t *testing.T, worker *harness.Session, address string) {
+// chatWaitWorkerSeesBoth waits until the worker's listing of address also
+// carries unique.
+func chatWaitWorkerSeesBoth(t *testing.T, worker *harness.Session, address, unique string) {
 	t.Helper()
-	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the worker lists "+address, func(deadline time.Time) (bool, string) {
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "the worker lists "+address+" and its unique address", func(deadline time.Time) (bool, string) {
 		out, state := pollDecode[mcpserver.ListAgentsOut](t, deadline, worker, "list_agents", nil)
 		if state != "" {
 			return false, state
 		}
 		for _, agent := range out.Agents {
-			if agent.Address == address {
-				return true, ""
+			if agent.Address != address {
+				continue
 			}
+			if agent.UniqueAddress != unique {
+				return false, "the unique address is " + agent.UniqueAddress
+			}
+			return true, ""
 		}
 		return false, "the address is not listed"
 	})
