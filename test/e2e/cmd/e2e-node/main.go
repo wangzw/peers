@@ -63,7 +63,7 @@ func withCoverage(env node.BaseEnv) node.BaseEnv {
 	return env
 }
 
-const usage = "usage: e2e-node serve --ctl <socket> --home <dir> --bin <peers> [--runtime-root <dir>] [--path <PATH>] [--release <tag>] [--dial-proxy <socket>]\n" +
+const usage = "usage: e2e-node serve --ctl <socket> --home <dir> --bin <peers> [--runtime-root <dir>] [--path <PATH>] [--net-dir <dir>] [--release <tag>] [--dial-proxy <socket>]\n" +
 	"       e2e-node probe-hello --addr <host:port>\n" +
 	"       e2e-node oneshot-session --name <name> --bin <peers> [--env NAME=value]... [--release <tag>]"
 
@@ -204,18 +204,37 @@ func oneshotListAgents(ctx context.Context, session *node.Session) (node.ToolRes
 	}
 }
 
-// serveExtra returns the entries serve adds to every child's environment. An
-// empty value adds nothing, so no child is told to dial a proxy that does not
-// exist.
-func serveExtra(runtimeRoot, dialProxy string) map[string]string {
-	extra := make(map[string]string)
-	if runtimeRoot != "" {
-		extra["PEERS_TEST_RUNTIME_ROOT"] = runtimeRoot
+// serveConfig is one parsed "serve" command line.
+type serveConfig struct {
+	socket      string
+	home        string
+	binary      string
+	runtimeRoot string
+	path        string
+	release     string
+	netDir      string
+	dialProxy   string
+}
+
+func parseServeFlags(args []string) (serveConfig, error) {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	var cfg serveConfig
+	flags.StringVar(&cfg.socket, "ctl", "", "control socket path")
+	flags.StringVar(&cfg.home, "home", "", "account home directory")
+	flags.StringVar(&cfg.binary, "bin", "", "peers binary")
+	flags.StringVar(&cfg.runtimeRoot, "runtime-root", "", "value of PEERS_TEST_RUNTIME_ROOT")
+	flags.StringVar(&cfg.path, "path", os.Getenv("PATH"), "value of PATH for child processes")
+	flags.StringVar(&cfg.release, "release", os.Getenv(node.ReleaseEnv), "peers release the --bin binary runs")
+	flags.StringVar(&cfg.netDir, "net-dir", os.Getenv(node.NetDirEnv), "value of "+node.NetDirEnv+" for child processes")
+	flags.StringVar(&cfg.dialProxy, "dial-proxy", os.Getenv(dialProxyEnv), "dial proxy socket path (default from $"+dialProxyEnv+")")
+	if err := flags.Parse(args); err != nil {
+		return serveConfig{}, err
 	}
-	if dialProxy != "" {
-		extra[node.DialProxyEnv] = dialProxy
+	if cfg.socket == "" || cfg.home == "" || cfg.binary == "" {
+		return serveConfig{}, errors.New("--ctl, --home and --bin are required")
 	}
-	return extra
+	return cfg, nil
 }
 
 // prepareDialProxySocket fails when a live listener answers on path, so serve
@@ -239,25 +258,31 @@ func prepareDialProxySocket(path string) error {
 	return err
 }
 
-func runServe(args []string) int {
-	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
-	flags.SetOutput(os.Stderr)
-	socket := flags.String("ctl", "", "control socket path")
-	home := flags.String("home", "", "account home directory")
-	binary := flags.String("bin", "", "peers binary")
-	runtimeRoot := flags.String("runtime-root", "", "value of PEERS_TEST_RUNTIME_ROOT")
-	path := flags.String("path", os.Getenv("PATH"), "value of PATH for child processes")
-	release := flags.String("release", os.Getenv(node.ReleaseEnv), "peers release the --bin binary runs")
-	dialProxy := flags.String("dial-proxy", os.Getenv(dialProxyEnv), "dial proxy socket path (default from $"+dialProxyEnv+")")
-	if err := flags.Parse(args); err != nil {
-		return 2
+// serveExtras returns the environment entries serve passes to every child. An
+// empty value adds nothing, so a container without a view keeps the kernel's,
+// and no child is told to dial a proxy that does not exist.
+func serveExtras(runtimeRoot, netDir, dialProxy string) map[string]string {
+	extra := make(map[string]string)
+	if runtimeRoot != "" {
+		extra["PEERS_TEST_RUNTIME_ROOT"] = runtimeRoot
 	}
-	if *socket == "" || *home == "" || *binary == "" {
-		fmt.Fprintln(os.Stderr, "e2e-node: --ctl, --home and --bin are required")
+	if netDir != "" {
+		extra[node.NetDirEnv] = netDir
+	}
+	if dialProxy != "" {
+		extra[node.DialProxyEnv] = dialProxy
+	}
+	return extra
+}
+
+func runServe(args []string) int {
+	cfg, err := parseServeFlags(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2e-node: %v\n", err)
 		return 2
 	}
 
-	logDir := filepath.Dir(*socket)
+	logDir := filepath.Dir(cfg.socket)
 	logFile, err := os.OpenFile(filepath.Join(logDir, "node.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e-node: opening the log: %v\n", err)
@@ -271,12 +296,12 @@ func runServe(args []string) int {
 	// The dial proxy starts before the control socket answers. A live listener
 	// already answering on the path is not removed; a stale file is.
 	var proxy *node.DialProxy
-	if *dialProxy != "" {
-		if err := prepareDialProxySocket(*dialProxy); err != nil {
+	if cfg.dialProxy != "" {
+		if err := prepareDialProxySocket(cfg.dialProxy); err != nil {
 			fmt.Fprintf(os.Stderr, "e2e-node: preparing the dial proxy socket: %v\n", err)
 			return 1
 		}
-		proxy, err = node.StartDialProxy(*dialProxy)
+		proxy, err = node.StartDialProxy(cfg.dialProxy)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "e2e-node: starting the dial proxy: %v\n", err)
 			return 1
@@ -285,26 +310,25 @@ func runServe(args []string) int {
 	}
 
 	// A socket left behind by a previous run makes Listen fail.
-	if err := os.Remove(*socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(cfg.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "e2e-node: removing the stale socket: %v\n", err)
 		return 1
 	}
-	listener, err := net.Listen("unix", *socket)
+	listener, err := net.Listen("unix", cfg.socket)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "e2e-node: listening on %s: %v\n", *socket, err)
+		fmt.Fprintf(os.Stderr, "e2e-node: listening on %s: %v\n", cfg.socket, err)
 		return 1
 	}
-	if err := os.Chmod(*socket, 0o600); err != nil {
+	if err := os.Chmod(cfg.socket, 0o600); err != nil {
 		_ = listener.Close()
 		fmt.Fprintf(os.Stderr, "e2e-node: setting the socket mode: %v\n", err)
 		return 1
 	}
 
-	extra := serveExtra(*runtimeRoot, *dialProxy)
-	env := withCoverage(node.BaseEnv{Home: *home, Path: *path, Extra: extra})
+	env := withCoverage(node.BaseEnv{Home: cfg.home, Path: cfg.path, Extra: serveExtras(cfg.runtimeRoot, cfg.netDir, cfg.dialProxy)})
 	tb := node.NewTB("e2e-node", "")
-	agent := node.NewAgent(tb, env, *binary, logDir)
-	agent.SetRelease(*release)
+	agent := node.NewAgent(tb, env, cfg.binary, logDir)
+	agent.SetRelease(cfg.release)
 	if proxy != nil {
 		agent.SetDialProxy(proxy)
 	}
@@ -315,7 +339,7 @@ func runServe(args []string) int {
 	}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- server.Serve(listener) }()
-	logf("e2e-node: serving on %s", *socket)
+	logf("e2e-node: serving on %s", cfg.socket)
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -343,7 +367,7 @@ func runServe(args []string) int {
 	if err := agent.Close(); err != nil {
 		logf("e2e-node: closing: %v", err)
 	}
-	if err := os.Remove(*socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(cfg.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		logf("e2e-node: removing the socket: %v", err)
 	}
 	logf("e2e-node: stopped")

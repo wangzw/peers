@@ -80,6 +80,10 @@ type Topology struct {
 	// faults builds the dial-target plan the topology registers with Cut; nil
 	// when the topology cannot be cut.
 	faults func(addr func(node, network string) string) faultPlan
+	// views is each node's initial network view, written once every node agent
+	// answers and before init runs. A node the map does not name gets the empty
+	// view.
+	views map[string]NetView
 	// init runs once every node agent answers, before Up returns.
 	init func(t *testing.T, c *Cluster)
 	// hostImages runs the named host on another image instead of the build
@@ -98,11 +102,13 @@ func (t Topology) WithHostImage(host, image string) Topology {
 	return t
 }
 
-// TopoSingle is one host on one internal network.
+// TopoSingle is one host on one internal network. Its view is empty: the
+// network has no default route, and a test that needs an address writes one.
 var TopoSingle = Topology{
 	file:     "single.yaml",
 	nodes:    []string{"hostA"},
 	networks: map[string]string{"hostA": "net"},
+	views:    map[string]NetView{"hostA": {}},
 }
 
 // Cluster is one running compose project. A test drives its nodes through the
@@ -125,6 +131,7 @@ type Cluster struct {
 	// hookless records the nodes that run without a dial proxy because its
 	// image is an older release.
 	hookless map[string]bool
+	netViews map[string]NetView
 
 	downOnce sync.Once
 }
@@ -246,6 +253,12 @@ func Up(t *testing.T, topo Topology) *Cluster {
 			}
 			return true, ""
 		})
+	}
+
+	// The view must exist before any Broker starts on a node whose container sets
+	// NetDirEnv, so it is written once the agents answer and before init.
+	for _, node := range topo.nodes {
+		c.SetNetView(t, node, topo.views[node])
 	}
 
 	if topo.init != nil {
