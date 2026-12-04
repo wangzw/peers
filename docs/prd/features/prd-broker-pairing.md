@@ -47,7 +47,7 @@ When a Broker's alias is not configured, a system Broker MUST take the first seg
 A Broker's alias MUST be changeable through configuration.
 
 - **Acceptance**: After the alias is changed to `build-box`, the local agents see their own display addresses ending in `@build-box`, and so does every peer.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/aliases_test.go` `TestAliases/REQ-broker-pairing-003 configured alias`
 
 ### REQ-broker-pairing-005
@@ -415,48 +415,48 @@ When it re-establishes a link with a peer directly, the dialer MUST NOT present 
 Pairing with a Broker whose alias equals this Broker's alias or a peer's alias MUST complete without any further input, in either role, and this Broker MUST then show the new peer under the alias that peer reports for itself.
 
 - **Acceptance**: A has a peer B whose alias is `macbook`. A initiates pairing with C, whose alias is also `macbook`: the call completes with no further input and returns C's alias `macbook` and C's fingerprint; A's `list_brokers` lists B and C both as `macbook`, each with its own fingerprint; on A, the display addresses of B's and C's agents end in `@macbook`, and their [unique addresses](../../glossary.md) end in B's and in C's [fingerprint prefix](../../glossary.md). The same holds with D, aliased `macbook`, initiating pairing with A, and with a Broker whose alias equals A's own alias. The same through `peers broker connect`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-054 pairing with a repeated alias`, `TestRepeatedAliases/REQ-broker-pairing-054 pairing through the command line`
 
 ### REQ-broker-pairing-055
 
 When a peer changes its alias, this Broker MUST show that peer, and the display addresses and [sender fields](../../glossary.md) of its agents, under the new alias, also when the new alias equals the alias of this Broker or of another peer, and the unique addresses of the peer's agents MUST stay the same.
 
 - **Acceptance**: A has peers B and C with the aliases `hostB` and `hostC`. B changes its alias to `hostC`: without user action A's `list_brokers` shows both B and C as `hostC`; on A, the display address of B's `api-worker` ends in `@hostC` and its unique address is unchanged; a message from it shows a sender field ending in `@hostC#` and B's fingerprint prefix; a send to its unique address reaches it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-055 a peer renames into another peer's alias`
 
 ### REQ-broker-pairing-056
 
 Changing this Broker's alias to a value equal to the alias of one of its peers MUST succeed.
 
 - **Acceptance**: A has a peer B with the alias `hostB`. Set A's alias to `hostB` through `set_config`: the call succeeds and `get_config` reads `hostB`. Set it back and then to `hostB` again by editing the configuration file: A adopts it without restarting. In both cases, on A the display addresses of A's and B's agents both end in `@hostB`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/aliases_test.go` `TestAliases/REQ-broker-pairing-056 own alias equal to a peer`
 
 ### REQ-broker-pairing-057
 
 Unpairing through `disconnect_broker` or `peers broker disconnect` MUST name the peer by its alias or by a fingerprint prefix of 8 to 64 hexadecimal digits in either letter case, and when the value names more than one peer it MUST fail, list each such peer's alias and fingerprint, and unpair none.
 
 - **Acceptance**: A has peers B and C, both with the alias `hostB`. `disconnect_broker` with `hostB` fails with an error listing both aliases and fingerprints, and both stay peers; with B's 8-digit prefix it unpairs B only; C, now the only peer named `hostB`, is unpaired by `hostB`. The same with `peers broker disconnect`. A peer whose full 64-digit fingerprint is given is unpaired as before.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/aliases_test.go` `TestAliases/REQ-broker-pairing-057 unpair by alias or prefix`
 
 ### REQ-broker-pairing-058
 
 When a Broker starts on a data directory whose peer table holds the aliases a 0.6 Broker assigned to its peers in place of the aliases those peers report, it MUST keep every peer and re-establish every link without user action, and show each peer under the alias that peer reports for itself.
 
 - **Acceptance**: Under the release tagged `v0.6.3`, A is paired with B and C, both reporting the alias `hostB`, and A shows C as `hostB-2`. Start the Broker under test on A's data directory: with no user action A's `list_brokers` lists B and C, both as `hostB` with their own fingerprints, both links are established, and a send from A to the unique address of an agent on C reaches it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-058 and 059 the 0.6.3 round trip`
 
 ### REQ-broker-pairing-059
 
 A Broker MUST leave unchanged on disk, for peers that stay paired, the aliases a 0.6 Broker assigned to them in place of the aliases they report, so that a 0.6 release started again on the same data shows those peers under them. A 0.6 release refuses a peer table in which two peers resolve to the same alias, its stored assigned alias or else the peer's reported one, or in which a current alias equals an alias 0.6 recorded as one that peer used before and retired; because a rename under this release writes no such recorded alias, renaming a peer back to an alias the table still records as used-before also makes a 0.6 release refuse the table. To downgrade, unpair such a peer first.
 
 - **Acceptance**: Continue the case of `REQ-broker-pairing-058`: after A has run as the Broker under test, start it again under the release tagged `v0.6.3`: A's `list_brokers` shows B as `hostB` and C as `hostB-2`, both links are established, and a send to `<agent>@hostB-2` reaches C's agent. Pair under the Broker under test a peer D whose alias is `hostB`, so B and D share `hostB` and D's entry holds no assigned alias: starting `v0.6.3` on the same data refuses the peer table. Under `v0.6.3`, rename a peer E from `hostX` to `hostY`, upgrade to the Broker under test and rename E back to `hostX`: starting `v0.6.3` on the same data refuses the peer table, because E's entry still records `hostX` as an alias E used before and retired.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-058 and 059 the 0.6.3 round trip`, `TestRepeatedAliases/REQ-broker-pairing-059 a shared reported alias refuses the 0.6.3 table`, `TestRepeatedAliases/REQ-broker-pairing-059 a retired alias refuses the 0.6.3 table`
 
 ## Data Requirements
 

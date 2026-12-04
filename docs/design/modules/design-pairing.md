@@ -396,6 +396,6 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`countDirect`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |
 | Refusing an advertised address list over the relay cap | Not implemented | — |
 | The reported alias of a committed peer, and the peers reporting an alias or a fingerprint prefix | Implemented | `internal/pairing/api.go` (`Alias`, `PeersWithAlias`, `PeersWithPrefix`) |
-| Recording each peer's reported alias, with no local aliases | Not implemented | — |
+| Recording each peer's reported alias, with no local aliases | Implemented | `internal/pairing/peers.go` (`peerTable.alias`, `(*peerTable).observeAlias`, `(*peerEntry).toRecord`), `internal/pairing/api.go` (`Alias`) |
 | Unpairing | Implemented | `internal/pairing/peers.go` (`Unpair`) |
 | Signing and verification | Implemented | `internal/pairing/queries.go`, `internal/pairing/api.go` (`PublicKey`, `Sign`, `Verify`, `FingerprintOf`) |

@@ -826,7 +826,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Name ownership and expiry release | Implemented | `internal/broker/nameowner.go` (`nameOwnerState`, `recordNameOwnerLocked`, `expireNameOwnerLocked`, `releaseNameOwnerLocked`) |
 | Send, retry and result settlement | Implemented | `internal/broker/send.go` (`Send`), `internal/broker/sendpeer.go` (`sendToPeer`) |
 | Delivery request handling, signature and deduplication | Implemented | `internal/broker/receive.go` (`handleDeliver`), `internal/broker/signature.go` (`signatureFor`), `internal/broker/dedupe.go` (`dedupeTable`) |
-| Relays between packages | Implemented | `internal/broker/latetransport.go` (`lateTransport`), `internal/broker/aliaswire.go`, `internal/broker/peerassemble.go`, `internal/broker/topicassemble.go`, `internal/broker/localalias.go` (`localAliasChanged`) |
+| Relays between packages | Implemented | `internal/broker/latetransport.go` (`lateTransport`), `internal/broker/peerassemble.go`, `internal/broker/topicassemble.go`, `internal/broker/localalias.go` (`localAliasChanged`) |
 | Configuration change and advertised address change relays | Implemented | `internal/broker/configwire.go`, `internal/broker/configassemble.go` |
 | Card addresses to pairing | Implemented | `internal/broker/discoveryrelay.go` (`relayCard`) |
 | Card index for pairing's card check | Implemented | `internal/broker/dirassemble.go` (`assembleWith`) |
