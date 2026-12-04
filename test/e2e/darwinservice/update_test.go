@@ -478,8 +478,8 @@ func buildNextRelease(t *testing.T, version string) string {
 		},
 		updateSourceEdit{
 			path:        "internal/service/units.go",
-			original:    "\t<key>Umask</key>\n\t<integer>63</integer>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue),
+			original:    "\t<key>Umask</key>\n\t<integer>63</integer>\n\t<key>StandardOutPath</key>\n",
+			replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue) + "\t<key>StandardOutPath</key>\n",
 		},
 	)
 }
