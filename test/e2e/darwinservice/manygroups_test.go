@@ -21,6 +21,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/helper"
 	"github.com/wangzw/peers/internal/broker/helperpb"
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -67,30 +68,30 @@ func TestAccessCheckManyGroups(t *testing.T) {
 	}
 
 	res := runRoleAsRoot(t, accessCheckRole, env, f.allow)
-	if res.exitCode != 0 {
+	if res.ExitCode != 0 {
 		t.Fatalf("access check as the %d-group account: exit %d\nstdout: %s\nstderr: %s",
-			len(f.groups), res.exitCode, res.stdout, res.stderr)
+			len(f.groups), res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(res.stdout, "allowed=true") {
-		t.Errorf("access check on the allowed fixture: %s, want allowed=true", res.stdout)
+	if !strings.Contains(res.Stdout, "allowed=true") {
+		t.Errorf("access check on the allowed fixture: %s, want allowed=true", res.Stdout)
 	}
-	if !strings.Contains(res.stdout, "error=\"\"") {
-		t.Errorf("access check on the allowed fixture: %s, want an empty error", res.stdout)
+	if !strings.Contains(res.Stdout, "error=\"\"") {
+		t.Errorf("access check on the allowed fixture: %s, want an empty error", res.Stdout)
 	}
-	if !strings.Contains(res.stdout, "uid="+strconv.Itoa(f.uid)) {
-		t.Errorf("access check on the allowed fixture: %s, want uid=%d", res.stdout, f.uid)
+	if !strings.Contains(res.Stdout, "uid="+strconv.Itoa(f.uid)) {
+		t.Errorf("access check on the allowed fixture: %s, want uid=%d", res.Stdout, f.uid)
 	}
 
 	res = runRoleAsRoot(t, accessCheckRole, env, f.deny)
-	if res.exitCode != 0 {
+	if res.ExitCode != 0 {
 		t.Fatalf("access check on the denied fixture: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(res.stdout, "allowed=false") {
-		t.Errorf("access check on the denied fixture: %s, want allowed=false", res.stdout)
+	if !strings.Contains(res.Stdout, "allowed=false") {
+		t.Errorf("access check on the denied fixture: %s, want allowed=false", res.Stdout)
 	}
-	if !strings.Contains(res.stdout, "error=\"\"") {
-		t.Errorf("access check on the denied fixture: %s, want an empty error, not a failed check", res.stdout)
+	if !strings.Contains(res.Stdout, "error=\"\"") {
+		t.Errorf("access check on the denied fixture: %s, want an empty error, not a failed check", res.Stdout)
 	}
 }
 
@@ -108,29 +109,29 @@ func TestSystemServiceManyGroups(t *testing.T) {
 	ensureSystemConfig(t)
 	grantSystemConfigRead(t, f.group18)
 
-	res := run(t, "sudo", "-n", installedBinary, "service", "install")
-	if res.exitCode != 0 {
+	res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install")
+	if res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)
 
 	out := runRoleAsUser(t, manyGroupUser, getConfigRole)
-	if out.exitCode != 0 {
+	if out.ExitCode != 0 {
 		t.Fatalf("get_config as the %d-group account: exit %d\nstdout: %s\nstderr: %s",
-			len(f.groups), out.exitCode, out.stdout, out.stderr)
+			len(f.groups), out.ExitCode, out.Stdout, out.Stderr)
 	}
-	if !strings.Contains(out.stdout, "RESULT entries=") {
-		t.Errorf("get_config as the %d-group account: %s, want a successful response", len(f.groups), out.stdout)
+	if !strings.Contains(out.Stdout, "RESULT entries=") {
+		t.Errorf("get_config as the %d-group account: %s, want a successful response", len(f.groups), out.Stdout)
 	}
 
 	mustSudo(t, "chmod", "0600", systemConfigPath)
 	out = runRoleAsUser(t, manyGroupUser, getConfigRole)
-	if out.exitCode == 0 {
-		t.Fatalf("get_config after revoking read: got success, want permission_denied\nstdout: %s", out.stdout)
+	if out.ExitCode == 0 {
+		t.Fatalf("get_config after revoking read: got success, want permission_denied\nstdout: %s", out.Stdout)
 	}
-	if !strings.Contains(out.stdout, "code=PermissionDenied") {
-		t.Errorf("get_config after revoking read: %s, want code=PermissionDenied", out.stdout)
+	if !strings.Contains(out.Stdout, "code=PermissionDenied") {
+		t.Errorf("get_config after revoking read: %s, want code=PermissionDenied", out.Stdout)
 	}
 }
 
@@ -381,20 +382,20 @@ func restoreSystemConfig(t *testing.T) {
 	}
 }
 
-func runRoleAsRoot(t *testing.T, role string, env []string, args ...string) result {
+func runRoleAsRoot(t *testing.T, role string, env []string, args ...string) dsutil.Result {
 	t.Helper()
 	cmdArgs := []string{"-n", "env", roleEnv + "=" + role}
 	cmdArgs = append(cmdArgs, env...)
 	cmdArgs = append(cmdArgs, e2eBinary)
 	cmdArgs = append(cmdArgs, args...)
-	return run(t, "sudo", cmdArgs...)
+	return dsutil.Run(t, "sudo", cmdArgs...)
 }
 
-func runRoleAsUser(t *testing.T, user, role string, args ...string) result {
+func runRoleAsUser(t *testing.T, user, role string, args ...string) dsutil.Result {
 	t.Helper()
 	cmdArgs := []string{"-n", "-u", user, "env", roleEnv + "=" + role, e2eBinary}
 	cmdArgs = append(cmdArgs, args...)
-	return run(t, "sudo", cmdArgs...)
+	return dsutil.Run(t, "sudo", cmdArgs...)
 }
 
 func joinGroupIDs(ids []uint32) string {

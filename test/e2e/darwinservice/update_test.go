@@ -3,7 +3,6 @@
 package darwinservice
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,13 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -65,8 +63,8 @@ func TestREQUpdate009_LaunchDaemonRewrittenAndRestarted(t *testing.T) {
 	next := buildNextRelease(t, updateNewVersion)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateOldVersion)
@@ -74,10 +72,10 @@ func TestREQUpdate009_LaunchDaemonRewrittenAndRestarted(t *testing.T) {
 	addDaemonEnvironment(t, updateKeptEnvName, updateKeptEnvValue)
 	before := updateReadFile(t, daemonPlist)
 
-	res := runWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
-	combined := res.stdout + res.stderr
-	if res.exitCode != 0 {
-		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.exitCode, res.stdout, res.stderr)
+	res := dsutil.RunWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
+	combined := res.Stdout + res.Stderr
+	if res.ExitCode != 0 {
+		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		"Installed peers " + updateNewVersion + " at " + installedBinary + ".",
@@ -125,26 +123,26 @@ func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
 	next := buildNextRelease(t, updateNewVersion)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateOldVersion)
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "stop"); res.exitCode != 0 {
-		t.Fatalf("service stop as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "stop"); res.ExitCode != 0 {
+		t.Fatalf("service stop as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, "system", serviceStopBound)
-	waitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
-		return !processAlive(pid), fmt.Sprintf("pid %d is still running", pid)
+	dsutil.WaitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
+		return !dsutil.ProcessAlive(pid), fmt.Sprintf("pid %d is still running", pid)
 	})
 
 	before := updateReadFile(t, daemonPlist)
 
-	res := runWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
-	combined := res.stdout + res.stderr
-	if res.exitCode != 0 {
-		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.exitCode, res.stdout, res.stderr)
+	res := dsutil.RunWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
+	combined := res.Stdout + res.Stderr
+	if res.ExitCode != 0 {
+		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		"Installed peers " + updateNewVersion + " at " + installedBinary + ".",
@@ -168,8 +166,8 @@ func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
 		t.Errorf("the rewritten plist %s does not carry %q:\n%s", daemonPlist, updateNextEnvName, after)
 	}
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "start"); res.exitCode != 0 {
-		t.Fatalf("service start as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "start"); res.ExitCode != 0 {
+		t.Fatalf("service start as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateNewVersion)
@@ -190,8 +188,8 @@ func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
 	next := buildFailingNextRelease(t, updateNewVersion)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateOldVersion)
@@ -199,10 +197,10 @@ func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
 	beforePlist := updateReadFile(t, daemonPlist)
 	beforeHash := updateFileHash(t, installedBinary)
 
-	res := runWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
-	combined := res.stdout + res.stderr
-	if res.exitCode == 0 {
-		t.Fatalf("the update succeeded although the post-update step failed\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
+	res := dsutil.RunWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
+	combined := res.Stdout + res.Stderr
+	if res.ExitCode == 0 {
+		t.Fatalf("the update succeeded although the post-update step failed\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		"the post-update step failed",
@@ -229,12 +227,12 @@ func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
 	if got := launchdPID("system"); got != pid {
 		t.Fatalf("launchd reports pid %d after the failed update, want the unchanged %d", got, pid)
 	}
-	if !processAlive(pid) {
+	if !dsutil.ProcessAlive(pid) {
 		t.Errorf("pid %d did not survive the failed update", pid)
 	}
 	waitForSystemVersion(t, updateOldVersion)
 	if out, loaded := launchctlPrint("system"); loaded {
-		if env := launchdEnvironment(out); env[updateNextEnvName] != "" {
+		if env := dsutil.LaunchdEnvironment(out); env[updateNextEnvName] != "" {
 			t.Errorf("the loaded definition carries %s=%q after the rollback", updateNextEnvName, env[updateNextEnvName])
 		}
 	}
@@ -252,20 +250,20 @@ func TestREQUpdate009_UserLaunchAgentRestarted(t *testing.T) {
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
 
-	if res := run(t, userBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, userBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	domain := userDomain(t)
+	domain := dsutil.UserDomain(t)
 	pid := waitForPID(t, domain, serviceStartBound)
 	waitForUserVersion(t, socket, updateOldVersion)
 
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 	before := updateReadFile(t, plist)
 
-	res := runWithinEnv(t, updateCommandBound, []string{updateAPIEnv(fake)}, userBinary, "update", "--yes")
-	combined := res.stdout + res.stderr
-	if res.exitCode != 0 {
-		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.exitCode, res.stdout, res.stderr)
+	res := dsutil.RunWithinEnv(t, updateCommandBound, []string{updateAPIEnv(fake)}, userBinary, "update", "--yes")
+	combined := res.Stdout + res.Stderr
+	if res.ExitCode != 0 {
+		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		"Installed peers " + updateNewVersion + " at " + userBinary + ".",
@@ -291,38 +289,6 @@ func TestREQUpdate009_UserLaunchAgentRestarted(t *testing.T) {
 	if !strings.Contains(after, updateNextEnvName) {
 		t.Errorf("the rewritten plist %s does not carry %q:\n%s", plist, updateNextEnvName, after)
 	}
-}
-
-func runWithin(t *testing.T, bound time.Duration, name string, args ...string) result {
-	t.Helper()
-	return runWithinEnv(t, bound, nil, name, args...)
-}
-
-func runWithinEnv(t *testing.T, bound time.Duration, env []string, name string, args ...string) result {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), bound)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), env...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	res := result{stdout: stdout.String(), stderr: stderr.String()}
-	if err == nil {
-		return res
-	}
-	if ctx.Err() != nil {
-		t.Fatalf("running %s %v did not finish within %s\nstdout:\n%s\nstderr:\n%s",
-			name, args, bound, res.stdout, res.stderr)
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("running %s %v: %v", name, args, err)
-	}
-	res.exitCode = exitErr.ExitCode()
-	return res
 }
 
 func updateAPIEnv(fake *harness.FakeGitHub) string {
@@ -371,11 +337,11 @@ func addDaemonEnvironment(t *testing.T, key, value string) {
 
 func binaryVersion(t *testing.T, path string) string {
 	t.Helper()
-	res := run(t, path, "--version")
-	if res.exitCode != 0 {
-		t.Fatalf("%s --version: exit %d\nstderr: %s", path, res.exitCode, res.stderr)
+	res := dsutil.Run(t, path, "--version")
+	if res.ExitCode != 0 {
+		t.Fatalf("%s --version: exit %d\nstderr: %s", path, res.ExitCode, res.Stderr)
 	}
-	return strings.TrimSpace(res.stdout)
+	return strings.TrimSpace(res.Stdout)
 }
 
 func updateReadFile(t *testing.T, path string) string {
@@ -407,7 +373,7 @@ func logSystemBrokerOnFailure(t *testing.T) {
 
 func waitForSystemVersion(t *testing.T, want string) {
 	t.Helper()
-	waitFor(t, updateRestartBound, "the system Broker to report version "+want, func() (bool, string) {
+	dsutil.WaitFor(t, updateRestartBound, "the system Broker to report version "+want, func() (bool, string) {
 		got, err := systemBrokerVersion()
 		if err != nil {
 			return false, err.Error()
@@ -435,7 +401,7 @@ func systemBrokerVersion() (string, error) {
 
 func waitForUserVersion(t *testing.T, socket, want string) {
 	t.Helper()
-	waitFor(t, updateRestartBound, "the user Broker to report version "+want, func() (bool, string) {
+	dsutil.WaitFor(t, updateRestartBound, "the user Broker to report version "+want, func() (bool, string) {
 		got, err := userBrokerVersion(socket)
 		if err != nil {
 			return false, err.Error()
@@ -553,62 +519,13 @@ func updateBuildOverlay(t *testing.T, version string, edits ...updateSourceEdit)
 	return harness.BuildBinaryVersionOverlay(t, version, "darwin", runtime.GOARCH, overlayPath)
 }
 
-var launchdArgumentsPattern = regexp.MustCompile(`(?ms)^\s*arguments = \{\n(.*?)^\s*\}`)
-
-// launchdEnvironmentPattern captures the environment block of launchctl print;
-// the line must start with "environment", so the inherited and default
-// environment blocks do not match.
-var launchdEnvironmentPattern = regexp.MustCompile(`(?ms)^\s*environment = \{\n(.*?)^\s*\}`)
-
 func waitForLaunchdArguments(t *testing.T, domain string, want []string) {
 	t.Helper()
-	waitFor(t, updateRestartBound, "launchd to load the rewritten ProgramArguments", func() (bool, string) {
-		out, loaded := launchctlPrint(domain)
-		if !loaded {
-			return false, "the job is not loaded"
-		}
-		got := launchdArguments(out)
-		return slices.Equal(got, want), fmt.Sprintf("arguments = %q", got)
-	})
-}
-
-func launchdArguments(out string) []string {
-	match := launchdArgumentsPattern.FindStringSubmatch(out)
-	if match == nil {
-		return nil
-	}
-	var args []string
-	for _, line := range strings.Split(match[1], "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			args = append(args, line)
-		}
-	}
-	return args
-}
-
-func launchdEnvironment(out string) map[string]string {
-	match := launchdEnvironmentPattern.FindStringSubmatch(out)
-	if match == nil {
-		return nil
-	}
-	env := map[string]string{}
-	for _, line := range strings.Split(match[1], "\n") {
-		name, value, ok := strings.Cut(strings.TrimSpace(line), " => ")
-		if ok {
-			env[name] = value
-		}
-	}
-	return env
+	dsutil.WaitForArguments(t, launchdQuery, domain, serviceLabel,
+		"launchd to load the rewritten ProgramArguments", want, updateRestartBound)
 }
 
 func waitForLaunchdEnvironment(t *testing.T, domain, name, want string) {
 	t.Helper()
-	waitFor(t, updateRestartBound, "launchd to load "+name+"="+want, func() (bool, string) {
-		out, loaded := launchctlPrint(domain)
-		if !loaded {
-			return false, "the job is not loaded"
-		}
-		env := launchdEnvironment(out)
-		return env[name] == want, fmt.Sprintf("%s = %q", name, env[name])
-	})
+	dsutil.WaitForEnvironment(t, launchdQuery, domain, serviceLabel, name, want, updateRestartBound)
 }

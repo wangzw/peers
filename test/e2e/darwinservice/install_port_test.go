@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
 // TestUserServiceInstallRefusesAnOccupiedListenPort checks that a user service
@@ -29,22 +31,22 @@ func TestUserServiceInstallRefusesAnOccupiedListenPort(t *testing.T) {
 
 	configPath := preserveUserConfig(t)
 	addr := occupiedListenAddr(t)
-	writeUserConfig(t, addr)
+	dsutil.WriteUserConfig(t, addr)
 
-	res := run(t, installedBinary, "service", "install")
-	combined := res.stdout + res.stderr
-	if res.exitCode == 0 {
+	res := dsutil.Run(t, installedBinary, "service", "install")
+	combined := res.Stdout + res.Stderr
+	if res.ExitCode == 0 {
 		t.Fatalf("service install accepted broker.listen %s held by another process\nstdout: %s\nstderr: %s",
-			addr, res.stdout, res.stderr)
+			addr, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{addr, "already in use", configPath, "broker.listen"} {
 		if !strings.Contains(combined, want) {
 			t.Errorf("service install error does not mention %q (exit %d)\nstdout: %s\nstderr: %s",
-				want, res.exitCode, res.stdout, res.stderr)
+				want, res.ExitCode, res.Stdout, res.Stderr)
 		}
 	}
 
-	domain := userDomain(t)
+	domain := dsutil.UserDomain(t)
 	if out, loaded := launchctlPrint(domain); loaded {
 		t.Errorf("launchd still has %s/%s loaded after the failed installation:\n%s",
 			domain, serviceLabel, out)

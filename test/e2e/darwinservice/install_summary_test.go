@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
 const systemAuditPath = "/var/log/peers/audit.log"
@@ -37,11 +39,11 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		t.Fatalf("removing %s: %v", configPath, err)
 	}
 
-	res := run(t, installedBinary, "service", "install")
-	if res.exitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	res := dsutil.Run(t, installedBinary, "service", "install")
+	if res.ExitCode != 0 {
+		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	assertInstallSummary(t, res.stdout, "user", "login", map[string]string{
+	assertInstallSummary(t, res.Stdout, "user", "login", map[string]string{
 		"binary:":    installedBinary,
 		"config:":    configPath + " (generated)",
 		"run log:":   userRunLogPath(),
@@ -60,17 +62,17 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		}
 	}
 
-	again := run(t, installedBinary, "service", "install")
-	if again.exitCode != 0 {
-		t.Fatalf("reinstalling the user service: exit %d\nstdout: %s\nstderr: %s", again.exitCode, again.stdout, again.stderr)
+	again := dsutil.Run(t, installedBinary, "service", "install")
+	if again.ExitCode != 0 {
+		t.Fatalf("reinstalling the user service: exit %d\nstdout: %s\nstderr: %s", again.ExitCode, again.Stdout, again.Stderr)
 	}
-	assertInstallSummary(t, again.stdout, "user", "login", map[string]string{
+	assertInstallSummary(t, again.Stdout, "user", "login", map[string]string{
 		"config:": configPath + " (kept)",
 	})
 
 	t.Run("the printed commands exist and run", func(t *testing.T) {
 		for _, label := range []string{"start:", "stop:", "restart:", "uninstall:"} {
-			args := printedCommandArgs(t, summaryValue(t, again.stdout, label))
+			args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
 			// The test has no terminal, so uninstall needs --yes; the printed
 			// summary keeps its form without it.
 			note := ""
@@ -78,10 +80,10 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 				args = append(args, "--yes")
 				note = " (with --yes, since the test has no terminal)"
 			}
-			res := run(t, installedBinary, args...)
-			if res.exitCode != 0 {
+			res := dsutil.Run(t, installedBinary, args...)
+			if res.ExitCode != 0 {
 				t.Fatalf("%s command from the summary%s: exit %d\nstdout: %s\nstderr: %s",
-					strings.TrimSuffix(label, ":"), note, res.exitCode, res.stdout, res.stderr)
+					strings.TrimSuffix(label, ":"), note, res.ExitCode, res.Stdout, res.Stderr)
 			}
 		}
 	})
@@ -100,10 +102,10 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 	}
 
 	res := runSudo(t, installedBinary, "service", "install")
-	if res.exitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res.ExitCode != 0 {
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	assertInstallSummary(t, res.stdout, "system", "boot", map[string]string{
+	assertInstallSummary(t, res.Stdout, "system", "boot", map[string]string{
 		"binary:":    installedBinary,
 		"config:":    systemConfigPath + " (generated)",
 		"run log:":   "/var/log/peers/broker.log",
@@ -123,16 +125,16 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 	}
 
 	again := runSudo(t, installedBinary, "service", "install")
-	if again.exitCode != 0 {
-		t.Fatalf("reinstalling the system service: exit %d\nstdout: %s\nstderr: %s", again.exitCode, again.stdout, again.stderr)
+	if again.ExitCode != 0 {
+		t.Fatalf("reinstalling the system service: exit %d\nstdout: %s\nstderr: %s", again.ExitCode, again.Stdout, again.Stderr)
 	}
-	assertInstallSummary(t, again.stdout, "system", "boot", map[string]string{
+	assertInstallSummary(t, again.Stdout, "system", "boot", map[string]string{
 		"config:": systemConfigPath + " (kept)",
 	})
 
 	t.Run("the printed commands exist and run", func(t *testing.T) {
 		for _, label := range []string{"start:", "stop:", "restart:", "uninstall:"} {
-			args := printedCommandArgs(t, summaryValue(t, again.stdout, label))
+			args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
 			// The test has no terminal, so uninstall needs --yes; the printed
 			// summary keeps its form without it.
 			note := ""
@@ -141,9 +143,9 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 				note = " (with --yes, since the test has no terminal)"
 			}
 			res := runSudo(t, installedBinary, args...)
-			if res.exitCode != 0 {
+			if res.ExitCode != 0 {
 				t.Fatalf("%s command from the summary%s: exit %d\nstdout: %s\nstderr: %s",
-					strings.TrimSuffix(label, ":"), note, res.exitCode, res.stdout, res.stderr)
+					strings.TrimSuffix(label, ":"), note, res.ExitCode, res.Stdout, res.Stderr)
 			}
 		}
 	})
@@ -158,38 +160,38 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		preserveUserAudit(t)
 		t.Cleanup(func() { resetUserService(t) })
 
-		writeUserConfig(t, "127.0.0.1:17449")
-		install := run(t, installedBinary, "service", "install")
-		if install.exitCode != 0 {
-			t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", install.exitCode, install.stdout, install.stderr)
+		dsutil.WriteUserConfig(t, "127.0.0.1:17449")
+		install := dsutil.Run(t, installedBinary, "service", "install")
+		if install.ExitCode != 0 {
+			t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", install.ExitCode, install.Stdout, install.Stderr)
 		}
-		domain := userDomain(t)
+		domain := dsutil.UserDomain(t)
 		beforePID := waitForPID(t, domain, serviceStartBound)
 
 		breakAuditPath(t, userAuditPath(), false)
 
-		res := run(t, installedBinary, "service", "install")
-		if res.exitCode != 3 {
+		res := dsutil.Run(t, installedBinary, "service", "install")
+		if res.ExitCode != 3 {
 			t.Fatalf("reinstalling with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
-				res.exitCode, res.stdout, res.stderr)
+				res.ExitCode, res.Stdout, res.Stderr)
 		}
-		assertInstallSummary(t, res.stdout, "user", "login", map[string]string{
+		assertInstallSummary(t, res.Stdout, "user", "login", map[string]string{
 			"binary:":    installedBinary,
 			"config:":    userConfigPath() + " (kept)",
 			"audit log:": userAuditPath(),
 		})
-		assertDegradedOutput(t, res.stderr, userAuditPath(), false)
+		assertDegradedOutput(t, res.Stderr, userAuditPath(), false)
 
 		afterPID := waitForPID(t, domain, serviceStartBound)
-		if afterPID == 0 || !processAlive(afterPID) {
+		if afterPID == 0 || !dsutil.ProcessAlive(afterPID) {
 			t.Errorf("the user service did not survive the degraded reinstall; pid before %d, after %d", beforePID, afterPID)
 		}
 
-		status := run(t, installedBinary, "service", "status")
-		if status.exitCode == 0 {
-			t.Errorf("peers service status exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s", status.stdout, status.stderr)
+		status := dsutil.Run(t, installedBinary, "service", "status")
+		if status.ExitCode == 0 {
+			t.Errorf("peers service status exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s", status.Stdout, status.Stderr)
 		}
-		if combined := status.stdout + status.stderr; !strings.Contains(combined, "degraded") {
+		if combined := status.Stdout + status.Stderr; !strings.Contains(combined, "degraded") {
 			t.Errorf("peers service status output = %q, want it to report the degraded run", combined)
 		}
 	})
@@ -200,34 +202,34 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Cleanup(func() { resetSystemService(t) })
 
 		install := runSudo(t, installedBinary, "service", "install")
-		if install.exitCode != 0 {
-			t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", install.exitCode, install.stdout, install.stderr)
+		if install.ExitCode != 0 {
+			t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", install.ExitCode, install.Stdout, install.Stderr)
 		}
 		beforePID := waitForPID(t, "system", serviceStartBound)
 
 		breakAuditPath(t, systemAuditPath, true)
 
 		res := runSudo(t, installedBinary, "service", "install")
-		if res.exitCode != 3 {
+		if res.ExitCode != 3 {
 			t.Fatalf("reinstalling the system service with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
-				res.exitCode, res.stdout, res.stderr)
+				res.ExitCode, res.Stdout, res.Stderr)
 		}
-		assertInstallSummary(t, res.stdout, "system", "boot", map[string]string{
+		assertInstallSummary(t, res.Stdout, "system", "boot", map[string]string{
 			"binary:":    installedBinary,
 			"audit log:": systemAuditPath,
 		})
-		assertDegradedOutput(t, res.stderr, systemAuditPath, true)
+		assertDegradedOutput(t, res.Stderr, systemAuditPath, true)
 
 		afterPID := waitForPID(t, "system", serviceStartBound)
-		if afterPID == 0 || !processAlive(afterPID) {
+		if afterPID == 0 || !dsutil.ProcessAlive(afterPID) {
 			t.Errorf("the system service did not survive the degraded reinstall; pid before %d, after %d", beforePID, afterPID)
 		}
 
 		status := runSudo(t, installedBinary, "service", "status")
-		if status.exitCode == 0 {
-			t.Errorf("peers service status as root exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s", status.stdout, status.stderr)
+		if status.ExitCode == 0 {
+			t.Errorf("peers service status as root exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s", status.Stdout, status.Stderr)
 		}
-		if combined := status.stdout + status.stderr; !strings.Contains(combined, "degraded") {
+		if combined := status.Stdout + status.Stderr; !strings.Contains(combined, "degraded") {
 			t.Errorf("peers service status output = %q, want it to report the degraded run", combined)
 		}
 	})
@@ -365,7 +367,7 @@ func summaryValue(t *testing.T, output, label string) string {
 func waitForFile(t *testing.T, path string, bound time.Duration) {
 	t.Helper()
 
-	waitFor(t, bound, path, func() (bool, string) {
+	dsutil.WaitFor(t, bound, path, func() (bool, string) {
 		_, err := os.Stat(path)
 		return err == nil, errDetail(err)
 	})
@@ -374,7 +376,7 @@ func waitForFile(t *testing.T, path string, bound time.Duration) {
 func waitForRootFile(t *testing.T, path string, bound time.Duration) {
 	t.Helper()
 
-	waitFor(t, bound, path, func() (bool, string) {
+	dsutil.WaitFor(t, bound, path, func() (bool, string) {
 		err := sudo("test", "-e", path)
 		return err == nil, errDetail(err)
 	})
@@ -387,12 +389,12 @@ func errDetail(err error) string {
 	return err.Error()
 }
 
-func runSudo(t *testing.T, name string, args ...string) result {
+func runSudo(t *testing.T, name string, args ...string) dsutil.Result {
 	t.Helper()
 
 	cmd := exec.Command("sudo", append([]string{"-n", name}, args...)...)
 	out, err := cmd.Output()
-	res := result{stdout: string(out)}
+	res := dsutil.Result{Stdout: string(out)}
 	if err == nil {
 		return res
 	}
@@ -400,7 +402,7 @@ func runSudo(t *testing.T, name string, args ...string) result {
 	if !errors.As(err, &exitErr) {
 		t.Fatalf("running sudo %s %v: %v", name, args, err)
 	}
-	res.exitCode = exitErr.ExitCode()
-	res.stderr = string(exitErr.Stderr)
+	res.ExitCode = exitErr.ExitCode()
+	res.Stderr = string(exitErr.Stderr)
 	return res
 }

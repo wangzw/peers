@@ -3,15 +3,12 @@
 package darwinservice
 
 import (
-	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,8 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/test/e2e/node"
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
 // TestSystemService checks that installing the system service starts it under
@@ -29,10 +25,10 @@ func TestSystemService(t *testing.T) {
 	resetSystemService(t)
 	t.Cleanup(func() { resetSystemService(t) })
 
-	res := run(t, "sudo", "-n", installedBinary, "service", "install")
-	if res.exitCode != 0 {
+	res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install")
+	if res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if _, err := os.Stat(daemonPlist); err != nil {
 		t.Fatalf("plist %s after install: %v", daemonPlist, err)
@@ -46,13 +42,13 @@ func TestSystemService(t *testing.T) {
 	restarted := waitForNewPID(t, "system", pid, restartBound)
 	t.Logf("launchd restarted the system Broker with pid %d", restarted)
 
-	res = run(t, "sudo", "-n", installedBinary, "service", "remove")
-	if res.exitCode != 0 {
+	res = dsutil.Run(t, "sudo", "-n", installedBinary, "service", "remove")
+	if res.ExitCode != 0 {
 		t.Fatalf("service remove as root: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, "system", serviceStopBound)
-	if processAlive(restarted) {
+	if dsutil.ProcessAlive(restarted) {
 		t.Errorf("pid %d still runs after uninstall", restarted)
 	}
 	if _, err := os.Stat(daemonPlist); !errors.Is(err, os.ErrNotExist) {
@@ -66,13 +62,13 @@ func TestUserService(t *testing.T) {
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
 
-	domain := userDomain(t)
+	domain := dsutil.UserDomain(t)
 	t.Logf("using the launchd domain %s", domain)
 
-	res := run(t, installedBinary, "service", "install")
-	if res.exitCode != 0 {
+	res := dsutil.Run(t, installedBinary, "service", "install")
+	if res.ExitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 	if _, err := os.Stat(plist); err != nil {
@@ -84,25 +80,25 @@ func TestUserService(t *testing.T) {
 	t.Logf("launchd started the user Broker with pid %d", pid)
 
 	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
-	waitFor(t, serviceStartBound, "the user Broker socket "+socket, func() (bool, string) {
+	dsutil.WaitFor(t, serviceStartBound, "the user Broker socket "+socket, func() (bool, string) {
 		_, err := os.Stat(socket)
 		return err == nil, fmt.Sprint(err)
 	})
 
-	var status result
-	waitFor(t, serviceStartBound, "peers service status to connect to the user Broker", func() (bool, string) {
-		status = run(t, installedBinary, "service", "status")
-		return status.exitCode == 0, fmt.Sprintf("exit %d\nstdout: %s\nstderr: %s", status.exitCode, status.stdout, status.stderr)
+	var status dsutil.Result
+	dsutil.WaitFor(t, serviceStartBound, "peers service status to connect to the user Broker", func() (bool, string) {
+		status = dsutil.Run(t, installedBinary, "service", "status")
+		return status.ExitCode == 0, fmt.Sprintf("exit %d\nstdout: %s\nstderr: %s", status.ExitCode, status.Stdout, status.Stderr)
 	})
-	t.Logf("peers service status connected to the user Broker: %s", status.stdout)
+	t.Logf("peers service status connected to the user Broker: %s", status.Stdout)
 
-	res = run(t, installedBinary, "service", "remove")
-	if res.exitCode != 0 {
+	res = dsutil.Run(t, installedBinary, "service", "remove")
+	if res.ExitCode != 0 {
 		t.Fatalf("service remove: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, domain, serviceStopBound)
-	if processAlive(pid) {
+	if dsutil.ProcessAlive(pid) {
 		t.Errorf("pid %d still runs after uninstall", pid)
 	}
 	if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
@@ -118,28 +114,7 @@ func assertProgramArguments(t *testing.T, path, binary string) {
 	if err != nil {
 		t.Fatalf("reading %s: %v", path, err)
 	}
-	var doc struct {
-		Dict struct {
-			ProgramArguments []string `xml:"array>string"`
-		} `xml:"dict"`
-	}
-	if err := xml.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("parsing %s: %v", path, err)
-	}
-	want := []string{binary, "service", "run", "--allow-degraded"}
-	if !slices.Equal(doc.Dict.ProgramArguments, want) {
-		t.Errorf("ProgramArguments of %s = %q, want %q", path, doc.Dict.ProgramArguments, want)
-	}
-}
-
-func userDomain(t *testing.T) string {
-	t.Helper()
-	uid := os.Getuid()
-	domain := fmt.Sprintf("gui/%d", uid)
-	if _, err := exec.Command("launchctl", "print", domain).Output(); err != nil {
-		t.Fatalf("the runner has no %s, so a user install must fail", domain)
-	}
-	return domain
+	dsutil.AssertProgramArguments(t, path, data, []string{binary, "service", "run", "--allow-degraded"})
 }
 
 func resetSystemService(t *testing.T) {
@@ -184,25 +159,25 @@ func TestUserServiceRestoresLinkAfterRelogin(t *testing.T) {
 
 	_ = os.Remove(filepath.Join(os.Getenv("HOME"), ".peers", "peers.json"))
 	_ = sudo("rm", "-f", "/var/lib/peers/peers.json")
-	writeUserConfig(t, ":"+reloginUserPort)
+	dsutil.WriteUserConfig(t, ":"+reloginUserPort)
 	peer := startSystemPeer(t)
 
-	res := run(t, installedBinary, "service", "install")
-	if res.exitCode != 0 {
+	res := dsutil.Run(t, installedBinary, "service", "install")
+	if res.ExitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	userSocket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
-	waitFor(t, serviceStartBound, "the user Broker socket "+userSocket, func() (bool, string) {
+	dsutil.WaitFor(t, serviceStartBound, "the user Broker socket "+userSocket, func() (bool, string) {
 		_, err := os.Stat(userSocket)
 		return err == nil, fmt.Sprint(err)
 	})
 
 	key := createSystemPairingKey(t)
-	alias := connectUserBroker(t, userSocket, "127.0.0.1:"+reloginPeerPort, key)
-	waitForLink(t, userSocket, alias, reloginRecoveryBound)
+	alias := dsutil.ConnectBroker(t, userSocket, "127.0.0.1:"+reloginPeerPort, key, eventTimeout)
+	dsutil.WaitForLink(t, userSocket, alias, reloginRecoveryBound)
 
-	domain := userDomain(t)
+	domain := dsutil.UserDomain(t)
 	beforePID := waitForPID(t, domain, serviceStartBound)
 	t.Logf("user Broker pid before the simulated login: %d", beforePID)
 
@@ -225,22 +200,7 @@ func TestUserServiceRestoresLinkAfterRelogin(t *testing.T) {
 
 	afterPID := waitForNewPID(t, domain, beforePID, reloginRecoveryBound)
 	t.Logf("user Broker pid after the simulated login: %d", afterPID)
-	waitForLink(t, userSocket, alias, reloginRecoveryBound)
-}
-
-func writeUserConfig(t *testing.T, listen string) {
-	t.Helper()
-	dir := filepath.Join(os.Getenv("HOME"), ".peers")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("creating %s: %v", dir, err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatalf("chmod %s: %v", dir, err)
-	}
-	content := fmt.Sprintf("broker:\n  listen: %q\nlink:\n  reconnect_min: 1s\n  reconnect_max: 2s\n", listen)
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600); err != nil {
-		t.Fatalf("writing the user configuration: %v", err)
-	}
+	dsutil.WaitForLink(t, userSocket, alias, reloginRecoveryBound)
 }
 
 type systemPeer struct {
@@ -271,11 +231,11 @@ func startSystemPeer(t *testing.T) *systemPeer {
 	go func() { _ = cmd.Wait(); close(peer.done) }()
 	t.Cleanup(func() { peer.stop(t) })
 
-	waitFor(t, serviceStartBound, "the peer Broker socket "+systemSocketPath, func() (bool, string) {
+	dsutil.WaitFor(t, serviceStartBound, "the peer Broker socket "+systemSocketPath, func() (bool, string) {
 		_, err := os.Stat(systemSocketPath)
 		return err == nil, fmt.Sprint(err)
 	})
-	waitFor(t, serviceStartBound, "the peer Broker to listen on 127.0.0.1:"+reloginPeerPort, func() (bool, string) {
+	dsutil.WaitFor(t, serviceStartBound, "the peer Broker to listen on 127.0.0.1:"+reloginPeerPort, func() (bool, string) {
 		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+reloginPeerPort, 200*time.Millisecond)
 		if err != nil {
 			return false, err.Error()
@@ -395,50 +355,4 @@ func createSystemPairingKey(t *testing.T) string {
 		t.Fatal("the system pairing key is empty")
 	}
 	return key
-}
-
-func connectUserBroker(t *testing.T, socket, address, key string) string {
-	t.Helper()
-	oracle, err := node.DialOracle(socket)
-	if err != nil {
-		t.Fatalf("dialing the user Broker: %v", err)
-	}
-	defer func() { _ = oracle.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-	resp, err := oracle.Connect(ctx, address, key)
-	if err != nil {
-		t.Fatalf("pairing with %s: %v", address, err)
-	}
-	alias := resp.GetAlias()
-	if alias == "" {
-		t.Fatal("the pairing returned an empty alias")
-	}
-	t.Logf("paired with %s as %q", address, alias)
-	return alias
-}
-
-func waitForLink(t *testing.T, socket, alias string, bound time.Duration) {
-	t.Helper()
-	waitFor(t, bound, "the link to "+alias+" to be connected", func() (bool, string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		oracle, err := node.DialOracle(socket)
-		if err != nil {
-			return false, err.Error()
-		}
-		defer func() { _ = oracle.Close() }()
-		resp, err := oracle.ListBrokers(ctx)
-		if err != nil {
-			return false, err.Error()
-		}
-		for _, broker := range resp.GetBrokers() {
-			if broker.GetAlias() == alias {
-				return broker.GetStatus() == localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
-					fmt.Sprintf("status = %s, link = %s", broker.GetStatus(), broker.GetLinkState())
-			}
-		}
-		return false, "alias " + alias + " is not listed"
-	})
 }

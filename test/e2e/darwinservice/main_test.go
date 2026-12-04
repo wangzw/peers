@@ -12,12 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -44,11 +44,8 @@ const (
 	// serviceStopBound is launchd's default 5-second exit timeout plus the
 	// Broker's SIGTERM shutdown, with margin for a loaded runner.
 	serviceStopBound = 20 * time.Second
-	pollInterval     = 250 * time.Millisecond
 	eventTimeout     = 30 * time.Second
 )
-
-var pidPattern = regexp.MustCompile(`(?m)^\s*pid = (\d+)$`)
 
 // TestMain dispatches the helper roles, refuses service resets outside CI,
 // installs the test binaries and runs the tests.
@@ -181,103 +178,37 @@ func sudo(args ...string) error {
 	return nil
 }
 
-type result struct {
-	stdout   string
-	stderr   string
-	exitCode int
-}
-
-func run(t *testing.T, name string, args ...string) result {
-	t.Helper()
-	cmd := exec.Command(name, args...)
-	out, err := cmd.Output()
-	res := result{stdout: string(out)}
-	if err == nil {
-		return res
+// launchdQuery answers launchctl print for a domain and label; the system
+// domain is queried with privileges.
+func launchdQuery(domain, label string) (string, bool) {
+	if domain == "system" {
+		out, err := exec.Command("sudo", "-n", "launchctl", "print", domain+"/"+label).CombinedOutput()
+		return string(out), err == nil
 	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("running %s %v: %v", name, args, err)
-	}
-	res.exitCode = exitErr.ExitCode()
-	res.stderr = string(exitErr.Stderr)
-	return res
+	return dsutil.LaunchctlPrint(domain, label)
 }
 
 func launchctlPrint(domain string) (string, bool) {
-	target := domain + "/" + serviceLabel
-	var cmd *exec.Cmd
-	if domain == "system" {
-		cmd = exec.Command("sudo", "-n", "launchctl", "print", target)
-	} else {
-		cmd = exec.Command("launchctl", "print", target)
-	}
-	out, err := cmd.CombinedOutput()
-	return string(out), err == nil
+	return launchdQuery(domain, serviceLabel)
 }
 
 func launchdPID(domain string) int {
-	out, loaded := launchctlPrint(domain)
-	if !loaded {
-		return 0
-	}
-	match := pidPattern.FindStringSubmatch(out)
-	if match == nil {
-		return 0
-	}
-	pid, err := strconv.Atoi(match[1])
-	if err != nil {
-		return 0
-	}
-	return pid
+	return dsutil.PID(launchdQuery, domain, serviceLabel)
 }
 
 func waitForPID(t *testing.T, domain string, bound time.Duration) int {
 	t.Helper()
-	var pid int
-	waitFor(t, bound, "launchd to start "+serviceLabel+" in "+domain, func() (bool, string) {
-		pid = launchdPID(domain)
-		return pid != 0, fmt.Sprintf("pid = %d", pid)
-	})
-	return pid
+	return dsutil.WaitForPID(t, launchdQuery, domain, serviceLabel, bound)
 }
 
 func waitForNewPID(t *testing.T, domain string, old int, bound time.Duration) int {
 	t.Helper()
-	var pid int
-	waitFor(t, bound, fmt.Sprintf("launchd to replace pid %d in %s", old, domain), func() (bool, string) {
-		pid = launchdPID(domain)
-		return pid != 0 && pid != old, fmt.Sprintf("pid = %d, want a pid different from %d", pid, old)
-	})
-	return pid
+	return dsutil.WaitForNewPID(t, launchdQuery, domain, serviceLabel, old, bound)
 }
 
 func waitForGone(t *testing.T, domain string, bound time.Duration) {
 	t.Helper()
-	waitFor(t, bound, "the service to disappear from "+domain, func() (bool, string) {
-		pid := launchdPID(domain)
-		return pid == 0, fmt.Sprintf("pid = %d", pid)
-	})
-}
-
-func waitFor(t *testing.T, bound time.Duration, what string, check func() (bool, string)) {
-	t.Helper()
-	deadline := time.Now().Add(bound)
-	for {
-		ok, detail := check()
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out after %s waiting for %s: %s", bound, what, detail)
-		}
-		time.Sleep(pollInterval)
-	}
-}
-
-func processAlive(pid int) bool {
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "pid=").Output()
-	return err == nil && len(out) > 0
+	dsutil.WaitForGone(t, launchdQuery, domain, serviceLabel, bound)
 }
 
 func killPID(t *testing.T, pid int, root bool) {
@@ -289,7 +220,7 @@ func killPID(t *testing.T, pid int, root bool) {
 		err = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
 	}
 	// The process may have exited between sampling the pid and killing it.
-	if err != nil && processAlive(pid) {
+	if err != nil && dsutil.ProcessAlive(pid) {
 		t.Fatalf("killing pid %d: %v", pid, err)
 	}
 }
