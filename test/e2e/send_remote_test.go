@@ -293,8 +293,17 @@ func TestRemoteSendFaults(t *testing.T) {
 			t.Fatalf("one byte past the boundary sizes to %d, want %d", got, srFrameLimit+1)
 		}
 
-		bytesIn := c.ByteCounter(t, "hostA", c.Addr("router", "wan"), 17443)
-		before := bytesIn()
+		// The dialer's upstream direction carries hostB's bytes towards hostA,
+		// the same side the receiver's INPUT counter measured before. The
+		// dial proxy records the bare IP:port, not the display form the
+		// pairing key shows.
+		dialed := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+		upBytes := c.DialBytes(t, "hostB", dialed)
+		upstream := func() int64 {
+			up, _ := upBytes()
+			return up
+		}
+		before := upstream()
 		framesBefore := len(a1.Fake().Frames())
 
 		oversize := strings.Repeat("x", overLimit)
@@ -306,7 +315,7 @@ func TestRemoteSendFaults(t *testing.T) {
 		if got := r.Origin(); got != "" {
 			t.Fatalf("the oversize error carries origin %q, want the sender's own rejection", got)
 		}
-		if grew := bytesIn() - before; grew >= 100_000 {
+		if grew := upstream() - before; grew >= 100_000 {
 			t.Fatalf("the rejected message put %d bytes on the link, want far less than the body", grew)
 		}
 		if got := len(a1.Fake().Frames()); got != framesBefore {
@@ -314,14 +323,14 @@ func TestRemoteSendFaults(t *testing.T) {
 		}
 
 		atBoundary := strings.Repeat("x", atLimit)
-		boundaryBefore := bytesIn()
+		boundaryBefore := upstream()
 		r = b1.Call(t, "send_message", map[string]any{"to": "a1@hostA.peer", "message": atBoundary})
 		r.MustOK(t)
 		frame := a1.WaitFrame(t, srWaitBound)
 		if body := srEnvelopeBody(t, frame.Content); body != atBoundary {
 			t.Fatalf("the boundary message arrived with %d bytes, want %d", len(body), len(atBoundary))
 		}
-		if grew := bytesIn() - boundaryBefore; grew < int64(atLimit) {
+		if grew := upstream() - boundaryBefore; grew < int64(atLimit) {
 			t.Fatalf("the boundary message put %d bytes on the link, want at least the %d-byte body", grew, atLimit)
 		}
 	})
