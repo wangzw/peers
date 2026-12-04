@@ -145,6 +145,61 @@ func TestWithCoverageAddsGoCoverDir(t *testing.T) {
 	}
 }
 
+// TestServeNetDirReachesChildren checks that --net-dir reaches the child
+// environment, that it defaults to PEERS_TEST_NET_DIR, and that an empty value
+// adds nothing.
+func TestServeNetDirReachesChildren(t *testing.T) {
+	required := []string{"--ctl", "/ctl/ctl.sock", "--home", "/home/peer", "--bin", "/usr/local/bin/peers"}
+
+	dir := t.TempDir()
+	t.Setenv(netDirEnv, dir)
+	cfg, err := parseServeFlags(required)
+	if err != nil {
+		t.Fatalf("parseServeFlags: %v", err)
+	}
+	if cfg.netDir != dir {
+		t.Fatalf("net-dir = %q, want the environment default %q", cfg.netDir, dir)
+	}
+	if got := serveExtras("", cfg.netDir)[netDirEnv]; got != dir {
+		t.Fatalf("%s in the child environment = %q, want %q", netDirEnv, got, dir)
+	}
+
+	cfg, err = parseServeFlags(append(required, "--net-dir", "/other/net"))
+	if err != nil {
+		t.Fatalf("parseServeFlags with --net-dir: %v", err)
+	}
+	if got := serveExtras("", cfg.netDir)[netDirEnv]; got != "/other/net" {
+		t.Fatalf("--net-dir = %q, want /other/net", got)
+	}
+
+	t.Setenv(netDirEnv, "")
+	cfg, err = parseServeFlags(required)
+	if err != nil {
+		t.Fatalf("parseServeFlags without a net dir: %v", err)
+	}
+	if cfg.netDir != "" {
+		t.Fatalf("net-dir = %q, want empty", cfg.netDir)
+	}
+	if _, ok := serveExtras("", cfg.netDir)[netDirEnv]; ok {
+		t.Fatalf("an empty net-dir added %s to the child environment", netDirEnv)
+	}
+}
+
+// TestServeExtras checks that serve passes the runtime root and drops empty
+// values.
+func TestServeExtras(t *testing.T) {
+	extra := serveExtras("/tmp/root", "/ctl/net")
+	if got := extra["PEERS_TEST_RUNTIME_ROOT"]; got != "/tmp/root" {
+		t.Fatalf("PEERS_TEST_RUNTIME_ROOT = %q, want /tmp/root", got)
+	}
+	if got := extra[netDirEnv]; got != "/ctl/net" {
+		t.Fatalf("%s = %q, want /ctl/net", netDirEnv, got)
+	}
+	if got := serveExtras("", ""); len(got) != 0 {
+		t.Fatalf("serveExtras with empty values = %v, want none", got)
+	}
+}
+
 func envValues(env []string) map[string]string {
 	values := make(map[string]string, len(env))
 	for _, entry := range env {
