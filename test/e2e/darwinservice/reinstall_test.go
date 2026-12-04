@@ -5,6 +5,8 @@ package darwinservice
 import (
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
 const (
@@ -30,17 +32,17 @@ func TestUserServiceReinstall(t *testing.T) {
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
 
-	reinstallRunningService(t, userDomain(t),
+	reinstallRunningService(t, dsutil.UserDomain(t),
 		installedBinary, "service", "install")
 }
 
 func reinstallRunningService(t *testing.T, domain, name string, args ...string) {
 	t.Helper()
 
-	res := runWithin(t, reinstallCommandBound, name, args...)
-	if res.exitCode != 0 {
+	res := dsutil.RunWithin(t, reinstallCommandBound, name, args...)
+	if res.ExitCode != 0 {
 		t.Fatalf("first service install: exit %d\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	first := waitForPID(t, domain, serviceStartBound)
 	t.Logf("launchd started the first Broker with pid %d in %s", first, domain)
@@ -51,20 +53,20 @@ func reinstallRunningService(t *testing.T, domain, name string, args ...string) 
 		t.Logf("before the reinstall, %s/%s is not loaded:\n%s", domain, serviceLabel, out)
 	}
 
-	res = runWithin(t, reinstallCommandBound, name, args...)
-	if res.exitCode != 0 {
+	res = dsutil.RunWithin(t, reinstallCommandBound, name, args...)
+	if res.ExitCode != 0 {
 		out, loaded := launchctlPrint(domain)
 		t.Fatalf("service install over the running service: exit %d\nstdout: %s\nstderr: %s\nlaunchctl print %s/%s (loaded=%t):\n%s",
-			res.exitCode, res.stdout, res.stderr, domain, serviceLabel, loaded, out)
+			res.ExitCode, res.Stdout, res.Stderr, domain, serviceLabel, loaded, out)
 	}
 	second := waitForNewPID(t, domain, first, restartBound)
 	t.Logf("the reinstall replaced pid %d with pid %d", first, second)
 
 	statusArgs := argsForStatus(domain)
-	status := run(t, statusArgs[0], statusArgs[1:]...)
-	if status.exitCode != 0 {
+	status := dsutil.Run(t, statusArgs[0], statusArgs[1:]...)
+	if status.ExitCode != 0 {
 		t.Fatalf("peers service status after the reinstall: exit %d\nstdout: %s\nstderr: %s",
-			status.exitCode, status.stdout, status.stderr)
+			status.ExitCode, status.Stdout, status.Stderr)
 	}
 }
 

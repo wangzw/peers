@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
 const uninstallPromptBound = eventTimeout
@@ -79,7 +81,7 @@ func copyUninstallBinary(t *testing.T) string {
 // first question with answer. The product asks on /dev/tty and script does not
 // reliably pass the exit status, so this runs it under script and reads the
 // status from a file.
-func runUninstallWithAnswer(t *testing.T, answer, name string, args ...string) result {
+func runUninstallWithAnswer(t *testing.T, answer, name string, args ...string) dsutil.Result {
 	t.Helper()
 	statusFile := filepath.Join(t.TempDir(), "status")
 	argv := append([]string{name}, args...)
@@ -119,7 +121,7 @@ func runUninstallWithAnswer(t *testing.T, answer, name string, args ...string) r
 	if err != nil {
 		t.Fatalf("exit status %q of %s is not a number: %v", strings.TrimSpace(string(data)), name, err)
 	}
-	return result{stdout: output.String(), exitCode: code}
+	return dsutil.Result{Stdout: output.String(), ExitCode: code}
 }
 
 func shellQuote(arg string) string {
@@ -132,7 +134,7 @@ func shellQuote(arg string) string {
 func waitUninstallSocket(t *testing.T) {
 	t.Helper()
 	socket := filepath.Join(uninstallRuntimeDir(), "broker.sock")
-	waitFor(t, serviceStartBound, "the user Broker socket "+socket, func() (bool, string) {
+	dsutil.WaitFor(t, serviceStartBound, "the user Broker socket "+socket, func() (bool, string) {
 		_, err := os.Stat(socket)
 		return err == nil, fmt.Sprint(err)
 	})
@@ -171,12 +173,12 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 	t.Cleanup(func() { resetUserService(t) })
 
 	t.Run("REQ-broker-config-051: a user uninstall keeps data by default and --purge removes it", func(t *testing.T) {
-		domain := userDomain(t)
+		domain := dsutil.UserDomain(t)
 		binary := copyUninstallBinary(t)
 
-		res := run(t, binary, "service", "install")
-		if res.exitCode != 0 {
-			t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+		res := dsutil.Run(t, binary, "service", "install")
+		if res.ExitCode != 0 {
+			t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if _, loaded := launchctlPrint(domain); !loaded {
 			t.Fatalf("launchd does not have %s loaded after install", serviceLabel)
@@ -192,15 +194,15 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		}
 
 		kept := runUninstallWithAnswer(t, "\n", binary, "uninstall")
-		if kept.exitCode != 0 {
-			t.Fatalf("uninstall: exit %d\n%s", kept.exitCode, kept.stdout)
+		if kept.ExitCode != 0 {
+			t.Fatalf("uninstall: exit %d\n%s", kept.ExitCode, kept.Stdout)
 		}
 		dataQuestion := fmt.Sprintf("Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in %s? [y/N]", uninstallUserDataDir())
-		if !strings.Contains(kept.stdout, dataQuestion) {
-			t.Errorf("output does not contain the data question %q:\n%s", dataQuestion, kept.stdout)
+		if !strings.Contains(kept.Stdout, dataQuestion) {
+			t.Errorf("output does not contain the data question %q:\n%s", dataQuestion, kept.Stdout)
 		}
-		if !strings.Contains(kept.stdout, "kept configuration, data and logs") {
-			t.Errorf("output does not say the data was kept:\n%s", kept.stdout)
+		if !strings.Contains(kept.Stdout, "kept configuration, data and logs") {
+			t.Errorf("output does not say the data was kept:\n%s", kept.Stdout)
 		}
 		if _, loaded := launchctlPrint(domain); loaded {
 			t.Errorf("launchd still has %s loaded after uninstall", serviceLabel)
@@ -213,18 +215,18 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		assertPeerMCPNotRegistered(t)
 
 		binary = copyUninstallBinary(t)
-		res = run(t, binary, "service", "install")
-		if res.exitCode != 0 {
-			t.Fatalf("second service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+		res = dsutil.Run(t, binary, "service", "install")
+		if res.ExitCode != 0 {
+			t.Fatalf("second service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		waitUninstallSocket(t)
 
-		purged := run(t, binary, "uninstall", "--purge", "--yes")
-		if purged.exitCode != 0 {
-			t.Fatalf("uninstall --purge: exit %d\nstdout: %s\nstderr: %s", purged.exitCode, purged.stdout, purged.stderr)
+		purged := dsutil.Run(t, binary, "uninstall", "--purge", "--yes")
+		if purged.ExitCode != 0 {
+			t.Fatalf("uninstall --purge: exit %d\nstdout: %s\nstderr: %s", purged.ExitCode, purged.Stdout, purged.Stderr)
 		}
-		if strings.Contains(purged.stdout, "Also remove configuration") {
-			t.Errorf("--purge asked the data question:\n%s", purged.stdout)
+		if strings.Contains(purged.Stdout, "Also remove configuration") {
+			t.Errorf("--purge asked the data question:\n%s", purged.Stdout)
 		}
 		if _, loaded := launchctlPrint(domain); loaded {
 			t.Errorf("launchd still has %s loaded after --purge", serviceLabel)
@@ -240,12 +242,12 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		}
 		assertPeerMCPNotRegistered(t)
 
-		again := run(t, installedBinary, "uninstall")
-		if again.exitCode != 0 {
-			t.Fatalf("second uninstall: exit %d\nstdout: %s\nstderr: %s", again.exitCode, again.stdout, again.stderr)
+		again := dsutil.Run(t, installedBinary, "uninstall")
+		if again.ExitCode != 0 {
+			t.Fatalf("second uninstall: exit %d\nstdout: %s\nstderr: %s", again.ExitCode, again.Stdout, again.Stderr)
 		}
-		if !strings.Contains(again.stdout, "not installed") {
-			t.Errorf("second uninstall output = %q, want it to report no installation", again.stdout)
+		if !strings.Contains(again.Stdout, "not installed") {
+			t.Errorf("second uninstall output = %q, want it to report no installation", again.Stdout)
 		}
 	})
 }

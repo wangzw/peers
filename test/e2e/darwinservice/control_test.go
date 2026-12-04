@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -27,45 +28,45 @@ func TestUserServiceControl(t *testing.T) {
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
 
-	domain := userDomain(t)
-	writeUserConfig(t, "127.0.0.1:"+controlUserPort)
-	if res := run(t, installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	domain := dsutil.UserDomain(t)
+	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
+	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	first := waitForPID(t, domain, serviceStartBound)
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 
-	res := run(t, installedBinary, "service", "stop")
-	if res.exitCode != 0 {
-		t.Fatalf("service stop: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	res := dsutil.Run(t, installedBinary, "service", "stop")
+	if res.ExitCode != 0 {
+		t.Fatalf("service stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if want := "The user-level Broker service has stopped.\n"; res.stdout != want {
-		t.Errorf("stdout = %q, want %q", res.stdout, want)
+	if want := "The user-level Broker service has stopped.\n"; res.Stdout != want {
+		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	assertUnloaded(t, domain)
-	waitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
-		return !processAlive(first), fmt.Sprintf("pid %d is still running", first)
+	dsutil.WaitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
+		return !dsutil.ProcessAlive(first), fmt.Sprintf("pid %d is still running", first)
 	})
 	if _, err := os.Stat(plist); err != nil {
 		t.Errorf("plist %s after service stop: %v; stop must not remove it", plist, err)
 	}
 
-	res = run(t, installedBinary, "service", "start")
-	if res.exitCode != 0 {
-		t.Fatalf("service start: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	res = dsutil.Run(t, installedBinary, "service", "start")
+	if res.ExitCode != 0 {
+		t.Fatalf("service start: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if want := "The user-level Broker service has started.\n"; res.stdout != want {
-		t.Errorf("stdout = %q, want %q", res.stdout, want)
+	if want := "The user-level Broker service has started.\n"; res.Stdout != want {
+		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	second := waitForNewPID(t, domain, first, serviceStartBound)
 	t.Logf("service start replaced pid %d with pid %d", first, second)
 
-	res = run(t, installedBinary, "service", "restart")
-	if res.exitCode != 0 {
-		t.Fatalf("service restart: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	res = dsutil.Run(t, installedBinary, "service", "restart")
+	if res.ExitCode != 0 {
+		t.Fatalf("service restart: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if want := "The user-level Broker service has restarted.\n"; res.stdout != want {
-		t.Errorf("stdout = %q, want %q", res.stdout, want)
+	if want := "The user-level Broker service has restarted.\n"; res.Stdout != want {
+		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	third := waitForNewPID(t, domain, second, restartBound)
 	t.Logf("service restart replaced pid %d with pid %d", second, third)
@@ -76,9 +77,7 @@ func TestUserServiceControl(t *testing.T) {
 // unload, so polling here would hide a missing wait.
 func assertUnloaded(t *testing.T, domain string) {
 	t.Helper()
-	if out, loaded := launchctlPrint(domain); loaded {
-		t.Errorf("launchd still reports the service in %s after the command returned: %s", domain, strings.TrimSpace(out))
-	}
+	dsutil.AssertUnloaded(t, launchdQuery, domain, serviceLabel)
 }
 
 // TestUserServiceRestartWithoutPlist checks that restart refuses to unload a
@@ -87,10 +86,10 @@ func TestUserServiceRestartWithoutPlist(t *testing.T) {
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
 
-	domain := userDomain(t)
-	writeUserConfig(t, "127.0.0.1:"+controlUserPort)
-	if res := run(t, installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	domain := dsutil.UserDomain(t)
+	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
+	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, domain, serviceStartBound)
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
@@ -98,20 +97,20 @@ func TestUserServiceRestartWithoutPlist(t *testing.T) {
 		t.Fatalf("remove %s: %v", plist, err)
 	}
 
-	res := run(t, installedBinary, "service", "restart")
-	if res.exitCode != 1 {
+	res := dsutil.Run(t, installedBinary, "service", "restart")
+	if res.ExitCode != 1 {
 		t.Fatalf("service restart without a plist: exit %d, want 1\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{"plist", "service install"} {
-		if !strings.Contains(res.stderr, want) {
-			t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.stderr), want)
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 		}
 	}
 	if got := launchdPID(domain); got != pid {
 		t.Errorf("launchd pid = %d after the refused restart, want the unchanged %d", got, pid)
 	}
-	if !processAlive(pid) {
+	if !dsutil.ProcessAlive(pid) {
 		t.Errorf("pid %d did not survive the refused restart", pid)
 	}
 }
@@ -122,41 +121,41 @@ func TestSystemServiceControl(t *testing.T) {
 	resetSystemService(t)
 	t.Cleanup(func() { resetSystemService(t) })
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	first := waitForPID(t, "system", serviceStartBound)
 
-	res := run(t, "sudo", "-n", installedBinary, "service", "stop")
-	if res.exitCode != 0 {
-		t.Fatalf("service stop as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "stop")
+	if res.ExitCode != 0 {
+		t.Fatalf("service stop as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if want := "The system-level Broker service has stopped.\n"; res.stdout != want {
-		t.Errorf("stdout = %q, want %q", res.stdout, want)
+	if want := "The system-level Broker service has stopped.\n"; res.Stdout != want {
+		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	assertUnloaded(t, "system")
-	waitFor(t, serviceStopBound, "the stopped system Broker process to exit", func() (bool, string) {
-		return !processAlive(first), fmt.Sprintf("pid %d is still running", first)
+	dsutil.WaitFor(t, serviceStopBound, "the stopped system Broker process to exit", func() (bool, string) {
+		return !dsutil.ProcessAlive(first), fmt.Sprintf("pid %d is still running", first)
 	})
 	if _, err := os.Stat(daemonPlist); err != nil {
 		t.Errorf("plist %s after service stop: %v; stop must not remove it", daemonPlist, err)
 	}
 
-	res = run(t, "sudo", "-n", installedBinary, "service", "start")
-	if res.exitCode != 0 {
-		t.Fatalf("service start as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	res = dsutil.Run(t, "sudo", "-n", installedBinary, "service", "start")
+	if res.ExitCode != 0 {
+		t.Fatalf("service start as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if want := "The system-level Broker service has started.\n"; res.stdout != want {
-		t.Errorf("stdout = %q, want %q", res.stdout, want)
+	if want := "The system-level Broker service has started.\n"; res.Stdout != want {
+		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	second := waitForNewPID(t, "system", first, serviceStartBound)
 
-	res = run(t, "sudo", "-n", installedBinary, "service", "restart")
-	if res.exitCode != 0 {
-		t.Fatalf("service restart as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	res = dsutil.Run(t, "sudo", "-n", installedBinary, "service", "restart")
+	if res.ExitCode != 0 {
+		t.Fatalf("service restart as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if want := "The system-level Broker service has restarted.\n"; res.stdout != want {
-		t.Errorf("stdout = %q, want %q", res.stdout, want)
+	if want := "The system-level Broker service has restarted.\n"; res.Stdout != want {
+		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	waitForNewPID(t, "system", second, restartBound)
 }
@@ -171,35 +170,35 @@ func TestServiceControlNotInstalled(t *testing.T) {
 		resetSystemService(t)
 	})
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)
 
-	res := run(t, installedBinary, "service", "start")
-	if res.exitCode != 1 {
+	res := dsutil.Run(t, installedBinary, "service", "start")
+	if res.ExitCode != 1 {
 		t.Fatalf("service start with only a system install: exit %d, want 1\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{"no Broker service is installed at the user level", "but one is installed at the system level", "run it with sudo: sudo peers service start"} {
-		if !strings.Contains(res.stderr, want) {
-			t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.stderr), want)
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 		}
 	}
 
-	if res := run(t, "sudo", "-n", installedBinary, "service", "remove"); res.exitCode != 0 {
-		t.Fatalf("service remove as root: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "remove"); res.ExitCode != 0 {
+		t.Fatalf("service remove as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, "system", serviceStopBound)
 
-	res = run(t, "sudo", "-n", installedBinary, "service", "start")
-	if res.exitCode != 1 {
+	res = dsutil.Run(t, "sudo", "-n", installedBinary, "service", "start")
+	if res.ExitCode != 1 {
 		t.Fatalf("service start as root with nothing installed: exit %d, want 1\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{"no Broker service is installed at the system level", "install it with sudo peers service install"} {
-		if !strings.Contains(res.stderr, want) {
-			t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.stderr), want)
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 		}
 	}
 }
@@ -210,22 +209,22 @@ func TestUserServiceControlDegraded(t *testing.T) {
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
 
-	domain := userDomain(t)
-	writeUserConfig(t, "127.0.0.1:"+controlUserPort)
+	domain := dsutil.UserDomain(t)
+	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 
-	if res := run(t, installedBinary, "service", "install"); res.exitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
+		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	assertProgramArguments(t, plist, installedBinary)
 	pid := waitForPID(t, domain, serviceStartBound)
 
-	if res := run(t, installedBinary, "service", "stop"); res.exitCode != 0 {
-		t.Fatalf("service stop: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+	if res := dsutil.Run(t, installedBinary, "service", "stop"); res.ExitCode != 0 {
+		t.Fatalf("service stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, domain, serviceStopBound)
-	waitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
-		return !processAlive(pid), fmt.Sprintf("pid %d is still running", pid)
+	dsutil.WaitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
+		return !dsutil.ProcessAlive(pid), fmt.Sprintf("pid %d is still running", pid)
 	})
 
 	listener, err := net.Listen("tcp", "127.0.0.1:"+controlUserPort)
@@ -234,22 +233,22 @@ func TestUserServiceControlDegraded(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 
-	res := run(t, installedBinary, "service", "start")
-	if res.exitCode != 3 {
+	res := dsutil.Run(t, installedBinary, "service", "start")
+	if res.ExitCode != 3 {
 		t.Fatalf("service start with the port taken: exit %d, want 3\nstdout: %s\nstderr: %s",
-			res.exitCode, res.stdout, res.stderr)
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if want := "The user-level Broker service has started.\n"; res.stdout != want {
-		t.Errorf("stdout = %q, want %q", res.stdout, want)
+	if want := "The user-level Broker service has started.\n"; res.Stdout != want {
+		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
-	status := run(t, installedBinary, "service", "status")
-	if status.exitCode != 0 {
+	status := dsutil.Run(t, installedBinary, "service", "status")
+	if status.ExitCode != 0 {
 		t.Fatalf("peers service status in local-only degradation: exit %d\nstdout: %s\nstderr: %s",
-			status.exitCode, strings.TrimSpace(status.stdout), strings.TrimSpace(status.stderr))
+			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
 	for _, want := range []string{"Broker: degraded (local only):", "Fix:"} {
-		if !strings.Contains(status.stdout, want) {
-			t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(status.stdout), want)
+		if !strings.Contains(status.Stdout, want) {
+			t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(status.Stdout), want)
 		}
 	}
 
