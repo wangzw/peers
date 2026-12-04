@@ -332,20 +332,33 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-func halfClose(c net.Conn) {
+// lingerSetter is the socket option resetConn needs to send RST on close.
+type lingerSetter interface {
+	SetLinger(int) error
+}
+
+func closeWrite(c net.Conn) error {
 	if cw, ok := c.(closeWriter); ok {
-		_ = cw.CloseWrite()
-		return
+		return cw.CloseWrite()
 	}
-	_ = c.Close()
+	return c.Close()
+}
+
+func setLinger(c net.Conn, seconds int) error {
+	if l, ok := c.(lingerSetter); ok {
+		return l.SetLinger(seconds)
+	}
+	return nil
+}
+
+func halfClose(c net.Conn) {
+	_ = closeWrite(c)
 }
 
 // resetConn closes c so its peer sees a reset rather than an orderly close: a
 // TCP connection is closed with SetLinger(0), which sends RST instead of FIN.
 func resetConn(c net.Conn) {
-	if tcp, ok := c.(*net.TCPConn); ok {
-		_ = tcp.SetLinger(0)
-	}
+	_ = setLinger(c, 0)
 	_ = c.Close()
 }
 
