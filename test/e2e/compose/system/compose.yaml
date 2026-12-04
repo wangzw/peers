@@ -4,7 +4,6 @@ services:
   plain:
     image: ${PEERS_E2E_SYSTEM_IMAGE:?}
     init: true
-    user: root
     labels:
       peers.e2e.owner: ${PEERS_E2E_OWNER:?}
     cap_add: [NET_ADMIN, NET_RAW]

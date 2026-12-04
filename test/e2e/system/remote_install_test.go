@@ -447,17 +447,20 @@ func remoteInstallLoadReleaseSet(dir string) (*remoteInstallReleaseSet, error) {
 
 // remoteInstallRunInContainer stages the fake release and reruns the test in a
 // systemd container whose project also starts the release service. The wait
-// entries make Run poll the service from inside the container before the inner
-// test starts and attach its logs if it never answers.
-func remoteInstallRunInContainer(t *testing.T, opts remoteInstallReleaseOptions) {
+// option makes Run poll the service from inside the container before the inner
+// test starts and attach its logs if it never answers. The run options pass
+// through to syscontainer.Run, so a test chooses the account it runs as.
+func remoteInstallRunInContainer(t *testing.T, opts remoteInstallReleaseOptions, runOpts ...syscontainer.RunOption) {
 	t.Helper()
 	dir := remoteInstallStageRelease(t, opts)
-	syscontainer.Run(t, syscontainer.Systemd,
-		remoteInstallServeDirEnv+"="+dir,
-		remoteInstallTestBinaryEnv+"="+remoteInstallTestBinaryPath(t),
-		syscontainer.WaitTCPEnv+"="+remoteInstallReleaseService+":"+remoteInstallReleasePort,
-		syscontainer.WaitLogsEnv+"="+remoteInstallReleaseService,
-	)
+	all := append([]syscontainer.RunOption{
+		syscontainer.RunEnv(
+			remoteInstallServeDirEnv+"="+dir,
+			remoteInstallTestBinaryEnv+"="+remoteInstallTestBinaryPath(t),
+		),
+		syscontainer.WaitTCP(remoteInstallReleaseService+":"+remoteInstallReleasePort, remoteInstallReleaseService),
+	}, runOpts...)
+	syscontainer.Run(t, syscontainer.Systemd, all...)
 }
 
 type remoteInstallRelease struct {
