@@ -301,10 +301,13 @@ func establishedOnLocalPort(t testing.TB, c *harness.Cluster, node string, port 
 
 func establishedOn(t testing.TB, c *harness.Cluster, node string, port int) int {
 	t.Helper()
-	out := c.Root(t, node, "ss", "-Htan")
+	res := c.Node(node).Exec(t, []string{"ss", "-Htan"}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("ss -Htan in %s exited %d: %s", node, res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
 	suffix := ":" + strconv.Itoa(port)
 	count := 0
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range strings.Split(res.Stdout, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 4 {
 			continue
