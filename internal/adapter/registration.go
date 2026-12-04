@@ -49,7 +49,8 @@ type Handler interface {
 type Options struct {
 	// Topics is the topic memory to restore on the first completion.
 	Topics []Topic
-	// OnComplete runs after each completion's restoring round has been started.
+	// OnComplete runs after each completion's restoring round has taken its
+	// topics and been started.
 	OnComplete func(ctx context.Context, r *Registration, first bool, autoJoin bool)
 	// OnMembership receives a copy of the topic memory after each change.
 	OnMembership func(topics []Topic)
@@ -652,10 +653,13 @@ func (r *Registration) handleComplete(s *streamState, ev *localpb.RegistrationCo
 	autoJoin := ev.GetAutoJoin()
 	r.setState(State{Phase: Registered, AgentID: agentID, Address: address, AutoJoin: autoJoin})
 
+	// Snapshot the topics before OnComplete runs: a topic it joins belongs to
+	// no restoring round, so the round cannot rejoin it.
+	pending := topicNames(r.memory.list())
 	r.work.Add(1)
 	go func() {
 		defer r.work.Done()
-		r.memory.restore(ctx, s.client, agentID)
+		r.memory.restore(ctx, s.client, agentID, pending)
 	}()
 	r.startOnComplete(ctx, first, autoJoin)
 

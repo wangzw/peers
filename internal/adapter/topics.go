@@ -176,13 +176,12 @@ func (m *topicMemory) leave(ctx context.Context, c localpb.LocalClient, agentID,
 	return resp.GetTopics(), nil
 }
 
-// restore rejoins every remembered topic, one Broker call at a time, and
-// returns when every topic is settled or ctx ends. A quota refusal defers its
-// topic to a later round after a backoff; any other refusal is definite except
+// restore rejoins the topics given, one Broker call at a time, and returns
+// when every topic is settled or ctx ends. A quota refusal defers its topic to
+// a later round after a backoff; any other refusal is definite except
 // not_registered and an error without an ErrorDetail, which stop the round and
 // keep the topic.
-func (m *topicMemory) restore(ctx context.Context, c localpb.LocalClient, agentID string) {
-	pending := topicNames(m.list())
+func (m *topicMemory) restore(ctx context.Context, c localpb.LocalClient, agentID string, pending []string) {
 	backoff := topicRestoreBackoffInitial
 	refusals := make(map[string]int)
 	warned := make(map[string]bool)
