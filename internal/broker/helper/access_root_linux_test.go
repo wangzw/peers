@@ -31,7 +31,7 @@ func init() {
 // skipping without root.
 func TestAccessCheckChildKeepsRootRealIdentity(t *testing.T) {
 	if os.Geteuid() != 0 {
-		t.Skip("run under sudo: the child must start as root")
+		t.Skip("requires root: runs as root in the plain e2e container through TestBrokerHelperRealIdentity (REQ-broker-config-129)")
 	}
 	acct := accessTestCallerAccount(t)
 	exe := accessTestExecutable(t)
