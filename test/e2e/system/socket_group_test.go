@@ -37,7 +37,7 @@ const (
 // Broker once the user starts it, never on the system Broker.
 func TestREQBrokerConfig027_GroupRestrictsUse(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -126,7 +126,7 @@ func TestREQBrokerConfig027_GroupRestrictsUse(t *testing.T) {
 // already bound, without a restart.
 func TestSystemSocketGroupReappliedOnReload(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -155,7 +155,7 @@ func TestSystemSocketGroupReappliedOnReload(t *testing.T) {
 // both when it is set at run time and when it is used at startup.
 func TestSystemSocketGroupUnknownRejected(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -221,7 +221,7 @@ func TestSystemSocketGroupUnknownRejected(t *testing.T) {
 // installed service is stopped.
 func TestREQBrokerConfig027_DeniedSystemSocketReportsNoPermission(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

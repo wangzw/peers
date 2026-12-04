@@ -32,7 +32,7 @@ const (
 // /etc/passwd and /etc/group.
 func TestSystemAccountsFromExtrausers(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

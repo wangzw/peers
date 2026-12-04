@@ -46,7 +46,7 @@ const (
 // definition and files carry the level's ownership and start command.
 func TestRelayServiceInstallUserLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -196,7 +196,7 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 // creates no group and grants the admin group nothing on its files.
 func TestRelayServiceInstallSystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 
@@ -345,7 +345,7 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 // it up and lets a Broker register.
 func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 
@@ -437,7 +437,7 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 // whose entry names that port registers.
 func TestRelayServiceListenPortSystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 

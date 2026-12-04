@@ -18,7 +18,7 @@ const systemAuditPath = "/var/log/peers/audit.log"
 // including (kept) on a second installation.
 func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -164,7 +164,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 // repair command, exits 3, prints the summary, and reports the Broker as degraded.
 func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

@@ -46,7 +46,7 @@ const (
 // run must appear in it.
 func TestREQAgentMessaging088_BrokerReadsNoSessionRegistry(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 	t.Run("system broker", req088SystemBroker)

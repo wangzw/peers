@@ -46,7 +46,7 @@ const (
 func srInit(t *testing.T) bool {
 	t.Helper()
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return false
 	}
 	return true

@@ -42,7 +42,7 @@ func systemBrokerProcs() []syscontainer.ProcInfo {
 // unit and configuration and refuses unsuitable binaries.
 func TestServiceInstall(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -259,7 +259,7 @@ func TestServiceUnitsVerify(t *testing.T) {
 // removal succeeds.
 func TestSystemServiceUninstall(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -321,7 +321,7 @@ func TestSystemServiceUninstall(t *testing.T) {
 // Broker whose unit file was deleted while systemd still had it running.
 func TestSystemServiceUninstallAfterUnitFileRemoved(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

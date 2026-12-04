@@ -25,7 +25,7 @@ const serviceRestartBound = 3 * time.Second
 // Broker under a new MainPID after it is killed with SIGKILL.
 func TestSystemServiceStartsAndRestarts(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

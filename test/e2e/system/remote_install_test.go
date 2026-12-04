@@ -110,7 +110,7 @@ func TestREQBrokerConfig042_RemoteInstallUser(t *testing.T) {
 // SUDO_USER.
 func TestREQBrokerConfig042_RemoteInstallSystem(t *testing.T) {
 	if !syscontainer.InContainer() {
-		remoteInstallRunInContainer(t, remoteInstallReleaseOptions{})
+		remoteInstallRunInContainer(t, remoteInstallReleaseOptions{}, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -764,8 +764,10 @@ func remoteInstallPeerTempDir(t *testing.T, uid uint32) string {
 	if err != nil {
 		t.Fatalf("creating a temporary directory: %v", err)
 	}
-	if err := os.Chown(dir, int(uid), int(uid)); err != nil {
-		t.Fatalf("chown %s: %v", dir, err)
+	if euid := os.Geteuid(); uint32(euid) != uid {
+		if err := os.Chown(dir, int(uid), int(uid)); err != nil {
+			t.Fatalf("chown %s: %v", dir, err)
+		}
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatalf("chmod %s: %v", dir, err)
@@ -830,7 +832,7 @@ func remoteInstallServerRootURL(base string) string {
 
 func remoteInstallResetRequests(t *testing.T, base string) {
 	t.Helper()
-	res := runWithEnv(t, "root", nil, "curl", "-fsSL", remoteInstallServerRootURL(base)+"/__reset")
+	res := runWithEnv(t, "peer", nil, "curl", "-fsSL", remoteInstallServerRootURL(base)+"/__reset")
 	if res.ExitCode != 0 {
 		t.Fatalf("clearing the fake release service's request log: exit %d\n%s",
 			res.ExitCode, strings.TrimSpace(res.Stderr))
@@ -839,7 +841,7 @@ func remoteInstallResetRequests(t *testing.T, base string) {
 
 func remoteInstallServerRequests(t *testing.T, base string) []string {
 	t.Helper()
-	res := runWithEnv(t, "root", nil, "curl", "-fsSL", remoteInstallServerRootURL(base)+"/__requests")
+	res := runWithEnv(t, "peer", nil, "curl", "-fsSL", remoteInstallServerRootURL(base)+"/__requests")
 	if res.ExitCode != 0 {
 		t.Fatalf("reading the fake release service's request log: exit %d\n%s",
 			res.ExitCode, strings.TrimSpace(res.Stderr))

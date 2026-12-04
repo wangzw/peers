@@ -21,7 +21,9 @@ import (
 
 const (
 	// installAccount exists only through NSS, so the script, sudo and the user
-	// manager reach it.
+	// manager reach it. docker resolves -u against /etc/passwd only and so cannot
+	// resolve this name, so the seven user-install tests below run it as
+	// "2100:2100", the numeric uid:gid docker accepts.
 	installAccount = "diruser"
 	installUID     = uint32(2100)
 	installHome    = "/home/diruser"
@@ -35,7 +37,9 @@ const (
 	installPrefixDir    = "/opt/peers/bin"
 	installPrefixBinary = installPrefixDir + "/peers"
 
-	installArchiveDir = "/var/lib/peers-install-archive"
+	// installArchiveDir is world-writable through /tmp so a run as root and a run
+	// as diruser can both build the release archive the install script reads.
+	installArchiveDir = "/tmp/peers-install-archive"
 
 	// installSudoersPath has no dot, which sudo requires of a file in
 	// /etc/sudoers.d.
@@ -87,7 +91,7 @@ const installArchiveReadme = "peers release archive for the install-script end-t
 func TestREQBrokerConfig041_UserInstallScript(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
 		return
 	}
 
@@ -119,7 +123,7 @@ func TestREQBrokerConfig041_UserInstallScript(t *testing.T) {
 func TestREQBrokerConfig041_SystemInstallScript(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -157,7 +161,7 @@ func TestREQBrokerConfig041_SystemInstallScript(t *testing.T) {
 func TestREQBrokerConfig083_UserInstallRegistersAgentType(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
 		return
 	}
 
@@ -200,7 +204,7 @@ func TestREQBrokerConfig083_UserInstallRegistersAgentType(t *testing.T) {
 func TestREQBrokerConfig083_SystemInstallRegistersAgentType(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -246,7 +250,7 @@ func TestREQBrokerConfig083_SystemInstallRegistersAgentType(t *testing.T) {
 func TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -287,7 +291,7 @@ func TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory(t *testing.T)
 func TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -328,7 +332,7 @@ func TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory(t *testing.T) {
 func TestREQBrokerConfig041_SystemInstallWritesIntoForeignCompletionDirectory(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -391,7 +395,7 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoForeignCompletionDirectory(t 
 func TestREQBrokerConfig041_SystemInstallWritesIntoTheSudoUsersDirectory(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -429,7 +433,7 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoTheSudoUsersDirectory(t *test
 func TestREQBrokerConfig041_InstallScriptFilesRemovedByUninstall(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -477,7 +481,7 @@ func TestREQBrokerConfig041_InstallScriptFilesRemovedByUninstall(t *testing.T) {
 func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -561,7 +565,7 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 func TestREQBrokerConfig044_InstallScriptLevelPromptAcceptsSystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-044"))
 		return
 	}
 
@@ -599,7 +603,7 @@ func TestREQBrokerConfig044_InstallScriptLevelPromptAcceptsSystemLevel(t *testin
 func TestREQBrokerConfig044_InstallScriptLevelPromptDefaultsToUser(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
 		return
 	}
 
@@ -631,7 +635,7 @@ func TestREQBrokerConfig044_InstallScriptLevelPromptDefaultsToUser(t *testing.T)
 func TestREQBrokerConfig045_InstallScriptRootDoesNotAsk(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-045"))
 		return
 	}
 
@@ -663,7 +667,7 @@ func TestREQBrokerConfig045_InstallScriptRootDoesNotAsk(t *testing.T) {
 func TestREQBrokerConfig046_InstallScriptWithoutTerminal(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
 		return
 	}
 
@@ -695,7 +699,7 @@ func TestREQBrokerConfig046_InstallScriptWithoutTerminal(t *testing.T) {
 func TestREQBrokerConfig047_InstallScriptUpgradePrompt(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -763,12 +767,11 @@ func TestREQBrokerConfig047_InstallScriptUpgradePrompt(t *testing.T) {
 func TestREQBrokerConfig048_InstallScriptBothFlags(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
 		return
 	}
 
 	archive := prepareInstallArchive(t)
-	removePreinstalledSystemBinary(t)
 
 	t.Run("REQ-broker-config-048 both flags are a usage error", func(t *testing.T) {
 		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
@@ -780,7 +783,9 @@ func TestREQBrokerConfig048_InstallScriptBothFlags(t *testing.T) {
 		if !strings.Contains(res.Stdout+res.Stderr, "--system and --user cannot be used together") {
 			t.Errorf("the usage error does not name the conflict:\n%s", res.Stdout+res.Stderr)
 		}
-		for _, path := range []string{installUserPrefix, installSystemPrefix, installUserUnitPath, installSystemUnitPath} {
+		// The run account cannot reach the root-owned system binary, so the
+		// observable consequence is that the user-level targets stay uncreated.
+		for _, path := range []string{installUserPrefix, installUserUnitPath} {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the usage error left %s behind: %v", path, err)
 			}
@@ -793,7 +798,7 @@ func TestREQBrokerConfig048_InstallScriptBothFlags(t *testing.T) {
 func TestREQBrokerConfig048_InstallScriptUserFlag(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
 		return
 	}
 
@@ -821,7 +826,7 @@ func TestREQBrokerConfig048_InstallScriptUserFlag(t *testing.T) {
 func TestREQBrokerConfig048_InstallScriptSystemFlag(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-048"))
 		return
 	}
 
@@ -850,7 +855,7 @@ func TestREQBrokerConfig048_InstallScriptSystemFlag(t *testing.T) {
 func TestREQBrokerConfig050_InstallScriptUserSummary(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
 		return
 	}
 
@@ -885,7 +890,7 @@ func TestREQBrokerConfig050_InstallScriptUserSummary(t *testing.T) {
 func TestREQBrokerConfig050_InstallScriptSystemSummary(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

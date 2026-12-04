@@ -111,7 +111,7 @@ func TestREQUpdate034_IntervalChange(t *testing.T) {
 func TestREQUpdate032_FailedCheckKeepsRelaying(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))

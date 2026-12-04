@@ -241,7 +241,7 @@ func selfUpdateUserServiceMainPID(t *testing.T, account string, userEnv []string
 func selfUpdatePasswd(t *testing.T, account string) (uint32, uint32, string) {
 	t.Helper()
 
-	res := runWithEnv(t, "root", nil, "getent", "passwd", account)
+	res := runWithEnv(t, "peer", nil, "getent", "passwd", account)
 	if res.ExitCode != 0 {
 		t.Fatalf("getent passwd %s: exit %d\nstderr: %s", account, res.ExitCode, strings.TrimSpace(res.Stderr))
 	}

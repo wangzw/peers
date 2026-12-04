@@ -42,7 +42,7 @@ type relayStatusRelay struct {
 // configuration shows the entries with the API key only as set.
 func TestREQBrokerConfig072_RelayEntriesInStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -110,7 +110,7 @@ update:
 // addresses, relay item included, as its peer's list_brokers result.
 func TestREQBrokerConfig109_RelayHalf(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -204,7 +204,7 @@ update:
 // configuration file and one with it, and that neither output holds an API key.
 func TestREQBrokerDiscovery034_SystemBrokerRelays(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

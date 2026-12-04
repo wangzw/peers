@@ -365,8 +365,8 @@ func TestREQUpdate005_FailedUpdateKeepsBinaryAndService(t *testing.T) {
 }
 
 // TestREQUpdate006_UpdateRequiresWritePermission checks that an ordinary account
-// updating a root-owned binary fails before downloading and names the write
-// permission the update needs.
+// updating a binary in a directory the account cannot write fails before
+// downloading and names the write permission the update needs.
 func TestREQUpdate006_UpdateRequiresWritePermission(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
@@ -377,27 +377,25 @@ func TestREQUpdate006_UpdateRequiresWritePermission(t *testing.T) {
 
 	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))
 
-	rootDir := "/opt/root-owned"
-	target := filepath.Join(rootDir, "peers")
-	if err := os.MkdirAll(rootDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", rootDir, err)
-	}
+	// The requirement is about a directory the account cannot write: install
+	// the old release in a directory of the account's own and make the
+	// directory read-only, so the update must fail on the write permission
+	// before it downloads anything.
+	dir := t.TempDir()
+	target := filepath.Join(dir, "peers")
 	syscontainer.CopyReleaseArtifact(t, updateOldArtifact, target, 0o755)
-	for _, path := range []string{rootDir, target} {
-		if err := os.Chown(path, 0, 0); err != nil {
-			t.Fatalf("chown %s: %v", path, err)
-		}
-		if err := os.Chmod(path, 0o755); err != nil {
-			t.Fatalf("chmod %s: %v", path, err)
-		}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatalf("chmod %s: %v", dir, err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
 	beforeHash := updateFileHash(t, target)
+	beforeVersion := updateBinaryVersion(t, target)
 	env := []string{"PEERS_TEST_UPDATE_API=" + fake.URL()}
 	res := runWithEnv(t, "peer", env, target, "update", "--yes")
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode == 0 {
-		t.Fatalf("the update as peer of a root-owned binary succeeded\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+		t.Fatalf("the update as peer of a binary in a read-only directory succeeded\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(combined, "run peers update as an account that can write it") {
 		t.Fatalf("the permission error does not name the write permission the update needs:\n%s", combined)
@@ -408,7 +406,7 @@ func TestREQUpdate006_UpdateRequiresWritePermission(t *testing.T) {
 	if after := updateFileHash(t, target); after != beforeHash {
 		t.Fatalf("the binary at %s changed after the refused update", target)
 	}
-	if got := updateBinaryVersion(t, target); got != "peers "+updateOldVersion {
-		t.Fatalf("the binary reports %q, want %q", got, "peers "+updateOldVersion)
+	if got := updateBinaryVersion(t, target); got != beforeVersion {
+		t.Fatalf("the binary reports %q after the refused update, want %q", got, beforeVersion)
 	}
 }

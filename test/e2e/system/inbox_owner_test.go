@@ -23,7 +23,7 @@ const inboxWriteBound = harness.EventTimeout
 // process.
 func TestREQAgentMessaging074_SystemBrokerWritesFromSessionMCP(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

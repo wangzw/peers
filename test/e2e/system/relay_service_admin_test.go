@@ -38,7 +38,7 @@ const (
 // changing command names that level and file.
 func TestRelayAdminByLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-119"))
 		return
 	}
 
@@ -162,7 +162,7 @@ func TestRelayAdminByLevel(t *testing.T) {
 // and keys file.
 func TestRelayServiceRunByAccount(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-119"))
 		return
 	}
 
@@ -209,7 +209,7 @@ func TestRelayServiceRunByAccount(t *testing.T) {
 // no service command accepts a level flag, and nothing changes.
 func TestRelayLevelFlagsRefused(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-119"))
 		return
 	}
 

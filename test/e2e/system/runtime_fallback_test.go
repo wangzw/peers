@@ -28,7 +28,7 @@ const (
 func TestRuntimeDirectoryFallbackWhenAnotherAccountTakesThePreferredPath(t *testing.T) {
 	if !syscontainer.InContainer() {
 		t.Cleanup(func() { harness.CleanResidue(t.Logf) })
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

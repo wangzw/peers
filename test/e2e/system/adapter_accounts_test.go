@@ -21,7 +21,7 @@ import (
 // reachable.
 func TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -88,7 +88,7 @@ func TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker(t *testing
 // twelve-character disambiguator of REQ-agent-messaging-047.
 func TestREQAgentMessaging075_AdapterNameOwnershipOnSystemBroker(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -128,7 +128,7 @@ func TestREQAgentMessaging075_AdapterNameOwnershipOnSystemBroker(t *testing.T) {
 // set through broker.max_agents_per_account.
 func TestREQAgentMessaging091_AgentLimitAcrossAdapters(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

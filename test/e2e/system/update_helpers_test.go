@@ -246,7 +246,7 @@ func updateWaitAgentListed(t *testing.T, name, exe string) {
 // test does not sit in its bound.
 func updateRequireFeature(t *testing.T) {
 	t.Helper()
-	res := syscontainer.RunAs(t, "root", nil, "--help")
+	res := syscontainer.RunAs(t, "peer", nil, "--help")
 	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "update") {
 		t.Fatalf("this build does not provide the update command, so the update acceptance cannot run: exit %d\nstdout:\n%s\nstderr:\n%s",
 			res.ExitCode, res.Stdout, res.Stderr)

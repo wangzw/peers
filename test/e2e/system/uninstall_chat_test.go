@@ -296,7 +296,7 @@ func snapshotChatData(t *testing.T, dir string) map[string]chatDataEntry {
 // question y.
 func TestUninstallREQBrokerConfig125(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -402,7 +402,7 @@ func TestUninstallREQBrokerConfig126(t *testing.T) {
 // it before the sudo rerun.
 func TestUninstallREQBrokerConfig127(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -463,7 +463,7 @@ func TestUninstallREQBrokerConfig127(t *testing.T) {
 // still resume with their records.
 func TestUninstallREQBrokerConfig128(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

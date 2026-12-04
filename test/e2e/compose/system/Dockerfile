@@ -61,6 +61,16 @@ RUN mkdir -p /var/lib/systemd/linger \
  && touch /var/lib/systemd/linger/peer /var/lib/systemd/linger/other /var/lib/systemd/linger/diruser \
  && chmod 0644 /var/lib/systemd/linger/peer /var/lib/systemd/linger/other /var/lib/systemd/linger/diruser
 
+# Restart=always lets an account bring its user manager back without root: the
+# account SIGKILLs its own systemd --user, systemd[1] starts user@UID again, and
+# the new manager reads default.target and starts the enabled user services, as
+# a login would. RestartSec is short because the test waits seconds for the
+# service to return.
+RUN install -d -o root -g root -m 0755 /etc/systemd/system/user@.service.d \
+ && printf '[Service]\nRestart=always\nRestartSec=1s\n' > /etc/systemd/system/user@.service.d/restart.conf \
+ && chown root:root /etc/systemd/system/user@.service.d/restart.conf \
+ && chmod 0644 /etc/systemd/system/user@.service.d/restart.conf
+
 # The fake claude every system test shares: /usr/bin/claude lets the fixed
 # account PATH find it, and the state directory is world-writable without the
 # sticky bit so every account can replace what another account wrote.

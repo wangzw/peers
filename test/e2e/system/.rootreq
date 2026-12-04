@@ -1,1 +1,1 @@
-REQ-broker-config-118 the system container's test process runs as root to start the system Broker and to act as several accounts
+REQ-broker-config-118 the system container's test process runs as root to start the system Broker, act as several accounts, and read the root-only image presets in TestHarnessSystemImagePresets

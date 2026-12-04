@@ -48,7 +48,7 @@ const (
 // 3) or the account of the agent that already holds the identity (step 5).
 func TestREQBrokerConfig020_ForeignSocketOwnerRejected(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
