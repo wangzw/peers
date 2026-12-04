@@ -29,13 +29,13 @@ const (
 )
 
 // relayPathsStallWindow is the consistency window for a stalled connection.
-// It covers several retransmission timers, so a packet the DROP rules miss
-// delivers the queued byte within the window and fails the check.
+// It covers several polls, so a byte the proxy releases early reaches the
+// receiver within the window and fails the check.
 const relayPathsStallWindow = 3 * time.Second
 
-// TestInfraRelayPathsSeparateDirectPath checks that blocking every packet
-// between hostA and hostB on both nodes leaves both paths to hostC, and an
-// established hostA-hostC connection, working.
+// TestInfraRelayPathsSeparateDirectPath checks that refusing every dial between
+// hostA and hostB on both nodes leaves both paths to hostC, and an established
+// hostA-hostC connection, working.
 func TestInfraRelayPathsSeparateDirectPath(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
@@ -105,7 +105,8 @@ func TestInfraRelayPathsReadFourTuple(t *testing.T) {
 }
 
 // TestInfraRelayPathsEndOneConnection checks that ResetConn ends exactly one
-// connection and leaves the other one and a later one working.
+// connection, leaves the other one and a later one working, and that the dial
+// proxy counts the byte the surviving connection carries.
 func TestInfraRelayPathsEndOneConnection(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
@@ -124,14 +125,19 @@ func TestInfraRelayPathsEndOneConnection(t *testing.T) {
 		return !onA && !onC, fmt.Sprintf("hostA lists it: %t, hostC lists it: %t", onA, onC)
 	})
 
+	upBefore, _ := c.DialBytes(t, "hostA", aToC)()
 	relayPathCarriesData(t, c, "hostA", "hostC", secondID, second)
+	harness.Eventually(t, relayPathsDialBound, "hostA's dial proxy to count the carried byte", func() (bool, string) {
+		up, _ := c.DialBytes(t, "hostA", aToC)()
+		return up >= upBefore+1, fmt.Sprintf("DialBytes up is %d, want at least %d", up, upBefore+1)
+	})
 	_, third := relayPathOpen(t, c, "hostA", aToC)
 	relayPathFindEventual(t, c, "hostC", relayPathReverse(third))
 }
 
 // TestInfraRelayPathsStallOneConnection checks that StallConn stops one
 // connection carrying data without ending it, while the other connection and a
-// later one work, and that removing the rules delivers the queued byte.
+// later one work, and that releasing the hold delivers the queued byte.
 func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
@@ -150,9 +156,14 @@ func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 		t.Fatalf("hostC does not list the connection to stall: %v", first)
 	}
 	c.ConnAlive(t, "hostA", firstID) // the write queues the byte; the result is ignored because a HoldPort listener never echoes
+	harness.Eventually(t, relayPathsDialBound, "hostA's dial proxy to hold the stalled byte", func() (bool, string) {
+		held, listed := relayPathHeld(t, c, "hostA", first)
+		return listed && held >= 1, fmt.Sprintf("held %d bytes, listed %t", held, listed)
+	})
 	harness.Consistently(t, relayPathsStallWindow, "the stalled connection to stay stalled", func() (bool, string) {
 		recv, _, onC := relayPathQueues(t, c, "hostC", relayPathReverse(first))
-		_, send, onA := relayPathQueues(t, c, "hostA", first)
+		_, _, onA := relayPathQueues(t, c, "hostA", first)
+		held, listed := relayPathHeld(t, c, "hostA", first)
 		switch {
 		case !onC:
 			return false, "hostC no longer lists the connection; a reset reached it"
@@ -160,8 +171,10 @@ func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 			return false, "hostA no longer lists the connection; it was reset locally"
 		case recv != before:
 			return false, fmt.Sprintf("hostC's Recv-Q grew from %d to %d; the byte was delivered", before, recv)
-		case send == 0:
-			return false, "hostA's Send-Q is 0; the byte left the node"
+		case !listed:
+			return false, "hostA's dial proxy no longer lists the connection"
+		case held < 1:
+			return false, "hostA's dial proxy holds no byte; the byte left the proxy"
 		}
 		return true, ""
 	})
@@ -179,8 +192,9 @@ func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 		return recv == before+1, fmt.Sprintf("hostC's Recv-Q is %d, want %d", recv, before+1)
 	})
 
-	// The reverse direction: hostC dials a port hostA holds, so a byte hostC
-	// writes travels over the rule StallConn inserts for the peer's sends.
+	// The reverse direction: hostC dials a port hostA holds, so StallConn
+	// silences the connection at the proxy that carries hostC's dial and a
+	// byte hostC writes is held there.
 	c.HoldPort(t, "hostA", fmt.Sprintf(":%d", relayPathsPort))
 	cToA := net.JoinHostPort(c.Addr("hostA", "net"), strconv.Itoa(relayPathsPort))
 	remoteID, remote := relayPathOpen(t, c, "hostC", cToA)
@@ -193,9 +207,14 @@ func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 		t.Fatalf("hostA does not list the connection whose peer sends are to be stalled: %v", onA)
 	}
 	c.ConnAlive(t, "hostC", remoteID) // the write queues the byte on hostC; the result is ignored because hostA's held port never echoes
+	harness.Eventually(t, relayPathsDialBound, "hostC's dial proxy to hold the peer's byte", func() (bool, string) {
+		held, listed := relayPathHeld(t, c, "hostC", remote)
+		return listed && held >= 1, fmt.Sprintf("held %d bytes, listed %t", held, listed)
+	})
 	harness.Consistently(t, relayPathsStallWindow, "the stalled connection to stay stalled in the reverse direction", func() (bool, string) {
 		recv, _, onLocal := relayPathQueues(t, c, "hostA", onA)
-		_, send, onRemote := relayPathQueues(t, c, "hostC", remote)
+		_, _, onRemote := relayPathQueues(t, c, "hostC", remote)
+		held, listed := relayPathHeld(t, c, "hostC", remote)
 		switch {
 		case !onLocal:
 			return false, "hostA no longer lists the connection; it was reset locally"
@@ -203,14 +222,16 @@ func TestInfraRelayPathsStallOneConnection(t *testing.T) {
 			return false, "hostC no longer lists the connection; a reset reached it"
 		case recv != beforeReverse:
 			return false, fmt.Sprintf("hostA's Recv-Q grew from %d to %d; the peer's byte was delivered", beforeReverse, recv)
-		case send == 0:
-			return false, "hostC's Send-Q is 0; the peer's byte left the node"
+		case !listed:
+			return false, "hostC's dial proxy no longer lists the connection"
+		case held < 1:
+			return false, "hostC's dial proxy holds no byte; the peer's byte left the proxy"
 		}
 		return true, ""
 	})
 
 	undoReverse()
-	harness.Eventually(t, harness.EventTimeout, "the peer's queued byte to arrive at hostA once the rules are removed", func() (bool, string) {
+	harness.Eventually(t, harness.EventTimeout, "the peer's queued byte to arrive at hostA once the hold is released", func() (bool, string) {
 		recv, _, ok := relayPathQueues(t, c, "hostA", onA)
 		if !ok {
 			return false, "hostA no longer lists the connection"
@@ -336,9 +357,14 @@ func TestInfraRelayPathsStallAndReset(t *testing.T) {
 		t.Fatalf("hostC does not list the connection to stall: %v", first)
 	}
 	c.ConnAlive(t, "hostA", firstID) // the write queues the byte; the result is ignored because a HoldPort listener never echoes
+	harness.Eventually(t, relayPathsDialBound, "hostA's dial proxy to hold the stalled byte", func() (bool, string) {
+		held, listed := relayPathHeld(t, c, "hostA", first)
+		return listed && held >= 1, fmt.Sprintf("held %d bytes, listed %t", held, listed)
+	})
 	harness.Consistently(t, relayPathsStallWindow, "the stalled connection to stay stalled beside the reset one", func() (bool, string) {
 		recv, _, onC := relayPathQueues(t, c, "hostC", relayPathReverse(first))
-		_, send, onA := relayPathQueues(t, c, "hostA", first)
+		_, _, onA := relayPathQueues(t, c, "hostA", first)
+		held, listed := relayPathHeld(t, c, "hostA", first)
 		switch {
 		case !onC:
 			return false, "hostC no longer lists the stalled connection; a reset reached it"
@@ -346,8 +372,10 @@ func TestInfraRelayPathsStallAndReset(t *testing.T) {
 			return false, "hostA no longer lists the stalled connection; it was reset locally"
 		case recv != before:
 			return false, fmt.Sprintf("hostC's Recv-Q grew from %d to %d; the byte was delivered", before, recv)
-		case send == 0:
-			return false, "hostA's Send-Q is 0; the byte left the node"
+		case !listed:
+			return false, "hostA's dial proxy no longer lists the connection"
+		case held < 1:
+			return false, "hostA's dial proxy holds no byte; the byte left the proxy"
 		}
 		return true, ""
 	})
@@ -474,6 +502,22 @@ func relayPathCarriesData(t *testing.T, c *harness.Cluster, fromNode, toNode, id
 	})
 }
 
+// relayPathHeld returns the bytes the dial proxy at proxyNode holds for conn,
+// and whether that proxy lists the connection. A stalled byte waits in the
+// proxy rather than in the kernel, so BytesHeld is where its presence shows.
+func relayPathHeld(t testing.TB, c *harness.Cluster, proxyNode string, conn harness.TCPConn) (held int64, listed bool) {
+	t.Helper()
+	for _, dc := range c.DialProxy(t, proxyNode).ConnsIncludingAgent("", false) {
+		if dc.State != "open" {
+			continue
+		}
+		if (dc.Local == conn.Local && dc.Remote == conn.Remote) || (dc.Local == conn.Remote && dc.Remote == conn.Local) {
+			return dc.BytesHeld, true
+		}
+	}
+	return 0, false
+}
+
 // relayPathQueues returns the Recv-Q and Send-Q ss lists for conn on node. The
 // two endpoint ports identify the connection among those the test opens.
 func relayPathQueues(t testing.TB, c *harness.Cluster, node string, conn harness.TCPConn) (recv, send int64, ok bool) {
@@ -486,8 +530,11 @@ func relayPathQueues(t testing.TB, c *harness.Cluster, node string, conn harness
 	if err != nil {
 		t.Fatalf("bad remote address %q: %v", conn.Remote, err)
 	}
-	out := c.Root(t, node, "ss", "-Htn", "state", "established")
-	for _, line := range strings.Split(out, "\n") {
+	out := c.Node(node).Exec(t, []string{"ss", "-Htn", "state", "established"}, nil)
+	if out.ExitCode != 0 {
+		t.Fatalf("%s: listing established connections: exit %d: %s", node, out.ExitCode, strings.TrimSpace(out.Stderr))
+	}
+	for _, line := range strings.Split(out.Stdout, "\n") {
 		fields := strings.Fields(line)
 		at := -1
 		for i, field := range fields {

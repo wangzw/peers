@@ -19,9 +19,8 @@ import (
 // probe that never answers takes to fail.
 const faultDialBound = harness.EventTimeout
 
-// faultFailBound is the short bound in this file: one second keeps a REJECT
-// fast and a silent DROP visible as a slow failure, and covers the wait on a
-// cut connection and the post-Restore polls.
+// faultFailBound is the short bound in this file: one second keeps a refused
+// dial fast and bounds the wait on a cut connection and the post-Restore polls.
 const faultFailBound = time.Second
 
 // TestInfraNAT checks that the NAT topology is one-directional: hostB can
@@ -54,8 +53,8 @@ func TestInfraNAT(t *testing.T) {
 }
 
 // TestInfraCutRestore checks that Cut ends established connections at once,
-// that new connections fail fast with a reset rather than hanging, and that
-// Restore brings the network back.
+// that new connections fail fast with a refused dial rather than hanging, and
+// that Restore brings the network back.
 func TestInfraCutRestore(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
@@ -67,20 +66,30 @@ func TestInfraCutRestore(t *testing.T) {
 	}
 
 	c.OpenConn(t, "hostB", addr)
-	waitEstablished(t, c, "hostA", 17443, 1)
+	harness.Eventually(t, faultDialBound, "hostB to list the established connection", func() (bool, string) {
+		conns := c.Conns(t, "hostB", addr)
+		return len(conns) >= 1, fmt.Sprintf("%d established connections", len(conns))
+	})
 
 	c.Cut(t, "hostA", "hostB")
 
-	// ss -K is what makes the connection disappear before the gRPC keepalive
-	// notices, so its disappearance is the check that it ran.
+	// Cut resets the connection through hostB's dial proxy, so its
+	// disappearance from the non-root table is the check that it ran.
 	harness.Eventually(t, faultFailBound, "the established connection to be torn down", func() (bool, string) {
-		got := establishedOn(t, c, "hostA", 17443)
-		return got == 0, fmt.Sprintf("%d established connections remain", got)
+		conns := c.Conns(t, "hostB", addr)
+		return len(conns) == 0, fmt.Sprintf("%d established connections remain", len(conns))
+	})
+
+	// The reset also tears down hostA's accepted side; the ordinary account can
+	// list it without root.
+	harness.Eventually(t, faultFailBound, "hostA's accepted connection to be torn down", func() (bool, string) {
+		got := establishedOnLocalPort(t, c, "hostA", 17443)
+		return got == 0, fmt.Sprintf("%d established connections on hostA's port 17443", got)
 	})
 
 	// This asserts the connection is gone without timing the control round
-	// trip: a REJECT and a silent DROP both return false, and a timing check
-	// would depend on the runner's scheduling rather than on the product.
+	// trip: a refused dial returns false, and a timing check would depend on
+	// the runner's scheduling rather than on the product.
 	if c.TCPReachable(t, "hostB", addr, faultDialBound) {
 		t.Fatalf("hostB still reaches hostA at %s after the cut", addr)
 	}
@@ -146,8 +155,9 @@ func TestInfraCountersAndCapture(t *testing.T) {
 	}
 }
 
-// TestInfraBlock checks that Block stops only the blocked direction and that
-// its undo restores it.
+// TestInfraBlock checks that Block stops only the blocked direction, that the
+// dialing proxy counts the refused dial, and that its undo restores the
+// address.
 func TestInfraBlock(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
@@ -159,12 +169,21 @@ func TestInfraBlock(t *testing.T) {
 		t.Fatalf("hostB cannot reach hostA at %s before the block", wan)
 	}
 
+	dials := c.DialCounter(t, "hostB", c.Addr("hostA", "wan"))
 	undo := c.Block(t, "hostB", c.Addr("hostA", "wan"))
 	if c.TCPReachable(t, "hostB", wan, faultFailBound) {
 		t.Fatalf("hostB still reaches the blocked address %s", wan)
 	}
 	if !c.TCPReachable(t, "hostB", wan2, faultDialBound) {
 		t.Fatalf("blocking %s also blocked the second address %s", wan, wan2)
+	}
+	// A probe run through Exec is a separate process, so its refused dial is a
+	// product attempt; the agent's own probes are not counted.
+	if res := c.Node("hostB").Exec(t, []string{"e2e-node", "probe-hello", "--addr", wan}, nil); res.ExitCode == 0 {
+		t.Fatalf("probe-hello against the blocked address %s succeeded", wan)
+	}
+	if got := dials(); got < 1 {
+		t.Fatalf("DialCounter counted %d dials to %s, want the refused one", got, c.Addr("hostA", "wan"))
 	}
 
 	undo()
@@ -252,6 +271,32 @@ func waitEstablished(t testing.TB, c *harness.Cluster, node string, port, want i
 		got := establishedOn(t, c, node, port)
 		return got >= want, fmt.Sprintf("%d established connections", got)
 	})
+}
+
+// establishedOnLocalPort counts node's established connections whose local
+// port is port, listed as the node's ordinary account.
+func establishedOnLocalPort(t testing.TB, c *harness.Cluster, node string, port int) int {
+	t.Helper()
+	out := c.Node(node).Exec(t, []string{"ss", "-Htn", "state", "established"}, nil)
+	if out.ExitCode != 0 {
+		t.Fatalf("%s: listing established connections: exit %d: %s", node, out.ExitCode, strings.TrimSpace(out.Stderr))
+	}
+	want := strconv.Itoa(port)
+	count := 0
+	for _, line := range strings.Split(out.Stdout, "\n") {
+		// ss -Htn state established prints no state or netid column, so the
+		// first field holding host:port is the local endpoint.
+		for _, field := range strings.Fields(line) {
+			if !strings.Contains(field, ":") {
+				continue
+			}
+			if _, got, err := net.SplitHostPort(field); err == nil && got == want {
+				count++
+			}
+			break
+		}
+	}
+	return count
 }
 
 func establishedOn(t testing.TB, c *harness.Cluster, node string, port int) int {
