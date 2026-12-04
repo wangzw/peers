@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
-	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -32,8 +30,7 @@ const (
 	// assertions: more than two address-check intervals (500ms each), so an
 	// implementation that broadcasts private topic names on a periodic sync
 	// has several chances to do so.
-	secLeakWindow      = 1500 * time.Millisecond
-	secRelayStartBound = harness.EventTimeout
+	secLeakWindow = 1500 * time.Millisecond
 	// secRecordLimit is the per-direction recording bound TestLinkEncrypted
 	// records with. A connection that carries this many bytes in a direction may
 	// have been recorded only up to the bound, so the test fails rather than scan
@@ -54,13 +51,8 @@ func TestMITM(t *testing.T) {
 	secStartBroker(t, bNode, "")
 
 	aWan := net.JoinHostPort(c.Addr("hostA", "wan"), secBrokerPort)
-
-	router := secStartRelayAgent(t, c)
-	ctx, cancel := context.WithTimeout(context.Background(), secRelayStartBound)
-	defer cancel()
-	if err := router.RelayStart(ctx, ctl.RelayStartRequest{Listen: ":" + secBrokerPort, Upstream: aWan}); err != nil {
-		t.Fatalf("starting the relay on the router: %v", err)
-	}
+	publicAddr := c.PublicAddr("hostA", secBrokerPort)
+	interceptor := c.StartInterceptor(t, "router", ":"+secBrokerPort, aWan)
 
 	opA := secOperator(t, aNode)
 	defer opA.End(t)
@@ -69,23 +61,23 @@ func TestMITM(t *testing.T) {
 
 	t.Run("REQ-broker-pairing-012 man in the middle", func(t *testing.T) {
 		key := secCreateKey(t, opA)
-		address := secShownAddress(t, key.Addresses, aWan)
+		address := secShownAddress(t, key.Addresses, publicAddr)
 		r := secConnect(t, opB, address, key.Key)
 		r.MustCode(t, "pairing_rejected")
 		if !r.HasPrefix("Not connected") {
 			t.Fatalf("the MITM pairing error %q does not start with Not connected", r.Text)
 		}
 
-		harness.Eventually(t, secWaitBound, "the relay carried the pairing attempt in both directions", func() (bool, string) {
-			stats, err := router.RelayStats(context.Background())
+		harness.Eventually(t, secWaitBound, "the interceptor carried the pairing attempt in both directions", func() (bool, string) {
+			streams, up, down, err := interceptor.StatsOK()
 			if err != nil {
-				return false, err.Error()
+				return false, fmt.Sprintf("reading the interceptor's stats: %v", err)
 			}
-			if stats.Streams < 1 {
-				return false, fmt.Sprintf("the relay accepted %d streams", stats.Streams)
+			if streams < 1 {
+				return false, fmt.Sprintf("the interceptor accepted %d streams", streams)
 			}
-			if stats.FramesUp == 0 || stats.FramesDown == 0 {
-				return false, fmt.Sprintf("frames up %d, down %d", stats.FramesUp, stats.FramesDown)
+			if up == 0 || down == 0 {
+				return false, fmt.Sprintf("frames up %d, down %d", up, down)
 			}
 			return true, ""
 		})
@@ -450,32 +442,6 @@ func TestEchoedTopicDigestsRevealNothing(t *testing.T) {
 		audit := secReadIfExists(t, a.Node, filepath.Join(a.AccountHome(), ".peers", "audit.log"))
 		secAssertAbsent(t, "hostA audit log", string(audit), secretTopic, forgedName)
 	})
-}
-
-// secStartRelayAgent disables ALPN because grpc-go v1.85 enforces it on a
-// server built from credentials.NewTLS, while the product's Link client
-// completes TLS without advertising h2.
-func secStartRelayAgent(t *testing.T, c *harness.Cluster) *ctl.Client {
-	t.Helper()
-	ctlDir := c.CTLDir(t, "router")
-	const socket = "/ctl/relay/ctl.sock"
-	script := "install -d -o peer -g peer /ctl/relay && " +
-		"setsid setpriv --reuid=peer --regid=peer --init-groups env GRPC_ENFORCE_ALPN_ENABLED=false E2E_DIAL_PROXY= " +
-		"/usr/local/bin/e2e-node serve --ctl " + socket + " --home /home/peer --bin /usr/local/bin/peers " +
-		">/dev/null 2>&1 </dev/null &"
-	c.Root(t, "router", "sh", "-c", script)
-
-	client := ctl.Dial(filepath.Join(ctlDir, "relay", "ctl.sock"))
-	t.Cleanup(client.Close)
-	harness.Eventually(t, secWaitBound, "the relay node agent answers", func() (bool, string) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if _, err := client.Procs(ctx, ctl.ProcsRequest{Kind: "all"}); err != nil {
-			return false, err.Error()
-		}
-		return true, ""
-	})
-	return client
 }
 
 func secReadOnlyTools(sessionName string) []string {
