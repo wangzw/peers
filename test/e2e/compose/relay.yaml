@@ -7,6 +7,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTA}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [net]
 
   hostB:
@@ -15,6 +17,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTB}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [net]
 
   hostC:
@@ -23,6 +27,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTC}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [net]
     profiles: ["hostC"]
 
@@ -32,6 +38,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTD}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [net]
     profiles: ["hostD"]
 
@@ -41,6 +49,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_RELAY1}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [net]
 
   relay2:
@@ -49,6 +59,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_RELAY2}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [net]
     profiles: ["relay2"]
 

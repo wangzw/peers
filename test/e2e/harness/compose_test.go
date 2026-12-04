@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/wangzw/peers/test/e2e/node"
 )
 
 // TestProjectName fixes the compose project name format, which carries the
@@ -292,5 +294,124 @@ func TestWithHostImage(t *testing.T) {
 	}
 	if len(doc.Services) != 1 || doc.Services["hostA"].Image != "peers-e2e:legacy" {
 		t.Fatalf("override services = %+v, want hostA on peers-e2e:legacy", doc.Services)
+	}
+}
+
+// registerTestRelease records image as a release image, so releaseOfImage sees
+// it without building anything.
+func registerTestRelease(t *testing.T, image, release string) {
+	t.Helper()
+	releaseMu.Lock()
+	releaseByImage[image] = release
+	releaseMu.Unlock()
+	t.Cleanup(func() {
+		releaseMu.Lock()
+		delete(releaseByImage, image)
+		releaseMu.Unlock()
+	})
+}
+
+// TestComposeFilesCarryDialProxy checks that every service of every container
+// topology receives the dial proxy variable from the compose environment.
+func TestComposeFilesCarryDialProxy(t *testing.T) {
+	for _, file := range []string{"flat.yaml", "flatv6.yaml", "nat.yaml", "relay.yaml", "single.yaml", "portfwd.yaml", "mitm.yaml"} {
+		t.Run(file, func(t *testing.T) {
+			path, err := composeSourcePath(file)
+			if err != nil {
+				t.Fatalf("locating %s: %v", file, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("reading %s: %v", file, err)
+			}
+			var doc struct {
+				Services map[string]struct {
+					Environment map[string]string `yaml:"environment"`
+				} `yaml:"services"`
+			}
+			if err := yaml.Unmarshal(data, &doc); err != nil {
+				t.Fatalf("decoding %s: %v", file, err)
+			}
+			if len(doc.Services) == 0 {
+				t.Fatalf("%s declares no services", file)
+			}
+			for name, svc := range doc.Services {
+				if _, ok := svc.Environment[dialProxyComposeEnv]; !ok {
+					t.Fatalf("%s service %s does not pass %s", file, name, dialProxyComposeEnv)
+				}
+			}
+		})
+	}
+}
+
+// TestBuildEnvCarriesDialProxy checks that the project environment names the
+// dial proxy socket, overriding one the caller's shell set.
+func TestBuildEnvCarriesDialProxy(t *testing.T) {
+	t.Setenv(dialProxyComposeEnv, "/caller/shell.sock")
+	c := &Cluster{t: t, image: "peers-e2e:test", ctlDirs: map[string]string{"hostA": "/ctl-a"}}
+	env := c.buildEnv(t, Topology{})
+	var entries []string
+	for _, entry := range env {
+		if strings.HasPrefix(entry, dialProxyComposeEnv+"=") {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) < 2 {
+		t.Fatalf("dial proxy entries = %v, want the caller's value and the harness's", entries)
+	}
+	if last := entries[len(entries)-1]; last != dialProxyComposeEnv+"="+DialProxySocket {
+		t.Fatalf("the last dial proxy entry = %q, want %s=%s", last, dialProxyComposeEnv, DialProxySocket)
+	}
+}
+
+// TestHostImageOverrideClearsDialProxyForRelease checks that only a release
+// image starts without the dial proxy.
+func TestHostImageOverrideClearsDialProxyForRelease(t *testing.T) {
+	const releaseImage = "peers-e2e:release-test"
+	registerTestRelease(t, releaseImage, "v0.6.3")
+
+	data, err := hostImageOverride(map[string]string{
+		"hostA": releaseImage,
+		"hostB": "peers-e2e:account",
+	})
+	if err != nil {
+		t.Fatalf("hostImageOverride: %v", err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Image       string            `yaml:"image"`
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decoding the override: %v", err)
+	}
+	release := doc.Services["hostA"]
+	if value, ok := release.Environment[dialProxyComposeEnv]; !ok || value != "" {
+		t.Fatalf("release image environment = %v, want %s empty", release.Environment, dialProxyComposeEnv)
+	}
+	if got := release.Environment[node.ReleaseEnv]; got != "v0.6.3" {
+		t.Fatalf("%s = %q, want v0.6.3", node.ReleaseEnv, got)
+	}
+	account := doc.Services["hostB"]
+	if _, ok := account.Environment[dialProxyComposeEnv]; ok {
+		t.Fatalf("non-release image environment = %v, want no %s override", account.Environment, dialProxyComposeEnv)
+	}
+}
+
+// TestHooklessNodes checks that only a release image's node is hookless.
+func TestHooklessNodes(t *testing.T) {
+	const releaseImage = "peers-e2e:release-test"
+	registerTestRelease(t, releaseImage, "v0.6.3")
+
+	got := hooklessNodes(map[string]string{
+		"hostA": releaseImage,
+		"hostB": "peers-e2e:account",
+	})
+	if !got["hostA"] {
+		t.Fatal("hostA on a release image is not hookless")
+	}
+	if got["hostB"] {
+		t.Fatal("hostB on the account image is hookless")
 	}
 }

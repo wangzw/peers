@@ -32,6 +32,13 @@ const CoverMountPath = "/e2e-cover"
 
 const coverOverrideName = "compose.cover.yaml"
 
+// DialProxySocket is where the dial proxy listens inside every container.
+const DialProxySocket = "/ctl/dial.sock"
+
+// dialProxyComposeEnv names the compose variable that carries the dial proxy
+// socket path into a container.
+const dialProxyComposeEnv = "E2E_DIAL_PROXY"
+
 // CoverOverride returns a compose override that bind-mounts hostDir at
 // CoverMountPath in every service named in services and sets CoverageDirEnv and
 // GOCOVERDIR to that path there. extraVolumes adds further host:container[:mode]
@@ -111,6 +118,9 @@ type Cluster struct {
 	clients      map[string]*ctl.Client
 	containerIDs map[string]string
 	forwards     map[forwardKey]*Forward
+	// hookless records the nodes that run without a dial proxy because its
+	// image is an older release.
+	hookless map[string]bool
 
 	downOnce sync.Once
 }
@@ -176,6 +186,7 @@ func Up(t *testing.T, topo Topology) *Cluster {
 		nodes:        map[string]*Node{},
 		clients:      map[string]*ctl.Client{},
 		containerIDs: map[string]string{},
+		hookless:     hooklessNodes(topo.hostImages),
 	}
 
 	// Each node gets a t.TempDir mounted at /ctl; it is created once, not per up
@@ -257,6 +268,8 @@ func (c *Cluster) buildEnv(t *testing.T, topo Topology) []string {
 			env = append(env, name+"="+value)
 		}
 	}
+	// The harness value comes last, so it wins over one in the caller's shell.
+	env = append(env, dialProxyComposeEnv+"="+DialProxySocket)
 	return append(os.Environ(), env...)
 }
 
@@ -315,6 +328,14 @@ func (c *Cluster) CTLDir(t testing.TB, node string) string {
 		t.Fatalf("harness: cluster %s has no node %q", c.project, node)
 	}
 	return dir
+}
+
+// Hookless reports whether node runs without a dial proxy: its image or binary
+// is an older release the product hook cannot reach.
+func (c *Cluster) Hookless(node string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hookless[node]
 }
 
 // Addr returns the IPv4 address of node on network.
@@ -716,11 +737,28 @@ func hostImageOverride(images map[string]string) ([]byte, error) {
 		svc := service{Image: image}
 		// A release image runs the working tree's e2e-node, which needs to know
 		// the release so a session starts the mcp subcommand with the
-		// arguments that release accepts.
+		// arguments that release accepts. Its product binary is an older
+		// release that ignores the dial proxy, so the node starts none.
 		if release := releaseOfImage(image); release != "" {
-			svc.Environment = map[string]string{node.ReleaseEnv: release}
+			svc.Environment = map[string]string{
+				node.ReleaseEnv:     release,
+				dialProxyComposeEnv: "",
+			}
 		}
 		doc.Services[host] = svc
 	}
 	return yaml.Marshal(doc)
+}
+
+// hooklessNodes reports which nodes run without the dial proxy: those whose
+// image is an older release. A node on any other image, including the
+// account-image build, keeps the proxy.
+func hooklessNodes(images map[string]string) map[string]bool {
+	hookless := make(map[string]bool)
+	for host, image := range images {
+		if releaseOfImage(image) != "" {
+			hookless[host] = true
+		}
+	}
+	return hookless
 }

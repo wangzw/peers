@@ -7,6 +7,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTA}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [wan, wan2]
 
   router:
@@ -15,6 +17,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_ROUTER}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     sysctls:
       net.ipv4.ip_forward: 1
       net.ipv6.conf.all.forwarding: 1
@@ -26,6 +30,8 @@ services:
     init: true
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTB}:/ctl"]
+    environment:
+      E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
     networks: [lanb]
 
 # Routed gateway mode lets the router forward between networks on Docker 29.
