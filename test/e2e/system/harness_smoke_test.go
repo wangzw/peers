@@ -75,13 +75,13 @@ func TestHarnessNoEgress(t *testing.T) {
 		return
 	}
 
-	routes := runCommandAs(t, "root", "ip", "-4", "route", "show")
+	routes := runCommandAs(t, "peer", "ip", "-4", "route", "show")
 	if routes.ExitCode != 0 {
 		t.Fatalf("ip -4 route show: exit %d\nstderr: %s", routes.ExitCode, strings.TrimSpace(routes.Stderr))
 	}
 
 	hasDefault, _ := parseDefaultRoute(routes.Stdout)
-	lookup := runCommandAs(t, "root", "ip", "route", "get", externalProbeIP)
+	lookup := runCommandAs(t, "peer", "ip", "route", "get", externalProbeIP)
 	unreachable := lookup.ExitCode != 0 &&
 		strings.Contains(strings.ToLower(lookup.Stdout+lookup.Stderr), "unreachable")
 	if hasDefault && !unreachable {
@@ -95,26 +95,20 @@ func TestHarnessNoEgress(t *testing.T) {
 	}
 	assertDialFails(t, externalProbeAddress)
 
-	// Probing the IPAM gateway is discriminating: the container has a connected
-	// route to it, so a successful connection or a refusal both mean the packet
-	// reached the host.
+	// Probing the IPAM gateway is discriminating only when the host owns an
+	// address in the subnet: a successful connection or a refusal both mean the
+	// packet reached it. Isolated gateway mode gives the host no address there
+	// and hands the subnet's first address to a container; when that address is
+	// this container's own, it cannot be the host, and the probe reports that
+	// instead of dialing itself.
 	gateway := internalGateway(t)
-	reached := false
-	for _, port := range gatewayProbePorts {
-		addr := net.JoinHostPort(gateway, port)
-		if outcome, ok := dialGateway(addr); ok {
-			reached = true
-			t.Logf("the container reached the internal network's host-side gateway at %s: %s", addr, outcome)
-		}
+	gatewayAddr, err := netip.ParseAddr(gateway)
+	if err != nil {
+		t.Fatalf("parsing the internal network's gateway %q: %v", gateway, err)
 	}
-	if reached {
-		// Block the gateway inside this container only; the host's own iptables
-		// and routes are never touched.
-		cmd := syscontainer.Command("root", nil, "iptables", "-A", "OUTPUT", "-d", gateway, "-j", "DROP")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("blocking the internal network gateway %s in the container: %v\n%s",
-				gateway, err, strings.TrimSpace(string(out)))
-		}
+	if own := containerIPv4Addrs(t); own[gatewayAddr] {
+		t.Logf("the internal network's first address %s belongs to this container, so the host has no address in the subnet", gateway)
+		return
 	}
 	for _, port := range gatewayProbePorts {
 		addr := net.JoinHostPort(gateway, port)
@@ -123,6 +117,29 @@ func TestHarnessNoEgress(t *testing.T) {
 				addr, outcome)
 		}
 	}
+}
+
+// containerIPv4Addrs returns the IPv4 addresses of the container's own
+// interfaces, read as peer.
+func containerIPv4Addrs(t *testing.T) map[netip.Addr]bool {
+	t.Helper()
+	res := runCommandAs(t, "peer", "ip", "-4", "-o", "addr", "show")
+	if res.ExitCode != 0 {
+		t.Fatalf("ip -4 -o addr show: exit %d\nstderr: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	addrs := map[netip.Addr]bool{}
+	fields := strings.Fields(res.Stdout)
+	for i, field := range fields {
+		if field != "inet" || i+1 >= len(fields) {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(fields[i+1])
+		if err != nil {
+			continue
+		}
+		addrs[prefix.Addr()] = true
+	}
+	return addrs
 }
 
 func internalGateway(t *testing.T) string {
