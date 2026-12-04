@@ -25,12 +25,18 @@ networks:
   net:
     internal: true
     enable_ipv6: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
     ipam:
       config:
         - subnet: ${V6_NET}
   virt:
     internal: true
     enable_ipv6: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
     ipam:
       config:
         - subnet: ${V6_VIRT}

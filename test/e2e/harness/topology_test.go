@@ -1,8 +1,11 @@
 package harness
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -87,6 +90,165 @@ func TestRoutedComposeSubnets(t *testing.T) {
 			t.Fatalf("two routed networks use the same subnet %q", cidr)
 		}
 		seen[cidr] = true
+	}
+}
+
+// isolatedComposeExempt lists the routed compose files whose networks U23
+// rebuilds. U23 empties this list and folds TestRoutedSubnetBlocks and
+// TestRoutedComposeSubnets into TestComposeNetworksIsolated.
+var isolatedComposeExempt = map[string]bool{
+	"nat.yaml":     true,
+	"mitm.yaml":    true,
+	"portfwd.yaml": true,
+}
+
+// TestComposeNetworksIsolated checks that every compose file keeps its
+// containers on internal networks whose host-side gateway Docker does not
+// offer: internal: true, gateway_mode_ipv4 isolated, gateway_mode_ipv6
+// isolated when the network is IPv6-enabled, no routed gateway mode, no service
+// sysctls, no network_mode, and every service on a declared non-empty network.
+// It also rejects an ipam gateway or aux_addresses, since the system egress
+// check treats an unowned first address as the host's when no gateway is
+// named. It reads every compose file under test/e2e/compose and
+// test/e2e/compose/system, so a new file is covered without an edit.
+func TestComposeNetworksIsolated(t *testing.T) {
+	dir, err := composeSourcePath("")
+	if err != nil {
+		t.Fatalf("locating the compose directory: %v", err)
+	}
+	var files []string
+	for _, sub := range []string{"", "system"} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if err != nil {
+			t.Fatalf("reading %s: %v", filepath.Join(dir, sub), err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			switch filepath.Ext(entry.Name()) {
+			case ".yaml", ".yml":
+				files = append(files, filepath.Join(sub, entry.Name()))
+			}
+		}
+	}
+	if len(files) == 0 {
+		t.Fatal("no compose files found")
+	}
+	for _, file := range files {
+		file := file
+		if isolatedComposeExempt[file] {
+			continue
+		}
+		t.Run(filepath.ToSlash(file), func(t *testing.T) {
+			path, err := composeSourcePath(file)
+			if err != nil {
+				t.Fatalf("locating %s: %v", file, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("reading %s: %v", file, err)
+			}
+			var doc struct {
+				Services map[string]struct {
+					Sysctls     map[string]any `yaml:"sysctls"`
+					NetworkMode string         `yaml:"network_mode"`
+					Networks    yaml.Node      `yaml:"networks"`
+				} `yaml:"services"`
+				Networks map[string]struct {
+					Internal   bool              `yaml:"internal"`
+					EnableIPv6 bool              `yaml:"enable_ipv6"`
+					DriverOpts map[string]string `yaml:"driver_opts"`
+					IPAM       struct {
+						Config []struct {
+							Gateway      string            `yaml:"gateway"`
+							AuxAddresses map[string]string `yaml:"aux_addresses"`
+						} `yaml:"config"`
+					} `yaml:"ipam"`
+				} `yaml:"networks"`
+			}
+			if err := yaml.Unmarshal(data, &doc); err != nil {
+				t.Fatalf("parsing %s: %v", file, err)
+			}
+			if len(doc.Networks) == 0 {
+				t.Fatalf("%s defines no networks", file)
+			}
+			for name, network := range doc.Networks {
+				if !network.Internal {
+					t.Errorf("%s: network %s is not internal", file, name)
+				}
+				if got := network.DriverOpts["com.docker.network.bridge.gateway_mode_ipv4"]; got != "isolated" {
+					t.Errorf("%s: network %s has gateway_mode_ipv4 = %q; want isolated", file, name, got)
+				}
+				if network.EnableIPv6 {
+					if got := network.DriverOpts["com.docker.network.bridge.gateway_mode_ipv6"]; got != "isolated" {
+						t.Errorf("%s: network %s has gateway_mode_ipv6 = %q; want isolated", file, name, got)
+					}
+				}
+				for option, value := range network.DriverOpts {
+					if value == "routed" {
+						t.Errorf("%s: network %s uses routed gateway mode in %s", file, name, option)
+					}
+				}
+				for _, config := range network.IPAM.Config {
+					if config.Gateway != "" {
+						t.Errorf("%s: network %s names ipam gateway %q", file, name, config.Gateway)
+					}
+					if len(config.AuxAddresses) != 0 {
+						t.Errorf("%s: network %s names ipam aux_addresses %v", file, name, config.AuxAddresses)
+					}
+				}
+			}
+			for name, service := range doc.Services {
+				if len(service.Sysctls) != 0 {
+					t.Errorf("%s: service %s sets sysctls", file, name)
+				}
+				if service.NetworkMode != "" {
+					t.Errorf("%s: service %s uses network_mode %q", file, name, service.NetworkMode)
+				}
+				networks, err := composeServiceNetworks(service.Networks)
+				if err != nil {
+					t.Errorf("%s: service %s: %v", file, name, err)
+					continue
+				}
+				if len(networks) == 0 {
+					t.Errorf("%s: service %s lists no networks, so it would join the default network", file, name)
+				}
+				for _, network := range networks {
+					if _, ok := doc.Networks[network]; !ok {
+						t.Errorf("%s: service %s references network %s, which the file does not declare", file, name, network)
+					}
+				}
+			}
+		})
+	}
+}
+
+// composeServiceNetworks returns the network names a service lists, in either
+// the short list or the long mapping form compose accepts.
+func composeServiceNetworks(node yaml.Node) ([]string, error) {
+	switch node.Kind {
+	case 0:
+		return nil, nil
+	case yaml.SequenceNode:
+		var names []string
+		if err := node.Decode(&names); err != nil {
+			return nil, err
+		}
+		return names, nil
+	case yaml.MappingNode:
+		var networks map[string]any
+		if err := node.Decode(&networks); err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(networks))
+		for name := range networks {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return names, nil
+	default:
+		return nil, fmt.Errorf("networks has YAML kind %d", node.Kind)
 	}
 }
 
