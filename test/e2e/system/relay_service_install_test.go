@@ -361,6 +361,7 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 				account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 		}
 		relayInstallAssertInstalledNotStarted(t, account, files, installed.Stdout)
+		relayInstallAssertGeneratedFileOwnerAndMode(t, account, files)
 
 		certFile, keyFile, fingerprint := writeRelayCertificate(t, account, relayInstallUserCertDir(t))
 		setRelayConfig(t, account, map[string]string{
@@ -400,6 +401,7 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 				installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 		}
 		relayInstallAssertInstalledNotStarted(t, "root", files, installed.Stdout)
+		relayInstallAssertGeneratedFileOwnerAndMode(t, "root", files)
 
 		certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
 		setRelayConfig(t, "root", map[string]string{
@@ -594,6 +596,26 @@ func relayInstallAssertInstalledNotStarted(t *testing.T, account string, files r
 		"Set relay.tls_cert_file and relay.tls_key_file there, then run " + sudo + "peers service start --relay.\n"
 	if !strings.HasSuffix(stdout, want) {
 		t.Errorf("the install output does not end with %q:\n%s", want, stdout)
+	}
+}
+
+// relayInstallAssertGeneratedFileOwnerAndMode checks the two files the install
+// generates: they belong to the level's account and are mode 0600.
+func relayInstallAssertGeneratedFileOwnerAndMode(t *testing.T, account string, files relayFiles) {
+	t.Helper()
+
+	wantUID := uint32(0)
+	if account != "root" {
+		wantUID = syscontainer.AccountUID(t, account)
+	}
+	for _, path := range []string{files.Config, files.Users} {
+		uid, _, mode := fileOwnerAndMode(t, path)
+		if uid != wantUID {
+			t.Errorf("%s owner = %d, want %d", path, uid, wantUID)
+		}
+		if mode != 0o600 {
+			t.Errorf("%s mode = %#o, want 0600", path, mode)
+		}
 	}
 }
 
