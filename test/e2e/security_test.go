@@ -135,8 +135,8 @@ func TestLinkEncrypted(t *testing.T) {
 
 	t.Run("REQ-broker-pairing-013 encrypted", func(t *testing.T) {
 		key := secCreateKey(t, opA)
-		aWan := net.JoinHostPort(c.Addr("hostA", "wan"), secBrokerPort)
-		secConnect(t, opB, secShownAddress(t, key.Addresses, aWan), key.Key).MustOK(t)
+		publicAddr := c.PublicAddr("hostA", secBrokerPort)
+		secConnect(t, opB, secShownAddress(t, key.Addresses, publicAddr), key.Key).MustOK(t)
 		secWaitConnected(t, bNode, "hostA.peer", secRelinkBound)
 		secWaitConnected(t, aNode, "hostB.peer", secRelinkBound)
 
@@ -265,8 +265,8 @@ func TestPrivateTopicNamesStayHome(t *testing.T) {
 	defer opB.End(t)
 
 	key := secCreateKey(t, opA)
-	aWan := net.JoinHostPort(c.Addr("hostA", "wan"), secBrokerPort)
-	secConnect(t, opB, secShownAddress(t, key.Addresses, aWan), key.Key).MustOK(t)
+	publicAddr := c.PublicAddr("hostA", secBrokerPort)
+	secConnect(t, opB, secShownAddress(t, key.Addresses, publicAddr), key.Key).MustOK(t)
 	secWaitConnected(t, bNode, "hostA.peer", secRelinkBound)
 	secWaitConnected(t, aNode, "hostB.peer", secRelinkBound)
 

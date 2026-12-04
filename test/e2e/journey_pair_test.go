@@ -34,13 +34,13 @@ func TestJourneyPairBrokers(t *testing.T) {
 	pairStartBroker(t, hostA, "")
 	pairStartBroker(t, hostB, "")
 
-	aWan := net.JoinHostPort(c.Addr("hostA", "wan"), pairBrokerPort)
+	publicAddr := c.PublicAddr("hostA", pairBrokerPort)
 	bLanb := net.JoinHostPort(c.Addr("hostB", "lanb"), pairBrokerPort)
 	if c.TCPReachable(t, "hostA", bLanb, time.Second) {
 		t.Fatalf("hostA reached hostB at %s; the two hosts must not be mutually reachable", bLanb)
 	}
-	if !c.TCPReachable(t, "hostB", aWan, harness.EventTimeout) {
-		t.Fatalf("hostB cannot reach hostA at %s; the displayed address would not work either", aWan)
+	if !c.TCPReachable(t, "hostB", publicAddr, harness.EventTimeout) {
+		t.Fatalf("hostB cannot reach hostA at %s; the displayed address would not work either", publicAddr)
 	}
 	// The displayed hostname does not resolve on the dialing side, so an
 	// implementation that dials it instead of the parenthesized address fails
@@ -76,11 +76,15 @@ func TestJourneyPairBrokers(t *testing.T) {
 	if remaining := time.Until(expires); remaining < 9*time.Minute || remaining > 10*time.Minute {
 		t.Fatalf("the key expires in %s, want between 9 and 10 minutes", remaining)
 	}
-	wantShown := []string{"hostA(" + aWan + ")"}
+	wantShown := []string{"hostA(" + publicAddr + ")"}
 	if len(key.Addresses) != 1 || key.Addresses[0] != wantShown[0] {
 		t.Fatalf("shown_addresses = %v, want %v", key.Addresses, wantShown)
 	}
-	if strings.Contains(key.Key, "hostA") || strings.Contains(key.Key, c.Addr("hostA", "wan")) {
+	publicHost, _, err := net.SplitHostPort(publicAddr)
+	if err != nil {
+		t.Fatalf("splitting the public address %q: %v", publicAddr, err)
+	}
+	if strings.Contains(key.Key, "hostA") || strings.Contains(key.Key, publicHost) {
 		t.Fatalf("the key %q embeds the shown hostname or address", key.Key)
 	}
 
@@ -125,8 +129,8 @@ func TestJourneyPairBrokers(t *testing.T) {
 		if peerOfBob.LocalRole != "dialer" {
 			return false, "bob's role is " + peerOfBob.LocalRole
 		}
-		if len(peerOfBob.Addresses) != 1 || peerOfBob.Addresses[0].Kind != "direct" || peerOfBob.Addresses[0].Addr != aWan {
-			return false, fmt.Sprintf("bob sees advertised addresses %v, want [direct %s]", peerOfBob.Addresses, aWan)
+		if len(peerOfBob.Addresses) != 1 || peerOfBob.Addresses[0].Kind != "direct" || peerOfBob.Addresses[0].Addr != publicAddr {
+			return false, fmt.Sprintf("bob sees advertised addresses %v, want [direct %s]", peerOfBob.Addresses, publicAddr)
 		}
 		bobView = peerOfBob
 
@@ -266,7 +270,7 @@ func TestJourneyPairBrokers(t *testing.T) {
 			t.Fatalf("the unreachable-address error %q does not start with Not connected", r.Text)
 		}
 
-		forwarded := net.JoinHostPort(c.Addr("router", "wan"), pairBrokerPort)
+		forwarded := c.PublicAddr("hostA", pairBrokerPort)
 		pairConnect(t, opB, forwarded, key.Key)
 		pairWaitOraclePeer(t, hostB, "hostA.peer", localpb.PeerRole_PEER_ROLE_DIALER, harness.EventTimeout)
 	})

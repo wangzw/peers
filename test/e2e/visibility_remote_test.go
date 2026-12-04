@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"sort"
 	"strings"
 	"syscall"
@@ -624,7 +623,7 @@ func vrConnect(t *testing.T, op *harness.Session, address, key string) harness.R
 
 func vrShownAddress(t *testing.T, c *harness.Cluster, node string, shown []string) string {
 	t.Helper()
-	want := net.JoinHostPort(c.Addr(node, "wan"), "17443")
+	want := c.PublicAddr(node, "17443")
 	for _, address := range shown {
 		if address == want {
 			return address

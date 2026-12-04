@@ -68,7 +68,7 @@ func TestLinks(t *testing.T) {
 		}
 	}()
 
-	addrA := lkAddr(c, "hostA", "wan")
+	addrA := c.PublicAddr("hostA", "17443")
 	key := lkCreateKey(t, opA)
 	lkConnect(t, opB, addrA, key.Key).MustOK(t)
 	lkWaitConnected(t, bNode, "hostA.peer", lkRelinkBound)
@@ -106,7 +106,7 @@ func TestLinks(t *testing.T) {
 			t.Fatalf("A dialed %d times while it was only the acceptor", got)
 		}
 
-		undo := c.Block(t, "hostB", c.Addr("hostA", "wan"))
+		undo := c.Block(t, "hostB", addrA)
 		t.Cleanup(undo)
 		lkCutAndWaitDown(t, c, aNode, bNode)
 		c.Restore(t)
@@ -175,7 +175,7 @@ func TestLinks(t *testing.T) {
 		if peer.GetRole() != localpb.PeerRole_PEER_ROLE_DIALER {
 			t.Fatalf("B's role is %s, want DIALER", peer.GetRole())
 		}
-		want := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+		want := addrA
 		addrs := peer.GetAdvertisedAddresses()
 		if len(addrs) != 1 || addrs[0].GetKind() != "direct" || addrs[0].GetAddr() != want {
 			t.Fatalf("B sees A's addresses as %v, want [direct %s]", lkAddressStrings(addrs), want)
@@ -297,31 +297,34 @@ func TestLinks(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-pairing-034 acceptor addresses change", func(t *testing.T) {
-		extra := c.Addr("hostA", "wan2")
+		second := c.PublicAddr2("hostA", "17443")
+		extra, _, err := net.SplitHostPort(second)
+		if err != nil {
+			t.Fatalf("splitting %q: %v", second, err)
+		}
 		aNode.WriteConfig(t, lkConfig("broker:\n  advertise_extra: ["+extra+"]\n"))
 
-		wan := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
-		wan2 := net.JoinHostPort(extra, "17443")
+		first := c.PublicAddr("hostA", "17443")
 		harness.Eventually(t, lkWaitBound, "B sees both of A's addresses", func() (bool, string) {
 			peer, ok := lkFindPeer(lkPeers(t, bNode), "hostA.peer")
 			if !ok {
 				return false, "A is not listed"
 			}
 			addrs := peer.GetAdvertisedAddresses()
-			if len(addrs) != 2 || addrs[0].GetAddr() != wan || addrs[1].GetAddr() != wan2 {
-				return false, fmt.Sprintf("addresses are %v, want [%s %s]", lkAddressStrings(addrs), wan, wan2)
+			if len(addrs) != 2 || addrs[0].GetAddr() != first || addrs[1].GetAddr() != second {
+				return false, fmt.Sprintf("addresses are %v, want [%s %s]", lkAddressStrings(addrs), first, second)
 			}
 			return true, ""
 		})
 
-		wan2Dials := c.DialCounter(t, "hostB", wan2)
-		before := wan2Dials()
-		undo := c.Block(t, "hostB", c.Addr("hostA", "wan"))
+		secondDials := c.DialCounter(t, "hostB", second)
+		before := secondDials()
+		undo := c.Block(t, "hostB", first)
 		t.Cleanup(undo)
 		lkCutAndWaitDown(t, c, aNode, bNode)
 		c.Restore(t)
 		lkWaitConnected(t, bNode, "hostA.peer", lkRelinkBound+lkRelinkSlack)
-		if got := wan2Dials(); got <= before {
+		if got := secondDials(); got <= before {
 			t.Fatalf("B never dialed A's second address: %d dials, want more than %d", got, before)
 		}
 		undo()
