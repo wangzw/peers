@@ -191,7 +191,8 @@ func setRelayUnitEnv(t *testing.T, account string, env ...string) {
 }
 
 // relayMainPID returns the main process id the service manager reports for the
-// relay service and whether it is running.
+// relay service and whether it is running. A query that fails for any reason
+// other than the service manager not knowing the unit fails the test.
 func relayMainPID(t *testing.T, account string) (pid int, running bool) {
 	t.Helper()
 
@@ -202,7 +203,11 @@ func relayMainPID(t *testing.T, account string) (pid int, running bool) {
 	}
 	res := runWithEnv(t, account, env, "systemctl", args...)
 	if res.ExitCode != 0 {
-		return 0, false
+		if systemctlNamesMissingUnit(res) {
+			return 0, false
+		}
+		t.Fatalf("systemctl show MainPID of %s at the %s level: exit %d\nstdout: %s\nstderr: %s",
+			relayUnitName, account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(res.Stdout))
 	if err != nil || pid <= 0 {
@@ -211,17 +216,30 @@ func relayMainPID(t *testing.T, account string) (pid int, running bool) {
 	return pid, true
 }
 
+// systemctlNamesMissingUnit reports whether a failed systemctl query failed
+// because the service manager does not know the unit.
+func systemctlNamesMissingUnit(res syscontainer.Result) bool {
+	text := res.Stdout + res.Stderr
+	for _, marker := range []string{"not found", "not-found", "could not be found", "No such file or directory"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // relayStatus holds the fields of design-relay "Status Record File" the tests
 // read.
 type relayStatus struct {
-	PID                    int    `json:"pid"`
-	Version                string `json:"version"`
-	AvailableVersion       string `json:"available_version"`
-	Level                  string `json:"level"`
-	Listen                 string `json:"listen"`
-	CertificateFingerprint string `json:"certificate_fingerprint"`
-	Keys                   int    `json:"keys"`
-	Registrations          int    `json:"registrations"`
+	PID                    int       `json:"pid"`
+	Version                string    `json:"version"`
+	AvailableVersion       string    `json:"available_version"`
+	Level                  string    `json:"level"`
+	Listen                 string    `json:"listen"`
+	UpdatedAt              time.Time `json:"updated_at"`
+	CertificateFingerprint string    `json:"certificate_fingerprint"`
+	Keys                   int       `json:"keys"`
+	Registrations          int       `json:"registrations"`
 }
 
 // readRelayStatus reads the level's relay status record; false means the file

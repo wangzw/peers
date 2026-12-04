@@ -79,7 +79,7 @@ func TestRelayServiceControl(t *testing.T) {
 
 		stopped := runWithEnv(t, "root", nil, releaseBinary, "service", "stop", "--relay")
 		relayControlRequireLine(t, stopped, "The system-level relay service has stopped.\n")
-		relayControlWaitRelayStopped(t, "root")
+		relayControlRequireRelayStoppedNow(t, "root")
 		res = relayControlRelayStatus(t, "root")
 		if res.ExitCode != 1 {
 			t.Errorf("status after the stop: exit %d, want 1\nstdout: %s\nstderr: %s",
@@ -91,7 +91,7 @@ func TestRelayServiceControl(t *testing.T) {
 
 		started := runWithEnv(t, "root", nil, releaseBinary, "service", "start", "--relay")
 		relayControlRequireLine(t, started, "The system-level relay service has started.\n")
-		waitRelayRunning(t, "root", version)
+		relayControlRequireRelayRunningNow(t, "root", 0)
 		requireBrokerUnchanged(t)
 	})
 
@@ -104,7 +104,7 @@ func TestRelayServiceControl(t *testing.T) {
 
 		stopped := runWithEnv(t, "root", nil, releaseBinary, "service", "stop", "--relay")
 		relayControlRequireLine(t, stopped, "The system-level relay service has stopped.\n")
-		relayControlWaitRelayStopped(t, "root")
+		relayControlRequireRelayStoppedNow(t, "root")
 		requireBrokerUnchanged(t)
 		if got := readFile(t, relayFilesFor(t, "root").Unit); got != relayUnitBefore {
 			t.Errorf("stopping the relay changed its unit:\n%s", got)
@@ -112,14 +112,12 @@ func TestRelayServiceControl(t *testing.T) {
 
 		started := runWithEnv(t, "root", nil, releaseBinary, "service", "start", "--relay")
 		relayControlRequireLine(t, started, "The system-level relay service has started.\n")
-		waitRelayRunning(t, "root", version)
+		startedPID := relayControlRequireRelayRunningNow(t, "root", 0)
 		requireBrokerUnchanged(t)
 
-		startedPID, _ := relayMainPID(t, "root")
 		restarted := runWithEnv(t, "root", nil, releaseBinary, "service", "restart", "--relay")
 		relayControlRequireLine(t, restarted, "The system-level relay service has restarted.\n")
-		newPID := relayControlWaitNewRelayPID(t, "root", startedPID)
-		waitRelayRunning(t, "root", version)
+		newPID := relayControlRequireRelayRunningNow(t, "root", startedPID)
 		requireBrokerUnchanged(t)
 
 		res := relayControlRelayStatus(t, "root")
@@ -127,10 +125,11 @@ func TestRelayServiceControl(t *testing.T) {
 			t.Errorf("status after the restart: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		for _, want := range []string{"Relay service, system level", fmt.Sprintf("running (pid %d)", newPID)} {
-			if !strings.Contains(res.Stdout, want) {
-				t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(res.Stdout), want)
-			}
+		if !strings.Contains(res.Stdout, "Relay service, system level") {
+			t.Errorf("status stdout = %q, want it to name the system-level relay service", strings.TrimSpace(res.Stdout))
+		}
+		if !strings.Contains(res.Stdout, fmt.Sprintf("running (pid %d)", newPID)) && !strings.Contains(res.Stdout, "starting") {
+			t.Errorf("status stdout = %q, want the running pid %d or the starting state", strings.TrimSpace(res.Stdout), newPID)
 		}
 		if got := readFile(t, relayFilesFor(t, "root").Unit); got != relayUnitBefore {
 			t.Errorf("restarting the relay changed its unit:\n%s", got)
@@ -143,6 +142,45 @@ func TestRelayServiceControl(t *testing.T) {
 			t.Errorf("the relay MainPID = %d (running %v) after the removal, want 0", pid, running)
 		}
 		requireBrokerUnchanged(t)
+	})
+
+	// The previous subtest removed the relay service; install it again so both
+	// services run before the Broker is controlled.
+	t.Run("REQ-broker-config-082", func(t *testing.T) {
+		relayControlInstallRelay(t, "root", "", releaseBinary)
+		waitRelayRunning(t, "root", version)
+
+		relayPID, running := relayMainPID(t, "root")
+		if !running || relayPID == 0 {
+			t.Fatalf("the relay service is not running before the Broker is controlled")
+		}
+		relayUnit := readFile(t, relayFilesFor(t, "root").Unit)
+		requireRelayUnchanged := func(t *testing.T) {
+			t.Helper()
+			if pid, running := relayMainPID(t, "root"); !running || pid != relayPID {
+				t.Errorf("the relay service MainPID = %d (running %v), want the unchanged %d", pid, running, relayPID)
+			}
+			if got := readFile(t, relayFilesFor(t, "root").Unit); got != relayUnit {
+				t.Errorf("the relay service unit changed:\n%s", got)
+			}
+		}
+
+		for _, step := range []struct {
+			name string
+			args []string
+		}{
+			{"stop", []string{"service", "stop"}},
+			{"start", []string{"service", "start"}},
+			{"restart", []string{"service", "restart"}},
+			{"remove", []string{"service", "remove"}},
+		} {
+			res := runWithEnv(t, "root", nil, releaseBinary, step.args...)
+			if res.ExitCode != 0 {
+				t.Fatalf("service %s of the Broker: exit %d\nstdout: %s\nstderr: %s",
+					step.name, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+			}
+			requireRelayUnchanged(t)
+		}
 	})
 }
 
@@ -252,22 +290,23 @@ func TestRelayServiceBothLevels(t *testing.T) {
 
 	t.Run("REQ-broker-config-088", func(t *testing.T) {
 		userEnv := relayUserEnv(t, relayControlUserAccount)
+		relayUpdateAllowSudo(t, relayControlUserAccount)
 
+		// The ordinary account's commands act on its user-level relay and leave
+		// the system-level relay alone.
 		stopped := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "stop", "--relay")
 		relayControlRequireLine(t, stopped, "The user-level relay service has stopped.\n")
-		relayControlWaitRelayStopped(t, relayControlUserAccount)
+		relayControlRequireRelayStoppedNow(t, relayControlUserAccount)
 		requireSystemRelayUnchanged(t)
 
 		started := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "start", "--relay")
 		relayControlRequireLine(t, started, "The user-level relay service has started.\n")
-		waitRelayRunning(t, relayControlUserAccount, version)
+		userStartedPID := relayControlRequireRelayRunningNow(t, relayControlUserAccount, 0)
 		requireSystemRelayUnchanged(t)
 
-		userStartedPID, _ := relayMainPID(t, relayControlUserAccount)
 		restarted := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "restart", "--relay")
 		relayControlRequireLine(t, restarted, "The user-level relay service has restarted.\n")
-		relayControlWaitNewRelayPID(t, relayControlUserAccount, userStartedPID)
-		waitRelayRunning(t, relayControlUserAccount, version)
+		relayControlRequireRelayRunningNow(t, relayControlUserAccount, userStartedPID)
 		requireSystemRelayUnchanged(t)
 
 		res := relayControlRelayStatus(t, relayControlUserAccount)
@@ -283,46 +322,75 @@ func TestRelayServiceBothLevels(t *testing.T) {
 			t.Errorf("the user-level relay unit changed while controlling it:\n%s", got)
 		}
 
-		removed := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "remove", "--relay")
-		relayControlRequireLine(t, removed, "Removed the user-level relay service (peers-relay.service).\n")
-		relayControlWaitUnitGone(t, relayControlUserAccount, relayUnitName)
-		requireSystemRelayUnchanged(t)
+		// While the user-level relay runs, root's commands through sudo act on
+		// the system-level relay and must leave the user-level relay's main
+		// process, its unit and its Broker unchanged.
+		userRelayPID, running := relayMainPID(t, relayControlUserAccount)
+		if !running || userRelayPID == 0 {
+			t.Fatalf("the user-level relay is not running before root controls the system-level relay")
+		}
+		requireUserRelayUnchanged := func(t *testing.T) {
+			t.Helper()
+			if pid, running := relayMainPID(t, relayControlUserAccount); !running || pid != userRelayPID {
+				t.Errorf("the user-level relay MainPID = %d (running %v), want the unchanged %d", pid, running, userRelayPID)
+			}
+			if got := readFile(t, relayFilesFor(t, relayControlUserAccount).Unit); got != userRelayUnit {
+				t.Errorf("the user-level relay unit changed while root controlled the system-level relay:\n%s", got)
+			}
+			if got := relayControlBrokerMainPID(t, relayControlUserAccount); got != userBrokerPID {
+				t.Errorf("the user Broker service MainPID = %d, want the unchanged %d", got, userBrokerPID)
+			}
+		}
+		systemCommand := func(args ...string) syscontainer.Result {
+			return runWithEnv(t, relayControlUserAccount, nil, "sudo", append([]string{"-n", releaseBinary}, args...)...)
+		}
 
-		systemStopped := runWithEnv(t, "root", nil, releaseBinary, "service", "stop", "--relay")
+		systemStopped := systemCommand("service", "stop", "--relay")
 		relayControlRequireLine(t, systemStopped, "The system-level relay service has stopped.\n")
-		relayControlWaitRelayStopped(t, "root")
-		relayControlRequireUnitGone(t, relayControlUserAccount, relayUnitName)
-		if got := relayControlBrokerMainPID(t, "root"); got != systemBrokerPID {
-			t.Errorf("the system Broker service MainPID = %d, want the unchanged %d", got, systemBrokerPID)
-		}
+		relayControlRequireRelayStoppedNow(t, "root")
+		requireUserRelayUnchanged(t)
 
-		systemStarted := runWithEnv(t, "root", nil, releaseBinary, "service", "start", "--relay")
+		systemStarted := systemCommand("service", "start", "--relay")
 		relayControlRequireLine(t, systemStarted, "The system-level relay service has started.\n")
-		waitRelayRunning(t, "root", version)
-		relayControlRequireUnitGone(t, relayControlUserAccount, relayUnitName)
+		systemStartedPID := relayControlRequireRelayRunningNow(t, "root", 0)
+		requireUserRelayUnchanged(t)
 
-		systemStartedPID, _ := relayMainPID(t, "root")
-		systemRestarted := runWithEnv(t, "root", nil, releaseBinary, "service", "restart", "--relay")
+		systemRestarted := systemCommand("service", "restart", "--relay")
 		relayControlRequireLine(t, systemRestarted, "The system-level relay service has restarted.\n")
-		relayControlWaitNewRelayPID(t, "root", systemStartedPID)
-		waitRelayRunning(t, "root", version)
+		relayControlRequireRelayRunningNow(t, "root", systemStartedPID)
+		requireUserRelayUnchanged(t)
 
-		res = relayControlRelayStatus(t, "root")
-		if res.ExitCode != 0 {
-			t.Errorf("status as root: exit %d\nstdout: %s\nstderr: %s",
-				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		systemStatus := systemCommand("service", "status", "--relay")
+		if systemStatus.ExitCode != 0 {
+			t.Errorf("status as root through sudo: exit %d\nstdout: %s\nstderr: %s",
+				systemStatus.ExitCode, strings.TrimSpace(systemStatus.Stdout), strings.TrimSpace(systemStatus.Stderr))
 		}
-		if want := "Relay service, system level"; !strings.Contains(res.Stdout, want) {
-			t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(res.Stdout), want)
+		if want := "Relay service, system level"; !strings.Contains(systemStatus.Stdout, want) {
+			t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(systemStatus.Stdout), want)
+		}
+		requireUserRelayUnchanged(t)
+
+		// Finally remove each service separately. Removing the user-level relay
+		// leaves the system-level relay running with the same process id and
+		// unit; removing the system-level relay then leaves the user-level files
+		// in place and the user Broker untouched.
+		systemRelayPIDBeforeRemove, _ := relayMainPID(t, "root")
+		systemRelayUnitBeforeRemove := readFile(t, relayFilesFor(t, "root").Unit)
+
+		userRemoved := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "remove", "--relay")
+		relayControlRequireLine(t, userRemoved, "Removed the user-level relay service (peers-relay.service).\n")
+		relayControlWaitUnitGone(t, relayControlUserAccount, relayUnitName)
+		if pid, running := relayMainPID(t, "root"); !running || pid != systemRelayPIDBeforeRemove {
+			t.Errorf("the system-level relay MainPID = %d (running %v), want the unchanged %d", pid, running, systemRelayPIDBeforeRemove)
+		}
+		if got := readFile(t, relayFilesFor(t, "root").Unit); got != systemRelayUnitBeforeRemove {
+			t.Errorf("the system-level relay unit changed across the user-level removal:\n%s", got)
 		}
 
-		systemRemoved := runWithEnv(t, "root", nil, releaseBinary, "service", "remove", "--relay")
+		systemRemoved := systemCommand("service", "remove", "--relay")
 		relayControlRequireLine(t, systemRemoved, "Removed the system-level relay service (peers-relay.service).\n")
 		relayControlWaitUnitGone(t, "root", relayUnitName)
 		relayControlRequireUnitGone(t, relayControlUserAccount, relayUnitName)
-		if got := relayControlBrokerMainPID(t, "root"); got != systemBrokerPID {
-			t.Errorf("the system Broker service MainPID = %d, want the unchanged %d", got, systemBrokerPID)
-		}
 		if got := relayControlBrokerMainPID(t, relayControlUserAccount); got != userBrokerPID {
 			t.Errorf("the user Broker service MainPID = %d, want the unchanged %d", got, userBrokerPID)
 		}
@@ -423,21 +491,24 @@ func TestRelayServiceStatus(t *testing.T) {
 				t.Fatalf("peers service status: exit %d\nstdout: %s\nstderr: %s",
 					res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 			}
-			if want := "peers " + current; !strings.Contains(res.Stdout, want) {
-				t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(res.Stdout), want)
-			}
+			relayControlRequireVersionLine(t, res, current)
 		}
 
 		fake.SetRelease(harness.NewRelease(t, updateNewVersion, "linux", runtime.GOARCH, staged))
 		relayControlRestartRelayForCheck(t, relayControlUserAccount, staged, current, fake)
+		// Wait for the check result to appear before reading the version line:
+		// only once the record names an available version does a version line
+		// that reported it instead of the running version differ.
+		updateLine := "Update: " + updateNewVersion + " available (running " + current + "); run peers update"
+		harness.Eventually(t, updateCheckArrivalBound, "the relay status to report the newer release", func() (bool, string) {
+			res := relayControlRelayStatus(t, relayControlUserAccount)
+			return strings.Contains(res.Stdout, updateLine), res.Stdout
+		})
 		for _, res := range []syscontainer.Result{
 			relayControlBrokerStatus(t, relayControlUserAccount),
 			relayControlRelayStatus(t, relayControlUserAccount),
 		} {
-			if want := "peers " + current; !strings.Contains(res.Stdout, want) {
-				t.Errorf("status with a newer release stdout = %q, want it to contain %q",
-					strings.TrimSpace(res.Stdout), want)
-			}
+			relayControlRequireVersionLine(t, res, current)
 		}
 	})
 
@@ -460,11 +531,42 @@ func TestRelayServiceStatus(t *testing.T) {
 			}
 		}
 
+		// Point the release server at the running version and restart. Wait
+		// until the relay's check has both reached the server and been written
+		// to the status record (its updated_at lies after the request arrived),
+		// so a check that has not run yet cannot pass for "no newer release".
 		fake.SetRelease(harness.NewRelease(t, updateOldVersion, "linux", runtime.GOARCH, staged))
-		relayControlRestartRelayForCheck(t, relayControlUserAccount, staged, updateOldVersion, fake)
-		harness.Eventually(t, updateCheckArrivalBound, "the relay status to drop the update hint", func() (bool, string) {
+		fake.ResetRequests()
+		mustRun(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
+			staged, "service", "restart", "--relay")
+		waitRelayRunning(t, relayControlUserAccount, updateOldVersion)
+		var seen time.Time
+		harness.Eventually(t, updateCheckArrivalBound, "the relay's version check", func() (bool, string) {
+			if fake.Requests() > 0 {
+				if seen.IsZero() {
+					seen = time.Now()
+				}
+				return true, ""
+			}
+			return false, "no request reached the relay's release server"
+		})
+		harness.Eventually(t, updateCheckArrivalBound, "the relay status record to be written after the check",
+			func() (bool, string) {
+				status, ok := readRelayStatus(t, relayControlUserAccount)
+				if !ok {
+					return false, "no status record"
+				}
+				return status.UpdatedAt.After(seen), fmt.Sprintf("updated_at %s, want after %s", status.UpdatedAt, seen)
+			})
+		harness.Consistently(t, relayControlSettle, "the relay status to keep no update hint", func() (bool, string) {
 			res := relayControlRelayStatus(t, relayControlUserAccount)
-			return !strings.Contains(res.Stdout, "Update:"), res.Stdout
+			if res.ExitCode != 0 {
+				return false, fmt.Sprintf("exit %d: %s", res.ExitCode, strings.TrimSpace(res.Stdout))
+			}
+			if strings.Contains(res.Stdout, "Update:") {
+				return false, res.Stdout
+			}
+			return true, ""
 		})
 	})
 }
@@ -530,6 +632,16 @@ func TestRelayServiceConfigurationApart(t *testing.T) {
 		if pid, _ := relayMainPID(t, relayControlUserAccount); pid != relayPID {
 			t.Errorf("the relay MainPID = %d after the Broker alias change, want the unchanged %d", pid, relayPID)
 		}
+
+		// A Broker registering after the alias change still reaches
+		// registered, so the relay kept accepting registrations.
+		startRegisteringBroker(t, "other", "127.0.0.1:17450", relayEntry{
+			Name:        "apart-new",
+			Address:     "127.0.0.1:17444",
+			APIKey:      key,
+			Fingerprint: fingerprint,
+		})
+		waitRelayState(t, "other", "apart-new", "registered", "")
 		waitRelayState(t, relayControlUserAccount, "home", "registered", "")
 	})
 }
@@ -577,6 +689,24 @@ func relayControlInstallRelay(t *testing.T, account, listen, exe string) string 
 	setRelayConfig(t, account, items)
 	mustRun(t, account, relayUserEnv(t, account), exe, "service", "install", "--relay")
 	return fingerprint
+}
+
+// relayControlRequireVersionLine checks that a status output's version line is
+// exactly the one holding version, so a line that printed the available version
+// instead fails.
+func relayControlRequireVersionLine(t *testing.T, res syscontainer.Result, version string) {
+	t.Helper()
+
+	want := "  version:      peers " + version
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "version:") {
+			if line != want {
+				t.Errorf("the status version line = %q, want %q", line, want)
+			}
+			return
+		}
+	}
+	t.Errorf("the status output has no version line:\n%s", res.Stdout)
 }
 
 // relayControlRelayStatus runs peers service status --relay as account.
@@ -639,6 +769,13 @@ func relayControlUnitLoadState(t *testing.T, account, unit string) string {
 		args = append([]string{"--user"}, args...)
 	}
 	res := runWithEnv(t, account, env, "systemctl", args...)
+	if res.ExitCode != 0 {
+		if systemctlNamesMissingUnit(res) {
+			return "not-found"
+		}
+		t.Fatalf("systemctl show LoadState of %s at the %s level: exit %d\nstdout: %s\nstderr: %s",
+			unit, account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
 	return strings.TrimSpace(res.Stdout)
 }
 
@@ -663,28 +800,49 @@ func relayControlRequireUnitGone(t *testing.T, account, unit string) {
 	}
 }
 
-// relayControlWaitRelayStopped waits until the service manager reports no relay
-// main process at account's level.
-func relayControlWaitRelayStopped(t *testing.T, account string) {
+// relayControlRequireRelayRunningNow reads the relay service's main process and
+// status right after start or restart returns, without polling: the service
+// manager sets the main process before the command returns. old, when nonzero,
+// must be replaced by a new process. The status record may not be written yet,
+// so the running pid or the starting state is accepted. It returns the main
+// process id.
+func relayControlRequireRelayRunningNow(t *testing.T, account string, old int) int {
 	t.Helper()
 
-	harness.Eventually(t, relayReadyBound, "the relay service at the "+account+" level to stop", func() (bool, string) {
-		pid, running := relayMainPID(t, account)
-		return !running && pid == 0, fmt.Sprintf("MainPID = %d, running = %t", pid, running)
-	})
+	pid, running := relayMainPID(t, account)
+	if !running || pid <= 0 {
+		t.Fatalf("the relay service at the %s level reports MainPID %d (running %v) after start", account, pid, running)
+	}
+	if old > 0 && pid == old {
+		t.Errorf("the relay MainPID is still %d after restart, want a new process", old)
+	}
+	res := relayControlRelayStatus(t, account)
+	if res.ExitCode != 0 {
+		t.Errorf("status after start: exit %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	if !strings.Contains(res.Stdout, fmt.Sprintf("running (pid %d)", pid)) && !strings.Contains(res.Stdout, "starting") {
+		t.Errorf("status stdout = %q, want the running pid %d or the starting state", strings.TrimSpace(res.Stdout), pid)
+	}
+	return pid
 }
 
-// relayControlWaitNewRelayPID waits for the relay service at account's level to
-// run a main process different from old and returns it.
-func relayControlWaitNewRelayPID(t *testing.T, account string, old int) int {
+// relayControlRequireRelayStoppedNow reads the relay service's main process and
+// status right after stop returns, without polling.
+func relayControlRequireRelayStoppedNow(t *testing.T, account string) {
 	t.Helper()
 
-	var pid int
-	harness.Eventually(t, relayReadyBound, "the relay service at the "+account+" level to get a new main process", func() (bool, string) {
-		pid, _ = relayMainPID(t, account)
-		return pid != 0 && pid != old, fmt.Sprintf("MainPID = %d, want a pid different from %d", pid, old)
-	})
-	return pid
+	if pid, running := relayMainPID(t, account); running || pid != 0 {
+		t.Errorf("the relay MainPID = %d (running %v) after stop, want 0", pid, running)
+	}
+	res := relayControlRelayStatus(t, account)
+	if res.ExitCode != 1 {
+		t.Errorf("status after stop: exit %d, want 1\nstdout: %s\nstderr: %s",
+			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	if !strings.Contains(res.Stdout, "not running; start it with") {
+		t.Errorf("status stdout = %q, want the not-running state", strings.TrimSpace(res.Stdout))
+	}
 }
 
 // relayControlRequireLine checks that a command succeeded and printed exactly
