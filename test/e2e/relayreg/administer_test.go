@@ -3,12 +3,21 @@
 package relayreg
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
+
+// relayStatusRewriteBound is how long a test waits for the relay's status
+// record to show a users-file change. design-relay "Status Record File" says
+// the relay rewrites a changed record at most once a second and at least every
+// 10 seconds, so the removed user and key are counted within 10 seconds;
+// EventTimeout is margin.
+const relayStatusRewriteBound = 10*time.Second + harness.EventTimeout
 
 // TestREQRelay038_AdministeringRunningRelay checks each peers relay command
 // against a running relay: listing, disabling, enabling, revoking and removing,
@@ -64,10 +73,13 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 		t.Errorf("the user listing still shows the removed user:\n%s", out)
 	}
 	probeRefused(t, rc, rn, newKey)
-	status, ok := rn.Status(t)
-	if !ok || status.Users != 0 || status.Keys != 0 {
-		t.Errorf("the status record counts %d users and %d keys, want none", status.Users, status.Keys)
-	}
+	harness.Eventually(t, relayStatusRewriteBound, "the status record to count no users or keys", func() (bool, string) {
+		status, ok := rn.Status(t)
+		if !ok {
+			return false, "no status record"
+		}
+		return status.Users == 0 && status.Keys == 0, fmt.Sprintf("users = %d, keys = %d", status.Users, status.Keys)
+	})
 }
 
 // TestREQRelay039_UsersFileEditDisablesWithoutRestart checks that disabling a
