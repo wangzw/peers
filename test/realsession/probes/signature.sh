@@ -281,7 +281,7 @@ rs_decoded_content() {
 # cross-session message is unaffected. Observation only, because the exact
 # field is what the real session alone can show.
 rs_req098() {
-	local content hosta_fp peer_fp from_name sid transcript
+	local content hosta_fp peer_fp from_name sid transcript hostb_fp hostb_b64
 	content="$(rs_decoded_content "$OUT/req022-record.jsonl")"
 	# StatusResponse.fingerprint is this Broker's own identity fingerprint; the
 	# text status does not print it.
@@ -304,10 +304,15 @@ rs_req098() {
 
 	content="$(rs_decoded_content "$OUT/req098-local-record.jsonl")"
 	from_name="$(printf '%s' "$content" | grep -oE 'from-name="[^"]*"' | head -1 | sed 's/from-name="//; s/"$//')"
-	if [[ "$from_name" =~ ^local-sender@hostB#[0-9a-f]{12}$ ]]; then
+	hostb_fp=""
+	hostb_b64="$(jq -r '.fingerprint // ""' "$OUT/status-end.json" 2>/dev/null)"
+	if [[ -n "$hostb_b64" ]]; then
+		hostb_fp="$(printf '%s' "$hostb_b64" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+	fi
+	if [[ "$from_name" =~ ^local-sender@hostB#([0-9a-f]{12})$ && -n "$hostb_fp" && "${BASH_REMATCH[1]}" == "${hostb_fp:0:12}" ]]; then
 		rs_obs "REQ-098: the same-Broker from-name is the sender field ($from_name)"
 	else
-		rs_obs "REQ-098: the same-Broker from-name is ${from_name:-missing}, want local-sender@hostB#<12 hex>"
+		rs_obs "REQ-098: the same-Broker from-name is ${from_name:-missing}, want local-sender@hostB#${hostb_fp:0:12}"
 	fi
 	if printf '%s' "$content" | grep -qE '(^|[[:space:]])from="'; then
 		rs_obs "REQ-098: the same-Broker message carries a from attribute"
