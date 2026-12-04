@@ -200,6 +200,10 @@ func TestCheckEdge(t *testing.T) {
 			from: project("internal/link"), to: project("internal/relayaddr"),
 		},
 		{
+			name: "link may import netdial",
+			from: project("internal/link"), to: project("internal/netdial"),
+		},
+		{
 			name: "pairing may import relayaddr",
 			from: project("internal/pairing"), to: project("internal/relayaddr"),
 		},
@@ -242,6 +246,16 @@ func TestCheckEdge(t *testing.T) {
 		{
 			name: "relayclient may import relayaddr",
 			from: project("internal/relayclient"), to: project("internal/relayaddr"),
+		},
+		{
+			name: "relayclient may import netdial",
+			from: project("internal/relayclient"), to: project("internal/netdial"),
+		},
+		{
+			name:    "netdial is a leaf and may not import link",
+			from:    project("internal/netdial"),
+			to:      project("internal/link"),
+			wantErr: true,
 		},
 		{
 			name:    "relayclient may not import relay",

@@ -126,11 +126,13 @@ graph TD
     link --> relayclient
     link --> config
     link --> relayaddr
+    link --> netdial
     pairing --> config
     pairing --> relayaddr
     relayclient --> relaypb
     relayclient --> config
     relayclient --> relayaddr
+    relayclient --> netdial
     relay --> relaypb
     relay --> relayaddr
     relay --> update
@@ -146,7 +148,7 @@ graph TD
     config --> accountdb
 ```
 
-Arrows point from user to provider. Packages of this project reference only along the arrows; the standard library, external dependencies and vendored source under `third_party` are not subject to this. `envelope`, `relayaddr`, `runlog`, `accountdb` and `procsig` are leaves that reference only the standard library: `envelope` holds the name, signature and frame-size rules every agent and message share, `relayaddr` the relay address and rendezvous id spellings a Broker and a relay must compute identically, `runlog` the run log handler the Broker and the relay share, `accountdb` the account-database lookup, and `procsig` the checked process signal. `config` references only `relayaddr` and `accountdb`, to canonicalize relay addresses and to obtain an account's home directory. Packages under `internal/testkit` are referenced only by `_test.go` files; a non-test file referencing one is rejected by the dependency check. `link` provides only an authenticated frame channel and does not parse topic or directory frames; `topic` and `directory` each register their own frame kinds with `link`.
+Arrows point from user to provider. Packages of this project reference only along the arrows; the standard library, external dependencies and vendored source under `third_party` are not subject to this. `envelope`, `relayaddr`, `runlog`, `accountdb`, `procsig` and `netdial` are leaves that reference only the standard library: `envelope` holds the name, signature and frame-size rules every agent and message share, `relayaddr` the relay address and rendezvous id spellings a Broker and a relay must compute identically, `runlog` the run log handler the Broker and the relay share, `accountdb` the account-database lookup, `procsig` the checked process signal, and `netdial` the TCP dial every connection to another Broker or relay goes through. `config` references only `relayaddr` and `accountdb`, to canonicalize relay addresses and to obtain an account's home directory. Packages under `internal/testkit` are referenced only by `_test.go` files; a non-test file referencing one is rejected by the dependency check. `link` provides only an authenticated frame channel and does not parse topic or directory frames; `topic` and `directory` each register their own frame kinds with `link`.
 
 `localpb` and `deliverpb` are `broker`'s proto packages, and `relaypb` is `relay`'s, listed as separate nodes in the graph. `deliverpb` carries cross-Broker delivery frames and is referenced only by `broker`. Adapters and terminal commands reference `localpb`, never the `broker` package; they run in other processes. `relayclient` references `relaypb` and nothing else of `relay`, and `link` references `relayclient` only for its error type; `relayclient` references neither `link` nor `pairing`. `relay` references none of the Broker's runtime packages (`broker`, `link`, `pairing`, `directory`, `topic`, `relayclient`, adapters) and reads no Broker file; `update`, which it uses for the version check, brings `service` and `config` into its build without the relay reading a Broker configuration key. `service` references neither `broker` nor `relay`: `cmd/peers` injects the readiness probes and the relay's paths, templates, certificate check and status reader, since `relay` → `update` → `service` would otherwise close a cycle. The `lookupgate` subpackage inside the `broker` package is the account-database lookup gate shared by `broker` and the configuration access check, so that one process runs at most 4 getent lookups at a time; it depends only on the standard library and belongs to the `broker` node.
 

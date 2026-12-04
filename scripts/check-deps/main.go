@@ -41,7 +41,7 @@ var allowed = map[string][]string{
 	"deliverpb":   {"localpb"},
 	"topic":       {"link", "envelope"},
 	"directory":   {"link", "pairing", "config", "relayaddr"},
-	"link":        {"pairing", "config", "relayclient", "relayaddr"},
+	"link":        {"pairing", "config", "relayclient", "relayaddr", "netdial"},
 	"pairing":     {"config", "relayaddr"},
 	"config":      {"accountdb", "relayaddr"},
 	"localclient": {"localpb", "config"},
@@ -52,12 +52,13 @@ var allowed = map[string][]string{
 	"chat":        {"envelope", "adapter", "localclient", "localpb", "config"},
 	"accountdb":   nil,
 	"procsig":     nil,
+	"netdial":     nil,
 	"localpb":     nil,
 	"envelope":    nil,
 	"relayaddr":   nil,
 	"relaypb":     nil,
 	"relay":       {"relaypb", "relayaddr", "update", "runlog", "procsig"},
-	"relayclient": {"relaypb", "config", "relayaddr"},
+	"relayclient": {"relaypb", "config", "relayaddr", "netdial"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.
