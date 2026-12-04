@@ -626,7 +626,7 @@ func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing
 	aConfig := lkConfig("broker:\n  advertise: \"" + advertisedAddr + "\"")
 	lkStartBroker(t, aNode, aConfig)
 	lkStartBroker(t, bNode, lkConfig())
-	writeHosts(t, c, "hostB", c.Addr("hostA", "net"), advertisedHost)
+	c.DialProxy(t, "hostB").SetHosts(map[string]string{advertisedHost: c.Addr("hostA", "net")})
 
 	opA, opB := lkOperator(t, aNode), lkOperator(t, bNode)
 	defer opA.End(t)
@@ -639,7 +639,7 @@ func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing
 
 	aNode.StopBroker(t, syscall.SIGTERM)
 	recorder := certRecorderStart(t, c, "hostC", ":"+journeyBrokerPort)
-	writeHosts(t, c, "hostB", c.Addr("hostC", "net"), advertisedHost)
+	c.DialProxy(t, "hostB").SetHosts(map[string]string{advertisedHost: c.Addr("hostC", "net")})
 
 	stats := certRecorderWaitHandshakes(t, recorder, 2)
 	if stats.ClientCertificates != 0 {
@@ -653,7 +653,7 @@ func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing
 		t.Fatalf("B considers the link to A connected while the address leads elsewhere")
 	}
 
-	writeHosts(t, c, "hostB", c.Addr("hostA", "net"), advertisedHost)
+	c.DialProxy(t, "hostB").SetHosts(map[string]string{advertisedHost: c.Addr("hostA", "net")})
 	lkStartBroker(t, aNode, aConfig)
 	lkWaitPeerConnected(t, bNode, "hostA.peer")
 	lkWaitPeerConnected(t, aNode, "hostB.peer")
@@ -667,16 +667,6 @@ func lkWaitPeerConnected(t *testing.T, node *harness.Node, alias string) {
 		status := lkStatus(t, node, alias)
 		return status == localpb.BrokerStatus_BROKER_STATUS_CONNECTED, "status is " + status.String()
 	})
-}
-
-// writeHosts points host at addr in node's /etc/hosts. The file is truncated
-// and written in place: the container's /etc/hosts is a bind mount, so a
-// rename such as sed -i fails.
-func writeHosts(t *testing.T, c *harness.Cluster, node, addr, host string) {
-	t.Helper()
-	c.Root(t, node, "sh", "-c", fmt.Sprintf(
-		"grep -v ' %s$' /etc/hosts > /etc/hosts.new; echo '%s %s' >> /etc/hosts.new; cat /etc/hosts.new > /etc/hosts",
-		host, addr, host))
 }
 
 // certRecorderStart starts the certificate recorder on node listening on

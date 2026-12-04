@@ -285,7 +285,7 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 		const advertisedHost = "puba.example"
 		advertisedAddr := net.JoinHostPort(advertisedHost, journeyBrokerPort)
-		c.Root(t, "hostC", "sh", "-c", fmt.Sprintf("echo '%s %s' >> /etc/hosts", c.Addr("hostA", "net"), advertisedHost))
+		c.DialProxy(t, "hostC").SetHosts(map[string]string{advertisedHost: c.Addr("hostA", "net")})
 
 		pairStartBroker(t, hostA, journeyConfig(true, false, advertisedHost))
 		pairStartBroker(t, hostB, journeyConfig(false, false))
@@ -334,7 +334,9 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		}
 
 		hostA.StopBroker(t, syscall.SIGTERM)
-		c.Root(t, "hostA", "rm", "-rf", "/home/peer/.peers")
+		if res := hostA.Exec(t, []string{"rm", "-rf", "/home/peer/.peers"}, nil); res.ExitCode != 0 {
+			t.Fatalf("clearing A's state: exit %d: %s", res.ExitCode, res.Stderr)
+		}
 		pairStartBroker(t, hostA, journeyConfig(true, false, advertisedHost))
 
 		operator := pairOperator(t, hostA, journeyWorkspace(t, hostA))
@@ -462,7 +464,7 @@ func TestJourneyConnectPublicBroker(t *testing.T) {
 		hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 		const advertisedHost = "puba.example"
 		advertisedAddr := net.JoinHostPort(advertisedHost, journeyBrokerPort)
-		writeHosts(t, c, "hostC", c.Addr("hostD", "net"), advertisedHost)
+		c.DialProxy(t, "hostC").SetHosts(map[string]string{advertisedHost: c.Addr("hostD", "net")})
 		recorder := certRecorderStart(t, c, "hostD", ":"+journeyBrokerPort)
 
 		pairStartBroker(t, hostA, journeyConfig(true, false, advertisedHost))
