@@ -403,9 +403,9 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 10, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 11, "the callback polls no statically resolvable tool"),
 	// The darwinservice sites below wait on a callback that checks launchd state
-	// rather than polling a tool, so the walk resolves no tool for them and
-	// cannot compare the bound with a tool wait bound. The system package
-	// repeats the same launchd waits under root.
+	// or whether a file exists rather than polling a tool, so the walk resolves
+	// no tool for them and cannot compare the bound with a tool wait bound. The
+	// system package repeats the same launchd and file checks under root.
 	boundGuardSkipAt("darwinservice/install_summary_test.go", "TestREQBrokerConfig050_UserServiceInstallPrintsSummary", "waitForFile", 1, "the callback polls no statically resolvable tool"),              // waitForFile stats userAuditPath with os.Stat
 	boundGuardSkipAt("darwinservice/install_summary_test.go", "TestREQBrokerConfig050_UserServiceInstallPrintsSummary", "waitForFile", 2, "the callback polls no statically resolvable tool"),              // waitForFile stats userRunLogPath with os.Stat
 	boundGuardSkipAt("darwinservice/relay_test.go", "exerciseRelayService", "waitForNewRelayPID", 1, "the callback polls no statically resolvable tool"),                                                   // relayPID reads the pid from launchctl print
