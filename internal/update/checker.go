@@ -46,6 +46,10 @@ type Checker struct {
 	version string
 	url     string
 	timer   Timer
+	// gen is the sequence number of the last schedule call to take the lock.
+	// Only the call that holds the highest number may record c.timer, so an
+	// earlier call cannot overwrite a timer scheduled after it.
+	gen uint64
 }
 
 // NewChecker returns a checker that schedules nothing until Start.
@@ -79,9 +83,17 @@ func (c *Checker) schedule(ctx context.Context, d time.Duration) {
 	if ctx.Err() != nil {
 		return
 	}
-	timer := c.opts.AfterFunc(d, func() { c.tick(ctx) })
 	c.mu.Lock()
-	c.timer = timer
+	c.gen++
+	gen := c.gen
+	c.mu.Unlock()
+
+	timer := c.opts.AfterFunc(d, func() { c.tick(ctx) })
+
+	c.mu.Lock()
+	if gen == c.gen {
+		c.timer = timer
+	}
 	done := ctx.Err() != nil
 	c.mu.Unlock()
 	if done {

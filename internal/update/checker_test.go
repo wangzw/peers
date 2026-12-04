@@ -85,6 +85,68 @@ func (t *fakeTimer) Stop() bool {
 	return true
 }
 
+// syncScheduler is an AfterFunc that runs its callback before returning for a
+// bounded number of calls, modelling one that fires synchronously or a zero
+// delay that fires under load, and leaves the later calls pending.
+type syncScheduler struct {
+	mu        sync.Mutex
+	syncCalls int
+	timers    []*syncTimer
+}
+
+func newSyncScheduler(syncCalls int) *syncScheduler {
+	return &syncScheduler{syncCalls: syncCalls}
+}
+
+func (s *syncScheduler) AfterFunc(_ time.Duration, f func()) Timer {
+	s.mu.Lock()
+	fire := s.syncCalls > 0
+	if fire {
+		s.syncCalls--
+	}
+	t := &syncTimer{stoppedCh: make(chan struct{})}
+	s.timers = append(s.timers, t)
+	s.mu.Unlock()
+
+	if fire {
+		t.markFired()
+		f()
+	}
+	return t
+}
+
+// lastTimer returns the timer the scheduler returned last.
+func (s *syncScheduler) lastTimer() *syncTimer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timers[len(s.timers)-1]
+}
+
+// syncTimer is a Timer that records whether it fired or was stopped.
+type syncTimer struct {
+	mu        sync.Mutex
+	fired     bool
+	stopped   bool
+	stoppedCh chan struct{}
+}
+
+func (t *syncTimer) markFired() {
+	t.mu.Lock()
+	t.fired = true
+	t.mu.Unlock()
+}
+
+func (t *syncTimer) Stop() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.fired {
+		return false
+	}
+	t.stopped = true
+	close(t.stoppedCh)
+	return true
+}
+
 // TestCheckerSchedulesTheFirstCheckAfterTheInitialDelay checks the first
 // period and that the next period uses the default interval.
 func TestCheckerSchedulesTheFirstCheckAfterTheInitialDelay(t *testing.T) {
@@ -385,6 +447,30 @@ func TestCheckerCancelStopsPendingTimer(t *testing.T) {
 	case <-pending.stoppedCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelling the context did not stop the pending timer")
+	}
+}
+
+// TestCheckerCancelStopsTimerScheduledInsideSynchronousCallback checks that a
+// timer scheduled while an earlier callback is still running is stopped when
+// the context is cancelled. The callback runs before AfterFunc returns, so
+// tick schedules the next period before the outer schedule records its timer.
+func TestCheckerCancelStopsTimerScheduledInsideSynchronousCallback(t *testing.T) {
+	sched := newSyncScheduler(3)
+	c := NewChecker(CheckerOptions{
+		Version:   "0.1.1",
+		Enabled:   func() bool { return true },
+		Lookup:    func(context.Context) (Release, error) { return Release{Version: "0.1.2"}, nil },
+		AfterFunc: sched.AfterFunc,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	c.Start(ctx)
+
+	pending := sched.lastTimer()
+	cancel()
+	select {
+	case <-pending.stoppedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelling the context did not stop the timer scheduled inside the callback")
 	}
 }
 
