@@ -1008,7 +1008,7 @@ func TestConfigTools(t *testing.T) {
 		if res.ExitCode != 0 {
 			t.Fatalf("peers config set link.direct_probe_interval exited %d: %s", res.ExitCode, res.Stderr)
 		}
-		if !strings.Contains(res.Stdout, "link.direct_probe_interval: 5m0s -> 1m0s") {
+		if !strings.Contains(res.Stdout, "Changed link.direct_probe_interval on the user-level Broker: 5m0s -> 1m0s") {
 			t.Fatalf("peers config set link.direct_probe_interval printed %q", res.Stdout)
 		}
 		ctMustNotLeakRelayKey(t, "peers config set link.direct_probe_interval", res.Stdout+res.Stderr)
@@ -1021,7 +1021,7 @@ func TestConfigTools(t *testing.T) {
 		if res.ExitCode != 0 {
 			t.Fatalf("peers config set relays.alpha.address exited %d: %s", res.ExitCode, res.Stderr)
 		}
-		if !strings.Contains(res.Stdout, "relays.alpha.address: "+addr+" -> "+newAddr) {
+		if !strings.Contains(res.Stdout, "Changed relays.alpha.address on the user-level Broker: "+addr+" -> "+newAddr) {
 			t.Fatalf("peers config set relays.alpha.address printed %q, want the old and new address", res.Stdout)
 		}
 		if got := ctConfigGetValue(t, host, "relays.alpha.address"); got != newAddr {
@@ -1041,7 +1041,7 @@ func TestConfigTools(t *testing.T) {
 		if res.ExitCode != 0 {
 			t.Fatalf("peers config set relays.alpha.register exited %d: %s", res.ExitCode, res.Stderr)
 		}
-		if !strings.Contains(res.Stdout, "relays.alpha.register: true -> false") {
+		if !strings.Contains(res.Stdout, "Changed relays.alpha.register on the user-level Broker: true -> false") {
 			t.Fatalf("peers config set relays.alpha.register printed %q", res.Stdout)
 		}
 		if got := ctConfigGetValue(t, host, "relays.alpha.register"); got != "false" {
