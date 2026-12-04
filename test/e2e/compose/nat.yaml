@@ -1,5 +1,6 @@
-# The router masquerades lanb traffic and forwards it; routes and firewall rules
-# are installed by the harness after up, not here.
+# hostA and hostB share no network. The router forwards hostB's connections to
+# hostA through user-space forwarders the harness starts after up, and hostA's
+# network view presents the router's lanb address as its own.
 services:
   hostA:
     image: ${E2E_IMAGE}
@@ -9,7 +10,8 @@ services:
     volumes: ["${CTL_HOSTA}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
-    networks: [wan, wan2]
+      PEERS_TEST_NET_DIR: /ctl/net
+    networks: [wan]
 
   router:
     image: ${E2E_IMAGE}
@@ -19,10 +21,8 @@ services:
     volumes: ["${CTL_ROUTER}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
-    sysctls:
-      net.ipv4.ip_forward: 1
-      net.ipv6.conf.all.forwarding: 1
-    networks: [wan, wan2, lanb]
+      PEERS_TEST_NET_DIR: /ctl/net
+    networks: [wan, lanb, lanb2]
 
   hostB:
     image: ${E2E_IMAGE}
@@ -32,29 +32,30 @@ services:
     volumes: ["${CTL_HOSTB}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
-    networks: [lanb]
+      PEERS_TEST_NET_DIR: /ctl/net
+    networks: [lanb, lanb2]
 
-# Routed gateway mode lets the router forward between networks on Docker 29.
-# The networks cannot be internal: Docker 29 drops routed traffic that crosses
-# an internal bridge before the router sees it. Every subnet is pinned inside
-# 198.18.0.0/15 so a bridge route never captures this k8s node's own networks,
-# and the harness overrides them per project.
+# Every subnet is pinned inside 198.18.0.0/15 so a bridge route never captures
+# this k8s node's own networks; the harness overrides them per project.
 networks:
   wan:
+    internal: true
     driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: routed
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: ${NAT_WAN_SUBNET:-198.18.0.0/24}
-  wan2:
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: routed
-    ipam:
-      config:
-        - subnet: ${NAT_WAN2_SUBNET:-198.18.1.0/24}
   lanb:
+    internal: true
     driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: routed
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: ${NAT_LANB_SUBNET:-198.18.2.0/24}
+  lanb2:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: ${NAT_LANB2_SUBNET:-198.18.1.0/24}

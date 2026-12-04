@@ -119,6 +119,8 @@ type Cluster struct {
 	composeFiles []string
 	env          []string
 	image        string
+	// topology is the topology this cluster was started from; PublicAddr reads it.
+	topology Topology
 
 	ctlDirs map[string]string
 	order   []string
@@ -192,6 +194,7 @@ func Up(t *testing.T, topo Topology) *Cluster {
 		project:      project,
 		composeFiles: append([]string{composePath}, overrideFiles...),
 		image:        image,
+		topology:     topo,
 		ctlDirs:      map[string]string{},
 		order:        append([]string(nil), topo.nodes...),
 		nodes:        map[string]*Node{},

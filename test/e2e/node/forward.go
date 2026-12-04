@@ -17,7 +17,7 @@ type ForwardSpec struct {
 	Listen string
 	// Upstream is the TCP address each accepted connection is dialed to. The
 	// forwarder dials it itself, so the upstream end sees the forwarder's
-	// address as its peer, as it saw the router's address under MASQUERADE.
+	// address as its peer.
 	Upstream string
 }
 
