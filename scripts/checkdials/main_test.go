@@ -1,0 +1,611 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// source wraps decls in a package with the imports the fixtures reach for. The
+// parser does not type-check, so unused imports are harmless.
+func source(decls string) string {
+	return "package app\n\nimport (\n\t\"context\"\n\t\"crypto/tls\"\n\t\"net\"\n)\n\n" + decls + "\n"
+}
+
+// inFunc wraps statements in a function so they parse at file scope.
+func inFunc(body string) string {
+	return "func dial() {\n" + body + "\n}"
+}
+
+// scanTree writes files under a temporary root and returns the violations the
+// scan reports.
+func scanTree(t *testing.T, files map[string]string) []string {
+	t.Helper()
+	root := t.TempDir()
+	for rel, content := range files {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("creating %s: %v", rel, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", rel, err)
+		}
+	}
+	violations, err := scan(root)
+	if err != nil {
+		t.Fatalf("scan(%s): %v", root, err)
+	}
+	return violations
+}
+
+// TestScanFlagsDirectDials covers each form the check rejects.
+func TestScanFlagsDirectDials(t *testing.T) {
+	tests := []struct {
+		name      string
+		decls     string
+		directive string
+	}{
+		{
+			name:      "net.Dial",
+			decls:     inFunc(`_, _ = net.Dial("tcp", "127.0.0.1:1")`),
+			directive: "net.Dial",
+		},
+		{
+			name:      "net.DialTimeout",
+			decls:     inFunc(`_, _ = net.DialTimeout("tcp", "127.0.0.1:1", 0)`),
+			directive: "net.DialTimeout",
+		},
+		{
+			name:      "net.DialTCP",
+			decls:     inFunc(`_, _ = net.DialTCP("tcp", nil, nil)`),
+			directive: "net.DialTCP",
+		},
+		{
+			name:      "net.Dialer literal Dial",
+			decls:     inFunc(`_, _ = (&net.Dialer{}).Dial("tcp", "127.0.0.1:1")`),
+			directive: "Dialer.Dial",
+		},
+		{
+			name:      "net.Dialer literal DialContext",
+			decls:     inFunc(`_, _ = (&net.Dialer{}).DialContext(context.Background(), "tcp", "127.0.0.1:1")`),
+			directive: "Dialer.DialContext",
+		},
+		{
+			name:      "tls.Dial",
+			decls:     inFunc(`_, _ = tls.Dial("tcp", "127.0.0.1:1", nil)`),
+			directive: "tls.Dial",
+		},
+		{
+			name:      "tls.DialWithDialer",
+			decls:     inFunc(`_, _ = tls.DialWithDialer(&net.Dialer{}, "tcp", "127.0.0.1:1", nil)`),
+			directive: "tls.DialWithDialer",
+		},
+		{
+			name:      "tls.Dialer literal Dial",
+			decls:     inFunc(`_, _ = (&tls.Dialer{}).Dial("tcp", "127.0.0.1:1")`),
+			directive: "Dialer.Dial",
+		},
+		{
+			name:      "tls.Dialer literal DialContext",
+			decls:     inFunc(`_, _ = (&tls.Dialer{}).DialContext(context.Background(), "tcp", "127.0.0.1:1")`),
+			directive: "Dialer.DialContext",
+		},
+		{
+			name: "dialer held in a variable",
+			decls: inFunc(`d := &net.Dialer{}
+	_, _ = d.DialContext(context.Background(), "tcp", "127.0.0.1:1")`),
+			directive: "Dialer.DialContext",
+		},
+		{
+			name: "dialer declared with var",
+			decls: inFunc(`var d net.Dialer
+	_, _ = d.Dial("tcp", "127.0.0.1:1")`),
+			directive: "Dialer.Dial",
+		},
+		{
+			name: "dialer built with new",
+			decls: inFunc(`d := new(net.Dialer)
+	_, _ = d.Dial("tcp", "127.0.0.1:1")`),
+			directive: "Dialer.Dial",
+		},
+		{
+			name: "dialer method value assigned",
+			decls: inFunc(`dial := (&net.Dialer{}).DialContext
+	_ = dial`),
+			directive: "Dialer.DialContext",
+		},
+		{
+			name: "dialer parameter",
+			decls: `func connect(d *net.Dialer) {
+	_, _ = d.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+}`,
+			directive: "Dialer.DialContext",
+		},
+		{
+			name: "dialer struct field",
+			decls: `type holder struct {
+	d net.Dialer
+}
+
+func (h holder) connect() {
+	_, _ = h.d.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+}`,
+			directive: "Dialer.DialContext",
+		},
+		{
+			name: "dialer from a var initializer",
+			decls: inFunc(`var d = &net.Dialer{}
+	_, _ = d.Dial("tcp", "127.0.0.1:1")`),
+			directive: "Dialer.Dial",
+		},
+		{
+			name: "dialer in a function literal parameter",
+			decls: inFunc(`f := func(d *net.Dialer) {
+		_, _ = d.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+	}
+	_ = f`),
+			directive: "Dialer.DialContext",
+		},
+		{
+			name:      "net.Dial used as a value",
+			decls:     "var dial = net.Dial",
+			directive: "net.Dial",
+		},
+		{
+			name: "net.DialTimeout in a struct literal",
+			decls: `type holder struct {
+	dial any
+}
+
+var h = holder{dial: net.DialTimeout}`,
+			directive: "net.DialTimeout",
+		},
+		{
+			name:      "tls.Dial passed as a value",
+			decls:     inFunc(`_ = tls.Dial`),
+			directive: "tls.Dial",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/dial.go": source(tt.decls)})
+			if len(violations) != 1 {
+				t.Fatalf("scan() = %v, want one violation", violations)
+			}
+			if !strings.Contains(violations[0], tt.directive) {
+				t.Fatalf("violation %q does not name %q", violations[0], tt.directive)
+			}
+		})
+	}
+}
+
+// TestScanFlagsDialFunctionsAsValues covers a dial function held as a value
+// through an aliased import, a dot import, and the two functions only reached
+// through their package.
+func TestScanFlagsDialFunctionsAsValues(t *testing.T) {
+	tests := []struct {
+		name      string
+		src       string
+		directive string
+	}{
+		{
+			name: "aliased import as a value",
+			src: `package app
+
+import n "net"
+
+var dial = n.Dial
+`,
+			directive: "net.Dial",
+		},
+		{
+			name: "dot import as a value",
+			src: `package app
+
+import . "net"
+
+var dial = Dial
+`,
+			directive: "net.Dial",
+		},
+		{
+			name: "net.DialTCP as a value",
+			src: `package app
+
+import "net"
+
+var dial = net.DialTCP
+`,
+			directive: "net.DialTCP",
+		},
+		{
+			name: "tls.DialWithDialer as a value",
+			src: `package app
+
+import "crypto/tls"
+
+var dial = tls.DialWithDialer
+`,
+			directive: "tls.DialWithDialer",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/dial.go": tt.src})
+			if len(violations) != 1 {
+				t.Fatalf("scan() = %v, want one violation", violations)
+			}
+			if !strings.Contains(violations[0], tt.directive) {
+				t.Fatalf("violation %q does not name %q", violations[0], tt.directive)
+			}
+		})
+	}
+}
+
+// TestScanExemptsUnixDials checks that a literal "unix" network is left alone.
+func TestScanExemptsUnixDials(t *testing.T) {
+	decls := inFunc(`d := net.Dialer{Timeout: 0}
+	_, _ = d.DialContext(context.Background(), "unix", "/tmp/app.sock")
+	_, _ = net.DialTimeout("unix", "/tmp/app.sock", 0)
+	_, _ = tls.DialWithDialer(&net.Dialer{}, "unix", "/tmp/app.sock", nil)`)
+
+	if violations := scanTree(t, map[string]string{"internal/app/socket.go": source(decls)}); len(violations) != 0 {
+		t.Fatalf("scan() = %v, want no violation", violations)
+	}
+}
+
+// TestScanHonoursAllowMarker checks the marker on the same line and the line
+// above, and that a marker without a reason does not exempt.
+func TestScanHonoursAllowMarker(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want int
+	}{
+		{
+			name: "same line",
+			body: `_, _ = net.Dial("tcp", "127.0.0.1:1") //netdial:allow probes this test's own socket`,
+			want: 0,
+		},
+		{
+			name: "line above",
+			body: "//netdial:allow probes this test's own socket\n\t_, _ = net.Dial(\"tcp\", \"127.0.0.1:1\")",
+			want: 0,
+		},
+		{
+			name: "marker without a reason",
+			body: `_, _ = net.Dial("tcp", "127.0.0.1:1") //netdial:allow`,
+			want: 1,
+		},
+		{
+			name: "trailing marker does not cover the next line",
+			body: `_, _ = net.Dial("tcp", "127.0.0.1:1") //netdial:allow probes this test's own socket
+	_, _ = net.Dial("tcp", "127.0.0.1:2")`,
+			want: 1,
+		},
+		{
+			name: "marker prefix must be followed by a space",
+			body: `_, _ = net.Dial("tcp", "127.0.0.1:1") //netdial:allowx probes this test's own socket`,
+			want: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/dial.go": source(inFunc(tt.body))})
+			if len(violations) != tt.want {
+				t.Fatalf("scan() = %v, want %d violation(s)", violations, tt.want)
+			}
+		})
+	}
+}
+
+// TestScanExclusions checks the trees and files the check does not own.
+func TestScanExclusions(t *testing.T) {
+	direct := "package app\n\nimport \"net\"\n\nfunc dial() { _, _ = net.Dial(\"tcp\", \"127.0.0.1:1\") }\n"
+	tests := []struct {
+		name string
+		rel  string
+		want int
+	}{
+		{"internal/netdial is the dialer itself", "internal/netdial/dial.go", 0},
+		{"internal/testkit is test support", "internal/testkit/linktest/proxy.go", 0},
+		{"a test file is ignored", "internal/app/dial_test.go", 0},
+		{"a tree outside internal and cmd/peers is ignored", "scripts/tool/dial.go", 0},
+		{"cmd/peers is in scope", "cmd/peers/dial.go", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{tt.rel: direct})
+			if len(violations) != tt.want {
+				t.Fatalf("scan() = %v, want %d violation(s)", violations, tt.want)
+			}
+		})
+	}
+}
+
+// TestScanIgnoresOtherDialMethods checks that a method named Dial on an
+// unrelated interface is not mistaken for a dialer.
+func TestScanIgnoresOtherDialMethods(t *testing.T) {
+	src := `package app
+
+import "context"
+
+type relayDialer interface {
+	Dial(ctx context.Context, relay, id string) error
+}
+
+func dial(d relayDialer) {
+	_ = d.Dial(context.Background(), "relay:443", "id")
+}
+`
+	if violations := scanTree(t, map[string]string{"internal/app/relay.go": src}); len(violations) != 0 {
+		t.Fatalf("scan() = %v, want no violation", violations)
+	}
+}
+
+// TestScanPackageWideDialerFields checks a dialer-typed struct field declared
+// in one file and used in another, and an anonymous embedded dialer.
+func TestScanPackageWideDialerFields(t *testing.T) {
+	t.Run("field declared in another file", func(t *testing.T) {
+		violations := scanTree(t, map[string]string{
+			"internal/app/decl.go": `package app
+
+import "net"
+
+type holder struct {
+	d net.Dialer
+}
+`,
+			"internal/app/use.go": `package app
+
+import "context"
+
+func connect(h holder) {
+	_, _ = h.d.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+}
+`,
+		})
+		if len(violations) != 1 {
+			t.Fatalf("scan() = %v, want one violation", violations)
+		}
+	})
+
+	t.Run("anonymous embedded dialer", func(t *testing.T) {
+		violations := scanTree(t, map[string]string{
+			"internal/app/holder.go": `package app
+
+import "net"
+
+type holder struct {
+	net.Dialer
+}
+
+func (h holder) connect() {
+	_, _ = h.Dialer.Dial("tcp", "127.0.0.1:1")
+}
+`,
+		})
+		if len(violations) != 1 {
+			t.Fatalf("scan() = %v, want one violation", violations)
+		}
+	})
+}
+
+// TestScanEmbeddedDialerPromotedMethods checks a struct that embeds a
+// net.Dialer and calls the promoted Dial and DialContext through a receiver, a
+// variable and a parameter.
+func TestScanEmbeddedDialerPromotedMethods(t *testing.T) {
+	tests := []struct {
+		name      string
+		decls     string
+		directive string
+	}{
+		{
+			name: "receiver",
+			decls: `type holder struct {
+	net.Dialer
+}
+
+func (h holder) connect() {
+	_, _ = h.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+}`,
+			directive: "Dialer.DialContext",
+		},
+		{
+			name: "variable",
+			decls: `type holder struct {
+	net.Dialer
+}
+
+func connect() {
+	var h holder
+	_, _ = h.Dial("tcp", "127.0.0.1:1")
+}`,
+			directive: "Dialer.Dial",
+		},
+		{
+			name: "parameter",
+			decls: `type holder struct {
+	net.Dialer
+}
+
+func connect(h holder) {
+	_, _ = h.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+}`,
+			directive: "Dialer.DialContext",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/dial.go": source(tt.decls)})
+			if len(violations) != 1 {
+				t.Fatalf("scan() = %v, want one violation", violations)
+			}
+			if !strings.Contains(violations[0], tt.directive) {
+				t.Fatalf("violation %q does not name %q", violations[0], tt.directive)
+			}
+		})
+	}
+}
+
+// TestScanFlagsGRPCWithoutContextDialer checks the gRPC client forms.
+func TestScanFlagsGRPCWithoutContextDialer(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{
+			name: "without a context dialer",
+			src: `package app
+
+import "google.golang.org/grpc"
+
+func connect() {
+	_, _ = grpc.NewClient("passthrough:///peer")
+}
+`,
+			want: 1,
+		},
+		{
+			name: "with a context dialer",
+			src: `package app
+
+import (
+	"context"
+	"net"
+
+	"google.golang.org/grpc"
+)
+
+var dial func(context.Context, string) (net.Conn, error)
+
+func connect() {
+	_, _ = grpc.NewClient("passthrough:///peer", grpc.WithContextDialer(dial))
+}
+`,
+			want: 0,
+		},
+		{
+			name: "unix URL target",
+			src: `package app
+
+import "google.golang.org/grpc"
+
+func connect() {
+	_, _ = grpc.NewClient("unix:///tmp/app.sock")
+}
+`,
+			want: 0,
+		},
+		{
+			name: "unix path target",
+			src: `package app
+
+import "google.golang.org/grpc"
+
+func connect() {
+	_, _ = grpc.NewClient("unix:/tmp/app.sock")
+}
+`,
+			want: 0,
+		},
+		{
+			name: "DialContext without a context dialer",
+			src: `package app
+
+import (
+	"context"
+
+	"google.golang.org/grpc"
+)
+
+func connect() {
+	_, _ = grpc.DialContext(context.Background(), "peer:443")
+}
+`,
+			want: 1,
+		},
+		{
+			name: "Dial without a context dialer",
+			src: `package app
+
+import "google.golang.org/grpc"
+
+func connect() {
+	_, _ = grpc.Dial("peer:443")
+}
+`,
+			want: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/grpc.go": tt.src})
+			if len(violations) != tt.want {
+				t.Fatalf("scan() = %v, want %d violation(s)", violations, tt.want)
+			}
+		})
+	}
+}
+
+// TestScanImportForms checks an aliased import and a dot import.
+func TestScanImportForms(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "aliased import",
+			src: `package app
+
+import n "net"
+
+func connect() {
+	_, _ = n.Dial("tcp", "127.0.0.1:1")
+}
+`,
+		},
+		{
+			name: "dot import",
+			src: `package app
+
+import . "net"
+
+func connect() {
+	_, _ = Dial("tcp", "127.0.0.1:1")
+}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/dial.go": tt.src})
+			if len(violations) != 1 {
+				t.Fatalf("scan() = %v, want one violation", violations)
+			}
+		})
+	}
+}
+
+// TestRunReportsViolations checks that run turns the findings into an error.
+func TestRunReportsViolations(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "internal", "app", "dial.go")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("creating package directory: %v", err)
+	}
+	direct := "package app\n\nimport \"net\"\n\nfunc dial() { _, _ = net.Dial(\"tcp\", \"127.0.0.1:1\") }\n"
+	if err := os.WriteFile(p, []byte(direct), 0o644); err != nil {
+		t.Fatalf("writing fixture: %v", err)
+	}
+	if err := run(root); err == nil {
+		t.Fatal("run() = nil, want an error")
+	} else if !strings.Contains(err.Error(), "direct TCP dial(s)") {
+		t.Fatalf("run() error = %v", err)
+	}
+	if err := run(t.TempDir()); err != nil {
+		t.Fatalf("run() on an empty tree = %v, want nil", err)
+	}
+}
