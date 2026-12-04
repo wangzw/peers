@@ -201,8 +201,8 @@ A relay MUST store only a hash of each relay API key, never the key itself.
 A relay MUST limit, per relay user, the number of relay registrations, the concurrent [relayed connections](../../glossary.md), the connection attempts per minute and the bandwidth, each limit set in the relay's configuration.
 
 - **Acceptance**: For each limit, set a small value in the relay's configuration and exceed it with the keys of one relay user U; for the limits on relayed connections and on connection attempts, U's keys are used on the dialing side. Registrations beyond the limit are refused, and that Broker's relay state is registering with a detail stating that the relay refused because a limit was exceeded (`REQ-broker-discovery-022`). Relayed connections and connection attempts beyond the limit are refused with "relay refused: this relay user exceeded a limit" (`REQ-relay-016`). Traffic beyond the bandwidth limit is slowed to it, and the relayed connection stays open. Another relay user V is unaffected in each case: Brokers holding V's keys register at the relay, and a dial from a Broker holding V's keys to a Broker registered under V's keys is joined.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/userlimits_test.go` `TestREQRelay024_RegistrationLimit`, `TestREQRelay024_RelayedConnectionLimit`, `TestREQRelay024_AttemptsPerMinute`, `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen` and `internal/relay/splice_test.go` `TestSpliceBandwidthTargetLower`, `TestSpliceBandwidthDialerLower`, `TestSpliceBandwidthSharedTarget` (the rate the lower limit implies)
 
 ### REQ-relay-025
 
@@ -418,7 +418,7 @@ A relay MUST let each per-user limit of `REQ-relay-024` be set for a single rela
 
 - **Acceptance**: In the relay's configuration set the limit on relay registrations to 2 and, for relay user U, to 1: a second registration under U's keys is refused while two registrations under relay user V's keys succeed. Repeat for each other per-user limit: U is held to its own value and V to the value for the other relay users.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/userlimits_test.go` `TestREQRelay054_PerUserOverride`
 
 ### REQ-relay-056
 
@@ -506,7 +506,7 @@ Every byte a relayed connection carries MUST count against the bandwidth limit o
 
 - **Acceptance**: Broker B, holding a key of relay user U, dials Broker A, registered under a key of relay user V, through the relay. With V's bandwidth limit set below U's, transfer over the relayed connection is slowed to V's limit; with U's below V's, to U's limit. With another relayed connection of V's already using V's whole bandwidth, the connection between B and A is slowed although U is below its limit. In each case the relayed connection stays open.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen` (all three connections stay open and the first two are slowed; the shared bucket alone cannot be attributed from the relay-wide count, so that case is proven by the unit tests) and `internal/relay/splice_test.go` `TestSpliceBandwidthTargetLower`, `TestSpliceBandwidthDialerLower`, `TestSpliceBandwidthSharedTarget` (the rate the lower limit implies and the shared bucket)
 
 ### REQ-relay-067
 
