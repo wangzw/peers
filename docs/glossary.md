@@ -2,9 +2,9 @@
 
 | Term | Definition |
 |---|---|
-| Broker | The daemon that runs on a host: it registers, through its local interface, the local agents it serves, maintains links with peers, and hands each message for a local agent to the adapter holding that agent. Each instance has its own fingerprint, peers and configuration; one host may run several instances, which by deployment form are a system Broker or a user Broker. |
-| system Broker | A Broker that runs as a system service with privileges; a host has at most one, and it serves agents under the accounts permitted to use it on that host. |
-| user Broker | A Broker that runs under an ordinary account and serves only agents of the same account. An account runs at most one instance. |
+| Broker | The daemon that runs on a host: it registers, through its local interface, the local agents it serves, maintains links with peers, and hands each message for a local agent to the adapter holding that agent. Each instance has its own fingerprint, peers and configuration; one host may run several instances. A Broker is deployed at the system level, as a system Broker, or at the user level, as a user Broker. |
+| system Broker | A Broker deployed at the system level: it runs as a system service with privileges; a host has at most one, and it serves agents under the accounts permitted to use it on that host. |
+| user Broker | A Broker deployed at the user level: it runs under an ordinary account and serves only agents of the same account. An account runs at most one instance. |
 | peers service | A service of the `peers` binary installed on a host at system or user level through `peers service install`: the Broker service, which runs a Broker, or the relay service, which runs a relay. A host may have either or both at each level. Both are run by the `peers` binary, and the version of a peers service is the version of that binary it runs. |
 | agent | A registration on a Broker's local interface, held by an adapter that represents it; the agent exists while the registration lasts. A Claude Code session becomes an agent through the MCP adapter, and a person through the human channel. |
 | local interface | The interface a Broker serves on its local socket to processes on its own host: adapters register agents through it, and the terminal commands call it. |
