@@ -572,15 +572,16 @@ func TestSystemServiceBinaries(t *testing.T) {
 	})
 
 	t.Run("relay definition", func(t *testing.T) {
-		env := newUpdateTestEnv(t)
+		env := newUpdateTestEnvAt(t, symlinkedTempDir(t))
 		setRelaySystemDefinition(t, env, env.target)
 		updateEvalSymlinks = filepath.EvalSymlinks
 		got, err := systemServiceBinaries()
 		if err != nil {
 			t.Fatalf("systemServiceBinaries: %v", err)
 		}
-		if len(got) != 1 || got[0] != env.target {
-			t.Fatalf("binaries = %q, want [%q]", got, env.target)
+		want := resolvedPath(t, env.target)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("binaries = %q, want [%q]", got, want)
 		}
 	})
 
