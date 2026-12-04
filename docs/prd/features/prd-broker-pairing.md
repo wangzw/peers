@@ -319,16 +319,16 @@ A large number of unauthenticated connections initiated at once by one source MU
 A Broker that does not listen MUST be able to generate a one-time pairing key when it holds at least one relay registration.
 
 - **Acceptance**: Configure the listen address empty and a relay R whose [relay state](../../glossary.md) is registered, then generate a one-time pairing key: generation succeeds, and on another host whose Broker holds a [relay API key](../../glossary.md) for R, running the `peers broker connect` command of the result's connection prompt verbatim pairs successfully. Make R unreachable so that the relay state of R is registering: generation fails as `REQ-broker-pairing-036` specifies.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_pairing_test.go` `TestRelayPairingKeyAndAddresses`
 
 ### REQ-broker-pairing-042
 
 An agent MUST be able to have the local Broker initiate pairing with a [relay address](../../glossary.md) when the local Broker holds a relay API key for that relay, except as `REQ-relay-057` provides.
 
 - **Acceptance**: B holds a relay API key for relay R and initiates pairing with A's relay address at R and a one-time pairing key A generated: pairing succeeds, and both sides' `list_brokers` result shows the link as a [relayed link](../../glossary.md) through R (`REQ-broker-discovery-019`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_journey_test.go` `TestJourneyPairThroughRelay`
 
 ### REQ-broker-pairing-043
 
@@ -343,16 +343,16 @@ In its limits on unauthenticated connections and on pairing attempts, a Broker M
 The result of generating a one-time pairing key and its connection prompt (`REQ-broker-pairing-038`) MUST show the Broker's relay address at each relay at which it is set to register, whatever the current relay state of that relay, just as they appear in its advertised address list (`REQ-broker-config-077`).
 
 - **Acceptance**: On a Broker whose listen address is empty and for which the relay state of relay R is registered, generate a one-time pairing key: both the result and `connect_prompt` show the Broker's relay address at R. On a Broker that listens and for which the relay state of R is registered, the result and `connect_prompt` show its relay address at R besides its direct addresses. On a Broker that listens and is set to register at R1 and R2, with R1 registered and R2 unreachable so that the relay state of R2 is registering, the result and `connect_prompt` show its relay addresses at both R1 and R2.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_pairing_test.go` `TestRelayPairingKeyAndAddresses`
 
 ### REQ-broker-pairing-045
 
 A dialer MUST keep as candidates for re-establishing the link with a peer every direct item and every relay item of that peer's advertised address list.
 
 - **Acceptance**: B is the dialer of acceptor A, whose advertised address list has 8 direct items and 4 relay items, and B has the four relays configured. In B's `list_brokers` result, A's advertised address list has all 12 items. Block every direct item of A but the eighth and cut the link: with no user action it is re-established over the eighth direct item. Block every direct item of A and make the first three relays unreachable from B, then cut the link: with no user action it is re-established as a relayed link through the fourth relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_candidates_test.go` `TestRelayCandidates`
 
 ### REQ-broker-pairing-046
 
