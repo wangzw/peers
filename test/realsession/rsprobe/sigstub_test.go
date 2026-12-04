@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -172,7 +173,17 @@ func startSigstub(t *testing.T) *sigstubProcess {
 // event is consistent with SIGKILL; only a trace's killed-by line proves it.
 func TestSigstubLogsSignalsOutsideTheOldSet(t *testing.T) {
 	p := startSigstub(t)
-	signals := []syscall.Signal{syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGPIPE}
+	// A macOS probe showed that an externally sent SIGPIPE never reaches a
+	// signal.Notify channel: the stub kept running and logged none of ten
+	// sends, and a SIGPIPE sent to the test process itself, Notify installed,
+	// was not delivered either. The runtime ignores SIGPIPE on darwin because
+	// macOS does not report the thread it originated on
+	// (golang.org/issue/33384). SIGQUIT and SIGUSR1 already prove that a
+	// catchable signal outside the stub's old set is recorded.
+	signals := []syscall.Signal{syscall.SIGQUIT, syscall.SIGUSR1}
+	if runtime.GOOS != "darwin" {
+		signals = append(signals, syscall.SIGPIPE)
+	}
 	for _, sig := range signals {
 		if err := p.cmd.Process.Signal(sig); err != nil {
 			t.Fatalf("send %s: %v", signalName(sig), err)
