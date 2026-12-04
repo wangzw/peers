@@ -6,13 +6,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"net"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,11 +32,16 @@ const (
 	// rdcTamperedWindow spans several reconnect attempts while every one of them
 	// is corrupted.
 	rdcTamperedWindow = 3 * time.Second
+	// rdcRecordLimit is the per-direction recording bound. A connection that
+	// carries this many bytes in a direction may have been recorded only up to
+	// the bound, so the test fails rather than scan a truncated prefix.
+	rdcRecordLimit = 1 << 20
 )
 
 // TestRelayCannotRead checks that a relay carrying a pairing and a message
 // exchange cannot read the message body, the agent names, the topic name or the
-// pairing key, while the capture is shown to hold the relayed traffic itself.
+// pairing key, while the recordings at the dialers are shown to hold the relayed
+// traffic itself.
 func TestRelayCannotRead(t *testing.T) {
 	t.Parallel()
 
@@ -54,6 +57,15 @@ func TestRelayCannotRead(t *testing.T) {
 	keyB, _ := relay.IssueKey(t, "rbob")
 	rdcWaitKeys(t, relay, 2)
 
+	// Record before the Brokers start: hostA's registration connection must be
+	// recorded from its first byte.
+	proxies := map[string]*harness.DialProxy{}
+	for _, name := range []string{"hostA", "hostB"} {
+		proxy := c.DialProxy(t, name)
+		proxy.Record(relay.Address(), rdcRecordLimit)
+		proxies[name] = proxy
+	}
+
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rdcRelayName, Address: relay.Address(), APIKey: keyA, Register: true},
@@ -67,9 +79,6 @@ func TestRelayCannotRead(t *testing.T) {
 	defer opA.End(t)
 	opB := rdcOperator(t, hostB)
 	defer opB.End(t)
-
-	capture := c.Capture(t, "relay1", 17444)
-	relayBytes := c.ByteCounter(t, "relay1", "", 17444)
 
 	// Neither Broker may reach the other directly, so the whole exchange is
 	// relayed.
@@ -102,42 +111,65 @@ func TestRelayCannotRead(t *testing.T) {
 		t.Fatalf("the message is signed %q, want rdalpha@hostA.peer and a fingerprint", frame.FromName)
 	}
 
-	if got := relayBytes(); got == 0 {
-		t.Fatal("no bytes reached the relay's port during the pairing and the exchange; the capture proves nothing")
-	}
-	// tcpdump hands packets to the file when its capture block retires, which
-	// happens on its own timer rather than with each packet. Stop only after the
-	// file has grown past the global header, or the last unretired block is lost
-	// when tcpdump exits.
-	harness.Eventually(t, harness.EventTimeout, "the capture to write its packets", func() (bool, string) {
-		text := strings.TrimSpace(c.Root(t, "relay1", "wc", "-c", "/tmp/e2e-capture-17444.pcap"))
-		fields := strings.Fields(text)
-		if len(fields) == 0 {
-			return false, "wc printed nothing"
+	recordings := map[string][]harness.DialConn{}
+	for _, name := range []string{"hostA", "hostB"} {
+		conns := proxies[name].Conns(relay.Address(), true)
+		var up, down int64
+		for _, conn := range conns {
+			up += conn.BytesUp
+			down += conn.BytesDown
 		}
-		size, err := strconv.Atoi(fields[0])
-		if err != nil {
-			return false, "wc printed " + text
+		if up == 0 || down == 0 {
+			t.Fatalf("%s's recording of the relay carries %d bytes up and %d down, want bytes in both directions", name, up, down)
 		}
-		return size > 24, fmt.Sprintf("%d bytes", size)
-	})
-	pcap := capture()
-	if packets := rdcPcapPackets(t, pcap); packets == 0 {
-		t.Logf("tcpdump log: %q", c.Root(t, "relay1", "cat", "/tmp/e2e-capture-17444.log"))
-		t.Fatalf("the capture holds no packet (%d bytes after decoding stopped at the global header)", len(pcap))
+		recordings[name] = conns
 	}
-	logData := relay.Log(t)
 
-	for _, marker := range []struct{ name, value string }{
+	markers := []struct{ name, value string }{
 		{"the message body", rdcMessage},
 		{"an agent name", "rdalpha"},
 		{"the other agent name", "rdbravo"},
 		{"the topic name", rdcTopic},
 		{"the pairing key", key.Key},
-	} {
-		if bytes.Contains(pcap, []byte(marker.value)) {
-			t.Fatalf("the relay's capture holds %s %q", marker.name, marker.value)
+	}
+	needles := make([][]byte, len(markers))
+	for i, marker := range markers {
+		needles[i] = []byte(marker.value)
+	}
+	for _, name := range []string{"hostA", "hostB"} {
+		proxy := proxies[name]
+		for _, conn := range recordings[name] {
+			if conn.Outcome != "connected" {
+				continue
+			}
+			for i, found := range proxy.Scan(conn.ID, needles) {
+				if found {
+					t.Fatalf("%s's recording of the relay holds %s %q", name, markers[i].name, markers[i].value)
+				}
+			}
+			for _, direction := range []string{"up", "down"} {
+				if records := proxy.TLSRecords(conn.ID, direction); len(records) == 0 {
+					t.Fatalf("%s's recording of connection %s holds no TLS record going %s", name, conn.ID, direction)
+				}
+			}
 		}
+	}
+
+	// Re-read the recordings: a connection that carried the recording bound in a
+	// direction may hold only a prefix of that direction.
+	for _, name := range []string{"hostA", "hostB"} {
+		for _, conn := range proxies[name].Conns(relay.Address(), true) {
+			if conn.Outcome != "connected" {
+				continue
+			}
+			if conn.BytesUp >= rdcRecordLimit || conn.BytesDown >= rdcRecordLimit {
+				t.Fatalf("%s's recording of connection %s to the relay carried %d bytes up and %d down, at or over the %d-byte recording bound, so it may be truncated", name, conn.ID, conn.BytesUp, conn.BytesDown, rdcRecordLimit)
+			}
+		}
+	}
+
+	logData := relay.Log(t)
+	for _, marker := range markers {
 		if bytes.Contains(logData, []byte(marker.value)) {
 			t.Fatalf("the relay's log holds %s %q", marker.name, marker.value)
 		}
@@ -504,33 +536,6 @@ func rdcDialLegs(t *testing.T, faulty *harness.FaultyRelay) int {
 		}
 	}
 	return count
-}
-
-// rdcPcapPackets counts the packet records in a pcap file.
-func rdcPcapPackets(t *testing.T, data []byte) int {
-	t.Helper()
-	if len(data) < 24 {
-		return 0
-	}
-	var order binary.ByteOrder
-	switch {
-	case bytes.Equal(data[:4], []byte{0xa1, 0xb2, 0xc3, 0xd4}), bytes.Equal(data[:4], []byte{0xa1, 0xb2, 0x3c, 0x4d}):
-		order = binary.BigEndian
-	case bytes.Equal(data[:4], []byte{0xd4, 0xc3, 0xb2, 0xa1}), bytes.Equal(data[:4], []byte{0x4d, 0x3c, 0xb2, 0xa1}):
-		order = binary.LittleEndian
-	default:
-		t.Fatalf("the capture starts with %x, not a pcap magic", data[:4])
-	}
-	offset, packets := 24, 0
-	for offset+16 <= len(data) {
-		length := int(order.Uint32(data[offset+8:]))
-		offset += 16 + length
-		if offset > len(data) {
-			break
-		}
-		packets++
-	}
-	return packets
 }
 
 func rdcIdentityFingerprint(t *testing.T, host *harness.Node) string {
