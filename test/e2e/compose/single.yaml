@@ -10,6 +10,7 @@ services:
       - "${CTL_HOSTA}:/ctl"
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks:
       - net
 

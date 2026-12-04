@@ -9,6 +9,7 @@ services:
     volumes: ["${CTL_HOSTA}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
 
   hostB:
@@ -19,6 +20,7 @@ services:
     volumes: ["${CTL_HOSTB}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
     profiles: ["2", "3", "4"]
 
@@ -30,6 +32,7 @@ services:
     volumes: ["${CTL_HOSTC}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
     profiles: ["3", "4"]
 
@@ -41,6 +44,7 @@ services:
     volumes: ["${CTL_HOSTD}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
     profiles: ["4"]
 

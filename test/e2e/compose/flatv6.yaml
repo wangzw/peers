@@ -1,5 +1,6 @@
 # Docker allocates the IPv4 subnets and the test passes a random ULA prefix for
-# each IPv6 subnet; no IPv6 default route is set, so the harness adds one.
+# each IPv6 subnet. No route is added here: the Brokers read the network view
+# the harness writes, which has no IPv6 default route until a test writes one.
 services:
   hostA:
     image: ${E2E_IMAGE}
@@ -9,6 +10,7 @@ services:
     volumes: ["${CTL_HOSTA}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
 
   hostB:
@@ -19,6 +21,7 @@ services:
     volumes: ["${CTL_HOSTB}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net, virt]
 
 networks:

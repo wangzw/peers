@@ -47,9 +47,9 @@ var egressHostServicePorts = []string{"22", "6443", "10250"}
 type egressTopology struct {
 	name string
 	topo harness.Topology
-	// routeNodes take the route lookup. It is empty while the topology's init
-	// installs a default route; U16 removes those routes from TopoFlat,
-	// TopoRelay and TopoFlatV6 and fills this in for them.
+	// routeNodes take the route lookup. It is empty when the topology's init
+	// installs a default route; the flat topologies install none, so every node
+	// is listed.
 	routeNodes []string
 	// tcpNodes try the public addresses; probeNodes take the gateway and DNS
 	// checks. A routed topology keeps the smaller sets it had because its
@@ -85,12 +85,14 @@ var egressTopologies = []egressTopology{
 	{
 		name:       "Flat",
 		topo:       harness.TopoFlat(2),
+		routeNodes: []string{"hostA", "hostB"},
 		tcpNodes:   []string{"hostA", "hostB"},
 		probeNodes: []string{"hostA", "hostB"},
 	},
 	{
 		name:       "Relay",
 		topo:       harness.TopoRelay(2, 1),
+		routeNodes: []string{"hostA", "hostB", "relay1"},
 		tcpNodes:   []string{"hostA", "hostB", "relay1"},
 		probeNodes: []string{"hostA", "hostB", "relay1"},
 	},
@@ -104,6 +106,7 @@ var egressTopologies = []egressTopology{
 	{
 		name:       "FlatV6",
 		topo:       harness.TopoFlatV6,
+		routeNodes: []string{"hostA", "hostB"},
 		tcpNodes:   []string{"hostA", "hostB"},
 		probeNodes: []string{"hostA", "hostB"},
 		publicV6:   true,
