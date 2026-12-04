@@ -110,6 +110,7 @@ type Cluster struct {
 	nodes        map[string]*Node
 	clients      map[string]*ctl.Client
 	containerIDs map[string]string
+	forwards     map[forwardKey]*Forward
 
 	downOnce sync.Once
 }
