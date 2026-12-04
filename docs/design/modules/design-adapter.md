@@ -186,6 +186,7 @@ func (r *Registration) Local() localpb.LocalClient
 func (r *Registration) ReportName(name string) error
 func (r *Registration) ReportStatus(s localpb.AgentStatus) error
 func (r *Registration) Join(ctx context.Context, name string, public bool, description string) ([]string, error)
+func (r *Registration) JoinIf(ctx context.Context, name string, public bool, description string, cond func() bool) (bool, error)
 func (r *Registration) Leave(ctx context.Context, name string) ([]string, error)
 func (r *Registration) Close()
 
@@ -207,7 +208,7 @@ type DefaultTopicsResult struct {
 func (r DefaultTopicsResult) Automatic(brokerAutoJoin bool) []string
 ```
 
-`ReportName` with a name `CheckName` refuses returns the `*NameError` without sending anything; the adapter decides whether to close the registration. A refused registration (`invalid_argument` or `permission_denied`) stays refused until its adapter calls `ReportName` with another name, which opens it again with the new name. `Join` and `Leave` go to the Broker with the registration's agent ID and update the memory only on success.
+`ReportName` with a name `CheckName` refuses returns the `*NameError` without sending anything; the adapter decides whether to close the registration. A refused registration (`invalid_argument` or `permission_denied`) stays refused until its adapter calls `ReportName` with another name, which opens it again with the new name. `Join` and `Leave` go to the Broker with the registration's agent ID and update the memory only on success. `JoinIf` is `Join` with a condition consulted under the per-registration lock after the lock is held and before the Broker call; when the condition returns false nothing is sent, the memory is unchanged, and it returns false with a nil error. The condition must not call back into the adapter and must not block.
 
 ## Dependencies
 
@@ -357,7 +358,7 @@ The runtime never ends an adapter's process. Every failure becomes a handle stat
 
 ## Concurrency and Transaction Boundaries
 
-A `Client` serializes opening and closing streams; each registration has one goroutine reading the stream and one writing it, fed by a queue, so reports from concurrent deliveries never interleave on the wire. Topic calls of one registration, including the restoring round, are serialized by a per-registration lock, so a user's `Leave` cannot race the restoring round into rejoining the topic. `Handler.State` is called from one goroutine per registration, in the order the changes happen. Handlers of different deliveries run concurrently and must be safe for that.
+A `Client` serializes opening and closing streams; each registration has one goroutine reading the stream and one writing it, fed by a queue, so reports from concurrent deliveries never interleave on the wire. Topic calls of one registration, including the restoring round, are serialized by a per-registration lock, so a user's `Leave` cannot race the restoring round into rejoining the topic. A conditional `JoinIf` consults its condition under that lock, so the decision and the Broker call are one ordered step against a `Leave` or another join. `Handler.State` is called from one goroutine per registration, in the order the changes happen. Handlers of different deliveries run concurrently and must be safe for that.
 
 ## Extension Points
 
@@ -385,6 +386,6 @@ A new agent program served through MCP is added as an agent type of [mcpserver](
 | Runtime: registrations, re-registration and backoff | Implemented | `internal/adapter/client.go` `Client`, `acquire`, `release`; `internal/adapter/registration.go` `Registration`, `Open`, `run`, `serveStream`, `nextRegistrationBackoff` |
 | Runtime: delivery dispatch and reports | Implemented | `internal/adapter/delivery.go` `Delivery`, `Outcome`, `dispatcher`; `internal/adapter/registration.go` `streamState.reportDelivery` |
 | Runtime: name and status reports | Implemented | `internal/adapter/registration.go` `ReportName`, `ReportStatus` |
-| Topic memory and restoration after registration | Implemented | `internal/adapter/topics.go` `topicMemory`, `newTopicMemory`, `join`, `leave`, `restore` |
+| Topic memory and restoration after registration | Implemented | `internal/adapter/topics.go` `topicMemory`, `newTopicMemory`, `join`, `joinIf`, `leave`, `restore` |
 | Default topic of a working directory | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`, `gitOrigin`; `internal/adapter/project.go` `findProjectConfig`, `checkProjectConfigOwner` |
 | Repository address normalization | Implemented | `internal/adapter/remote.go` `normalizeRemote` |

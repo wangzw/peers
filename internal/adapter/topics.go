@@ -141,10 +141,23 @@ func (m *topicMemory) notify(topics []Topic) {
 // join joins one topic at the Broker and remembers it once the Broker accepts
 // the join. It returns the Broker's topic list or its error unchanged.
 func (m *topicMemory) join(ctx context.Context, c localpb.LocalClient, agentID, name string, public bool, description string) ([]string, error) {
+	topics, _, err := m.joinIf(ctx, c, agentID, name, public, description, nil)
+	return topics, err
+}
+
+// joinIf is join with a condition consulted under the topic-operation lock,
+// after the lock is held and before the Broker call. When cond returns false
+// the join is skipped: no Broker call is made, the memory is unchanged, and
+// joined is false with a nil error. A nil cond always joins. The condition must
+// not call back into the adapter and must not block.
+func (m *topicMemory) joinIf(ctx context.Context, c localpb.LocalClient, agentID, name string, public bool, description string, cond func() bool) ([]string, bool, error) {
 	if err := m.lock(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer m.unlock()
+	if cond != nil && !cond() {
+		return nil, false, nil
+	}
 	resp, err := c.JoinTopic(ctx, &localpb.JoinTopicRequest{
 		AgentId:     agentID,
 		Name:        name,
@@ -152,10 +165,10 @@ func (m *topicMemory) join(ctx context.Context, c localpb.LocalClient, agentID, 
 		Description: description,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	m.remember(Topic{Name: name, Public: public, Description: description})
-	return resp.GetTopics(), nil
+	return resp.GetTopics(), true, nil
 }
 
 // leave leaves one topic at the Broker and forgets it once the Broker accepts
