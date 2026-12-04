@@ -659,26 +659,6 @@ func (c *Cluster) setDefaultRouteOn(t testing.TB, node, dev string) {
 	c.Root(t, node, "ip", "route", "replace", "default", "dev", dev)
 }
 
-// DelDefaultRoute removes node's IPv4 default route.
-func (c *Cluster) DelDefaultRoute(t testing.TB, node string) {
-	t.Helper()
-	c.Root(t, node, "ip", "route", "del", "default")
-}
-
-// AddDefaultRoute6 adds an IPv6 default route over the interface that carries
-// node's address on net.
-func (c *Cluster) AddDefaultRoute6(t testing.TB, node string) {
-	t.Helper()
-	addr := c.Addr6(node, "net")
-	out := c.Root(t, node, "ip", "-o", "-6", "addr", "show", "to", addr)
-	fields := strings.Fields(out)
-	if len(fields) < 2 {
-		t.Fatalf("harness: node %s: no interface carries %s: %q", node, addr, out)
-	}
-	dev := strings.TrimSuffix(fields[1], ":")
-	c.Root(t, node, "ip", "-6", "route", "add", "default", "dev", dev)
-}
-
 func (c *Cluster) control(node string) *ctl.Client {
 	c.mu.Lock()
 	client := c.clients[node]

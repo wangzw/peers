@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,11 @@ const (
 	// sets, so one propagation hop costs at most one interval.
 	dadReconcileInterval = time.Second
 
+	// dadAddressCheckInterval must match broker.address_check_interval in
+	// dadConfig: after a view change the Broker spots the new addresses at the
+	// next check and republishes the card over the link that is still up.
+	dadAddressCheckInterval = time.Second
+
 	dadPropagationBound = 2*dadReconcileInterval + harness.EventTimeout
 
 	// dadPropagationQuietWindow must span more than one reconciliation
@@ -27,20 +33,10 @@ const (
 	// whole window.
 	dadPropagationQuietWindow = 2*dadReconcileInterval + 3*time.Second
 
-	// dadReconnectMax is link.reconnect_max under harness.FastTimers, copied
-	// here as a literal (harness.FastReconnectMax holds the same value), so the
-	// two must be kept in step.
-	dadReconnectMax = 400 * time.Millisecond
-
-	// gRPC raises client probe intervals below ten seconds to its own
-	// minimum, so ten seconds is the shortest useful interval and the
-	// timeout is shortened instead.
-	dadKeepaliveInterval = 10 * time.Second
-	dadKeepaliveTimeout  = time.Second
-
-	dadAddressChangeBound = dadReconcileInterval + dadKeepaliveInterval +
-		dadKeepaliveTimeout + dadReconnectMax + 2*dadReconcileInterval +
-		harness.EventTimeout
+	// dadAddressChangeBound is one address check plus the two reconciliation
+	// hops from hostA to hostC. The view change leaves the link up, so no
+	// reconnect or keepalive wait enters it.
+	dadAddressChangeBound = dadAddressCheckInterval + dadPropagationBound
 )
 
 // TestCardFollowsAddressChange checks that a public Broker whose interface
@@ -53,13 +49,18 @@ func TestCardFollowsAddressChange(t *testing.T) {
 	oldAddr := adAddr(c, "hostA", "net", adPort)
 	fpA := dadWaitCardAt(t, cNode, oldAddr, dadPropagationBound)
 
-	// Delete the old address before adding the new one: adding the new one as
-	// a secondary and then deleting the primary removes both on this kernel.
-	dev, oldCIDR := dadInterfaceOf(t, c, "hostA", c.Addr("hostA", "net"))
+	// The Broker reads its address from the view, so replacing the view's
+	// address changes what it advertises without touching the kernel.
+	_, oldCIDR := dadInterfaceOf(t, c, "hostA", c.Addr("hostA", "net"))
 	newCIDR, newHost := dadReplaceLastOctet(t, oldCIDR, 200)
-	c.Root(t, "hostA", "ip", "addr", "del", oldCIDR, "dev", dev)
-	c.Root(t, "hostA", "ip", "addr", "add", newCIDR, "dev", dev)
-	c.Root(t, "hostA", "ip", "route", "replace", "default", "dev", dev)
+	newPrefix, err := netip.ParsePrefix(newCIDR)
+	if err != nil {
+		t.Fatalf("parsing %q as an IPv4 prefix: %v", newCIDR, err)
+	}
+	c.SetNetView(t, "hostA", harness.NetView{
+		Default4: "net",
+		Addrs4:   map[string][]netip.Prefix{"net": {newPrefix}},
+	})
 	newAddr := net.JoinHostPort(newHost, adPort)
 
 	dadWaitCardAddresses(t, cNode, fpA, []string{newAddr}, dadAddressChangeBound)
@@ -290,8 +291,11 @@ func dadWaitPeerAddresses(t *testing.T, node *harness.Node, fp string, want []st
 
 func dadInterfaceOf(t *testing.T, c *harness.Cluster, node, addr string) (string, string) {
 	t.Helper()
-	out := c.Root(t, node, "ip", "-o", "-4", "addr", "show", "to", addr)
-	fields := strings.Fields(out)
+	res := c.Node(node).Exec(t, []string{"ip", "-o", "-4", "addr", "show", "to", addr}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("node %s: finding the interface carrying %s: exit %d: %s", node, addr, res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	fields := strings.Fields(res.Stdout)
 	for i := 0; i+1 < len(fields); i++ {
 		if fields[i] != "inet" || !strings.HasPrefix(fields[i+1], addr+"/") {
 			continue
@@ -301,7 +305,7 @@ func dadInterfaceOf(t *testing.T, c *harness.Cluster, node, addr string) (string
 		}
 		return strings.TrimSuffix(fields[i-1], ":"), fields[i+1]
 	}
-	t.Fatalf("no interface carries %s: %q", addr, out)
+	t.Fatalf("no interface carries %s: %q", addr, res.Stdout)
 	return "", ""
 }
 

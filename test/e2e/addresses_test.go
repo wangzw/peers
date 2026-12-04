@@ -67,7 +67,11 @@ func TestAdvertisedAddresses(t *testing.T) {
 		adRestart(t, bNode, adConfig("broker:\n  listen: \"\"\n"), opB)
 		opB = adOperator(t, bNode)
 		defer opB.End(t)
-		for _, line := range strings.Split(c.Root(t, "hostB", "ss", "-ltnH"), "\n") {
+		listeners := bNode.Exec(t, []string{"ss", "-ltnH"}, nil)
+		if listeners.ExitCode != 0 {
+			t.Fatalf("hostB: listing listeners: exit %d: %s", listeners.ExitCode, strings.TrimSpace(listeners.Stderr))
+		}
+		for _, line := range strings.Split(listeners.Stdout, "\n") {
 			line = strings.TrimSpace(line)
 			// Docker's embedded DNS listener is not the Broker's.
 			if line == "" || strings.Contains(line, "127.0.0.11:") {
@@ -99,7 +103,7 @@ func TestAdvertisedAddresses(t *testing.T) {
 			adAddr(c, "hostB", "net", adPort),
 		}, adWaitBound)
 
-		c.AddDefaultRoute6(t, "hostB")
+		c.SetNetView(t, "hostB", harness.NetView{Default4: "net", Default6: "net"})
 		adWaitPeerAddresses(t, aNode, "hostB.peer", []string{
 			adAddr(c, "hostB", "net", adPort),
 			adAddr6(c, "hostB", "net", adPort),
@@ -253,9 +257,9 @@ func TestAdvertisedAddresses(t *testing.T) {
 		c := harness.Up(t, harness.TopoSingle)
 		node := c.Node("hostA")
 		addr := c.Addr("hostA", "net")
-		// TopoSingle's compose file starts without a default route; the
-		// single-host topology needs one on eth0 for the advertised list.
-		c.SetDefaultRoute(t, "hostA", "")
+		// TopoSingle's view is empty; this subtest needs an address on net for
+		// the advertised list.
+		c.SetNetView(t, "hostA", harness.NetView{Default4: "net"})
 		adStartBroker(t, node, adConfig())
 		op := adOperator(t, node)
 		defer op.End(t)
@@ -283,13 +287,34 @@ func TestAdvertisedAddresses(t *testing.T) {
 
 		op.End(t)
 		node.StopBroker(t, syscall.SIGTERM)
-		c.DelDefaultRoute(t, "hostA")
+		c.SetNetView(t, "hostA", harness.NetView{})
 		adStartBroker(t, node, adConfig())
 		op = adOperator(t, node)
 		defer op.End(t)
 		key := adCreateKey(t, op)
 		if len(key.Addresses) != 0 {
 			t.Fatalf("shown_addresses = %v without a default route, want none", key.Addresses)
+		}
+		if !strings.Contains(strings.ToLower(key.Note), "no address to show") {
+			t.Fatalf("the note %q does not say there is no address to show", key.Note)
+		}
+
+		// Without the injection point the Broker reads the kernel, whose
+		// internal network has no default route either.
+		op.End(t)
+		node.StopBroker(t, syscall.SIGTERM)
+		start := node.StartBroker(t, harness.BrokerSpec{
+			ConfigYAML: adConfig(),
+			Env:        map[string]string{harness.NetDirEnv: ""},
+		})
+		if !start.Running {
+			t.Fatalf("the Broker did not start without %s: exit %d: %s", harness.NetDirEnv, start.ExitCode, strings.TrimSpace(start.StderrLast))
+		}
+		op = adOperator(t, node)
+		defer op.End(t)
+		key = adCreateKey(t, op)
+		if len(key.Addresses) != 0 {
+			t.Fatalf("shown_addresses = %v on the kernel without a default route, want none", key.Addresses)
 		}
 		if !strings.Contains(strings.ToLower(key.Note), "no address to show") {
 			t.Fatalf("the note %q does not say there is no address to show", key.Note)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -261,8 +262,9 @@ func TestInfraMITMRedirect(t *testing.T) {
 	}
 }
 
-// TestInfraFlatV6 checks both IPv6 directions on the flat network, that no
-// IPv6 default route exists, and that AddDefaultRoute6 installs one.
+// TestInfraFlatV6 checks both IPv6 directions on the flat network, that the
+// kernel has no IPv6 default route, and that a view with one names the interface
+// carrying hostB's IPv6 address on net.
 func TestInfraFlatV6(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlatV6)
@@ -279,17 +281,47 @@ func TestInfraFlatV6(t *testing.T) {
 		t.Fatalf("hostA cannot reach hostB at %s over IPv6", hostB)
 	}
 
+	// Docker gives an internal network no default route, so the topology needs
+	// no route removal. Check that read-only as the node's account, then check
+	// that the view carries the IPv6 default route the Broker reads.
 	for _, node := range []string{"hostA", "hostB"} {
-		out := c.Root(t, node, "ip", "-6", "route", "show", "default")
-		if strings.TrimSpace(out) != "" {
-			t.Fatalf("%s has an IPv6 default route before AddDefaultRoute6: %q", node, out)
+		res := c.Node(node).Exec(t, []string{"ip", "-6", "route", "show", "default"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("%s: listing the IPv6 default route: exit %d: %s", node, res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		if got := strings.TrimSpace(res.Stdout); got != "" {
+			t.Fatalf("%s has an IPv6 default route: %q", node, got)
 		}
 	}
+	addr6 := c.Addr6("hostB", "net")
+	res := c.Node("hostB").Exec(t, []string{"ip", "-o", "-6", "addr", "show", "to", addr6}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("hostB: finding the interface carrying %s: exit %d: %s", addr6, res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	fields := strings.Fields(res.Stdout)
+	if len(fields) < 2 {
+		t.Fatalf("hostB: no interface carries %s: %q", addr6, res.Stdout)
+	}
+	dev := strings.TrimSuffix(fields[1], ":")
 
-	c.AddDefaultRoute6(t, "hostB")
-	out := c.Root(t, "hostB", "ip", "-6", "route", "show", "default")
-	if strings.TrimSpace(out) == "" {
-		t.Fatal("hostB has no IPv6 default route after AddDefaultRoute6")
+	c.SetNetView(t, "hostB", harness.NetView{Default4: "net", Default6: "net"})
+	data, err := os.ReadFile(filepath.Join(c.CTLDir(t, "hostB"), "net", "ipv6_route"))
+	if err != nil {
+		t.Fatalf("reading the view's ipv6_route: %v", err)
+	}
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		lineFields := strings.Fields(line)
+		if len(lineFields) < 10 {
+			continue
+		}
+		if strings.Trim(lineFields[0], "0") != "" || lineFields[1] != "00" || lineFields[9] != dev {
+			continue
+		}
+		found = true
+	}
+	if !found {
+		t.Fatalf("the view's ipv6_route has no default route on %s: %q", dev, data)
 	}
 }
 
