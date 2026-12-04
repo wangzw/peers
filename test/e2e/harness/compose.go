@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -418,6 +419,94 @@ func (c *Cluster) composeCommand(args ...string) *exec.Cmd {
 	cmd := exec.Command("docker", argv...)
 	cmd.Env = c.env
 	return cmd
+}
+
+// ExecAs runs argv in node as account and returns its exit status and output.
+// Each environment entry is passed as -e K=V in key order. A failure of docker
+// compose to start the command fails the test instead of being returned as the
+// command's exit status; a test that asserts a specific non-zero status must
+// also check Stderr, because compose's own failures (a missing service, a
+// stopped node) exit 1 too. An account that is empty, root or malformed fails
+// the test before anything runs.
+func (c *Cluster) ExecAs(t testing.TB, node, account string, env map[string]string, argv ...string) ExecResult {
+	t.Helper()
+	if !execAsAccountOK(account) {
+		t.Fatalf("harness: ExecAs: %q is not an account ExecAs may run as (not empty, root or colon-named)", account)
+	}
+	if len(argv) == 0 {
+		t.Fatalf("harness: ExecAs needs a command")
+	}
+	cmd := c.composeCommand(execAsArgs(node, account, env, argv)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("harness: running %v as %s in %s: %v", argv, account, node, err)
+	}
+	if code := exitErr.ExitCode(); dockerCouldNotStart(code) {
+		t.Fatalf("harness: running %v as %s in %s: docker compose could not start the command (exit %d): %s",
+			argv, account, node, code, strings.TrimSpace(stderr.String()))
+	}
+	return ExecResult{ExitCode: exitErr.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String()}
+}
+
+// dockerCouldNotStart reports whether docker's exit status means it never ran
+// the command: 125 is a daemon error, 126 the command cannot be invoked and 127
+// it cannot be found.
+func dockerCouldNotStart(code int) bool {
+	return code >= 125 && code <= 127
+}
+
+// execAsAccountOK reports whether account is one ExecAs may run as: a non-empty
+// account name or uid that is neither root (its name, uid 0 or a user:group pair)
+// nor malformed.
+func execAsAccountOK(account string) bool {
+	if account == "" || account == "root" || strings.Contains(account, ":") {
+		return false
+	}
+	if n, err := strconv.Atoi(account); err == nil {
+		return n != 0
+	}
+	return accountNameShape(account)
+}
+
+// accountNameShape reports whether name has the shape of a POSIX account name:
+// at most 32 characters, a lowercase letter or underscore first, then lowercase
+// letters, digits, underscores and hyphens.
+func accountNameShape(name string) bool {
+	if name == "" || len(name) > 32 {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z' || r == '_':
+		case i > 0 && (r >= '0' && r <= '9' || r == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// execAsArgs builds the compose arguments that run argv in node as account,
+// with every environment entry as one -e K=V in key order.
+func execAsArgs(node, account string, env map[string]string, argv []string) []string {
+	args := []string{"exec", "-T", "-u", account}
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		args = append(args, "-e", key+"="+env[key])
+	}
+	args = append(args, node)
+	return append(args, argv...)
 }
 
 func overrideFileIfAny(path string) []string {

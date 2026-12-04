@@ -4,6 +4,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -109,6 +110,128 @@ func TestComposeCommandCarriesEveryFile(t *testing.T) {
 	want = []string{"docker", "compose", "-p", "proj", "-f", "/tmp/base.yaml", "down"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("composeCommand without an override = %v, want %v", got, want)
+	}
+}
+
+// TestExecAsCommandCarriesAccountEnvAndArgv checks that ExecAs runs through
+// compose exec as the account, passes the environment entries in key order and
+// names the node before the command.
+func TestExecAsCommandCarriesAccountEnvAndArgv(t *testing.T) {
+	c := &Cluster{
+		project:      "proj",
+		composeFiles: []string{"/tmp/base.yaml", "/tmp/override.yaml"},
+		env:          os.Environ(),
+	}
+	env := map[string]string{
+		"HOME":  "/home/other",
+		"EXTRA": "value",
+	}
+	got := c.composeCommand(execAsArgs("hostA", "other", env, []string{"e2e-node", "oneshot-session"})...).Args
+	want := []string{
+		"docker", "compose", "-p", "proj",
+		"-f", "/tmp/base.yaml", "-f", "/tmp/override.yaml",
+		"exec", "-T", "-u", "other",
+		"-e", "EXTRA=value", "-e", "HOME=/home/other",
+		"hostA", "e2e-node", "oneshot-session",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("execAsArgs = %v, want %v", got, want)
+	}
+}
+
+// TestExecAsAccountGuardsRootAndMalformed checks the accounts ExecAs accepts and
+// refuses: it never runs as root, as an empty or colon-named user, or as a
+// malformed name.
+func TestExecAsAccountGuardsRootAndMalformed(t *testing.T) {
+	cases := []struct {
+		account string
+		want    bool
+	}{
+		{"other", true},
+		{"peer", true},
+		{"alice", true},
+		{"1000", true},
+		{"", false},
+		{"root", false},
+		{"0", false},
+		{"00", false},
+		{"0:0", false},
+		{"root:x", false},
+		{"a;b", false},
+		{"a/b", false},
+		{"Alice", false},
+		{"2alice", false},
+	}
+	for _, tc := range cases {
+		if got := execAsAccountOK(tc.account); got != tc.want {
+			t.Errorf("execAsAccountOK(%q) = %v, want %v", tc.account, got, tc.want)
+		}
+	}
+}
+
+// TestDockerCouldNotStart checks the exit statuses docker uses for its own
+// failure to start a command.
+func TestDockerCouldNotStart(t *testing.T) {
+	cases := []struct {
+		code int
+		want bool
+	}{{124, false}, {125, true}, {126, true}, {127, true}, {128, false}}
+	for _, tc := range cases {
+		if got := dockerCouldNotStart(tc.code); got != tc.want {
+			t.Errorf("dockerCouldNotStart(%d) = %v, want %v", tc.code, got, tc.want)
+		}
+	}
+}
+
+// TestExecAsArgsPreservesValuesAndArgv checks that environment values are passed
+// verbatim, an empty environment adds no -e, and an argv starting with a dash
+// follows the node name unchanged.
+func TestExecAsArgsPreservesValuesAndArgv(t *testing.T) {
+	env := map[string]string{
+		"WITH SPACE": "a b c",
+		"EQUAL":      "k=v=w",
+		"SUBST":      "$(x)",
+	}
+	got := execAsArgs("hostA", "other", env, []string{"-x", "cmd"})
+	want := []string{
+		"exec", "-T", "-u", "other",
+		"-e", "EQUAL=k=v=w", "-e", "SUBST=$(x)", "-e", "WITH SPACE=a b c",
+		"hostA", "-x", "cmd",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("execAsArgs with values = %v, want %v", got, want)
+	}
+
+	got = execAsArgs("hostA", "other", nil, []string{"id"})
+	want = []string{"exec", "-T", "-u", "other", "hostA", "id"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("execAsArgs with an empty environment = %v, want %v", got, want)
+	}
+}
+
+// TestArtifactCommandsRunAsImageAccount checks that collectArtifacts runs as the
+// image account's uid, never root, and no longer dumps a packet filter.
+func TestArtifactCommandsRunAsImageAccount(t *testing.T) {
+	account := artifactAccount()
+	if account == "0" || account == "root" {
+		t.Fatalf("collectArtifacts runs as %q, want the image account's uid, never root", account)
+	}
+	if _, err := strconv.Atoi(account); err != nil {
+		t.Fatalf("artifactAccount() = %q, want a numeric uid", account)
+	}
+
+	var commands []string
+	for _, command := range artifactCommands() {
+		joined := strings.Join(command, " ")
+		if strings.Contains(joined, "iptables-save") {
+			t.Fatalf("collectArtifacts still runs %q", joined)
+		}
+		commands = append(commands, joined)
+	}
+	for _, want := range []string{"ip addr", "ip route"} {
+		if !slices.Contains(commands, want) {
+			t.Errorf("collectArtifacts does not run %q; it runs %v", want, commands)
+		}
 	}
 }
 
