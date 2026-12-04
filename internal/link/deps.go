@@ -35,7 +35,10 @@ type Peers interface {
 	// ObserveAcceptorAddresses replaces the acceptor-sourced candidate addresses
 	// of fp.
 	ObserveAcceptorAddresses(fp pairing.Fingerprint, addresses []config.AdvertisedAddr)
-	// ObserveConnected records address as fp's last connected address.
+	// ObserveConnected records address as fp's last connected address. The link
+	// calls it on the dialing path, outside the lock, before installing the
+	// connection; it may write to disk when the address changes, and it must
+	// not call back into the link.
 	ObserveConnected(fp pairing.Fingerprint, address string)
 	// Accept runs the responder side of a pairing handshake over conn and
 	// closes conn on failure.

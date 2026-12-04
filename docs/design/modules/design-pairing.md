@@ -85,7 +85,7 @@ func (p *Pairing) Unpair(fp Fingerprint) error
 
 func (p *Pairing) ObserveAlias(fp Fingerprint, alias string)                  // called by link on receiving Hello or PeerInfo; records the alias the peer reports
 func (p *Pairing) ObserveAcceptorAddresses(fp Fingerprint, addresses []config.AdvertisedAddr) // called by link when this side is the dialer and the acceptor's Hello or PeerInfo is received; adopts or refuses the list
-func (p *Pairing) ObserveConnected(fp Fingerprint, address string)                            // called by link after the dial connects and the link is established; address is direct or relay
+func (p *Pairing) ObserveConnected(fp Fingerprint, address string)                            // called by link after Hello succeeds on that address, before it installs the link and notifies subscribers; address is direct or relay
 func (p *Pairing) UpdateCardAddresses(fp Fingerprint, addresses []config.AdvertisedAddr)      // called by broker when a peer's card is accepted
 func (p *Pairing) Candidates(fp Fingerprint) (addresses []string, last string)                // for link to dial; direct items, then relay items; empty when this side is the acceptor
 

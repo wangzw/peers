@@ -22,27 +22,6 @@ import (
 // that needs a failed dial does not depend on a port staying free.
 const unreachableAddr = "127.0.0.1:1"
 
-// gateConnectedPeers wraps a FakePeers and holds back its hold-th
-// ObserveConnected call until gate is closed.
-type gateConnectedPeers struct {
-	*linktest.FakePeers
-	hold  int
-	gate  <-chan struct{}
-	mu    sync.Mutex
-	calls int
-}
-
-func (g *gateConnectedPeers) ObserveConnected(fp Fingerprint, address string) {
-	g.mu.Lock()
-	g.calls++
-	n := g.calls
-	g.mu.Unlock()
-	if n == g.hold {
-		<-g.gate
-	}
-	g.FakePeers.ObserveConnected(fp, address)
-}
-
 type dialEvent struct {
 	up   bool
 	peer Fingerprint
@@ -123,14 +102,6 @@ func (h *dialHarness) recordDial(address string) {
 func (h *dialHarness) start() {
 	SetTestKnobs(h.l, TestKnobs{OnDial: h.recordDial})
 	h.l.Start()
-}
-
-// gateConnected wraps the link's peer table so its hold-th ObserveConnected
-// call blocks until the returned channel is closed. Call it before start.
-func (h *dialHarness) gateConnected(hold int) chan struct{} {
-	gate := make(chan struct{})
-	h.l.peers = &gateConnectedPeers{FakePeers: h.peers, hold: hold, gate: gate}
-	return gate
 }
 
 func (h *dialHarness) dialedAddrs() []string {
@@ -649,14 +620,6 @@ func TestRoleMismatchBacksOff(t *testing.T) {
 // with connection_lost after an outage and reconnects after the interval.
 func TestREQBrokerPairing018_ReconnectAfterOutage(t *testing.T) {
 	dialer := newDialHarness(t)
-	connectedGate := dialer.gateConnected(1)
-	// Release the gate even when the test fails before its success-path close:
-	// the dialing goroutine would otherwise stay blocked in ObserveConnected and
-	// the harness cleanup would wait for it until the package timeout. The
-	// cleanup is registered after the harness so it runs before the harness's.
-	var releaseGate sync.Once
-	release := func() { releaseGate.Do(func() { close(connectedGate) }) }
-	t.Cleanup(release)
 	acceptor := newDialHarness(t)
 	acceptorAddr := serveAcceptor(t, acceptor)
 	proxy := linktest.NewProxy(t, acceptorAddr)
@@ -670,10 +633,6 @@ func TestREQBrokerPairing018_ReconnectAfterOutage(t *testing.T) {
 	dialer.waitUp(t, acceptorFP)
 	acceptor.waitUp(t, dialerFP)
 
-	release()
-	dialer.peers.Wait(t, func() bool {
-		return len(dialer.peers.Observed(acceptorFP).Connected) >= 1
-	})
 	obs := dialer.peers.Observed(acceptorFP)
 	if len(obs.Connected) == 0 || obs.Connected[len(obs.Connected)-1] != proxy.Addr() {
 		t.Fatalf("connected addresses = %v, want last %s", obs.Connected, proxy.Addr())
@@ -796,13 +755,12 @@ func TestPairDialRunsConnAfterDrop(t *testing.T) {
 	dialer, acceptor, addr := pairHarness(t)
 	acceptorFP := acceptor.peers.Fingerprint()
 
+	// Drop the peer once the dial loop starts: startDialLoop has already taken
+	// the record, and the goroutine it launched has not run the connection yet.
 	var dropOnce sync.Once
-	dialer.peers.SetConnectedHook(func(fp Fingerprint, _ string) {
-		if fp != acceptorFP {
-			return
-		}
-		dropOnce.Do(func() { dialer.l.Drop(fp) })
-	})
+	SetTestKnobs(dialer.l, TestKnobs{BeforeDialLoop: func() {
+		dropOnce.Do(func() { dialer.l.Drop(acceptorFP) })
+	}})
 
 	if err := dialer.l.PairDial(context.Background(), addr, nil, linktest.FakePairRun(dialer.peers, "acceptor")); err != nil {
 		t.Fatalf("PairDial: %v", err)
@@ -859,6 +817,28 @@ func TestClosedDialLoopClosesInitialConnection(t *testing.T) {
 
 	if handled.Load() {
 		t.Fatal("state handler ran after Close returned")
+	}
+}
+
+// TestStartDialLoopRunsInitialAfterDrop checks that startDialLoop runs an
+// initial connection whose record Drop removed before the call: Drop's state
+// handler only finishes once the connection runs, so its down notification
+// depends on it.
+func TestStartDialLoopRunsInitialAfterDrop(t *testing.T) {
+	h := newRecordHarness(t)
+	peer := Fingerprint{0xD1}
+	c := newRecordConn(t, peer, pairing.RoleDialer)
+	delivered, ok := h.l.install(peer, pairing.RoleDialer, c, []byte("salt"), h.l.dropGeneration(peer))
+	if !ok {
+		t.Fatal("install returned false")
+	}
+
+	h.l.Drop(peer)
+	h.l.startDialLoop(peer, c, delivered, false)
+
+	evs := h.waitCount(t, 2)
+	if evs[1].up || evs[1].peer != peer {
+		t.Fatalf("second event = %+v, want a down for the dropped peer", evs[1])
 	}
 }
 
