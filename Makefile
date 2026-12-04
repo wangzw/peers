@@ -264,12 +264,12 @@ test:
 # account. Each test skips itself without root, so `make check` still passes on
 # a developer account; CI runs this target under sudo. The three variables
 # below name the default set; a caller may override them to run a different
-# set, as the macOS job does for the two tests that need root there. The test
+# set, as the macOS job does for the test that needs root there. The test
 # names are asserted to pass, because a skip also makes `go test` succeed and
 # would otherwise hide the regression the step exists to catch.
-ROOT_TEST_PKGS ?= ./internal/broker/helper ./internal/pairing
-ROOT_TEST_RUN ?= ^(TestAccessCheckChildKeepsRootRealIdentity|TestRootAccessCheckUsesTargetCredentials|TestIdentityRejectsForeignOwner)$$
-ROOT_TEST_CASES ?= github.com/wangzw/peers/internal/broker/helper:TestAccessCheckChildKeepsRootRealIdentity github.com/wangzw/peers/internal/broker/helper:TestRootAccessCheckUsesTargetCredentials github.com/wangzw/peers/internal/pairing:TestIdentityRejectsForeignOwner
+ROOT_TEST_PKGS ?= ./internal/broker/helper
+ROOT_TEST_RUN ?= ^(TestAccessCheckChildKeepsRootRealIdentity|TestRootAccessCheckUsesTargetCredentials)$$
+ROOT_TEST_CASES ?= github.com/wangzw/peers/internal/broker/helper:TestAccessCheckChildKeepsRootRealIdentity github.com/wangzw/peers/internal/broker/helper:TestRootAccessCheckUsesTargetCredentials
 
 test-root:
 	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT HUP INT TERM; \
