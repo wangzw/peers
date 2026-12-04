@@ -235,9 +235,9 @@ func TestInfraMITMRedirect(t *testing.T) {
 	}
 }
 
-// TestInfraFlatV6 checks both IPv6 directions on the flat network and that a
-// view with an IPv6 default route names the interface that carries hostB's IPv6
-// address on net.
+// TestInfraFlatV6 checks both IPv6 directions on the flat network, that the
+// kernel has no IPv6 default route, and that a view with one names the interface
+// carrying hostB's IPv6 address on net.
 func TestInfraFlatV6(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoFlatV6)
@@ -254,8 +254,18 @@ func TestInfraFlatV6(t *testing.T) {
 		t.Fatalf("hostA cannot reach hostB at %s over IPv6", hostB)
 	}
 
-	// The topology no longer removes Docker's IPv6 default route: the Broker
-	// reads the view instead, so the view is what must carry the default route.
+	// Docker gives an internal network no default route, so the topology needs
+	// no route removal. Check that read-only as the node's account, then check
+	// that the view carries the IPv6 default route the Broker reads.
+	for _, node := range []string{"hostA", "hostB"} {
+		res := c.Node(node).Exec(t, []string{"ip", "-6", "route", "show", "default"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("%s: listing the IPv6 default route: exit %d: %s", node, res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		if got := strings.TrimSpace(res.Stdout); got != "" {
+			t.Fatalf("%s has an IPv6 default route: %q", node, got)
+		}
+	}
 	addr6 := c.Addr6("hostB", "net")
 	res := c.Node("hostB").Exec(t, []string{"ip", "-o", "-6", "addr", "show", "to", addr6}, nil)
 	if res.ExitCode != 0 {
