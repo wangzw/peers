@@ -294,8 +294,8 @@ For each connected peer, `peers broker list` MUST show whether the link is direc
 `peers service status` MUST show its Relays table in full to every account that can use the Broker, also to an account without read permission on the Broker's configuration file.
 
 - **Acceptance**: On a system Broker with relays R1 and R2 configured, an account without read permission on the Broker's configuration file runs `peers service status`: the Relays table lists R1 and R2 with the same relay state and detail as the output of `peers service status` run by an account with read permission. Neither output contains the relay API key of R1 or R2 (`REQ-broker-config-076`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_status_test.go` `TestREQBrokerDiscovery034_SystemBrokerRelays`
 
 ## Data Requirements
 

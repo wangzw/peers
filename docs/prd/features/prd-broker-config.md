@@ -632,16 +632,16 @@ A Broker started from within a Claude Code session's process tree MUST start and
 A user MUST be able to configure a list of relays, each entry named and giving the relay's address, a relay API key, an optional pinned certificate fingerprint and whether the Broker registers at that relay.
 
 - **Acceptance**: Configure two relays under different names in the configuration file: both appear under their names with a [relay state](../../glossary.md) in the result of `REQ-broker-discovery-020`, the Relays table of `peers service status` included, and reading configuration shows each entry's name, address, pinned fingerprint and registration setting, with the relay API key shown only as set.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_status_test.go` `TestREQBrokerConfig072_RelayEntriesInStatus`
 
 ### REQ-broker-config-073
 
 A Broker MUST register at a configured relay unless that relay's entry sets registration off.
 
 - **Acceptance**: Configure relay R with no registration setting: the Broker keeps a [relay registration](../../glossary.md) at R, and the relay state of R is registered. Set registration off for R: the Broker keeps no relay registration at R, and the relay state of R is registration off.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig073_RegisterUnlessOff`
 
 ### REQ-broker-config-074
 
@@ -656,24 +656,24 @@ The direct probe interval, at which the dialer of a [relayed link](../../glossar
 A relay API key MUST be settable only in the configuration file: setting, changing or deleting it through a tool or a terminal command MUST fail with an error stating that it can only be set in the configuration file, and MUST change neither the file nor the key the Broker uses.
 
 - **Acceptance**: An account with write permission on the configuration file sets, changes and deletes a relay API key through `set_config` in a session and through the terminal command that modifies configuration: each attempt returns an error stating that the key can only be set in the configuration file, and the configuration file content and the key the Broker authenticates with are unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig075_KeySetOnlyInFile`
 
 ### REQ-broker-config-076
 
 Tool results, terminal command output, the runtime log and the audit log MUST NOT contain the value of a relay API key.
 
 - **Acceptance**: Set a relay API key in the configuration file and let the Broker register with it, then replace it and let the Broker register with the new key, reading configuration through a tool and in the terminal along the way. Searching every tool result and terminal output produced, the runtime log and the audit log finds neither value.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig076_NoKeyInOutput`
 
 ### REQ-broker-config-077
 
 A Broker's advertised address list MUST contain a [relay address](../../glossary.md) for exactly those configured relays at which it is set to register, whatever the current state of each relay registration.
 
 - **Acceptance**: Configure relays R1 and R2 set to register and R3 set not to register: the Broker's advertised address list in a dialer's `list_brokers` result contains its relay address at R1 and its relay address at R2 besides its direct items, and no relay address at R3; when the Broker is public, the list in its card in a non-peer's `list_brokers` result is the same. Make R2 unreachable so that the relay state of R2 is registering: the relay address at R2 is still in both lists. A Broker whose listen address is empty and that has R1 configured has a non-empty advertised address list that contains its relay address at R1.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/advertised_test.go` `TestREQBrokerConfig077_AdvertisedRelayAddresses`
 
 ### REQ-broker-config-078
 
@@ -688,8 +688,8 @@ When the user replaces a relay API key in the configuration file, the Broker MUS
 When the relay configuration makes the relay items of the advertised address list exceed 4, the Broker MUST refuse to start and point out the relay option; such a change during operation MUST fail and keep the original value.
 
 - **Acceptance**: Configure five relays set to register, then start the Broker: startup fails and the error points out the relay option. Configure five relays of which only four are set to register: the Broker starts, and its advertised address list has four relay items. While it runs, add a sixth relay set to register in the configuration file: the Broker does not adopt it, and reading configuration gives the original value. Switch registration on for the fifth relay through a tool: the call returns an error, and reading configuration gives the original value.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig079_RelayItemsLimit`
 
 ### REQ-broker-config-080
 
@@ -880,8 +880,8 @@ When `peers service install`, `start` or `restart` leaves the service running wi
 `peers service status` MUST show this Broker's alias, fingerprint and advertised address list.
 
 - **Acceptance**: On a Broker with a relay configured to register (`REQ-broker-config-077`) and paired with one peer, an account with read permission on the Broker's configuration file runs `peers service status` without creating a pairing key: the alias, the fingerprint and every item of the advertised address list in the output, relay items included, equal those the peer's `list_brokers` result shows for this Broker.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-config-109 status shows this Broker's identity` (the Broker half) and `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-109` (the permission half: an account without read permission on the system configuration sees the same alias, fingerprint and addresses as an account with it); the relay half stays with batch two
+- **Status**: Implemented
+- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-config-109 status shows this Broker's identity` (the Broker half), `test/e2e/system/status_by_account_test.go` `TestServiceStatusByAccount/REQ-broker-config-109` (the permission half: an account without read permission on the system configuration sees the same alias, fingerprint and addresses as an account with it) and `test/e2e/system/relay_status_test.go` `TestREQBrokerConfig109_RelayHalf` (the relay half: the status output, relay item included, equals the peer's `list_brokers` card)
 
 ### REQ-broker-config-110
 

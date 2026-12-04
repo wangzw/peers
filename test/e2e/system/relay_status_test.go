@@ -1,0 +1,589 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/test/e2e/harness"
+	"github.com/wangzw/peers/test/e2e/node"
+	"github.com/wangzw/peers/test/e2e/syscontainer"
+)
+
+// relayStatusRelay is a product relay a system test started as account peer.
+type relayStatusRelay struct {
+	addr        string
+	fingerprint string
+	key         string
+	paths       relay.Paths
+	// start and stop restart the relay on the files it reads.
+	start func()
+	stop  func()
+}
+
+// TestREQBrokerConfig072_RelayEntriesInStatus checks that two relay entries,
+// one registered and one unreachable, appear under their names with their
+// states in the status output and in the Relays table, and that reading the
+// configuration shows the entries with the API key only as set.
+func TestREQBrokerConfig072_RelayEntriesInStatus(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Plain)
+		return
+	}
+
+	r := relayStatusStartRelay(t, "")
+	dead := relayStatusDeadAddr(t)
+	listen := relayStatusFreePort(t)
+	config := fmt.Sprintf(`broker:
+  listen: "127.0.0.1:%s"
+relays:
+  live:
+    address: %q
+    api_key: %q
+    fingerprint: %q
+    register: true
+  unreachable:
+    address: %q
+    api_key: %q
+    register: true
+update:
+  check: false
+`, listen, r.addr, r.key, r.fingerprint, dead, r.key)
+	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", config)
+	syscontainer.StartUserBroker(t, "peer")
+
+	sess := syscontainer.NewSession(t, "peer", "relay-status-072")
+	relayStatusWaitRelayStates(t, sess, map[string]string{"live": "registered", "unreachable": "registering"})
+
+	relayStatusWaitStatusTable(t, "peer", func(table string) bool {
+		return strings.Contains(table, "live") && strings.Contains(table, "registered") &&
+			strings.Contains(table, "unreachable") && strings.Contains(table, "registering")
+	})
+
+	text, isError := sess.Call(t, "get_config", map[string]any{})
+	if isError {
+		t.Fatalf("get_config: %s", text)
+	}
+	var out mcpserver.GetConfigOut
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("decoding get_config: %v", err)
+	}
+	values := make(map[string]string, len(out.Entries))
+	for _, entry := range out.Entries {
+		values[entry.Key] = entry.Value
+	}
+	for _, want := range []struct{ key, value string }{
+		{"relays.live.address", r.addr},
+		{"relays.live.fingerprint", r.fingerprint},
+		{"relays.live.register", "true"},
+		{"relays.live.api_key", "(set)"},
+		{"relays.unreachable.address", dead},
+		{"relays.unreachable.register", "true"},
+		{"relays.unreachable.api_key", "(set)"},
+	} {
+		if got := values[want.key]; got != want.value {
+			t.Errorf("%s = %q, want %q", want.key, got, want.value)
+		}
+	}
+	if strings.Contains(text, r.key) {
+		t.Errorf("get_config returned the relay API key")
+	}
+}
+
+// TestREQBrokerConfig109_RelayHalf checks that the status output of a Broker
+// registered at a relay shows the same alias, fingerprint and advertised
+// addresses, relay item included, as its peer's list_brokers result.
+func TestREQBrokerConfig109_RelayHalf(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Plain)
+		return
+	}
+
+	r := relayStatusStartRelay(t, "")
+	otherKey := relayStatusIssueKey(t, "alice")
+	relayStatusWaitAdopted(t, r.paths.StatusFile, 1, 2)
+	peerConfig := fmt.Sprintf(`broker:
+  listen: ""
+relays:
+  home:
+    address: %q
+    api_key: %q
+    fingerprint: %q
+    register: true
+update:
+  check: false
+`, r.addr, r.key, r.fingerprint)
+	otherConfig := fmt.Sprintf(`broker:
+  listen: ""
+relays:
+  home:
+    address: %q
+    api_key: %q
+    fingerprint: %q
+    register: true
+update:
+  check: false
+`, r.addr, otherKey, r.fingerprint)
+	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", peerConfig)
+	writeAccountFile(t, "other", "/home/other/.peers/config.yaml", otherConfig)
+	syscontainer.StartUserBroker(t, "peer")
+	syscontainer.StartUserBroker(t, "other")
+
+	peerSess := syscontainer.NewSession(t, "peer", "relay-status-109-peer")
+	otherSess := syscontainer.NewSession(t, "other", "relay-status-109-other")
+	relayStatusWaitRelayStates(t, peerSess, map[string]string{"home": "registered"})
+	relayStatusWaitRelayStates(t, otherSess, map[string]string{"home": "registered"})
+	e2eSysWaitRegistered(t, peerSess)
+	e2eSysWaitRegistered(t, otherSess)
+
+	// Pair the two Brokers through the relay; the peer Broker has no direct
+	// address to show.
+	pairing, isError := peerSess.Call(t, "create_pairing_key", map[string]any{})
+	if isError {
+		t.Fatalf("create_pairing_key: %s", pairing)
+	}
+	var pair mcpserver.CreatePairingKeyOut
+	if err := json.Unmarshal([]byte(pairing), &pair); err != nil {
+		t.Fatalf("decoding create_pairing_key: %v", err)
+	}
+	relayAddr := relayStatusAddressIn(t, pair.Addresses, r.addr)
+	if connected, isError := otherSess.Call(t, "connect_broker", map[string]any{"address": relayAddr, "key": pair.Key}); isError {
+		t.Fatalf("connect_broker through the relay: %s", connected)
+	}
+	alias := relayStatusWaitPeer(t, otherSess)
+
+	// The peer Broker's own status output.
+	status := syscontainer.RunAs(t, "peer", nil, "service", "status")
+	if status.ExitCode != 0 {
+		t.Fatalf("service status as peer: exit %d\n%s%s", status.ExitCode, status.Stdout, status.Stderr)
+	}
+	shownAlias := relayStatusHeaderValue(t, status.Stdout, "  alias:        ")
+	shownFingerprint := relayStatusHeaderValue(t, status.Stdout, "  fingerprint:  ")
+	shownAddresses := relayStatusHeaderValue(t, status.Stdout, "  addresses:    ")
+
+	card := relayStatusCard(t, otherSess, alias)
+	if card.Alias != shownAlias {
+		t.Errorf("the status alias %q differs from the peer's card %q", shownAlias, card.Alias)
+	}
+	if card.Fingerprint != shownFingerprint {
+		t.Errorf("the status fingerprint %q differs from the peer's card %q", shownFingerprint, card.Fingerprint)
+	}
+	var parts []string
+	for _, item := range card.Addresses {
+		if item.Kind == "" {
+			parts = append(parts, item.Addr)
+			continue
+		}
+		parts = append(parts, item.Kind+" "+item.Addr)
+	}
+	if got := strings.Join(parts, ", "); got != shownAddresses {
+		t.Errorf("the status addresses %q differ from the peer's card %q", shownAddresses, got)
+	}
+	if !strings.Contains(shownAddresses, "relay relay://"+r.addr+"/") {
+		t.Errorf("the status addresses %q hold no relay address at %s", shownAddresses, r.addr)
+	}
+}
+
+// TestREQBrokerDiscovery034_SystemBrokerRelays checks that the system Broker's
+// Relays table is the same for an account without read permission on its
+// configuration file and one with it, and that neither output holds an API key.
+func TestREQBrokerDiscovery034_SystemBrokerRelays(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Plain)
+		return
+	}
+
+	r := relayStatusStartRelay(t, "")
+	secondKey := relayStatusIssueKey(t, "alice")
+	dead := relayStatusDeadAddr(t)
+	config := fmt.Sprintf(`broker:
+  alias: relay-sys
+relays:
+  r1:
+    address: %q
+    api_key: %q
+    fingerprint: %q
+    register: true
+  r2:
+    address: %q
+    api_key: %q
+    register: true
+update:
+  check: false
+`, r.addr, r.key, r.fingerprint, dead, secondKey)
+	syscontainer.StartSystemBroker(t, config)
+
+	// other cannot read the root-owned configuration file; root can.
+	if res := syscontainer.RunAs(t, "other", nil, "config", "get", "broker.alias"); res.ExitCode == 0 {
+		t.Fatalf("config get as other without read permission succeeded: %s", res.Stdout)
+	}
+
+	var without, with string
+	var otherOutput, rootOutput string
+	harness.Eventually(t, harness.EventTimeout, "both accounts to show the Relays table", func() (bool, string) {
+		other := syscontainer.RunAs(t, "other", nil, "service", "status")
+		root := syscontainer.RunAs(t, "root", nil, "service", "status")
+		if other.ExitCode != 0 || root.ExitCode != 0 {
+			return false, fmt.Sprintf("status exits %d and %d", other.ExitCode, root.ExitCode)
+		}
+		otherTable := relayStatusTable(other.Stdout)
+		rootTable := relayStatusTable(root.Stdout)
+		if !strings.Contains(otherTable, "registered") || !strings.Contains(otherTable, "registering") {
+			return false, "the table is " + otherTable
+		}
+		without, with = otherTable, rootTable
+		otherOutput, rootOutput = other.Stdout+other.Stderr, root.Stdout+root.Stderr
+		return true, ""
+	})
+	if without != with {
+		t.Errorf("the Relays table without read permission:\n%s\ndiffers from the one with it:\n%s", without, with)
+	}
+	// The key must appear nowhere in either account's whole output, not only
+	// outside the table.
+	for _, output := range []string{otherOutput, rootOutput} {
+		for _, key := range []string{r.key, secondKey} {
+			if strings.Contains(output, key) {
+				t.Errorf("the status output holds a relay API key")
+			}
+		}
+	}
+	for _, output := range []string{without, with} {
+		if !strings.Contains(output, r.addr) {
+			t.Errorf("the Relays table names no address at %s:\n%s", r.addr, output)
+		}
+	}
+}
+
+// relayStatusStartRelay starts a product relay as account peer on a free
+// loopback port with a certificate the test issues, writes its configuration
+// and users file, and returns the key issued to alice. extraConfig is merged
+// into the relay configuration.
+func relayStatusStartRelay(t *testing.T, extraConfig string) *relayStatusRelay {
+	t.Helper()
+	return relayStatusStartRelayAt(t, syscontainer.PeersBinary(), nil, extraConfig)
+}
+
+// relayStatusStartRelayAt starts a relay with an explicit binary and extra
+// environment.
+func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig string) *relayStatusRelay {
+	t.Helper()
+	uid := syscontainer.AccountUID(t, "peer")
+	home := "/home/peer"
+	runtimeDir := filepath.Join("/tmp", "peers-"+strconv.FormatUint(uint64(uid), 10))
+	paths := relay.PathsFor(int(uid), home, runtimeDir)
+
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		t.Fatalf("creating %s: %v", runtimeDir, err)
+	}
+	relayStatusChown(t, "peer", runtimeDir)
+
+	ca, err := node.NewTestCA()
+	if err != nil {
+		t.Fatalf("creating the test certificate authority: %v", err)
+	}
+	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatalf("issuing the relay certificate: %v", err)
+	}
+	certPath := filepath.Join(home, ".peers", "relay.crt")
+	keyPath := filepath.Join(home, ".peers", "relay.key")
+	relayStatusWrite(t, "peer", certPath, leaf.CertPEM, 0o644)
+	relayStatusWrite(t, "peer", keyPath, leaf.KeyPEM, 0o600)
+	relayStatusWrite(t, "peer", paths.UsersFile, relayusers.Template(), 0o600)
+
+	port := relayStatusFreePort(t)
+	config := fmt.Sprintf("relay:\n  listen: \"127.0.0.1:%s\"\n  tls_cert_file: %q\n  tls_key_file: %q\n", port, certPath, keyPath)
+	config = harness.ConfigYAML(config, extraConfig)
+	relayStatusWrite(t, "peer", paths.ConfigFile, []byte(config), 0o600)
+
+	start, stop := relayStatusRelayProcess(t, exe, env)
+	start()
+	relayStatusWaitStatusRecord(t, paths.StatusFile)
+
+	if res := syscontainer.RunAs(t, "peer", nil, "relay", "user", "add", "alice"); res.ExitCode != 0 {
+		t.Fatalf("peers relay user add alice as peer: exit %d\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	key := relayStatusIssueKey(t, "alice")
+	relayStatusWaitAdopted(t, paths.StatusFile, 1, 1)
+	return &relayStatusRelay{
+		addr:        "127.0.0.1:" + port,
+		fingerprint: leaf.Fingerprint,
+		key:         key,
+		paths:       paths,
+		start:       start,
+		stop:        stop,
+	}
+}
+
+// relayStatusRelayProcess returns start and stop for "peers service run
+// --relay" as account peer on the files the test wrote. The relay is stopped
+// when the test ends.
+func relayStatusRelayProcess(t *testing.T, exe string, env []string) (start func(), stop func()) {
+	t.Helper()
+	var stderr bytes.Buffer
+	var current *exec.Cmd
+	start = func() {
+		cmd := syscontainer.Command("peer", env, exe, "service", "run", "--relay")
+		cmd.Stdout = &stderr
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("starting the relay: %v", err)
+		}
+		current = cmd
+	}
+	stop = func() {
+		if current == nil {
+			return
+		}
+		_ = current.Process.Signal(syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() { _ = current.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = current.Process.Kill()
+			<-done
+		}
+		current = nil
+		if t.Failed() && stderr.Len() > 0 {
+			t.Logf("the relay's output:\n%s", strings.TrimSpace(stderr.String()))
+		}
+	}
+	t.Cleanup(stop)
+	return start, stop
+}
+
+// relayStatusWaitAdopted waits until the relay's status record reports the
+// users and keys of the file it reloaded, so a Broker connecting afterwards
+// authenticates against them.
+func relayStatusWaitAdopted(t *testing.T, statusFile string, wantUsers, wantKeys int) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the relay to adopt the users file", func() (bool, string) {
+		status, err := relay.ReadStatus(statusFile)
+		if err != nil {
+			return false, err.Error()
+		}
+		return status.Users == wantUsers && status.Keys == wantKeys,
+			fmt.Sprintf("users = %d, keys = %d", status.Users, status.Keys)
+	})
+}
+
+// relayStatusWaitStatusRecord waits until the relay wrote its status record.
+func relayStatusWaitStatusRecord(t *testing.T, statusFile string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the relay status record", func() (bool, string) {
+		if _, err := os.Stat(statusFile); err != nil {
+			return false, err.Error()
+		}
+		return true, ""
+	})
+}
+
+// relayStatusIssueKey issues a key to user and returns it.
+func relayStatusIssueKey(t *testing.T, account string) string {
+	t.Helper()
+	res := syscontainer.RunAs(t, "peer", nil, "relay", "key", "issue", account)
+	if res.ExitCode != 0 {
+		t.Fatalf("peers relay key issue %s: exit %d\n%s%s", account, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if key := strings.TrimSpace(line); strings.HasPrefix(key, "prk_") {
+			return key
+		}
+	}
+	t.Fatalf("peers relay key issue printed no key: %q", res.Stdout)
+	return ""
+}
+
+// relayStatusFreePort reserves a free loopback port and returns it.
+func relayStatusFreePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserving a free port: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		t.Fatalf("splitting %s: %v", l.Addr(), err)
+	}
+	return port
+}
+
+// relayStatusDeadAddr returns a loopback address nobody listens on.
+func relayStatusDeadAddr(t *testing.T) string {
+	t.Helper()
+	return "127.0.0.1:" + relayStatusFreePort(t)
+}
+
+// relayStatusWrite writes data to path as account with mode.
+func relayStatusWrite(t *testing.T, account, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("creating %s: %v", dir, err)
+	}
+	relayStatusChown(t, account, dir)
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	relayStatusChown(t, account, path)
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+// relayStatusChown makes account own path.
+func relayStatusChown(t *testing.T, account, path string) {
+	t.Helper()
+	u, err := user.Lookup(account)
+	if err != nil {
+		t.Fatalf("looking up account %q: %v", account, err)
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		t.Fatalf("account %q has a non-numeric uid %q", account, u.Uid)
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		t.Fatalf("account %q has a non-numeric gid %q", account, u.Gid)
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		t.Fatalf("chown %s: %v", path, err)
+	}
+}
+
+// relayStatusWaitRelayStates waits until the session's list_brokers shows each
+// named relay in its state.
+func relayStatusWaitRelayStates(t *testing.T, sess *syscontainer.Session, want map[string]string) {
+	t.Helper()
+	harness.EventuallyPoll(t, harness.EventTimeout, "the relay states "+fmt.Sprint(want), func(deadline time.Time) (bool, string) {
+		out, state := sysPollDecode[mcpserver.ListBrokersOut](t, deadline, sess, "list_brokers", nil)
+		if state != "" {
+			return false, state
+		}
+		got := map[string]string{}
+		for _, item := range out.Relays {
+			got[item.Name] = item.State
+		}
+		for name, state := range want {
+			if got[name] != state {
+				return false, fmt.Sprintf("relay %s is %q (states %v)", name, got[name], got)
+			}
+		}
+		return true, ""
+	})
+}
+
+// relayStatusTable returns the Relays block of a status output.
+func relayStatusTable(output string) string {
+	index := strings.Index(output, "Relays (")
+	if index < 0 {
+		return ""
+	}
+	block := output[index:]
+	if end := strings.Index(block, "\n\n"); end >= 0 {
+		block = block[:end]
+	}
+	return strings.TrimSpace(block)
+}
+
+// relayStatusWaitStatusTable waits until the account's service status output
+// has a Relays block accepted by ok.
+func relayStatusWaitStatusTable(t *testing.T, account string, ok func(string) bool) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the Relays table", func() (bool, string) {
+		res := syscontainer.RunAs(t, account, nil, "service", "status")
+		if res.ExitCode != 0 {
+			return false, fmt.Sprintf("status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		table := relayStatusTable(res.Stdout)
+		return ok(table), table
+	})
+}
+
+// relayStatusHeaderValue returns the value of a status header line.
+func relayStatusHeaderValue(t *testing.T, output, label string) string {
+	t.Helper()
+	for _, line := range strings.Split(output, "\n") {
+		if value, ok := strings.CutPrefix(line, label); ok {
+			return value
+		}
+	}
+	t.Fatalf("the status output has no %q line:\n%s", label, output)
+	return ""
+}
+
+// relayStatusAddressIn returns the shown address that names the relay, bare or
+// wrapped in hostname(...).
+func relayStatusAddressIn(t *testing.T, addresses []string, relayAddr string) string {
+	t.Helper()
+	prefix := "relay://" + relayAddr + "/"
+	for _, address := range addresses {
+		inner := address
+		if open := strings.Index(address, "("); open >= 0 && strings.HasSuffix(address, ")") {
+			inner = address[open+1 : len(address)-1]
+		}
+		if strings.HasPrefix(inner, prefix) {
+			return address
+		}
+	}
+	t.Fatalf("the shown addresses hold no relay address at %s: %v", relayAddr, addresses)
+	return ""
+}
+
+// relayStatusWaitPeer waits until the session lists a peer and returns its
+// alias.
+func relayStatusWaitPeer(t *testing.T, sess *syscontainer.Session) string {
+	t.Helper()
+	var alias string
+	harness.EventuallyPoll(t, harness.EventTimeout, "the peer link to connect", func(deadline time.Time) (bool, string) {
+		out, state := sysPollDecode[mcpserver.ListBrokersOut](t, deadline, sess, "list_brokers", nil)
+		if state != "" {
+			return false, state
+		}
+		for _, broker := range out.Brokers {
+			if broker.IsPeer && broker.LinkState == "established" {
+				alias = broker.Alias
+				return true, ""
+			}
+		}
+		return false, "no established peer"
+	})
+	return alias
+}
+
+// relayStatusCard returns the card the session's list_brokers shows for alias.
+func relayStatusCard(t *testing.T, sess *syscontainer.Session, alias string) mcpserver.BrokerOut {
+	t.Helper()
+	text, isError := sess.Call(t, "list_brokers", map[string]any{})
+	if isError {
+		t.Fatalf("list_brokers: %s", text)
+	}
+	var out mcpserver.ListBrokersOut
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("decoding list_brokers: %v", err)
+	}
+	for _, broker := range out.Brokers {
+		if broker.Alias == alias {
+			return broker
+		}
+	}
+	t.Fatalf("the Broker lists no card for %s", alias)
+	return mcpserver.BrokerOut{}
+}
