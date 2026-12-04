@@ -108,8 +108,8 @@ When any step after the replacement of the binary fails, `peers update` MUST res
 The relay service MUST check, at the configured interval, whether this project has an official release on GitHub newer than the current version, excluding prereleases and drafts.
 
 - **Acceptance**: A relay service runs a version below the latest official release and learns of the new version within the check interval after startup, so that its status shows the available version (`REQ-update-013`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_update_check_test.go` `TestREQUpdate012_RelayLearnsNewRelease`
 
 ### REQ-update-013
 
@@ -180,24 +180,24 @@ The download, verification and replacement of the binary in an update MUST be pe
 A failed version check by the relay service MUST NOT affect relaying.
 
 - **Acceptance**: With the relay service's check request made to fail, two Brokers register at the relay, and a [relayed link](../../glossary.md) between them is established and carries messages.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_update_check_test.go` `TestREQUpdate032_FailedCheckKeepsRelaying`
 
 ### REQ-update-033
 
 The user MUST be able to turn the relay service's version check off through the relay's configuration file.
 
 - **Acceptance**: After the check is turned off in the relay's configuration file and the relay service restarted, the relay service sends no more check requests.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_update_check_test.go` `TestREQUpdate033_CheckOffSendsNothing`
 
 ### REQ-update-034
 
 The user MUST be able to change the interval of the relay service's version check through the relay's configuration file.
 
 - **Acceptance**: Set the check interval in the relay's configuration file to a value shorter than the one in effect and restart the relay service: the relay service's check requests reach the test release server at the new interval.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_update_check_test.go` `TestREQUpdate034_IntervalChange`
 
 ### REQ-update-035
 
