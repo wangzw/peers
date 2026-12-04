@@ -621,6 +621,25 @@ func TestInteractiveCloseWithoutRawMode(t *testing.T) {
 	}
 }
 
+// blockingErrorReader reports that a read started and blocks until the test
+// releases it, then returns err. Closing a pipe's read end cannot fail a read
+// this way: a close does not interrupt a read already blocked on it, so the
+// failure would depend on whether the close or the read ran first.
+type blockingErrorReader struct {
+	reading chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (r *blockingErrorReader) Read([]byte) (int, error) {
+	select {
+	case r.reading <- struct{}{}:
+	default:
+	}
+	<-r.release
+	return 0, r.err
+}
+
 func TestInteractiveReturnsReadError(t *testing.T) {
 	installRawSeam(t)
 	entered := make(chan struct{})
@@ -628,9 +647,11 @@ func TestInteractiveReturnsReadError(t *testing.T) {
 		close(entered)
 		return &term.State{}, nil
 	}
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
+	wantErr := errors.New("input failed")
+	reader := &blockingErrorReader{
+		reading: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		err:     wantErr,
 	}
 	i := newInteractive(reader, &safeBuffer{})
 	done := make(chan error, 1)
@@ -640,16 +661,20 @@ func TestInteractiveReturnsReadError(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not start within 5s")
 	}
-	_ = reader.Close()
+	select {
+	case <-reader.reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not read within 5s")
+	}
+	close(reader.release)
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("serve returned nil, want the read error")
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("serve returned %v, want the read error", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return within 5s")
 	}
-	_ = writer.Close()
 }
 
 type failingWriter struct{}
