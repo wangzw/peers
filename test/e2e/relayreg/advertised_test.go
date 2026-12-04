@@ -93,7 +93,7 @@ func TestREQBrokerConfig077_AdvertisedRelayAddresses(t *testing.T) {
 
 	// R2 unreachable leaves the relay state registering and its address in
 	// both lists.
-	rejectRelaySYNs(t, rc.c, rn2)
+	rejectRelayDials(t, rc.c, "hostA", rn2)
 	rn2.Restart(t)
 	waitRelayState(t, hostA, "r2", "registering", "relay unreachable")
 	want = advertisedSet(t, hostA)

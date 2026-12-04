@@ -7,7 +7,6 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -18,49 +17,24 @@ import (
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
-// synRejectSeq numbers the SYN-reject rules so an undo deletes exactly its own.
-var synRejectSeq atomic.Uint64
-
-// rejectRelaySYNs rejects inbound TCP SYNs to the relay's port with a TCP
-// reset, so a Broker sees the relay as unreachable while established legs stay
-// up. The undo is idempotent and also runs from the test cleanup.
-func rejectRelaySYNs(t *testing.T, c *harness.Cluster, rn *harness.RelayNode) (undo func(), rejected func() int64) {
+// rejectRelayDials refuses new dials from the named node to the relay's
+// host:port on that node's dial proxy; established legs stay up. The undo is
+// idempotent and also runs from the test cleanup.
+func rejectRelayDials(t *testing.T, c *harness.Cluster, from string, rn *harness.RelayNode) (undo func()) {
 	t.Helper()
-	port := relayPortNumber(t, rn)
-	comment := fmt.Sprintf("e2e-relayreg-reject-syn-%d", synRejectSeq.Add(1))
-	c.Root(t, rn.Node(), "iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", fmt.Sprint(port), "--syn",
-		"-m", "comment", "--comment", comment, "-j", "REJECT", "--reject-with", "tcp-reset")
-
+	proxy := c.DialProxy(t, from)
 	var once sync.Once
+	var id string
 	undo = func() {
 		once.Do(func() {
-			_, _ = c.RootOK(t, rn.Node(), "iptables", "-D", "INPUT", "-p", "tcp", "--dport", fmt.Sprint(port), "--syn",
-				"-m", "comment", "--comment", comment, "-j", "REJECT", "--reject-with", "tcp-reset")
+			if id != "" {
+				proxy.RemoveRule(id)
+			}
 		})
 	}
 	t.Cleanup(undo)
-
-	// The reject rule itself counts the SYNs it turned away; a counting rule of
-	// its own would have to terminate the chain and would hide this one.
-	rejected = func() int64 {
-		for _, line := range strings.Split(c.Root(t, rn.Node(), "iptables", "-nvx", "-L", "INPUT"), "\n") {
-			if !strings.Contains(line, comment) {
-				continue
-			}
-			fields := strings.Fields(line)
-			if len(fields) < 1 {
-				t.Fatalf("the reject rule line has no packet count: %q", line)
-			}
-			var count int64
-			if _, err := fmt.Sscan(fields[0], &count); err != nil {
-				t.Fatalf("parsing the reject rule's packet count %q: %v", fields[0], err)
-			}
-			return count
-		}
-		t.Fatalf("the reject rule %q is missing", comment)
-		return 0
-	}
-	return undo, rejected
+	id = proxy.AddRule(harness.DialRule{Targets: []string{rn.Address()}, Action: "refuse"})
+	return undo
 }
 
 // checkBackoff checks that wait lies in [base - 100ms, 1.5base + max(1s, base/4)].
