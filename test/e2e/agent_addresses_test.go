@@ -189,6 +189,18 @@ func TestAgentAddresses(t *testing.T) {
 		if state != "" {
 			t.Fatalf("B's list_agents failed: %s", state)
 		}
+		if _, _, _, ok := uniqueAddressParts(cA); !ok {
+			t.Fatalf("C's listing of A is not a unique address: %q", cA)
+		}
+		if _, _, _, ok := uniqueAddressParts(selfA.SelfUniqueAddress); !ok {
+			t.Fatalf("A's self_unique_address is not a unique address: %q", selfA.SelfUniqueAddress)
+		}
+		if _, _, _, ok := uniqueAddressParts(cB); !ok {
+			t.Fatalf("C's listing of B is not a unique address: %q", cB)
+		}
+		if _, _, _, ok := uniqueAddressParts(selfB.SelfUniqueAddress); !ok {
+			t.Fatalf("B's self_unique_address is not a unique address: %q", selfB.SelfUniqueAddress)
+		}
 		if cA != selfA.SelfUniqueAddress || cB != selfB.SelfUniqueAddress {
 			t.Fatalf("C lists A as %q and B as %q; A lists %q and B lists %q",
 				cA, cB, selfA.SelfUniqueAddress, selfB.SelfUniqueAddress)
@@ -267,10 +279,11 @@ func TestAgentAddresses(t *testing.T) {
 		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key, "").MustOK(t)
 		vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 		vrWaitConnected(t, aNode, "c-side", vrRelinkBound)
-		opC.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostB.peer"}).MustOK(t)
 
+		// Read B's fingerprint before C takes the same alias: after the change A
+		// may hold C under a generated local alias.
 		var bFP string
-		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A still lists B's fingerprint", func(deadline time.Time) (bool, string) {
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A lists B's fingerprint", func(deadline time.Time) (bool, string) {
 			out, state := pairListBrokersPoll(t, deadline, opA)
 			if state != "" {
 				return false, state
@@ -282,6 +295,7 @@ func TestAgentAddresses(t *testing.T) {
 			bFP = broker.Fingerprint
 			return true, ""
 		})
+		opC.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostB.peer"}).MustOK(t)
 
 		a1 := vrStartSession(t, aNode, "a1", vrTopic)
 		b1 := vrStartSession(t, bNode, "b1", vrTopic)
