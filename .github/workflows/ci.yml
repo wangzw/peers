@@ -62,10 +62,7 @@ jobs:
       # in one run without spending the runner on a cancelled job.
       - name: Check that the shard table covers every package and test
         if: ${{ !cancelled() }}
-        run: |
-          dir="$(mktemp -d "$RUNNER_TEMP/e2e-shards.XXXXXX")"
-          go build -o "$dir/e2e-shards" ./scripts/e2e-shards
-          "$dir/e2e-shards" -check
+        run: make e2e-shards-check
 
   test:
     name: test (linux)

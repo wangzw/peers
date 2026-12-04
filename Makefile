@@ -101,7 +101,7 @@ RELEASE_NOTES_VERSION ?= v0.6.3
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint release-notes-check archive-check third-party-check vulncheck proto-lint test test-root e2e e2e-darwin cover-report cover-check docs-check check site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint test test-root e2e e2e-darwin cover-report cover-check docs-check check site site-check release-check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -162,6 +162,12 @@ lint:
 	go run ./scripts/check-deps -goos darwin
 	go run ./scripts/check-deps -tags e2e
 	go run ./scripts/check-workflows
+
+# Check that the shard table covers every end-to-end package and top-level test
+# exactly once, so a new test cannot silently drop out of the gate. It needs no
+# container and no network.
+e2e-shards-check:
+	go run ./scripts/e2e-shards -check
 
 # Check that the release notes extracted from CHANGELOG.md become the body of
 # the release goreleaser publishes. The command runs a real release against a
@@ -453,6 +459,7 @@ check:
 	+@if [ -z '$(CHECK_COVER_DIR)' ]; then echo "check: COVER_DIR is empty; make check collects coverage and needs a directory, so pass an absolute COVER_DIR or leave COVER_DIR unset to use $(CURDIR)/.cover" >&2; exit 2; fi; \
 	case '$(CHECK_COVER_DIR)' in /*) ;; *) echo "check: COVER_DIR must name an absolute path (got '$(CHECK_COVER_DIR)')" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory lint
+	$(MAKE) --no-print-directory e2e-shards-check
 	$(MAKE) --no-print-directory proto-lint
 	$(MAKE) --no-print-directory gen-check
 	$(MAKE) --no-print-directory test COVER_DIR='$(CHECK_COVER_DIR)'
