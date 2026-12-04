@@ -3,6 +3,8 @@ package harness
 import (
 	"crypto/rand"
 	"fmt"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,12 +21,23 @@ func flatFaultPlan(addr func(node, network string) string) faultPlan {
 	}}
 }
 
-// natFaultPlan has hostB dial hostA at both of hostA's wide-area addresses.
-// hostA is behind the router and has no path to hostB.
+// natFaultPlan has hostB reach hostA through either of the router's two
+// forwarded addresses. hostA has no path to hostB.
 func natFaultPlan(addr func(node, network string) string) faultPlan {
 	return faultPlan{targets: func(from, to string) []string {
 		if from == "hostB" && to == "hostA" {
-			return []string{addr("hostA", "wan"), addr("hostA", "wan2")}
+			return []string{addr("router", "lanb"), addr("router", "lanb2")}
+		}
+		return nil
+	}}
+}
+
+// mitmFaultPlan has hostB reach hostA through the router's interceptor address.
+// hostA has no path to hostB.
+func mitmFaultPlan(addr func(node, network string) string) faultPlan {
+	return faultPlan{targets: func(from, to string) []string {
+		if from == "hostB" && to == "hostA" {
+			return []string{addr("router", "lanb")}
 		}
 		return nil
 	}}
@@ -41,9 +54,12 @@ func portForwardFaultPlan(addr func(node, network string) string) faultPlan {
 	}}
 }
 
-// TopoNAT is one host behind a masquerading router and one host on the wide
-// area side. hostB can open connections to hostA; hostA cannot open a
-// connection to hostB.
+// brokerPort is the port the Brokers listen on in the routed topologies.
+const brokerPort = "17443"
+
+// TopoNAT puts hostA and hostB on separate internal networks joined only by the
+// router, which forwards hostB's connections to hostA. hostA presents the
+// router's lanb address as its own, so hostB dials the router.
 var TopoNAT = Topology{
 	file:     "nat.yaml",
 	nodes:    []string{"hostA", "router", "hostB"},
@@ -51,43 +67,28 @@ var TopoNAT = Topology{
 	envFunc: func(t *testing.T) map[string]string {
 		subnets := allocRoutedSubnets(t)
 		return map[string]string{
-			"NAT_WAN_SUBNET":  subnets[0],
-			"NAT_WAN2_SUBNET": subnets[1],
-			"NAT_LANB_SUBNET": subnets[2],
+			"NAT_WAN_SUBNET":   subnets[0],
+			"NAT_LANB_SUBNET":  subnets[1],
+			"NAT_LANB2_SUBNET": subnets[2],
 		}
 	},
 	init: func(t *testing.T, c *Cluster) {
-		c.blockHostEgress(t)
-
-		wanDev := c.device(t, "router", "wan")
-		wan2Dev := c.device(t, "router", "wan2")
-		lanbDev := c.device(t, "router", "lanb")
-
-		c.SetDefaultRoute(t, "hostA", c.Addr("router", "wan"))
-		// hostB has no default route: its only exit would be the router,
-		// and the route table itself must say there is none. It reaches hostA
-		// through a route for each WAN subnet via the router instead.
-		c.RemoveDefaultRoute(t, "hostB")
-		for _, dev := range []string{wanDev, wan2Dev} {
-			c.Root(t, "hostB", "ip", "route", "replace", c.subnet(t, "router", dev), "via", c.Addr("router", "lanb"))
-		}
-		// Docker installs a default route over one bridge gateway; the router
-		// must have connected routes only, or it would offer a way out.
-		c.RemoveDefaultRoute(t, "router")
-
-		c.Root(t, "router", "iptables", "-P", "FORWARD", "DROP")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-i", lanbDev, "-o", wanDev, "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-i", lanbDev, "-o", wan2Dev, "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-t", "nat", "-A", "POSTROUTING",
-			"-s", c.subnet(t, "router", lanbDev), "-o", wanDev, "-j", "MASQUERADE")
+		upstream := net.JoinHostPort(c.Addr("hostA", "wan"), brokerPort)
+		c.StartForward(t, "router", "fwd", ForwardSpec{
+			Listen:   net.JoinHostPort(c.Addr("router", "lanb"), brokerPort),
+			Upstream: upstream,
+		})
+		c.StartForward(t, "router", "fwd2", ForwardSpec{
+			Listen:   net.JoinHostPort(c.Addr("router", "lanb2"), brokerPort),
+			Upstream: upstream,
+		})
+		c.SetNetView(t, "hostA", lanbView(t, c))
 	},
 	faults: natFaultPlan,
 }
 
-// TopoMITM has the services and networks of TopoNAT. The router additionally
-// redirects connections aimed at hostA's Broker port to its own port 17443,
-// where a scenario starts the relay that impersonates hostA.
+// TopoMITM has the networks of TopoNAT and the same view for hostA. A scenario
+// starts the interceptor on the router's port 17443.
 var TopoMITM = Topology{
 	file:     "mitm.yaml",
 	nodes:    []string{"hostA", "router", "hostB"},
@@ -95,39 +96,15 @@ var TopoMITM = Topology{
 	envFunc: func(t *testing.T) map[string]string {
 		subnets := allocRoutedSubnets(t)
 		return map[string]string{
-			"MITM_WAN_SUBNET":  subnets[0],
-			"MITM_WAN2_SUBNET": subnets[1],
-			"MITM_LANB_SUBNET": subnets[2],
+			"MITM_WAN_SUBNET":   subnets[0],
+			"MITM_LANB_SUBNET":  subnets[1],
+			"MITM_LANB2_SUBNET": subnets[2],
 		}
 	},
 	init: func(t *testing.T, c *Cluster) {
-		c.blockHostEgress(t)
-
-		wanDev := c.device(t, "router", "wan")
-		wan2Dev := c.device(t, "router", "wan2")
-		lanbDev := c.device(t, "router", "lanb")
-
-		c.SetDefaultRoute(t, "hostA", c.Addr("router", "wan"))
-		// hostB has no default route: its only exit would be the router,
-		// and the route table itself must say there is none. It reaches hostA
-		// through a route for each WAN subnet via the router instead.
-		c.RemoveDefaultRoute(t, "hostB")
-		for _, dev := range []string{wanDev, wan2Dev} {
-			c.Root(t, "hostB", "ip", "route", "replace", c.subnet(t, "router", dev), "via", c.Addr("router", "lanb"))
-		}
-		c.RemoveDefaultRoute(t, "router")
-
-		c.Root(t, "router", "iptables", "-P", "FORWARD", "DROP")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-i", lanbDev, "-o", wanDev, "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-i", lanbDev, "-o", wan2Dev, "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-t", "nat", "-A", "POSTROUTING",
-			"-s", c.subnet(t, "router", lanbDev), "-o", wanDev, "-j", "MASQUERADE")
-		c.Root(t, "router", "iptables", "-t", "nat", "-A", "PREROUTING",
-			"-i", lanbDev, "-p", "tcp", "-d", c.Addr("hostA", "wan"), "--dport", "17443",
-			"-j", "REDIRECT", "--to-ports", "17443")
+		c.SetNetView(t, "hostA", lanbView(t, c))
 	},
-	faults: natFaultPlan,
+	faults: mitmFaultPlan,
 }
 
 // TopoPortForward puts hostA behind a router whose port 17443 is forwarded to
@@ -145,29 +122,62 @@ var TopoPortForward = Topology{
 		}
 	},
 	init: func(t *testing.T, c *Cluster) {
-		c.blockHostEgress(t)
-
-		lanaDev := c.device(t, "router", "lana")
-		wanDev := c.device(t, "router", "wan")
-
-		c.SetDefaultRoute(t, "hostA", c.Addr("router", "lana"))
-		// hostB reaches the router's WAN address on-link; a default route would
-		// be a second, unchecked path out of the topology.
-		c.RemoveDefaultRoute(t, "hostB")
-		c.RemoveDefaultRoute(t, "router")
-
-		c.Root(t, "router", "iptables", "-t", "nat", "-A", "PREROUTING",
-			"-i", wanDev, "-p", "tcp", "--dport", "17443",
-			"-j", "DNAT", "--to", c.Addr("hostA", "lana")+":17443")
-		c.Root(t, "router", "iptables", "-t", "nat", "-A", "POSTROUTING",
-			"-s", c.subnet(t, "router", lanaDev), "-o", wanDev, "-j", "MASQUERADE")
-
-		c.Root(t, "router", "iptables", "-P", "FORWARD", "DROP")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "DNAT", "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-i", lanaDev, "-o", wanDev, "-j", "ACCEPT")
-		c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+		c.StartForward(t, "router", "fwd", ForwardSpec{
+			Listen:   net.JoinHostPort(c.Addr("router", "wan"), brokerPort),
+			Upstream: net.JoinHostPort(c.Addr("hostA", "lana"), brokerPort),
+		})
+		c.SetNetView(t, "hostA", NetView{Default4: "lana"})
 	},
 	faults: portForwardFaultPlan,
+}
+
+// lanbView returns hostA's view: wan is the default-route network, and its
+// address is the router's lanb address.
+func lanbView(t *testing.T, c *Cluster) NetView {
+	t.Helper()
+	// The allocator hands out /24 blocks, so the lanb address's /24 is its
+	// network's prefix.
+	prefix := netip.PrefixFrom(netip.MustParseAddr(c.Addr("router", "lanb")), 24)
+	return NetView{
+		Default4: "wan",
+		Addrs4:   map[string][]netip.Prefix{"wan": {prefix}},
+	}
+}
+
+// PublicAddr returns the host:port the far side dials to reach node. On the
+// routed topologies that is the router's forwarded address; a topology that
+// forwards nothing returns node's own address on its network.
+func (c *Cluster) PublicAddr(node, port string) string {
+	if node == "hostA" {
+		switch c.topology.file {
+		case "nat.yaml", "mitm.yaml":
+			return net.JoinHostPort(c.Addr("router", "lanb"), port)
+		case "portfwd.yaml":
+			return net.JoinHostPort(c.Addr("router", "wan"), port)
+		}
+	}
+	return net.JoinHostPort(c.Addr(node, c.topology.networks[node]), port)
+}
+
+// PublicAddr2 returns the second forwarded address hostB can dial to reach
+// hostA: the router's lanb2 address. Only TopoNAT has one, and only hostA has a
+// path to it.
+func (c *Cluster) PublicAddr2(node, port string) string {
+	addr, err := c.publicAddr2(node, port)
+	if err != nil {
+		c.t.Fatalf("harness: %v", err)
+	}
+	return addr
+}
+
+func (c *Cluster) publicAddr2(node, port string) (string, error) {
+	if c.topology.file != "nat.yaml" {
+		return "", fmt.Errorf("PublicAddr2 is only defined on the NAT topology, not %q", c.topology.file)
+	}
+	if node != "hostA" {
+		return "", fmt.Errorf("PublicAddr2 addresses hostA, not %q", node)
+	}
+	return net.JoinHostPort(c.Addr("router", "lanb2"), port), nil
 }
 
 // TopoFlat returns a topology of n hosts on one flat network, named hostA to

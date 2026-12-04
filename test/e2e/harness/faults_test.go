@@ -844,8 +844,8 @@ func TestTopologyFaultPlans(t *testing.T) {
 	}{
 		{"TopoFlat", TopoFlat(3), "hostA", "hostB", []string{"hostB/net"}},
 		{"TopoRelay", TopoRelay(2, 1), "relay1", "hostA", []string{"hostA/net"}},
-		{"TopoNAT", TopoNAT, "hostB", "hostA", []string{"hostA/wan", "hostA/wan2"}},
-		{"TopoMITM", TopoMITM, "hostB", "hostA", []string{"hostA/wan", "hostA/wan2"}},
+		{"TopoNAT", TopoNAT, "hostB", "hostA", []string{"router/lanb", "router/lanb2"}},
+		{"TopoMITM", TopoMITM, "hostB", "hostA", []string{"router/lanb"}},
 		{"TopoPortForward", TopoPortForward, "hostB", "hostA", []string{"router/wan"}},
 	}
 	for _, tc := range cases {
@@ -861,6 +861,9 @@ func TestTopologyFaultPlans(t *testing.T) {
 
 	if got := TopoNAT.faults(addr).targets("hostA", "hostB"); len(got) != 0 {
 		t.Errorf("TopoNAT: hostA -> hostB targets = %v, want none", got)
+	}
+	if got := TopoMITM.faults(addr).targets("hostA", "hostB"); len(got) != 0 {
+		t.Errorf("TopoMITM: hostA -> hostB targets = %v, want none", got)
 	}
 	if got := TopoPortForward.faults(addr).targets("hostA", "hostB"); len(got) != 0 {
 		t.Errorf("TopoPortForward: hostA -> hostB targets = %v, want none", got)

@@ -1,5 +1,6 @@
-# The router DNATs its own port 17443 to hostA; hostA's lana address is not
-# reachable from hostB because the router forwards only the DNATed connection.
+# hostB reaches hostA only through the router's forwarded port 17443, which the
+# harness serves with a user-space forwarder started after up. hostA's lana
+# address is not reachable from hostB.
 services:
   hostA:
     image: ${E2E_IMAGE}
@@ -9,6 +10,7 @@ services:
     volumes: ["${CTL_HOSTA}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [lana]
 
   router:
@@ -19,9 +21,7 @@ services:
     volumes: ["${CTL_ROUTER}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
-    sysctls:
-      net.ipv4.ip_forward: 1
-      net.ipv6.conf.all.forwarding: 1
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [lana, wan]
 
   hostB:
@@ -32,21 +32,23 @@ services:
     volumes: ["${CTL_HOSTB}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [wan]
 
-# Routed gateway mode lets the router forward between networks on Docker 29;
-# the subnets are pinned inside 198.18.0.0/15 so a bridge route never captures
-# this k8s node's own networks, and the harness overrides them per project.
+# Every subnet is pinned inside 198.18.0.0/15 so a bridge route never captures
+# this k8s node's own networks; the harness overrides them per project.
 networks:
   lana:
+    internal: true
     driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: routed
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: ${PORTFWD_LANA_SUBNET:-198.18.3.0/24}
   wan:
+    internal: true
     driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: routed
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: ${PORTFWD_WAN_SUBNET:-198.18.4.0/24}

@@ -93,15 +93,6 @@ func TestRoutedComposeSubnets(t *testing.T) {
 	}
 }
 
-// isolatedComposeExempt lists the routed compose files whose networks U23
-// rebuilds. U23 empties this list and folds TestRoutedSubnetBlocks and
-// TestRoutedComposeSubnets into TestComposeNetworksIsolated.
-var isolatedComposeExempt = map[string]bool{
-	"nat.yaml":     true,
-	"mitm.yaml":    true,
-	"portfwd.yaml": true,
-}
-
 // TestComposeNetworksIsolated checks that every compose file keeps its
 // containers on internal networks whose host-side gateway Docker does not
 // offer: internal: true, gateway_mode_ipv4 isolated, gateway_mode_ipv6
@@ -109,8 +100,10 @@ var isolatedComposeExempt = map[string]bool{
 // sysctls, no network_mode, and every service on a declared non-empty network.
 // It also rejects an ipam gateway or aux_addresses, since the system egress
 // check treats an unowned first address as the host's when no gateway is
-// named. It reads every compose file under test/e2e/compose and
-// test/e2e/compose/system, so a new file is covered without an edit.
+// named. On a topology with a router, hostA and hostB must share no network:
+// the router is the only path between them. It reads every compose file under
+// test/e2e/compose and test/e2e/compose/system, so a new file is covered
+// without an edit.
 func TestComposeNetworksIsolated(t *testing.T) {
 	dir, err := composeSourcePath("")
 	if err != nil {
@@ -137,9 +130,6 @@ func TestComposeNetworksIsolated(t *testing.T) {
 	}
 	for _, file := range files {
 		file := file
-		if isolatedComposeExempt[file] {
-			continue
-		}
 		t.Run(filepath.ToSlash(file), func(t *testing.T) {
 			path, err := composeSourcePath(file)
 			if err != nil {
@@ -220,6 +210,24 @@ func TestComposeNetworksIsolated(t *testing.T) {
 					}
 				}
 			}
+			if _, routed := doc.Services["router"]; routed {
+				hostA, hostB := doc.Services["hostA"], doc.Services["hostB"]
+				aNets, err := composeServiceNetworks(hostA.Networks)
+				if err != nil {
+					t.Fatalf("%s: service hostA: %v", file, err)
+				}
+				bNets, err := composeServiceNetworks(hostB.Networks)
+				if err != nil {
+					t.Fatalf("%s: service hostB: %v", file, err)
+				}
+				for _, network := range aNets {
+					for _, other := range bNets {
+						if network == other {
+							t.Errorf("%s: hostA and hostB share network %s; the router must be their only path", file, network)
+						}
+					}
+				}
+			}
 		})
 	}
 }
@@ -265,4 +273,19 @@ func composeSubnetDefault(t *testing.T, file, network, value string) string {
 		t.Fatalf("%s: network %s uses %q without a default", file, network, value)
 	}
 	return expression[index+2:]
+}
+
+func TestPublicAddr2RejectsEveryNodeButHostA(t *testing.T) {
+	c := &Cluster{t: t, topology: TopoNAT}
+	if _, err := c.publicAddr2("hostB", "17443"); err == nil {
+		t.Fatal("publicAddr2 accepted hostB; only hostA has a path to the second forwarded address")
+	}
+	if _, err := c.publicAddr2("router", "17443"); err == nil {
+		t.Fatal("publicAddr2 accepted the router; only hostA has a path to the second forwarded address")
+	}
+
+	mitm := &Cluster{t: t, topology: TopoMITM}
+	if _, err := mitm.publicAddr2("hostA", "17443"); err == nil {
+		t.Fatal("publicAddr2 accepted TopoMITM; only the NAT topology has a second forwarded address")
+	}
 }
