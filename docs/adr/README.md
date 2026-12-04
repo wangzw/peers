@@ -121,3 +121,4 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [Tests change no network configuration, capture no packets and use root only where a requirement says so](adr-tests-change-no-host-state.md) |
+| [Inject test faults through the product's dialer](adr-e2e-faults-through-dial-proxy.md) |

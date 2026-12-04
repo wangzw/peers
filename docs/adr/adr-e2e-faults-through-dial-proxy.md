@@ -1,0 +1,45 @@
+# Inject test faults through the product's dialer
+
+## Context
+
+Tests need a peer unreachable, a connection cut, or the bytes of a connection observed. They may not change network configuration on the test machine or inside a container, may not capture packets, and rebuild scenarios with test tools, product injection points and mocks ([ADR-tests-change-no-host-state](adr-tests-change-no-host-state.md)). Creating containers, and the networks Docker creates from compose definitions, is allowed.
+
+A fault has to reach a connection somewhere. A stand-in for a peer can refuse or reset the connections it accepts, but it cannot reach a Broker's outbound connection to a real peer or relay, and no kernel rule may be used to reach it instead.
+
+## Options Considered
+
+### Netfilter rules inside containers
+
+Add, remove and drop packets with `iptables`, `ip6tables` or `nft` on the container that holds the connection.
+
+**Rejected**: the policy record forbids it. It also needs NET_ADMIN in the container and gives the test no clean way to observe what the product did.
+
+### A proxy on the listening side with changed advertised addresses
+
+A test proxy accepts the connection the product would have accepted and advertises its own address in place of the target's.
+
+**Rejected**: it changes the source and advertised addresses that tests assert, the per-source connection limits and the relay log's sources, so a test that passes would be asserting a topology the product never has.
+
+### A dial-side hook in the product
+
+The product performs every TCP dial through one function that a test build can point at a user-space proxy.
+
+**Adopted**; see Decision.
+
+## Decision
+
+Inject faults at the dialer. Every TCP dial a Broker makes to another Broker or to a relay goes through `internal/netdial`, and a test build hands each dial to a user-space proxy that answers it.
+
+Injection points exist only in test builds: a release build dials through the standard library and contains no hook.
+
+## Consequences
+
+- The real `net.Dialer` path no longer runs in container end-to-end tests. Local-host end-to-end tests and unit tests keep it covered.
+- A fault injected at the dialing side reads differently from a kernel one: a reset reaches the dialer as EOF or EPIPE, not as ECONNRESET.
+- A node without the hook, such as a release image or an older release binary, refuses every fault aimed at it, and a test that needs a fault must run that node with the hook.
+- The HTTP clients of updates and the release check (`internal/update`, `cmd/peers/update_cmd.go`) do not go through `internal/netdial`, and the `checkdials` lint covers raw TCP dials and gRPC client connections (`net.Dial*`, `net.Dialer`, `tls.Dial*`, `tls.Dialer`, `grpc.NewClient`, `grpc.Dial*`) rather than `http.Client`.
+
+## Invalidation Conditions
+
+- The product needs a TCP dial that cannot go through `internal/netdial`.
+- A fault cannot be expressed at the dialing side, and needs a hook nearer the connection instead.
