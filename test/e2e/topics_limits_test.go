@@ -5,7 +5,6 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"strings"
 	"testing"
 	"time"
@@ -15,19 +14,27 @@ import (
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
-const tlBrokerPort = "17443"
-
 // tlRefillWait exceeds the second the topic token bucket takes to add four
 // tokens; the bucket is not observable.
 const tlRefillWait = 1100 * time.Millisecond
 
 // TestTopicRosterBounds checks that a paired peer cannot grow the entries a
 // Broker keeps for it without bound and that a member one byte over the name
-// limit is never saved.
+// limit is never saved. The fake peer runs on the test host, so the Broker runs
+// on a host-local node: an isolated container network gives the host no route
+// into the container, and the pairing dial would never arrive.
 func TestTopicRosterBounds(t *testing.T) {
-	c := harness.Up(t, harness.TopoSingle)
-	node := c.Node("hostA")
-	tlStartBroker(t, node, harness.ConfigYAML(harness.FastTimers))
+	node := harness.NewLocalHost(t, harness.LocalOptions{Name: "topics-roster-bounds"})
+	addr := node.FreeAddr(t)
+	config := harness.ConfigYAML(harness.FastTimers, "broker:\n  listen: "+addr+"\n  advertise: "+addr)
+	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	if !start.Running {
+		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
+	}
+	// A port won by another process between the probe and the bind moves the
+	// listen address; the retry rewrites the configuration, and the pairing
+	// dial follows the address the Broker actually uses.
+	addr = start.Address(addr)
 
 	token := secToken(t)
 	flooderName := "flooder-" + token
@@ -51,7 +58,7 @@ func TestTopicRosterBounds(t *testing.T) {
 	logStart := len(node.BrokerLog(t))
 
 	f := startFakePeer(t)
-	f.Pair(t, net.JoinHostPort(c.Addr("hostA", "net"), tlBrokerPort), tlCreateKey(t, node))
+	f.Pair(t, addr, tlCreateKey(t, node))
 	f.WaitLinked(t, secWaitBound)
 	f.TopicDigests(t)
 	f.SendTopicDigests(t, "t1", "t2", "t3")

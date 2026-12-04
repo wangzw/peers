@@ -7,8 +7,6 @@ services:
     user: root
     labels:
       peers.e2e.owner: ${PEERS_E2E_OWNER:?}
-    # The no-egress check installs an OUTPUT DROP rule inside this container, so
-    # it needs NET_ADMIN and NET_RAW; only this container's netns is changed.
     cap_add: [NET_ADMIN, NET_RAW]
     entrypoint: []
     command: ["sleep", "infinity"]
@@ -75,6 +73,8 @@ networks:
   # live overlapping networks; the default serves a manual compose invocation.
   system:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     labels:
       peers.e2e.owner: ${PEERS_E2E_OWNER:?}
     ipam:
