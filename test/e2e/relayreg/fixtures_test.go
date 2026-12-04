@@ -497,7 +497,7 @@ func synArrivals(t testing.TB, pcapData []byte, from string, port int) []time.Ti
 			if len(packet) < 16 {
 				continue
 			}
-			if order.Uint16(packet[14:16]) != 0x0800 {
+			if binary.BigEndian.Uint16(packet[14:16]) != 0x0800 {
 				continue
 			}
 			ip = packet[16:]
@@ -505,7 +505,7 @@ func synArrivals(t testing.TB, pcapData []byte, from string, port int) []time.Ti
 			if len(packet) < 20 {
 				continue
 			}
-			if order.Uint16(packet[0:2]) != 0x0800 {
+			if binary.BigEndian.Uint16(packet[0:2]) != 0x0800 {
 				continue
 			}
 			ip = packet[20:]
@@ -521,7 +521,7 @@ func synArrivals(t testing.TB, pcapData []byte, from string, port int) []time.Ti
 			continue
 		}
 		tcp := ip[ihl:]
-		if int(order.Uint16(tcp[2:4])) != port {
+		if int(binary.BigEndian.Uint16(tcp[2:4])) != port {
 			continue
 		}
 		flags := tcp[13]

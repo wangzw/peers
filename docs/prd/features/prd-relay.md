@@ -129,8 +129,8 @@ A relay address MUST be written `relay://<host:port>/<rendezvous id>`.
 After its relay registration at a relay at which it is set to register (`REQ-broker-config-073`) fails or is lost, a Broker MUST register there again without user action, except where `REQ-relay-034` stops it.
 
 - **Acceptance**: Restart the relay, and separately cut the connection between the Broker and the relay and restore it. In each case, without user action, the relay state of that relay returns to registered, and a dialer reaches the Broker through the relay again.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay012_ReconnectsWithoutUserAction`
 
 ### REQ-relay-013
 
@@ -241,32 +241,32 @@ The relay MUST be provided by the `peers` binary, with no binary of its own.
 After a relay registration fails or is lost, for a failure that `REQ-relay-033` and `REQ-relay-034` do not cover, a Broker MUST space its registration attempts by a wait that grows from `link.reconnect_min` to `link.reconnect_max` and returns to `link.reconnect_min` after a successful registration.
 
 - **Acceptance**: Make the relay unreachable and record the times at which the Broker's registration attempts reach the relay's address: apart from the random offset of `REQ-relay-031`, the first wait equals `link.reconnect_min`, the waits grow, and they reach and then stay at `link.reconnect_max`. Make the relay reachable so that the Broker registers, then make it unreachable again: apart from the offset, the first wait equals `link.reconnect_min` again.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay030_WaitGrowsToReconnectMax`
 
 ### REQ-relay-031
 
 Each wait between a Broker's attempts to register at a relay MUST carry a random offset.
 
 - **Acceptance**: Several Brokers with the same `link.reconnect_min` and `link.reconnect_max` hold relay registrations at one relay. Restart the relay: the times at which their first registration attempts after the restart reach the relay are not all the same.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay031_RestartSpreadsFirstAttempts`
 
 ### REQ-relay-032
 
 When a relay's refusal of a registration states a time to wait, the Broker MUST wait at least the longer of that time and its own backoff interval before its next attempt.
 
 - **Acceptance**: A test relay refuses a registration and states a wait longer than `link.reconnect_max`: the Broker's next attempt reaches the relay no earlier than that wait after the refusal. A test relay refuses and states a wait shorter than the Broker's current backoff interval: the next attempt comes no earlier than that backoff interval after the refusal.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay032_RefusalRetryAfterBoundsWaits`
 
 ### REQ-relay-033
 
 When a relay refuses a registration because the relay user exceeded a limit, or the Broker cannot verify the relay's certificate, the Broker MUST retry at `link.reconnect_max`.
 
 - **Acceptance**: Exhaust the relay user's limit on relay registrations (`REQ-relay-024`) with other Brokers, then start a Broker with that user's key: apart from the random offset of `REQ-relay-031`, every wait between its attempts equals `link.reconnect_max` from the first refusal on. Separately, a relay presents a certificate the Broker cannot verify (`REQ-relay-006`): every wait between its attempts equals `link.reconnect_max` from the first failure on, apart from the offset.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay033_UserRegistrationLimitWaits`, `TestREQRelay033_CertificateFailureWaits`
 
 ### REQ-relay-034
 
