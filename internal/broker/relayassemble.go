@@ -106,7 +106,7 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 
 	client, err := a.newClient(relayclient.Options{
 		Identity:   identity,
-		Settings:   relaySettings{cfg: cfg, timings: link.ConfigSettings()},
+		Settings:   relaySettings{cfg: cfg, timings: asm.Link.Settings()},
 		OnAccepted: asm.Link.AcceptRelayed,
 		Logger:     deps.Logger,
 	})

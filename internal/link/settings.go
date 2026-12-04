@@ -20,6 +20,9 @@ type configSettings struct {
 // ConfigSettings returns a Settings backed by the process-wide configuration.
 func ConfigSettings() Settings { return configSettings{} }
 
+// Settings returns the settings the Link was built with.
+func (l *Link) Settings() Settings { return l.settings }
+
 func (s configSettings) value(key string) (config.Value, error) {
 	if s.get != nil {
 		return s.get(key)

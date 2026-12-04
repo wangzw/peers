@@ -128,7 +128,7 @@ func relayAssemblerFixture(t *testing.T) (*fakeConfig, *Deps, *syncBuffer, *Asse
 	deps := &Deps{Config: cfg, Logger: runlog.NewLogger(logs, &slog.LevelVar{})}
 	lk, err := link.New(link.Options{
 		Peers:    linktest.NewFakePeers(t),
-		Settings: link.ConfigSettings(),
+		Settings: linktest.NewFakeSettings(""),
 		Clock:    link.RealClock(),
 		Relays:   unusedRelayDialer{},
 	})
@@ -230,13 +230,13 @@ func TestRelayAssemblerOptions(t *testing.T) {
 		t.Fatalf("Settings.Relays() after a change = %v, want %v", relays, changed)
 	}
 
-	timings := link.ConfigSettings()
+	timings := linktest.NewFakeSettings("")
 	if got.Settings.DialTimeout() != timings.DialTimeout() ||
 		got.Settings.ReconnectMin() != timings.ReconnectMin() ||
 		got.Settings.ReconnectMax() != timings.ReconnectMax() ||
 		got.Settings.KeepaliveInterval() != timings.KeepaliveInterval() ||
 		got.Settings.KeepaliveTimeout() != timings.KeepaliveTimeout() {
-		t.Fatal("Settings timings differ from link.ConfigSettings()")
+		t.Fatal("Settings timings differ from the link settings")
 	}
 
 	conn := newAcceptedConn()
