@@ -62,16 +62,17 @@ rs_status_runner() {
 	"$R/run" rsprobe status
 }
 
-# The container Broker runs as root, so its socket is the system one; rsprobe's default would look under /tmp instead.
+# The container Broker runs as an ordinary account, so rsprobe's default
+# socket /tmp/peers-<uid>/broker.sock is the user socket it listens on.
 rs_status_hosta() {
 	docker compose -f "$RS_COMPOSE" exec -T hosta \
-		/usr/local/bin/rsprobe status --socket /run/peers/broker.sock
+		/usr/local/bin/rsprobe status
 }
 
 # The text status does not print the Broker's own fingerprint.
 rs_status_hosta_json() {
 	docker compose -f "$RS_COMPOSE" exec -T hosta \
-		/usr/local/bin/rsprobe status --json --socket /run/peers/broker.sock
+		/usr/local/bin/rsprobe status --json
 }
 
 # The count covers names that collapse to one cleaned form: a<b, ab and a\b produce two "ab [ref]" lines and one plain "ab@hostA" line.

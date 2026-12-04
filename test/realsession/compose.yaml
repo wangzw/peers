@@ -2,9 +2,14 @@ name: peers-rs
 
 services:
   hosta:
-    image: debian:bookworm-slim
+    build:
+      context: .
+      dockerfile: hosta.Dockerfile
     hostname: hosta
     init: true
+    user: "1000:1000"
+    environment:
+      HOME: /home/rs
     command: ["sleep", "infinity"]
     volumes:
       - "${RS_ROOT:?RS_ROOT must point at the rsprobe environment root}/bin/peers:/usr/local/bin/peers:ro"
