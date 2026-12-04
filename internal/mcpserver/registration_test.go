@@ -1562,6 +1562,319 @@ func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
 	}
 }
 
+// TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic checks that a default
+// lookup completing after the user left a topic does not record it as a default
+// or join it again.
+func TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	lookupEntered := make(chan struct{})
+	lookupRelease := make(chan struct{})
+	var lookupEnterOnce, lookupReleaseOnce sync.Once
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			lookupEnterOnce.Do(func() { close(lookupEntered) })
+			<-lookupRelease
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	cleaned := filepath.Clean(sock)
+	reg := ctrl.client.Open(adapter.Statement{
+		Name:            "API Worker",
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+	t.Cleanup(reg.Close)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, ok := reg.AgentID(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the registration never completed")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	ctrl.mu.Lock()
+	ctrl.reg = reg
+	ctrl.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctrl.onComplete(context.Background(), reg, false, true)
+	}()
+	t.Cleanup(func() {
+		lookupReleaseOnce.Do(func() { close(lookupRelease) })
+		select {
+		case <-done:
+		case <-time.After(eventTimeout):
+		}
+	})
+
+	select {
+	case <-lookupEntered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the completion never reached the default lookup")
+	}
+
+	// The user joins the topic the held lookup is about to return, then leaves
+	// it, before the lookup settles.
+	if _, err := ctrl.Join(context.Background(), "team", false, ""); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if _, err := ctrl.Leave(context.Background(), "team"); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+
+	before := len(topicsJoinRequests(srv))
+	lookupReleaseOnce.Do(func() { close(lookupRelease) })
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("the completion never finished after the default lookup settled")
+	}
+
+	if after := len(topicsJoinRequests(srv)); after != before {
+		t.Errorf("the default lookup sent %d JoinTopic calls for a topic the user left", after-before)
+	}
+	ctrl.mu.Lock()
+	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	ctrl.mu.Unlock()
+	for _, topic := range membership {
+		if topic.Name == "team" {
+			t.Errorf("the left topic %q is back in the controller's memory", topic.Name)
+		}
+	}
+}
+
+// TestRegistrationPendingDefaultJoinKeepsUserDeclaration checks that a default
+// join of a pending topic sends nothing once the user joined that topic, and
+// keeps the user's public declaration and description.
+func TestRegistrationPendingDefaultJoinKeepsUserDeclaration(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.beforePendingJoin = func() {
+		enterOnce.Do(func() { close(entered) })
+		<-release
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	cleaned := filepath.Clean(sock)
+	reg := ctrl.client.Open(adapter.Statement{
+		Name:            "API Worker",
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+	t.Cleanup(reg.Close)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, ok := reg.AgentID(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the registration never completed")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	ctrl.mu.Lock()
+	ctrl.reg = reg
+	ctrl.pending = []string{"team"}
+	stopCtx := ctrl.stopCtx
+	ctrl.mu.Unlock()
+
+	done := make(chan struct{})
+	ctrl.pendingWG.Add(1)
+	go func() {
+		defer ctrl.pendingWG.Done()
+		defer close(done)
+		ctrl.joinPending(stopCtx, reg, []string{"team"})
+	}()
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		select {
+		case <-done:
+		case <-time.After(eventTimeout):
+		}
+	})
+
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the default join never reached its conditional join")
+	}
+
+	if _, err := ctrl.Join(context.Background(), "team", true, "the user's declaration"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	before := len(topicsJoinRequests(srv))
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("the default join never finished")
+	}
+
+	if after := len(topicsJoinRequests(srv)); after != before {
+		t.Errorf("the default join sent %d JoinTopic calls after the user joined the topic", after-before)
+	}
+	ctrl.mu.Lock()
+	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	ctrl.mu.Unlock()
+	var found *adapter.Topic
+	for i := range membership {
+		if membership[i].Name == "team" {
+			found = &membership[i]
+		}
+	}
+	if found == nil {
+		t.Fatal("the topic the user joined is not in the controller's memory")
+	}
+	if !found.Public || found.Description != "the user's declaration" {
+		t.Errorf("the memory entry = {Public: %v, Description: %q}, want the user's {true, %q}",
+			found.Public, found.Description, "the user's declaration")
+	}
+}
+
+// TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic checks that a
+// completion settling a default after the user left that topic does not join
+// it.
+func TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	var lookups atomic.Int32
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			if lookups.Add(1) == 1 {
+				return adapter.DefaultTopicsResult{Settled: false}
+			}
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	cleaned := filepath.Clean(sock)
+	reg := ctrl.client.Open(adapter.Statement{
+		Name:            "API Worker",
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+	t.Cleanup(reg.Close)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, ok := reg.AgentID(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the registration never completed")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	ctrl.mu.Lock()
+	ctrl.reg = reg
+	ctrl.mu.Unlock()
+
+	// The first completion's lookup cannot settle the default topics.
+	ctrl.onComplete(context.Background(), reg, false, true)
+	if lookups.Load() != 1 {
+		t.Fatalf("the first completion made %d lookups, want 1", lookups.Load())
+	}
+
+	// The user joins and leaves the topic before a later completion settles it.
+	if _, err := ctrl.Join(context.Background(), "team", false, ""); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if _, err := ctrl.Leave(context.Background(), "team"); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+	before := len(topicsJoinRequests(srv))
+
+	// The later completion settles the topic as a default.
+	ctrl.onComplete(context.Background(), reg, false, true)
+	if lookups.Load() != 2 {
+		t.Fatalf("the second completion made %d lookups, want 2", lookups.Load())
+	}
+
+	if after := len(topicsJoinRequests(srv)); after != before {
+		t.Errorf("the settled default sent %d JoinTopic calls for a topic the user left", after-before)
+	}
+	ctrl.mu.Lock()
+	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	ctrl.mu.Unlock()
+	for _, topic := range membership {
+		if topic.Name == "team" {
+			t.Errorf("the left topic %q is back in the controller's memory", topic.Name)
+		}
+	}
+}
+
 // TestOnDemandConnectionSurvivesInFlightRequest checks that releasing the
 // on-demand connection does not cancel a Broker request already in flight; it
 // closes once that request finishes.
