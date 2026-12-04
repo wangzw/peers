@@ -151,6 +151,7 @@ A connection that `Dial` returns or `OnAccepted` receives is the leg's TLS conne
 | [config](design-config.md) | `config.RelayEntry` and the settings interface; `broker` adapts the configuration to `Settings` |
 | [relayaddr](design-relayaddr.md) | the rendezvous id to register under, and the canonical form to find an entry for a relay |
 | `internal/relay/relaypb` | the relay protocol messages, the framing and the registration statement |
+| `internal/netdial` | the TCP dial of a leg; a test build sends it to the dial proxy |
 
 `relayclient` imports neither `link` nor `pairing`: the identity arrives through the `Identity` interface and joined accept legs leave through the `OnAccepted` callback, both wired by `broker`, so the dependency runs from `broker` and `link`'s interface down to `relayclient` and never back. It imports nothing of `relay` other than the protocol messages.
 
@@ -283,6 +284,10 @@ The first attempt after `Start` or after a fresh record is immediate. After the 
 6. `Refused`: `KEY_REJECTED` stops the record and returns `KeyRejected`; `USER_LIMIT` returns `UserLimit` and, when the refusal states a wait, sets the record's dial wait to end then; `UNAVAILABLE` returns `CannotJoin`; `TARGET_NOT_REGISTERED` returns `TargetNotRegistered`; any other refusal returns `Unreachable`. For an entry with registration off, the failure becomes the detail.
 
 `Dial` is the same for a redial of a known peer and for a pairing; the caller supplies the identity check that follows inside the connection. It never retries: `link` decides when its next round runs, and a pairing that fails is not retried.
+
+### Test Hooks
+
+`dialLeg` dials through `internal/netdial`. A binary built with the `peers_testenv` build tag and `PEERS_TEST_DIAL_PROXY` set sends every leg's TCP dial to the proxy at that unix socket, and a dial whose proxy cannot be reached fails instead of connecting directly; the classification of the resulting error is unchanged. A release build does not contain the hook ([ADR-e2e-faults-through-dial-proxy](../../adr/adr-e2e-faults-through-dial-proxy.md)).
 
 ### Answering a Join Offer
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/netdial"
 	"github.com/wangzw/peers/internal/relay/relaypb"
 	"google.golang.org/protobuf/proto"
 )
@@ -98,7 +99,7 @@ func dialLeg(ctx context.Context, s legSpec) (*leg, error) {
 		return err
 	}
 
-	raw, err := (&net.Dialer{}).DialContext(dctx, "tcp", s.address)
+	raw, err := netdial.DialContext(dctx, "tcp", s.address)
 	if err != nil {
 		return nil, s.failure(Unreachable, dialLegCause(dctx, err))
 	}

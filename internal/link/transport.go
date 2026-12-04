@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/wangzw/peers/internal/link/linkpb"
+	"github.com/wangzw/peers/internal/netdial"
 	"github.com/wangzw/peers/internal/pairing"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -92,7 +93,7 @@ func (l *Link) dialTLS(ctx context.Context, address string, check identityCheck)
 
 	dial := l.dialContext
 	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+		dial = netdial.DialContext
 	}
 	raw, err := dial(dialCtx, "tcp", address)
 	if err != nil {
