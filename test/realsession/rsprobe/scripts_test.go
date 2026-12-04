@@ -212,6 +212,69 @@ func TestRealSessionWorkflowShape(t *testing.T) {
 	}
 }
 
+// TestRealSessionScriptsUseNoSudo checks that the job runs as the runner
+// account: no probe script, hosta-init.sh or workflow line may call sudo, and
+// the hosta service must run as a non-root user.
+func TestRealSessionScriptsUseNoSudo(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join(probeScriptsDir, "*"))
+	if err != nil {
+		t.Fatalf("globbing the probe scripts: %v", err)
+	}
+	paths = append(paths, filepath.Join(probeScriptsDir, "..", "hosta-init.sh"), realSessionWorkflowPath)
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("inspecting %s: %v", path, err)
+		}
+		if info.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "sudo") {
+				t.Errorf("%s:%d calls sudo: %s", path, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+
+	composePath := filepath.Join(probeScriptsDir, "..", "compose.yaml")
+	data, err := os.ReadFile(composePath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", composePath, err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parsing %s: %v", composePath, err)
+	}
+	services := asMap(t, doc["services"], "services")
+	hosta := asMap(t, services["hosta"], "services.hosta")
+	user, _ := hosta["user"].(string)
+	user = strings.TrimSpace(user)
+	if user == "" {
+		t.Fatalf("the hosta service has no user:, so it would run as root")
+	}
+	if user == "root" || user == "0" || strings.HasPrefix(user, "0:") || strings.HasPrefix(user, "root:") {
+		t.Errorf("the hosta service runs as %q, want a non-root account", user)
+	}
+}
+
+// TestMcpToggleStubIsTraced checks that mcp-toggle starts its stub through
+// traced-exec with --signals, so the trace records the signal that ends it.
+func TestMcpToggleStubIsTraced(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(probeScriptsDir, "mcp-toggle.sh"))
+	if err != nil {
+		t.Fatalf("reading mcp-toggle.sh: %v", err)
+	}
+	for _, want := range []string{`"traced-exec", "--signals"`, `"sigstub"`, `RS_TRACE_DIR`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("mcp-toggle's stub config lacks %s", want)
+		}
+	}
+}
+
 // TestProbeScriptsDoNotDumpEnvironment checks that probe scripts and the
 // workflow never print whole environments or enable shell tracing.
 func TestProbeScriptsDoNotDumpEnvironment(t *testing.T) {
