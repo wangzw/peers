@@ -34,13 +34,12 @@ func TestAliases(t *testing.T) {
 	// hostname carries a domain.
 	t.Setenv("HOSTA_NAME", "hostA.example.com")
 
-	c := harness.Up(t, harness.TopoFlat(2))
+	c := harness.Up(t, harness.TopoFlat(2).WithHostImage("hostA", harness.AccountImage(t, "alice")))
 
-	// Rename the image's peer account to alice before any Broker starts; the
-	// host test process keeps its uid and home directory.
-	c.Root(t, "hostA", "sed", "-i", "s/^peer:/alice:/", "/etc/passwd")
-	if got := strings.TrimSpace(c.Root(t, "hostA", "getent", "passwd", "alice")); got == "" {
-		t.Fatalf("hostA's account database has no alice entry after the rename")
+	// hostA's image carries the alice account with the peer uid and home
+	// directory; the Broker and sessions it starts run as alice.
+	if got := strings.TrimSpace(c.Node("hostA").Exec(t, []string{"getent", "passwd", "alice"}, nil).Stdout); got == "" {
+		t.Fatalf("hostA's account database has no alice entry")
 	}
 
 	nodes := map[string]*harness.Node{}
