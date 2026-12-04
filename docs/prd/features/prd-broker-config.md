@@ -648,8 +648,8 @@ A Broker MUST register at a configured relay unless that relay's entry sets regi
 The direct probe interval, at which the dialer of a [relayed link](../../glossary.md) tries the peer's direct addresses (`REQ-relay-015`), MUST be configurable with a default of 5 minutes.
 
 - **Acceptance**: Reading configuration on a Broker with the default configuration gives 5 minutes. Set the interval to 1 minute, link two peers through a relay while their direct path is blocked, then unblock it: within one interval the dialer's `list_brokers` result shows the link as direct (`REQ-broker-discovery-019`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`
 
 ### REQ-broker-config-075
 
@@ -792,8 +792,8 @@ A change to the configuration file of one peers service MUST NOT change the conf
 A direct probe interval of 0 MUST turn the direct probe of a relayed link off.
 
 - **Acceptance**: Set the interval to 0, link two peers through a relay while their direct path is blocked, then unblock it: more than 5 minutes later the dialer's `list_brokers` result still shows the link as relayed (`REQ-broker-discovery-019`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayDirectProbeOff`
 
 ### REQ-broker-config-095
 
