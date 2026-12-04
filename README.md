@@ -32,7 +32,7 @@ Between two hosts, on the host that can be reached, say “Create a pairing key.
 
 peers runs on macOS and Linux, on amd64 and arm64. Claude Code v2.1.224 or later is required.
 
-To pair two hosts, at least one must be able to reach port 17443 on the other.
+To pair two hosts, at least one must be able to reach port 17443 on the other, or both must be able to reach the same relay.
 
 ## Known limitations
 
