@@ -63,10 +63,6 @@ func withCoverage(env node.BaseEnv) node.BaseEnv {
 	return env
 }
 
-// netDirEnv is the variable a testenv Broker reads to find the network view of
-// the node it runs on.
-const netDirEnv = "PEERS_TEST_NET_DIR"
-
 const usage = "usage: e2e-node serve --ctl <socket> --home <dir> --bin <peers> [--runtime-root <dir>] [--path <PATH>] [--net-dir <dir>] [--release <tag>] [--dial-proxy <socket>]\n" +
 	"       e2e-node probe-hello --addr <host:port>\n" +
 	"       e2e-node oneshot-session --name <name> --bin <peers> [--env NAME=value]... [--release <tag>]"
@@ -230,7 +226,7 @@ func parseServeFlags(args []string) (serveConfig, error) {
 	flags.StringVar(&cfg.runtimeRoot, "runtime-root", "", "value of PEERS_TEST_RUNTIME_ROOT")
 	flags.StringVar(&cfg.path, "path", os.Getenv("PATH"), "value of PATH for child processes")
 	flags.StringVar(&cfg.release, "release", os.Getenv(node.ReleaseEnv), "peers release the --bin binary runs")
-	flags.StringVar(&cfg.netDir, "net-dir", os.Getenv(netDirEnv), "value of "+netDirEnv+" for child processes")
+	flags.StringVar(&cfg.netDir, "net-dir", os.Getenv(node.NetDirEnv), "value of "+node.NetDirEnv+" for child processes")
 	flags.StringVar(&cfg.dialProxy, "dial-proxy", os.Getenv(dialProxyEnv), "dial proxy socket path (default from $"+dialProxyEnv+")")
 	if err := flags.Parse(args); err != nil {
 		return serveConfig{}, err
@@ -271,7 +267,7 @@ func serveExtras(runtimeRoot, netDir, dialProxy string) map[string]string {
 		extra["PEERS_TEST_RUNTIME_ROOT"] = runtimeRoot
 	}
 	if netDir != "" {
-		extra[netDirEnv] = netDir
+		extra[node.NetDirEnv] = netDir
 	}
 	if dialProxy != "" {
 		extra[node.DialProxyEnv] = dialProxy

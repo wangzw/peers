@@ -23,6 +23,11 @@ const (
 // authority without writing the system certificate store.
 const TrustDir = "/tmp/e2e-trust"
 
+// NetDirEnv names the directory whose files hold the network view a
+// peers_testenv Broker reads instead of the kernel's routes and addresses.
+// e2e-node serve puts it into every child's environment.
+const NetDirEnv = "PEERS_TEST_NET_DIR"
+
 // BaseEnv is the complete environment of every child process. Nothing is
 // inherited from os.Environ, so a test run from inside a Claude Code session
 // cannot pass that session's variables to the processes under test.

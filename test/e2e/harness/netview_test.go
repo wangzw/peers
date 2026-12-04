@@ -12,10 +12,10 @@ import (
 // route, an IPv6 default route and an Addrs4 override.
 func TestRenderNetView(t *testing.T) {
 	ifaces := map[string]netViewIface{
-		"net":  {name: "eth0", index: 2, ipv6: []netip.Prefix{netip.MustParsePrefix("fd00::2/64")}},
-		"virt": {name: "eth1", index: 3},
+		"net":  {name: "eth0"},
+		"virt": {name: "eth1"},
 	}
-	resolve := func(network string, _ bool) (netViewIface, error) {
+	resolve := func(network string) (netViewIface, error) {
 		face, ok := ifaces[network]
 		if !ok {
 			return netViewIface{}, fmt.Errorf("no network %q", network)
@@ -50,7 +50,6 @@ func TestRenderNetView(t *testing.T) {
 			want: map[string]string{
 				"route":      procNetRouteHeader + "eth0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0\n",
 				"ipv6_route": zeroHex32 + " 00 " + zeroHex32 + " 00 " + zeroHex32 + " 00000000 00000000 00000000 00000000 eth0\n",
-				"if_inet6":   "fd000000000000000000000000000002 2 40 00 00 eth0\n",
 				"ifaddrs":    "",
 			},
 		},
@@ -91,7 +90,7 @@ func TestRenderNetView(t *testing.T) {
 // TestRenderNetViewUnknownNetwork checks that a view naming a network the node
 // does not have is an error rather than a silently empty view.
 func TestRenderNetViewUnknownNetwork(t *testing.T) {
-	resolve := func(network string, _ bool) (netViewIface, error) {
+	resolve := func(network string) (netViewIface, error) {
 		return netViewIface{}, fmt.Errorf("no network %q", network)
 	}
 	for _, view := range []NetView{

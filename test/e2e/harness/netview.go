@@ -1,23 +1,23 @@
 package harness
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/test/e2e/node"
 )
 
 // NetDirEnv names the directory whose files hold the network view a
 // peers_testenv Broker reads instead of the kernel's routes and addresses. A
 // container gets the directory at /ctl/net; e2e-node serve puts this variable
 // into every child's environment.
-const NetDirEnv = "PEERS_TEST_NET_DIR"
+const NetDirEnv = node.NetDirEnv
 
 // procNetRouteHeader is the first line of /proc/net/route. The product skips a
 // line whose first field is "Iface"; an empty view is this header and no default
@@ -40,19 +40,17 @@ type NetView struct {
 
 // netViewIface is one network's interface as the renderer needs it.
 type netViewIface struct {
-	name  string
-	index int
-	ipv6  []netip.Prefix
+	name string
 }
 
 // SetNetView writes view into node's net directory, which the node's containers
-// read as /ctl/net, replacing every file of the previous view whole. A view
-// written this way is read by the next default-route enumeration, so it must be
-// set before any Broker that should see it starts.
+// read as /ctl/net, replacing every file of the previous view whole. The route
+// file must exist before a Broker starts there; every default-route enumeration
+// re-reads the files, so a test can change the view while the Broker runs.
 func (c *Cluster) SetNetView(t testing.TB, node string, view NetView) {
 	t.Helper()
-	files, err := renderNetView(view, func(network string, needIPv6 bool) (netViewIface, error) {
-		return c.netViewIface(t, node, network, needIPv6), nil
+	files, err := renderNetView(view, func(network string) (netViewIface, error) {
+		return c.netViewIface(t, node, network), nil
 	})
 	if err != nil {
 		t.Fatalf("harness: node %s: rendering the network view: %v", node, err)
@@ -101,15 +99,15 @@ func cloneNetView(view NetView) NetView {
 
 // renderNetView renders the view's files in the formats the product parses.
 // resolve maps a network name to the interface that carries the node's address
-// on it; needIPv6 asks for the interface's index and global IPv6 addresses,
-// which only an IPv6 default route needs.
-func renderNetView(view NetView, resolve func(network string, needIPv6 bool) (netViewIface, error)) (map[string][]byte, error) {
-	files := make(map[string][]byte, 4)
+// on it. The view never writes if_inet6, so the product reads the container's
+// kernel file and keeps filtering by interface, scope and link-local.
+func renderNetView(view NetView, resolve func(network string) (netViewIface, error)) (map[string][]byte, error) {
+	files := make(map[string][]byte, 3)
 
 	var route strings.Builder
 	route.WriteString(procNetRouteHeader)
 	if view.Default4 != "" {
-		face, err := resolve(view.Default4, false)
+		face, err := resolve(view.Default4)
 		if err != nil {
 			return nil, err
 		}
@@ -118,19 +116,13 @@ func renderNetView(view NetView, resolve func(network string, needIPv6 bool) (ne
 	files["route"] = []byte(route.String())
 
 	if view.Default6 != "" {
-		face, err := resolve(view.Default6, true)
+		face, err := resolve(view.Default6)
 		if err != nil {
 			return nil, err
 		}
 		files["ipv6_route"] = []byte(fmt.Sprintf(
 			"%s 00 %s 00 %s 00000000 00000000 00000000 00000000 %s\n",
 			zeroHex32, zeroHex32, zeroHex32, face.name))
-		var inet6 strings.Builder
-		for _, prefix := range face.ipv6 {
-			addr := prefix.Addr().As16()
-			fmt.Fprintf(&inet6, "%s %x %x 00 00 %s\n", hex.EncodeToString(addr[:]), face.index, prefix.Bits(), face.name)
-		}
-		files["if_inet6"] = []byte(inet6.String())
 	}
 
 	var addrs strings.Builder
@@ -140,7 +132,7 @@ func renderNetView(view NetView, resolve func(network string, needIPv6 bool) (ne
 	}
 	sort.Strings(networks)
 	for _, network := range networks {
-		face, err := resolve(network, false)
+		face, err := resolve(network)
 		if err != nil {
 			return nil, err
 		}
@@ -156,12 +148,17 @@ func renderNetView(view NetView, resolve func(network string, needIPv6 bool) (ne
 	return files, nil
 }
 
-// writeNetViewFiles writes each file atomically and removes the IPv6 files a
-// view without an IPv6 default route does not set, so a rewrite never leaves a
-// route from the previous view behind.
+// writeNetViewFiles writes each file atomically. It writes ifaddrs, then
+// ipv6_route, then route, and removes ipv6_route before if_inet6: the file the
+// product reads first changes last, and a reader never pairs a removed IPv6
+// route with a stale address list.
 func writeNetViewFiles(t testing.TB, dir string, files map[string][]byte) {
 	t.Helper()
-	for name, data := range files {
+	for _, name := range []string{"ifaddrs", "ipv6_route", "route"} {
+		data, ok := files[name]
+		if !ok {
+			continue
+		}
 		path := filepath.Join(dir, name)
 		tmp, err := os.CreateTemp(dir, "."+name+".*")
 		if err != nil {
@@ -194,14 +191,9 @@ func writeNetViewFiles(t testing.TB, dir string, files map[string][]byte) {
 
 // netViewIface resolves the interface that carries node's address on network.
 // It runs read-only commands as the node's own account.
-func (c *Cluster) netViewIface(t testing.TB, node, network string, needIPv6 bool) netViewIface {
+func (c *Cluster) netViewIface(t testing.TB, node, network string) netViewIface {
 	t.Helper()
-	name := c.iface(t, node, network)
-	face := netViewIface{name: name}
-	if needIPv6 {
-		face.index, face.ipv6 = c.ipv6Addresses(t, node, name, c.Addr6(node, network))
-	}
-	return face
+	return netViewIface{name: c.iface(t, node, network)}
 }
 
 // iface returns the interface that carries node's IPv4 address on network.
@@ -217,56 +209,4 @@ func (c *Cluster) iface(t testing.TB, node, network string) string {
 		t.Fatalf("harness: node %s: no interface carries %s: %q", node, addr, res.Stdout)
 	}
 	return strings.TrimSuffix(fields[1], ":")
-}
-
-// ipv6Addresses returns the index of iface and its global IPv6 prefixes, and
-// fails unless want is one of them.
-func (c *Cluster) ipv6Addresses(t testing.TB, node, iface, want string) (int, []netip.Prefix) {
-	t.Helper()
-	res := c.Node(node).Exec(t, []string{"ip", "-o", "-6", "addr", "show", "dev", iface}, nil)
-	if res.ExitCode != 0 {
-		t.Fatalf("harness: node %s: listing the IPv6 addresses of %s: exit %d: %s", node, iface, res.ExitCode, strings.TrimSpace(res.Stderr))
-	}
-	wantAddr, err := netip.ParseAddr(want)
-	if err != nil {
-		t.Fatalf("harness: node %s: %q is not an IPv6 address", node, want)
-	}
-
-	index := 0
-	var prefixes []netip.Prefix
-	found := false
-	for _, line := range strings.Split(res.Stdout, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 6 || fields[2] != "inet6" {
-			continue
-		}
-		if scopeField(fields) != "global" {
-			continue
-		}
-		prefix, err := netip.ParsePrefix(fields[3])
-		if err != nil {
-			t.Fatalf("harness: node %s: parsing %q: %v", node, fields[3], err)
-		}
-		if idx, err := strconv.Atoi(strings.TrimSuffix(fields[0], ":")); err == nil {
-			index = idx
-		}
-		prefixes = append(prefixes, prefix)
-		if prefix.Addr().Unmap() == wantAddr.Unmap() {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("harness: node %s: no global IPv6 address %s on %s: %q", node, want, iface, res.Stdout)
-	}
-	return index, prefixes
-}
-
-// scopeField returns the value after "scope" on one ip address line.
-func scopeField(fields []string) string {
-	for i, field := range fields {
-		if field == "scope" && i+1 < len(fields) {
-			return fields[i+1]
-		}
-	}
-	return ""
 }
