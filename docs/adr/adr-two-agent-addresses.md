@@ -55,7 +55,7 @@ An address keeps naming the same agent while the agent keeps its name and disamb
 
 **Costs accepted:**
 
-- `connect_broker` accepts no `local_alias`, `peers broker connect` accepts no `--alias`, and the error code `needs_local_alias` does not exist; a client that sends the field has it ignored, a user who passes the flag gets a usage error, and no caller receives that code.
+- `connect_broker` accepts no `local_alias`, `peers broker connect` accepts no `--alias`, and the error code `needs_local_alias` does not exist; an MCP call that carries an unknown parameter such as `local_alias` is rejected with an argument error, a user who passes the flag gets a usage error, and no caller receives that code. Only the local interface's reserved `ConnectRequest` field 3 is ignored.
 - Two Brokers that report the same alias give same-named agents the same display address. A display address that resolved before can fail as ambiguous after a pairing, and the sender then chooses a unique address.
 - The sender field is longer than a display address by `#` and 12 digits, so a long name is shortened sooner.
 - A peer can report another host's alias; only the fingerprint prefix tells the two apart. A peer can also report an alias equal to another Broker's 12-digit prefix; a unique address naming that Broker then fails as ambiguous until a longer prefix or the sender field is used.
