@@ -88,7 +88,7 @@ const relayUpdateRewriteTail = "\tif opts.GOOS == \"linux\" {\n" +
 func TestRelayUpdate011FailedPostUpdate(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		next := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdatePostUpdateFailEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateFailStepArtifact,
 			relayUpdateFailStepChecksums, next)
@@ -113,7 +113,7 @@ func TestRelayUpdate011FailedPostUpdate(t *testing.T) {
 func TestRelayUpdate011PostUpdateTimeout(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		next := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdatePostUpdateTimeoutEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateTimeoutArtifact,
 			relayUpdateTimeoutChecksums, next)
@@ -139,7 +139,7 @@ func TestRelayUpdate011PostUpdateTimeout(t *testing.T) {
 func TestRelayUpdate011DefinitionNotLoaded(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		next := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdateDefinitionNotLoadedEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateUnloadedArtifact,
 			relayUpdateUnloadedChecksums, next)
@@ -165,7 +165,7 @@ func TestRelayUpdate011DefinitionNotLoaded(t *testing.T) {
 func TestRelayUpdate011RelayDoesNotStart(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		next := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdateRelayExitEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateRelayExitArtifact,
 			relayUpdateRelayExitChecksums, next)
@@ -178,11 +178,9 @@ func TestRelayUpdate011RelayDoesNotStart(t *testing.T) {
 	snap := relayUpdateSnapshotFor(t, "root", selfUpdateBinary)
 
 	res := relayUpdateRunSystem(t, fake, relayUpdateShortWait)
-	relayUpdateAssertFailureOneOf(t, res, []string{
+	relayUpdateAssertFailure(t, res,
 		"the system-level relay service is not running after its restart",
-		"the system-level relay service did not report peers " + relayUpdateNewVersion +
-			" within " + relayUpdateShortWaitSeconds,
-	}, relayUpdateRollbackLine("system", "Broker", "relay"))
+		relayUpdateRollbackLine("system", "Broker", "relay"))
 
 	relayUpdateAssertRolledBack(t, "root", selfUpdateBinary, snap, true)
 }
@@ -192,7 +190,7 @@ func TestRelayUpdate011RelayDoesNotStart(t *testing.T) {
 func TestRelayUpdate011RelayOnAnotherVersion(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		next := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdateRelayVersionEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateRelayVersionArtifact,
 			relayUpdateRelayVersionChecksums, next)
@@ -219,7 +217,7 @@ func TestRelayUpdate011RelayOnAnotherVersion(t *testing.T) {
 func TestRelayUpdate035WaitTimeout(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		next := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdateSlowStatusEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateSlowArtifact,
 			relayUpdateSlowChecksums, next)
@@ -262,15 +260,15 @@ func TestRelayUpdate035WaitTimeout(t *testing.T) {
 func TestRelayUpdate036RunningServicesBackOnOldVersion(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		relayExit := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		relayExit := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdateRelayExitEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateRelayExitArtifact,
 			relayUpdateRelayExitChecksums, relayExit)
-		failStep := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		failStep := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdatePostUpdateFailEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateFailStepArtifact,
 			relayUpdateFailStepChecksums, failStep)
-		brokerExit := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		brokerExit := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdateBrokerExitEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateBrokerExitArtifact,
 			relayUpdateBrokerExitChecksums, brokerExit)
@@ -284,11 +282,9 @@ func TestRelayUpdate036RunningServicesBackOnOldVersion(t *testing.T) {
 		snap := relayUpdateSnapshotFor(t, "peer", target)
 
 		res := relayUpdateRunUser(t, "peer", target, fake, relayUpdateShortWait)
-		relayUpdateAssertFailureOneOf(t, res, []string{
+		relayUpdateAssertFailure(t, res,
 			"the user-level relay service is not running after its restart",
-			"the user-level relay service did not report peers " + relayUpdateNewVersion +
-				" within " + relayUpdateShortWaitSeconds,
-		}, relayUpdateRollbackLine("user", "Broker", "relay"))
+			relayUpdateRollbackLine("user", "Broker", "relay"))
 
 		relayUpdateAssertRolledBack(t, "peer", target, snap, true)
 	})
@@ -299,11 +295,9 @@ func TestRelayUpdate036RunningServicesBackOnOldVersion(t *testing.T) {
 		snap := relayUpdateSnapshotFor(t, "root", selfUpdateBinary)
 
 		res := relayUpdateRunSystem(t, fake, relayUpdateShortWait)
-		relayUpdateAssertFailureOneOf(t, res, []string{
+		relayUpdateAssertFailure(t, res,
 			"the system-level relay service is not running after its restart",
-			"the system-level relay service did not report peers " + relayUpdateNewVersion +
-				" within " + relayUpdateShortWaitSeconds,
-		}, relayUpdateRollbackLine("system", "Broker", "relay"))
+			relayUpdateRollbackLine("system", "Broker", "relay"))
 
 		relayUpdateAssertRolledBack(t, "root", selfUpdateBinary, snap, true)
 	})
@@ -331,11 +325,9 @@ func TestRelayUpdate036RunningServicesBackOnOldVersion(t *testing.T) {
 		snap := relayUpdateSnapshotFor(t, "root", selfUpdateBinary)
 
 		res := relayUpdateRunSystem(t, fake, relayUpdateShortWait)
-		relayUpdateAssertFailureOneOf(t, res, []string{
+		relayUpdateAssertFailure(t, res,
 			"the system-level Broker service is not running after its restart",
-			"the system-level Broker service did not report peers " + relayUpdateNewVersion +
-				" within " + relayUpdateShortWaitSeconds,
-		}, relayUpdateRollbackLine("system", "Broker"))
+			relayUpdateRollbackLine("system", "Broker"))
 
 		relayUpdateAssertUnchangedUnits(t, "root", snap)
 		if got := updateBinaryVersion(t, selfUpdateBinary); got != "peers "+relayUpdateOldVersion {
@@ -357,7 +349,7 @@ func TestRelayUpdate036RunningServicesBackOnOldVersion(t *testing.T) {
 func TestRelayUpdate037RollbackFailureReportsState(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion,
+		next := postUpdateBuildEdits(t, relayUpdateNewVersion,
 			relayUpdateLinkDeletedEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateLinkDeletedArtifact,
 			relayUpdateLinkDeletedChecksums, next)
@@ -367,13 +359,19 @@ func TestRelayUpdate037RollbackFailureReportsState(t *testing.T) {
 
 	fake := relayUpdateFake(t, relayUpdateLinkDeletedArtifact, relayUpdateLinkDeletedChecksums)
 	relayUpdateInstallSystem(t, fake)
+	// The faulty relay exits after a second; a long RestartSec keeps systemd
+	// from restarting it before the rollback reports the state, so "Not running"
+	// is a stable observation rather than a race with the restart loop.
+	relayUpdateWriteUnitDropIn(t, "root", relayFilesFor(t, "root").Unit, "e2e-norestart.conf",
+		"[Service]\nRestartSec=1h\n")
 
 	res := relayUpdateRunSystem(t, fake, relayUpdateShortWait)
 	out := relayUpdateAssertFailure(t, res,
-		"peers update: ",
-		"Rollback failed:",
+		"the system-level relay service is not running after its restart",
+		"Rollback failed: restoring "+selfUpdateBinary+" from ",
 		"The binary at "+selfUpdateBinary+" is peers "+relayUpdateNewVersion+".",
-		"Not running: the system-level relay service")
+	)
+	relayUpdateRequireLine(t, out, "Not running: the system-level relay service.")
 	if got := strings.Count(out, "Rollback failed:"); got != 1 {
 		t.Errorf("the output reports a failed rollback %d times, want once (no retry):\n%s", got, out)
 	}
@@ -471,14 +469,21 @@ func relayUpdateDefinitionNotLoadedEdits() []postUpdateSourceEdit {
 	}
 }
 
-// relayUpdateRelayExitEdits builds a next release whose relay exits at startup.
+// relayUpdateRelayExitEdits builds a next release whose relay lives just long
+// enough to be seen running, then exits, so the restart failure is the observed
+// "not running after its restart" rather than the wait running out.
 func relayUpdateRelayExitEdits() []postUpdateSourceEdit {
 	return []postUpdateSourceEdit{
 		relayDefinitionMarkerEdit(),
 		{
 			path:        "internal/relay/run.go",
+			original:    "\t\"strings\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
+			replacement: "\t\"strings\"\n\t\"time\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
+		},
+		{
+			path:        "internal/relay/run.go",
 			original:    "func Run(ctx context.Context, opts Options) error {\n",
-			replacement: "func Run(ctx context.Context, opts Options) error {\n\tpanic(\"e2e: the relay exits at startup\")\n",
+			replacement: "func Run(ctx context.Context, opts Options) error {\n\ttime.Sleep(time.Second)\n\tos.Exit(1)\n",
 		},
 	}
 }
@@ -539,21 +544,31 @@ func relayUpdateLinkDeletedEdits() []postUpdateSourceEdit {
 		},
 		{
 			path:        "internal/relay/run.go",
+			original:    "\t\"strings\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
+			replacement: "\t\"strings\"\n\t\"time\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
+		},
+		{
+			path:        "internal/relay/run.go",
 			original:    "func Run(ctx context.Context, opts Options) error {\n",
-			replacement: "func Run(ctx context.Context, opts Options) error {\n\tpanic(\"e2e: the relay exits at startup\")\n",
+			replacement: "func Run(ctx context.Context, opts Options) error {\n\ttime.Sleep(time.Second)\n\tos.Exit(1)\n",
 		},
 	}
 }
 
-// relayUpdateBrokerExitEdits builds a next release whose Broker exits at
-// startup.
+// relayUpdateBrokerExitEdits builds a next release whose Broker lives just long
+// enough to be seen running, then exits.
 func relayUpdateBrokerExitEdits() []postUpdateSourceEdit {
 	return []postUpdateSourceEdit{
 		relayDefinitionMarkerEdit(),
 		{
 			path:        "cmd/peers/broker_cmd.go",
+			original:    "import (\n\t\"github.com/spf13/cobra\"\n)",
+			replacement: "import (\n\t\"os\"\n\t\"time\"\n\n\t\"github.com/spf13/cobra\"\n)",
+		},
+		{
+			path:        "cmd/peers/broker_cmd.go",
 			original:    "\t\tRunE: func(cmd *cobra.Command, _ []string) error {\n",
-			replacement: "\t\tRunE: func(cmd *cobra.Command, _ []string) error {\n\t\t\tpanic(\"e2e: the Broker exits at startup\")\n",
+			replacement: "\t\tRunE: func(cmd *cobra.Command, _ []string) error {\n\t\t\ttime.Sleep(time.Second)\n\t\t\tos.Exit(1)\n",
 		},
 	}
 }
@@ -746,23 +761,37 @@ func relayUpdateParsePID(text string) (int, bool) {
 	return pid, true
 }
 
-// relayUpdateAssertFailureOneOf checks a failed update like
-// relayUpdateAssertFailure and requires the output to carry one of reasons. A
-// service that exits after its restart may be seen gone on the next poll or
-// only missed when the wait runs out, and both are the reason the design gives.
-func relayUpdateAssertFailureOneOf(t *testing.T, res syscontainer.Result, reasons []string, want ...string) string {
+// relayUpdateWriteUnitDropIn writes content to a drop-in of the unit path at
+// account's level and reloads the level's service manager.
+func relayUpdateWriteUnitDropIn(t *testing.T, account, unit, name, content string) {
 	t.Helper()
 
-	combined := relayUpdateAssertFailure(t, res, want...)
-	for _, reason := range reasons {
-		if strings.Contains(combined, reason) {
-			return combined
-		}
+	dir := unit + ".d"
+	uid, gid := accountIDs(t, account)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", dir, err)
 	}
-	t.Errorf("the update output contains none of the reasons %q:\n%s", reasons, combined)
-	return combined
+	if err := os.Chown(dir, uid, gid); err != nil {
+		t.Fatalf("chown %s to %s: %v", dir, account, err)
+	}
+	writeOwnedFile(t, filepath.Join(dir, name), []byte(content), uid, gid, 0o644)
+	relayUpdateDaemonReload(t, account)
 }
 
+// relayUpdateRequireLine checks that output carries want as a whole line.
+func relayUpdateRequireLine(t *testing.T, output, want string) {
+	t.Helper()
+
+	for _, line := range strings.Split(output, "\n") {
+		if line == want {
+			return
+		}
+	}
+	t.Errorf("the output has no whole line %q:\n%s", want, output)
+}
+
+// relayUpdateAssertFailure checks a failed update: exit code 1, no success
+// line, and each of want present in the output.
 func relayUpdateAssertFailure(t *testing.T, res syscontainer.Result, want ...string) string {
 	t.Helper()
 
