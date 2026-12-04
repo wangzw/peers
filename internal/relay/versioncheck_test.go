@@ -329,3 +329,131 @@ func TestVersionCheckWaitsForLookup(t *testing.T) {
 		t.Errorf("the run log grew by %d bytes after Run returned:\n%s", got-size, v.logs.String())
 	}
 }
+
+// stoppingTimer reports that Stop stopped it, as the test scheduler's timer
+// does.
+type stoppingTimer struct{}
+
+func (stoppingTimer) Stop() bool { return true }
+
+// stopRecordingTimer records that Stop stopped it and reports it.
+type stopRecordingTimer struct {
+	stopped bool
+}
+
+func (t *stopRecordingTimer) Stop() bool {
+	t.stopped = true
+	return true
+}
+
+// TestVersionCheckRunnerStopsTimersTheCheckerLost checks that a timer the
+// checker scheduled while it was still installing an earlier one cannot keep
+// Run from returning. The checker records only the older timer, so the runner
+// must stop the newer one itself.
+func TestVersionCheckRunnerStopsTimersTheCheckerLost(t *testing.T) {
+	fireFirst := true
+	after := func(_ time.Duration, f func()) update.Timer {
+		if fireFirst {
+			fireFirst = false
+			f()
+		}
+		return stoppingTimer{}
+	}
+	runner := newVersionCheckRunner(after)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	checker := update.NewChecker(update.CheckerOptions{
+		Version:   "0.8.0",
+		Enabled:   func() bool { return true },
+		Interval:  func() time.Duration { return time.Minute },
+		Lookup:    fixedLookup(update.Release{Version: "0.8.1"}, nil),
+		AfterFunc: runner.after,
+	})
+	checker.Start(ctx)
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		runner.wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not return: a timer the checker cannot stop kept its count")
+	}
+}
+
+// TestVersionCheckRunnerWaitDoesNotHoldItsLock checks that a callback
+// scheduling its next check does not deadlock against wait: wait must not hold
+// the runner's lock while it waits for the callback to return.
+func TestVersionCheckRunnerWaitDoesNotHoldItsLock(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	after := func(_ time.Duration, f func()) update.Timer {
+		go f()
+		return immediateTimer{}
+	}
+	runner := newVersionCheckRunner(after)
+	runner.after(time.Minute, func() {
+		close(entered)
+		<-release
+		runner.after(time.Minute, func() {})
+	})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the callback did not start within 5s")
+	}
+	done := make(chan struct{})
+	go func() {
+		runner.wait()
+		close(done)
+	}()
+	// Release the callback once wait has set stopped and either holds its lock
+	// while waiting (the defect) or has released it.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if runner.mu.TryLock() {
+			stopped := runner.stopped
+			runner.mu.Unlock()
+			if stopped {
+				break
+			}
+		} else {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("wait never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not return: it held its lock while waiting")
+	}
+}
+
+// TestTrackedVersionTimerStopsATimerInstalledAfterStop checks that a timer
+// stopped before its own timer existed stops the timer set afterwards, so its
+// count is released.
+func TestTrackedVersionTimerStopsATimerInstalledAfterStop(t *testing.T) {
+	timer := &trackedVersionTimer{}
+	released := make(chan struct{})
+	var once sync.Once
+	timer.done = func() { once.Do(func() { close(released) }) }
+	if timer.Stop() {
+		t.Fatal("Stop with no timer reported stopping one")
+	}
+	next := &stopRecordingTimer{}
+	timer.setTimer(next)
+	if !next.stopped {
+		t.Error("the timer set after Stop was not stopped")
+	}
+	select {
+	case <-released:
+	default:
+		t.Error("the timer set after Stop did not release its count")
+	}
+}

@@ -27,7 +27,7 @@ var (
 // configuration in force at each call and fills the status record's
 // available_version from it. A configuration that turns update.check off
 // clears the result at once. The check ends when ctx does. The returned
-// function waits until the check's pending callback has returned.
+// function stops the pending checks and waits until a running one has returned.
 func startVersionCheck(ctx context.Context, srv *server, st *statusWriter, version string, log *slog.Logger) func() {
 	runner := newVersionCheckRunner(updateCheckAfterFunc)
 	checker := update.NewChecker(update.CheckerOptions{
@@ -53,14 +53,17 @@ func startVersionCheck(ctx context.Context, srv *server, st *statusWriter, versi
 	return runner.wait
 }
 
-// versionCheckRunner tracks the callbacks the checker's timer starts, so Run
-// can wait for one already running when it returns.
+// versionCheckRunner tracks every timer the checker schedules and the callbacks
+// they start, so Run can stop the pending timers and wait for a check already
+// running when it returns. The checker stops only the timer it holds and does
+// not wait for a running check, so the runner keeps its own list of both.
 type versionCheckRunner struct {
 	afterFunc func(time.Duration, func()) update.Timer
 
 	mu      sync.Mutex
 	stopped bool
 	wg      sync.WaitGroup
+	timers  map[*trackedVersionTimer]struct{}
 }
 
 // newVersionCheckRunner returns a runner scheduling through after; a nil after
@@ -69,7 +72,7 @@ func newVersionCheckRunner(after func(time.Duration, func()) update.Timer) *vers
 	if after == nil {
 		after = func(d time.Duration, f func()) update.Timer { return time.AfterFunc(d, f) }
 	}
-	return &versionCheckRunner{afterFunc: after}
+	return &versionCheckRunner{afterFunc: after, timers: make(map[*trackedVersionTimer]struct{})}
 }
 
 // after schedules f and counts it until it returns or its timer is stopped.
@@ -80,36 +83,82 @@ func (r *versionCheckRunner) after(d time.Duration, f func()) update.Timer {
 		return stoppedVersionTimer{}
 	}
 	r.wg.Add(1)
-	r.mu.Unlock()
 	var once sync.Once
-	done := func() { once.Do(r.wg.Done) }
-	return &trackedVersionTimer{
-		Timer: r.afterFunc(d, func() {
-			defer done()
-			f()
-		}),
-		done: done,
+	t := &trackedVersionTimer{}
+	t.done = func() {
+		once.Do(func() {
+			r.wg.Done()
+			r.mu.Lock()
+			delete(r.timers, t)
+			r.mu.Unlock()
+		})
 	}
+	r.timers[t] = struct{}{}
+	r.mu.Unlock()
+
+	t.setTimer(r.afterFunc(d, func() {
+		defer t.done()
+		f()
+	}))
+	return t
 }
 
-// wait stops accepting new callbacks and waits until every scheduled callback
-// has returned or been stopped.
+// wait stops accepting new callbacks, stops every timer still pending, and
+// waits until every scheduled callback has returned or been stopped. The lock
+// is released before the wait: a callback schedules its next check through
+// after, which takes the same lock.
 func (r *versionCheckRunner) wait() {
 	r.mu.Lock()
 	r.stopped = true
-	r.wg.Wait()
+	pending := make([]*trackedVersionTimer, 0, len(r.timers))
+	for t := range r.timers {
+		pending = append(pending, t)
+	}
 	r.mu.Unlock()
+
+	for _, t := range pending {
+		t.Stop()
+	}
+	r.wg.Wait()
 }
 
 // trackedVersionTimer releases the runner's count when its callback returns or
-// its timer stops.
+// its timer stops. It is stopped before its timer exists when wait runs while
+// the runner's AfterFunc is still returning; the timer set after that is
+// stopped at once so its count is not left behind.
 type trackedVersionTimer struct {
-	update.Timer
-	done func()
+	mu      sync.Mutex
+	timer   update.Timer
+	stopped bool
+	done    func()
+}
+
+// setTimer stores the timer the runner scheduled. The callback may already have
+// run and released the count by now, and Stop may already have run before the
+// timer existed.
+func (t *trackedVersionTimer) setTimer(timer update.Timer) {
+	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		if timer.Stop() {
+			t.done()
+		}
+		return
+	}
+	t.timer = timer
+	t.mu.Unlock()
 }
 
 func (t *trackedVersionTimer) Stop() bool {
-	if t.Timer.Stop() {
+	t.mu.Lock()
+	if t.timer == nil {
+		t.stopped = true
+		t.mu.Unlock()
+		return false
+	}
+	timer := t.timer
+	t.mu.Unlock()
+	if timer.Stop() {
 		t.done()
 		return true
 	}
