@@ -81,16 +81,16 @@ A connection arriving at a Broker through a relay MUST be admitted under the sam
 When no certificate fingerprint is pinned for a relay, a Broker MUST verify the relay's certificate against public certificate authorities before it sends its relay API key.
 
 - **Acceptance**: A relay presents a certificate that no public certificate authority vouches for, and the Broker has no fingerprint pinned for it. The relay receives no key from the Broker, and the [relay state](../../glossary.md) of that relay is registering. With a certificate a public certificate authority vouches for, the Broker registers.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay006_UntrustedCertificateKeepsRegistering`
 
 ### REQ-relay-007
 
 When a certificate fingerprint is pinned for a relay, a Broker MUST accept only a relay certificate with that fingerprint before it sends its relay API key.
 
 - **Acceptance**: A relay presents a certificate that a public certificate authority vouches for but whose fingerprint differs from the pinned one. The relay receives no key from the Broker, and the relay state of that relay is registering. With a certificate whose fingerprint matches the pinned one, the Broker registers.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay007_PinMismatchKeepsRegistering`
 
 ### REQ-relay-008
 
@@ -113,16 +113,16 @@ A relay MUST refuse a relay registration under a rendezvous id that does not bel
 A Broker's rendezvous id MUST differ from one relay to another.
 
 - **Acceptance**: A Broker configured with two relays shows two relay addresses whose rendezvous ids differ.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/address_test.go` `TestREQRelay010_RelayAddressesDifferAndSurviveRestart`
 
 ### REQ-relay-011
 
 A relay address MUST be written `relay://<host:port>/<rendezvous id>`.
 
 - **Acceptance**: The relay address in the [advertised address](../../glossary.md) list, in a card and in the result of generating a pairing key has this form, with the relay's host and port and the Broker's rendezvous id at that relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/address_test.go` `TestREQRelay011_RelayAddressForm`
 
 ### REQ-relay-012
 
@@ -193,8 +193,8 @@ Disabling a relay user MUST close all of that user's live connections.
 A relay MUST store only a hash of each relay API key, never the key itself.
 
 - **Acceptance**: Issue a key, then search everything the relay stores on disk for it: the key is absent, and a Broker configured with it still registers.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/keyondisk_test.go` `TestREQRelay023_KeyIsNotStoredOnDisk`
 
 ### REQ-relay-024
 
@@ -337,16 +337,16 @@ An account without write permission on the relay's users and keys file MUST NOT 
 A Broker's rendezvous id at a relay MUST stay the same across Broker restarts.
 
 - **Acceptance**: A Broker configured with two relays shows a relay address at each. After the Broker restarts, both relay addresses are unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/address_test.go` `TestREQRelay010_RelayAddressesDifferAndSurviveRestart`
 
 ### REQ-relay-044
 
 A relay API key's value MUST NOT appear in the relay's log or in any output of `peers relay` other than that of the command that issues it.
 
 - **Acceptance**: Issue a key. Run every `peers relay` command that lists users or keys, let a Broker register with the key and relay a link, then revoke the key: the value appears in none of these outputs and nowhere in the relay's log.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/keyondisk_test.go` `TestREQRelay044_KeyNeverListed`
 
 ### REQ-relay-045
 
@@ -449,8 +449,8 @@ The result of a pairing that fails under `REQ-relay-057` MUST name the relay, st
 A relay MUST present to Brokers the certificate read from the certificate file that the relay's configuration names and prove possession of the private key read from the key file it names, one configuration item naming the certificate file and one naming the key file.
 
 - **Acceptance**: Name in the relay's configuration a certificate issued by a test certificate authority and its key, and start the relay: the certificate a connecting Broker receives has that certificate's fingerprint, and a Broker that pins that fingerprint (`REQ-relay-007`) registers at the relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay059_ProbeReportsCertificateFingerprint`
 
 ### REQ-relay-060
 
@@ -465,8 +465,8 @@ A relay whose configuration does not name both a certificate file and a key file
 When the certificate file or the key file that the relay's configuration names changes while the relay runs, the relay MUST present the new certificate on connections made afterwards, without restarting.
 
 - **Acceptance**: While the relay runs, replace both files with another valid certificate and its key: a Broker that connects afterwards receives the new certificate's fingerprint, and the relay's process id is unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay061_CertificateReplacedWhileRunning`
 
 ### REQ-relay-062
 

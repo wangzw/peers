@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +66,7 @@ type relayCluster struct {
 	brokers map[string]*harness.Node
 	entries map[string][]harness.RelayEntry
 	keys    map[string]map[string]string
+	keyIDs  map[string]map[string]string
 }
 
 // startRelayCluster starts the relay topology spec names and, unless disabled,
@@ -86,6 +85,7 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 		brokers: map[string]*harness.Node{},
 		entries: spec.Entries,
 		keys:    map[string]map[string]string{},
+		keyIDs:  map[string]map[string]string{},
 	}
 
 	relayNames := []string{"relay1", "relay2"}[:spec.Relays]
@@ -98,10 +98,12 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 		rc.relays[name] = rn
 		rc.paths[name] = relayPaths(t, name, c.Node(name), rspec.Env)
 		rc.keys[name] = map[string]string{}
+		rc.keyIDs[name] = map[string]string{}
 		for _, user := range spec.Users[name] {
 			rn.AddUser(t, user)
-			key, _ := rn.IssueKey(t, user)
+			key, id := rn.IssueKey(t, user)
 			rc.keys[name][user] = key
+			rc.keyIDs[name][user] = id
 		}
 	}
 
@@ -160,6 +162,16 @@ func (rc *relayCluster) key(t *testing.T, relayName, user string) string {
 // two paired Brokers see each other.
 const relayTopic = "relayreg"
 
+// keyID returns the id of the first key issued to user on the named relay.
+func (rc *relayCluster) keyID(t *testing.T, relayName, user string) string {
+	t.Helper()
+	id := rc.keyIDs[relayName][user]
+	if id == "" {
+		t.Fatalf("no key id was recorded for user %q on relay %q", user, relayName)
+	}
+	return id
+}
+
 // peer starts a session on the named Broker, joins the shared topic and returns
 // it with the node.
 func (rc *relayCluster) peer(t *testing.T, brokerName, sessionName string) *relayPeer {
@@ -169,6 +181,31 @@ func (rc *relayCluster) peer(t *testing.T, brokerName, sessionName string) *rela
 	harness.WaitConnected(t, sess, harness.EventTimeout)
 	sess.CallUntilOK(t, harness.EventTimeout, "join_topic", map[string]any{"name": relayTopic})
 	return &relayPeer{name: brokerName, node: node, sess: sess}
+}
+
+// brokerFingerprint returns the Broker's 32-byte identity fingerprint.
+func brokerFingerprint(t testing.TB, broker *harness.Node) [32]byte {
+	t.Helper()
+	resp, detail := broker.Oracle().Status(t)
+	if detail != nil {
+		t.Fatalf("status failed: %s", detail.GetMessage())
+	}
+	var fp [32]byte
+	if len(resp.GetFingerprint()) != len(fp) {
+		t.Fatalf("the Broker fingerprint is %d bytes, want %d", len(resp.GetFingerprint()), len(fp))
+	}
+	copy(fp[:], resp.GetFingerprint())
+	return fp
+}
+
+// mustStartBroker starts a Broker on node with config and fails the test when it
+// does not run.
+func mustStartBroker(t testing.TB, node *harness.Node, config string) {
+	t.Helper()
+	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	if !start.Running {
+		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
+	}
 }
 
 // waitAgentVisible waits until sess lists the agent name.
@@ -369,58 +406,6 @@ func relayAddressIn(t *testing.T, addresses []string, relay string) string {
 	}
 	t.Fatalf("the shown addresses hold no relay address at %s: %v", relay, addresses)
 	return ""
-}
-
-// synRejectSeq numbers the SYN-reject rules so an undo deletes exactly its own.
-var synRejectSeq atomic.Uint64
-
-// rejectRelaySYNs rejects inbound TCP SYNs to the relay's port with a TCP
-// reset, so a Broker sees the relay as unreachable while established legs stay
-// up. The undo is idempotent and also runs from the test cleanup.
-func rejectRelaySYNs(t *testing.T, c *harness.Cluster, rn *harness.RelayNode) (undo func()) {
-	t.Helper()
-	_, port, err := net.SplitHostPort(rn.Address())
-	if err != nil {
-		t.Fatalf("relay address %q: %v", rn.Address(), err)
-	}
-	comment := fmt.Sprintf("e2e-relayreg-reject-syn-%d", synRejectSeq.Add(1))
-	c.Root(t, rn.Node(), "iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", port, "--syn",
-		"-m", "comment", "--comment", comment, "-j", "REJECT", "--reject-with", "tcp-reset")
-
-	var once sync.Once
-	undo = func() {
-		once.Do(func() {
-			_, _ = c.RootOK(t, rn.Node(), "iptables", "-D", "INPUT", "-p", "tcp", "--dport", port, "--syn",
-				"-m", "comment", "--comment", comment, "-j", "REJECT", "--reject-with", "tcp-reset")
-		})
-	}
-	t.Cleanup(undo)
-	return undo
-}
-
-// usersFilePath returns the relay's users and keys file.
-func (rc *relayCluster) usersFilePath(t *testing.T, relayName string) string {
-	t.Helper()
-	paths, ok := rc.paths[relayName]
-	if !ok {
-		t.Fatalf("no relay named %q", relayName)
-	}
-	return paths.UsersFile
-}
-
-// editUsersFile rewrites the relay's users and keys file with edit, saving it
-// the way an editor does: a temporary file in the same directory, renamed over
-// the original. The relay reloads the file without a restart.
-func editUsersFile(t *testing.T, rc *relayCluster, relayName string, edit func([]byte) []byte) {
-	t.Helper()
-	node := rc.c.Node(rc.relay(t, relayName).Node())
-	path := rc.usersFilePath(t, relayName)
-	data := node.ReadFile(t, path)
-	replaced := edit(append([]byte(nil), data...))
-	if replaced == nil {
-		t.Fatalf("editUsersFile: the edit returned nil")
-	}
-	replaceFileAsAccount(t, node.Exec, path, replaced, 0o600)
 }
 
 // execRunner runs one command on a node.
