@@ -190,9 +190,24 @@ func relayProbeTLSConfig(spec RelayProbeSpec, trustDir string) (*tls.Config, err
 // root loader skips it, and a probe with no certificate anywhere fails.
 func relayProbeRoots(trustDir string) (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
+	added, err := appendTrustRoots(pool, trustDir)
+	if err != nil {
+		return nil, err
+	}
+	if !added {
+		return nil, errors.New("node: relay probe: the root bundle holds no certificate")
+	}
+	return pool, nil
+}
+
+// appendTrustRoots adds the system bundle and every readable file in trustDir
+// to pool and reports whether any certificate was added. A missing trust
+// directory is not an error, and a file it cannot read is skipped as Go's
+// system root loader skips it.
+func appendTrustRoots(pool *x509.CertPool, trustDir string) (bool, error) {
 	data, err := os.ReadFile(relayProbeSystemCABundle)
 	if err != nil {
-		return nil, fmt.Errorf("node: relay probe: reading the system bundle %s: %w", relayProbeSystemCABundle, err)
+		return false, fmt.Errorf("node: relay probe: reading the system bundle %s: %w", relayProbeSystemCABundle, err)
 	}
 	added := pool.AppendCertsFromPEM(data)
 
@@ -202,7 +217,7 @@ func relayProbeRoots(trustDir string) (*x509.CertPool, error) {
 		case errors.Is(err, fs.ErrNotExist):
 			// A node that trusts no test authority has no directory.
 		case err != nil:
-			return nil, fmt.Errorf("node: relay probe: reading the trust directory %s: %w", trustDir, err)
+			return false, fmt.Errorf("node: relay probe: reading the trust directory %s: %w", trustDir, err)
 		default:
 			for _, entry := range entries {
 				file := filepath.Join(trustDir, entry.Name())
@@ -218,11 +233,7 @@ func relayProbeRoots(trustDir string) (*x509.CertPool, error) {
 			}
 		}
 	}
-
-	if !added {
-		return nil, errors.New("node: relay probe: the root bundle holds no certificate")
-	}
-	return pool, nil
+	return added, nil
 }
 
 // relayProbeHello sends one ClientHello and reads its one answer. A Dial names

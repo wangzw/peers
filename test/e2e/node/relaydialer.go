@@ -138,6 +138,23 @@ func (a *Agent) StopRelayDialer() error {
 	})
 }
 
+// relayRootCAs returns the roots the node's product relay client verifies a
+// relay certificate against: the system bundle plus the node's trust
+// directory. It returns nil, leaving the product's system roots, only when
+// neither holds a certificate; an error reading them fails the test instead of
+// silently falling back, which would show as an unknown authority.
+func (a *Agent) relayRootCAs() *x509.CertPool {
+	pool := x509.NewCertPool()
+	added, err := appendTrustRoots(pool, a.trustDir())
+	if err != nil {
+		a.tb.Fatalf("node: reading the relay roots: %v", err)
+	}
+	if !added {
+		return nil
+	}
+	return pool
+}
+
 func (a *Agent) newRelayDialer(spec RelayDialerSpec) *relayDialer {
 	if spec.Relay == "" {
 		a.tb.Fatalf("node: the relay dialer needs a relay address")
@@ -177,6 +194,7 @@ func (a *Agent) newRelayDialer(spec RelayDialerSpec) *relayDialer {
 		Identity:   identity,
 		Settings:   relayDialerSettings{entry: entry},
 		OnAccepted: func(conn net.Conn) { _ = conn.Close() },
+		RootCAs:    a.relayRootCAs(),
 	})
 	if err != nil {
 		a.tb.Fatalf("node: creating the relay dialer client: %v", err)

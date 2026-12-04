@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/pem"
 	"math/big"
 	"net"
 	"sync"
@@ -62,6 +63,7 @@ type LegRecord struct {
 type Relay struct {
 	addr        string
 	rootCAs     *x509.CertPool
+	caPEM       []byte
 	fingerprint string
 	tlsConfig   *tls.Config
 	listener    net.Listener
@@ -88,7 +90,7 @@ type Relay struct {
 // for opts.Hosts, or for 127.0.0.1 when Hosts is nil.
 func New(t testing.TB, opts Options) *Relay {
 	t.Helper()
-	cert, roots, fingerprint := newCertificate(t, opts.Hosts)
+	cert, roots, caPEM, fingerprint := newCertificate(t, opts.Hosts)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("relaytest: listen on loopback: %v", err)
@@ -101,6 +103,7 @@ func New(t testing.TB, opts Options) *Relay {
 	r := &Relay{
 		addr:        addr,
 		rootCAs:     roots,
+		caPEM:       caPEM,
 		fingerprint: fingerprint,
 		tlsConfig: &tls.Config{
 			Certificates: []tls.Certificate{cert},
@@ -132,9 +135,9 @@ func New(t testing.TB, opts Options) *Relay {
 }
 
 // newCertificate creates a CA and a leaf certificate for hosts, returning the
-// leaf's chain, a pool trusting the CA, and the leaf's SubjectPublicKeyInfo
-// fingerprint as 64 lowercase hexadecimal digits.
-func newCertificate(t testing.TB, hosts []string) (tls.Certificate, *x509.CertPool, string) {
+// leaf's chain, a pool trusting the CA, the CA's PEM and the leaf's
+// SubjectPublicKeyInfo fingerprint as 64 lowercase hexadecimal digits.
+func newCertificate(t testing.TB, hosts []string) (tls.Certificate, *x509.CertPool, []byte, string) {
 	t.Helper()
 	if len(hosts) == 0 {
 		hosts = []string{"127.0.0.1"}
@@ -197,7 +200,7 @@ func newCertificate(t testing.TB, hosts []string) (tls.Certificate, *x509.CertPo
 		Certificate: [][]byte{leafDER, caDER},
 		PrivateKey:  leafKey,
 		Leaf:        leaf,
-	}, roots, hex.EncodeToString(fingerprint[:])
+	}, roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), hex.EncodeToString(fingerprint[:])
 }
 
 // serialNumber returns a random 128-bit certificate serial number.
@@ -230,6 +233,10 @@ func (r *Relay) Addr() string { return r.addr }
 
 // RootCAs returns the pool that trusts the relay's certificate chain.
 func (r *Relay) RootCAs() *x509.CertPool { return r.rootCAs }
+
+// CAPEM returns the PEM encoding of the authority that signed the relay's
+// certificate, so a test can install it where its client reads roots.
+func (r *Relay) CAPEM() []byte { return r.caPEM }
 
 // Fingerprint returns the SHA-256 of the relay certificate's
 // SubjectPublicKeyInfo, as 64 lowercase hexadecimal digits.
