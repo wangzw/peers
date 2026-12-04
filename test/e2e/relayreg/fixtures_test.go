@@ -128,6 +128,21 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 	return rc
 }
 
+// fastReconnect is the Broker timer profile of the tests that observe a wait:
+// a wait with base b lies in [b - 100ms, 1.5b + max(1s, 0.25b)], and a
+// no-connection period is 1.5 times the longest wait plus 2s.
+const fastReconnect = `link:
+  reconnect_min: 1s
+  reconnect_max: 4s
+`
+
+// reconnectMax is link.reconnect_max in fastReconnect.
+const reconnectMax = 4 * time.Second
+
+// noConnectionPeriod is the period no connection may reach the relay, from the
+// timing rule in the plan.
+const noConnectionPeriod = 3*reconnectMax/2 + 2*time.Second
+
 // relay returns the started relay on the named node.
 func (rc *relayCluster) relay(t *testing.T, name string) *harness.RelayNode {
 	t.Helper()

@@ -802,6 +802,19 @@ func (l *localNode) stopBroker(tb testing.TB, sig syscall.Signal) int {
 	return code
 }
 
+func (l *localNode) brokerPID(tb testing.TB) int {
+	tb.Helper()
+
+	l.mu.Lock()
+	broker := l.broker
+	l.mu.Unlock()
+	if broker == nil {
+		tb.Fatalf("harness: node %s: no Broker is running", l.name)
+		return 0
+	}
+	return broker.PID()
+}
+
 func (l *localNode) brokerLog(tb testing.TB) []byte {
 	tb.Helper()
 

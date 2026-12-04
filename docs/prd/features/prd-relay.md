@@ -273,16 +273,16 @@ When a relay refuses a registration because the relay user exceeded a limit, or 
 When a relay rejects the Broker's relay API key, on a registration attempt or on a dial, or supersedes the relay registration the Broker currently uses (`REQ-relay-047`), the Broker MUST open no further connection to that relay, neither to register nor to dial, whether its registration there is set on or off.
 
 - **Acceptance**: (a) Relay R, at which the Broker is set to register, rejects the Broker's key on a registration attempt: after that refusal no connection from the Broker reaches R for longer than the longest wait `REQ-relay-030` and `REQ-relay-031` allow, also when the direct path to a peer whose advertised address list has a relay address at R is blocked and the link with that peer is cut, and that peer stays not connected; the relay state of R is registration failed, with a detail stating that the relay rejected the API key (`REQ-broker-discovery-022`). (b) A test relay R ends the relay registration the Broker currently uses, stating that it was superseded by another registration under the same identity: no connection from the Broker reaches R for the same period, the relay state of R is registration failed, and its detail states that the registration was superseded by another registration under the same identity. (c) Relay R, at which the Broker's registration is set off, rejects the Broker's key on a dial made after the direct path to a peer whose advertised address list has a relay address at R is blocked and the link is cut: after that dial no connection from the Broker reaches R for the same period, and the relay state of R stays registration off (`REQ-broker-discovery-025`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/stop_test.go` `TestREQRelay034_KeyRefusedStopsConnections`, `TestREQRelay034_SupersededStopsConnections`, `TestREQRelay034_RegistrationOffDialRefused`
 
 ### REQ-relay-036
 
 A Broker that has stopped connecting to a relay under `REQ-relay-034` MUST resume, registering there when set to register and dialing through it in either case, when that relay's entry in the configuration changes or the Broker restarts.
 
 - **Acceptance**: Registration set on: stop the Broker's connections to relay R by revoking its key, then replace R's relay API key in the configuration file with a valid one while the Broker runs: without a restart the Broker registers at R and the relay state of R is registered. Stop them again by disabling the relay user, enable the user (`REQ-relay-038`), and restart the Broker: it registers at R. Registration set off, in the setup of case (c) of `REQ-relay-034`: replace R's key in the configuration file with a valid one, keeping registration off: the Broker dials through R and the link is re-established, and the Broker's process id is unchanged; stop its connections again, make the key valid at the relay and restart the Broker: it dials through R and the link is re-established. Superseded, after case (b) of `REQ-relay-034`: restart the Broker: it registers at R.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/stop_test.go` `TestREQRelay036_ResumeAfterKeyChange`, `TestREQRelay034_SupersededStopsConnections`, `TestREQRelay034_RegistrationOffDialRefused`
 
 ### REQ-relay-037
 
@@ -362,7 +362,7 @@ When a relay registration made with a valid signature of a Broker identity arriv
 
 - **Acceptance**: A test client holding Broker A's identity key registers A at relay R over a first connection and then over a second: the first registration ends, and a dialer naming A's rendezvous id is joined to the endpoint of the second connection.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/supersede_test.go` `TestREQRelay047And048_SupersedingRegistration`
 
 ### REQ-relay-048
 
@@ -370,7 +370,7 @@ A relay that ends a relay registration because a registration under the same ide
 
 - **Acceptance**: In the setup of `REQ-relay-047`, the first connection receives from R a statement that its registration was superseded.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/supersede_test.go` `TestREQRelay047And048_SupersedingRegistration`
 
 ### REQ-relay-049
 
@@ -385,8 +385,8 @@ Relayed connections that a relay joined under a relay registration MUST stay ope
 A Broker MUST NOT stop trying to register at a relay because of a statement that its registration was superseded, arriving on a connection it no longer uses for its relay registration.
 
 - **Acceptance**: Make a Broker register at R again while R still holds its earlier registration connection, for example by blocking traffic on the earlier connection so that the Broker abandons it and registers over a new one. R supersedes the earlier registration and states it on the earlier connection. The relay state of R is registered, not registration failed, and a dialer reaches the Broker through R.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/supersede_test.go` `TestREQRelay050_SupersededOnOldConnectionIsIgnored` (the end-to-end case; the earlier connection's Superseded is not observable there, so that the Broker ignores it is asserted by `internal/relayclient/register_test.go` `TestRegSupersededStaleLeg`)
 
 ### REQ-relay-051
 

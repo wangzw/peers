@@ -72,6 +72,20 @@ func (r *remoteNode) stopBroker(tb testing.TB, sig syscall.Signal) int {
 	return res.ExitCode
 }
 
+func (r *remoteNode) brokerPID(tb testing.TB) int {
+	tb.Helper()
+	procs, err := r.client.Procs(context.Background(), ctl.ProcsRequest{Kind: "broker"})
+	if err != nil {
+		tb.Fatalf("harness: node %s: listing Broker processes: %v", r.name, err)
+		return 0
+	}
+	if len(procs) != 1 {
+		tb.Fatalf("harness: node %s: %d Broker processes, want exactly 1", r.name, len(procs))
+		return 0
+	}
+	return procs[0].PID
+}
+
 func (r *remoteNode) brokerLog(tb testing.TB) []byte {
 	tb.Helper()
 	res, err := r.client.BrokerLog(context.Background(), ctl.BrokerLogRequest{})

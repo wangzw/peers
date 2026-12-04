@@ -368,6 +368,7 @@ func (o *OracleClient) close() {
 type backend interface {
 	startBroker(t testing.TB, spec BrokerSpec) BrokerStart
 	stopBroker(t testing.TB, sig syscall.Signal) int
+	brokerPID(t testing.TB) int
 	brokerLog(t testing.TB) []byte
 	startSession(t testing.TB, spec SessionSpec) *Session
 	tryStartSession(spec SessionSpec) (*Session, error)
@@ -409,6 +410,12 @@ func (n *Node) StartBroker(t testing.TB, spec BrokerSpec) BrokerStart {
 func (n *Node) StopBroker(t testing.TB, sig syscall.Signal) int {
 	t.Helper()
 	return n.impl.stopBroker(t, sig)
+}
+
+// BrokerPID returns the process id of the running Broker.
+func (n *Node) BrokerPID(t testing.TB) int {
+	t.Helper()
+	return n.impl.brokerPID(t)
 }
 
 // BrokerLog returns the log of the most recently started Broker.
