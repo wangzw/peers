@@ -115,6 +115,10 @@ func StageArtifact(t *testing.T, rel string, data []byte, mode os.FileMode) stri
 // build fails, and removes the build directory when it returns.
 func Main(m *testing.M) int {
 	if InContainer() {
+		if err := checkRunAccount(); err != nil {
+			fmt.Fprintf(os.Stderr, "syscontainer: %v\n", err)
+			return 1
+		}
 		return m.Run()
 	}
 
@@ -138,6 +142,12 @@ func buildTestBinary() (string, func(), error) {
 	tmp, err := os.MkdirTemp("", "ap-e2e-systest-")
 	if err != nil {
 		return "", nil, fmt.Errorf("creating the test binary directory: %w", err)
+	}
+	// The directory is mounted at testBinaryPath, and every run account must
+	// traverse it, including one whose uid is not the host's, such as diruser.
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", nil, fmt.Errorf("making the test binary directory traversable: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(tmp) }
 
@@ -282,27 +292,8 @@ func moduleRoot() (string, error) {
 	return moduleRootPath, moduleRootErr
 }
 
-// WaitTCPEnv names a host:port the inner test needs ready before it starts;
-// WaitLogsEnv names the compose service whose logs explain a failure to reach
-// it. Both are read from the extraEnv entries Run is given.
-const (
-	WaitTCPEnv  = "PEERS_E2E_WAIT_TCP"
-	WaitLogsEnv = "PEERS_E2E_WAIT_LOGS"
-)
-
 // waitProbeBound bounds one connect probe in waitTCP.
 const waitProbeBound = 5 * time.Second
-
-// envEntryValue returns the value of name in env, or "".
-func envEntryValue(env []string, name string) string {
-	prefix := name + "="
-	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			return strings.TrimPrefix(entry, prefix)
-		}
-	}
-	return ""
-}
 
 // waitTCP polls target from service as peer until a connection succeeds. On
 // timeout it fails with the last probe output and, when logsService is named,
@@ -311,7 +302,7 @@ func (c *container) waitTCP(t *testing.T, service, target, logsService string) {
 	t.Helper()
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
-		t.Fatalf("syscontainer: %s=%q is not host:port: %v", WaitTCPEnv, target, err)
+		t.Fatalf("syscontainer: the wait target %q is not host:port: %v", target, err)
 	}
 	last := "no probe completed"
 	defer func() {
@@ -336,17 +327,26 @@ func (c *container) waitTCP(t *testing.T, service, target, logsService string) {
 
 // Run runs the current test inside a fresh container of svc and fails t when
 // the inner run fails. It calls t.Parallel, so a t.Setenv before Run panics.
-// The test must not touch the container itself. Each extraEnv entry is a
-// NAME=value pair the inner test needs, such as an address the host chose at
-// run time.
-func Run(t *testing.T, svc Service, extraEnv ...string) {
+// The test must not touch the container itself.
+//
+// The inner process runs as account "peer" unless an option names another one:
+// AsUser names another ordinary account and AsRoot names the requirement a root
+// run exercises. Options that contradict each other or a malformed requirement
+// id fail the test on the host before any container starts. RunEnv entries are
+// added to the container and forwarded to the inner process, such as an address
+// or port the host chose at run time.
+func Run(t *testing.T, svc Service, opts ...RunOption) {
 	t.Helper()
 	t.Parallel()
 
 	if InContainer() {
 		t.Fatalf("syscontainer: Run was called inside the container")
 	}
-	c := newTestContainer(t, extraEnv...)
+	cfg, err := resolveRunOptions(opts...)
+	if err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
+	c := newTestContainer(t, cfg.extraEnv...)
 
 	argv := []string{
 		testBinaryPath + "/" + filepath.Base(testBinary),
@@ -356,26 +356,19 @@ func Run(t *testing.T, svc Service, extraEnv ...string) {
 	}
 
 	var out []byte
-	var err error
 	switch svc {
 	case Plain:
-		args := c.composeArgs("run", "--rm", "-T")
-		args = append(args, c.forwardEnvArgs()...)
-		args = append(args, string(Plain))
-		args = append(args, argv...)
+		args := c.runArgs(runKindRun, svc, cfg, nil, argv)
 		out, err = c.command(args...).CombinedOutput()
 	case Systemd:
 		if out, err = c.command(c.composeArgs("up", "-d", string(Systemd))...).CombinedOutput(); err != nil {
 			t.Fatalf("syscontainer: starting systemd in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
 		}
 		c.waitSystemd(string(Systemd))
-		if target := envEntryValue(extraEnv, WaitTCPEnv); target != "" {
-			c.waitTCP(t, string(Systemd), target, envEntryValue(extraEnv, WaitLogsEnv))
+		if cfg.waitTarget != "" {
+			c.waitTCP(t, string(Systemd), cfg.waitTarget, cfg.waitLogsService)
 		}
-		args := c.composeArgs("exec", "-T")
-		args = append(args, c.forwardEnvArgs()...)
-		args = append(args, string(Systemd))
-		args = append(args, argv...)
+		args := c.runArgs(runKindExec, svc, cfg, nil, argv)
 		out, err = c.command(args...).CombinedOutput()
 	default:
 		t.Fatalf("syscontainer: unknown service %q", svc)
@@ -512,6 +505,10 @@ func RunPair(m *testing.M, opts PairOptions) int {
 				PairSharedDir(), PairSharedMount)
 			return 1
 		}
+		if err := checkRunAccount(); err != nil {
+			fmt.Fprintf(os.Stderr, "syscontainer: %v\n", err)
+			return 1
+		}
 		return m.Run()
 	}
 	return Main(m)
@@ -519,8 +516,10 @@ func RunPair(m *testing.M, opts PairOptions) int {
 
 // RunPairTest runs the current test on hostA and hostB at the same time and
 // fails t when either side fails; both come from one compose project and
-// exchange data through opts.SharedDir, mounted at the same path in both.
-func RunPairTest(t *testing.T, opts PairOptions) {
+// exchange data through opts.SharedDir, mounted at the same path in both. The
+// run options apply to both hosts, which start as "peer" unless an option names
+// another account.
+func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 	t.Helper()
 	if InContainer() {
 		t.Fatalf("syscontainer: RunPairTest runs on the host")
@@ -529,8 +528,12 @@ func RunPairTest(t *testing.T, opts PairOptions) {
 		t.Fatalf("syscontainer: the pair shared directory is %q, but the compose file mounts it at %s",
 			opts.SharedDir, PairSharedMount)
 	}
+	cfg, err := resolveRunOptions(runOpts...)
+	if err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
 
-	c := newTestContainer(t)
+	c := newTestContainer(t, cfg.extraEnv...)
 	up := c.command(c.composeArgs("up", "-d", string(pairHostA), string(pairHostB))...)
 	if out, err := up.CombinedOutput(); err != nil {
 		t.Fatalf("syscontainer: starting the pair in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
@@ -562,14 +565,12 @@ func RunPairTest(t *testing.T, opts PairOptions) {
 	for _, host := range hosts {
 		host := host
 		go func() {
-			args := c.composeArgs("exec", "-T")
-			args = append(args, c.forwardEnvArgs()...)
-			args = append(args, "-e", PairRoleEnv+"="+string(host.role), "-e", pairSharedEnv+"="+opts.SharedDir)
-			for _, entry := range opts.ExtraEnv {
-				args = append(args, "-e", entry)
+			extra := []string{
+				PairRoleEnv + "=" + string(host.role),
+				pairSharedEnv + "=" + opts.SharedDir,
 			}
-			args = append(args, string(host.service))
-			args = append(args, argv...)
+			extra = append(extra, opts.ExtraEnv...)
+			args := c.runArgs(runKindExec, host.service, cfg, extra, argv)
 			out, err := c.command(args...).CombinedOutput()
 			results <- pairResult{role: host.role, out: out, err: err}
 		}()
@@ -599,15 +600,22 @@ func RunPairTest(t *testing.T, opts PairOptions) {
 	}
 }
 
-func (c *container) forwardEnvArgs() []string {
-	var args []string
+// forwardEntries returns the NAME=value entries the inner process needs: an
+// expectation the host set for the smoke test plus every entry the container
+// was created with, including the RunEnv options and the coverage directory.
+func (c *container) forwardEntries() []string {
+	var entries []string
 	if value, ok := os.LookupEnv(expectFailEnv); ok {
-		args = append(args, "-e", expectFailEnv+"="+value)
+		entries = append(entries, expectFailEnv+"="+value)
 	}
-	for _, entry := range c.forward {
-		args = append(args, "-e", entry)
-	}
-	return args
+	return append(entries, c.forward...)
+}
+
+// runArgs builds the compose arguments that run argv in service as the account
+// cfg names, adding extra environment entries after the ones every run gets.
+func (c *container) runArgs(kind runKind, service Service, cfg runConfig, extra, argv []string) []string {
+	forward := append(c.forwardEntries(), extra...)
+	return composeRunArgs(c.composeArgs(), kind, string(service), cfg.account, forward, argv)
 }
 
 type container struct {

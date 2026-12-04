@@ -4,6 +4,7 @@ package syscontainer
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,18 +78,27 @@ func TestSystemCoverageOverride(t *testing.T) {
 // TestCommandPropagatesCoverageDir checks that a child started through Command
 // gets GOCOVERDIR under coverage and that an explicit caller value wins.
 func TestCommandPropagatesCoverageDir(t *testing.T) {
+	// The coverage directory reaches the command's environment regardless of the
+	// account, so the command runs as the caller: a root Command from a non-root
+	// host process needs the run marked AsRoot, which this test does not exercise.
+	current, err := user.Current()
+	if err != nil {
+		t.Fatalf("looking up the current account: %v", err)
+	}
+	account := current.Username
+
 	t.Setenv(harness.CoverageDirEnv, "")
-	if got := envValue(Command("root", nil, "true").Env, "GOCOVERDIR"); got != "" {
+	if got := envValue(Command(account, nil, "true").Env, "GOCOVERDIR"); got != "" {
 		t.Fatalf("GOCOVERDIR without coverage = %q, want it absent", got)
 	}
 
 	t.Setenv(harness.CoverageDirEnv, "/e2e-cover")
-	if got := envValue(Command("root", nil, "true").Env, "GOCOVERDIR"); got != "/e2e-cover" {
+	if got := envValue(Command(account, nil, "true").Env, "GOCOVERDIR"); got != "/e2e-cover" {
 		t.Fatalf("GOCOVERDIR under coverage = %q, want /e2e-cover", got)
 	}
 
 	explicit := []string{"GOCOVERDIR=/explicit"}
-	if got := envValue(Command("root", explicit, "true").Env, "GOCOVERDIR"); got != "/explicit" {
+	if got := envValue(Command(account, explicit, "true").Env, "GOCOVERDIR"); got != "/explicit" {
 		t.Fatalf("GOCOVERDIR with a caller value = %q, want /explicit", got)
 	}
 }

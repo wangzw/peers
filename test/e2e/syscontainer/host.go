@@ -206,47 +206,6 @@ func accountIDs(t *testing.T, account string) (*user.User, uint32, uint32) {
 	return u, uid, gid
 }
 
-// systemAccount looks account up in the account database; the test binary is
-// built without cgo, so os/user sees only /etc/passwd and getent reaches the
-// other NSS sources the image configures.
-func systemAccount(account string) (*user.User, uint32, uint32, error) {
-	u, err := user.Lookup(account)
-	if err != nil {
-		u, err = getentUser(account)
-		if err != nil {
-			return nil, 0, 0, err
-		}
-	}
-	uid, err := strconv.ParseUint(u.Uid, 10, 32)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("account %q has a non-numeric uid %q", account, u.Uid)
-	}
-	gid, err := strconv.ParseUint(u.Gid, 10, 32)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("account %q has a non-numeric gid %q", account, u.Gid)
-	}
-	return u, uint32(uid), uint32(gid), nil
-}
-
-func getentUser(account string) (*user.User, error) {
-	out, err := exec.Command("getent", "passwd", account).Output()
-	if err != nil {
-		return nil, fmt.Errorf("getent passwd %s: %w", account, err)
-	}
-	line := strings.TrimSuffix(string(out), "\n")
-	fields := strings.Split(line, ":")
-	if strings.Contains(line, "\n") || len(fields) != 7 || fields[0] != account {
-		return nil, fmt.Errorf("getent passwd %s: unexpected output %q", account, line)
-	}
-	return &user.User{
-		Username: fields[0],
-		Uid:      fields[2],
-		Gid:      fields[3],
-		Name:     fields[4],
-		HomeDir:  fields[5],
-	}, nil
-}
-
 // RunAs runs the release peers binary as account ("root" is allowed) and
 // returns its output and exit code.
 func RunAs(t *testing.T, account string, env []string, args ...string) Result {
@@ -286,6 +245,11 @@ func runCommand(t *testing.T, account string, env []string, name string, args ..
 // GOCOVERDIR unless env already names one. The credential is set from the
 // account database and left alone when the target account is the current one,
 // because changing the group list then fails.
+//
+// Inside a container, asking for an account other than the process's own while
+// the process is not root fails with a message that names AsRoot: a run the
+// test means to perform as another account must be marked AsRoot("REQ-...") on
+// the host instead of switching accounts from an ordinary run.
 func Command(account string, env []string, name string, args ...string) *exec.Cmd {
 	u, uid, gid := lookupAccount(account)
 	cmd := exec.Command(name, args...)
@@ -300,6 +264,9 @@ func Command(account string, env []string, name string, args ...string) *exec.Cm
 		cmd.Env = append(cmd.Env, "GOCOVERDIR="+coverDir)
 	}
 	if euid := os.Geteuid(); uint32(euid) != uid {
+		if euid != 0 {
+			panic(fmt.Sprintf("syscontainer: running a process as %q from uid %d needs the run marked AsRoot(\"REQ-...\"); the test must declare the requirement its root run exercises", account, euid))
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: &syscall.Credential{
 				Uid:    uid,
