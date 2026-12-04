@@ -141,8 +141,14 @@ func TestRealSessionWorkflowShape(t *testing.T) {
 			if !strings.Contains(installRun, tc.tools) {
 				t.Errorf("%s: Install tools does not use %q", tc.job, tc.tools)
 			}
-			if tc.job == "probe-macos" && (strings.Contains(installRun, "apt-get") || strings.Contains(installRun, "sudo")) {
-				t.Errorf("the macOS job installs packages with apt-get or sudo")
+			if strings.Contains(installRun, "sudo") {
+				t.Errorf("%s: Install tools uses sudo; the job runs as the runner account", tc.job)
+			}
+			if tc.job == "probe-macos" && strings.Contains(installRun, "apt-get") {
+				t.Errorf("the macOS job installs packages with apt-get")
+			}
+			if tc.job == "probe" && !strings.Contains(installRun, "-E LD_LIBRARY_PATH") {
+				t.Errorf("probe: Install tools does not keep the private library path off the traced process")
 			}
 
 			// The scan runs before the upload and even after a failed probe,

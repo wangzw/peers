@@ -66,8 +66,98 @@ jobs:
       - name: Install tools
         timeout-minutes: 10
         run: |
-          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-          sudo apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 tmux strace stress-ng jq
+          set -euo pipefail
+          # Nothing here needs root. tmux and jq are on the runner image; the
+          # packages it lacks are downloaded and unpacked under $RUNNER_TEMP,
+          # and a library the image lacks goes into a private directory that
+          # only the affected tool's wrapper puts on its library path.
+          tools="$RUNNER_TEMP/peers-tools"
+          mkdir -p "$tools/bin" "$tools/debs" "$tools/pkg" "$tools/lib" \
+            "$tools/apt/state/lists/partial" "$tools/apt/cache"
+
+          missing=()
+          for tool in tmux strace stress-ng jq; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              printf '%s: using the runner image copy\n' "$tool"
+            else
+              missing+=("$tool")
+            fi
+          done
+
+          if ((${#missing[@]})); then
+            cd "$tools/debs"
+            mapfile -t deps < <(
+              for tool in "${missing[@]}"; do
+                apt-cache depends --recurse --no-recommends --no-suggests \
+                  --no-conflicts --no-breaks --no-replaces --no-enhances "$tool"
+              done | sed -n 's/^[[:space:]|]*\(Pre\)\?Depends: //p' | sort -u
+            )
+            pkgs=("${missing[@]}")
+            for pkg in "${deps[@]}"; do
+              case "$pkg" in '<'*'>') continue ;; esac
+              if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+                pkgs+=("$pkg")
+              fi
+            done
+            apt-get download \
+              -o Dir::Cache="$tools/apt/cache" \
+              -o Dir::State="$tools/apt/state" \
+              -o Dir::State::Lists=/var/lib/apt/lists \
+              -o Debug::NoLocking=1 \
+              "${pkgs[@]}"
+            for deb in "$tools"/debs/*.deb; do
+              dpkg -x "$deb" "$tools/pkg"
+            done
+            # ldd names the sonames the image lacks; copy each from the
+            # extracted packages until every tool resolves.
+            for bin in "$tools"/pkg/usr/bin/*; do
+              [[ -f "$bin" ]] || continue
+              for _ in 1 2 3 4 5; do
+                mapfile -t absent < <(LD_LIBRARY_PATH="$tools/lib" ldd "$bin" 2>/dev/null |
+                  sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found$/\1/p')
+                ((${#absent[@]})) || break
+                for soname in "${absent[@]}"; do
+                  src="$(find "$tools/pkg" -name "$soname" -print -quit)"
+                  if [[ -z "$src" ]]; then
+                    echo "no downloaded package provides $soname" >&2
+                    exit 1
+                  fi
+                  cp -L "$src" "$tools/lib/$soname"
+                done
+              done
+            done
+            for tool in "${missing[@]}"; do
+              src="$tools/pkg/usr/bin/$tool"
+              if [[ ! -e "$src" ]]; then
+                src="$(find "$tools/pkg" -type f -name "$tool" -perm -u+x -print -quit)"
+              fi
+              if [[ "$tool" == strace ]]; then
+                # The private library path is for strace itself. -E restores
+                # the caller's LD_LIBRARY_PATH for the traced process, and
+                # removes it when the caller had none.
+                {
+                  echo '#!/bin/sh'
+                  echo "if [ -n \"\${LD_LIBRARY_PATH-}\" ]; then"
+                  echo "  LD_LIBRARY_PATH=\"$tools/lib\" exec \"$src\" -E \"LD_LIBRARY_PATH=\$LD_LIBRARY_PATH\" \"\$@\""
+                  echo 'fi'
+                  echo "LD_LIBRARY_PATH=\"$tools/lib\" exec \"$src\" -E LD_LIBRARY_PATH \"\$@\""
+                } >"$tools/bin/$tool"
+              else
+                {
+                  echo '#!/bin/sh'
+                  echo "LD_LIBRARY_PATH=\"$tools/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\" exec \"$src\" \"\$@\""
+                } >"$tools/bin/$tool"
+              fi
+              chmod 0755 "$tools/bin/$tool"
+            done
+            printf '%s\n' "$tools/bin" >>"$GITHUB_PATH"
+          fi
+
+          export PATH="$tools/bin:$PATH"
+          tmux -V
+          strace -V
+          stress-ng --version
+          jq --version
       - name: Install Claude Code
         timeout-minutes: 10
         run: |
