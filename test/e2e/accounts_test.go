@@ -5,8 +5,6 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,7 +40,7 @@ func TestOtherAccountRejected(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-019 filesystem layer", func(t *testing.T) {
-		status := accountsRunAsOther(t, c, "hostA", "fs-status",
+		status := accountsAsOther(t, c, "hostA",
 			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "status")
 		if status.ExitCode != 1 {
 			t.Fatalf("peers service status as other exited %d, want 1\nstdout: %s\nstderr: %s",
@@ -55,7 +53,7 @@ func TestOtherAccountRejected(t *testing.T) {
 			t.Fatalf("peers service status as other did not report the filesystem denial: %s", status.Stderr)
 		}
 
-		audit := accountsRunAsOther(t, c, "hostA", "fs-audit",
+		audit := accountsAsOther(t, c, "hostA",
 			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "audit")
 		if audit.ExitCode != 1 {
 			t.Fatalf("peers service audit as other exited %d, want 1\nstdout: %s\nstderr: %s",
@@ -65,7 +63,7 @@ func TestOtherAccountRejected(t *testing.T) {
 			t.Fatalf("peers service audit as other did not report the Broker unreachable: %s", audit.Stderr)
 		}
 
-		own := accountsRunAsOther(t, c, "hostA", "fs-own", nil, "peers", "service", "status")
+		own := accountsAsOther(t, c, "hostA", nil, "peers", "service", "status")
 		if own.ExitCode != 1 {
 			t.Fatalf("peers service status as other without a socket entered %d, want 1\nstdout: %s\nstderr: %s",
 				own.ExitCode, own.Stdout, own.Stderr)
@@ -79,21 +77,32 @@ func TestOtherAccountRejected(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-019 credential layer", func(t *testing.T) {
-		before := accountsRunAsOther(t, c, "hostA", "cred-before",
+		before := accountsAsOther(t, c, "hostA",
 			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "status")
 		if !strings.Contains(before.Stderr, "may not connect to it") {
 			t.Fatalf("the filesystem layer did not deny the connection first: %s", before.Stderr)
 		}
 
+		// The peer account owns the runtime directory and the socket, so it
+		// opens and restores their modes.
 		runtimeDir := fmt.Sprintf("/tmp/peers-%d", peerUID)
-		c.Root(t, "hostA", "chmod", "0711", runtimeDir)
-		c.Root(t, "hostA", "chmod", "0666", socket)
+		chmod := func(mode, path string) {
+			t.Helper()
+			if res := host.Exec(t, []string{"chmod", mode, path}, nil); res.ExitCode != 0 {
+				t.Fatalf("chmod %s %s exited %d: %s", mode, path, res.ExitCode, res.Stderr)
+			}
+		}
+		chmod("0711", runtimeDir)
+		chmod("0666", socket)
 		t.Cleanup(func() {
-			_, _ = c.RootOK(t, "hostA", "chmod", "0700", runtimeDir)
-			_, _ = c.RootOK(t, "hostA", "chmod", "0600", socket)
+			for _, step := range [][2]string{{"0700", runtimeDir}, {"0600", socket}} {
+				if res := host.Exec(t, []string{"chmod", step[0], step[1]}, nil); res.ExitCode != 0 {
+					t.Errorf("restoring chmod %s %s exited %d: %s", step[0], step[1], res.ExitCode, res.Stderr)
+				}
+			}
 		})
 
-		after := accountsRunAsOther(t, c, "hostA", "cred-after",
+		after := accountsAsOther(t, c, "hostA",
 			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "status")
 		if after.ExitCode != 1 {
 			t.Fatalf("peers service status as other exited %d after the filesystem was opened, want 1\nstdout: %s\nstderr: %s",
@@ -145,82 +154,60 @@ func TestOtherAccountRejected(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-019 account paths", func(t *testing.T) {
-		if got := strings.TrimSpace(c.Root(t, "hostA", "stat", "-c", "%u", "/home/peer")); got != strconv.Itoa(peerUID) {
+		peerRun := func(argv ...string) string {
+			t.Helper()
+			res := host.Exec(t, argv, nil)
+			if res.ExitCode != 0 {
+				t.Fatalf("%v as peer exited %d: %s", argv, res.ExitCode, res.Stderr)
+			}
+			return strings.TrimSpace(res.Stdout)
+		}
+		otherRun := func(argv ...string) string {
+			t.Helper()
+			res := accountsAsOther(t, c, "hostA", nil, argv...)
+			if res.ExitCode != 0 {
+				t.Fatalf("%v as other exited %d: %s", argv, res.ExitCode, res.Stderr)
+			}
+			return strings.TrimSpace(res.Stdout)
+		}
+
+		if got := peerRun("stat", "-c", "%u", "/home/peer"); got != strconv.Itoa(peerUID) {
 			t.Fatalf("/home/peer is owned by uid %s, want the peer uid %d", got, peerUID)
 		}
-		if got := strings.TrimSpace(c.Root(t, "hostA", "stat", "-c", "%u", "/home/other")); got != "2000" {
+		if got := otherRun("stat", "-c", "%u", "/home/other"); got != "2000" {
 			t.Fatalf("/home/other is owned by uid %s, want 2000", got)
 		}
-		if got := strings.TrimSpace(c.Root(t, "hostA", "find", "/home/other", "-maxdepth", "2", "-name", "mcp-*.log")); got == "" {
+		if got := otherRun("find", "/home/other", "-maxdepth", "2", "-name", "mcp-*.log"); got == "" {
 			t.Fatalf("/home/other holds no MCP log; the other account's session did not use its own home")
 		}
-		if got := strings.TrimSpace(c.Root(t, "hostA", "find", "/home/peer", "-user", "2000")); got != "" {
+		if got := peerRun("find", "/home/peer", "-user", "2000"); got != "" {
 			t.Fatalf("files of uid 2000 are under /home/peer: %s", got)
 		}
 		runtimeDir := fmt.Sprintf("/tmp/peers-%d", peerUID)
-		if got := strings.TrimSpace(c.Root(t, "hostA", "stat", "-c", "%u %a", runtimeDir)); got != fmt.Sprintf("%d 700", peerUID) {
+		if got := peerRun("stat", "-c", "%u %a", runtimeDir); got != fmt.Sprintf("%d 700", peerUID) {
 			t.Fatalf("%s is %q, want a 0700 directory of uid %d", runtimeDir, got, peerUID)
 		}
-		if got := strings.TrimSpace(c.Root(t, "hostA", "find", runtimeDir, "-user", "2000")); got != "" {
+		if got := peerRun("find", runtimeDir, "-user", "2000"); got != "" {
 			t.Fatalf("files of uid 2000 are under the peer runtime directory: %s", got)
 		}
-		if out, err := c.RootOK(t, "hostA", "stat", "-c", "%u", "/tmp/peers-2000"); err == nil {
-			if got := strings.TrimSpace(out); got != "2000" {
+		if res := host.Exec(t, []string{"stat", "-c", "%u", "/tmp/peers-2000"}, nil); res.ExitCode == 0 {
+			if got := strings.TrimSpace(res.Stdout); got != "2000" {
 				t.Fatalf("/tmp/peers-2000 is owned by uid %s, want 2000", got)
 			}
 		}
 	})
 }
 
-type accountsCommand struct {
-	ExitCode       int
-	Stdout, Stderr string
-}
-
-// accountsRunAsOther runs argv as uid 2000 inside nodeName. The root exec
-// returns one combined stream, so the streams are written to files under the
-// control directory.
-func accountsRunAsOther(t *testing.T, c *harness.Cluster, nodeName, tag string, env map[string]string, argv ...string) accountsCommand {
+// accountsAsOther runs argv in nodeName as the other account, with that
+// account's home directory in its environment.
+func accountsAsOther(t *testing.T, c *harness.Cluster, nodeName string, env map[string]string, argv ...string) harness.ExecResult {
 	t.Helper()
-	outDir := filepath.Join(c.CTLDir(t, nodeName), "other")
-	if err := os.MkdirAll(outDir, 0o777); err != nil {
-		t.Fatalf("creating %s: %v", outDir, err)
-	}
-	if err := os.Chmod(outDir, 0o777); err != nil {
-		t.Fatalf("making %s writable by the other account: %v", outDir, err)
-	}
-
-	base := "/ctl/other/" + tag
-	script := `"$@" >"$E2E_OUT" 2>"$E2E_ERR"; printf '%s' $? >"$E2E_CODE"`
-	rootArgv := []string{
-		"setpriv", "--reuid=2000", "--regid=2000", "--init-groups", "--", "env",
-		"HOME=/home/other",
-		"PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin",
-		"E2E_OUT=" + base + ".out",
-		"E2E_ERR=" + base + ".err",
-		"E2E_CODE=" + base + ".code",
-	}
+	full := make(map[string]string, len(env)+1)
 	for name, value := range env {
-		rootArgv = append(rootArgv, name+"="+value)
+		full[name] = value
 	}
-	rootArgv = append(rootArgv, "sh", "-c", script, "sh")
-	rootArgv = append(rootArgv, argv...)
-	c.Root(t, nodeName, rootArgv...)
-
-	read := func(suffix string) string {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(outDir, tag+suffix))
-		if err != nil {
-			t.Fatalf("reading the other account's %s output: %v", suffix, err)
-		}
-		return string(data)
-	}
-	code := strings.TrimSpace(read(".code"))
-	exitCode, err := strconv.Atoi(code)
-	if err != nil {
-		t.Fatalf("the other account's exit code %q is not a number", code)
-	}
-	return accountsCommand{ExitCode: exitCode, Stdout: read(".out"), Stderr: read(".err")}
+	full["HOME"] = "/home/other"
+	return c.ExecAs(t, nodeName, "other", full, argv...)
 }
 
 func accountsOneshotRejected(t *testing.T, c *harness.Cluster, nodeName, socket, name string) node.ToolResult {
@@ -229,7 +216,7 @@ func accountsOneshotRejected(t *testing.T, c *harness.Cluster, nodeName, socket,
 	harness.Eventually(t, harness.EventTimeout, "oneshot-session reports the credential rejection", func() (bool, string) {
 		// --env, not the process environment, carries the variables to the MCP
 		// server process: oneshot-session builds that environment itself.
-		out := accountsRunAsOther(t, c, nodeName, "oneshot", nil,
+		out := accountsAsOther(t, c, nodeName, nil,
 			"e2e-node", "oneshot-session", "--name", name, "--bin", "peers",
 			"--env", "PEERS_TEST_SOCKET="+socket)
 		if out.ExitCode != 0 {
