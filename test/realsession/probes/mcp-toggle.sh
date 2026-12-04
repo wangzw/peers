@@ -12,6 +12,18 @@ fi
 mkdir -p "$OUT"
 rs_tmux_start
 
+# The stub runs under the launcher's strace. The trace holds the stub's
+# syscalls, so it lives outside $OUT as mcp-adapter-token's does, and every
+# exit path removes it.
+TRACE_DIR="$R/trace/$PROBE"
+mkdir -p "$TRACE_DIR/stub"
+chmod 700 "$TRACE_DIR" "$TRACE_DIR/stub"
+trace_dir_cleanup() {
+	rm -rf "$TRACE_DIR"
+	rmdir "$R/trace" 2>/dev/null || true
+}
+rs_on_exit trace_dir_cleanup
+
 
 mt_status_json() {
 	"$R/run" rsprobe status --json
@@ -102,8 +114,8 @@ mt_wait_prompt() {
 }
 
 
-jq -n --arg bin "$R/bin/rsprobe" --arg log "$OUT/sig.jsonl" \
-	'{mcpServers: {stub: {command: $bin, args: ["sigstub", "--log", $log]}}}' \
+jq -n --arg probe "$R/bin/rsprobe" --arg log "$OUT/sig.jsonl" --arg dir "$TRACE_DIR/stub" \
+	'{mcpServers: {stub: {command: $probe, args: ["traced-exec", "--signals", "--", $probe, "sigstub", "--log", $log], env: {RS_TRACE_DIR: $dir}}}}' \
 	>"$OUT/stub.json"
 
 rs_window tog-stub claude --model haiku -n tog-stub --permission-mode default --mcp-config "$OUT/stub.json"
@@ -119,25 +131,24 @@ stub_pid="$(jq -r -s '[.[] | select(.event == "start")][0].pid // 0' "$OUT/sig.j
 stub_socket="$(jq -r -s '[.[] | select(.event == "start")][0].messaging_socket // ""' "$OUT/sig.jsonl")"
 rs_obs "step 1: first stub pid=$stub_pid messaging_socket=${stub_socket:-<empty>}"
 
-# Attach strace as root: the tmux server daemonizes, so this shell is not an ancestor of the stub and Ubuntu refuses unprivileged ptrace.
-sudo -n strace -f -tt -e trace=none -p "$stub_pid" -o "$OUT/strace.txt" &
-strace_pid=$!
-
-for _ in {1..10}; do
-	if [[ -e "$OUT/strace.txt" ]]; then
-		break
-	fi
-	if ! ps -p "$strace_pid" >/dev/null 2>&1; then
+# The launcher names the trace after the pid it started, which is the stub's
+# pid because -D keeps the tracee in place. Wait for the trace before sending
+# the disable, so the kill is recorded from the start.
+trace_file="$TRACE_DIR/stub/$stub_pid.trace"
+tracing=no
+for _ in {1..50}; do
+	if grep -qE '^TracerPid:[[:space:]]*[1-9][0-9]*' "/proc/$stub_pid/status" 2>/dev/null && [[ -e "$trace_file" ]]; then
+		tracing=yes
 		break
 	fi
 	sleep 0.2
 done
-sleep 0.5
-if ps -p "$strace_pid" >/dev/null 2>&1; then
-	rs_obs "step 1: strace attached to pid $stub_pid"
+if [[ "$tracing" == yes ]]; then
+	rs_obs "step 1: the launcher is tracing stub pid $stub_pid"
 else
-	rs_obs "step 1: strace exited before attaching; only sig.jsonl timing is available"
+	rs_obs "step 1: the launcher is not tracing stub pid $stub_pid; the SIGKILL will not be observed"
 fi
+rs_obs "step 1: kernel.yama.ptrace_scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo unknown)"
 
 if ! mt_wait_prompt tog-stub 30; then
 	rs_obs "step 1: the input prompt did not appear; sending /mcp anyway"
@@ -154,21 +165,53 @@ if [[ -f "$OUT/sig.jsonl" ]]; then
 	cp "$OUT/sig.jsonl" "$OUT/sig-first.jsonl"
 fi
 
-# After SIGINT and SIGTERM the stub is expected to be SIGKILLed, which ends strace; the wait is bounded anyway.
-for _ in {1..50}; do
-	if ! ps -p "$strace_pid" >/dev/null 2>&1; then
+# After SIGINT and SIGTERM the stub is expected to be SIGKILLed. Wait, bounded
+# as before at 10 s, for its pid to vanish and record when the poll saw it.
+gone_ns=""
+for _ in {1..100}; do
+	if ! kill -0 "$stub_pid" 2>/dev/null; then
+		gone_ns="$(date +%s%N)"
 		break
 	fi
-	sleep 0.2
+	sleep 0.1
 done
-if ps -p "$strace_pid" >/dev/null 2>&1; then
-	rs_obs "step 1: strace was still attached after 10 s; stopping it"
-	sudo -n pkill -P "$strace_pid" 2>/dev/null || true
-	sudo -n kill "$strace_pid" 2>/dev/null || true
+if [[ -n "$gone_ns" ]]; then
+	rs_obs "step 1: stub pid $stub_pid is gone, observed at $(printf '%s' "$gone_ns" | awk '{printf "%.6f", $1 / 1000000000}')"
+else
+	rs_obs "step 1: stub pid $stub_pid was still running 10 s after the disable"
 fi
-if [[ -f "$OUT/strace.txt" ]]; then
-	sudo -n chmod 0644 "$OUT/strace.txt" 2>/dev/null || true
+
+# SIGKILL is read from the trace the launcher started, not inferred. With
+# --signals the launcher passes -ttt, so each line carries an epoch time; only
+# the signal and kill lines are kept, never a syscall payload.
+sigkill=not-observed
+kill_after_ms=""
+if [[ -n "$trace_file" && -e "$trace_file" ]]; then
+	for _ in {1..50}; do
+		if grep -qE "(^|\[pid +)${stub_pid}[^0-9].*\+\+\+ killed by SIGKILL" "$trace_file" 2>/dev/null; then
+			sigkill=observed
+			break
+		fi
+		sleep 0.1
+	done
+	grep -E -- '--- SIG|\+\+\+ killed by' "$trace_file" >"$OUT/strace-signals.txt" 2>/dev/null || true
+	kill_after_ms="$(awk -v pid="$stub_pid" '
+		function ts_us(ts, p) { split(ts, p, "."); return p[1] * 1000000 + substr(p[2] "000000", 1, 6) }
+		$3 == "---" && $4 ~ /^SIG(HUP|INT|TERM)$/ { last = ts_us($2) }
+		$3 == "+++" && $4 == "killed" && $5 == "by" && $6 == "SIGKILL" && $1 == pid { kus = ts_us($2) }
+		END { if (kus != "" && last != "") printf "%d", (kus - last) / 1000 }
+	' "$OUT/strace-signals.txt")"
 fi
+if [[ "$sigkill" == observed ]]; then
+	rs_obs "step 1: the trace recorded SIGKILL ${kill_after_ms:-?} ms after the last traced signal"
+else
+	rs_obs "step 1: the trace did not record SIGKILL"
+fi
+exit_event=no
+if [[ -f "$OUT/sig-first.jsonl" ]] && jq -e -s 'any(.[]; .event == "exit")' "$OUT/sig-first.jsonl" >/dev/null 2>&1; then
+	exit_event=yes
+fi
+rs_obs "step 1: sig-first.jsonl has an exit event: $exit_event"
 
 if ! mt_wait_prompt tog-stub 10; then
 	rs_keys tog-stub Escape
@@ -199,18 +242,46 @@ if [[ -f "$OUT/sig-first.jsonl" ]]; then
 		echo "signal intervals:"
 		jq -r -s '[.[] | select(.event == "signal") | [.sig, .t_mono_ns]] | .[] | @tsv' "$OUT/sig-first.jsonl" |
 			awk -F '\t' 'NR == 1 { print $1 " (first)"; prev = $2; next } { printf "%s %d ms after the previous signal\n", $1, ($2 - prev) / 1000000; prev = $2 }'
+		echo "trace signal times (epoch seconds):"
+		if [[ -f "$OUT/strace-signals.txt" ]]; then
+			awk -v pid="$stub_pid" '
+				function ts_us(ts, p) { split(ts, p, "."); return p[1] * 1000000 + substr(p[2] "000000", 1, 6) }
+				$3 == "---" && $4 ~ /^SIG(HUP|INT|TERM)$/ { n++; name[n] = $4; us[n] = ts_us($2) }
+				$3 == "+++" && $4 == "killed" && $5 == "by" && $6 == "SIGKILL" && $1 == pid { kname = "SIGKILL"; kus = ts_us($2) }
+				END {
+					for (i = 1; i <= n; i++) {
+						if (i == 1) printf "%s at %.6f\n", name[i], us[i] / 1000000
+						else printf "%s at %.6f, %d ms after the previous signal\n", name[i], us[i] / 1000000, (us[i] - us[i-1]) / 1000
+					}
+					if (kname != "" && n > 0) printf "%s at %.6f, %d ms after the previous signal\n", kname, kus / 1000000, (kus - us[n]) / 1000
+				}
+			' "$OUT/strace-signals.txt"
+		else
+			echo "none"
+		fi
+		echo "disappearance:"
+		if [[ "$sigkill" == observed ]]; then
+			echo "SIGKILL ${kill_after_ms:-?} ms after the last traced signal"
+		elif [[ -n "$gone_ns" && "$exit_event" == no ]]; then
+			echo "stub pid $stub_pid gone with no exit event, consistent with SIGKILL; the trace has no killed-by line"
+		elif [[ -n "$gone_ns" ]]; then
+			echo "stub pid $stub_pid gone, but sig-first.jsonl has an exit event"
+		else
+			echo "stub pid $stub_pid did not vanish within 10 s"
+		fi
+		if [[ -n "$gone_ns" ]]; then
+			echo "stub pid gone observed at $(printf '%s' "$gone_ns" | awk '{printf "%.6f", $1 / 1000000000}')"
+		fi
+		echo "sigkill: $sigkill"
+		echo "exit event: $exit_event"
 	} >"$OUT/signals.txt"
 	signal_order="$(jq -r 'if .event == "signal" then .sig else .event end' "$OUT/sig-first.jsonl" | tr '\n' ' ')"
 	rs_obs "step 1: sigstub events: $signal_order"
-fi
-
-if [[ -f "$OUT/strace.txt" ]]; then
-	grep -E 'SIG(INT|TERM|HUP|KILL)' "$OUT/strace.txt" >"$OUT/strace-signals.txt" || true
-	for sig in SIGINT SIGTERM SIGKILL; do
-		if grep -q "$sig" "$OUT/strace.txt"; then
-			rs_obs "step 1: strace recorded $sig"
+	for sig in SIGINT SIGTERM SIGHUP; do
+		if jq -e -s --arg s "$sig" 'any(.[]; .event == "signal" and .sig == $s)' "$OUT/sig-first.jsonl" >/dev/null 2>&1; then
+			rs_obs "step 1: sig-first.jsonl recorded $sig"
 		else
-			rs_obs "step 1: strace did not record $sig"
+			rs_obs "step 1: sig-first.jsonl recorded no $sig"
 		fi
 	done
 fi

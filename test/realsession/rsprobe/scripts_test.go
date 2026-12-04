@@ -3064,3 +3064,91 @@ func waitForPIDFile(t *testing.T, path string) string {
 	t.Fatalf("the pid file %s did not appear within 5s", path)
 	return ""
 }
+
+// TestMcpToggleSigkillIsPidScoped checks that both awk blocks in mcp-toggle
+// read a killed-by line only for the stub's pid. The trace follows threads, so
+// it can hold a killed-by line for another pid; reading that line would print
+// a SIGKILL time while sigkill stays not-observed.
+func TestMcpToggleSigkillIsPidScoped(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(probeScriptsDir, "mcp-toggle.sh"))
+	if err != nil {
+		t.Fatalf("reading mcp-toggle.sh: %v", err)
+	}
+	// The programs read a pid variable; each invocation must bind it to the
+	// stub's pid, not to another traced pid or to nothing.
+	if got := strings.Count(string(data), `awk -v pid="$stub_pid" '`); got != 2 {
+		t.Fatalf(`found %d awk invocations passing -v pid="$stub_pid", want 2`, got)
+	}
+	programs := killedByAwkPrograms(t, string(data))
+	if len(programs) != 2 {
+		t.Fatalf("found %d awk programs with a killed-by rule, want 2", len(programs))
+	}
+
+	const stubPID = "111"
+	const otherPID = "222"
+	tracePath := filepath.Join(t.TempDir(), "strace-signals.txt")
+	run := func(t *testing.T, program, trace string) string {
+		t.Helper()
+		if err := os.WriteFile(tracePath, []byte(trace), 0o600); err != nil {
+			t.Fatalf("writing the synthetic trace: %v", err)
+		}
+		out, err := exec.Command("awk", "-v", "pid="+stubPID, program, tracePath).CombinedOutput()
+		if err != nil {
+			t.Fatalf("running the awk program: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	// reportsKill tells whether the output carries a SIGKILL, either as the
+	// interval the first block prints or as the second block's SIGKILL line.
+	reportsKill := func(program, out string) bool {
+		if strings.Contains(program, "kname") {
+			return strings.Contains(out, "SIGKILL")
+		}
+		return strings.TrimSpace(out) != ""
+	}
+	line := func(pid, ts, event string) string { return pid + " " + ts + " " + event }
+
+	for i, program := range programs {
+		// Another traced pid is killed; the stub's own process is not.
+		foreign := run(t, program, strings.Join([]string{
+			line(stubPID, "1700000000.100000", "--- SIGTERM {si_signo=SIGTERM} ---"),
+			line(otherPID, "1700000000.200000", "+++ killed by SIGKILL +++"),
+		}, "\n")+"\n")
+		if reportsKill(program, foreign) {
+			t.Errorf("awk program %d reads another pid's SIGKILL:\n%s", i, foreign)
+		}
+		// The stub's own killed-by line is still read.
+		own := run(t, program, strings.Join([]string{
+			line(stubPID, "1700000000.100000", "--- SIGTERM {si_signo=SIGTERM} ---"),
+			line(stubPID, "1700000000.300000", "+++ killed by SIGKILL +++"),
+		}, "\n")+"\n")
+		if !reportsKill(program, own) {
+			t.Errorf("awk program %d misses the stub's own SIGKILL:\n%s", i, own)
+		}
+	}
+}
+
+// killedByAwkPrograms returns the awk programs in script that decide a
+// killed-by line, delimited by the single quotes that wrap each program.
+func killedByAwkPrograms(t *testing.T, script string) []string {
+	t.Helper()
+	const marker = `$4 == "killed"`
+	var programs []string
+	rest := script
+	for {
+		idx := strings.Index(rest, marker)
+		if idx < 0 {
+			return programs
+		}
+		open := strings.LastIndex(rest[:idx], "'")
+		if open < 0 {
+			t.Fatalf("no opening quote before %q", marker)
+		}
+		close := strings.Index(rest[idx:], "'")
+		if close < 0 {
+			t.Fatalf("no closing quote after %q", marker)
+		}
+		programs = append(programs, rest[open+1:idx+close])
+		rest = rest[idx+close+1:]
+	}
+}
