@@ -177,16 +177,16 @@ The relay administrator MUST be able to create a relay user and issue a relay AP
 Revoking a relay API key MUST close the live connections authenticated with it.
 
 - **Acceptance**: A Broker holds a relay registration and a relayed link under key K. Revoke K: the registration and the link close, and reconnecting with K is refused with "relay rejected the API key" (`REQ-relay-016`).
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/revoke_test.go` `TestREQRelay018_RevokingKeyClosesRegistrationAndLink`
 
 ### REQ-relay-019
 
 Disabling a relay user MUST close all of that user's live connections.
 
 - **Acceptance**: A relay user holds two keys, each with a relay registration and a relayed link. Disable the user: both registrations and both links close, and reconnecting with either key is refused with "relay rejected the API key" (`REQ-relay-016`). Another relay user's registrations and links stay up.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/revoke_test.go` `TestREQRelay019_DisablingUserClosesBothKeys`
 
 ### REQ-relay-023
 
@@ -297,16 +297,16 @@ When a dialer re-establishing a link with a peer through a relay reaches an endp
 The relay administrator MUST be able, through `peers relay` on the relay host, to list, disable, enable and remove relay users and to list and revoke relay API keys.
 
 - **Acceptance**: As the relay administrator: listing users shows every relay user created; disabling a user makes the relay refuse its keys, and enabling it again lets a Broker configured with one of its keys register; removing a user drops it from the user list and makes the relay refuse its keys; listing a user's keys shows each key with its note; revoking a key drops it from the key list and makes the relay refuse it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay038_AdministeringRunningRelay`
 
 ### REQ-relay-039
 
 A change to relay users or relay API keys MUST take effect without restarting the relay, whether it is made through `peers relay` or by editing the users and keys file.
 
 - **Acceptance**: While the relay runs, disable a relay user by editing the users and keys file: that user's relay registrations and relayed connections close and its keys are refused, and the relay's process id is unchanged. Issue a key through `peers relay`: a Broker configured with it registers, and the relay's process id is still unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay039_UsersFileEditDisablesWithoutRestart`
 
 ### REQ-relay-040
 
