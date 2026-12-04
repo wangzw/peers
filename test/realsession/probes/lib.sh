@@ -334,39 +334,88 @@ rs_session_pid_of() {
 }
 
 # rs_adapter_pids prints one pid per direct child of SESSION_PID whose command
-# line runs the session's MCP adapter, or returns 1 when there is none.
+# line runs the session's MCP adapter, or returns 1 when there is none. A
+# tracer carries the target's arguments in its own command line, so a child
+# that is strace is searched one level down and never reported itself.
 rs_adapter_pids() {
-	local session_pid="$1" child cmd found=1
+	local session_pid="$1" child found=1
 	while IFS= read -r child; do
 		if [[ -z "$child" ]]; then
 			continue
 		fi
-		cmd="$(rs_proc_cmdline "$child" 2>/dev/null || true)"
-		case "$cmd" in
-		*"mcp --agent-type claude-code"*)
-			printf '%s\n' "$child"
+		if rs_adapter_pid_under "$child"; then
 			found=0
-			;;
-		esac
+		fi
 	done < <(ps -eo pid=,ppid= 2>/dev/null | awk -v parent="$session_pid" '$2 == parent { print $1 }')
 	return "$found"
+}
+
+# rs_adapter_pid_under prints PID when it runs the adapter, or its adapter child
+# when PID is the tracer strace placed between the session and the adapter.
+rs_adapter_pid_under() {
+	local pid="$1" cmd first child
+	cmd="$(rs_proc_cmdline "$pid" 2>/dev/null || true)"
+	if [[ -z "$cmd" ]]; then
+		return 1
+	fi
+	first="${cmd%% *}"
+	if [[ "${first##*/}" == strace ]]; then
+		while IFS= read -r child; do
+			if [[ -z "$child" ]]; then
+				continue
+			fi
+			cmd="$(rs_proc_cmdline "$child" 2>/dev/null || true)"
+			case "$cmd" in
+			*"mcp --agent-type claude-code"*)
+				printf '%s\n' "$child"
+				return 0
+				;;
+			esac
+		done < <(ps -eo pid=,ppid= 2>/dev/null | awk -v parent="$pid" '$2 == parent { print $1 }')
+		return 1
+	fi
+	case "$cmd" in
+	*"mcp --agent-type claude-code"*)
+		printf '%s\n' "$pid"
+		return 0
+		;;
+	esac
+	return 1
 }
 
 # rs_adapter_mcp_config writes an --mcp-config file whose only server, peer,
 # starts the session's MCP adapter. VARIANT without-token runs the binary
 # through sh after unsetting the child token; the sh execs the binary in place,
 # so the adapter keeps the shell's pid and stays the session's direct child.
+# TRACE_DIR, when given on Linux, routes the start through rsprobe traced-exec
+# and puts RS_TRACE_DIR in the server entry, so tracing does not depend on what
+# the session forwards. macOS writes the untraced form.
 rs_adapter_mcp_config() {
-	local file="$1" variant="$2" bin="$R/bin/peers"
+	local file="$1" variant="$2" trace_dir="${3-}"
+	local bin="$R/bin/peers" probe="$R/bin/rsprobe" traced=0
+	if [[ -n "$trace_dir" && "$(uname -s)" == Linux ]]; then
+		traced=1
+	fi
 	case "$variant" in
 	with-token)
-		jq -n --arg bin "$bin" \
-			'{mcpServers: {peer: {command: $bin, args: ["mcp", "--agent-type", "claude-code"]}}}' >"$file"
+		if ((traced)); then
+			jq -n --arg probe "$probe" --arg bin "$bin" --arg dir "$trace_dir" \
+				'{mcpServers: {peer: {command: $probe, args: ["traced-exec", "--", $bin, "mcp", "--agent-type", "claude-code"], env: {RS_TRACE_DIR: $dir}}}}' >"$file"
+		else
+			jq -n --arg bin "$bin" \
+				'{mcpServers: {peer: {command: $bin, args: ["mcp", "--agent-type", "claude-code"]}}}' >"$file"
+		fi
 		;;
 	without-token)
-		jq -n --arg bin "$bin" \
-			--arg script 'unset CLAUDE_CODE_MESSAGING_TOKEN; exec "$0" mcp --agent-type claude-code' \
-			'{mcpServers: {peer: {command: "/bin/sh", args: ["-c", $script, $bin]}}}' >"$file"
+		if ((traced)); then
+			jq -n --arg probe "$probe" --arg bin "$bin" --arg dir "$trace_dir" \
+				--arg script 'unset CLAUDE_CODE_MESSAGING_TOKEN; exec "$0" traced-exec -- "$1" mcp --agent-type claude-code' \
+				'{mcpServers: {peer: {command: "/bin/sh", args: ["-c", $script, $probe, $bin], env: {RS_TRACE_DIR: $dir}}}}' >"$file"
+		else
+			jq -n --arg bin "$bin" \
+				--arg script 'unset CLAUDE_CODE_MESSAGING_TOKEN; exec "$0" mcp --agent-type claude-code' \
+				'{mcpServers: {peer: {command: "/bin/sh", args: ["-c", $script, $bin]}}}' >"$file"
+		fi
 		;;
 	*)
 		printf 'rs_adapter_mcp_config: unknown variant %s\n' "$variant" >&2

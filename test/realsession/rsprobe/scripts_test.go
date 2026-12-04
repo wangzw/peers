@@ -2224,8 +2224,9 @@ func TestRsSessionPIDOf(t *testing.T) {
 	}
 }
 
-// TestRsAdapterPIDs checks that only a session's direct child running the
-// adapter command is reported, and that a sibling without it is ignored.
+// TestRsAdapterPIDs checks that only a session's directly running adapter, or
+// the adapter under the tracer that carries it, is reported; the tracer itself
+// repeats the target arguments and must never be returned.
 func TestRsAdapterPIDs(t *testing.T) {
 	root := t.TempDir()
 	pidFile := filepath.Join(root, "child.pid")
@@ -2256,10 +2257,63 @@ func TestRsAdapterPIDs(t *testing.T) {
 	if wantOut := "\nrc=1\n"; out != wantOut {
 		t.Errorf("rs_adapter_pids for a missing parent = %q, want %q", out, wantOut)
 	}
+
+	t.Run("under a tracer", func(t *testing.T) {
+		session, adapter, tracer := startTracedAdapter(t, t.TempDir())
+		out, err := runProbeBash(t, root, nil, body, strconv.Itoa(session))
+		if err != nil {
+			t.Fatalf("rs_adapter_pids under a tracer: %v\n%s", err, out)
+		}
+		wantOut := fmt.Sprintf("%d\nrc=0\n", adapter)
+		if out != wantOut {
+			t.Errorf("rs_adapter_pids under a tracer = %q, want %q", out, wantOut)
+		}
+		if tracer == adapter {
+			t.Fatalf("the fixture's tracer and adapter share pid %d", tracer)
+		}
+	})
 }
 
-// TestRsAdapterMCPConfig checks both config variants and that the without-token
-// command execs the binary in the shell's pid without the child token.
+// startTracedAdapter builds SESSION -> strace -> adapter, with the adapter's
+// arguments repeated in the tracer's command line, and returns the three pids.
+func startTracedAdapter(t *testing.T, root string) (session, adapter, tracer int) {
+	t.Helper()
+	sessionFile := filepath.Join(root, "session.pid")
+	adapterFile := filepath.Join(root, "adapter.pid")
+	tracerFile := filepath.Join(root, "tracer.pid")
+	adapterScript := filepath.Join(root, "adapter.sh")
+	const adapterBody = "#!/bin/bash\nexec -a peers bash -c 'printf \"%s\" \"$$\" > \"$0\"; sleep 20; :' \"$1\" mcp --agent-type claude-code\n"
+	if err := os.WriteFile(adapterScript, []byte(adapterBody), 0o755); err != nil {
+		t.Fatalf("writing the adapter script: %v", err)
+	}
+	tracerPath := filepath.Join(root, "strace")
+	if err := os.Symlink("/bin/bash", tracerPath); err != nil {
+		t.Fatalf("creating the tracer name: %v", err)
+	}
+
+	const sessionScript = `printf '%s' "$$" > "$1"
+"$2" -c 'exec "$1" "$2" & wait' strace "$3" "$4" mcp --agent-type claude-code &
+printf '%s' "$!" > "$5"
+wait`
+	cmd := exec.Command("bash", "-c", sessionScript, "bash",
+		sessionFile, tracerPath, adapterScript, adapterFile, tracerFile)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the traced session: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Kill)
+		_, _ = cmd.Process.Wait()
+	})
+
+	session = cmd.Process.Pid
+	tracer, _ = strconv.Atoi(waitForPIDFile(t, tracerFile))
+	adapter, _ = strconv.Atoi(waitForPIDFile(t, adapterFile))
+	return session, adapter, tracer
+}
+
+// TestRsAdapterMCPConfig checks both config variants, the traced form the
+// Linux probe uses, and that the without-token command execs the binary in the
+// shell's pid without the child token.
 func TestRsAdapterMCPConfig(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("rs_adapter_mcp_config writes JSON with jq")
@@ -2271,19 +2325,31 @@ func TestRsAdapterMCPConfig(t *testing.T) {
 	}
 	outPath := filepath.Join(root, "standin.out")
 	const standin = "#!/bin/sh\nprintf 'pid=%s token=%s args=%s\\n' \"$$\" \"${CLAUDE_CODE_MESSAGING_TOKEN+set}\" \"$*\" > \"$RS_TEST_OUT\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "peers"), []byte(standin), 0o755); err != nil {
-		t.Fatalf("writing the peers stand-in: %v", err)
+	for _, name := range []string{"peers", "rsprobe"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(standin), 0o755); err != nil {
+			t.Fatalf("writing the %s stand-in: %v", name, err)
+		}
+	}
+	traceDir := filepath.Join(root, "trace")
+	if err := os.MkdirAll(traceDir, 0o700); err != nil {
+		t.Fatalf("creating the trace directory: %v", err)
 	}
 	withFile := filepath.Join(root, "with.json")
 	withoutFile := filepath.Join(root, "without.json")
-	const body = `rs_adapter_mcp_config "$2" with-token; rs_adapter_mcp_config "$3" without-token`
-	if out, err := runProbeBash(t, root, nil, body, withFile, withoutFile); err != nil {
+	tracedWithFile := filepath.Join(root, "traced-with.json")
+	tracedWithoutFile := filepath.Join(root, "traced-without.json")
+	const body = `rs_adapter_mcp_config "$2" with-token
+rs_adapter_mcp_config "$3" without-token
+rs_adapter_mcp_config "$4" with-token "$6"
+rs_adapter_mcp_config "$5" without-token "$6"`
+	if out, err := runProbeBash(t, root, nil, body, withFile, withoutFile, tracedWithFile, tracedWithoutFile, traceDir); err != nil {
 		t.Fatalf("rs_adapter_mcp_config: %v\n%s", err, out)
 	}
 
 	type server struct {
-		Command string   `json:"command"`
-		Args    []string `json:"args"`
+		Command string            `json:"command"`
+		Args    []string          `json:"args"`
+		Env     map[string]string `json:"env"`
 	}
 	type config struct {
 		Servers map[string]server `json:"mcpServers"`
@@ -2301,6 +2367,7 @@ func TestRsAdapterMCPConfig(t *testing.T) {
 		return cfg
 	}
 	wantBin := filepath.Join(bin, "peers")
+	wantProbe := filepath.Join(bin, "rsprobe")
 	with := read(withFile)
 	if len(with.Servers) != 1 {
 		t.Fatalf("with-token config has servers %v, want only peer", with.Servers)
@@ -2351,6 +2418,70 @@ func TestRsAdapterMCPConfig(t *testing.T) {
 	wantOut := fmt.Sprintf("pid=%d token= args=mcp --agent-type claude-code\n", pid)
 	if string(data) != wantOut {
 		t.Errorf("without-token command output = %q, want %q", data, wantOut)
+	}
+
+	// The traced form is written only on Linux; macOS keeps the untraced form
+	// even when a trace directory is passed.
+	tracedWith := read(tracedWithFile)
+	tracedWithout := read(tracedWithoutFile)
+	if runtime.GOOS != "linux" {
+		if tracedWith.Servers["peer"].Command != wantBin || tracedWithout.Servers["peer"].Command != "/bin/sh" {
+			t.Errorf("macOS traced config is not the untraced form: %+v", tracedWith.Servers["peer"])
+		}
+		return
+	}
+	peer = tracedWith.Servers["peer"]
+	if peer.Command != wantProbe {
+		t.Errorf("traced with-token command = %q, want %q", peer.Command, wantProbe)
+	}
+	wantArgs := "traced-exec -- " + wantBin + " mcp --agent-type claude-code"
+	if got := strings.Join(peer.Args, " "); got != wantArgs {
+		t.Errorf("traced with-token args = %v, want %q", peer.Args, wantArgs)
+	}
+	if got := peer.Env["RS_TRACE_DIR"]; got != traceDir {
+		t.Errorf("traced with-token RS_TRACE_DIR = %q, want %q", got, traceDir)
+	}
+
+	peer = tracedWithout.Servers["peer"]
+	if peer.Command != "/bin/sh" {
+		t.Errorf("traced without-token command = %q, want /bin/sh", peer.Command)
+	}
+	if len(peer.Args) != 4 || peer.Args[0] != "-c" {
+		t.Fatalf("traced without-token args = %v, want [-c script probe binary]", peer.Args)
+	}
+	if !strings.Contains(peer.Args[1], "unset CLAUDE_CODE_MESSAGING_TOKEN") {
+		t.Errorf("traced without-token script does not unset the child token: %q", peer.Args[1])
+	}
+	if !strings.Contains(peer.Args[1], "traced-exec") {
+		t.Errorf("traced without-token script does not run traced-exec: %q", peer.Args[1])
+	}
+	if peer.Args[2] != wantProbe || peer.Args[3] != wantBin {
+		t.Errorf("traced without-token arguments = %v, want [%s %s]", peer.Args[2:], wantProbe, wantBin)
+	}
+	if got := peer.Env["RS_TRACE_DIR"]; got != traceDir {
+		t.Errorf("traced without-token RS_TRACE_DIR = %q, want %q", got, traceDir)
+	}
+
+	cmd = exec.Command(peer.Command, peer.Args...)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"CLAUDE_CODE_MESSAGING_TOKEN=secret",
+		"RS_TEST_OUT=" + outPath,
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the traced without-token command: %v", err)
+	}
+	pid = cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("running the traced without-token command: %v", err)
+	}
+	data, err = os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("reading the traced stand-in output: %v", err)
+	}
+	wantOut = fmt.Sprintf("pid=%d token= args=traced-exec -- %s mcp --agent-type claude-code\n", pid, wantBin)
+	if string(data) != wantOut {
+		t.Errorf("traced without-token command output = %q, want %q", data, wantOut)
 	}
 }
 

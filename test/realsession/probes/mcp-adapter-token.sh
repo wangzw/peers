@@ -27,7 +27,7 @@ source "$(dirname "$0")/lib.sh"
 #   token_in_broker_dir, token_in_session_dirs          Linux only
 #
 # Linux only: env_token reads /proc through rs_proc_var_present; auth and the
-# token scans come from strace attached to the adapter pid and rsprobe
+# token scans come from the launcher's strace tracing the adapter pid and rsprobe
 # authwitness, whose scans cover $OUT, the Broker's data directory, $R/home and
 # $R/cfg. On macOS these keys are written n/a-macos. A token found under $OUT
 # fails the run and removes the evidence, as #37's token rule requires.
@@ -157,21 +157,13 @@ wait_adapter_pid() {
 	return 1
 }
 
-# start_trace attaches strace to PID as root and leaves the sudo pid in
-# trace_sudo_pid; the trace is written to TRACE.
-start_trace() {
-	local trace="$1" pid="$2" stderr_file="$3"
-	mkdir -p "$TRACE_DIR"
-	chmod 700 "$TRACE_DIR"
-	rm -f "$trace"
-	sudo -n strace -f -qq -xx -e signal=none -s 1048576 \
-		-e trace=connect,write,writev,sendto,sendmsg,close \
-		-o "$trace" -p "$pid" >/dev/null 2>"$stderr_file" &
-	trace_sudo_pid=$!
+# tracer_pid prints the tracer the kernel reports for PID, or 0.
+tracer_pid() {
+	sed -n 's/^TracerPid:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null || echo 0
 }
 
 # wait_tracer waits until the kernel reports a tracer on PID, so the message is
-# not sent before strace is attached.
+# not sent before the launcher's strace is tracing the adapter.
 wait_tracer() {
 	local pid="$1" seconds="$2"
 	local deadline=$((SECONDS + seconds))
@@ -184,31 +176,33 @@ wait_tracer() {
 	return 1
 }
 
-# trace_stop signals the strace under SUDO_PID with SIGINT and waits for the
-# sudo to end. The strace is the sudo's child; rs_proc_cmdline confirms which
-# child it is, and a sudo that exec'd strace is handled as well.
-trace_stop() {
-	local sudo_pid="$1" pid="" child cmd
-	while IFS= read -r child; do
-		[[ -n "$child" ]] || continue
-		cmd="$(rs_proc_cmdline "$child" 2>/dev/null || true)"
-		case "$cmd" in
-		*strace*)
-			pid="$child"
+# stop_trace ends the trace without any privilege. The tracer runs in the same
+# account, and with the launcher's -I 1 a SIGTERM detaches it and flushes the
+# trace; the tracee continues. The wait ends when the kernel clears TracerPid
+# and the file stops growing, so the witness reads a complete trace.
+stop_trace() {
+	local pid="$1" trace="$2" tracer deadline size prev=-1
+	tracer="$(tracer_pid "$pid")"
+	if [[ -z "$tracer" || "$tracer" == 0 ]]; then
+		return 0
+	fi
+	kill -TERM "$tracer" 2>/dev/null || true
+	deadline=$((SECONDS + 10))
+	while ((SECONDS < deadline)); do
+		if [[ "$(tracer_pid "$pid")" == 0 ]]; then
 			break
-			;;
-		esac
-	done < <(ps -o pid= --ppid "$sudo_pid" 2>/dev/null | tr -d ' ')
-	if [[ -z "$pid" ]]; then
-		cmd="$(rs_proc_cmdline "$sudo_pid" 2>/dev/null || true)"
-		case "$cmd" in
-		*strace*) pid="$sudo_pid" ;;
-		esac
-	fi
-	if [[ -n "$pid" ]]; then
-		sudo -n kill -INT "$pid" 2>/dev/null || true
-	fi
-	wait "$sudo_pid" 2>/dev/null || true
+		fi
+		sleep 0.1
+	done
+	for _ in {1..10}; do
+		size="$(wc -c <"$trace" 2>/dev/null || echo 0)"
+		if [[ "$size" == "$prev" ]]; then
+			return 0
+		fi
+		prev=$size
+		sleep 0.1
+	done
+	return 0
 }
 
 # scan_value prints the witness's verdict for one scanned directory, or unknown
@@ -387,13 +381,11 @@ observe_case() {
 		esac
 	fi
 	if [[ "$is_linux" == yes && -n "$adapter_pid" && -n "$socket" ]]; then
-		trace_file="$TRACE_DIR/$case.trace"
-		start_trace "$trace_file" "$adapter_pid" "$OUT/$case.strace.stderr.txt"
-		if wait_tracer "$adapter_pid" "$ATTACH_WAIT"; then
+		trace_file="$TRACE_DIR/$case/$adapter_pid.trace"
+		if wait_tracer "$adapter_pid" "$ATTACH_WAIT" && [[ -e "$trace_file" ]]; then
 			tracing=yes
 		else
-			rs_obs "$case: strace did not attach within ${ATTACH_WAIT}s; auth is unknown"
-			trace_stop "$trace_sudo_pid"
+			rs_obs "$case: the launcher is not tracing adapter $adapter_pid within ${ATTACH_WAIT}s; auth is unknown"
 		fi
 	fi
 	marker="token-$case-$marker_suffix"
@@ -413,10 +405,9 @@ observe_case() {
 		record_outcome "$case" timeout "$idle" "$marker" "rec-$case.jsonl" "" "$session_pid" "$adapter_pid"
 	fi
 	if [[ "$tracing" == yes ]]; then
-		trace_stop "$trace_sudo_pid"
-		sudo -n chmod 0644 "$trace_file" 2>/dev/null || true
+		stop_trace "$adapter_pid" "$trace_file"
 		run_witness "$case" "$trace_file" "$adapter_pid" "$socket" "$marker"
-		rm -rf "$TRACE_DIR"
+		rm -rf "${TRACE_DIR:?}/${case:?}"
 	fi
 }
 
@@ -486,8 +477,15 @@ rs_on_exit stop_headless
 # observe_case on it; the session is left running for env clean to end.
 run_bypass() {
 	local case="$1" name="$2" variant="$3"
-	local cfg="$OUT/mcp-$case.json" address idle=no
-	rs_adapter_mcp_config "$cfg" "$variant"
+	local cfg="$OUT/mcp-$case.json" address idle=no case_trace_dir
+	case_trace_dir=""
+	if [[ "$is_linux" == yes ]]; then
+		case_trace_dir="$TRACE_DIR/$case"
+		rm -rf "$case_trace_dir"
+		mkdir -p "$case_trace_dir"
+		chmod 700 "$case_trace_dir"
+	fi
+	rs_adapter_mcp_config "$cfg" "$variant" "$case_trace_dir"
 	rs_window "$name" claude --model haiku -n "$name" --dangerously-skip-permissions \
 		--mcp-config "$cfg" --strict-mcp-config
 	if ! rs_wait_ready "$name" "$READY_WAIT"; then
@@ -513,8 +511,15 @@ run_bypass() {
 # observe_case on it, and then ends it.
 run_headless() {
 	local case="$1" name="$2" variant="$3"
-	local cfg="$OUT/mcp-$case.json" address
-	rs_adapter_mcp_config "$cfg" "$variant"
+	local cfg="$OUT/mcp-$case.json" address case_trace_dir
+	case_trace_dir=""
+	if [[ "$is_linux" == yes ]]; then
+		case_trace_dir="$TRACE_DIR/$case"
+		rm -rf "$case_trace_dir"
+		mkdir -p "$case_trace_dir"
+		chmod 700 "$case_trace_dir"
+	fi
+	rs_adapter_mcp_config "$cfg" "$variant" "$case_trace_dir"
 	launch_headless "$name" "$cfg"
 	if ! rs_wait_socket "$name" "$SOCKET_WAIT"; then
 		rs_obs "$case: headless $name did not register a session record within ${SOCKET_WAIT}s (stderr: $(head -c 300 "$OUT/$name.stderr.txt" 2>/dev/null | tr '\n' ' ' || true))"
@@ -530,11 +535,11 @@ run_headless() {
 }
 
 marker_suffix="$(date +%s)-$$"
-trace_sudo_pid=""
 
 if ! rs_start_broker; then
 	exit 1
 fi
+rs_obs "kernel.yama.ptrace_scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo unknown)"
 if ! rs_agent "$SENDER"; then
 	rs_obs "the sender $SENDER did not start"
 	exit 1
