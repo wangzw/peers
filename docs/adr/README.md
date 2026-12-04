@@ -115,3 +115,9 @@ This directory records the architecture decisions in force in peers whose reason
 | [Index only the website's latest release at the root](adr-versioned-website-indexing.md) |
 | [Check the reference pages against the code with package tests](adr-reference-pages-checked-by-tests.md) |
 | [Rebuild every published release of the website from git on each deploy](adr-versioned-website-build.md) |
+
+## Testing
+
+| Decision |
+|---|
+| [Tests change no network configuration, capture no packets and use root only where a requirement says so](adr-tests-change-no-host-state.md) |
