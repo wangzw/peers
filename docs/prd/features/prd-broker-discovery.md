@@ -149,7 +149,7 @@ The number of records accepted over one peer MUST have a separate configurable c
 
 After a public Broker's advertised address list changes, it MUST republish its card so that other Brokers in the connected network get the new list.
 
-- **Acceptance**: Public Broker A is connected to B and B to C, with no link between A and C; without restarting A, change the address of the interface carrying A's default route from `198.51.100.4` to `198.51.100.9`, and afterward A's advertised address list in C's result of listing known Brokers becomes `198.51.100.9:17443`.
+- **Acceptance**: Public Broker A is connected to B and B to C, with no link between A and C; without restarting A, the address A reads for the interface carrying its default route changes from `198.51.100.4` to `198.51.100.9`, and afterward A's advertised address list in C's result of listing known Brokers becomes `198.51.100.9:17443`.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/discovery_address_test.go` `TestCardFollowsAddressChange`
 

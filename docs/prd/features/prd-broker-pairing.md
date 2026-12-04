@@ -118,7 +118,7 @@ A third party that does not know the pairing key MUST NOT make pairing succeed e
 
 Everything transmitted between Brokers MUST be encrypted.
 
-- **Acceptance**: Capture the network traffic between two connected Brokers, and no plaintext of any message body, agent name or topic name appears in it.
+- **Acceptance**: The connections between two connected Brokers are dialed through the test's dial proxy; record every byte of each, in both directions, and no plaintext of any message body, agent name or topic name appears in it.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/security_test.go` `TestLinkEncrypted/REQ-broker-pairing-013 encrypted`
 
@@ -214,7 +214,7 @@ The system MUST NOT generate a pre-provisioned static key, and the operation tha
 
 The acceptor MUST NOT connect out to the other side.
 
-- **Acceptance**: Both hosts run with the default configuration; A generates a pairing key and B initiates pairing with A's address and this key. Disconnect and restore the network between the two hosts; the link is re-established, and during this time A initiates no connection to B. Use a firewall to forbid B from connecting out to A, then disconnect and restore the network; the link is no longer restored, and during this time A still initiates no connection to B.
+- **Acceptance**: Both hosts run with the default configuration; A generates a pairing key and B initiates pairing with A's address and this key. Disconnect and restore the network between the two hosts; the link is re-established, and during this time A initiates no connection to B. Have B's dials towards A refused by the test's dial proxy, then disconnect and restore the network; the link is no longer restored, and during this time A still initiates no connection to B.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-027 acceptor never dials`
 
@@ -270,7 +270,7 @@ After the pre-provisioned static key in the configuration file is changed to ano
 
 After the acceptor's advertised address list changes while the link is up, the dialer MUST re-establish the link after a disconnect using the changed list.
 
-- **Acceptance**: B initiates pairing with A's address and a pairing key A generated, and A's advertised address list has only `192.0.2.10:17443`. While the link is up, add the advertised address `198.51.100.7` to A, and A's advertised address list in B's result of listing Brokers now contains both; then use a firewall to forbid B from connecting to `192.0.2.10`, disconnect and restore the network between the two hosts, and with no user action the link is re-established over `198.51.100.7:17443`.
+- **Acceptance**: B initiates pairing with A's address and a pairing key A generated, and A's advertised address list has only `192.0.2.10:17443`. While the link is up, add the advertised address `198.51.100.7` to A, and A's advertised address list in B's result of listing Brokers now contains both; then have B's dials towards `192.0.2.10` refused by the test's dial proxy, disconnect and restore the network between the two hosts, and with no user action the link is re-established over `198.51.100.7:17443`.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-034 acceptor addresses change`
 

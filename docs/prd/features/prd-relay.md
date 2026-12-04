@@ -40,7 +40,7 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 
 A relay MUST NOT be able to read the content of a relayed link.
 
-- **Acceptance**: Two Brokers pair through a relay, and agents on them exchange a message. Capture everything the relay receives and sends, and read the relay's log: no plaintext of the message body, agent names, topic names or the [pairing key](../../glossary.md) appears in either.
+- **Acceptance**: Two Brokers pair through a relay, and agents on them exchange a message. Record every byte, in both directions, of every connection to the relay's address, each dialed through the test's dial proxy, and read the relay's log: no plaintext of the message body, agent names, topic names or the [pairing key](../../glossary.md) appears in either.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_confidentiality_test.go` `TestRelayCannotRead`
 
