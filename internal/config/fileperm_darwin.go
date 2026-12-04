@@ -4,6 +4,7 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"syscall"
 
@@ -14,11 +15,26 @@ import (
 // grant write access the permission bits do not show.
 const aclXattr = "com.apple.system.Security"
 
+// configFileRootOnlyWritable reports whether path may be written only by root.
+func configFileRootOnlyWritable(path string) (bool, error) {
+	return configFileRootOnlyWritableWith(path, os.Lstat, aclAttributeSize)
+}
+
+// aclAttributeSize returns the size of path's security ACL attribute.
+func aclAttributeSize(path string) (int, error) {
+	return unix.Getxattr(path, aclXattr, nil)
+}
+
+// configFileRootOnlyWritableWith reports whether path may be written only by
+// root, taking the file-information and ACL readers as arguments so a unit test
+// can state the file and the attribute's size without a read that only root may
+// perform.
+//
 // Any security ACL makes the file ineligible, even one that grants no write:
 // without parsing the Darwin ACL encoding, its presence is the only signal
 // available here, and refusing is the safe direction.
-func configFileRootOnlyWritable(path string) (bool, error) {
-	info, err := os.Lstat(path)
+func configFileRootOnlyWritableWith(path string, lstat func(string) (fs.FileInfo, error), aclSize func(string) (int, error)) (bool, error) {
+	info, err := lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return true, nil
@@ -35,7 +51,7 @@ func configFileRootOnlyWritable(path string) (bool, error) {
 	if !rootOnlyWritableFor(st.Uid, info.Mode()) {
 		return false, nil
 	}
-	size, err := unix.Getxattr(path, aclXattr, nil)
+	size, err := aclSize(path)
 	switch {
 	case err == nil && size > 0:
 		return false, nil
