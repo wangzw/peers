@@ -243,7 +243,7 @@ jobs:
           EOF
           chmod +x "$bin/sudo"
           rc=0
-          PATH="$bin:$PATH" make e2e-darwin || rc=$?
+          PATH="$bin:$PATH" PEERS_E2E_MUTATION=break-link make e2e-darwin || rc=$?
           if [ -s "$log" ]; then
             echo "the user-level service tests called sudo:" >&2
             cat "$log" >&2

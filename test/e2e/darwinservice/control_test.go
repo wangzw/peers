@@ -25,6 +25,7 @@ const (
 // TestUserServiceControl checks that stopping, starting and restarting the user
 // service each leave launchd's view as expected.
 func TestUserServiceControl(t *testing.T) {
+	_ = dsutil.Run(t, "sudo", "-n", "true")
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
 
