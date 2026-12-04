@@ -89,9 +89,9 @@ func TestRelayPairingKeyAndAddresses(t *testing.T) {
 	// and generated a key while registered; the state change under test is
 	// registered to registering, not a Broker that never registered.
 	undo := c.Block(t, "hostA", c.Addr("relay1", "net"))
-	// End every connection from A to R; ss -K tolerates one that the blocked
-	// path already ended, unlike a ResetConn of a connection read earlier.
-	c.Root(t, "hostA", "ss", "-K", "dst", relay1.Address())
+	// Reset every connection from A to R through the dial proxy; like ss -K, it
+	// succeeds when the block already ended one.
+	c.ResetConnsTo(t, "hostA", relay1.Address())
 	rsWaitState(t, opA, "r", rsRegistering)
 	r := opA.Call(t, "create_pairing_key", nil)
 	if !r.IsError {
