@@ -262,6 +262,10 @@ func TestPickTruncatedNamePrefix(t *testing.T) {
 		if _, err := pickTarget(unreachable, cands, refMatch, where); err == nil {
 			t.Fatal("a prefix no legal alias length renders selected the Agent")
 		}
+		tooShort := parsedAddress{Name: long[:10], Ref: ref, Alias: alias}
+		if _, err := pickTarget(tooShort, cands, refMatch, where); err == nil {
+			t.Fatal("a prefix shorter than any rendering selected the Agent")
+		}
 	})
 }
 

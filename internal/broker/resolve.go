@@ -171,7 +171,7 @@ func refNameMatches(c candidate, ref, cleanedName string, owner uint32, owned bo
 	if cleaned == cleanedName {
 		return true
 	}
-	if len(ref) >= 12 && truncatedNameAtSomeAlias(c, cleaned, cleanedName) {
+	if len(ref) >= 12 && truncatedNameAtSomeAlias(c, ref, cleaned, cleanedName) {
 		return true
 	}
 	// The owner account's Agent may still be selected by a short ref the caller
@@ -184,25 +184,27 @@ func refNameMatches(c candidate, ref, cleanedName string, owner uint32, owned bo
 
 // truncatedNameAtSomeAlias reports whether cleanedName is c's name shortened to
 // fit at some legal alias length, under either the display address's budget or
-// the sender field's, which is 13 code points longer. Only the ref-forcing
-// rendering is tried, because a shortened address always carries the ref.
-func truncatedNameAtSomeAlias(c candidate, cleaned, cleanedName string) bool {
+// the sender field's, which is 13 code points longer. ref is the ref the
+// address carries: an address rendered while the name was shortened must be
+// matched with the ref it was rendered with, not c's current one. Only the
+// ref-forcing rendering is tried.
+func truncatedNameAtSomeAlias(c candidate, ref, cleaned, cleanedName string) bool {
 	if len(cleanedName) >= len(cleaned) || !strings.HasPrefix(cleaned, cleanedName) {
 		return false
 	}
-	if !validRef(c.Ref) {
+	if !validRef(ref) {
 		return false
 	}
 	for aliasLen := 1; aliasLen <= config.AliasMaxLen; aliasLen++ {
 		alias := strings.Repeat("a", aliasLen)
-		addr, truncated := formatDisplay(c.Name, c.Ref, alias, true)
+		addr, truncated := formatDisplay(c.Name, ref, alias, true)
 		if truncated && renderedAddressName(addr) == cleanedName {
 			return true
 		}
 	}
 	for aliasLen := 1; aliasLen <= config.AliasMaxLen; aliasLen++ {
 		alias := strings.Repeat("a", aliasLen)
-		sig, truncated, ok := formatSender(c.Name, c.Ref, alias, true, [32]byte{})
+		sig, truncated, ok := formatSender(c.Name, ref, alias, true, [32]byte{})
 		if ok && truncated && renderedAddressName(sig) == cleanedName {
 			return true
 		}

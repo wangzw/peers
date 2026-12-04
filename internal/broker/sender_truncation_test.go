@@ -81,3 +81,26 @@ func TestLongNameSenderFieldCarriesFullRef(t *testing.T) {
 		t.Fatalf("reply to %q: idx %d, error %v", sig, idx, perr)
 	}
 }
+
+// TestTruncatedNameMatchesTheAddressRef checks that a reply to a field rendered
+// with the full ref still resolves after the name's current ref falls back to
+// six characters.
+func TestTruncatedNameMatchesTheAddressRef(t *testing.T) {
+	name := strings.Repeat("n", 24)
+	const oldRef = "abcdef012345"
+	// The current ref is the six-digit prefix; the address carries the old full
+	// ref, which is still a prefix of the agent ID.
+	current := candidate{Name: name, Ref: "abcdef", ID: oldRef + strings.Repeat("0", 64-len(oldRef)), Visible: true}
+	sig, ok := FormatSender(name, oldRef, strings.Repeat("a", 24), true, [32]byte{})
+	if !ok {
+		t.Fatal("FormatSender reported no field")
+	}
+	addr, err := parseTargetAddress(sig)
+	if err != nil {
+		t.Fatalf("parseTargetAddress(%q): %v", sig, err)
+	}
+	idx, perr := pickTarget(addr, []candidate{current}, localRefMatch, "on Broker x")
+	if perr != nil || idx != 0 {
+		t.Fatalf("reply to %q: idx %d, error %v", sig, idx, perr)
+	}
+}
