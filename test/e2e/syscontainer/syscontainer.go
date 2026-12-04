@@ -36,21 +36,6 @@ const (
 // literal in compose/system/compose.yaml.
 const inContainerEnv = "PEERS_E2E_IN_CONTAINER"
 
-// sudoersCoverPath is the sudoers drop-in that keeps GOCOVERDIR across sudo; it
-// is written inside the container because sudo ignores a file not owned by uid
-// 0, and its name has no dot so sudo's includedir reads it.
-const sudoersCoverPath = "/etc/sudoers.d/e2e-cover"
-
-const sudoersCoverContent = `Defaults env_keep += "GOCOVERDIR"`
-
-// sudoersWriteScript writes the drop-in with root ownership and mode 0440,
-// which sudo requires, and validates it with visudo.
-const sudoersWriteScript = "mkdir -p /etc/sudoers.d && " +
-	"printf '%s\\n' '" + sudoersCoverContent + "' > " + sudoersCoverPath + " && " +
-	"chown root:root " + sudoersCoverPath + " && " +
-	"chmod 0440 " + sudoersCoverPath + " && " +
-	"visudo -cf " + sudoersCoverPath
-
 const systemdCoverDropInName = "90-e2e-cover.conf"
 
 const systemdCoverDropInPath = "/etc/systemd/system.conf.d/" + systemdCoverDropInName
@@ -324,14 +309,13 @@ func Run(t *testing.T, svc Service, extraEnv ...string) {
 		args := c.composeArgs("run", "--rm", "-T")
 		args = append(args, c.forwardEnvArgs()...)
 		args = append(args, string(Plain))
-		args = append(args, plainCommand(argv)...)
+		args = append(args, argv...)
 		out, err = c.command(args...).CombinedOutput()
 	case Systemd:
 		if out, err = c.command(c.composeArgs("up", "-d", string(Systemd))...).CombinedOutput(); err != nil {
 			t.Fatalf("syscontainer: starting systemd in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
 		}
 		c.waitSystemd(string(Systemd))
-		c.writeSudoers(t, string(Systemd))
 		args := c.composeArgs("exec", "-T")
 		args = append(args, c.forwardEnvArgs()...)
 		args = append(args, string(Systemd))
@@ -497,8 +481,6 @@ func RunPairTest(t *testing.T, opts PairOptions) {
 	}
 	c.waitSystemd(string(pairHostA))
 	c.waitSystemd(string(pairHostB))
-	c.writeSudoers(t, string(pairHostA))
-	c.writeSudoers(t, string(pairHostB))
 
 	argv := []string{
 		testBinaryPath + "/" + filepath.Base(testBinary),
@@ -597,38 +579,6 @@ func (c *container) composeArgs(args ...string) []string {
 		argv = append(argv, "-f", file)
 	}
 	return append(argv, args...)
-}
-
-// sudoersInstall returns the command that writes the sudoers drop-in inside
-// service, or nil when coverage is off; it runs as root through compose exec so
-// sudo keeps GOCOVERDIR for the commands a test runs through it.
-func (c *container) sudoersInstall(service string) []string {
-	if !harness.CoverageEnabled() {
-		return nil
-	}
-	return c.composeArgs("exec", "-T", "-u", "root", service, "sh", "-c", sudoersWriteScript)
-}
-
-func (c *container) writeSudoers(t *testing.T, service string) {
-	t.Helper()
-	argv := c.sudoersInstall(service)
-	if argv == nil {
-		return
-	}
-	if out, err := c.command(argv...).CombinedOutput(); err != nil {
-		t.Fatalf("syscontainer: writing the coverage sudoers drop-in in %s: %v\n%s",
-			service, err, strings.TrimSpace(string(out)))
-	}
-}
-
-// plainCommand wraps a test command for a plain container so the sudoers
-// drop-in is written before the test replaces the shell; a compose run has no
-// separate exec step to write it from the host.
-func plainCommand(argv []string) []string {
-	if !harness.CoverageEnabled() {
-		return argv
-	}
-	return append([]string{"sh", "-c", sudoersWriteScript + ` && exec "$@"`, "sh"}, argv...)
 }
 
 func (c *container) exitDiagnostic(err error) string {
