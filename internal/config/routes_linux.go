@@ -22,8 +22,15 @@ const (
 	rtScopeUniverse = 0x00   // RT_SCOPE_UNIVERSE: a global address
 )
 
+// defaultRouteAddressesFrom reads through these two functions; the
+// peers_testenv build replaces them to serve a test's view of the network.
+var (
+	routeReadFile       func(string) ([]byte, error)     = os.ReadFile
+	routeInterfaceAddrs func(string) ([]net.Addr, error) = interfaceAddresses
+)
+
 func defaultRouteAddresses() ([]netip.Addr, error) {
-	return defaultRouteAddressesFrom(os.ReadFile, interfaceAddresses)
+	return defaultRouteAddressesFrom(routeReadFile, routeInterfaceAddrs)
 }
 
 func interfaceAddresses(name string) ([]net.Addr, error) {
