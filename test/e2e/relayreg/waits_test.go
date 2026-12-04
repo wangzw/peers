@@ -126,40 +126,18 @@ func TestREQRelay030_WaitGrowsToReconnectMax(t *testing.T) {
 	rn.AddUser(t, "alice")
 	key, _ := rn.IssueKey(t, "alice")
 	hostA := c.Node("hostA")
-	from := c.Addr("hostA", "net")
-
 	entryYAML := harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(rn.Entry("home", key, true, false)))
-	var arrivals []time.Time
-	for attempt := 1; attempt <= 3 && arrivals == nil; attempt++ {
-		stop := c.Capture(t, "relay1", relayPortNumber(t, rn))
-		undo, counter := rejectRelaySYNs(t, c, rn)
-		if attempt > 1 {
-			// A fresh Broker starts its backoff at reconnect_min, as at the
-			// first attempt; draining a reset would fold the reset's own
-			// detection delay into the first wait.
-			hostA.StopBroker(t, syscall.SIGTERM)
-		}
-		mustStartBroker(t, hostA, entryYAML)
-		harness.Eventually(t, harness.EventTimeout, "six registration attempts", func() (bool, string) {
-			return counter() >= 6, fmt.Sprintf("%d SYNs", counter())
-		})
-		pcap := stop()
-		counted := counter()
-		captured := synArrivals(t, pcap, from, relayPortNumber(t, rn))
-		undo()
-		// The capture is complete only when it holds every SYN the reject rule
-		// counted; a dropped packet would otherwise shift the waits.
-		if int64(len(captured)) == counted {
-			arrivals = captured
-			continue
-		}
-		t.Logf("attempt %d: captured %d SYNs, the reject rule counted %d; retrying with a fresh Broker",
-			attempt, len(captured), counted)
-	}
-	if arrivals == nil {
-		t.Fatalf("three captures each missed a SYN the reject rule counted")
-	}
-	waits := arrivalWaits(arrivals)
+
+	// Replace the relay with a recorder that accepts each registration attempt,
+	// records its arrival and closes it before the TLS handshake. The Broker
+	// reports a connection closed before the handshake as "relay unreachable",
+	// a registration failure under the growing wait, not one of the failures
+	// REQ-relay-033 and REQ-relay-034 cover.
+	rn.Stop(t, syscall.SIGTERM)
+	recorder := startAttemptRecorder(t, c, rn)
+	mustStartBroker(t, hostA, entryYAML)
+	attempts := waitLegs(t, recorder, 6)[:6]
+	waits := legWaits(attempts)
 	// The base doubles from reconnect_min to reconnect_max and stays there; the
 	// offset drawn for each wait makes consecutive waits non-monotonic.
 	bases := []time.Duration{time.Second, 2 * time.Second}
@@ -171,43 +149,50 @@ func TestREQRelay030_WaitGrowsToReconnectMax(t *testing.T) {
 		checkBackoff(t, fmt.Sprintf("wait %d", i), wait, base)
 	}
 
+	// A successful registration resets the backoff: after the relay is put back
+	// and the Broker registers, replacing it with the recorder again makes the
+	// first wait reconnect_min.
+	recorder.Stop(t)
+	start := rn.Start(t)
+	if !start.Running {
+		t.Fatalf("the relay did not start again: exit code %d: %s", start.ExitCode, start.StderrLast)
+	}
 	waitRelayState(t, hostA, "home", "registered", "")
 	probeJoined(t, c, rn, hostA, key)
 
-	// Blocking the relay again and resetting the registration connection resets
-	// the backoff: the first wait is reconnect_min again. A capture that misses
-	// the single SYN is retried from a fresh registration.
-	var firstWait time.Duration
-	for attempt := 1; attempt <= 3 && firstWait == 0; attempt++ {
-		waitRelayState(t, hostA, "home", "registered", "")
-		stop := c.Capture(t, "relay1", relayPortNumber(t, rn))
-		undo, counter := rejectRelaySYNs(t, c, rn)
-		conns := c.Conns(t, "hostA", rn.Address())
-		if len(conns) == 0 {
-			t.Fatalf("the Broker has no established connection to the relay")
-		}
-		resetAt := time.Now()
-		c.ResetConn(t, "hostA", conns[0])
-		harness.Eventually(t, harness.EventTimeout, "a registration attempt after the reset", func() (bool, string) {
-			return counter() >= 1, fmt.Sprintf("%d SYNs", counter())
-		})
-		resetPcap := stop()
-		resetCounted := counter()
-		resetArrivals := synArrivals(t, resetPcap, from, relayPortNumber(t, rn))
-		undo()
-		// The capture is complete only when it holds the SYN the reject rule
-		// counted; a dropped packet would otherwise misreport the wait.
-		if int64(len(resetArrivals)) == resetCounted {
-			firstWait = resetArrivals[0].Sub(resetAt)
-			continue
-		}
-		t.Logf("reset attempt %d: captured %d SYNs, the reject rule counted %d; retrying",
-			attempt, len(resetArrivals), resetCounted)
+	rn.Stop(t, syscall.SIGTERM)
+	stoppedAt := time.Now()
+	recorder = startAttemptRecorder(t, c, rn)
+	first := waitLegs(t, recorder, 1)
+	checkBackoff(t, "the first wait after the reset", first[0].At.Sub(stoppedAt), time.Second)
+}
+
+// startAttemptRecorder starts a recorder at the relay's address and port. It
+// accepts every connection, records its arrival time and closes it before the
+// TLS handshake, so each registration attempt is counted once without a packet
+// capture or a firewall rule.
+func startAttemptRecorder(t *testing.T, c *harness.Cluster, rn *harness.RelayNode) *harness.FaultyRelay {
+	t.Helper()
+	leaf, err := c.CA(t).Issue(node.LeafOptions{Hosts: []string{rn.Node(), c.Addr(rn.Node(), "net")}})
+	if err != nil {
+		t.Fatalf("issuing the recorder's certificate: %v", err)
 	}
-	if firstWait == 0 {
-		t.Fatalf("three reset captures each missed the SYN the reject rule counted")
+	recorder := c.StartFaultyRelay(t, rn.Node(), harness.FaultyRelaySpec{
+		Listen:  net.JoinHostPort("", fmt.Sprint(relayPortNumber(t, rn))),
+		CertPEM: leaf.CertPEM,
+		KeyPEM:  leaf.KeyPEM,
+	})
+	recorder.CloseAtAccept(t, true)
+	return recorder
+}
+
+// legWaits returns the waits between consecutive accepted connections.
+func legWaits(legs []harness.FaultyRelayLeg) []time.Duration {
+	waits := make([]time.Duration, 0, len(legs)-1)
+	for i := 1; i < len(legs); i++ {
+		waits = append(waits, legs[i].At.Sub(legs[i-1].At))
 	}
-	checkBackoff(t, "the first wait after the reset", firstWait, time.Second)
+	return waits
 }
 
 // TestREQRelay031_RestartSpreadsFirstAttempts checks that four Brokers whose
@@ -239,58 +224,60 @@ func TestREQRelay031_RestartSpreadsFirstAttempts(t *testing.T) {
 	}
 	waitAllRegistered()
 
-	// tcpdump on the relay node may drop a SYN under load. Each restart
-	// draws a fresh offset for every Broker, so an incomplete capture
-	// restarts the relay again; a complete one, with as many SYNs in the
-	// capture as the counter counted, decides.
-	for attempt := 1; attempt <= 3; attempt++ {
-		stop := rc.c.Capture(t, "relay1", relayPortNumber(t, rn))
-		counters := make([]func() int64, len(nodes))
-		for i, nodeName := range nodes {
-			counters[i] = rc.c.SYNCounter(t, "relay1", harness.Inbound, rc.c.Addr(nodeName, "net"), relayPortNumber(t, rn))
-		}
-		rn.Restart(t)
-		harness.Eventually(t, harness.EventTimeout, "every Broker's first attempt", func() (bool, string) {
-			for i, nodeName := range nodes {
-				if counters[i]() == 0 {
-					return false, nodeName + " has no SYN"
-				}
-			}
-			return true, ""
-		})
-		pcap := stop()
-		firsts := make([]time.Time, len(nodes))
-		complete := true
-		for i, nodeName := range nodes {
-			arrivals := synArrivals(t, pcap, rc.c.Addr(nodeName, "net"), relayPortNumber(t, rn))
-			counted := counters[i]()
-			if int64(len(arrivals)) != counted {
-				t.Logf("attempt %d: %s: captured %d SYNs, the counter counted %d; the capture is incomplete",
-					attempt, nodeName, len(arrivals), counted)
-				complete = false
-				break
-			}
-			firsts[i] = arrivals[0]
-		}
-		if !complete {
-			waitAllRegistered()
+	restartAt := time.Now()
+	rn.Restart(t)
+	waitAllRegistered()
+
+	// The relay records one line per registration leg as it closes, and the
+	// duration starts at accept, so time - duration is when the attempt reached
+	// the relay. Stopping the relay closes the new legs and writes their lines.
+	rn.Stop(t, syscall.SIGTERM)
+	records, _ := rn.ConnLog(t)
+	byAddress := make(map[string]string, len(nodes))
+	for _, nodeName := range nodes {
+		byAddress[rc.c.Addr(nodeName, "net")] = nodeName
+	}
+	firsts := make(map[string]time.Time, len(nodes))
+	for _, record := range records {
+		if record.Kind != "registration" {
 			continue
 		}
-		first, last := firsts[0], firsts[0]
-		for _, at := range firsts[1:] {
-			if at.Before(first) {
-				first = at
-			}
-			if at.After(last) {
-				last = at
+		at := record.Time.Add(-record.Duration)
+		if !at.After(restartAt) {
+			continue
+		}
+		address, _, err := net.SplitHostPort(record.Source)
+		if err != nil {
+			continue
+		}
+		if ip := net.ParseIP(address); ip != nil {
+			if v4 := ip.To4(); v4 != nil {
+				address = v4.String()
 			}
 		}
-		if spread := last.Sub(first); spread <= 50*time.Millisecond {
-			t.Errorf("the first attempts are spread by %s, want more than 50ms", spread)
+		nodeName, ok := byAddress[address]
+		if !ok {
+			continue
 		}
-		return
+		if prev, ok := firsts[nodeName]; !ok || at.Before(prev) {
+			firsts[nodeName] = at
+		}
 	}
-	t.Fatalf("three restarts yielded no capture holding all four first attempts")
+	if len(firsts) != len(nodes) {
+		t.Fatalf("the relay's log holds a first attempt for %d of %d Brokers: %v", len(firsts), len(nodes), firsts)
+	}
+	var first, last time.Time
+	for _, at := range firsts {
+		if first.IsZero() || at.Before(first) {
+			first = at
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	if spread := last.Sub(first); spread <= 50*time.Millisecond {
+		t.Errorf("the first attempts are spread by %s, want more than 50ms", spread)
+	}
 }
 
 // TestREQRelay032_RefusalRetryAfterBoundsWaits checks that a registration
@@ -381,15 +368,6 @@ func TestREQRelay033_CertificateFailureWaits(t *testing.T) {
 	for i := 1; i < len(legs); i++ {
 		checkBackoff(t, fmt.Sprintf("certificate-failure wait %d", i), legs[i].At.Sub(legs[i-1].At), reconnectMax)
 	}
-}
-
-// arrivalWaits returns the waits between consecutive arrivals.
-func arrivalWaits(arrivals []time.Time) []time.Duration {
-	waits := make([]time.Duration, 0, len(arrivals)-1)
-	for i := 1; i < len(arrivals); i++ {
-		waits = append(waits, arrivals[i].Sub(arrivals[i-1]))
-	}
-	return waits
 }
 
 // waitLegs waits until the faulty relay accepted at least count legs and
