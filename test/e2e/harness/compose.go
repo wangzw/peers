@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -509,6 +510,39 @@ func execAsArgs(node, account string, env map[string]string, argv []string) []st
 	return append(args, argv...)
 }
 
+// execAsOK is ExecAs that returns its output and error instead of failing the
+// test, for evidence collection where the node may have stopped.
+func (c *Cluster) execAsOK(node, account string, argv ...string) (string, error) {
+	if len(argv) == 0 {
+		return "", fmt.Errorf("harness: execAsOK needs a command")
+	}
+	cmd := c.composeCommand(execAsArgs(node, account, nil, argv)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stdout.String()+stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+// artifactCommands returns the read-only commands collectArtifacts runs in every
+// node.
+func artifactCommands() [][]string {
+	return [][]string{
+		{"ip", "addr"},
+		{"ip", "route"},
+	}
+}
+
+// artifactAccount returns the user collectArtifacts runs as: the image account's
+// numeric uid, which the base image and an account image share. imageUIDGID maps
+// a root test process to 1000, so it is never root.
+func artifactAccount() string {
+	uid, _ := imageUIDGID()
+	return strconv.Itoa(uid)
+}
+
 func overrideFileIfAny(path string) []string {
 	if path == "" {
 		return nil
@@ -587,12 +621,8 @@ func (c *Cluster) collectArtifacts() {
 			}
 			writeArtifact(c.t, dir, node+"-"+name, data)
 		}
-		for _, command := range [][]string{
-			{"ip", "addr"},
-			{"ip", "route"},
-			{"iptables-save"},
-		} {
-			out, _ := c.RootOK(c.t, node, command...)
+		for _, command := range artifactCommands() {
+			out, _ := c.execAsOK(node, artifactAccount(), command...)
 			name := node + "-" + strings.Join(command, "-") + ".txt"
 			writeArtifact(c.t, dir, name, []byte(out))
 		}
