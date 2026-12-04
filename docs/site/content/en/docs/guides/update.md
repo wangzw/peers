@@ -31,7 +31,7 @@ Two configuration keys control the check: `update.check` turns it on and off, an
 
 ## Update the binary
 
-`peers update` installs only a newer formal release. To install a particular version, including an older one to roll back, run the install script with `--version`; see [Install with one command]({{< relref "install.md" >}}#install-with-one-command).
+`peers update` installs only a newer formal release. To install a particular version, including an older one to roll back, run the install script with `--version`; see [Install with one command]({{< relref "install.md" >}}#install-with-one-command). After rolling back to 0.6.x, register the MCP server again without `--agent-type`, which that release does not accept: remove it with `claude mcp remove -s user peer` and rerun that release's install script, or register the server by hand.
 
 Run the command in a terminal:
 
@@ -44,6 +44,8 @@ It acts on the level of the account that runs it: root updates the system level,
 The command performs the update in its own process. It first refuses, before downloading anything, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition that starts another binary, a directory that does not accept a new file, a session that cannot restart a running user-level service on macOS, and a level whose update lock is held. It then looks up the latest formal release and asks before changing anything; answering `y` or `yes` goes ahead, and any other answer cancels the update and leaves everything as it was. When the installed version is already the latest, the command prints `peers {{< release >}} is up to date` and exits without changing anything.
 
 After you confirm, the command saves a hard link to the old binary and the bytes and mode of every installed definition of the level. It downloads the archive for this platform and architecture, checks it against `checksums.txt`, and runs the new binary to confirm that it reports the expected version. It then replaces the binary and runs the new binary's hidden post-update step, which rewrites every installed definition of the level in the new format. A systemd drop-in and a macOS plist's `EnvironmentVariables` are kept. A definition of a stopped service is rewritten too, and the service stays stopped: it runs the new version when you next start it. On Linux the command then checks that the service manager loaded the rewritten definitions. Finally it restarts every service that was running at the start and waits up to 60 seconds for each one to report the new version. The question is written to standard error.
+
+An installation whose service definitions were written by an earlier release carries a level option in its start command, which this release's `service run` does not accept, so those definitions fail to start. For such an installation, rerun the install script, with `sudo` for a system installation, instead of running `peers update`: the script installs this release and rewrites the definitions. Replacing the binary by hand does not. An MCP registration made before this release also lacks `--agent-type`; the script keeps it, so remove it with `claude mcp remove -s user peer`, rerun the script and reconnect the server with `/mcp`. [Install from the release archive]({{< relref "install.md" >}}#install-from-the-release-archive) gives the steps.
 
 The output looks like this:
 

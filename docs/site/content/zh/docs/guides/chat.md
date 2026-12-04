@@ -84,10 +84,10 @@ peers chat resume alice
 ```json
 {"op":"send","id":"1","to":"worker@hostB","text":"hello"}
 {"type":"result","id":"1","op":"send","ok":true,"data":{"to":"worker@hostB"}}
-{"type":"message","from":"worker@hostB","text":"hi","at":"2026-12-03T15:04:05Z"}
+{"type":"message","from":"worker@hostB#6e604bee53a1","text":"hi","at":"2026-12-03T15:04:05Z"}
 ```
 
-第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，含 `from`、`text` 和 UTC 的 `at`。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
+第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，`from` 是发送方字段，即显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，另有 `text` 和 UTC 的 `at`。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address`、`self_unique_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`；`agents` 里每个 Agent 有 `address` 和 `unique_address`，还有 `shared_topics`，以及有值时的 `status`、`account` 和 `previous_name`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
 
 ## 列出、改名和删除会话
 

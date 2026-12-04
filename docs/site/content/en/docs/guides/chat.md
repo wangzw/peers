@@ -84,10 +84,10 @@ Each input may carry an `id`, which the result echoes. An exchange can look like
 ```json
 {"op":"send","id":"1","to":"worker@hostB","text":"hello"}
 {"type":"result","id":"1","op":"send","ok":true,"data":{"to":"worker@hostB"}}
-{"type":"message","from":"worker@hostB","text":"hi","at":"2026-12-03T15:04:05Z"}
+{"type":"message","from":"worker@hostB#6e604bee53a1","text":"hi","at":"2026-12-03T15:04:05Z"}
 ```
 
-The first output line is a `session` record with `format` (1), `name`, `id` and `created`. On resumption, one `record` per stored message record line follows, in order, before the first `state`; `state` says whether the session is registered, with its address or the reason. Each operation gets one `result` with its `id`, `op`, `ok` and either `data` or an `error` with `code` and `message`. An arriving message is a `message` record with `from`, `text` and `at` in UTC. `data` holds `to` for `send`, `topics` for `join` and `leave`, `self_address` and `agents` for `list_agents`, and `joined_topics` and `public_topics` for `list_topics`. `error.code` is the Broker's error code name, `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration; while the Broker runs with diagnostics only, operations fail with `broker_degraded`.
+The first output line is a `session` record with `format` (1), `name`, `id` and `created`. On resumption, one `record` per stored message record line follows, in order, before the first `state`; `state` says whether the session is registered, with its address or the reason. Each operation gets one `result` with its `id`, `op`, `ok` and either `data` or an `error` with `code` and `message`. An arriving message is a `message` record whose `from` is the sender field, the display address followed by `#` and the sending Broker's 12-digit fingerprint prefix, with `text` and `at` in UTC. `data` holds `to` for `send`, `topics` for `join` and `leave`, `self_address`, `self_unique_address` and `agents` for `list_agents`, and `joined_topics` and `public_topics` for `list_topics`; each agent in `agents` has an `address` and a `unique_address`, plus `shared_topics` and, when present, `status`, `account` and `previous_name`. `error.code` is the Broker's error code name, `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration; while the Broker runs with diagnostics only, operations fail with `broker_degraded`.
 
 ## List, rename and delete sessions
 

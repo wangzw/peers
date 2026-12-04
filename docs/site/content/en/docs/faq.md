@@ -19,7 +19,7 @@ If the host already has a system Broker you can use, register the MCP server onl
 
 ## How do I uninstall `peers`?
 
-Run `peers uninstall` to remove this account's installation; the system installation is removed with `sudo peers uninstall`. The command asks whether to delete configuration, identity, audit and service logs, and keeps them unless you answer `y`. [Uninstall `peers`]({{< relref "guides/uninstall.md" >}}) covers the levels, the questions and removing only the service.
+Run `peers uninstall` to remove this account's installation; the system installation is removed with `sudo peers uninstall`. The command asks whether to delete configuration, identity, audit and service logs, and, for an account's own data, the chat sessions and their message records; it keeps them unless you answer `y`. [Uninstall `peers`]({{< relref "guides/uninstall.md" >}}) covers the levels, the questions and removing only the service.
 
 ## Where is the configuration file?
 
@@ -63,7 +63,7 @@ Use the first 8 or more hex digits of its fingerprint, for example as the `broke
 
 ## How do I update `peers`?
 
-Run `peers update` in a terminal. The system installation is updated as root with `sudo peers update`; a caller other than root whose binary is the one the system-level service definition starts is refused. The command verifies the download and replaces the binary in its own process, rewrites the level's service definitions and restarts the services that were running; a stopped service stays stopped and runs the new version at its next start. A failure after the replacement restores the old binary and the saved definitions. Sessions that are already open must reconnect with `/mcp` or be restarted. See [Update `peers`]({{< relref "guides/update.md" >}}).
+Run `peers update` in a terminal. The system installation is updated as root with `sudo peers update`; a caller other than root whose binary is the one the system-level service definition starts is refused. The command verifies the download and replaces the binary in its own process, rewrites the level's service definitions and restarts the services that were running; a stopped service stays stopped and runs the new version at its next start. A failure after the replacement restores the old binary and the saved definitions. Sessions that are already open must reconnect with `/mcp` or be restarted. If you are upgrading from 0.6.x, rerun the install script instead, with `sudo` for a system installation, and register the MCP server again; see [Update `peers`]({{< relref "guides/update.md" >}}#update-the-binary).
 
 ## Two paired hosts stopped seeing each other after an update
 

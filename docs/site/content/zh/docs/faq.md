@@ -19,7 +19,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 ## 如何卸载 peers？
 
-运行 `peers uninstall` 卸载本账户的安装；系统级安装用 `sudo peers uninstall` 卸载。命令会询问是否删除配置、身份、审计和服务日志，除非回答 `y`，这些数据都会保留。[卸载 peers]({{< relref "guides/uninstall.md" >}})介绍各个级别、询问内容以及只卸载服务的做法。
+运行 `peers uninstall` 卸载本账户的安装；系统级安装用 `sudo peers uninstall` 卸载。命令会询问是否删除配置、身份、审计和服务日志，以及本账户的聊天会话及其消息记录；除非回答 `y`，这些数据都会保留。[卸载 peers]({{< relref "guides/uninstall.md" >}})介绍各个级别、询问内容以及只卸载服务的做法。
 
 ## 配置文件在哪里？
 
@@ -63,7 +63,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 怎样更新 peers？
 
-在终端运行 `peers update`。系统级安装以 root 更新，用 `sudo peers update`；调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行。命令校验下载内容，在自己的进程里替换二进制，重写该层级的服务定义，并重启原本在运行的服务；已停止的服务保持停止，下次启动时用上新版本。替换之后的步骤失败时，更新回滚到旧版本。已经打开的会话要用 `/mcp` 重连或重开。见[更新 peers]({{< relref "guides/update.md" >}})。
+在终端运行 `peers update`。系统级安装以 root 更新，用 `sudo peers update`；调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行。命令校验下载内容，在自己的进程里替换二进制，重写该层级的服务定义，并重启原本在运行的服务；已停止的服务保持停止，下次启动时用上新版本。替换之后的步骤失败时，更新回滚到旧版本。已经打开的会话要用 `/mcp` 重连或重开。从 0.6.x 升级时，改为重跑安装脚本，系统级安装用 `sudo`，并重新注册 MCP 服务；见[更新 peers]({{< relref "guides/update.md" >}}#更新二进制)。
 
 ## 更新之后两台已配对的主机为什么互相看不见？
 
