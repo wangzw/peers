@@ -130,6 +130,10 @@ The following items do not affect whether the approach holds; they are confirmed
 
 After every Claude Code upgrade, check whether the inbox frame format and the session registry fields still match the observation record.
 
+## Test isolation
+
+Release 0.8.0 is made only after the tests meet the rules of [ADR-tests-change-no-host-state](adr/adr-tests-change-no-host-state.md).
+
 ## After the first release
 
 - Interoperating with external A2A agents, limited to exchanging messages: a reply from an external agent is another message and does not include A2A's tasks, streaming or push notifications. The first release only reuses A2A's Message structure for the message body between Brokers, and the design reserves as extension points how a message reaches an agent not on the local host and where a peer roster comes from ([broker](design/modules/design-broker.md), [topic](design/modules/design-topic.md)).
