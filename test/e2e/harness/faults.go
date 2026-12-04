@@ -643,22 +643,6 @@ func (c *Cluster) StopFlood(t testing.TB, node string) {
 	}
 }
 
-// SetDefaultRoute replaces node's IPv4 default route. An empty gateway routes
-// over the node's first interface; otherwise the gateway is used.
-func (c *Cluster) SetDefaultRoute(t testing.TB, node, gateway string) {
-	t.Helper()
-	if gateway == "" {
-		c.setDefaultRouteOn(t, node, "eth0")
-		return
-	}
-	c.Root(t, node, "ip", "route", "replace", "default", "via", gateway)
-}
-
-func (c *Cluster) setDefaultRouteOn(t testing.TB, node, dev string) {
-	t.Helper()
-	c.Root(t, node, "ip", "route", "replace", "default", "dev", dev)
-}
-
 func (c *Cluster) control(node string) *ctl.Client {
 	c.mu.Lock()
 	client := c.clients[node]
