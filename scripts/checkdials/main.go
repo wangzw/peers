@@ -8,12 +8,14 @@
 // files, excluding internal/netdial and internal/testkit. It flags net.Dial,
 // net.DialTimeout and net.DialTCP; Dial and DialContext on a net.Dialer value,
 // whether written as a composite literal, held in a variable, parameter or
-// struct field declared in the package, or promoted from an embedded one;
-// tls.Dial and tls.DialWithDialer; and Dial and DialContext on a tls.Dialer
-// value. A dial function used as a value, such as `var dial = net.Dial` or a
-// dot-imported `Dial`, is flagged too. A grpc.NewClient, grpc.Dial or
-// grpc.DialContext call is flagged unless it passes grpc.WithContextDialer or
-// names a target beginning with unix:.
+// struct field declared in the package, or promoted from an embedded dialer,
+// directly or through a chain of embedded structs; tls.Dial and
+// tls.DialWithDialer; and Dial and DialContext on a tls.Dialer value. A dial
+// function used as a value, such as `var dial = net.Dial`, a dot-imported
+// `Dial`, or a method expression such as `(*net.Dialer).DialContext`, is
+// flagged too. A grpc.NewClient, grpc.Dial or grpc.DialContext call is flagged
+// unless it passes grpc.WithContextDialer or names a target beginning with
+// unix:.
 //
 // A call whose network argument is the literal "unix" is exempt: it dials a
 // local socket, not a TCP connection. Any other direct dial that is genuinely
@@ -242,7 +244,10 @@ func checkFile(fset *token.FileSet, name string, source []byte, file *ast.File, 
 					}
 				}
 			}
-			if tracker.isDialer(node.X) {
+			// A method expression such as (*net.Dialer).DialContext names a
+			// dialer type rather than a value, but it is still a dial method
+			// value.
+			if tracker.isDialer(node.X) || tracker.isDialerType(node.X) {
 				switch node.Sel.Name {
 				case "Dial", "DialContext":
 					record(node.Pos(), "Dialer."+node.Sel.Name)
@@ -495,9 +500,10 @@ func hasAllowReason(text string) bool {
 // dialerTracker records the identifiers that hold a net.Dialer or tls.Dialer
 // value, and the struct fields and type names that expose one. The identifiers
 // are collected per file; the fields and the type names of structs that embed a
-// dialer are collected across the package, because either may be declared in
-// one file and used in another. Without type information, a name declared with
-// a dialer type or built from one is treated as a dialer wherever it appears.
+// dialer, directly or through a chain of embedded structs, are collected across
+// the package, because either may be declared in one file and used in another.
+// Without type information, a name declared with a dialer type or built from one
+// is treated as a dialer wherever it appears.
 type dialerTracker struct {
 	imports  fileImports
 	names    map[string]bool
@@ -525,20 +531,98 @@ type packageDialers struct {
 }
 
 // packageDialersOf collects the dialer field names and embedded dialer type
-// names across every file of one package. An anonymous embedded dialer is also
-// recorded as a field named after its type, Dialer.
+// names across every file of one package. A struct may embed a struct declared
+// later in the same file or in another file, so every struct is collected first
+// and the embedding chains are resolved to a fixed point: a type that embeds a
+// dialer type, directly or through any number of embedded structs, is itself a
+// dialer type. An anonymous embedded dialer is also recorded as a field named
+// after its type; so is a named field of a struct that promotes a dialer's
+// methods.
 func packageDialersOf(files []parsedFile) packageDialers {
 	dialers := packageDialers{
 		fields:   make(map[string]bool),
 		embedded: make(map[string]bool),
 	}
+	type structDecl struct {
+		tracker *dialerTracker
+		spec    *ast.TypeSpec
+	}
+	var structs []structDecl
 	for _, pf := range files {
 		tracker := newDialerTracker(importsOf(pf.file))
 		tracker.fields = dialers.fields
 		tracker.embedded = dialers.embedded
-		tracker.recordStructDialers(pf.file)
+		ast.Inspect(pf.file, func(n ast.Node) bool {
+			spec, ok := n.(*ast.TypeSpec)
+			if !ok {
+				return true
+			}
+			if _, ok := spec.Type.(*ast.StructType); ok {
+				structs = append(structs, structDecl{tracker: tracker, spec: spec})
+			}
+			return true
+		})
+	}
+	for resolved := false; !resolved; {
+		resolved = true
+		for _, decl := range structs {
+			if decl.tracker.recordStructDialer(decl.spec) {
+				resolved = false
+			}
+		}
 	}
 	return dialers
+}
+
+// recordStructDialer records the fields of spec's struct that expose a dialer
+// and, for each anonymous embedded dialer, the name of the struct type that
+// embeds it. It reports whether it added a name, so the caller resolves
+// embedding chains declared in any order by iterating to a fixed point.
+func (t *dialerTracker) recordStructDialer(spec *ast.TypeSpec) bool {
+	structType, ok := spec.Type.(*ast.StructType)
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, field := range structType.Fields.List {
+		if !t.isDialerType(field.Type) {
+			continue
+		}
+		if len(field.Names) == 0 {
+			changed = addSet(t.fields, embeddedFieldName(field.Type)) || changed
+			changed = addSet(t.embedded, spec.Name.Name) || changed
+			continue
+		}
+		for _, name := range field.Names {
+			changed = addSet(t.fields, name.Name) || changed
+		}
+	}
+	return changed
+}
+
+// embeddedFieldName is the name an anonymous embedded field is reached by: the
+// name of the type it embeds.
+func embeddedFieldName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return embeddedFieldName(e.X)
+	case *ast.ParenExpr:
+		return embeddedFieldName(e.X)
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	case *ast.Ident:
+		return e.Name
+	}
+	return ""
+}
+
+// addSet adds name to set and reports whether it was absent.
+func addSet(set map[string]bool, name string) bool {
+	if name == "" || set[name] {
+		return false
+	}
+	set[name] = true
+	return true
 }
 
 // collect records every dialer-typed declaration in file except struct fields,
@@ -555,36 +639,6 @@ func (t *dialerTracker) collect(file *ast.File) {
 			t.addParams(node.Type.Params)
 		case *ast.AssignStmt:
 			t.addAssign(node)
-		}
-		return true
-	})
-}
-
-// recordStructDialers records the struct fields of dialer type declared in
-// file: a named field's name, and for an anonymous embedded dialer both the
-// field name Dialer and the name of the struct type that embeds it.
-func (t *dialerTracker) recordStructDialers(file *ast.File) {
-	ast.Inspect(file, func(n ast.Node) bool {
-		spec, ok := n.(*ast.TypeSpec)
-		if !ok {
-			return true
-		}
-		structType, ok := spec.Type.(*ast.StructType)
-		if !ok {
-			return true
-		}
-		for _, field := range structType.Fields.List {
-			if !t.isDialerType(field.Type) {
-				continue
-			}
-			if len(field.Names) == 0 {
-				t.fields["Dialer"] = true
-				t.embedded[spec.Name.Name] = true
-				continue
-			}
-			for _, name := range field.Names {
-				t.fields[name.Name] = true
-			}
 		}
 		return true
 	})

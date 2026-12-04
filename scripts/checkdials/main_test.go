@@ -243,6 +243,48 @@ var dial = tls.DialWithDialer
 	}
 }
 
+// TestScanFlagsMethodExpressionsAsValues covers a method expression that names
+// a dial method of a dialer type and is held as a value rather than called.
+func TestScanFlagsMethodExpressionsAsValues(t *testing.T) {
+	tests := []struct {
+		name      string
+		decls     string
+		directive string
+	}{
+		{
+			name:      "net.Dialer DialContext method expression",
+			decls:     `var dial = (*net.Dialer).DialContext`,
+			directive: "Dialer.DialContext",
+		},
+		{
+			name:      "net.Dialer Dial method expression",
+			decls:     `var dial = net.Dialer.Dial`,
+			directive: "Dialer.Dial",
+		},
+		{
+			name:      "tls.Dialer DialContext method expression",
+			decls:     `var dial = (*tls.Dialer).DialContext`,
+			directive: "Dialer.DialContext",
+		},
+		{
+			name:      "tls.Dialer Dial method expression",
+			decls:     `var dial = (*tls.Dialer).Dial`,
+			directive: "Dialer.Dial",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/dial.go": source(tt.decls)})
+			if len(violations) != 1 {
+				t.Fatalf("scan() = %v, want one violation", violations)
+			}
+			if !strings.Contains(violations[0], tt.directive) {
+				t.Fatalf("violation %q does not name %q", violations[0], tt.directive)
+			}
+		})
+	}
+}
+
 // TestScanExemptsUnixDials checks that a literal "unix" network is left alone.
 func TestScanExemptsUnixDials(t *testing.T) {
 	decls := inFunc(`d := net.Dialer{Timeout: 0}
@@ -446,6 +488,103 @@ func connect(h holder) {
 				t.Fatalf("violation %q does not name %q", violations[0], tt.directive)
 			}
 		})
+	}
+}
+
+// TestScanResolvesEmbeddedDialerChains checks that an embedded dialer reached
+// through another embedded struct is found even when the outer struct is
+// declared before the struct that embeds the dialer, and that a named field of
+// such a struct is a dialer field as well.
+func TestScanResolvesEmbeddedDialerChains(t *testing.T) {
+	t.Run("two embedded levels declared inner-last", func(t *testing.T) {
+		violations := scanTree(t, map[string]string{
+			"internal/app/dial.go": source(`type outer struct {
+	holder
+}
+
+type holder struct {
+	net.Dialer
+}
+
+func (o outer) connect() {
+	_, _ = o.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+}`),
+		})
+		if len(violations) != 1 {
+			t.Fatalf("scan() = %v, want one violation", violations)
+		}
+		if !strings.Contains(violations[0], "Dialer.DialContext") {
+			t.Fatalf("violation %q does not name %q", violations[0], "Dialer.DialContext")
+		}
+	})
+
+	t.Run("named field of an embedded dialer type declared inner-last", func(t *testing.T) {
+		violations := scanTree(t, map[string]string{
+			"internal/app/dial.go": source(`type outer struct {
+	h holder
+}
+
+type holder struct {
+	net.Dialer
+}
+
+func (o outer) connect() {
+	_, _ = o.h.Dial("tcp", "127.0.0.1:1")
+}`),
+		})
+		if len(violations) != 1 {
+			t.Fatalf("scan() = %v, want one violation", violations)
+		}
+		if !strings.Contains(violations[0], "Dialer.Dial") {
+			t.Fatalf("violation %q does not name %q", violations[0], "Dialer.Dial")
+		}
+	})
+}
+
+// TestScanCrossFileAnonymousEmbedding checks a promoted dialer method reached
+// through an anonymous embed declared in another file of the package.
+func TestScanCrossFileAnonymousEmbedding(t *testing.T) {
+	violations := scanTree(t, map[string]string{
+		"internal/app/decl.go": `package app
+
+import "net"
+
+type holder struct {
+	net.Dialer
+}
+`,
+		"internal/app/use.go": `package app
+
+import "context"
+
+func connect(h holder) {
+	_, _ = h.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+}
+`,
+	})
+	if len(violations) != 1 {
+		t.Fatalf("scan() = %v, want one violation", violations)
+	}
+	if !strings.Contains(violations[0], "Dialer.DialContext") {
+		t.Fatalf("violation %q does not name %q", violations[0], "Dialer.DialContext")
+	}
+}
+
+// TestScanFlagsTLSDotImportValue checks a tls dial function brought in by a dot
+// import and held as a value.
+func TestScanFlagsTLSDotImportValue(t *testing.T) {
+	src := `package app
+
+import . "crypto/tls"
+
+var dial = Dial
+`
+	violations := scanTree(t, map[string]string{"internal/app/dial.go": src})
+	if len(violations) != 1 {
+		t.Fatalf("scan() = %v, want one violation", violations)
+	}
+	if !strings.Contains(violations[0], "tls.Dial") {
+		t.Fatalf("violation %q does not name %q", violations[0], "tls.Dial")
 	}
 }
 
