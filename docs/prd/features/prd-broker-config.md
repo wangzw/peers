@@ -817,7 +817,7 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 
 - **Acceptance**: Run every `peers service` subcommand, `peers service run` with and without the parameter that selects the relay service included, and every subcommand of `peers` that its help does not list, with `--system` and again with `--user`: each fails with a usage error, and no service, configuration or offline state changes. The help of `peers` and of each of its subcommands lists no parameter that selects a level. The parameter that selects the relay service and the install script's own `--system` option are not affected.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand, the hidden `mcp` subtest, and the hidden `internal`, `internal post-update`, `internal account-helper`, `internal access-check`, `help`, `__complete` and `__completeNoDesc` subcommands with each level flag); `test/e2e/system/relay_service_admin_test.go` `TestRelayLevelFlagsRefused/REQ-broker-config-097` (the relay half)
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand, the hidden `mcp` subtest, and the hidden `internal`, `internal post-update`, `internal access-check`, `help`, `__complete` and `__completeNoDesc` subcommands with each level flag), `cmd/peers/cli_test.go` `TestNoCommandHasALevelFlag` (no command in the tree defines `--system` or `--user`); `test/e2e/system/relay_service_admin_test.go` `TestRelayLevelFlagsRefused/REQ-broker-config-097` (the relay half)
 
 ### REQ-broker-config-098
 
@@ -969,7 +969,7 @@ The start command in a service definition that peers writes MUST carry no parame
 
 - **Acceptance**: As an ordinary account and with sudo, run `peers service install` without and with the parameter that selects the relay service, on Linux and on macOS: the start command of each service definition the service manager loaded contains neither `--system` nor `--user`, each service runs at the level of the account that installed it, and the relay service's start command carries the parameter that selects the relay service.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/darwin_test.go` `TestSystemService` and `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `TestRelayServiceLaunchDaemon` (the macOS relay half)
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/darwin_test.go` `TestSystemService` and `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `TestRelayServiceLaunchDaemon` (the macOS relay half). The implementation and the tests on both platforms exist, but no macOS service test has run yet, which is the part keeping the status at Not implemented.
 
 ### REQ-broker-config-121
 
@@ -985,7 +985,7 @@ Reading and modifying configuration in the terminal MUST cover the relay list, t
 
 - **Acceptance**: As an account with write permission on the configuration file, with relay R configured in the configuration file: `peers config get` gives the direct probe interval and R's address, pinned certificate fingerprint and registration setting, and states of R's relay API key only that it is set. `peers config set` changes the direct probe interval and each of R's address, pinned certificate fingerprint and registration setting to a valid value different from the current one, each succeeding, and the next `peers config get` gives the new value. `peers config get` gives the limit on the agents one account holds, and `peers config set` changes it to a valid different value, which the next `peers config get` gives.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools` (the relay list and `link.direct_probe_interval` through the tools and the terminal); `peers config get` and `peers config set` handling the limit on the agents one account holds has no end-to-end test, which is the part keeping the status at Not implemented.
 
 ### REQ-broker-config-123
 
@@ -1001,7 +1001,7 @@ Installing the system-level relay service MUST NOT create a group.
 
 - **Acceptance**: On a host with no peers service installed and no group named `peers`, run `sudo peers service install` with the parameter that selects the relay service: the host's group list is the same as before the installation, and the relay's configuration file and users and keys file grant no group any permission (`REQ-relay-062`).
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`, `TestRelayServiceInstallWithoutCertificate`
 
 ### REQ-broker-config-125
 

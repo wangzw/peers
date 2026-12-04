@@ -474,7 +474,7 @@ A system-level relay's configuration file and users and keys file MUST be owned 
 
 - **Acceptance**: After `sudo peers service install` with the parameter that selects the relay service, both files are owned by root with mode 0600. On a host where the Broker's admin group exists, a member of that group who is not root can neither read nor write either file.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`, `TestRelayServiceInstallWithoutCertificate`
 
 ### REQ-relay-063
 
@@ -482,7 +482,7 @@ A user-level relay's configuration file and users and keys file MUST be owned by
 
 - **Acceptance**: After an ordinary account A runs `peers service install` with the parameter that selects the relay service, both files are owned by A.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallWithoutCertificate`
 
 ### REQ-relay-064
 
