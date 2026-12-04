@@ -41,6 +41,14 @@ const oneshotStartingText = "still being set up"
 // also read.
 const coverageDirEnv = "E2E_COVER_DIR"
 
+// dialProxyEnv names the dial proxy socket in the compose environment; the flag
+// defaults to it.
+const dialProxyEnv = "E2E_DIAL_PROXY"
+
+// dialProxyProbeBound bounds the check whether the dial proxy socket already has
+// a live listener.
+const dialProxyProbeBound = 200 * time.Millisecond
+
 func withCoverage(env node.BaseEnv) node.BaseEnv {
 	dir := os.Getenv(coverageDirEnv)
 	if dir == "" {
@@ -55,7 +63,7 @@ func withCoverage(env node.BaseEnv) node.BaseEnv {
 	return env
 }
 
-const usage = "usage: e2e-node serve --ctl <socket> --home <dir> --bin <peers> [--runtime-root <dir>] [--path <PATH>] [--release <tag>]\n" +
+const usage = "usage: e2e-node serve --ctl <socket> --home <dir> --bin <peers> [--runtime-root <dir>] [--path <PATH>] [--release <tag>] [--dial-proxy <socket>]\n" +
 	"       e2e-node probe-hello --addr <host:port>\n" +
 	"       e2e-node oneshot-session --name <name> --bin <peers> [--env NAME=value]... [--release <tag>]"
 
@@ -94,7 +102,7 @@ func runProbeHello(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeHelloBound)
 	defer cancel()
-	reason, err := node.ProbeHello(ctx, *addr)
+	reason, err := node.ProbeHelloFromEnv(ctx, *addr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e-node: probe-hello: %v\n", err)
 		return 1
@@ -196,6 +204,41 @@ func oneshotListAgents(ctx context.Context, session *node.Session) (node.ToolRes
 	}
 }
 
+// serveExtra returns the entries serve adds to every child's environment. An
+// empty value adds nothing, so no child is told to dial a proxy that does not
+// exist.
+func serveExtra(runtimeRoot, dialProxy string) map[string]string {
+	extra := make(map[string]string)
+	if runtimeRoot != "" {
+		extra["PEERS_TEST_RUNTIME_ROOT"] = runtimeRoot
+	}
+	if dialProxy != "" {
+		extra[node.DialProxyEnv] = dialProxy
+	}
+	return extra
+}
+
+// prepareDialProxySocket fails when a live listener answers on path, so serve
+// leaves it alone instead of replacing it; a stale socket file is removed as the
+// control socket's is.
+func prepareDialProxySocket(path string) error {
+	conn, err := net.DialTimeout("unix", path, dialProxyProbeBound)
+	if err == nil {
+		_ = conn.Close()
+		return fmt.Errorf("a listener already answers on %s", path)
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing the stale socket %s: %w", path, err)
+		}
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
@@ -205,6 +248,7 @@ func runServe(args []string) int {
 	runtimeRoot := flags.String("runtime-root", "", "value of PEERS_TEST_RUNTIME_ROOT")
 	path := flags.String("path", os.Getenv("PATH"), "value of PATH for child processes")
 	release := flags.String("release", os.Getenv(node.ReleaseEnv), "peers release the --bin binary runs")
+	dialProxy := flags.String("dial-proxy", os.Getenv(dialProxyEnv), "dial proxy socket path (default from $"+dialProxyEnv+")")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -224,6 +268,22 @@ func runServe(args []string) int {
 		_, _ = fmt.Fprintf(logFile, format+"\n", args...)
 	}
 
+	// The dial proxy starts before the control socket answers. A live listener
+	// already answering on the path is not removed; a stale file is.
+	var proxy *node.DialProxy
+	if *dialProxy != "" {
+		if err := prepareDialProxySocket(*dialProxy); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e-node: preparing the dial proxy socket: %v\n", err)
+			return 1
+		}
+		proxy, err = node.StartDialProxy(*dialProxy)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "e2e-node: starting the dial proxy: %v\n", err)
+			return 1
+		}
+		defer func() { _ = proxy.Close() }()
+	}
+
 	// A socket left behind by a previous run makes Listen fail.
 	if err := os.Remove(*socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "e2e-node: removing the stale socket: %v\n", err)
@@ -240,14 +300,14 @@ func runServe(args []string) int {
 		return 1
 	}
 
-	extra := make(map[string]string)
-	if *runtimeRoot != "" {
-		extra["PEERS_TEST_RUNTIME_ROOT"] = *runtimeRoot
-	}
+	extra := serveExtra(*runtimeRoot, *dialProxy)
 	env := withCoverage(node.BaseEnv{Home: *home, Path: *path, Extra: extra})
 	tb := node.NewTB("e2e-node", "")
 	agent := node.NewAgent(tb, env, *binary, logDir)
 	agent.SetRelease(*release)
+	if proxy != nil {
+		agent.SetDialProxy(proxy)
+	}
 
 	server := &http.Server{
 		Handler:           ctl.NewHandler(agent),
