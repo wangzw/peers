@@ -267,6 +267,36 @@ func TestProjectNameTruncatesLongNames(t *testing.T) {
 	}
 }
 
+// TestGatewayAddr checks that only a value Docker reports as an IP counts as a
+// gateway. Docker 29.1.3 renders the absent gateway of an internal network as
+// the literal "invalid IP", which a non-empty check takes for an address.
+func TestGatewayAddr(t *testing.T) {
+	cases := []struct {
+		name   string
+		value  string
+		wantOK bool
+	}{
+		{"empty", "", false},
+		{"docker invalid placeholder", "invalid IP", false},
+		{"not an address", "not-an-ip", false},
+		{"address with port", "172.19.0.1:22", false},
+		{"whitespace", "   ", false},
+		{"IPv4", "172.19.0.1", true},
+		{"IPv6", "fd00::1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := gatewayAddr(tc.value)
+			if ok != tc.wantOK {
+				t.Fatalf("gatewayAddr(%q) ok = %v, want %v", tc.value, ok, tc.wantOK)
+			}
+			if ok && got != tc.value {
+				t.Fatalf("gatewayAddr(%q) = %q, want the value back", tc.value, got)
+			}
+		})
+	}
+}
+
 // TestWithHostImage checks that WithHostImage names one service's image without
 // changing the topology it was derived from, and that the override names that
 // service only.

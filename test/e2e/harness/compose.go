@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -361,6 +362,28 @@ func (c *Cluster) Gateway(node, network string) string {
 	return c.address(node, network, "Gateway")
 }
 
+// GatewayOK is Gateway without the failure on an absent value: it reports
+// whether Docker named a gateway. An internal network, and isolated gateway
+// mode in particular, names none, and Docker 29.1.3 renders that absence as the
+// literal "invalid IP".
+func (c *Cluster) GatewayOK(node, network string) (string, bool) {
+	addr, err := c.inspectNetworkField(node, network, "Gateway")
+	if err != nil {
+		c.t.Fatalf("harness: inspecting node %s on network %s: %v", node, network, err)
+	}
+	return gatewayAddr(addr)
+}
+
+// gatewayAddr reports value and whether it names an IP address. A non-empty
+// value is not enough: Docker 29.1.3 renders the absent gateway of an internal
+// network as the literal "invalid IP".
+func gatewayAddr(value string) (string, bool) {
+	if _, err := netip.ParseAddr(value); err != nil {
+		return "", false
+	}
+	return value, true
+}
+
 // Networks returns the compose networks node is attached to, without the project
 // prefix, sorted by name.
 func (c *Cluster) Networks(node string) []string {
@@ -382,19 +405,28 @@ func (c *Cluster) Networks(node string) []string {
 }
 
 func (c *Cluster) address(node, network, field string) string {
+	addr, err := c.inspectNetworkField(node, network, field)
+	if err != nil {
+		c.t.Fatalf("harness: inspecting node %s on network %s: %v", node, network, err)
+		return ""
+	}
+	if addr == "" {
+		c.t.Fatalf("harness: node %s has no %s on network %s", node, field, network)
+	}
+	return addr
+}
+
+// inspectNetworkField returns the value Docker reports for field of node on
+// network, and "" when it reports none. The error carries the command output.
+func (c *Cluster) inspectNetworkField(node, network, field string) (string, error) {
 	format := fmt.Sprintf("{{with index .NetworkSettings.Networks %q}}{{.%s}}{{end}}", c.project+"_"+network, field)
 	cmd := exec.Command("docker", "inspect", "--format", format, c.containerID(node))
 	cmd.Env = os.Environ()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		c.t.Fatalf("harness: inspecting node %s on network %s: %v\n%s", node, network, err, strings.TrimSpace(string(out)))
-		return ""
+		return "", fmt.Errorf("%w\n%s", err, strings.TrimSpace(string(out)))
 	}
-	addr := strings.TrimSpace(string(out))
-	if addr == "" {
-		c.t.Fatalf("harness: node %s has no %s on network %s", node, field, network)
-	}
-	return addr
+	return strings.TrimSpace(string(out)), nil
 }
 
 // Root runs argv as root in node and returns its standard output. A non-zero
