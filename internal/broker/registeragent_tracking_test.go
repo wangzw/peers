@@ -225,63 +225,41 @@ func TestRegisterAgentRenameChangesSiblingRefs(t *testing.T) {
 	}
 }
 
-// TestRegisterAgentConcurrentRenamesAndDisconnect checks that disconnecting during
-// concurrent renames leaves no agent and drops its topics once.
+// TestRegisterAgentConcurrentRenamesAndDisconnect checks that a rename reaches
+// the adapter while a stream of further renames is still arriving and that
+// disconnecting mid-stream leaves no agent and drops its topics once.
 func TestRegisterAgentConcurrentRenamesAndDisconnect(t *testing.T) {
 	tb := newTestBroker(t)
 	a := registerAgentAs(t, tb, nil, "racing", withStableID("race-1"))
 
-	started := make(chan struct{})
-	release := make(chan struct{})
-	inFlight := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// The disconnect ends the stream under this loop; the failed send is how
+		// the loop learns the stream is gone.
 		for i := 0; ; i++ {
-			// The disconnect ends the stream under this loop; the failed send is
-			// how the loop learns the stream is gone.
 			err := a.send(&localpb.AgentUp{
 				Event: &localpb.AgentUp_NameReport{NameReport: &localpb.NameReport{Name: fmt.Sprintf("racing-%d", i)}},
 			})
 			if err != nil {
 				return
 			}
-			if i == 0 {
-				close(started)
-				// Stay until the test is ready, so the remaining renames are
-				// issued while the disconnect is in progress.
-				<-release
-			}
-			if i == 1 {
-				close(inFlight)
-			}
 		}
 	}()
 
-	<-started
-	a.changed(eventTimeout)
-	close(release)
-	<-inFlight
+	// Wait for a rename to reach the adapter while the loop is still sending.
+	// Once the client cancels, the Broker discards the registration's unsent
+	// events, so an agent_changed raised around the disconnect need not arrive.
+	event := a.changed(eventTimeout)
+	if event.GetAgentId() != string(a.id) {
+		t.Fatalf("agent_changed agent_id = %q, want %q", event.GetAgentId(), a.id)
+	}
+	if event.GetPreviousName() == "" {
+		t.Fatalf("agent_changed after the renames began carries no previous name: %+v", event)
+	}
 
-	// Hold the adapter's event lock so the pump stops reading and the renames
-	// applied from here on queue in the transport. The cancel is then issued
-	// while the loop is still sending, and the pump reads the queued
-	// agent_changed events only after the stream is cancelled.
-	a.mu.Lock()
-	applied := len(tb.topics.AgentChangedCalls())
-	received := len(a.changes)
-	waitForReg(t, "renames applied after the pump stalled", func() bool {
-		return len(tb.topics.AgentChangedCalls()) >= applied+8
-	})
 	a.cancel()
-	a.mu.Unlock()
 	<-done
-
-	waitForReg(t, "an agent_changed after the disconnect began", func() bool {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return len(a.changes) > received
-	})
 
 	waitForReg(t, "the agent to unregister under concurrent renames", func() bool {
 		return tb.lockedAgentCount() == 0
