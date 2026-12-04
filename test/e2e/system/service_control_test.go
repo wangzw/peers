@@ -231,8 +231,6 @@ func serviceControlReset(t *testing.T) []string {
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/" + uid + "/bus",
 	}
 
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
 	waitUserManager(t, peerUID)
 
 	reset := func() {

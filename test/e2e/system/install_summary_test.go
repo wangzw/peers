@@ -102,8 +102,6 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 	auditPath := "/home/peer/.peers/audit.log"
 	socket := "/tmp/peers-" + uid + "/broker.sock"
 
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
 	waitUserManager(t, peerUID)
 	t.Cleanup(func() {
 		_ = runWithEnv(t, "peer", userEnv, releaseBinary, "service", "remove")

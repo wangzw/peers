@@ -511,10 +511,6 @@ func levelTestStartUserManager(t *testing.T) {
 	t.Helper()
 	uid := syscontainer.AccountUID(t, levelTestUserAccount)
 	uidText := strconv.FormatUint(uint64(uid), 10)
-	levelTestRequire(t, levelTestRun(t, "root", nil, "loginctl", "enable-linger", levelTestUserAccount),
-		"loginctl enable-linger "+levelTestUserAccount)
-	levelTestRequire(t, levelTestRun(t, "root", nil, "systemctl", "start", "user@"+uidText+".service"),
-		"systemctl start user@"+uidText+".service")
 	runtime := "/run/user/" + uidText
 	harness.Eventually(t, 10*time.Second, "the user manager bus "+runtime+"/bus", func() (bool, string) {
 		if _, err := os.Stat(runtime + "/bus"); err != nil {

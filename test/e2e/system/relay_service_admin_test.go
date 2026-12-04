@@ -279,15 +279,13 @@ func TestRelayLevelFlagsRefused(t *testing.T) {
 	})
 }
 
-// relayAdminStartUserManager starts the user manager of the relay test account
-// and waits for its bus.
+// relayAdminStartUserManager waits for the relay test account's user manager,
+// which linger starts at boot, and for its bus.
 func relayAdminStartUserManager(t *testing.T) {
 	t.Helper()
 
 	uid := syscontainer.AccountUID(t, relayAdminAccount)
 	uidText := strconv.FormatUint(uint64(uid), 10)
-	mustRun(t, "root", nil, "loginctl", "enable-linger", relayAdminAccount)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uidText+".service")
 	harness.Eventually(t, 10*time.Second, "the user manager bus /run/user/"+uidText+"/bus", func() (bool, string) {
 		if _, err := os.Stat("/run/user/" + uidText + "/bus"); err != nil {
 			return false, err.Error()

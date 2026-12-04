@@ -247,8 +247,6 @@ func uninstallUserEnv(uid uint32) []string {
 
 func startUninstallUserManager(t *testing.T, peerUID uint32) {
 	t.Helper()
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+strconv.FormatUint(uint64(peerUID), 10)+".service")
 	waitUserManager(t, peerUID)
 }
 

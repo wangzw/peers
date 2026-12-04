@@ -638,14 +638,12 @@ func TestRelayServiceConfigurationApart(t *testing.T) {
 	})
 }
 
-// relayControlStartUserManager starts peer's systemd user manager and waits for
-// its runtime directory and bus.
+// relayControlStartUserManager waits for peer's systemd user manager, which
+// linger starts at boot, and for its runtime directory and bus.
 func relayControlStartUserManager(t *testing.T) {
 	t.Helper()
 
 	uid := syscontainer.AccountUID(t, relayControlUserAccount)
-	mustRun(t, "root", nil, "loginctl", "enable-linger", relayControlUserAccount)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+strconv.FormatUint(uint64(uid), 10)+".service")
 	waitUserManager(t, uid)
 }
 

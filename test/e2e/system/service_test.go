@@ -242,8 +242,6 @@ func TestServiceUnitsVerify(t *testing.T) {
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/" + uid + "/bus",
 	}
 
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
 	waitUserManager(t, peerUID)
 
 	install := runWithEnv(t, "peer", userEnv, "peers", "service", "install")
@@ -400,8 +398,6 @@ func TestUserServiceUninstall(t *testing.T) {
 	const configYAML = "broker:\n  listen: \":17445\"\n"
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", configYAML)
 
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
 	waitUserManager(t, peerUID)
 
 	install := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "install")

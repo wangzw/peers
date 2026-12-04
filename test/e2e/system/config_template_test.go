@@ -142,8 +142,6 @@ func TestREQBrokerConfig040_UserInstallWritesTemplate(t *testing.T) {
 		t.Fatalf("%s exists before the installation: %v", configPath, err)
 	}
 
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
 	waitUserManager(t, peerUID)
 
 	install := func(t *testing.T) {

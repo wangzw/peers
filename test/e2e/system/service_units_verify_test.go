@@ -27,10 +27,8 @@ func TestSystemServiceUnitsVerify(t *testing.T) {
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/" + uid + "/bus",
 	}
 
-	// enable and verify both ask the account's user manager, so start it and
-	// wait for its bus.
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
+	// enable and verify both ask the account's user manager, whose linger
+	// starts it at boot; wait for its bus.
 	waitUserManager(t, peerUID)
 
 	install := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "install")

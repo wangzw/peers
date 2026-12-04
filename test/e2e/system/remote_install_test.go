@@ -626,8 +626,6 @@ func remoteInstallPeerEnv(uid uint32, base string) []string {
 
 func remoteInstallStartUserManager(t *testing.T, uid uint32) {
 	t.Helper()
-	mustRun(t, "root", nil, "loginctl", "enable-linger", remoteInstallAccount)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+strconv.FormatUint(uint64(uid), 10)+".service")
 	waitUserManager(t, uid)
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -641,9 +640,6 @@ func relayUpdatePrepareUser(t *testing.T, account, brokerListen string, check, w
 		})
 	}
 
-	uidString := strconv.FormatUint(uint64(uid), 10)
-	mustRun(t, "root", nil, "loginctl", "enable-linger", account)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uidString+".service")
 	waitUserManager(t, uint32(uid))
 
 	mustRun(t, account, env, target, "service", "install")
@@ -701,9 +697,6 @@ func relayUpdateInstallUserBrokerOnSystemBinary(t *testing.T, account string) {
 	selfUpdateWriteAccountConfig(t, filepath.Join(home, ".peers", "config.yaml"), uint32(uid), uint32(gid),
 		fmt.Sprintf("broker:\n  listen: %q\nupdate:\n  check: false\n", relayUpdateUserBrokerListen))
 
-	uidString := strconv.FormatUint(uint64(uid), 10)
-	mustRun(t, "root", nil, "loginctl", "enable-linger", account)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uidString+".service")
 	waitUserManager(t, uint32(uid))
 
 	mustRun(t, account, relayUserEnv(t, account), selfUpdateBinary, "service", "install")

@@ -68,8 +68,6 @@ func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T
 	otherBroker := syscontainer.StartUserBroker(t, "other", "--listen", ":17444")
 	t.Logf("the paired Broker runs as other with pid %d", otherBroker.PID)
 
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
 	waitUserManager(t, peerUID)
 	mustRun(t, "root", nil, "systemctl", "restart", "user@"+uid+".service")
 	harness.Consistently(t, noUnitQuietWindow, "no peer Broker starts without an installed unit", func() (bool, string) {

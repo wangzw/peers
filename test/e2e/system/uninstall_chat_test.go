@@ -200,9 +200,6 @@ func createChatSession(t *testing.T, account, name string) string {
 func startChatUserManager(t *testing.T, account string) {
 	t.Helper()
 	uid := syscontainer.AccountUID(t, account)
-	id := strconv.FormatUint(uint64(uid), 10)
-	mustRun(t, "root", nil, "loginctl", "enable-linger", account)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+id+".service")
 	waitUserManager(t, uid)
 }
 

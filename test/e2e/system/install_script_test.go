@@ -1177,9 +1177,6 @@ func configureInstallSudo(t *testing.T) {
 func startInstallUserManager(t *testing.T) {
 	t.Helper()
 
-	uid := strconv.FormatUint(uint64(installUID), 10)
-	mustRun(t, "root", nil, "loginctl", "enable-linger", installAccount)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uid+".service")
 	waitUserManager(t, installUID)
 }
 

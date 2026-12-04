@@ -328,10 +328,7 @@ func updateSetupUserService(t *testing.T) updateUserService {
 	writeAccountFile(t, "peer", filepath.Join(u.HomeDir, ".peers", "config.yaml"), "update:\n  check: false\n")
 
 	peerUID := syscontainer.AccountUID(t, "peer")
-	uidString := strconv.FormatUint(uint64(peerUID), 10)
 	userEnv := updatePeerEnv(t, "peer")
-	mustRun(t, "root", nil, "loginctl", "enable-linger", "peer")
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uidString+".service")
 	waitUserManager(t, peerUID)
 
 	install := runWithEnv(t, "peer", userEnv, target, "service", "install")

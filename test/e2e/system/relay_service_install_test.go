@@ -507,15 +507,12 @@ func relayInstallVersion(t *testing.T, account string, env []string) string {
 	return fields[1]
 }
 
-// relayInstallStartUserManager enables lingering for account and starts its
-// systemd user manager, returning the environment that reaches it.
+// relayInstallStartUserManager waits for account's systemd user manager, which
+// linger starts at boot, and returns the environment that reaches it.
 func relayInstallStartUserManager(t *testing.T, account string) []string {
 	t.Helper()
 
 	uid := syscontainer.AccountUID(t, account)
-	uidText := strconv.FormatUint(uint64(uid), 10)
-	mustRun(t, "root", nil, "loginctl", "enable-linger", account)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uidText+".service")
 	waitUserManager(t, uid)
 	return relayUserEnv(t, account)
 }

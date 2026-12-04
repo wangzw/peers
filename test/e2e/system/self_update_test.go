@@ -193,8 +193,6 @@ func selfUpdateSetupUserServiceFrom(t *testing.T, account, artifact string) (str
 		"XDG_RUNTIME_DIR=/run/user/" + uidString,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/" + uidString + "/bus",
 	}
-	mustRun(t, "root", nil, "loginctl", "enable-linger", account)
-	mustRun(t, "root", nil, "systemctl", "start", "user@"+uidString+".service")
 	waitUserManager(t, uid)
 
 	install := runWithEnv(t, account, userEnv, target, "service", "install")
