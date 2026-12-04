@@ -97,8 +97,8 @@ When a certificate fingerprint is pinned for a relay, a Broker MUST accept only 
 A relay MUST join two Brokers only when both have authenticated with a valid relay API key.
 
 - **Acceptance**: A dialer with an invalid relay API key is refused with the reason "relay rejected the API key" (`REQ-relay-016`) and is joined to no Broker. A Broker with an invalid relay API key obtains no relay registration. In both cases the relay forwards nothing.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay008_InvalidKeyForwardsNothing`
 
 ### REQ-relay-009
 
@@ -106,7 +106,7 @@ A relay MUST refuse a relay registration under a rendezvous id that does not bel
 
 - **Acceptance**: Broker B, with a valid relay API key, tries to register under Broker A's rendezvous id and is refused. A dialer naming A's rendezvous id is not joined to B.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay009_RegistrationUnderAnotherIdentity`
 
 ### REQ-relay-010
 
@@ -210,7 +210,7 @@ A relay MUST limit the handshake time and the idle time of each connection, each
 
 - **Acceptance**: A connection that does not complete its handshake within the configured handshake time is closed. A relayed connection that carries no bytes for longer than the configured idle time is closed.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay025_HandshakeAndIdleTimeouts`
 
 ### REQ-relay-026
 
@@ -218,7 +218,7 @@ A relay MUST limit the total number of connections and the number of unauthentic
 
 - **Acceptance**: With the total reached, a new connection is refused. With one source above its unauthenticated limit, that source's next connection is refused while another source still connects.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/connlimits_test.go` `TestREQRelay026_TotalConnections`, `TestREQRelay026_UnauthenticatedPerSource`
 
 ### REQ-relay-027
 
