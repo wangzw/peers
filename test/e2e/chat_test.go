@@ -1866,7 +1866,6 @@ func chatSettledConnections(t *testing.T, pid int) int {
 	return last
 }
 
-// chatWaitWorkerSees waits until worker lists address.
 // chatWaitWorkerSeesBoth waits until the worker's listing of address also
 // carries unique.
 func chatWaitWorkerSeesBoth(t *testing.T, worker *harness.Session, address, unique string) {

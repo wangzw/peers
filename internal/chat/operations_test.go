@@ -297,13 +297,15 @@ func TestListAgents(t *testing.T) {
 	broker := &scriptedBroker{}
 	broker.agentsFn = func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 		return &localpb.ListAgentsResponse{
-			SelfAddress: "alice@hostA",
+			SelfAddress:       "alice@hostA",
+			SelfUniqueAddress: "alice [a1b2c3d4e5f6]@hostA",
 			Agents: []*localpb.AgentEntry{{
-				Address:      "w1@hostB",
-				SharedTopics: []string{"t1"},
-				Status:       localpb.AgentStatus_AGENT_STATUS_BUSY,
-				PreviousName: "old",
-				Account:      "u",
+				Address:       "w1@hostB",
+				UniqueAddress: "w1 [0f1e2d3c4b5a]@hostB",
+				SharedTopics:  []string{"t1"},
+				Status:        localpb.AgentStatus_AGENT_STATUS_BUSY,
+				PreviousName:  "old",
+				Account:       "u",
 			}},
 		}, nil
 	}
@@ -312,10 +314,10 @@ func TestListAgents(t *testing.T) {
 
 	ts.s.do(context.Background(), operation{Kind: opListAgents, FilterTopic: "t1", FilterBroker: "hostB", FilterName: "w1"})
 	result := ts.front.lastResult()
-	if !result.OK || result.Self != "alice@hostA" {
+	if !result.OK || result.Self != "alice@hostA" || result.SelfUnique != "alice [a1b2c3d4e5f6]@hostA" {
 		t.Fatalf("result = %+v", result)
 	}
-	want := agentInfo{Address: "w1@hostB", SharedTopics: []string{"t1"}, Status: "busy", Account: "u", PreviousName: "old"}
+	want := agentInfo{Address: "w1@hostB", UniqueAddress: "w1 [0f1e2d3c4b5a]@hostB", SharedTopics: []string{"t1"}, Status: "busy", Account: "u", PreviousName: "old"}
 	if len(result.Agents) != 1 || !reflect.DeepEqual(result.Agents[0], want) {
 		t.Fatalf("agents = %+v, want %+v", result.Agents, want)
 	}

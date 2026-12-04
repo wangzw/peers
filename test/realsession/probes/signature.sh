@@ -303,7 +303,7 @@ rs_req098() {
 	fi
 
 	content="$(rs_decoded_content "$OUT/req098-local-record.jsonl")" || content=""
-	from_name="$(printf '%s' "$content" | grep -oE 'from-name="[^"]*"' | head -1 | sed 's/from-name="//; s/"$//')"
+	from_name="$(printf '%s' "$content" | grep -oE 'from-name="[^"]*"' | head -1 | sed 's/from-name="//; s/"$//')" || from_name=""
 	hostb_fp=""
 	hostb_b64="$(jq -r '.fingerprint // ""' "$OUT/status-end.json" 2>/dev/null)" || hostb_b64=""
 	if [[ -n "$hostb_b64" ]]; then
