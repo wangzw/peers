@@ -210,6 +210,20 @@ func (r *Registration) Join(ctx context.Context, name string, public bool, descr
 	return r.memory.join(ctx, local, agentID, name, public, description)
 }
 
+// JoinIf joins one topic like Join, but first consults cond inside the
+// topic-operation critical section that also orders Join, Leave and the
+// restoring round. When cond returns false the join is skipped: no Broker call
+// is made, the memory is unchanged, and it returns false with a nil error. cond
+// must not call back into the adapter and must not block.
+func (r *Registration) JoinIf(ctx context.Context, name string, public bool, description string, cond func() bool) (bool, error) {
+	agentID, local, ok := r.registered()
+	if !ok {
+		return false, notRegisteredError()
+	}
+	_, joined, err := r.memory.joinIf(ctx, local, agentID, name, public, description, cond)
+	return joined, err
+}
+
 // Leave leaves one topic at the Broker and forgets it once the Broker accepts
 // the leave.
 func (r *Registration) Leave(ctx context.Context, name string) ([]string, error) {

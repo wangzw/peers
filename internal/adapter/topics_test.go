@@ -183,6 +183,130 @@ func TestTopicJoinAndLeave(t *testing.T) {
 	}
 }
 
+// TestTopicJoinIfCondition checks that the conditional join consults its
+// condition before reaching the Broker: false skips the call and leaves the
+// memory untouched, true joins as join does.
+func TestTopicJoinIfCondition(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+	})
+	client := topicsTestClient(t, sock)
+
+	var snapshots [][]Topic
+	m := newTopicMemory([]Topic{{Name: "a"}}, func(topics []Topic) {
+		snapshots = append(snapshots, topics)
+	}, nil)
+
+	_, joined, err := m.joinIf(context.Background(), client, "agent-1", "t1", false, "", func() bool { return false })
+	if err != nil {
+		t.Fatalf("joinIf with a false condition: %v", err)
+	}
+	if joined {
+		t.Fatal("joinIf reported a join while its condition was false")
+	}
+	if got := len(topicsJoinRequests(srv)); got != 0 {
+		t.Fatalf("JoinTopic calls with a false condition = %d, want 0", got)
+	}
+	if got := m.list(); !reflect.DeepEqual(got, []Topic{{Name: "a"}}) {
+		t.Fatalf("memory after a skipped join = %+v, want the initial topic only", got)
+	}
+	if len(snapshots) != 0 {
+		t.Fatalf("membership was notified after a skipped join: %+v", snapshots)
+	}
+
+	_, joined, err = m.joinIf(context.Background(), client, "agent-1", "t1", false, "", func() bool { return true })
+	if err != nil {
+		t.Fatalf("joinIf with a true condition: %v", err)
+	}
+	if !joined {
+		t.Fatal("joinIf did not report a join while its condition was true")
+	}
+	if got := len(topicsJoinRequests(srv)); got != 1 {
+		t.Fatalf("JoinTopic calls with a true condition = %d, want 1", got)
+	}
+	want := []Topic{{Name: "a"}, {Name: "t1"}}
+	if got := m.list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("memory after a joined topic = %+v, want %+v", got, want)
+	}
+	if len(snapshots) != 1 || !reflect.DeepEqual(snapshots[0], want) {
+		t.Fatalf("membership after a joined topic = %+v, want one snapshot %+v", snapshots, want)
+	}
+}
+
+// TestTopicJoinIfConditionUnderOpsLock checks that the condition runs while the
+// topic-operation lock is held, so a leave started with the condition running
+// waits for it rather than reaching the Broker first.
+func TestTopicJoinIfConditionUnderOpsLock(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	leaveReached := make(chan struct{})
+	fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			close(leaveReached)
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	client := topicsTestClient(t, sock)
+	m := newTopicMemory(nil, nil, nil)
+
+	conditionEntered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCondition := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseCondition)
+	joinDone := make(chan error, 1)
+	go func() {
+		_, _, err := m.joinIf(context.Background(), client, "agent-1", "t1", false, "", func() bool {
+			close(conditionEntered)
+			<-release
+			return true
+		})
+		joinDone <- err
+	}()
+	select {
+	case <-conditionEntered:
+	case <-time.After(testTimeout):
+		t.Fatal("the condition never ran")
+	}
+
+	leaveDone := make(chan error, 1)
+	go func() {
+		_, err := m.leave(context.Background(), client, "agent-1", "t1")
+		leaveDone <- err
+	}()
+	select {
+	case <-leaveReached:
+		t.Fatal("a leave reached the Broker while the join's condition held the topic-operation lock")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	releaseCondition()
+	select {
+	case err := <-joinDone:
+		if err != nil {
+			t.Fatalf("joinIf: %v", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the conditional join never returned")
+	}
+	select {
+	case err := <-leaveDone:
+		if err != nil {
+			t.Fatalf("leave: %v", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the leave never returned")
+	}
+	if got := m.list(); len(got) != 0 {
+		t.Fatalf("memory after the join and leave = %+v, want empty", got)
+	}
+}
+
 // TestTopicJoinLeaveFailureNotRemembered checks that a refused join or leave
 // leaves the memory and the membership callback untouched.
 func TestTopicJoinLeaveFailureNotRemembered(t *testing.T) {

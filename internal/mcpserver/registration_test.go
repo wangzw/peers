@@ -1219,6 +1219,349 @@ func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
 	}
 }
 
+// TestRegistrationPendingJoinAfterLeaveInWindow checks that a pending join
+// sends nothing after a completion joined and forgot the topic and the user
+// left it.
+func TestRegistrationPendingJoinAfterLeaveInWindow(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	joined := make(chan struct{}, 8)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			joined <- struct{}{}
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	cleaned := filepath.Clean(sock)
+	reg := ctrl.client.Open(adapter.Statement{
+		Name:            "API Worker",
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+	t.Cleanup(reg.Close)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, ok := reg.AgentID(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the registration never completed")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	ctrl.mu.Lock()
+	ctrl.reg = reg
+	ctrl.pending = []string{"team"}
+	stopCtx := ctrl.stopCtx
+	ctrl.mu.Unlock()
+
+	// Hold the attach goroutine after its pending check. Only the first join
+	// parks, so the completion's own join runs.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseJoin := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseJoin)
+	var park atomic.Bool
+	park.Store(true)
+	ctrl.beforePendingJoin = func() {
+		if park.CompareAndSwap(true, false) {
+			close(entered)
+			<-release
+		}
+	}
+	done := make(chan struct{})
+	ctrl.pendingWG.Add(1)
+	go func() {
+		defer ctrl.pendingWG.Done()
+		defer close(done)
+		ctrl.joinPending(stopCtx, reg, []string{"team"})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the attach goroutine never reached its join after the pending check")
+	}
+
+	// The completion joins the topic and forgets it while the attach goroutine
+	// is held.
+	ctrl.onComplete(context.Background(), reg, false, true)
+	select {
+	case <-joined:
+	case <-time.After(eventTimeout):
+		t.Fatal("the completion did not join the pending default topic")
+	}
+
+	// The user leaves the topic the completion joined.
+	if _, err := ctrl.Leave(context.Background(), "team"); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+
+	before := len(topicsJoinRequests(srv))
+	releaseJoin()
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("the attach goroutine never finished")
+	}
+
+	if after := len(topicsJoinRequests(srv)); after != before {
+		t.Errorf("the attach goroutine sent %d JoinTopic calls after the user left the topic", after-before)
+	}
+	ctrl.mu.Lock()
+	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	ctrl.mu.Unlock()
+	for _, topic := range membership {
+		if topic.Name == "team" {
+			t.Errorf("the left topic %q is back in the controller's memory", topic.Name)
+		}
+	}
+}
+
+// TestRegistrationPendingJoinAfterLeftBeforeForget checks that a pending join
+// does not re-add a topic the user left after another join succeeded but
+// before that join removed the topic from the pending list.
+func TestRegistrationPendingJoinAfterLeftBeforeForget(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	cleaned := filepath.Clean(sock)
+	reg := ctrl.client.Open(adapter.Statement{
+		Name:            "API Worker",
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+	t.Cleanup(reg.Close)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, ok := reg.AgentID(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the registration never completed")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	ctrl.mu.Lock()
+	ctrl.reg = reg
+	ctrl.pending = []string{"team"}
+	stopCtx := ctrl.stopCtx
+	ctrl.mu.Unlock()
+
+	// Path A parks after its pending check, before the adapter's join.
+	aEntered := make(chan struct{})
+	aRelease := make(chan struct{})
+	var aReleaseOnce sync.Once
+	releaseA := func() { aReleaseOnce.Do(func() { close(aRelease) }) }
+	t.Cleanup(releaseA)
+	var parkA atomic.Bool
+	parkA.Store(true)
+	ctrl.beforePendingJoin = func() {
+		if parkA.CompareAndSwap(true, false) {
+			close(aEntered)
+			<-aRelease
+		}
+	}
+	// Path B parks after its successful join, before the pending removal.
+	bEntered := make(chan struct{})
+	bRelease := make(chan struct{})
+	var bReleaseOnce sync.Once
+	releaseB := func() { bReleaseOnce.Do(func() { close(bRelease) }) }
+	t.Cleanup(releaseB)
+	var parkB atomic.Bool
+	parkB.Store(true)
+	ctrl.beforePendingForget = func() {
+		if parkB.CompareAndSwap(true, false) {
+			close(bEntered)
+			<-bRelease
+		}
+	}
+
+	aDone := make(chan struct{})
+	go func() {
+		defer close(aDone)
+		ctrl.joinPending(stopCtx, reg, []string{"team"})
+	}()
+	select {
+	case <-aEntered:
+	case <-time.After(eventTimeout):
+		t.Fatal("path A never reached its join after the pending check")
+	}
+
+	bDone := make(chan struct{})
+	go func() {
+		defer close(bDone)
+		ctrl.onComplete(context.Background(), reg, false, true)
+	}()
+	select {
+	case <-bEntered:
+	case <-time.After(eventTimeout):
+		t.Fatal("path B never finished its join before removing the pending topic")
+	}
+
+	// Path B has joined at the Broker and released the adapter lock, but its
+	// topic is still pending. The user leaves it in that gap.
+	if _, err := ctrl.Leave(context.Background(), "team"); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+
+	before := len(topicsJoinRequests(srv))
+	releaseA()
+	select {
+	case <-aDone:
+	case <-time.After(eventTimeout):
+		t.Fatal("path A never finished")
+	}
+	releaseB()
+	select {
+	case <-bDone:
+	case <-time.After(eventTimeout):
+		t.Fatal("path B never finished")
+	}
+
+	if after := len(topicsJoinRequests(srv)); after != before {
+		t.Errorf("path A sent %d JoinTopic calls after the user left the topic", after-before)
+	}
+	ctrl.mu.Lock()
+	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	ctrl.mu.Unlock()
+	for _, topic := range membership {
+		if topic.Name == "team" {
+			t.Errorf("the left topic %q is back in the controller's memory", topic.Name)
+		}
+	}
+}
+
+// TestRegistrationFailedLeaveDropsPending checks that a leave the Broker
+// refuses still removes its topic from the pending defaults, so a pending join
+// sends nothing afterwards.
+func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	var joins atomic.Int32
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			joins.Add(1)
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_INTERNAL,
+				Message: "leave refused",
+			})
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	cleaned := filepath.Clean(sock)
+	reg := ctrl.client.Open(adapter.Statement{
+		Name:            "API Worker",
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+	t.Cleanup(reg.Close)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, ok := reg.AgentID(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the registration never completed")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	ctrl.mu.Lock()
+	ctrl.reg = reg
+	ctrl.pending = []string{"team"}
+	stopCtx := ctrl.stopCtx
+	ctrl.mu.Unlock()
+
+	if _, err := ctrl.Leave(context.Background(), "team"); err == nil {
+		t.Fatal("Leave succeeded against a refusing Broker")
+	}
+
+	ctrl.joinPending(stopCtx, reg, []string{"team"})
+	if got := joins.Load(); got != 0 {
+		t.Errorf("a pending join sent %d JoinTopic calls after a refused leave", got)
+	}
+	ctrl.mu.Lock()
+	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	ctrl.mu.Unlock()
+	for _, topic := range membership {
+		if topic.Name == "team" {
+			t.Errorf("the left topic %q is back in the controller's memory", topic.Name)
+		}
+	}
+}
+
 // TestOnDemandConnectionSurvivesInFlightRequest checks that releasing the
 // on-demand connection does not cancel a Broker request already in flight; it
 // closes once that request finishes.

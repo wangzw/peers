@@ -698,6 +698,39 @@ func TestJoinLeaveOutsideRegistered(t *testing.T) {
 	}
 }
 
+// TestJoinIfOutsideRegistered checks that a conditional join fails with
+// not_registered without evaluating its condition or reaching the Broker.
+func TestJoinIfOutsideRegistered(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{}, nil
+		},
+	})
+	c := newFakeClient(t, path, fastWait)
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	t.Cleanup(r.Close)
+	_ = nextAgent(t, s)
+
+	conditionRan := false
+	joined, err := r.JoinIf(context.Background(), "t1", false, "", func() bool {
+		conditionRan = true
+		return true
+	})
+	if joined {
+		t.Fatal("JoinIf reported a join while not registered")
+	}
+	wantDetailCode(t, err, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	if conditionRan {
+		t.Fatal("JoinIf evaluated its condition without a registered handle")
+	}
+	for _, call := range s.Calls() {
+		if call.Method == "JoinTopic" {
+			t.Fatal("a JoinTopic call reached the Broker while not registered")
+		}
+	}
+}
+
 // TestJoinLeaveUpdateMemory checks that Join and Leave reach the Broker with
 // the agent ID and change the memory and OnMembership only on success.
 func TestJoinLeaveUpdateMemory(t *testing.T) {

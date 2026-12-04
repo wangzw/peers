@@ -68,6 +68,16 @@ type registrationController struct {
 	// join ended without success and before joinPending returns; tests use it to
 	// interleave a completion with the attach goroutine. It is nil in production.
 	beforePendingEnded func()
+	// beforePendingJoin, when set, runs in joinDefault after the topic is found
+	// still pending and before the adapter's conditional join; tests use it to
+	// hold a join between that check and the adapter's topic-operation lock. It
+	// is nil in production.
+	beforePendingJoin func()
+	// beforePendingForget, when set, runs in joinPending after a default topic's
+	// join returned joined or dropped and before the topic leaves the pending
+	// list; tests use it to hold a join between the adapter's lock and that
+	// removal. It is nil in production.
+	beforePendingForget func()
 }
 
 // start begins watching the session record; the initial lookup runs before it
@@ -426,6 +436,9 @@ func (c *registrationController) joinPending(ctx context.Context, reg *adapter.R
 		}
 		switch c.joinDefault(ctx, reg, name) {
 		case defaultJoined, defaultDropped:
+			if c.beforePendingForget != nil {
+				c.beforePendingForget()
+			}
 			c.forgetPending(name)
 		case defaultEnded:
 			if c.beforePendingEnded != nil {
@@ -446,15 +459,18 @@ const (
 
 func (c *registrationController) joinDefault(ctx context.Context, reg *adapter.Registration, name string) defaultJoinOutcome {
 	backoff := defaultTopicBackoffInitial
+	stillPending := func() bool { return c.pendingStillHolds(name) }
 	for {
-		// A concurrent completion may have joined this topic and forgotten it,
-		// or dropped it, while this call waited. It is no longer a pending
-		// default then, and joining it again could re-add a topic the user has
-		// since left.
-		if !c.pendingStillHolds(name) {
+		// A concurrent path may have joined or dropped this topic while this
+		// join waited; the adapter repeats the pending check under its
+		// topic-operation lock, so a leave cannot slip in before the Broker call.
+		if !stillPending() {
 			return defaultJoined
 		}
-		_, err := reg.Join(ctx, name, false, "")
+		if c.beforePendingJoin != nil {
+			c.beforePendingJoin()
+		}
+		_, err := reg.JoinIf(ctx, name, false, "", stillPending)
 		if err == nil {
 			return defaultJoined
 		}
@@ -482,8 +498,9 @@ func (c *registrationController) joinDefault(ctx context.Context, reg *adapter.R
 }
 
 // pendingStillHolds reports whether name is still a default topic the
-// controller owns, so a join that waited may proceed. The lock is released
-// before the caller makes its Broker call.
+// controller owns, so a join that waited may proceed. joinDefault passes it as
+// the adapter's join condition, so it also runs under the adapter's
+// topic-operation lock, which orders it with a leave and another path's join.
 func (c *registrationController) pendingStillHolds(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -500,6 +517,11 @@ func (c *registrationController) pendingStillHolds(name string) bool {
 func (c *registrationController) forgetPending(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.forgetPendingLocked(name)
+}
+
+// forgetPendingLocked is forgetPending for a caller that holds c.mu.
+func (c *registrationController) forgetPendingLocked(name string) {
 	for i, p := range c.pending {
 		if p == name {
 			c.pending = append(c.pending[:i], c.pending[i+1:]...)
@@ -600,6 +622,10 @@ func (c *registrationController) Join(ctx context.Context, name string, public b
 func (c *registrationController) Leave(ctx context.Context, name string) ([]string, error) {
 	c.mu.Lock()
 	reg := c.reg
+	// A default topic the user leaves must not be joined by a pending or
+	// in-flight default join, so drop it from the pending list before the leave
+	// reaches the adapter.
+	c.forgetPendingLocked(name)
 	c.mu.Unlock()
 	if reg == nil {
 		return nil, registrationNotRegisteredError()
