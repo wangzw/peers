@@ -836,7 +836,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Relay failure reasons in `Connect` | Implemented | `internal/broker/peererrors.go` (`connectError`), `internal/broker/peeraudit.go` (`connectEvent`), `internal/broker/errors.go` (`toStatus`, `grpcCode`), `internal/broker/localpb/local.proto` (`RelayFailureReason`) |
 | The address-list status detail in `ListBrokers` | Implemented | `internal/broker/peerinfo.go` (`peerStatusDetail`) |
 | `ListBrokers` link path, relay, relays and the relay status details | Not implemented | — |
-| `Status` describing this Broker only: header fields and relays, no peers | Partially implemented | `internal/broker/status.go` (`Status`), `internal/broker/degradedsvc.go` (`Status`) |
+| `Status` describing this Broker only: header fields and relays, no peers | Implemented | `internal/broker/status.go` (`Status`), `internal/broker/degradedsvc.go` (`Status`), `internal/broker/relays.go` (`configuredRelays`, `relaysInfo`, `relayStateToProto`) |
 | Configuration read/write and audit local calls | Implemented | `internal/broker/configrpc.go`, `internal/broker/auditrpc.go` |
 | Terminal commands that call the local interface, with the level in their output | Partially implemented | `internal/mcpserver/termcmd/client.go` (`RunStatus`, `RunPeerList`, `RunSetOnline`, `RunConfigSet`, `RunPairingKeyCreate`, `RunPeerConnect`, `RunPeerDisconnect`, `dial`), `internal/mcpserver/termcmd/format.go` (`WriteStatus`, `WriteBrokerList`), `cmd/peers/termcmd_cmd.go` (`serviceStatusCommand`) |
 | Version check and `UpdateStatus` | Implemented | `internal/broker/updatecheck.go` (`startUpdateChecks`, `UpdateStatus`), `internal/update/checker.go` (`Checker`) |

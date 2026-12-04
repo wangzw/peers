@@ -113,6 +113,7 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 	if err != nil {
 		return nil, fmt.Errorf("relay client: %w", err)
 	}
+	deps.Relays = client
 
 	component := newRelayComponent(client)
 	asm.relayDialer.set(client)

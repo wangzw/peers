@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
@@ -14,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
@@ -400,6 +404,65 @@ func TestRelayAssemblerConstructorError(t *testing.T) {
 	}
 	if n := cfg.relaySubscriberCount(); n != 0 {
 		t.Fatalf("SubscribeRelays calls = %d, want none after a constructor failure", n)
+	}
+}
+
+// TestRelayAssemblerProvidesStates checks that Assemble hands the constructed
+// client to Deps, that Status and ListBrokers report its registering relay
+// without Start, and that neither reply carries the API key.
+func TestRelayAssemblerProvidesStates(t *testing.T) {
+	const apiKey = "relay-api-key-8f3a1c"
+	cfg, deps, _, asm := relayAssemblerFixture(t)
+	cfg.setRelays([]config.RelayEntry{{
+		Name:     "unreachable",
+		Address:  "127.0.0.1:1",
+		APIKey:   apiKey,
+		Register: true,
+	}})
+
+	a := newRelayAssembler()
+	a.identity = relaytest.NewIdentity(t)
+	if _, err := a.Assemble(context.Background(), cfg, deps, asm); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	client, ok := deps.Relays.(*relayclient.Client)
+	if !ok {
+		t.Fatalf("Deps.Relays is %T, want the constructed *relayclient.Client", deps.Relays)
+	}
+	t.Cleanup(client.Close)
+	if target := asm.relayDialer.target.Load(); target == nil || *target != link.RelayDialer(client) {
+		t.Fatal("asm.relayDialer is not bound to the same client as Deps.Relays")
+	}
+
+	tb := newTestBroker(t, func(d *Deps) { d.Relays = deps.Relays })
+	status, err := tb.b.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	assertRelays(t, status.GetRelays(), []relayclient.Status{{
+		Name:    "unreachable",
+		Address: "127.0.0.1:1",
+		State:   relayclient.Registering,
+	}})
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	assertRelays(t, list.GetRelays(), []relayclient.Status{{
+		Name:    "unreachable",
+		Address: "127.0.0.1:1",
+		State:   relayclient.Registering,
+	}})
+
+	for _, reply := range []proto.Message{status, list} {
+		raw, err := proto.Marshal(reply)
+		if err != nil {
+			t.Fatalf("marshal reply: %v", err)
+		}
+		if bytes.Contains(raw, []byte(apiKey)) {
+			t.Fatalf("a reply carries a relay API key: %q", raw)
+		}
 	}
 }
 

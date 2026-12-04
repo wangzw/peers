@@ -67,6 +67,7 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 		Alias:               b.effectiveAlias(),
 		Fingerprint:         b.ownFingerprint(),
 		AdvertisedAddresses: b.advertisedAddresses(),
+		Relays:              b.configuredRelays(),
 		AvailableVersion:    available,
 		CurrentVersion:      current,
 		Degraded:            b.degradedState(),

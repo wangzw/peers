@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
@@ -211,6 +212,57 @@ func TestBrokerOfflineLogsFailedRead(t *testing.T) {
 	logged := buf.String()
 	if !strings.Contains(logged, evConfigRead) || !strings.Contains(logged, "broker.offline") {
 		t.Fatalf("log %q does not record the failed read of broker.offline", logged)
+	}
+}
+
+// TestStatusDiagnosticsOnlySkipsRelays checks that the diagnostics-only branch
+// returns no relays and never asks the relay client for its states.
+func TestStatusDiagnosticsOnlySkipsRelays(t *testing.T) {
+	fake := &fakeRelayStates{states: []relayclient.Status{{
+		Name:    "primary",
+		Address: "relay.example.net:17444",
+		State:   relayclient.Registered,
+	}}}
+	tb := newTestBroker(t, func(d *Deps) { d.Relays = fake })
+	tb.b.setDegraded(&localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: "the data directory is unavailable",
+	})
+
+	resp, err := tb.b.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if got := resp.GetRelays(); len(got) != 0 {
+		t.Fatalf("Status diagnostics-only relays = %v, want none", got)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("States calls = %d, want none in diagnostics only", fake.calls)
+	}
+}
+
+// TestStatusAdvertisedAddressesWithRelay checks that Status carries a direct
+// and a relay item of the advertised address list in order and unchanged.
+func TestStatusAdvertisedAddressesWithRelay(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.cfg.setAdvertised([]config.AdvertisedAddr{
+		{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"},
+		{Kind: config.AdvertisedKindRelay, Addr: "relay://relay.example.net:17444/zz"},
+	})
+
+	resp, err := tb.b.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	addrs := resp.GetAdvertisedAddresses()
+	if len(addrs) != 2 {
+		t.Fatalf("advertised addresses = %v, want two", addrs)
+	}
+	if addrs[0].GetKind() != config.AdvertisedKindDirect || addrs[0].GetAddr() != "192.0.2.10:17443" {
+		t.Errorf("address 0 = %v, want the direct item", addrs[0])
+	}
+	if addrs[1].GetKind() != config.AdvertisedKindRelay || addrs[1].GetAddr() != "relay://relay.example.net:17444/zz" {
+		t.Errorf("address 1 = %v, want the relay item unchanged", addrs[1])
 	}
 }
 

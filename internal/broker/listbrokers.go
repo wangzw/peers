@@ -42,6 +42,7 @@ func (b *Broker) ListBrokers(_ context.Context, _ *localpb.ListBrokersRequest) (
 	sortBrokerInfos(out)
 	return &localpb.ListBrokersResponse{
 		Brokers: out,
+		Relays:  b.configuredRelays(),
 		Local: &localpb.LocalBrokerState{
 			Degraded: b.degradedState(),
 			Offline:  b.offline(),

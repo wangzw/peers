@@ -5,8 +5,11 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 func statusAccessAgents(t *testing.T, tb *testBroker) (mine, other AgentID) {
@@ -96,6 +99,34 @@ func TestStatusWithoutCallerIdentity(t *testing.T) {
 		t.Fatalf("Status returned %d agents without caller identity, want 0: %v", len(resp.Agents), resp.Agents)
 	}
 	assertStatusHeader(t, resp, wantFP)
+}
+
+// TestStatusRelaysWithoutReadAccess checks that a caller without read
+// permission gets the same relays as one with it.
+func TestStatusRelaysWithoutReadAccess(t *testing.T) {
+	states := []relayclient.Status{
+		{Name: "primary", Address: "relay.example.net:17444", State: relayclient.Registered},
+		{Name: "backup", Address: "relay2.example.net:17444", State: relayclient.Registering, Detail: "waiting for the relay"},
+	}
+	fake := &fakeRelayStates{states: states}
+	tb := newTestBroker(t, func(d *Deps) { d.Relays = fake })
+	statusAccessAgents(t, tb)
+
+	without, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), false), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status without read access: %v", err)
+	}
+	with, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status with read access: %v", err)
+	}
+	if !proto.Equal(
+		&localpb.StatusResponse{Relays: without.GetRelays()},
+		&localpb.StatusResponse{Relays: with.GetRelays()},
+	) {
+		t.Fatalf("relays without read access = %v, with read access = %v", without.GetRelays(), with.GetRelays())
+	}
+	assertRelays(t, without.GetRelays(), states)
 }
 
 // TestStatusWithReadAccess checks that Status returns every account's agents

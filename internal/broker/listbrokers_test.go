@@ -9,6 +9,7 @@ import (
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 )
 
 func listBrokersPeers(brokers []*localpb.BrokerInfo) []*localpb.BrokerInfo {
@@ -19,6 +20,31 @@ func listBrokersPeers(brokers []*localpb.BrokerInfo) []*localpb.BrokerInfo {
 		}
 	}
 	return out
+}
+
+// TestListBrokersCarriesRelays checks that ListBrokers reports the configured
+// relays alongside its Broker entries.
+func TestListBrokersCarriesRelays(t *testing.T) {
+	states := []relayclient.Status{{
+		Name:    "primary",
+		Address: "relay.example.net:17444",
+		State:   relayclient.Registered,
+	}}
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer},
+	}}
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) {
+		d.Relays = &fakeRelayStates{states: states}
+	})
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(resp.GetBrokers()) != 1 || resp.GetBrokers()[0].GetAlias() != "hostB" {
+		t.Fatalf("brokers = %v, want the peer hostB", resp.GetBrokers())
+	}
+	assertRelays(t, resp.GetRelays(), states)
 }
 
 // TestListBrokersReportsLocalOffline checks that ListBrokers always sets local
