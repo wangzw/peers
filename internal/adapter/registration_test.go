@@ -491,8 +491,10 @@ func (c *joinRecordingClient) joined() []string {
 // restoring round. The round works from the topic memory as it was when the
 // completion arrived, before OnComplete can add to it.
 func TestRestoreKeepsTheMemoryOfTheCompletion(t *testing.T) {
-	// One P makes the order deterministic: OnComplete runs to completion in
-	// one slice before the restoring round is scheduled.
+	// One P runs OnComplete before the restoring round in every round without
+	// the race detector and in about half of the rounds with it. The test passes
+	// in either order: the completion handler takes the round's topics before
+	// OnComplete starts.
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 
 	client := &joinRecordingClient{}
