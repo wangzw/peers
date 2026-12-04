@@ -102,4 +102,4 @@ Relay service, <level> level
 
 ## 下一步
 
-把每把已签发的密钥连同中继的 `host:port` 交给对应的 Broker 用户；他们那一边的操作见[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})。
+给每个 Broker 用户一把中继 API 密钥和中继的 `host:port`；他们那一边的操作见[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})。
