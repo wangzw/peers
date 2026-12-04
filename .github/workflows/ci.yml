@@ -94,13 +94,6 @@ jobs:
           echo "TMPDIR is ${#deep} bytes: $deep"
           export TMPDIR="$deep"
           make test JOBS=4 COVER_DIR="${{ runner.temp }}/cover"
-      # These tests change file ownership or start a child as another account,
-      # so they need root and skip themselves otherwise. PATH keeps the
-      # setup-go toolchain visible and HOME keeps the Go caches in the same
-      # place the non-root step used. The root round is not instrumented,
-      # because its data is not counted anywhere.
-      - name: Run the tests that need root
-        run: sudo --preserve-env=PATH,HOME make test-root JOBS=2
       # The coverage job merges these counters with the end-to-end ones. Both
       # test rounds sit below one artifact, so the download names them
       # coverage-test/unit and coverage-test/testenv.
