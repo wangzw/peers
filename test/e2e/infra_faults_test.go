@@ -254,9 +254,8 @@ func TestInfraFlatV6(t *testing.T) {
 		t.Fatalf("hostA cannot reach hostB at %s over IPv6", hostB)
 	}
 
-	// Docker installs an IPv6 default route on this network, and the topology
-	// no longer removes it; the Broker reads the view instead, so the view is
-	// what must carry the default route.
+	// The topology no longer removes Docker's IPv6 default route: the Broker
+	// reads the view instead, so the view is what must carry the default route.
 	addr6 := c.Addr6("hostB", "net")
 	res := c.Node("hostB").Exec(t, []string{"ip", "-o", "-6", "addr", "show", "to", addr6}, nil)
 	if res.ExitCode != 0 {
