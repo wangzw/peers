@@ -282,15 +282,15 @@ rs_decoded_content() {
 # field is what the real session alone can show.
 rs_req098() {
 	local content hosta_fp peer_fp from_name sid transcript hostb_fp hostb_b64
-	content="$(rs_decoded_content "$OUT/req022-record.jsonl")"
+	content="$(rs_decoded_content "$OUT/req022-record.jsonl")" || content=""
 	# StatusResponse.fingerprint is this Broker's own identity fingerprint; the
 	# text status does not print it.
-	peer_fp="$(jq -r '.fingerprint // ""' "$OUT/status-hosta.json" 2>/dev/null)"
+	peer_fp="$(jq -r '.fingerprint // ""' "$OUT/status-hosta.json" 2>/dev/null)" || peer_fp=""
 	hosta_fp=""
 	if [[ -n "$peer_fp" ]]; then
-		hosta_fp="$(printf '%s' "$peer_fp" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+		hosta_fp="$(printf '%s' "$peer_fp" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \n')" || hosta_fp=""
 	fi
-	from_name="$(printf '%s' "$content" | grep -oE 'from-name="[^"]*"' | head -1 | sed 's/from-name="//; s/"$//')"
+	from_name="$(printf '%s' "$content" | grep -oE 'from-name="[^"]*"' | head -1 | sed 's/from-name="//; s/"$//')" || from_name=""
 	if [[ -n "$hosta_fp" && "$from_name" == "api-worker@hostA#${hosta_fp:0:12}" ]]; then
 		rs_obs "REQ-098: the peer message's from-name is the sender field ($from_name)"
 	else
@@ -302,12 +302,12 @@ rs_req098() {
 		rs_obs "REQ-098: the peer message carries no from attribute"
 	fi
 
-	content="$(rs_decoded_content "$OUT/req098-local-record.jsonl")"
+	content="$(rs_decoded_content "$OUT/req098-local-record.jsonl")" || content=""
 	from_name="$(printf '%s' "$content" | grep -oE 'from-name="[^"]*"' | head -1 | sed 's/from-name="//; s/"$//')"
 	hostb_fp=""
-	hostb_b64="$(jq -r '.fingerprint // ""' "$OUT/status-end.json" 2>/dev/null)"
+	hostb_b64="$(jq -r '.fingerprint // ""' "$OUT/status-end.json" 2>/dev/null)" || hostb_b64=""
 	if [[ -n "$hostb_b64" ]]; then
-		hostb_fp="$(printf '%s' "$hostb_b64" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+		hostb_fp="$(printf '%s' "$hostb_b64" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \n')" || hostb_fp=""
 	fi
 	if [[ "$from_name" =~ ^local-sender@hostB#([0-9a-f]{12})$ && -n "$hostb_fp" && "${BASH_REMATCH[1]}" == "${hostb_fp:0:12}" ]]; then
 		rs_obs "REQ-098: the same-Broker from-name is the sender field ($from_name)"
@@ -325,7 +325,7 @@ rs_req098() {
 	sid="$(rs_session_id_of sig-target 2>/dev/null || true)"
 	transcript=""
 	if [[ -n "$sid" ]]; then
-		transcript="$(find "$R/cfg/projects" -type f -name "$sid.jsonl" -print -quit 2>/dev/null)"
+		transcript="$(find "$R/cfg/projects" -type f -name "$sid.jsonl" -print -quit 2>/dev/null)" || transcript=""
 	fi
 	if [[ -n "$transcript" ]] && grep -qF 'builtin-probe' "$transcript"; then
 		rs_obs "REQ-098: the built-in cross-session message reached the session"
