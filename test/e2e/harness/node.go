@@ -148,6 +148,10 @@ type BaseEnv = node.BaseEnv
 
 // BrokerSpec configures the Broker started by Node.StartBroker.
 type BrokerSpec struct {
+	// Path overrides the peers binary the Broker runs; empty uses the node's
+	// binary. It lets one node start another build on its own data directory.
+	Path string
+
 	// Args follow "service run" on the command line, for example
 	// []string{"--listen", "127.0.0.1:41234"}; nil starts it without arguments.
 	Args []string
@@ -378,6 +382,14 @@ type backend interface {
 	readConfig(t testing.TB) []byte
 	readFile(t testing.TB, path string) []byte
 	workspace(t testing.TB, kind, origin, projectYAML string) string
+}
+
+// binaryPath returns override when set, otherwise the node's binary.
+func binaryPath(nodeBinary, override string) string {
+	if override != "" {
+		return override
+	}
+	return nodeBinary
 }
 
 // Node is one host in a scenario. Every method reports infrastructure errors

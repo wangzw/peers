@@ -55,6 +55,10 @@ type SessionSpec struct {
 	// $HOME.
 	Workdir string
 
+	// Path overrides the peers binary that runs the MCP server; empty uses the
+	// node's binary.
+	Path string
+
 	// Mode selects how the fake handles accepted connections.
 	Mode fakesession.Mode
 

@@ -33,6 +33,9 @@ type SessionStartRequest struct {
 	ExportConfigDir bool `json:"export_config_dir,omitempty"`
 	// Workdir is the MCP server process's working directory; empty means $HOME.
 	Workdir string `json:"workdir,omitempty"`
+	// Path overrides the peers binary that runs the MCP server; empty uses the
+	// node's binary.
+	Path string `json:"path,omitempty"`
 	// Mode selects how accepted inbox connections are handled.
 	Mode string `json:"mode,omitempty"`
 	// BusyDelayMS delays reading each accepted connection by that many milliseconds.
@@ -211,6 +214,8 @@ type SessionWaitNoConnectionsResult struct {
 
 // BrokerStartRequest starts a Broker process.
 type BrokerStartRequest struct {
+	// Path overrides the peers binary; empty uses the node's binary.
+	Path string `json:"path,omitempty"`
 	// Args follow "service run" on the command line.
 	Args []string `json:"args,omitempty"`
 	// ConfigYAML is the Broker configuration written before start.

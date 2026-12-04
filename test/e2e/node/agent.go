@@ -53,6 +53,9 @@ type AgentSessionSpec struct {
 	// Workdir is the working directory of the MCP server process; empty means
 	// $HOME.
 	Workdir string
+	// Path overrides the peers binary that runs the MCP server; empty uses the
+	// node's binary.
+	Path string
 	// Mode selects how the fake handles accepted connections.
 	Mode string
 	// BusyDelay delays reading each accepted connection, simulating a busy
@@ -144,6 +147,8 @@ type AgentMCPResult struct {
 
 // AgentBrokerSpec describes a Broker process to start through the node agent.
 type AgentBrokerSpec struct {
+	// Path overrides the peers binary; empty uses the node's binary.
+	Path string
 	// Args follow "service run" on the command line.
 	Args []string
 	// ConfigYAML, when not empty, replaces the account Broker configuration.
@@ -365,7 +370,14 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}
-	session, err := StartSession(context.Background(), a.tb, a.env, MCPCommand{Path: a.binary, Args: a.mcpArgs()}, SessionSpec{
+	args := a.mcpArgs()
+	binary := a.binary
+	if spec.Path != "" {
+		// The override runs the working tree's binary, which accepts --agent-type.
+		binary = spec.Path
+		args = MCPArgs("")
+	}
+	session, err := StartSession(context.Background(), a.tb, a.env, MCPCommand{Path: binary, Args: args}, SessionSpec{
 		Name:            spec.Name,
 		Status:          spec.Status,
 		ConfigDir:       spec.ConfigDir,
@@ -680,8 +692,12 @@ func (a *Agent) startBroker(spec AgentBrokerSpec) StartResult {
 	a.mu.Unlock()
 	logPath := filepath.Join(a.logDir, fmt.Sprintf("broker-%d.log", n))
 
+	binary := a.binary
+	if spec.Path != "" {
+		binary = spec.Path
+	}
 	proc, result, err := StartBroker(context.Background(), BrokerSpec{
-		Path:    a.binary,
+		Path:    binary,
 		Args:    spec.Args,
 		Env:     a.env.Build(spec.Env),
 		LogPath: logPath,

@@ -280,8 +280,8 @@ func TestAgentAddresses(t *testing.T) {
 		vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 		vrWaitConnected(t, aNode, "c-side", vrRelinkBound)
 
-		// Read B's fingerprint before C takes the same alias: after the change A
-		// may hold C under a generated local alias.
+		// Read B's fingerprint before C renames into the same alias: once both
+		// peers report it, the alias alone no longer names B.
 		var bFP string
 		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A lists B's fingerprint", func(deadline time.Time) (bool, string) {
 			out, state := pairListBrokersPoll(t, deadline, opA)

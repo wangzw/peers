@@ -39,6 +39,7 @@ type remoteNode struct {
 func (r *remoteNode) startBroker(tb testing.TB, spec BrokerSpec) BrokerStart {
 	tb.Helper()
 	res, err := r.client.StartBroker(context.Background(), ctl.BrokerStartRequest{
+		Path:       spec.Path,
 		Args:       spec.Args,
 		ConfigYAML: spec.ConfigYAML,
 		Env:        spec.Env,
@@ -92,6 +93,7 @@ func (r *remoteNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 		ConfigDir:       spec.ConfigDir,
 		ExportConfigDir: spec.ExportConfigDir,
 		Workdir:         spec.Workdir,
+		Path:            spec.Path,
 		Mode:            modeName(spec.Mode),
 		BusyDelayMS:     spec.BusyDelay.Milliseconds(),
 		NoBind:          spec.NoBind,
@@ -117,6 +119,7 @@ func (r *remoteNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		ConfigDir:       spec.ConfigDir,
 		ExportConfigDir: spec.ExportConfigDir,
 		Workdir:         spec.Workdir,
+		Path:            spec.Path,
 		Mode:            modeName(spec.Mode),
 		BusyDelayMS:     spec.BusyDelay.Milliseconds(),
 		NoBind:          spec.NoBind,

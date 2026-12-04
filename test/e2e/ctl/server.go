@@ -70,6 +70,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			ConfigDir:       req.ConfigDir,
 			ExportConfigDir: req.ExportConfigDir,
 			Workdir:         req.Workdir,
+			Path:            req.Path,
 			Mode:            req.Mode,
 			BusyDelay:       time.Duration(req.BusyDelayMS) * time.Millisecond,
 			NoBind:          req.NoBind,
@@ -194,6 +195,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		result, err := h.agent.StartBroker(node.AgentBrokerSpec{
+			Path:       req.Path,
 			Args:       req.Args,
 			ConfigYAML: req.ConfigYAML,
 			Env:        req.Env,

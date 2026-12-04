@@ -266,6 +266,16 @@ func (l *localNode) execWithin(t testing.TB, argv []string, env map[string]strin
 	return result
 }
 
+// sessionMCPArgs returns the mcp arguments for a session on spec. An override
+// path runs the working tree's binary, whose mcp subcommand accepts
+// --agent-type; otherwise the node's release decides.
+func (l *localNode) sessionMCPArgs(spec SessionSpec) []string {
+	if spec.Path != "" {
+		return node.MCPArgs("")
+	}
+	return node.MCPArgs(l.release)
+}
+
 func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 	tb.Helper()
 
@@ -274,7 +284,7 @@ func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartBound)
 	defer cancel()
 
-	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: node.MCPArgs(l.release)}, spec)
+	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: binaryPath(l.bin, spec.Path), Args: l.sessionMCPArgs(spec)}, spec)
 	if err != nil {
 		tb.Fatalf("harness: node %s: starting session %s: %v", l.name, spec.Name, err)
 		return nil
@@ -317,7 +327,7 @@ func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		startErr error
 	)
 	if err := node.Guard(func() {
-		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: node.MCPArgs(l.release)}, spec)
+		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: binaryPath(l.bin, spec.Path), Args: l.sessionMCPArgs(spec)}, spec)
 	}); err != nil {
 		return nil, fmt.Errorf("harness: node %s: starting session %s: %w", l.name, spec.Name, err)
 	}
@@ -726,7 +736,7 @@ func (l *localNode) startBroker(tb testing.TB, spec BrokerSpec) BrokerStart {
 		l.mu.Unlock()
 
 		proc, start, err := node.StartBroker(context.Background(), node.BrokerSpec{
-			Path:    l.bin,
+			Path:    binaryPath(l.bin, spec.Path),
 			Args:    args,
 			Env:     l.env.Build(spec.Env),
 			LogPath: logPath,
