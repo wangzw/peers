@@ -125,6 +125,17 @@ const TopicCallWaitBound = 2 * TopicCallPollBound
 type LocalOptions struct {
 	// Name names the node in logs and artifact file names.
 	Name string
+
+	// Binary runs instead of the working tree's binary, for a node on a
+	// release. Empty builds the working tree.
+	Binary string
+
+	// Release names the peers release Binary runs, which selects the session
+	// arguments that release knows. Empty takes the release recorded for a
+	// Binary built by ReleaseBinary, and otherwise means the working tree.
+	// A Release with an empty Binary runs nothing from a release; it only
+	// selects the session arguments.
+	Release string
 }
 
 // SessionSpec describes one simulated Claude Code session. It is the node

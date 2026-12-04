@@ -190,6 +190,10 @@ func StartSession(ctx context.Context, tb testing.TB, env BaseEnv, mcpCommand MC
 // Fake returns the simulated session.
 func (s *Session) Fake() *fakesession.Fake { return s.fake }
 
+// MCPArgs returns the arguments the session starts the MCP server with,
+// including those assigned by the harness from the release under test.
+func (s *Session) MCPArgs() []string { return append([]string(nil), s.mcp.Args...) }
+
 // MCPPID returns the process ID of the current MCP server process, or 0 when
 // there is none.
 func (s *Session) MCPPID() int {

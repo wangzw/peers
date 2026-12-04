@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/ctl"
+	"github.com/wangzw/peers/test/e2e/node"
 	"gopkg.in/yaml.v3"
 )
 
@@ -585,13 +586,21 @@ func randomHex6() string {
 // its image instead of the build under test.
 func hostImageOverride(images map[string]string) ([]byte, error) {
 	type service struct {
-		Image string `yaml:"image"`
+		Image       string            `yaml:"image"`
+		Environment map[string]string `yaml:"environment,omitempty"`
 	}
 	doc := struct {
 		Services map[string]service `yaml:"services"`
 	}{Services: make(map[string]service, len(images))}
 	for host, image := range images {
-		doc.Services[host] = service{Image: image}
+		svc := service{Image: image}
+		// A release image runs the working tree's e2e-node, which needs to know
+		// the release so a session starts the mcp subcommand with the
+		// arguments that release accepts.
+		if release := releaseOfImage(image); release != "" {
+			svc.Environment = map[string]string{node.ReleaseEnv: release}
+		}
+		doc.Services[host] = svc
 	}
 	return yaml.Marshal(doc)
 }

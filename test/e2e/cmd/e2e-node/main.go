@@ -55,9 +55,9 @@ func withCoverage(env node.BaseEnv) node.BaseEnv {
 	return env
 }
 
-const usage = "usage: e2e-node serve --ctl <socket> --home <dir> --bin <peers> [--runtime-root <dir>] [--path <PATH>]\n" +
+const usage = "usage: e2e-node serve --ctl <socket> --home <dir> --bin <peers> [--runtime-root <dir>] [--path <PATH>] [--release <tag>]\n" +
 	"       e2e-node probe-hello --addr <host:port>\n" +
-	"       e2e-node oneshot-session --name <name> --bin <peers> [--env NAME=value]..."
+	"       e2e-node oneshot-session --name <name> --bin <peers> [--env NAME=value]... [--release <tag>]"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -132,6 +132,7 @@ func runOneshotSession(args []string) int {
 	binary := flags.String("bin", "", "peers binary")
 	env := envFlags{}
 	flags.Var(env, "env", "NAME=value added to the MCP server environment (repeatable)")
+	release := flags.String("release", os.Getenv(node.ReleaseEnv), "peers release the --bin binary runs")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -150,7 +151,7 @@ func runOneshotSession(args []string) int {
 
 	session, err := node.StartSession(context.Background(), tb,
 		withCoverage(node.BaseEnv{Home: home, Path: os.Getenv("PATH")}),
-		node.MCPCommand{Path: *binary, Args: []string{"mcp", "--agent-type", "claude-code"}},
+		node.MCPCommand{Path: *binary, Args: node.MCPArgs(*release)},
 		node.SessionSpec{Name: *name, StartMCP: true, Env: env})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e-node: oneshot-session: starting the session: %v\n", err)
@@ -203,6 +204,7 @@ func runServe(args []string) int {
 	binary := flags.String("bin", "", "peers binary")
 	runtimeRoot := flags.String("runtime-root", "", "value of PEERS_TEST_RUNTIME_ROOT")
 	path := flags.String("path", os.Getenv("PATH"), "value of PATH for child processes")
+	release := flags.String("release", os.Getenv(node.ReleaseEnv), "peers release the --bin binary runs")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -245,6 +247,7 @@ func runServe(args []string) int {
 	env := withCoverage(node.BaseEnv{Home: *home, Path: *path, Extra: extra})
 	tb := node.NewTB("e2e-node", "")
 	agent := node.NewAgent(tb, env, *binary, logDir)
+	agent.SetRelease(*release)
 
 	server := &http.Server{
 		Handler:           ctl.NewHandler(agent),

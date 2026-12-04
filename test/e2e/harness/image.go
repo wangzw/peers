@@ -159,9 +159,14 @@ func composeSourcePath(name string) (string, error) {
 }
 
 var (
-	releaseImageMu     sync.Mutex
+	releaseMu          sync.Mutex
 	releaseImageByTag  = map[string]string{}
 	releaseImageErrTag = map[string]error{}
+	// releaseByImage and releaseByBinary record which peers release the test
+	// chose for an image or a binary, so the session arguments follow that
+	// choice rather than probing the program.
+	releaseByImage  = map[string]string{}
+	releaseByBinary = map[string]string{}
 )
 
 // ReleaseImage builds the container image of the peers release at tag once per
@@ -171,15 +176,16 @@ var (
 func ReleaseImage(tb testing.TB, tag string) string {
 	tb.Helper()
 
-	releaseImageMu.Lock()
-	defer releaseImageMu.Unlock()
+	releaseMu.Lock()
+	defer releaseMu.Unlock()
 	if err, ok := releaseImageErrTag[tag]; ok {
 		tb.Fatalf("harness: %v", err)
 	}
 	if image, ok := releaseImageByTag[tag]; ok {
+		releaseByImage[image] = tag
 		return image
 	}
-	peersBinary := releaseBinary(tb, tag)
+	peersBinary := releaseBinaryLocked(tb, tag)
 	e2eNode := BuildPackage(tb, "./test/e2e/cmd/e2e-node", "linux", runtime.GOARCH)
 	image, err := buildImage(peersBinary, e2eNode)
 	if err != nil {
@@ -187,12 +193,22 @@ func ReleaseImage(tb testing.TB, tag string) string {
 		tb.Fatalf("harness: %v", err)
 	}
 	releaseImageByTag[tag] = image
+	releaseByImage[image] = tag
 	return image
 }
 
-// releaseBinary builds cmd/peers from tag with the peers_testenv tag, the same
-// way the real-release update test does.
-func releaseBinary(tb testing.TB, tag string) string {
+// ReleaseBinary builds cmd/peers from tag with the peers_testenv tag, the same
+// way ReleaseImage does, and returns the binary's path. The path is recorded
+// with the release, so NewLocalHost with it starts sessions as that release.
+func ReleaseBinary(tb testing.TB, tag string) string {
+	tb.Helper()
+	releaseMu.Lock()
+	defer releaseMu.Unlock()
+	return releaseBinaryLocked(tb, tag)
+}
+
+// releaseBinaryLocked builds the release binary with releaseMu held.
+func releaseBinaryLocked(tb testing.TB, tag string) string {
 	tb.Helper()
 
 	root := ModuleRoot(tb)
@@ -222,5 +238,22 @@ func releaseBinary(tb testing.TB, tag string) string {
 	if out, err := build.CombinedOutput(); err != nil {
 		tb.Fatalf("building %s from tag %s: %v\n%s", tag, tag, err, strings.TrimSpace(string(out)))
 	}
+	releaseByBinary[binary] = tag
 	return binary
+}
+
+// releaseOfBinary returns the release recorded for a binary built by
+// ReleaseBinary, or "".
+func releaseOfBinary(binary string) string {
+	releaseMu.Lock()
+	defer releaseMu.Unlock()
+	return releaseByBinary[binary]
+}
+
+// releaseOfImage returns the release recorded for an image built by
+// ReleaseImage, or "".
+func releaseOfImage(image string) string {
+	releaseMu.Lock()
+	defer releaseMu.Unlock()
+	return releaseByImage[image]
 }

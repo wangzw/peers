@@ -22,13 +22,14 @@ import (
 )
 
 type localNode struct {
-	t    *testing.T
-	name string
-	bin  string
-	root string
-	acct string
-	home string
-	env  BaseEnv
+	t       *testing.T
+	name    string
+	bin     string
+	release string
+	root    string
+	acct    string
+	home    string
+	env     BaseEnv
 
 	cleanupOnce sync.Once
 
@@ -51,7 +52,13 @@ type localNode struct {
 func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 	t.Helper()
 
-	bin := BuildBinary(t, runtime.GOOS, runtime.GOARCH, "peers_testenv")
+	bin := opts.Binary
+	release := opts.Release
+	if bin == "" {
+		bin = BuildBinary(t, runtime.GOOS, runtime.GOARCH, "peers_testenv")
+	} else if release == "" {
+		release = releaseOfBinary(bin)
+	}
 
 	// A short path keeps the Broker's Unix socket under the length limit; the name
 	// carries the owner marker, so a cleanup can leave a live suite's root alone
@@ -64,12 +71,13 @@ func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 	home := t.TempDir()
 
 	l := &localNode{
-		t:    t,
-		name: opts.Name,
-		bin:  bin,
-		root: root,
-		acct: acct,
-		home: home,
+		t:       t,
+		name:    opts.Name,
+		bin:     bin,
+		release: release,
+		root:    root,
+		acct:    acct,
+		home:    home,
 		env: BaseEnv{
 			Home:  home,
 			Path:  os.Getenv("PATH"),
@@ -266,7 +274,7 @@ func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartBound)
 	defer cancel()
 
-	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: []string{"mcp", "--agent-type", "claude-code"}}, spec)
+	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: node.MCPArgs(l.release)}, spec)
 	if err != nil {
 		tb.Fatalf("harness: node %s: starting session %s: %v", l.name, spec.Name, err)
 		return nil
@@ -309,7 +317,7 @@ func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		startErr error
 	)
 	if err := node.Guard(func() {
-		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: []string{"mcp", "--agent-type", "claude-code"}}, spec)
+		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: l.bin, Args: node.MCPArgs(l.release)}, spec)
 	}); err != nil {
 		return nil, fmt.Errorf("harness: node %s: starting session %s: %w", l.name, spec.Name, err)
 	}

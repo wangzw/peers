@@ -1,0 +1,54 @@
+package node
+
+import (
+	"strconv"
+	"strings"
+)
+
+// agentTypeRelease is the first peers release whose mcp subcommand accepts
+// --agent-type. A session on an earlier release starts the subcommand without
+// it, because that release refuses the unknown flag.
+const (
+	agentTypeReleaseMajor = 0
+	agentTypeReleaseMinor = 7
+)
+
+// ReleaseEnv names the environment variable that tells a resident node agent
+// which peers release its binary runs. The harness sets it on a release image;
+// the working tree's image leaves it unset.
+const ReleaseEnv = "PEERS_E2E_RELEASE"
+
+// MCPArgs returns the arguments that start the mcp subcommand on release. An
+// empty release means the working tree under test, which accepts --agent-type.
+func MCPArgs(release string) []string {
+	if beforeAgentType(release) {
+		return []string{"mcp"}
+	}
+	return []string{"mcp", "--agent-type", "claude-code"}
+}
+
+// beforeAgentType reports whether release predates the --agent-type flag. A
+// release the parse does not recognize is assumed to accept the flag, so only
+// a known earlier release drops it.
+func beforeAgentType(release string) bool {
+	release = strings.TrimPrefix(release, "v")
+	if release == "" {
+		return false
+	}
+	parts := strings.SplitN(release, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return false
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return false
+	}
+	if major != agentTypeReleaseMajor {
+		return major < agentTypeReleaseMajor
+	}
+	return minor < agentTypeReleaseMinor
+}

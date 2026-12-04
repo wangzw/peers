@@ -211,10 +211,11 @@ type agentSession struct {
 // Guard, so a Fatalf from fakesession or from the agent itself becomes an
 // ordinary error for the requester instead of ending the process.
 type Agent struct {
-	tb     *TB
-	env    BaseEnv
-	binary string
-	logDir string
+	tb      *TB
+	env     BaseEnv
+	binary  string
+	logDir  string
+	release string
 
 	mu           sync.Mutex
 	brokerSock   string
@@ -259,6 +260,24 @@ func NewAgent(tb *TB, env BaseEnv, binary, logDir string) *Agent {
 		testAdapters: NewTestAdapters(TestAdapterSpec{BrokerSocket: socket}, nil),
 		shutdown:     make(chan struct{}),
 	}
+}
+
+// SetRelease names the peers release binary runs, so a session on a release
+// before the mcp --agent-type flag starts the subcommand without it. An empty
+// release means the working tree.
+func (a *Agent) SetRelease(release string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.release = release
+}
+
+// mcpArgs returns the arguments that start the mcp subcommand on this agent's
+// release.
+func (a *Agent) mcpArgs() []string {
+	a.mu.Lock()
+	release := a.release
+	a.mu.Unlock()
+	return MCPArgs(release)
 }
 
 // Done is closed when Shutdown is called.
@@ -346,7 +365,7 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}
-	session, err := StartSession(context.Background(), a.tb, a.env, MCPCommand{Path: a.binary, Args: []string{"mcp", "--agent-type", "claude-code"}}, SessionSpec{
+	session, err := StartSession(context.Background(), a.tb, a.env, MCPCommand{Path: a.binary, Args: a.mcpArgs()}, SessionSpec{
 		Name:            spec.Name,
 		Status:          spec.Status,
 		ConfigDir:       spec.ConfigDir,
