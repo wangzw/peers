@@ -139,6 +139,60 @@ func TestAgentAddresses(t *testing.T) {
 		if body := vrEnvelopeBody(t, a2.WaitFrame(t, vrWaitBound).Content); body != markerLocal {
 			t.Fatalf("a2 received %q, want %q", body, markerLocal)
 		}
+
+		// C is paired with A and B and must list the same unique addresses that
+		// A and B list for themselves.
+		cc := harness.Up(t, harness.TopoFlat(3))
+		ca, cb, cn := cc.Node("hostA"), cc.Node("hostB"), cc.Node("hostC")
+		vrStartBroker(t, ca, vrConfig())
+		vrStartBroker(t, cb, vrConfig())
+		vrStartBroker(t, cn, vrConfig())
+		cOpA, cOpB, cOpC := vrOperator(t, ca), vrOperator(t, cb), vrOperator(t, cn)
+		keyB := vrCreateKey(t, cOpB)
+		vrConnect(t, cOpA, aaShownAddress(t, cc, "hostB", keyB.Addresses), keyB.Key, "").MustOK(t)
+		keyCA := vrCreateKey(t, cOpC)
+		vrConnect(t, cOpA, aaShownAddress(t, cc, "hostC", keyCA.Addresses), keyCA.Key, "").MustOK(t)
+		keyCB := vrCreateKey(t, cOpC)
+		vrConnect(t, cOpB, aaShownAddress(t, cc, "hostC", keyCB.Addresses), keyCB.Key, "").MustOK(t)
+		vrWaitConnected(t, ca, "hostB.peer", vrRelinkBound)
+		vrWaitConnected(t, ca, "hostC.peer", vrRelinkBound)
+		vrWaitConnected(t, cb, "hostC.peer", vrRelinkBound)
+		cA1 := vrStartSession(t, ca, "a1", vrTopic)
+		cB1 := vrStartSession(t, cb, "b1", vrTopic)
+		cC1 := vrStartSession(t, cn, "c1", vrTopic)
+		defer cA1.End(t)
+		defer cB1.End(t)
+		defer cC1.End(t)
+
+		var cA, cB string
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "C lists A's and B's agents", func(deadline time.Time) (bool, string) {
+			out, state := slListAgentsPoll(t, deadline, cC1, nil)
+			if state != "" {
+				return false, state
+			}
+			a, ok := vrFindAgent(out, "a1")
+			if !ok {
+				return false, "C does not list a1"
+			}
+			b, ok := vrFindAgent(out, "b1")
+			if !ok {
+				return false, "C does not list b1"
+			}
+			cA, cB = a.UniqueAddress, b.UniqueAddress
+			return true, ""
+		})
+		selfA, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), cA1, nil)
+		if state != "" {
+			t.Fatalf("A's list_agents failed: %s", state)
+		}
+		selfB, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), cB1, nil)
+		if state != "" {
+			t.Fatalf("B's list_agents failed: %s", state)
+		}
+		if cA != selfA.SelfUniqueAddress || cB != selfB.SelfUniqueAddress {
+			t.Fatalf("C lists A as %q and B as %q; A lists %q and B lists %q",
+				cA, cB, selfA.SelfUniqueAddress, selfB.SelfUniqueAddress)
+		}
 	})
 
 	t.Run("REQ-agent-messaging-094 a prefix names a Broker", func(t *testing.T) {
@@ -193,6 +247,9 @@ func TestAgentAddresses(t *testing.T) {
 		defer dA1.End(t)
 		r = dA1.Call(t, "send_message", map[string]any{"to": "b1@" + dFP[:8], "message": "stranger"})
 		r.MustCode(t, "not_found")
+		if !strings.Contains(r.Text, `no Broker is known as "`+dFP[:8]+`"`) {
+			t.Fatalf("error = %q, want no Broker is known as %q", r.Text, dFP[:8])
+		}
 	})
 
 	t.Run("REQ-agent-messaging-097 the Broker is read after #", func(t *testing.T) {
@@ -239,6 +296,11 @@ func TestAgentAddresses(t *testing.T) {
 			}
 			if got := agentNames(out); len(got) < 2 || namesOf(got, "b1") != 2 {
 				return false, "A does not list two b1 agents"
+			}
+			for _, agent := range out.Agents {
+				if name, _, _, ok := uniqueAddressParts(agent.UniqueAddress); ok && name == "b1" && agent.Address != "b1@hostB.peer" {
+					return false, "a b1 is listed as " + agent.Address + ", want b1@hostB.peer"
+				}
 			}
 			return true, ""
 		})
@@ -307,8 +369,8 @@ func TestAgentAddresses(t *testing.T) {
 		aNode, bNode, cNode, dNode := cc.Node("hostA"), cc.Node("hostB"), cc.Node("hostC"), cc.Node("hostD")
 		const firstKey = "testdata/colliding_identities/a/identity.key"
 		const secondKey = "testdata/colliding_identities/b/identity.key"
-		firstPrefix, _ := identityFingerprint(t, firstKey)
-		secondPrefix, _ := identityFingerprint(t, secondKey)
+		firstPrefix, firstFP := identityFingerprint(t, firstKey)
+		secondPrefix, secondFP := identityFingerprint(t, secondKey)
 		if firstPrefix[:8] != secondPrefix[:8] {
 			t.Fatalf("the fixture identities do not share eight hex digits: %s, %s", firstPrefix, secondPrefix)
 		}
@@ -369,8 +431,9 @@ func TestAgentAddresses(t *testing.T) {
 			t.Fatalf("the shared alias filter returned %v, want %v", got, want)
 		}
 
-		if _, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), a1, map[string]any{"broker": shared8}); !strings.Contains(state, "matches several Brokers") {
-			t.Fatalf("list_agents by the shared prefix = %q, want the ambiguous error", state)
+		if _, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), a1, map[string]any{"broker": shared8}); !strings.Contains(state, "matches several Brokers") ||
+			!strings.Contains(state, firstFP) || !strings.Contains(state, secondFP) {
+			t.Fatalf("list_agents by the shared prefix = %q, want the ambiguous error naming %s and %s", state, firstFP, secondFP)
 		}
 
 		outPrefix, state := slListAgentsPoll(t, time.Now().Add(harness.ListAgentsWaitBound), a1, map[string]any{"broker": firstPrefix})
@@ -483,9 +546,9 @@ func TestAgentAddresses(t *testing.T) {
 		beforeB, beforeC := len(xb.Fake().Frames()), len(xc.Fake().Frames())
 		r = a1.Call(t, "send_message", map[string]any{"to": "x@hostB.peer#" + shared, "message": "ambiguous"})
 		r.MustCode(t, "ambiguous")
-		for _, fp := range []string{firstFP, secondFP} {
-			if !strings.Contains(r.Text, fp) {
-				t.Fatalf("error = %q, want it to list fingerprint %s", r.Text, fp)
+		for _, want := range []string{"hostB.peer (" + firstFP + ")", "hostC.peer (" + secondFP + ")"} {
+			if !strings.Contains(r.Text, want) {
+				t.Fatalf("error = %q, want it to name %s", r.Text, want)
 			}
 		}
 		harness.Consistently(t, vrQuietWindow, "neither x receives a sender field naming two Brokers", func() (bool, string) {
@@ -563,6 +626,7 @@ func TestAgentAddresses(t *testing.T) {
 			}
 			return true, ""
 		})
+		beforeB, beforeC := len(b1.Fake().Frames()), len(dup.Fake().Frames())
 		r := a1.Call(t, "send_message", map[string]any{"to": "b1@shared", "message": "which b1"})
 		r.MustCode(t, "ambiguous")
 		for _, address := range unique {
@@ -570,7 +634,6 @@ func TestAgentAddresses(t *testing.T) {
 				t.Fatalf("error = %q, want it to list %q", r.Text, address)
 			}
 		}
-		beforeB, beforeC := len(b1.Fake().Frames()), len(dup.Fake().Frames())
 		harness.Consistently(t, vrQuietWindow, "neither b1 receives the ambiguous send", func() (bool, string) {
 			return len(b1.Fake().Frames()) == beforeB && len(dup.Fake().Frames()) == beforeC,
 				"a b1 received the ambiguous send"
