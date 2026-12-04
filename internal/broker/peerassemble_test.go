@@ -180,9 +180,6 @@ func TestPeerAssemblerFillsDepsAndAssembly(t *testing.T) {
 	if at.deps.PeerLinks != at.links {
 		t.Errorf("Deps.PeerLinks = %v, want the adapted links", at.deps.PeerLinks)
 	}
-	if at.deps.Peers == nil {
-		t.Error("Deps.Peers is nil")
-	}
 	if at.asm.Pairing != at.concrete {
 		t.Errorf("Assembly.Pairing = %v, want the opened pairing", at.asm.Pairing)
 	}
@@ -248,7 +245,8 @@ func TestPeerAssemblerCatalogSetLater(t *testing.T) {
 		fp(2): {{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"}},
 	}}
 
-	infos := at.deps.Peers.(peerView).infos()
+	v := peerView{p: at.deps.Pairing, l: at.deps.PeerLinks, catalog: func() BrokerCatalog { return at.deps.Catalog }}
+	infos := v.infos()
 	if len(infos) != 1 {
 		t.Fatalf("peers = %d, want 1", len(infos))
 	}

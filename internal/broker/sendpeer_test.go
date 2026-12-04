@@ -50,7 +50,6 @@ func newSendPeerFixture(t *testing.T, role pairing.Role) *sendPeerFixture {
 		aliases:   map[string]peerID{"hostB": peer},
 		roles:     map[peerID]pairing.Role{peer: role},
 		effective: map[peerID]string{peer: "hostB"},
-		local:     make(map[peerID]string),
 		self:      self,
 		selfAlias: "hostA",
 	}
@@ -924,16 +923,12 @@ func TestSendPeerErrorUsesReportedAlias(t *testing.T) {
 		LinkRetries:    1,
 	})
 	f.peers.effective[f.peer] = "lab-reported"
-	f.peers.local[f.peer] = "lab-local"
 
 	err := f.send(f.caller("api-worker", "1a2b3c"), "frontend@hostB", "hello")
 
 	e := requireSendPeerError(t, err)
 	if !strings.Contains(e.Message, "lab-reported") {
 		t.Fatalf("Message = %q, want the reported alias %q", e.Message, "lab-reported")
-	}
-	if strings.Contains(e.Message, "lab-local") {
-		t.Fatalf("Message = %q, must not name the local alias %q", e.Message, "lab-local")
 	}
 }
 

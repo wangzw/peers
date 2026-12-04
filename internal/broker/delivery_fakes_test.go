@@ -63,21 +63,8 @@ type deliveryPeers struct {
 	aliases   map[string]peerID
 	roles     map[peerID]pairing.Role
 	effective map[peerID]string
-	local     map[peerID]string
 	self      peerID
 	selfAlias string
-}
-
-// EffectiveAlias is the local-alias view the pre-two-address delivery read; the
-// tests that prove a delivery follows the reported alias set it apart from
-// effective.
-func (t *deliveryPeers) EffectiveAlias(p peerID) string {
-	return t.local[p]
-}
-
-func (t *deliveryPeers) ResolveAlias(alias string) (peerID, bool) {
-	p, ok := t.aliases[alias]
-	return p, ok
 }
 
 func (t *deliveryPeers) Alias(p peerID) (string, bool) {

@@ -271,21 +271,6 @@ func TestLinkStateToProtoTable(t *testing.T) {
 	}
 }
 
-// TestPeerViewEffectiveAlias checks the effective alias of a peer and of a
-// non-peer.
-func TestPeerViewEffectiveAlias(t *testing.T) {
-	pr := &fakePairing{peers: []pairing.Peer{
-		{Fingerprint: fp(2), Alias: "hostB"},
-	}}
-	v := newPeerView(pr, &fakePeerLinks{}, nil)
-	if got, ok := v.EffectiveAlias(fp(2)); !ok || got != "hostB" {
-		t.Fatalf("EffectiveAlias(peer) = %q, %v, want hostB, true", got, ok)
-	}
-	if got, ok := v.EffectiveAlias(fp(3)); ok || got != "" {
-		t.Fatalf("EffectiveAlias(non-peer) = %q, %v, want \"\", false", got, ok)
-	}
-}
-
 // TestPeerViewInfosReadsCatalogEachTime checks that each listing reads the
 // catalog, so a later catalog still supplies addresses.
 func TestPeerViewInfosReadsCatalogEachTime(t *testing.T) {
@@ -295,15 +280,15 @@ func TestPeerViewInfosReadsCatalogEachTime(t *testing.T) {
 		fp(2): {{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"}},
 	}}
 	calls := 0
-	v := newPeerViewFunc(pr, &fakePeerLinks{}, func() BrokerCatalog {
+	v := peerView{p: pr, l: &fakePeerLinks{}, catalog: func() BrokerCatalog {
 		calls++
 		if calls == 1 {
 			return nil
 		}
 		return catalog
-	})
+	}}
 
-	first := v.(peerView).infos()
+	first := v.infos()
 	if len(first) != 1 {
 		t.Fatalf("first listing has %d entries, want 1", len(first))
 	}
@@ -311,7 +296,7 @@ func TestPeerViewInfosReadsCatalogEachTime(t *testing.T) {
 		t.Fatalf("first listing has %d addresses, want 0 before the catalog exists", n)
 	}
 
-	second := v.(peerView).infos()
+	second := v.infos()
 	if len(second) != 1 {
 		t.Fatalf("second listing has %d entries, want 1", len(second))
 	}

@@ -83,12 +83,12 @@ func TestObserveAliasUsesReportedAliasEvenIfTaken(t *testing.T) {
 	if events := settings.recordedEvents(); len(events) != 0 {
 		t.Fatalf("audit events = %+v, want none", events)
 	}
-	if got := p.EffectiveAlias(fpB); got != "shared" {
-		t.Fatalf("effective alias = %q, want shared", got)
+	if got, ok := p.Alias(fpB); !ok || got != "shared" {
+		t.Fatalf("alias = %q, %v, want shared, true", got, ok)
 	}
-	// Two peers report one alias, so an unqualified alias no longer resolves.
-	if _, ok := p.ResolveAlias("shared"); ok {
-		t.Fatal("ResolveAlias resolved an alias two peers report")
+	// Two peers report one alias, so PeersWithAlias returns both.
+	if got := p.PeersWithAlias("shared"); len(got) != 2 {
+		t.Fatalf("PeersWithAlias(shared) = %v, want both peers", got)
 	}
 }
 

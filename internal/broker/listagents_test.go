@@ -134,7 +134,7 @@ func TestListAgentsLocalDuplicateNamesGetRefs(t *testing.T) {
 }
 
 // TestListAgentsRemote checks that remote agents are listed with the peer's
-// effective alias and a ref when their name is not unique, and skipped when the
+// reported alias and a ref when their name is not unique, and skipped when the
 // alias is unknown.
 func TestListAgentsRemote(t *testing.T) {
 	t.Run("alias and shared topics", func(t *testing.T) {
@@ -147,7 +147,6 @@ func TestListAgentsRemote(t *testing.T) {
 		tb.topics.SetRemote(fp,
 			[]Member{{Name: "api-worker", Ref: "abcdef", Status: "idle"}},
 			map[string][]string{"api-worker": {"t1"}})
-		tb.peers.aliases[fp] = "hostB"
 
 		resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 		if got := listAddresses(resp); !slices.Equal(got, []string{"api-worker@hostB"}) {
@@ -173,7 +172,6 @@ func TestListAgentsRemote(t *testing.T) {
 			{Name: "dup", Ref: "aaaaaa", Status: "busy"},
 			{Name: "dup", Ref: "bbbbbb"},
 		}, map[string][]string{"dup": {"t1"}})
-		tb.peers.aliases[fp] = "hostB"
 
 		resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 		want := []string{"dup [aaaaaa]@hostB", "dup [bbbbbb]@hostB"}
@@ -199,7 +197,6 @@ func TestListAgentsRemote(t *testing.T) {
 			{Name: "dup", Ref: "aaaaaa"},
 			{Name: "dup", Ref: "bbbbbb", RefRequired: true},
 		}, map[string][]string{"dup": {"t1"}})
-		tb.peers.aliases[fp] = "hostB"
 
 		resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 		want := []string{"dup [bbbbbb]@hostB", "dup@hostB"}
@@ -257,7 +254,6 @@ func TestListAgentsEntriesCarryAccount(t *testing.T) {
 	tb.topics.SetRemote(fp,
 		[]Member{{Name: "remote-worker", Ref: "abcdef", Account: "peeracct"}},
 		map[string][]string{"remote-worker": {"t1"}})
-	tb.peers.aliases[fp] = "hostB"
 	resp, err := b.ListAgents(accessCallerContext(1003, "acct1003"), &localpb.ListAgentsRequest{AgentId: string(caller)})
 	if err != nil {
 		t.Fatalf("ListAgents: %v", err)
@@ -311,7 +307,6 @@ func TestListAgentsSkipsRemoteMemberWithInvalidRef(t *testing.T) {
 		{Name: "x", Ref: ""},
 		{Name: "good", Ref: "abcdef", Status: "idle"},
 	}, map[string][]string{"x": {"t1"}, "good": {"t1"}})
-	tb.peers.aliases[fp] = "hostB"
 
 	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
 	if got := listAddresses(resp); !slices.Equal(got, []string{"good@hostB"}) {

@@ -182,7 +182,7 @@ func (b *scenarioBroker) addScenarioMember(view agentView, prevName string, topi
 	return view
 }
 
-func (b *scenarioBroker) setEffectiveAlias(p peerID, alias string) {
+func (b *scenarioBroker) setAlias(p peerID, alias string) {
 	b.peers.effective[p] = alias
 }
 
@@ -277,7 +277,7 @@ func TestScenarioCrossHostSignature(t *testing.T) {
 	}
 
 	// The receiver's alias for the sender's Broker is what decides the address.
-	b.setEffectiveAlias(a.fp, "lab-a")
+	b.setAlias(a.fp, "lab-a")
 	if err := a.send(sender, "frontend@hostB", "again"); err != nil {
 		t.Fatalf("second Send = %v, want nil", err)
 	}

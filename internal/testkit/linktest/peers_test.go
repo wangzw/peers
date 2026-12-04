@@ -194,11 +194,11 @@ func TestFakePairAcceptAndRunInterlock(t *testing.T) {
 	if got := acceptor.Role(dialer.Fingerprint()); got != pairing.RoleAcceptor {
 		t.Fatalf("acceptor peer role = %v, want %v", got, pairing.RoleAcceptor)
 	}
-	if got := dialer.EffectiveAlias(acceptor.Fingerprint()); got != "acceptor" {
-		t.Fatalf("dialer-side alias = %q, want %q", got, "acceptor")
+	if got, ok := dialer.Alias(acceptor.Fingerprint()); !ok || got != "acceptor" {
+		t.Fatalf("dialer-side alias = %q, %v, want %q, true", got, ok, "acceptor")
 	}
-	if got := acceptor.EffectiveAlias(dialer.Fingerprint()); got != "dialer" {
-		t.Fatalf("acceptor-side alias = %q, want %q", got, "dialer")
+	if got, ok := acceptor.Alias(dialer.Fingerprint()); !ok || got != "dialer" {
+		t.Fatalf("acceptor-side alias = %q, %v, want %q, true", got, ok, "dialer")
 	}
 
 	kind, _, err := acceptConn.Receive(ctx)

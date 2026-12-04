@@ -304,23 +304,6 @@ func sortFingerprints(fps []Fingerprint) {
 	})
 }
 
-// resolveAlias returns the one committed peer whose display alias equals alias;
-// ok is false when no peer or several peers report it.
-func (t *peerTable) resolveAlias(alias string) (Fingerprint, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	fps := make([]Fingerprint, 0, 1)
-	for fp, e := range t.peers {
-		if e.displayAlias() == alias {
-			fps = append(fps, fp)
-		}
-	}
-	if len(fps) != 1 {
-		return Fingerprint{}, false
-	}
-	return fps[0], true
-}
-
 func (t *peerTable) snapshot() []Peer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -370,25 +353,6 @@ func (p *Pairing) Peers() []Peer {
 		return []Peer{}
 	}
 	return p.peers.snapshot()
-}
-
-// EffectiveAlias returns the alias used to address fp, or "" when fp is not a
-// peer. Without local aliases it is the peer's reported alias.
-func (p *Pairing) EffectiveAlias(fp Fingerprint) string {
-	if p == nil || p.peers == nil {
-		return ""
-	}
-	alias, _ := p.peers.alias(fp)
-	return alias
-}
-
-// ResolveAlias maps an alias to a peer fingerprint, considering committed peers
-// only; it returns false when no peer reports the alias or when several do.
-func (p *Pairing) ResolveAlias(alias string) (Fingerprint, bool) {
-	if p == nil || p.peers == nil {
-		return Fingerprint{}, false
-	}
-	return p.peers.resolveAlias(alias)
 }
 
 // Unpair removes fp and closes any link to it; a fingerprint that is not a peer

@@ -277,7 +277,6 @@ func TestListBrokersMatchesPeerInfos(t *testing.T) {
 		withPeers(p, l),
 		func(d *Deps) {
 			d.Catalog = catalog
-			d.Peers = newPeerViewFunc(p, l, func() BrokerCatalog { return d.Catalog })
 		},
 	)
 
@@ -339,7 +338,6 @@ func TestListBrokersWithoutPairing(t *testing.T) {
 	tb := newTestBroker(t, func(d *Deps) {
 		d.Pairing = nil
 		d.PeerLinks = nil
-		d.Peers = nil
 		d.Catalog = catalog
 	})
 

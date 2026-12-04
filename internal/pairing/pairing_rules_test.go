@@ -213,8 +213,8 @@ func TestREQBrokerPairing054_AcceptorAcceptsOwnAlias(t *testing.T) {
 	if entry.localAlias != "" {
 		t.Fatalf("a local alias was assigned: %q", entry.localAlias)
 	}
-	if got := accP.EffectiveAlias(initFP); got != "same" {
-		t.Fatalf("effective alias = %q, want same", got)
+	if got, ok := accP.Alias(initFP); !ok || got != "same" {
+		t.Fatalf("alias = %q, %v, want same, true", got, ok)
 	}
 
 	for _, e := range accS.recorded() {
@@ -342,8 +342,8 @@ func TestREQBrokerPairing054_InitiatorAcceptsOwnAlias(t *testing.T) {
 	if peer.Alias != "same" {
 		t.Fatalf("peer alias = %q, want same", peer.Alias)
 	}
-	if got := initP.EffectiveAlias(responderFP); got != "same" {
-		t.Fatalf("effective alias = %q, want same", got)
+	if got, ok := initP.Alias(responderFP); !ok || got != "same" {
+		t.Fatalf("alias = %q, %v, want same, true", got, ok)
 	}
 	if err := awaitError(responder); err != nil {
 		t.Fatalf("scripted acceptor: %v", err)

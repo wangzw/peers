@@ -1,6 +1,6 @@
 package pairing
 
-// CardRef names a card's publisher: its fingerprint, and its effective alias
+// CardRef names a card's publisher: its fingerprint, and its reported alias
 // when it is a peer or the alias its card carries otherwise.
 type CardRef struct {
 	Fingerprint Fingerprint

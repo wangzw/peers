@@ -137,33 +137,12 @@ func sortBrokerInfos(infos []*localpb.BrokerInfo) {
 	})
 }
 
-// peerView implements PeerView over the pairing and link surfaces; the catalog
-// is looked up on every call so an assembler can install it after the view was
-// built.
+// peerView reads the pairing, link and catalog surfaces; the catalog is looked
+// up on every call so an assembler can install it after the view was built.
 type peerView struct {
 	p       PairingOps
 	l       PeerLinks
 	catalog func() BrokerCatalog
-}
-
-var _ PeerView = peerView{}
-
-func newPeerView(p PairingOps, l PeerLinks, c BrokerCatalog) PeerView {
-	return newPeerViewFunc(p, l, func() BrokerCatalog { return c })
-}
-
-func newPeerViewFunc(p PairingOps, l PeerLinks, catalog func() BrokerCatalog) PeerView {
-	return peerView{p: p, l: l, catalog: catalog}
-}
-
-// EffectiveAlias reports the peer's effective local alias; a fingerprint that
-// is not a peer yields false.
-func (v peerView) EffectiveAlias(f [32]byte) (string, bool) {
-	if v.p == nil {
-		return "", false
-	}
-	a := v.p.EffectiveAlias(pairing.Fingerprint(f))
-	return a, a != ""
 }
 
 func (v peerView) infos() []*localpb.BrokerInfo {

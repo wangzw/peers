@@ -102,7 +102,7 @@ func TestREQBrokerPairing001_FingerprintIgnoresAliasAndListen(t *testing.T) {
 }
 
 // TestOpenLoadsExistingPeerTableOnRestart checks that the peer, its role and
-// its effective alias survive a restart.
+// its reported alias survive a restart.
 func TestOpenLoadsExistingPeerTableOnRestart(t *testing.T) {
 	clk := newHSClock()
 	s := newHSSettings(t)
@@ -133,8 +133,8 @@ func TestOpenLoadsExistingPeerTableOnRestart(t *testing.T) {
 	if got := restarted.Role(fp); got != RoleDialer {
 		t.Fatalf("role after restart = %v, want dialer", got)
 	}
-	if got := restarted.EffectiveAlias(fp); got != "beta" {
-		t.Fatalf("effective alias after restart = %q, want beta", got)
+	if got, ok := restarted.Alias(fp); !ok || got != "beta" {
+		t.Fatalf("alias after restart = %q, %v, want beta, true", got, ok)
 	}
 }
 

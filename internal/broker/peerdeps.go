@@ -20,12 +20,6 @@ type PairingOps interface {
 	// fingerprint prefix when that alias is empty; ok is false when fp is not a
 	// committed peer.
 	Alias(fp pairing.Fingerprint) (string, bool)
-	// EffectiveAlias returns the alias used for fp, or an empty string when fp
-	// is not a peer.
-	EffectiveAlias(fp pairing.Fingerprint) string
-	// ResolveAlias resolves an alias to a committed peer's fingerprint and
-	// whether exactly one peer reports it.
-	ResolveAlias(alias string) (pairing.Fingerprint, bool)
 	// IsPeer reports whether fp is a committed peer.
 	IsPeer(fp pairing.Fingerprint) bool
 	// Role returns this side's role in the pair with fp.

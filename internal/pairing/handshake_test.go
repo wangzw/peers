@@ -735,8 +735,8 @@ func TestConcurrentAcceptorHandshakesShareAlias(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("handshake %d: %v", i, res.err)
 		}
-		if alias := accP.EffectiveAlias(res.fp); alias != "dup" {
-			t.Fatalf("handshake %d effective alias = %q, want dup", i, alias)
+		if alias, ok := accP.Alias(res.fp); !ok || alias != "dup" {
+			t.Fatalf("handshake %d alias = %q, %v, want dup, true", i, alias, ok)
 		}
 	}
 }

@@ -274,8 +274,8 @@ func TestLoadKeepsDormantLocalAlias(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open with local alias %q: %v", tc.localAlias, err)
 			}
-			if got := p.EffectiveAlias(fp); got != "hostB" {
-				t.Fatalf("effective alias = %q, want the reported hostB", got)
+			if got, ok := p.Alias(fp); !ok || got != "hostB" {
+				t.Fatalf("alias = %q, %v, want hostB, true", got, ok)
 			}
 			entry, ok := p.peers.get(fp)
 			if !ok {
@@ -337,7 +337,7 @@ func TestREQBrokerPairing021_UnpairIdempotent(t *testing.T) {
 }
 
 // TestREQBrokerPairing022_IsPeerFalseAfterUnpair checks that IsPeer, Role and
-// EffectiveAlias report no peer after Unpair.
+// Alias report no peer after Unpair.
 func TestREQBrokerPairing022_IsPeerFalseAfterUnpair(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
@@ -356,8 +356,8 @@ func TestREQBrokerPairing022_IsPeerFalseAfterUnpair(t *testing.T) {
 	if p.Role(fp) != RoleUnknown {
 		t.Fatalf("Role = %v after Unpair, want unknown", p.Role(fp))
 	}
-	if p.EffectiveAlias(fp) != "" {
-		t.Fatalf("EffectiveAlias = %q after Unpair, want empty", p.EffectiveAlias(fp))
+	if _, ok := p.Alias(fp); ok {
+		t.Fatalf("Alias after Unpair = true, want false")
 	}
 }
 
@@ -433,8 +433,8 @@ func TestUnpairSkipsDropWhenRepairReplacesEntry(t *testing.T) {
 	if !p.IsPeer(fp) {
 		t.Fatal("the re-paired entry was removed")
 	}
-	if got := p.EffectiveAlias(fp); got != "new" {
-		t.Fatalf("effective alias = %q, want new", got)
+	if got, ok := p.Alias(fp); !ok || got != "new" {
+		t.Fatalf("alias = %q, %v, want new, true", got, ok)
 	}
 }
 
@@ -713,9 +713,8 @@ func base64Std(b []byte) string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
-// TestPeersSortedByEffectiveAliasThenFingerprint checks that Peers sorts by
-// effective alias.
-func TestPeersSortedByEffectiveAliasThenFingerprint(t *testing.T) {
+// TestPeersSortedByAliasThenFingerprint checks that Peers sorts by alias.
+func TestPeersSortedByAliasThenFingerprint(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fpA, pubA := peerTestKey(t)
@@ -780,11 +779,8 @@ func TestZeroPairingAnswersEmpty(t *testing.T) {
 	if got := p.Peers(); len(got) != 0 {
 		t.Errorf("Peers on zero value = %v, want an empty slice", got)
 	}
-	if p.EffectiveAlias(fp) != "" {
-		t.Errorf("EffectiveAlias on zero value = %q", p.EffectiveAlias(fp))
-	}
-	if _, ok := p.ResolveAlias("x"); ok {
-		t.Errorf("ResolveAlias on zero value = true")
+	if _, ok := p.Alias(fp); ok {
+		t.Errorf("Alias on zero value = true")
 	}
 	if addrs, last := p.Candidates(fp); addrs != nil || last != "" {
 		t.Errorf("Candidates on zero value = %v, %q", addrs, last)
@@ -794,22 +790,22 @@ func TestZeroPairingAnswersEmpty(t *testing.T) {
 	}
 }
 
-// TestUnpairSnapshotsAliasBeforeRemoval checks that EffectiveAlias reports the
-// alias before Unpair and empty after.
+// TestUnpairSnapshotsAliasBeforeRemoval checks that Alias reports the alias
+// before Unpair and none after.
 func TestUnpairSnapshotsAliasBeforeRemoval(t *testing.T) {
 	t.Parallel()
 	table, _, _ := newPeerTestTable(t)
 	fp, pub := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
 	p := &Pairing{peers: table, transport: &peerTestTransport{}}
-	if got := p.EffectiveAlias(fp); got != "hostA" {
-		t.Fatalf("EffectiveAlias before Unpair = %q", got)
+	if got, ok := p.Alias(fp); !ok || got != "hostA" {
+		t.Fatalf("Alias before Unpair = %q, %v", got, ok)
 	}
 	if err := p.Unpair(fp); err != nil {
 		t.Fatalf("Unpair: %v", err)
 	}
-	if got := p.EffectiveAlias(fp); got != "" {
-		t.Fatalf("EffectiveAlias after Unpair = %q", got)
+	if got, ok := p.Alias(fp); ok {
+		t.Fatalf("Alias after Unpair = %q, %v, want empty and false", got, ok)
 	}
 }
 

@@ -14,8 +14,8 @@ func TestObserveAliasEqualToOwnAliasIsStored(t *testing.T) {
 
 	p.ObserveAlias(fp, "beta")
 
-	if got := p.EffectiveAlias(fp); got != "beta" {
-		t.Fatalf("effective alias = %q, want beta", got)
+	if got, ok := p.Alias(fp); !ok || got != "beta" {
+		t.Fatalf("alias = %q, %v, want beta, true", got, ok)
 	}
 	entry, ok := p.peers.get(fp)
 	if !ok {

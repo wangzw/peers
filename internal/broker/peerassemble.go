@@ -72,7 +72,6 @@ func (a *peerAssembler) Assemble(ctx context.Context, cfg ConfigSource, deps *De
 
 	deps.Pairing = store
 	deps.PeerLinks = links
-	deps.Peers = newPeerViewFunc(store, links, func() BrokerCatalog { return deps.Catalog })
 
 	asm.Pairing = concrete
 	asm.Link = lk

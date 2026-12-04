@@ -192,8 +192,8 @@ func TestRealFileOpsAndReadErrors(t *testing.T) {
 	}
 }
 
-// TestPeerTableNilAndZeroGuards checks that Alias and ResolveAlias answer on a
-// nil or zero Pairing as if the table were empty.
+// TestPeerTableNilAndZeroGuards checks that Alias answers on a nil or zero
+// Pairing as if the table were empty.
 func TestPeerTableNilAndZeroGuards(t *testing.T) {
 	t.Parallel()
 
@@ -209,15 +209,9 @@ func TestPeerTableNilAndZeroGuards(t *testing.T) {
 	if _, ok := nilP.Alias(fp); ok {
 		t.Fatal("Alias on a nil Pairing resolved")
 	}
-	if _, ok := nilP.ResolveAlias("taken"); ok {
-		t.Fatal("ResolveAlias on a nil Pairing resolved")
-	}
 	zero := &Pairing{}
 	if _, ok := zero.Alias(fp); ok {
 		t.Fatal("Alias on a zero Pairing resolved")
-	}
-	if _, ok := zero.ResolveAlias("taken"); ok {
-		t.Fatal("ResolveAlias on a zero Pairing resolved")
 	}
 }
 
@@ -258,9 +252,9 @@ func TestPeerTablePutAcceptsEmptyAlias(t *testing.T) {
 	}
 }
 
-// TestPeerTableResolveAliasNeedsExactlyOneMatch covers an alias that no peer
-// reports and one that two peers report.
-func TestPeerTableResolveAliasNeedsExactlyOneMatch(t *testing.T) {
+// TestPeerTablePeersWithAlias covers an alias that no peer reports and one that
+// two peers report.
+func TestPeerTablePeersWithAlias(t *testing.T) {
 	t.Parallel()
 
 	table, _, _ := newPeerTestTable(t)
@@ -269,14 +263,14 @@ func TestPeerTableResolveAliasNeedsExactlyOneMatch(t *testing.T) {
 	fpOther, pubOther := peerTestKey(t)
 	mustPut(t, table, peerTestEntry(fpOther, pubOther, "shared", RoleAcceptor))
 
-	if got, ok := table.resolveAlias(""); ok {
-		t.Fatalf("resolveAlias(\"\") = %s, want no match", got)
+	if got := table.peersWithAlias(""); len(got) != 0 {
+		t.Fatalf("peersWithAlias(\"\") = %v, want no match", got)
 	}
-	if got, ok := table.resolveAlias("shared"); ok {
-		t.Fatalf("resolveAlias(shared) = %s, want no match for two peers", got)
+	if got := table.peersWithAlias("shared"); len(got) != 2 {
+		t.Fatalf("peersWithAlias(shared) = %v, want both peers", got)
 	}
-	if got, ok := table.resolveAlias("missing"); ok {
-		t.Fatalf("resolveAlias(missing) = %s, want no match", got)
+	if got := table.peersWithAlias("missing"); len(got) != 0 {
+		t.Fatalf("peersWithAlias(missing) = %v, want no match", got)
 	}
 }
 

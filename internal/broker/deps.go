@@ -99,12 +99,6 @@ type PublicTopicDirectory interface {
 	PublicTopics() []PublicTopic
 }
 
-// PeerView is the broker's view of paired Brokers' effective local aliases.
-type PeerView interface {
-	// EffectiveAlias returns the local alias for fp, and whether one is known.
-	EffectiveAlias(fp [32]byte) (alias string, ok bool)
-}
-
 // LinkRunner is the link lifecycle Run drives at startup and shutdown.
 type LinkRunner interface {
 	// Listen binds the link listener at address.
@@ -149,7 +143,6 @@ type Deps struct {
 	Config               ConfigSource                   // nil in Run: PackageConfig()
 	Topics               TopicTable                     // required
 	Directory            PublicTopicDirectory           // nil: built-in "not public"
-	Peers                PeerView                       // nil: no peers
 	Clock                Clock                          // nil: SystemClock()
 	Logger               *slog.Logger                   // nil: runlog.NewLogger(os.Stderr, info)
 	Geteuid              func() int                     // nil: os.Geteuid

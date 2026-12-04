@@ -46,21 +46,6 @@ func (f *fakePairing) Fingerprint() pairing.Fingerprint {
 	return f.fingerprint
 }
 
-func (f *fakePairing) EffectiveAlias(fp pairing.Fingerprint) string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.recordLocked("EffectiveAlias")
-	for _, p := range f.peers {
-		if p.Fingerprint == fp {
-			if p.Alias != "" {
-				return p.Alias
-			}
-			return FingerprintPrefix(p.Fingerprint)
-		}
-	}
-	return ""
-}
-
 func (f *fakePairing) Alias(fp pairing.Fingerprint) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -74,24 +59,6 @@ func (f *fakePairing) Alias(fp pairing.Fingerprint) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func (f *fakePairing) ResolveAlias(alias string) (pairing.Fingerprint, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.recordLocked("ResolveAlias")
-	var found pairing.Fingerprint
-	n := 0
-	for _, p := range f.peers {
-		if p.Alias == alias && alias != "" {
-			found = p.Fingerprint
-			n++
-		}
-	}
-	if n != 1 {
-		return pairing.Fingerprint{}, false
-	}
-	return found, true
 }
 
 func (f *fakePairing) IsPeer(fp pairing.Fingerprint) bool {
@@ -222,7 +189,6 @@ func withPeers(p *fakePairing, l *fakePeerLinks) func(*Deps) {
 	return func(d *Deps) {
 		d.Pairing = p
 		d.PeerLinks = l
-		d.Peers = newPeerView(p, l, nil)
 	}
 }
 

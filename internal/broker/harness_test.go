@@ -24,7 +24,6 @@ type testBroker struct {
 	cfg    *fakeConfig
 	topics *fakeTopics
 	dir    *fakeDirectory
-	peers  *fakePeers
 	logs   *syncBuffer
 }
 
@@ -37,7 +36,6 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 	cfg := newFakeConfig(dir)
 	topics := newFakeTopics()
 	directory := newFakeDirectory()
-	peers := newFakePeers()
 	logs := &syncBuffer{}
 	level := new(slog.LevelVar)
 	level.Set(slog.LevelDebug)
@@ -46,7 +44,6 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 		Config:    cfg,
 		Topics:    topics,
 		Directory: directory,
-		Peers:     peers,
 		Clock:     clock,
 		Logger:    runlog.NewLogger(logs, level),
 	}
@@ -84,7 +81,6 @@ func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
 		cfg:    cfg,
 		topics: topics,
 		dir:    directory,
-		peers:  peers,
 		logs:   logs,
 	}
 }

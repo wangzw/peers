@@ -56,7 +56,6 @@ func newReceiveFixture(t *testing.T, settings sendSettings, views ...agentView) 
 	peers := &deliveryPeers{
 		aliases:   map[string]peerID{},
 		effective: map[peerID]string{peer: "hostA"},
-		local:     make(map[peerID]string),
 		self:      self,
 		selfAlias: "hostA",
 	}
@@ -210,7 +209,6 @@ func TestReceiveUsesReportedAliasForPeer(t *testing.T) {
 	f := newReceiveFixture(t, defaultReceiveSettings(), target)
 	f.setHand(target.ID, hand)
 	f.peers.effective[f.peer] = "lab-a"
-	f.peers.local[f.peer] = "lab-local"
 	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
 	f.member(sender, "t1")
 	f.share(target.ID, "t1")

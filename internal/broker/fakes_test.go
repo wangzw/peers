@@ -733,18 +733,3 @@ func (f *fakeDirectory) ResetCalls() {
 	defer f.mu.Unlock()
 	f.calls = nil
 }
-
-type fakePeers struct {
-	aliases map[[32]byte]string
-}
-
-var _ PeerView = (*fakePeers)(nil)
-
-func newFakePeers() *fakePeers {
-	return &fakePeers{aliases: make(map[[32]byte]string)}
-}
-
-func (f *fakePeers) EffectiveAlias(fp [32]byte) (string, bool) {
-	alias, ok := f.aliases[fp]
-	return alias, ok
-}

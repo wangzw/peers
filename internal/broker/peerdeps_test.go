@@ -8,10 +8,6 @@ import (
 	"github.com/wangzw/peers/internal/pairing"
 )
 
-// TestPairingSatisfiesPeerStore carries no body: the compile-time assertions in
-// peers_fakes_test.go fail the build if pairing no longer satisfies PeerStore.
-func TestPairingSatisfiesPeerStore(t *testing.T) {}
-
 // TestFakePairingUnpairRemoves checks that the fake's Unpair removes the peer
 // from every lookup.
 func TestFakePairingUnpairRemoves(t *testing.T) {
@@ -29,8 +25,8 @@ func TestFakePairingUnpairRemoves(t *testing.T) {
 	if got := p.Role(fp(1)); got != pairing.RoleUnknown {
 		t.Errorf("Role(fp(1)) = %v, want RoleUnknown", got)
 	}
-	if _, ok := p.ResolveAlias("one"); ok {
-		t.Error(`ResolveAlias("one") still resolves after Unpair`)
+	if _, ok := p.Alias(fp(1)); ok {
+		t.Error("Alias(fp(1)) still resolves after Unpair")
 	}
 	peers := p.Peers()
 	if len(peers) != 1 || peers[0].Fingerprint != fp(2) {

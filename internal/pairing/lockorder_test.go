@@ -68,7 +68,7 @@ func TestAliasValidationKeepsTheConfigPairingLockOrder(t *testing.T) {
 	p := hsNewPairing(t, s, &hsTransport{}, newHSClock())
 
 	cfg.validator = func(newAlias string) error {
-		if _, ok := p.ResolveAlias(newAlias); ok {
+		if got := p.PeersWithAlias(newAlias); len(got) > 0 {
 			return fmt.Errorf("alias %q resolves to a peer", newAlias)
 		}
 		return nil

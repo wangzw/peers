@@ -94,13 +94,13 @@ func TestREQBrokerPairing002_SelfAliasFromSettingsInHandshake(t *testing.T) {
 	if peer.Alias != "gamma" {
 		t.Fatalf("peer alias after the change = %q, want gamma from settings", peer.Alias)
 	}
-	if got := initP.EffectiveAlias(accP.Fingerprint()); got != "gamma" {
-		t.Fatalf("effective alias after re-pairing = %q, want gamma", got)
+	if got, ok := initP.Alias(accP.Fingerprint()); !ok || got != "gamma" {
+		t.Fatalf("alias after re-pairing = %q, %v, want gamma, true", got, ok)
 	}
 }
 
 // TestREQBrokerPairing003_AliasChangeObservedByLink checks that ObserveAlias
-// changes the effective alias and resolution.
+// changes the reported alias and resolution.
 func TestREQBrokerPairing003_AliasChangeObservedByLink(t *testing.T) {
 	clk := newHSClock()
 	initS := newHSSettings(t)
@@ -116,19 +116,19 @@ func TestREQBrokerPairing003_AliasChangeObservedByLink(t *testing.T) {
 		t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
 	}
 	fp := accP.Fingerprint()
-	if got := initP.EffectiveAlias(fp); got != "beta" {
-		t.Fatalf("effective alias before the change = %q, want beta", got)
+	if got, ok := initP.Alias(fp); !ok || got != "beta" {
+		t.Fatalf("alias before the change = %q, %v, want beta, true", got, ok)
 	}
 
 	initP.ObserveAlias(fp, "renamed")
-	if got := initP.EffectiveAlias(fp); got != "renamed" {
-		t.Fatalf("effective alias after ObserveAlias = %q, want renamed", got)
+	if got, ok := initP.Alias(fp); !ok || got != "renamed" {
+		t.Fatalf("alias after ObserveAlias = %q, %v, want renamed, true", got, ok)
 	}
-	if got, ok := initP.ResolveAlias("renamed"); !ok || got != fp {
-		t.Fatalf("ResolveAlias(renamed) = %s, %v; want the peer fingerprint", got, ok)
+	if got := initP.PeersWithAlias("renamed"); len(got) != 1 || got[0] != fp {
+		t.Fatalf("PeersWithAlias(renamed) = %v, want the peer fingerprint", got)
 	}
-	if _, ok := initP.ResolveAlias("beta"); ok {
-		t.Fatal("the old alias still resolves after the change")
+	if got := initP.PeersWithAlias("beta"); len(got) != 0 {
+		t.Fatal("the old alias still matches after the change")
 	}
 }
 
@@ -690,8 +690,8 @@ func TestInitiatorCommitsResponderAliasAfterObservedRename(t *testing.T) {
 		t.Fatalf("responder: %v", err)
 	}
 
-	if got := initP.EffectiveAlias(accFP); got != "beta" {
-		t.Fatalf("effective alias after the commit = %q, want beta", got)
+	if got, ok := initP.Alias(accFP); !ok || got != "beta" {
+		t.Fatalf("alias after the commit = %q, %v, want beta, true", got, ok)
 	}
 	if peer.Alias != "beta" {
 		t.Fatalf("peer self-reported alias = %q, want beta", peer.Alias)

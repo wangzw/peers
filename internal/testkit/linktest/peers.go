@@ -225,16 +225,6 @@ func (p *FakePeers) Role(fp pairing.Fingerprint) pairing.Role {
 	return role
 }
 
-// EffectiveAlias returns the alias recorded by Add, or the empty string.
-func (p *FakePeers) EffectiveAlias(fp pairing.Fingerprint) string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if peer, ok := p.peers[fp]; ok {
-		return peer.alias
-	}
-	return ""
-}
-
 // Alias returns the alias recorded by Add, or the rendered fingerprint prefix
 // when that alias is empty; ok is false when fp is not in the table.
 func (p *FakePeers) Alias(fp pairing.Fingerprint) (string, bool) {
