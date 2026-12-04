@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -250,7 +250,9 @@ func (a *Agent) openRelayClientLeg(spec RelayClientOpenSpec) RelayClientOpenResu
 	}
 	deadline := time.Now().Add(bound)
 
-	raw, err := (&net.Dialer{Deadline: deadline}).Dial("tcp", spec.Addr)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	raw, err := a.dial(ctx, "tcp", spec.Addr)
+	cancel()
 	if err != nil {
 		return RelayClientOpenResult{Answer: RelayClientAnswer{Kind: "none", At: time.Now()}}
 	}

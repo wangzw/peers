@@ -90,12 +90,13 @@ type RelayProbeResult struct {
 // A handshake or verification failure is reported in the result; an error means
 // the probe could not be carried out.
 func ProbeRelay(ctx context.Context, spec RelayProbeSpec) (RelayProbeResult, error) {
-	return probeRelay(ctx, spec, relayProbeTrustDir)
+	return probeRelay(ctx, spec, relayProbeTrustDir, directDial)
 }
 
-// probeRelay is ProbeRelay trusting trustDir in addition to the system bundle.
-// The agent passes the directory its child processes get as SSL_CERT_DIR.
-func probeRelay(ctx context.Context, spec RelayProbeSpec, trustDir string) (RelayProbeResult, error) {
+// probeRelay is ProbeRelay trusting trustDir in addition to the system bundle
+// and dialing through dial. The agent passes the directory its child processes
+// get as SSL_CERT_DIR and the node's one dial path.
+func probeRelay(ctx context.Context, spec RelayProbeSpec, trustDir string, dial dialFunc) (RelayProbeResult, error) {
 	timeout := spec.Timeout
 	if timeout <= 0 {
 		timeout = relayProbeDefaultTimeout
@@ -109,7 +110,7 @@ func probeRelay(ctx context.Context, spec RelayProbeSpec, trustDir string) (Rela
 	}
 
 	var result RelayProbeResult
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", spec.Addr)
+	raw, err := dial(ctx, "tcp", spec.Addr)
 	if err != nil {
 		result.HandshakeErr = fmt.Sprintf("dial %s: %v", spec.Addr, err)
 		return result, nil
