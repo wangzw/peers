@@ -457,8 +457,8 @@ A relay MUST present to Brokers the certificate read from the certificate file t
 A relay whose configuration does not name both a certificate file and a key file, or whose named files cannot be read as a certificate and its matching key, MUST NOT start, and MUST state why.
 
 - **Acceptance**: Run `peers service run` with the parameter that selects the relay service in each case: no certificate file named; no key file named; a named certificate file that does not exist; a key that does not match the certificate. Each run exits nonzero, no process listens on the relay's port afterwards, and the error names the configuration item or file at fault and the reason.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay060_StartFailures`
 
 ### REQ-relay-061
 
@@ -513,8 +513,8 @@ Every byte a relayed connection carries MUST count against the bandwidth limit o
 The port the relay listens on MUST be an item of the relay's configuration.
 
 - **Acceptance**: With the item not set, a system-level relay service and a user-level relay service each listen on port 17444. Set the item in the relay's configuration file to another free port and restart the relay service: the relay listens on that port, and a Broker whose relay entry names that port registers at the relay.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceListenPortSystemLevel`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceListenPortSystemLevel` (system level); `test/e2e/relayreg/start_test.go` `TestREQRelay067_ListenPort` (user level)
 
 ## Data Requirements
 
