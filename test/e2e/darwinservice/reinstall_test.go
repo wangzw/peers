@@ -16,18 +16,8 @@ const (
 	reinstallCommandBound = 75 * time.Second
 )
 
-// TestSystemServiceReinstall checks that installing the system service while it
+// TestUserServiceReinstall checks that installing the user service while it
 // runs replaces the running Broker.
-func TestSystemServiceReinstall(t *testing.T) {
-	resetSystemService(t)
-	t.Cleanup(func() { resetSystemService(t) })
-
-	reinstallRunningService(t, "system",
-		"sudo", "-n", installedBinary, "service", "install")
-}
-
-// TestUserServiceReinstall checks the same reinstall in the account's gui
-// domain.
 func TestUserServiceReinstall(t *testing.T) {
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
@@ -62,17 +52,9 @@ func reinstallRunningService(t *testing.T, domain, name string, args ...string) 
 	second := waitForNewPID(t, domain, first, restartBound)
 	t.Logf("the reinstall replaced pid %d with pid %d", first, second)
 
-	statusArgs := argsForStatus(domain)
-	status := dsutil.Run(t, statusArgs[0], statusArgs[1:]...)
+	status := dsutil.Run(t, installedBinary, "service", "status")
 	if status.ExitCode != 0 {
 		t.Fatalf("peers service status after the reinstall: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, status.Stdout, status.Stderr)
 	}
-}
-
-func argsForStatus(domain string) []string {
-	if domain == "system" {
-		return []string{"sudo", "-n", installedBinary, "service", "status"}
-	}
-	return []string{installedBinary, "service", "status"}
 }

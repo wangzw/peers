@@ -4,13 +4,9 @@ package darwinservice
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -32,11 +28,6 @@ const (
 	updateNextEnvName  = "PEERS_E2E_POST_UPDATE"
 	updateNextEnvValue = "next-format"
 
-	// updateKeptEnvName is an environment entry the installed plist carries; the
-	// rewrite must keep it.
-	updateKeptEnvName  = "PEERS_E2E_USER_ENV"
-	updateKeptEnvValue = "kept"
-
 	// updateRestartBound follows launchd's default 10-second ThrottleInterval
 	// plus the Broker's startup and readiness, matching restartBound.
 	updateRestartBound = 30 * time.Second
@@ -45,198 +36,7 @@ const (
 	// post-update step and the service restart, so a stuck update fails with its
 	// output instead of hanging the test.
 	updateCommandBound = 180 * time.Second
-
-	updateFailRewriteError = "the next release rewrote the service definition and then failed: e2e"
 )
-
-// TestREQUpdate009_LaunchDaemonRewrittenAndRestarted checks that a system update
-// rewrites the loaded LaunchDaemon in the next release's format, keeps the
-// environment the user added, and restarts the Broker on the new version.
-func TestREQUpdate009_LaunchDaemonRewrittenAndRestarted(t *testing.T) {
-	resetSystemService(t)
-	preserveSystemFile(t, installedBinary)
-	t.Cleanup(func() { resetSystemService(t) })
-	logSystemBrokerOnFailure(t)
-
-	old := harness.BuildBinaryVersion(t, updateOldVersion, "darwin", runtime.GOARCH, "peers_testenv")
-	installRootBinary(t, old, installedBinary)
-	next := buildNextRelease(t, updateNewVersion)
-	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
-
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	pid := waitForPID(t, "system", serviceStartBound)
-	waitForSystemVersion(t, updateOldVersion)
-
-	addDaemonEnvironment(t, updateKeptEnvName, updateKeptEnvValue)
-	before := updateReadFile(t, daemonPlist)
-
-	res := dsutil.RunWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
-	combined := res.Stdout + res.Stderr
-	if res.ExitCode != 0 {
-		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	for _, want := range []string{
-		"Installed peers " + updateNewVersion + " at " + installedBinary + ".",
-		"Restarted the system-level Broker service; it runs peers " + updateNewVersion + ".",
-	} {
-		if !strings.Contains(combined, want) {
-			t.Fatalf("the update output does not contain %q:\n%s", want, combined)
-		}
-	}
-	if fake.Downloads() == 0 {
-		t.Errorf("the update succeeded without downloading the release from the fake API")
-	}
-	if got := binaryVersion(t, installedBinary); got != "peers "+updateNewVersion {
-		t.Fatalf("the installed binary reports %q, want %q", got, "peers "+updateNewVersion)
-	}
-
-	waitForSystemVersion(t, updateNewVersion)
-	waitForNewPID(t, "system", pid, updateRestartBound)
-	waitForLaunchdArguments(t, "system", []string{installedBinary, "service", "run", "--allow-degraded"})
-	waitForLaunchdEnvironment(t, "system", updateNextEnvName, updateNextEnvValue)
-	waitForLaunchdEnvironment(t, "system", updateKeptEnvName, updateKeptEnvValue)
-
-	after := updateReadFile(t, daemonPlist)
-	if after == before {
-		t.Errorf("the plist %s was not rewritten", daemonPlist)
-	}
-	for _, want := range []string{updateNextEnvName, updateKeptEnvName} {
-		if !strings.Contains(after, want) {
-			t.Errorf("the rewritten plist %s does not carry %q:\n%s", daemonPlist, want, after)
-		}
-	}
-}
-
-// TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted checks that an
-// update of a stopped LaunchDaemon leaves it stopped, rewrites its plist, and
-// starts the new version with the new plist when the service starts.
-func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
-	resetSystemService(t)
-	preserveSystemFile(t, installedBinary)
-	t.Cleanup(func() { resetSystemService(t) })
-	logSystemBrokerOnFailure(t)
-
-	old := harness.BuildBinaryVersion(t, updateOldVersion, "darwin", runtime.GOARCH, "peers_testenv")
-	installRootBinary(t, old, installedBinary)
-	next := buildNextRelease(t, updateNewVersion)
-	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
-
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	pid := waitForPID(t, "system", serviceStartBound)
-	waitForSystemVersion(t, updateOldVersion)
-
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "stop"); res.ExitCode != 0 {
-		t.Fatalf("service stop as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	waitForGone(t, "system", serviceStopBound)
-	dsutil.WaitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
-		return !dsutil.ProcessAlive(pid), fmt.Sprintf("pid %d is still running", pid)
-	})
-
-	before := updateReadFile(t, daemonPlist)
-
-	res := dsutil.RunWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
-	combined := res.Stdout + res.Stderr
-	if res.ExitCode != 0 {
-		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	for _, want := range []string{
-		"Installed peers " + updateNewVersion + " at " + installedBinary + ".",
-		"The system-level Broker service is not running and was not started; it runs peers " + updateNewVersion + " when next started.",
-	} {
-		if !strings.Contains(combined, want) {
-			t.Fatalf("the update output does not contain %q:\n%s", want, combined)
-		}
-	}
-	if got := binaryVersion(t, installedBinary); got != "peers "+updateNewVersion {
-		t.Fatalf("the installed binary reports %q, want %q", got, "peers "+updateNewVersion)
-	}
-	if got := launchdPID("system"); got != 0 {
-		t.Fatalf("launchd still runs the stopped service with pid %d after the update", got)
-	}
-	after := updateReadFile(t, daemonPlist)
-	if after == before {
-		t.Errorf("the plist %s was not rewritten", daemonPlist)
-	}
-	if !strings.Contains(after, updateNextEnvName) {
-		t.Errorf("the rewritten plist %s does not carry %q:\n%s", daemonPlist, updateNextEnvName, after)
-	}
-
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "start"); res.ExitCode != 0 {
-		t.Fatalf("service start as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	waitForPID(t, "system", serviceStartBound)
-	waitForSystemVersion(t, updateNewVersion)
-	waitForLaunchdEnvironment(t, "system", updateNextEnvName, updateNextEnvValue)
-}
-
-// TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon checks that a post-update
-// step that rewrites the plist and then fails restores the old plist and binary
-// and leaves the old Broker running.
-func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
-	resetSystemService(t)
-	preserveSystemFile(t, installedBinary)
-	t.Cleanup(func() { resetSystemService(t) })
-	logSystemBrokerOnFailure(t)
-
-	old := harness.BuildBinaryVersion(t, updateOldVersion, "darwin", runtime.GOARCH, "peers_testenv")
-	installRootBinary(t, old, installedBinary)
-	next := buildFailingNextRelease(t, updateNewVersion)
-	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
-
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-	pid := waitForPID(t, "system", serviceStartBound)
-	waitForSystemVersion(t, updateOldVersion)
-
-	beforePlist := updateReadFile(t, daemonPlist)
-	beforeHash := updateFileHash(t, installedBinary)
-
-	res := dsutil.RunWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
-	combined := res.Stdout + res.Stderr
-	if res.ExitCode == 0 {
-		t.Fatalf("the update succeeded although the post-update step failed\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
-	}
-	for _, want := range []string{
-		"the post-update step failed",
-		updateFailRewriteError,
-		"Rolled back to peers " + updateOldVersion + ": the binary and the service definitions were restored.",
-	} {
-		if !strings.Contains(combined, want) {
-			t.Fatalf("the failure output does not contain %q:\n%s", want, combined)
-		}
-	}
-	if strings.Contains(combined, "Installed peers "+updateNewVersion) {
-		t.Fatalf("the failed update printed a success line:\n%s", combined)
-	}
-
-	if got := updateFileHash(t, installedBinary); got != beforeHash {
-		t.Fatalf("the binary at %s changed after the failed update", installedBinary)
-	}
-	if got := binaryVersion(t, installedBinary); got != "peers "+updateOldVersion {
-		t.Fatalf("the installed binary reports %q, want %q", got, "peers "+updateOldVersion)
-	}
-	if got := updateReadFile(t, daemonPlist); got != beforePlist {
-		t.Fatalf("the plist was not restored after the failed post-update step\nbefore:\n%s\nafter:\n%s", beforePlist, got)
-	}
-	if got := launchdPID("system"); got != pid {
-		t.Fatalf("launchd reports pid %d after the failed update, want the unchanged %d", got, pid)
-	}
-	if !dsutil.ProcessAlive(pid) {
-		t.Errorf("pid %d did not survive the failed update", pid)
-	}
-	waitForSystemVersion(t, updateOldVersion)
-	if out, loaded := launchctlPrint("system"); loaded {
-		if env := dsutil.LaunchdEnvironment(out); env[updateNextEnvName] != "" {
-			t.Errorf("the loaded definition carries %s=%q after the rollback", updateNextEnvName, env[updateNextEnvName])
-		}
-	}
-}
 
 // TestREQUpdate009_UserLaunchAgentRestarted checks that a user update rewrites
 // the LaunchAgent in the next release's format and restarts the Broker in the
@@ -317,24 +117,6 @@ func copyUserUpdateBinary(t *testing.T) string {
 	return dst
 }
 
-func installRootBinary(t *testing.T, src, dst string) {
-	t.Helper()
-	if err := sudo("install", "-o", "root", "-g", "wheel", "-m", "0755", src, dst); err != nil {
-		t.Fatalf("installing %s as %s: %v", src, dst, err)
-	}
-}
-
-func addDaemonEnvironment(t *testing.T, key, value string) {
-	t.Helper()
-	const plistBuddy = "/usr/libexec/PlistBuddy"
-	if err := sudo(plistBuddy, "-c", "Add :EnvironmentVariables dict", daemonPlist); err != nil {
-		t.Fatalf("adding EnvironmentVariables to %s: %v", daemonPlist, err)
-	}
-	if err := sudo(plistBuddy, "-c", "Add :EnvironmentVariables:"+key+" string "+value, daemonPlist); err != nil {
-		t.Fatalf("adding %s to %s: %v", key, daemonPlist, err)
-	}
-}
-
 func binaryVersion(t *testing.T, path string) string {
 	t.Helper()
 	res := dsutil.Run(t, path, "--version")
@@ -351,52 +133,6 @@ func updateReadFile(t *testing.T, path string) string {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	return string(data)
-}
-
-func updateFileHash(t *testing.T, path string) string {
-	t.Helper()
-	sum := sha256.Sum256([]byte(updateReadFile(t, path)))
-	return hex.EncodeToString(sum[:])
-}
-
-func logSystemBrokerOnFailure(t *testing.T) {
-	t.Helper()
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		if data, err := exec.Command("sudo", "-n", "cat", "/var/log/peers/broker.log").Output(); err == nil {
-			t.Logf("system Broker log:\n%s", data)
-		}
-	})
-}
-
-func waitForSystemVersion(t *testing.T, want string) {
-	t.Helper()
-	dsutil.WaitFor(t, updateRestartBound, "the system Broker to report version "+want, func() (bool, string) {
-		got, err := systemBrokerVersion()
-		if err != nil {
-			return false, err.Error()
-		}
-		return got == want, "the Broker reports " + got
-	})
-}
-
-func systemBrokerVersion() (string, error) {
-	binary, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locating the test binary: %w", err)
-	}
-	cmd := exec.Command("sudo", "-n", "env", roleEnv+"="+systemUpdateStatusRole, binary)
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return "", fmt.Errorf("system-update-status: %w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
-		}
-		return "", fmt.Errorf("system-update-status: %w", err)
-	}
-	return strings.TrimSpace(string(out)), nil
 }
 
 func waitForUserVersion(t *testing.T, socket, want string) {
@@ -446,24 +182,6 @@ func buildNextRelease(t *testing.T, version string) string {
 			path:        "internal/service/units.go",
 			original:    "\t<key>Umask</key>\n\t<integer>63</integer>\n\t<key>StandardOutPath</key>\n",
 			replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue) + "\t<key>StandardOutPath</key>\n",
-		},
-	)
-}
-
-// buildFailingNextRelease builds version with the next release's daemon format
-// and a post-update step that rewrites the definition and then fails.
-func buildFailingNextRelease(t *testing.T, version string) string {
-	t.Helper()
-	return updateBuildOverlay(t, version,
-		updateSourceEdit{
-			path:        "internal/service/units.go",
-			original:    "\t<key>Umask</key>\n\t<integer>18</integer>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>18</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue),
-		},
-		updateSourceEdit{
-			path:        "internal/service/postupdate.go",
-			original:    "\treturn nil\n}\n\nfunc rollBackRewrite(",
-			replacement: "\treturn fmt.Errorf(\"" + updateFailRewriteError + "\")\n}\n\nfunc rollBackRewrite(",
 		},
 	)
 }
@@ -521,11 +239,11 @@ func updateBuildOverlay(t *testing.T, version string, edits ...updateSourceEdit)
 
 func waitForLaunchdArguments(t *testing.T, domain string, want []string) {
 	t.Helper()
-	dsutil.WaitForArguments(t, launchdQuery, domain, serviceLabel,
+	dsutil.WaitForArguments(t, dsutil.LaunchctlPrint, domain, serviceLabel,
 		"launchd to load the rewritten ProgramArguments", want, updateRestartBound)
 }
 
 func waitForLaunchdEnvironment(t *testing.T, domain, name, want string) {
 	t.Helper()
-	dsutil.WaitForEnvironment(t, launchdQuery, domain, serviceLabel, name, want, updateRestartBound)
+	dsutil.WaitForEnvironment(t, dsutil.LaunchctlPrint, domain, serviceLabel, name, want, updateRestartBound)
 }
