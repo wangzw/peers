@@ -21,6 +21,11 @@ const (
 	// sets, so one propagation hop costs at most one interval.
 	dadReconcileInterval = time.Second
 
+	// dadAddressCheckInterval must match broker.address_check_interval in
+	// dadConfig: after a view change the Broker spots the new addresses at the
+	// next check and republishes the card over the link that is still up.
+	dadAddressCheckInterval = time.Second
+
 	dadPropagationBound = 2*dadReconcileInterval + harness.EventTimeout
 
 	// dadPropagationQuietWindow must span more than one reconciliation
@@ -28,20 +33,10 @@ const (
 	// whole window.
 	dadPropagationQuietWindow = 2*dadReconcileInterval + 3*time.Second
 
-	// dadReconnectMax is link.reconnect_max under harness.FastTimers, copied
-	// here as a literal (harness.FastReconnectMax holds the same value), so the
-	// two must be kept in step.
-	dadReconnectMax = 400 * time.Millisecond
-
-	// gRPC raises client probe intervals below ten seconds to its own
-	// minimum, so ten seconds is the shortest useful interval and the
-	// timeout is shortened instead.
-	dadKeepaliveInterval = 10 * time.Second
-	dadKeepaliveTimeout  = time.Second
-
-	dadAddressChangeBound = dadReconcileInterval + dadKeepaliveInterval +
-		dadKeepaliveTimeout + dadReconnectMax + 2*dadReconcileInterval +
-		harness.EventTimeout
+	// dadAddressChangeBound is one address check plus the two reconciliation
+	// hops from hostA to hostC. The view change leaves the link up, so no
+	// reconnect or keepalive wait enters it.
+	dadAddressChangeBound = dadAddressCheckInterval + dadPropagationBound
 )
 
 // TestCardFollowsAddressChange checks that a public Broker whose interface

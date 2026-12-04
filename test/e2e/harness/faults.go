@@ -815,12 +815,6 @@ func (c *Cluster) setDefaultRouteOn(t testing.TB, node, dev string) {
 	c.Root(t, node, "ip", "route", "replace", "default", "dev", dev)
 }
 
-// DelDefaultRoute removes node's IPv4 default route.
-func (c *Cluster) DelDefaultRoute(t testing.TB, node string) {
-	t.Helper()
-	c.Root(t, node, "ip", "route", "del", "default")
-}
-
 func (c *Cluster) iptables(t testing.TB, node string, args ...string) string {
 	t.Helper()
 	return c.Root(t, node, append([]string{"iptables"}, args...)...)
