@@ -2,6 +2,7 @@ package node
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"runtime"
@@ -52,6 +53,55 @@ func TestHoldPortAndReachable(t *testing.T) {
 	// unreachable without a released ephemeral port staying free.
 	if TCPReachable("127.0.0.1:0", 2*time.Second) {
 		t.Fatal("node: 127.0.0.1:0 is reported reachable")
+	}
+}
+
+// TestAgentWriteConn checks that WriteConn delivers bytes on a connection
+// OpenConn opened and fails for an unknown id.
+func TestAgentWriteConn(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("node: listening on a loopback port: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	received := make(chan []byte, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			received <- nil
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			received <- nil
+			return
+		}
+		received <- buf
+	}()
+
+	tb := NewTB("conn-write", t.TempDir())
+	agent := NewAgent(tb, BaseEnv{Home: t.TempDir()}, "", t.TempDir())
+	defer func() { _ = agent.Close() }()
+
+	id, err := agent.OpenConn(listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("node: OpenConn: %v", err)
+	}
+	if err := agent.WriteConn(id, []byte("hello")); err != nil {
+		t.Fatalf("node: WriteConn: %v", err)
+	}
+	select {
+	case got := <-received:
+		if string(got) != "hello" {
+			t.Fatalf("node: the peer received %q, want %q", got, "hello")
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("node: the peer did not receive the written bytes")
+	}
+	if err := agent.WriteConn("missing", []byte("x")); err == nil {
+		t.Fatal("node: WriteConn accepted an unknown connection id")
 	}
 }
 

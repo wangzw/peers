@@ -434,6 +434,17 @@ type ConnAliveResult struct {
 	Alive bool `json:"alive"`
 }
 
+// ConnWriteRequest writes bytes on a connection ConnOpen opened.
+type ConnWriteRequest struct {
+	// ID names the open connection.
+	ID string `json:"id"`
+	// Data holds the bytes to write.
+	Data []byte `json:"data"`
+}
+
+// ConnWriteResult is empty.
+type ConnWriteResult struct{}
+
 // FloodStartRequest starts a flood of bare TCP connections from a node. Each
 // of Sources distinct loopback source addresses holds PerSource connections.
 type FloodStartRequest struct {

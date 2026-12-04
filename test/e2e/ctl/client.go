@@ -244,6 +244,13 @@ func (c *Client) ConnAlive(ctx context.Context, req ConnAliveRequest) (ConnAlive
 	return out, err
 }
 
+// WriteConn writes bytes on a connection OpenConn opened.
+func (c *Client) WriteConn(ctx context.Context, req ConnWriteRequest) (ConnWriteResult, error) {
+	var out ConnWriteResult
+	err := c.do(ctx, "/v1/probe/conn_write", req, &out)
+	return out, err
+}
+
 // FloodStart starts a flood of bare TCP connections from the node.
 func (c *Client) FloodStart(ctx context.Context, req FloodStartRequest) error {
 	return c.do(ctx, "/v1/flood/start", req, nil)

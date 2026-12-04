@@ -391,6 +391,16 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return ConnAliveResult{Alive: alive}, nil
 
+	case "/v1/probe/conn_write":
+		req, err := decode[ConnWriteRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.WriteConn(req.ID, req.Data); err != nil {
+			return nil, err
+		}
+		return ConnWriteResult{}, nil
+
 	case "/v1/flood/start":
 		req, err := decode[FloodStartRequest](body)
 		if err != nil {

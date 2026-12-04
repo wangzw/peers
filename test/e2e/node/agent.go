@@ -1293,6 +1293,28 @@ func (a *Agent) connAlive(id string) bool {
 	return true
 }
 
+// WriteConn writes data on a connection OpenConn opened.
+func (a *Agent) WriteConn(id string, data []byte) error {
+	return Guard(func() { a.writeConn(id, data) })
+}
+
+func (a *Agent) writeConn(id string, data []byte) {
+	a.mu.Lock()
+	conn, ok := a.conns[id]
+	a.mu.Unlock()
+	if !ok {
+		a.tb.Fatalf("node: unknown connection id %q", id)
+	}
+	// A peer that never reads must not hold the probe until the test timeout.
+	if err := conn.SetWriteDeadline(time.Now().Add(agentDialBound)); err != nil {
+		a.tb.Fatalf("%v", err)
+	}
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
+	if _, err := conn.Write(data); err != nil {
+		a.tb.Fatalf("%v", err)
+	}
+}
+
 // ProbeHello asks a Broker what it does with an unpaired client and returns
 // the reject reason.
 func (a *Agent) ProbeHello(addr string, timeout time.Duration) (string, error) {

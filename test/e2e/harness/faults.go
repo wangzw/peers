@@ -770,6 +770,14 @@ func (c *Cluster) ConnAlive(t testing.TB, node, id string) bool {
 	return res.Alive
 }
 
+// WriteConn writes data on the connection OpenConn made.
+func (c *Cluster) WriteConn(t testing.TB, node, id string, data []byte) {
+	t.Helper()
+	if _, err := c.control(node).WriteConn(context.Background(), ctl.ConnWriteRequest{ID: id, Data: data}); err != nil {
+		t.Fatalf("harness: node %s: writing %d bytes on connection %s: %v", node, len(data), id, err)
+	}
+}
+
 // StartFlood starts a flood of bare TCP connections from node to req.Addr. The
 // node holds Sources times PerSource connections at once and redials them as
 // the listener closes them.

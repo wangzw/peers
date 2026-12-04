@@ -4,13 +4,16 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -103,55 +106,80 @@ func TestInfraCutRestore(t *testing.T) {
 	})
 }
 
-// TestInfraCountersAndCapture checks that the netfilter counters and the packet
-// capture see real traffic.
-func TestInfraCountersAndCapture(t *testing.T) {
+// TestInfraDialProxyRecording checks that the dialer's proxy sees real traffic:
+// three probes are three attempts, the bytes an OpenConn connection writes are
+// upstream bytes, and a plaintext marker in a recording is found by Scan and
+// rejected as TLS by TLSRecords.
+func TestInfraDialProxyRecording(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
 
 	c.HoldPort(t, "hostA", ":17443")
-	addr := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+	hostA := c.Addr("hostA", "wan")
+	addr := net.JoinHostPort(hostA, "17443")
 
-	routerWan := c.Addr("router", "wan")
-	hostAWan := c.Addr("hostA", "wan")
-	syncIn := c.SYNCounter(t, "hostA", harness.Inbound, routerWan, 17443)
-	syncOut := c.SYNCounter(t, "hostB", harness.Outbound, hostAWan, 17443)
+	// The probes and OpenConn are the agent's own dials, so the attempt list is
+	// read with the agent option; Record covers connections dialed after it.
+	proxy := c.DialProxy(t, "hostB")
+	known := make(map[string]bool)
+	for _, conn := range proxy.ConnsIncludingAgent(hostA, true) {
+		known[conn.ID] = true
+	}
+	proxy.Record(hostA, 0)
 
 	for i := 0; i < 3; i++ {
 		if !c.TCPReachable(t, "hostB", addr, faultDialBound) {
 			t.Fatalf("connection %d from hostB to %s failed", i+1, addr)
 		}
 	}
-	if got := syncIn(); got != 3 {
-		t.Fatalf("hostA counted %d inbound SYNs, want 3", got)
+	attempts := 0
+	for _, conn := range proxy.ConnsIncludingAgent(hostA, true) {
+		if !known[conn.ID] {
+			attempts++
+		}
 	}
-	if got := syncOut(); got != 3 {
-		t.Fatalf("hostB counted %d outbound SYNs, want 3", got)
+	if attempts != 3 {
+		t.Fatalf("the dial proxy recorded %d attempts, want 3", attempts)
 	}
 
-	byteIn := c.ByteCounter(t, "hostA", routerWan, 17443)
-	before := byteIn()
-	if result := c.Node("hostB").Exec(t, []string{"sh", "-c",
-		fmt.Sprintf("dd if=/dev/zero bs=1000 count=10 2>/dev/null | nc -N -w 2 %s 17443", hostAWan)}, nil); result.ExitCode != 0 {
-		t.Fatalf("hostB: sending 10000 bytes: exit %d: %s", result.ExitCode, result.Stderr)
-	}
-	harness.Eventually(t, faultDialBound, "the byte counter to see the payload", func() (bool, string) {
-		got := byteIn() - before
-		return got >= 10000, fmt.Sprintf("the counter grew by %d bytes", got)
+	// The bytes written on a connection OpenConn opened count upstream.
+	bytesUp := c.DialBytes(t, "hostB", hostA)
+	id := c.OpenConn(t, "hostB", addr)
+	c.WriteConn(t, "hostB", id, bytes.Repeat([]byte("0"), 10000))
+	harness.Eventually(t, faultDialBound, "the dial proxy to carry the 10000 bytes upstream", func() (bool, string) {
+		up, _ := bytesUp()
+		return up >= 10000, fmt.Sprintf("the proxy carried %d bytes upstream", up)
 	})
 
-	stop := c.Capture(t, "hostA", 17443)
+	// The marker is plaintext and goes on a fresh connection, so the parse
+	// failure names the marker rather than the 10000 filler bytes above. Scan
+	// finds it and TLSRecords rejects the direction.
 	const marker = "E2E-PLAINTEXT-MARKER"
-	if result := c.Node("hostB").Exec(t, []string{"sh", "-c",
-		fmt.Sprintf("printf %s | nc -N -w 2 %s 17443", marker, hostAWan)}, nil); result.ExitCode != 0 {
-		t.Fatalf("hostB: sending the capture marker: exit %d: %s", result.ExitCode, result.Stderr)
+	markerConn := c.OpenConn(t, "hostB", addr)
+	c.WriteConn(t, "hostB", markerConn, []byte(marker))
+	var recorded harness.DialConn
+	conns := proxy.ConnsIncludingAgent(hostA, true)
+	for i := len(conns) - 1; i >= 0; i-- {
+		if !known[conns[i].ID] {
+			recorded = conns[i]
+			break
+		}
 	}
-	pcap := stop()
-	if len(pcap) == 0 {
-		t.Fatal("the capture is empty")
+	if recorded.ID == "" {
+		t.Fatal("the dial proxy recorded no attempt for the connection OpenConn opened")
 	}
-	if !bytes.Contains(pcap, []byte(marker)) {
-		t.Fatalf("the capture does not contain the plaintext marker %q", marker)
+	harness.Eventually(t, faultDialBound, "Scan to find the plaintext marker", func() (bool, string) {
+		found := proxy.Scan(recorded.ID, [][]byte{[]byte(marker)})
+		return len(found) == 1 && found[0], "the marker is not in the recording"
+	})
+	client := ctl.Dial(filepath.Join(c.CTLDir(t, "hostB"), "ctl.sock"))
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), faultDialBound)
+	defer cancel()
+	if _, err := client.DialProxyTLSRecords(ctx, ctl.DialProxyTLSRecordsRequest{ID: recorded.ID, Direction: "up"}); err == nil {
+		t.Fatalf("TLSRecords parsed the plaintext recording of connection %s as TLS", recorded.ID)
+	} else if !strings.Contains(err.Error(), "TLS record") {
+		t.Fatalf("TLSRecords rejected connection %s with %v, want an error from the TLS record parser", recorded.ID, err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -388,6 +389,51 @@ func TestCtlBrokerStartFailureIsResult(t *testing.T) {
 	}
 	if want := "listen address :1 is not available"; result.StderrLast != want {
 		t.Errorf("stderr last line = %q, want %q", result.StderrLast, want)
+	}
+}
+
+// TestCtlConnWriteRoundTrip checks that the conn_write route delivers the bytes
+// on a connection conn_open opened.
+func TestCtlConnWriteRoundTrip(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := context.Background()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening on a loopback port: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	received := make(chan []byte, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			received <- nil
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			received <- nil
+			return
+		}
+		received <- buf
+	}()
+
+	opened, err := client.OpenConn(ctx, ctl.ConnOpenRequest{Addr: listener.Addr().String()})
+	if err != nil {
+		t.Fatalf("opening a connection: %v", err)
+	}
+	if _, err := client.WriteConn(ctx, ctl.ConnWriteRequest{ID: opened.ID, Data: []byte("hello")}); err != nil {
+		t.Fatalf("writing on connection %s: %v", opened.ID, err)
+	}
+	select {
+	case got := <-received:
+		if string(got) != "hello" {
+			t.Fatalf("the peer received %q, want %q", got, "hello")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the peer did not receive the written bytes")
 	}
 }
 
