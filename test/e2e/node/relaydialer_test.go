@@ -70,9 +70,10 @@ func TestRelayDialerRootCAsFollowTheAgentEnvironment(t *testing.T) {
 
 // TestRelayRootCAsFailsOnUnreadableBundle checks that a system bundle the agent
 // cannot read fails the test instead of silently leaving the product's roots,
-// which would show only as an unknown authority.
+// which would show only as an unknown authority. A directory named as the
+// bundle is a read the agent cannot carry out on every platform and every uid.
 func TestRelayRootCAsFailsOnUnreadableBundle(t *testing.T) {
-	redirectRelayProbeRoots(t, filepath.Join(t.TempDir(), "missing.crt"), "")
+	redirectRelayProbeRoots(t, t.TempDir(), "")
 	agent := NewAgent(NewTB("relay-roots", t.TempDir()), BaseEnv{
 		Home: t.TempDir(), Path: os.Getenv("PATH"), Extra: map[string]string{"SSL_CERT_DIR": ""},
 	}, os.Args[0], t.TempDir())
@@ -85,6 +86,33 @@ func TestRelayRootCAsFailsOnUnreadableBundle(t *testing.T) {
 	}
 	if !strings.Contains(fatal.Msg, "reading the system bundle") {
 		t.Fatalf("relayRootCAs failed with %q, want the bundle read", fatal.Msg)
+	}
+}
+
+// TestRelayRootCAsWithoutTheSystemBundle checks that a platform where the Linux
+// system bundle does not exist, as macOS is, still builds the roots from the
+// node's trust directory instead of failing the test.
+func TestRelayRootCAsWithoutTheSystemBundle(t *testing.T) {
+	cert := newRelayProbeTestCert(t, "127.0.0.1")
+	redirectRelayProbeRoots(t, filepath.Join(t.TempDir(), "ca-certificates.crt"), "")
+	trustDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(trustDir, "test-ca.crt"), cert.caPEM, 0o644); err != nil {
+		t.Fatalf("writing the test authority: %v", err)
+	}
+	agent := NewAgent(NewTB("relay-roots", t.TempDir()), BaseEnv{
+		Home: t.TempDir(), Path: os.Getenv("PATH"), Extra: map[string]string{"SSL_CERT_DIR": trustDir},
+	}, os.Args[0], t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+
+	var pool *x509.CertPool
+	if fatal, ok := catchFatal(func() { pool = agent.relayRootCAs() }); ok {
+		t.Fatalf("relayRootCAs failed on a missing system bundle: %s", fatal.Msg)
+	}
+	if pool == nil {
+		t.Fatal("relayRootCAs returned nil although the trust directory holds an authority")
+	}
+	if _, err := cert.cert.Leaf.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
+		t.Fatalf("the leaf did not verify against the agent's roots: %v", err)
 	}
 }
 

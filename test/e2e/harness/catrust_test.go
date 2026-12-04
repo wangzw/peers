@@ -30,7 +30,7 @@ type fakeCtlRequest struct {
 // did not expect.
 func newFakeCtlServer(t *testing.T) (string, func() []fakeCtlRequest) {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "ctl.sock")
+	socket := filepath.Join(newSocketTempDir(t, "ctl.sock"), "ctl.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatalf("harness: listening for a fake control endpoint: %v", err)

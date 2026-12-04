@@ -30,7 +30,9 @@ const (
 // loaded once per process, before a test can install its authority. The probe
 // also trusts every file in the trust directory it is given; both are package
 // variables so a test can redirect them. The agent passes the directory its
-// child processes get; a direct call reads none by default.
+// child processes get; a direct call reads none by default. A platform without
+// this bundle, as macOS is, contributes no system roots and the pool holds only
+// the trust directory.
 var (
 	relayProbeSystemCABundle = "/etc/ssl/certs/ca-certificates.crt"
 	relayProbeTrustDir       = ""
@@ -201,15 +203,24 @@ func relayProbeRoots(trustDir string) (*x509.CertPool, error) {
 }
 
 // appendTrustRoots adds the system bundle and every readable file in trustDir
-// to pool and reports whether any certificate was added. A missing trust
-// directory is not an error, and a file it cannot read is skipped as Go's
-// system root loader skips it.
+// to pool and reports whether any certificate was added. A missing system
+// bundle is not an error: a platform without the Linux bundle, as macOS is,
+// contributes no system roots and the pool holds only the trust directory. A
+// missing trust directory is not an error either, a file it cannot read is
+// skipped as Go's system root loader skips it, and any other error reading
+// either path is returned.
 func appendTrustRoots(pool *x509.CertPool, trustDir string) (bool, error) {
+	added := false
 	data, err := os.ReadFile(relayProbeSystemCABundle)
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// A platform without the Linux bundle, as macOS is, has no system
+		// roots here; the product falls back to its own when the pool is empty.
+	case err != nil:
 		return false, fmt.Errorf("node: relay probe: reading the system bundle %s: %w", relayProbeSystemCABundle, err)
+	default:
+		added = pool.AppendCertsFromPEM(data)
 	}
-	added := pool.AppendCertsFromPEM(data)
 
 	if trustDir != "" {
 		entries, err := os.ReadDir(trustDir)

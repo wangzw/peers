@@ -140,9 +140,10 @@ func (a *Agent) StopRelayDialer() error {
 
 // relayRootCAs returns the roots the node's product relay client verifies a
 // relay certificate against: the system bundle plus the node's trust
-// directory. It returns nil, leaving the product's system roots, only when
-// neither holds a certificate; an error reading them fails the test instead of
-// silently falling back, which would show as an unknown authority.
+// directory. A missing system bundle, as on macOS, contributes nothing. It
+// returns nil, leaving the product's system roots, only when neither holds a
+// certificate; any other error reading them fails the test instead of silently
+// falling back, which would show as an unknown authority.
 func (a *Agent) relayRootCAs() *x509.CertPool {
 	pool := x509.NewCertPool()
 	added, err := appendTrustRoots(pool, a.trustDir())
