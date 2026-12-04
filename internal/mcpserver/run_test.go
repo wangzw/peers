@@ -414,7 +414,19 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 	opts.getwd = func() (string, error) { return dir, nil }
-	opts.defaultTopics = nil
+	// The first completion consults the default topics before deciding whether
+	// to join them; waiting for that call tells the test the completion has been
+	// processed, so stopping the Broker next cannot leave it for the restarted
+	// registration to treat as the first completion.
+	firstLookup := make(chan struct{}, 1)
+	opts.defaultTopics = func(ctx context.Context, dir string) adapter.DefaultTopicsResult {
+		res := adapter.DefaultTopics(ctx, dir, nil)
+		select {
+		case firstLookup <- struct{}{}:
+		default:
+		}
+		return res
+	}
 
 	handlers := fakelocal.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
@@ -438,6 +450,11 @@ func TestRunDoesNotJoinWhenAutoJoinIsOff(t *testing.T) {
 		t.Fatalf("join_topic marker failed: %s", textContent(t, res))
 	}
 	runWaitJoinTopic(t, srv, "marker")
+	select {
+	case <-firstLookup:
+	case <-time.After(eventTimeout):
+		t.Fatal("the first registration completion never consulted the default topics")
+	}
 
 	srv.Stop()
 	srv = fakelocal.Start(t, sock, handlers)
