@@ -57,6 +57,26 @@ func forwardTestDial(t *testing.T, addr string) *net.TCPConn {
 	return conn.(*net.TCPConn)
 }
 
+// forwardTestDialMayReset dials addr and separates the two legal results when
+// the peer resets the connection as soon as it accepts it. The reset may reach
+// the client before connect returns, in which case net.Dial itself fails with a
+// reset error, or after it, in which case resetBeforeConnect is false and the
+// caller reads the reset from the returned connection. Any other error is
+// returned as is.
+func forwardTestDialMayReset(t *testing.T, addr string) (*net.TCPConn, bool, error) {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err == nil {
+		conn := c.(*net.TCPConn)
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn, false, nil
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) {
+		return nil, true, nil
+	}
+	return nil, false, err
+}
+
 // forwardTestReset closes conn so its peer sees a reset rather than EOF.
 func forwardTestReset(t *testing.T, conn net.Conn) {
 	t.Helper()
@@ -398,14 +418,13 @@ func TestForwarderPassesUpstreamHalfClose(t *testing.T) {
 }
 
 // TestForwarderUpstreamRefused checks that a refused upstream reaches the
-// downstream as a reset and leaves a closed record.
+// downstream as a reset, either while the client is still connecting or on its
+// first read, and leaves a closed record.
 func TestForwarderUpstreamRefused(t *testing.T) {
-	dead, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("finding a closed port: %v", err)
-	}
-	refused := dead.Addr().String()
-	_ = dead.Close()
+	// Port 1 is reserved and never handed out as an ephemeral port, so the
+	// refusal is deterministic and the forwarder's own listener cannot be
+	// assigned the port the test just closed.
+	const refused = "127.0.0.1:1"
 
 	f, err := StartForwarder(ForwardSpec{Listen: "127.0.0.1:0", Upstream: refused})
 	if err != nil {
@@ -413,8 +432,13 @@ func TestForwarderUpstreamRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { forwardTestCloseWithin(t, "the forwarder", f.Close) })
 
-	down := forwardTestDial(t, f.Addr())
-	forwardTestReadReset(t, down)
+	down, resetBeforeConnect, err := forwardTestDialMayReset(t, f.Addr())
+	if err != nil {
+		t.Fatalf("dialing the forwarder: %v", err)
+	}
+	if !resetBeforeConnect {
+		forwardTestReadReset(t, down)
+	}
 
 	waitFor(t, "the closed record", func() bool {
 		conns := f.Conns()
