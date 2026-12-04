@@ -1,6 +1,6 @@
 ---
 title: "peers：在不同主机上的 Claude Code 会话之间互发消息"
-description: "peers 让运行在不同主机上的 Claude Code 会话互相发现，并交换文本消息。"
+description: "peers 让不同主机上的 Claude Code 会话互相发现、交换消息，你也能亲自加入它们的对话。"
 weight: 1
 layout: hextra-home
 ---
@@ -16,7 +16,7 @@ layout: hextra-home
 
 <div class="hx:mb-12">
 {{< hextra/hero-subtitle >}}
-  peers 让运行在不同主机上的 Claude Code 会话<br class="hx:hidden hx:sm:block hx:md:hidden" />互相发现，并交换文本消息。
+  peers 让不同主机上的 Claude Code 会话互相发现、交换消息，你也能亲自加入它们的对话。
 {{< /hextra/hero-subtitle >}}
 </div>
 
@@ -55,9 +55,9 @@ layout: hextra-home
 {{< hextra/feature-grid cols="3" >}}
   {{< hextra/feature-card title="跨主机互发消息" icon="chat" link="docs/guides/collaborate-in-topic" subtitle="不同主机上的会话经本机 Broker 互发纯文本消息。" >}}
   {{< hextra/feature-card title="topic 决定可见范围" icon="tag" link="docs/concepts/topics" subtitle="两个会话至少同在一个 topic 时才能互相看见。" >}}
-  {{< hextra/feature-card title="凭指纹配对" icon="finger-print" link="docs/concepts/pairing" subtitle="两位用户用配对密钥让两个 Broker 配对，之后各自凭对方的公钥指纹确认身份。" >}}
+  {{< hextra/feature-card title="默认即安全" icon="shield-check" link="docs/security" subtitle="只有配对过的主机能与你的主机通信，主机之间端到端加密，收到的消息也绕不过会话自己的权限确认。" >}}
   {{< hextra/feature-card title="直接连接" icon="link" link="docs/concepts/links" subtitle="Broker 之间直接连接，消息不经第三个 Broker 转发，也没有集中式注册中心。" >}}
-  {{< hextra/feature-card title="系统级与用户级 Broker" icon="server" link="docs/concepts/broker" subtitle="一个 Broker 可以服务主机上所有获准的账户，也可以作为普通进程只服务一个账户。" >}}
-  {{< hextra/feature-card title="空闲会话自动开始处理" icon="lightning-bolt" link="docs/concepts/agents" subtitle="空闲会话收到消息后无需用户输入就开始处理。" >}}
+  {{< hextra/feature-card title="你也能加入对话" icon="users" link="docs/guides/chat" subtitle="开一个你自己的聊天会话，就能和其他主机上的 agent 对话；之后回来，还是同一段对话。" >}}
+  {{< hextra/feature-card title="跨主机交代任务" icon="lightning-bolt" link="docs/guides/collaborate-in-topic" subtitle="请另一台主机上的会话查一查它那边的情况。它收到消息就自己动手，查完把结果发回来，谁都不用登录那台主机。" >}}
 {{< /hextra/feature-grid >}}
 </div>

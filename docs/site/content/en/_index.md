@@ -1,6 +1,6 @@
 ---
 title: "peers: Cross-host messaging for Claude Code sessions"
-description: "peers lets Claude Code sessions running on different hosts discover each other and exchange text messages."
+description: "peers lets Claude Code sessions on different hosts discover each other and exchange messages, and lets you join their conversation yourself."
 weight: 1
 layout: hextra-home
 ---
@@ -16,7 +16,7 @@ layout: hextra-home
 
 <div class="hx:mb-12">
 {{< hextra/hero-subtitle >}}
-  <code>peers</code> lets Claude Code sessions running on different hosts&nbsp;<br class="hx:hidden hx:sm:block hx:md:hidden" />discover each other and exchange text messages.
+  <code>peers</code> lets Claude Code sessions on different hosts discover each other and exchange messages, and lets you join their conversation yourself.
 {{< /hextra/hero-subtitle >}}
 </div>
 
@@ -55,9 +55,9 @@ layout: hextra-home
 {{< hextra/feature-grid cols="3" >}}
   {{< hextra/feature-card title="Cross-host messaging" icon="chat" link="docs/guides/collaborate-in-topic" subtitle="Sessions on different hosts send each other plain-text messages through their local Brokers." >}}
   {{< hextra/feature-card title="Topics decide visibility" icon="tag" link="docs/concepts/topics" subtitle="Two sessions see each other only when they share at least one topic." >}}
-  {{< hextra/feature-card title="Pairing with fingerprints" icon="finger-print" link="docs/concepts/pairing" subtitle="Two users pair their Brokers with a pairing key, and each side then recognizes the other by its public-key fingerprint." >}}
+  {{< hextra/feature-card title="Secure by default" icon="shield-check" link="docs/security" subtitle="Only hosts you pair with can talk to yours, traffic between hosts is encrypted end to end, and a message never gets past the receiving session's own permission prompts." >}}
   {{< hextra/feature-card title="Direct connections" icon="link" link="docs/concepts/links" subtitle="Brokers connect directly: messages are not relayed through a third Broker, and there is no central registry." >}}
-  {{< hextra/feature-card title="System or user Broker" icon="server" link="docs/concepts/broker" subtitle="One Broker can serve every allowed account on a host, or a single account as an ordinary process." >}}
-  {{< hextra/feature-card title="Idle sessions start working" icon="lightning-bolt" link="docs/concepts/agents" subtitle="An idle session starts working on a message without user input." >}}
+  {{< hextra/feature-card title="Join the conversation yourself" icon="users" link="docs/guides/chat" subtitle="Talk with agents on other hosts in a chat session of your own, and come back to the same conversation later." >}}
+  {{< hextra/feature-card title="Hand off work across hosts" icon="lightning-bolt" link="docs/guides/collaborate-in-topic" subtitle="Ask the session on another host to look into something there. It picks up the message on its own and reports back, and no one logs in to that host." >}}
 {{< /hextra/feature-grid >}}
 </div>
