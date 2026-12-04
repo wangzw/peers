@@ -936,3 +936,19 @@ func TestSendPeerErrorUsesReportedAlias(t *testing.T) {
 		t.Fatalf("Message = %q, must not name the local alias %q", e.Message, "lab-local")
 	}
 }
+
+// TestSendPeerRefRequiredBareNameNamesTheBroker checks the local refusal phrase
+// for a bare name that only a ref-required member carries.
+func TestSendPeerRefRequiredBareNameNamesTheBroker(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	caller := f.caller("observer", "1a2b3c")
+	f.share(caller.ID, "t1")
+	f.member(remoteMember{Name: "worker", Ref: "abcdef123456", RefRequired: true}, "t1")
+
+	err := f.send(caller, "worker@hostB", "hi")
+	e := requireSendPeerError(t, err)
+	if !strings.Contains(e.Message, "on Broker hostB: the name belongs to another account") {
+		t.Fatalf("message = %q, want the refusal naming Broker hostB", e.Message)
+	}
+}

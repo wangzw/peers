@@ -246,21 +246,21 @@ func TestRemoteRefRequiredBareNameNotFound(t *testing.T) {
 	}
 	cands := remoteCandidates(members, func(remoteMember) bool { return true }, resolveTestAddr)
 
-	_, err := pickTarget(parsedAddress{Name: "worker", Alias: "h"}, cands, remoteRefMatch, "on hostB")
+	_, err := pickTarget(parsedAddress{Name: "worker", Alias: "h"}, cands, remoteRefMatch, "on Broker hostB")
 	if err == nil {
 		t.Fatal("a bare-name send to a ref-required member succeeded, want not_found")
 	}
 	if got := err.Code; got != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
 		t.Fatalf("code = %v, want not_found (message %q)", got, err.Message)
 	}
-	if !strings.Contains(err.Message, "on hostB: the name belongs to another account") {
+	if !strings.Contains(err.Message, "on Broker hostB: the name belongs to another account") {
 		t.Fatalf("message = %q, want the ownership refusal text with the peer alias", err.Message)
 	}
 	if strings.Contains(err.Message, resolveTestAddr("worker", "abcdef123456", false)) {
 		t.Fatalf("message = %q leaks the ref-required member's address", err.Message)
 	}
 
-	idx, err := pickTarget(parsedAddress{Name: "worker", Ref: "abcdef123456", Alias: "h"}, cands, remoteRefMatch, "on hostB")
+	idx, err := pickTarget(parsedAddress{Name: "worker", Ref: "abcdef123456", Alias: "h"}, cands, remoteRefMatch, "on Broker hostB")
 	if err != nil {
 		t.Fatalf("send to the ref-required member's ref: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestRemoteRefRequiredBareNameNotFound(t *testing.T) {
 		t.Fatalf("idx = %d, want the ref-required member 0", idx)
 	}
 
-	idx, err = pickTarget(parsedAddress{Name: "solo", Alias: "h"}, cands, remoteRefMatch, "on hostB")
+	idx, err = pickTarget(parsedAddress{Name: "solo", Alias: "h"}, cands, remoteRefMatch, "on Broker hostB")
 	if err != nil {
 		t.Fatalf("by-name send to an ordinary member: %v", err)
 	}
