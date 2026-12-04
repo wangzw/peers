@@ -257,8 +257,8 @@ The command-line client MUST NOT pair with a Broker.
 The command-line client MUST NOT connect to a relay.
 
 - **Acceptance**: While the client exchanges messages with an agent on a host paired through a relay, the client opens no connection to the relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_chat_test.go` `TestRelayChatClientStaysLocal`
 
 ### REQ-human-channel-034
 
