@@ -217,8 +217,12 @@ func TestRepeatedAliases(t *testing.T) {
 			WithHostImage("hostC", image))
 		aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 		raStartBroker(t, aNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig()})
-		raStartBroker(t, bNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig("broker:\n  alias: hostB\n")})
-		raStartBroker(t, cNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig("broker:\n  alias: hostB\n")})
+		// A v0.6.3 Broker has no injection point and the internal network has no
+		// default route, so each one that creates a key is told what to advertise.
+		raStartBroker(t, bNode, harness.BrokerSpec{Args: []string{"--user"},
+			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostB", "net"))})
+		raStartBroker(t, cNode, harness.BrokerSpec{Args: []string{"--user"},
+			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostC", "net"))})
 		aOp, bOp, cOp := alOperator(t, aNode), alOperator(t, bNode), alOperator(t, cNode)
 
 		// Under 0.6.3 A assigns B its own alias and C a local alias.
@@ -307,9 +311,12 @@ func TestRepeatedAliases(t *testing.T) {
 			WithHostImage("hostD", image))
 		aNode, bNode, cNode, dNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
 		raStartBroker(t, aNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig()})
-		raStartBroker(t, bNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig("broker:\n  alias: hostB\n")})
-		raStartBroker(t, cNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig("broker:\n  alias: hostB\n")})
-		raStartBroker(t, dNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig("broker:\n  alias: hostB\n")})
+		raStartBroker(t, bNode, harness.BrokerSpec{Args: []string{"--user"},
+			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostB", "net"))})
+		raStartBroker(t, cNode, harness.BrokerSpec{Args: []string{"--user"},
+			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostC", "net"))})
+		raStartBroker(t, dNode, harness.BrokerSpec{Args: []string{"--user"},
+			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostB\n"), c.SelfAdvertise("hostD", "net"))})
 		aOp, bOp, cOp, dOp := alOperator(t, aNode), alOperator(t, bNode), alOperator(t, cNode), alOperator(t, dNode)
 
 		// Under 0.6.3 A assigns B its own alias and C a local alias.
@@ -358,7 +365,8 @@ func TestRepeatedAliases(t *testing.T) {
 			WithHostImage("hostB", image))
 		aNode, eNode := c.Node("hostA"), c.Node("hostB")
 		raStartBroker(t, aNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig()})
-		raStartBroker(t, eNode, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: alConfig("broker:\n  alias: hostX\n")})
+		raStartBroker(t, eNode, harness.BrokerSpec{Args: []string{"--user"},
+			ConfigYAML: harness.ConfigYAML(alConfig("broker:\n  alias: hostX\n"), c.SelfAdvertise("hostB", "net"))})
 		aOp, eOp := alOperator(t, aNode), alOperator(t, eNode)
 
 		keyE := alCreateKey(t, eOp)
