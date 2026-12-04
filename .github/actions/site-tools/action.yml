@@ -16,8 +16,10 @@ runs:
         curl -sSL -o "$RUNNER_TEMP/hugo.tar.gz" "${base}/hugo_${version}_linux-amd64.tar.gz"
         printf '%s  %s\n' "$checksum" "$RUNNER_TEMP/hugo.tar.gz" | sha256sum -c -
         tar -xzf "$RUNNER_TEMP/hugo.tar.gz" -C "$RUNNER_TEMP" hugo
-        sudo install -m 0755 "$RUNNER_TEMP/hugo" /usr/local/bin/hugo
-        hugo version
+        install -d "$RUNNER_TEMP/bin"
+        install -m 0755 "$RUNNER_TEMP/hugo" "$RUNNER_TEMP/bin/hugo"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/bin/hugo" version
     - name: Install lychee
       shell: bash
       run: |
@@ -29,5 +31,7 @@ runs:
         checksum="$(awk '{print $1}' "$RUNNER_TEMP/${archive}.sha256")"
         printf '%s  %s\n' "$checksum" "$RUNNER_TEMP/${archive}" | sha256sum -c -
         tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP"
-        sudo install -m 0755 "$RUNNER_TEMP/lychee-x86_64-unknown-linux-gnu/lychee" /usr/local/bin/lychee
-        lychee --version
+        install -d "$RUNNER_TEMP/bin"
+        install -m 0755 "$RUNNER_TEMP/lychee-x86_64-unknown-linux-gnu/lychee" "$RUNNER_TEMP/bin/lychee"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/bin/lychee" --version
