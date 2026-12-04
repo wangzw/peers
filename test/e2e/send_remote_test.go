@@ -297,7 +297,7 @@ func TestRemoteSendFaults(t *testing.T) {
 		// the same side the receiver's INPUT counter measured before. The
 		// dial proxy records the bare IP:port, not the display form the
 		// pairing key shows.
-		dialed := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+		dialed := c.PublicAddr("hostA", "17443")
 		upBytes := c.DialBytes(t, "hostB", dialed)
 		upstream := func() int64 {
 			up, _ := upBytes()
@@ -565,7 +565,7 @@ func srConnect(t *testing.T, op *harness.Session, address, key string) harness.R
 
 func srShownAddress(t *testing.T, c *harness.Cluster, node string, shown []string) string {
 	t.Helper()
-	want := net.JoinHostPort(c.Addr(node, "wan"), "17443")
+	want := c.PublicAddr(node, "17443")
 	for _, address := range shown {
 		if address == want {
 			return address
