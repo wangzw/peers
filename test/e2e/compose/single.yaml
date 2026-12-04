@@ -3,6 +3,8 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTA_NAME:-hostA}
     init: true
+    environment:
+      PEERS_TEST_NET_DIR: /ctl/net
     cap_add:
       - NET_ADMIN
       - NET_RAW

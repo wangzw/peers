@@ -5,6 +5,8 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTA_NAME:-hostA}
     init: true
+    environment:
+      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTA}:/ctl"]
     environment:
@@ -15,6 +17,8 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTB_NAME:-hostB}
     init: true
+    environment:
+      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTB}:/ctl"]
     environment:
@@ -26,6 +30,8 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTC_NAME:-hostC}
     init: true
+    environment:
+      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTC}:/ctl"]
     environment:
@@ -37,6 +43,8 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTD_NAME:-hostD}
     init: true
+    environment:
+      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTD}:/ctl"]
     environment:

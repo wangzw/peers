@@ -179,22 +179,19 @@ func TopoFlat(n int) Topology {
 	all := []string{"hostA", "hostB", "hostC", "hostD"}
 	nodes := append([]string(nil), all[:n]...)
 	networks := make(map[string]string, n)
+	views := make(map[string]NetView, n)
 	for _, node := range nodes {
 		networks[node] = "net"
+		views[node] = NetView{Default4: "net"}
 	}
-	topo := Topology{
+	return Topology{
 		file:     "flat.yaml",
 		nodes:    nodes,
 		networks: networks,
+		views:    views,
 		env:      map[string]string{"COMPOSE_PROFILES": strconv.Itoa(n)},
 		faults:   flatFaultPlan,
 	}
-	topo.init = func(t *testing.T, c *Cluster) {
-		for _, node := range nodes {
-			c.SetDefaultRoute(t, node, "")
-		}
-	}
-	return topo
 }
 
 // TopoRelay returns a topology of brokers Broker nodes and relays relay nodes
@@ -211,8 +208,10 @@ func TopoRelay(brokers, relays int) Topology {
 	allRelays := []string{"relay1", "relay2"}
 	nodes := append(append([]string(nil), allBrokers[:brokers]...), allRelays[:relays]...)
 	networks := make(map[string]string, len(nodes))
+	views := make(map[string]NetView, len(nodes))
 	for _, node := range nodes {
 		networks[node] = "net"
+		views[node] = NetView{Default4: "net"}
 	}
 	var profiles []string
 	if brokers >= 3 {
@@ -224,39 +223,31 @@ func TopoRelay(brokers, relays int) Topology {
 	if relays >= 2 {
 		profiles = append(profiles, "relay2")
 	}
-	topo := Topology{
+	return Topology{
 		file:     "relay.yaml",
 		nodes:    nodes,
 		networks: networks,
+		views:    views,
 		env:      map[string]string{"COMPOSE_PROFILES": strings.Join(profiles, ",")},
 		faults:   flatFaultPlan,
 	}
-	topo.init = func(t *testing.T, c *Cluster) {
-		for _, node := range nodes {
-			c.SetDefaultRoute(t, node, "")
-		}
-	}
-	return topo
 }
 
 // TopoFlatV6 has hostA and hostB on one dual-stack network and hostB on a
-// second dual-stack network. Neither node has an IPv6 default route.
+// second dual-stack network. The Brokers read an IPv4 default route from the
+// view; the view has no IPv6 default route unless a test writes one.
 var TopoFlatV6 = Topology{
 	file:     "flatv6.yaml",
 	nodes:    []string{"hostA", "hostB"},
 	networks: map[string]string{"hostA": "net", "hostB": "net"},
+	views: map[string]NetView{
+		"hostA": {Default4: "net"},
+		"hostB": {Default4: "net"},
+	},
 	envFunc: func(t *testing.T) map[string]string {
 		return map[string]string{
 			"V6_NET":  randomULA(1),
 			"V6_VIRT": randomULA(2),
-		}
-	},
-	init: func(t *testing.T, c *Cluster) {
-		for _, node := range []string{"hostA", "hostB"} {
-			c.setDefaultRouteOn(t, node, c.device(t, node, "net"))
-			// Docker may install an IPv6 default route of its own; the
-			// topology is meant to have none until AddDefaultRoute6 runs.
-			_, _ = c.RootOK(t, node, "ip", "-6", "route", "del", "default")
 		}
 	},
 }
