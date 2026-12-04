@@ -16,9 +16,6 @@ import (
 )
 
 const (
-	// dadPortNum is the default Broker port as a number, for the SYN counter.
-	dadPortNum = 17443
-
 	// dadReconcileInterval must match the reconciliation interval dadConfig
 	// sets, so one propagation hop costs at most one interval.
 	dadReconcileInterval = time.Second
@@ -155,14 +152,13 @@ func TestNoDialToCardAddress(t *testing.T) {
 	c, _, _, _ := dadCluster(t)
 	cNode := c.Node("hostC")
 
-	aIP := c.Addr("hostA", "net")
 	_ = dadWaitCardAt(t, cNode, adAddr(c, "hostA", "net", adPort), dadPropagationBound)
-	count := c.SYNCounter(t, "hostC", harness.Outbound, aIP, dadPortNum)
+	count := c.DialCounter(t, "hostC", adAddr(c, "hostA", "net", adPort))
 	harness.Consistently(t, dadPropagationQuietWindow,
-		"hostC sends no SYN to hostA's card address",
+		"hostC never dials hostA's card address",
 		func() (bool, string) {
 			if n := count(); n != 0 {
-				return false, fmt.Sprintf("%d SYNs were sent", n)
+				return false, fmt.Sprintf("%d dials were made", n)
 			}
 			return true, ""
 		})

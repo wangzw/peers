@@ -160,7 +160,7 @@ func rpcNoKeyNoDial(t *testing.T) {
 	r.MustOK(t)
 	rweWaitConnected(t, hostB, "hostA.peer")
 
-	syns := c.SYNCounter(t, "hostB", harness.Outbound, c.Addr("relay2", "net"), 17444)
+	syns := c.DialCounter(t, "hostB", relay2.Address())
 	before := syns()
 
 	// Cut the direct path: the link comes back through R1, never R2.

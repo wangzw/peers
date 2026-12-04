@@ -508,21 +508,13 @@ func rstPairFails(t *testing.T, name string, host *harness.Node, session *harnes
 	}
 }
 
-// rstDialCounter installs one counting rule for outbound SYN attempts from node
-// to relayAddr (host:port) and returns its reader. Install it once per case and
-// read the same closure before and after the window; a reader made per read
-// would count two different rules and compare nothing.
+// rstDialCounter returns a reader of the product dial attempts from node to
+// relayAddr (host:port) through the node's dial proxy. Install it once per case
+// and read the same closure before and after the window; a reader made per read
+// would record a new set of known dials and compare nothing.
 func rstDialCounter(t *testing.T, c *harness.Cluster, nodeName, relayAddr string) func() int64 {
 	t.Helper()
-	host, portText, err := net.SplitHostPort(relayAddr)
-	if err != nil {
-		t.Fatalf("relay address %q is not host:port: %v", relayAddr, err)
-	}
-	var port int
-	if _, err := fmt.Sscanf(portText, "%d", &port); err != nil {
-		t.Fatalf("relay port %q: %v", portText, err)
-	}
-	return c.SYNCounter(t, nodeName, harness.Outbound, host, port)
+	return c.DialCounter(t, nodeName, relayAddr)
 }
 
 // rstWaitStatusDetailEmpty waits until the Relays table of peers service status

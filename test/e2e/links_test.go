@@ -48,10 +48,10 @@ func TestLinks(t *testing.T) {
 	lkStartBroker(t, bNode, lkConfig())
 	opA, opB := lkOperator(t, aNode), lkOperator(t, bNode)
 
-	// Port 0 counts every destination port, and the counter is installed
-	// before pairing so a dial during setup is counted.
-	outSYN := c.SYNCounter(t, "hostA", harness.Outbound, "", 0)
-	bSYN := c.SYNCounter(t, "hostB", harness.Outbound, "", 0)
+	// An empty target counts every dial, and the counter is installed before
+	// pairing so a dial during setup is counted.
+	outDials := c.DialCounter(t, "hostA", "")
+	bDials := c.DialCounter(t, "hostB", "")
 
 	a1 := lkSession(t, aNode, "a1")
 	b1 := lkSession(t, bNode, "b1")
@@ -95,15 +95,15 @@ func TestLinks(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-pairing-027 acceptor never dials", func(t *testing.T) {
-		if got := bSYN(); got == 0 {
-			t.Fatal("B's outbound SYN counter read zero although B dialed A; the counter is blind")
+		if got := bDials(); got == 0 {
+			t.Fatal("B's dial counter read zero although B dialed A; the counter is blind")
 		}
 
 		// The cut and restore cycles above must already show A never dialing:
-		// outSYN counts from startup, so this subtest cannot run alone or move
+		// outDials counts from startup, so this subtest cannot run alone or move
 		// earlier.
-		if got := outSYN(); got != 0 {
-			t.Fatalf("A sent %d outbound SYNs while it was only the acceptor", got)
+		if got := outDials(); got != 0 {
+			t.Fatalf("A dialed %d times while it was only the acceptor", got)
 		}
 
 		undo := c.Block(t, "hostB", c.Addr("hostA", "wan"))
@@ -112,8 +112,8 @@ func TestLinks(t *testing.T) {
 		c.Restore(t)
 
 		harness.Consistently(t, lkNoRedialWindow, "the link stays down and A never dials", func() (bool, string) {
-			if got := outSYN(); got != 0 {
-				return false, fmt.Sprintf("A sent %d outbound SYNs", got)
+			if got := outDials(); got != 0 {
+				return false, fmt.Sprintf("A dialed %d times", got)
 			}
 			if lkStatus(t, bNode, "hostA.peer") == localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
 				return false, "B considers the link connected although its path is blocked"
@@ -279,11 +279,11 @@ func TestLinks(t *testing.T) {
 			return true, ""
 		})
 
-		inSYN := c.SYNCounter(t, "hostA", harness.Inbound, c.Addr("router", "wan"), 0)
-		before := inSYN()
+		dials := c.DialCounter(t, "hostB", "")
+		before := dials()
 		harness.Consistently(t, lkNoRedialWindow, "B stops dialing A", func() (bool, string) {
-			if got := inSYN(); got != before {
-				return false, fmt.Sprintf("A received %d more SYNs from the router", got-before)
+			if got := dials(); got != before {
+				return false, fmt.Sprintf("B dialed A %d more times", got-before)
 			}
 			return true, ""
 		})
@@ -314,15 +314,15 @@ func TestLinks(t *testing.T) {
 			return true, ""
 		})
 
-		inSYN := c.SYNCounter(t, "hostA", harness.Inbound, c.Addr("hostB", "lanb"), 17443)
-		before := inSYN()
+		wan2Dials := c.DialCounter(t, "hostB", wan2)
+		before := wan2Dials()
 		undo := c.Block(t, "hostB", c.Addr("hostA", "wan"))
 		t.Cleanup(undo)
 		lkCutAndWaitDown(t, c, aNode, bNode)
 		c.Restore(t)
 		lkWaitConnected(t, bNode, "hostA.peer", lkRelinkBound+lkRelinkSlack)
-		if got := inSYN(); got <= before {
-			t.Fatalf("B never dialed A's second address: %d SYNs, want more than %d", got, before)
+		if got := wan2Dials(); got <= before {
+			t.Fatalf("B never dialed A's second address: %d dials, want more than %d", got, before)
 		}
 		undo()
 	})

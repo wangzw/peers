@@ -139,7 +139,7 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 			t.Fatalf("deriving A's rendezvous id at relay2: %v", err)
 		}
 		address := relayaddr.Format(relay1.Address(), id)
-		syns := c.SYNCounter(t, "relay1", harness.Outbound, c.Addr("relay2", "net"), 17444)
+		syns := c.DialCounter(t, "relay1", relay2.Address())
 		before := syns()
 		cases = append(cases, rpfCheck(t, "target not registered at the relay", hostB, opB, address, key.Key,
 			"target not registered at the relay", "relay_failed"))

@@ -98,7 +98,7 @@ func TestRelayPairingLimitRefusals(t *testing.T) {
 	t.Run("REQ-relay-016 the dialer's relay user is over a limit", func(t *testing.T) {
 		key := rplCreateKey(t, opA)
 		address := rplAddressAt(t, key, relay1.Address())
-		syns := c.SYNCounter(t, "hostD", harness.Outbound, c.Addr("relay1", "net"), 17444)
+		syns := c.DialCounter(t, "hostD", relay1.Address())
 		text := rplCase(t, "the dialer's relay user", hostD, opD, address, key.Key, limitReason)
 		rplNoSecrets(t, "the dialer's relay user", text)
 		rplNoRetry(t, "the dialer's relay user", syns)
@@ -107,7 +107,7 @@ func TestRelayPairingLimitRefusals(t *testing.T) {
 	t.Run("REQ-relay-016 the target's relay user is over a limit", func(t *testing.T) {
 		key := rplCreateKey(t, opA)
 		address := rplAddressAt(t, key, relay1.Address())
-		syns := c.SYNCounter(t, "hostC", harness.Outbound, c.Addr("relay1", "net"), 17444)
+		syns := c.DialCounter(t, "hostC", relay1.Address())
 		text := rplCase(t, "the target's relay user", hostC, opC, address, key.Key, cannotJoinReason)
 		rplNoSecrets(t, "the target's relay user", text)
 		rplNoRetry(t, "the target's relay user", syns)
@@ -116,7 +116,7 @@ func TestRelayPairingLimitRefusals(t *testing.T) {
 	t.Run("REQ-relay-016 the relay is at its total connection limit", func(t *testing.T) {
 		key := rplCreateKey(t, opA)
 		address := rplAddressAt(t, key, relay2.Address())
-		syns := c.SYNCounter(t, "hostC", harness.Outbound, c.Addr("relay2", "net"), 17444)
+		syns := c.DialCounter(t, "hostC", relay2.Address())
 		text := rplCase(t, "the relay's total connection limit", hostC, opC, address, key.Key, cannotJoinReason)
 		rplNoSecrets(t, "the relay's total connection limit", text)
 		rplNoRetry(t, "the relay's total connection limit", syns)

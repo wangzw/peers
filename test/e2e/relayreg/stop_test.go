@@ -41,7 +41,7 @@ func TestREQRelay034_KeyRefusedStopsConnections(t *testing.T) {
 	rn.Command(t, "key", "revoke", rc.keyID(t, "relay1", "alice"))
 	waitRelayState(t, hostA, "home", "registration failed", "relay rejected the API key")
 	waitLinkNotConnected(t, hostB, targetAlias)
-	noNewConnections(t, rc.c, "relay1", "hostA", relayPortNumber(t, rn))
+	noNewConnections(t, rc.c, "hostA", rn.Address())
 	waitLinkNotConnected(t, hostB, targetAlias)
 }
 
@@ -76,7 +76,7 @@ func TestREQRelay034_SupersededStopsConnections(t *testing.T) {
 		t.Fatalf("the faulty relay holds no registration under %s", id)
 	}
 	waitRelayState(t, hostA, "home", "registration failed", "superseded by another registration under the same identity")
-	noNewConnections(t, c, "relay2", "hostA", 17444)
+	noNewConnections(t, c, "hostA", addr)
 
 	hostA.StopBroker(t, syscall.SIGTERM)
 	mustStartBroker(t, hostA, config)
@@ -120,7 +120,7 @@ func TestREQRelay034_RegistrationOffDialRefused(t *testing.T) {
 	waitRelayState(t, hostB, "home", "registered", "")
 	waitRelayState(t, hostA, "home", "registration off", "relay rejected the API key")
 	waitLinkNotConnected(t, hostA, peerAlias)
-	noNewConnections(t, rc.c, "relay1", "hostA", relayPortNumber(t, rn))
+	noNewConnections(t, rc.c, "hostA", rn.Address())
 	waitLinkNotConnected(t, hostA, peerAlias)
 
 	// Resuming through a changed entry: the new key is valid, so A dials through
@@ -200,14 +200,14 @@ func relayPortNumber(t testing.TB, rn *harness.RelayNode) int {
 	return port
 }
 
-// noNewConnections checks that no connection from fromNode reaches the relay's
-// port for the plan's no-connection period.
-func noNewConnections(t *testing.T, c *harness.Cluster, relayNode, fromNode string, port int) {
+// noNewConnections checks that the Broker on fromNode dials no new connection to
+// the relay at relayAddr for the plan's no-connection period.
+func noNewConnections(t *testing.T, c *harness.Cluster, fromNode, relayAddr string) {
 	t.Helper()
-	counter := c.SYNCounter(t, relayNode, harness.Inbound, c.Addr(fromNode, "net"), port)
+	counter := c.DialCounter(t, fromNode, relayAddr)
 	base := counter()
 	harness.Consistently(t, noConnectionPeriod, fmt.Sprintf("no connection from %s to the relay", fromNode), func() (bool, string) {
 		got := counter()
-		return got == base, fmt.Sprintf("%d SYNs, started from %d", got, base)
+		return got == base, fmt.Sprintf("%d dials, started from %d", got, base)
 	})
 }
