@@ -68,6 +68,12 @@ rs_status_hosta() {
 		/usr/local/bin/rsprobe status --socket /run/peers/broker.sock
 }
 
+# The text status does not print the Broker's own fingerprint.
+rs_status_hosta_json() {
+	docker compose -f "$RS_COMPOSE" exec -T hosta \
+		/usr/local/bin/rsprobe status --json --socket /run/peers/broker.sock
+}
+
 # The count covers names that collapse to one cleaned form: a<b, ab and a\b produce two "ab [ref]" lines and one plain "ab@hostA" line.
 rs_wait_status_names() {
 	local reader="$1" file="$2" seconds="$3"
@@ -275,11 +281,11 @@ rs_decoded_content() {
 # cross-session message is unaffected. Observation only, because the exact
 # field is what the real session alone can show.
 rs_req098() {
-	local content hosta_fp peer_fp sid transcript
+	local content hosta_fp peer_fp from_name sid transcript
 	content="$(rs_decoded_content "$OUT/req022-record.jsonl")"
-	# StatusResponse.peers carries each peer's fingerprint as base64 bytes; the
+	# StatusResponse.fingerprint is this Broker's own identity fingerprint; the
 	# text status does not print it.
-	peer_fp="$(jq -r '.peers[]? | select((.alias // "") | startswith("hostA")) | .fingerprint' "$OUT/status-end.json" 2>/dev/null | head -1)"
+	peer_fp="$(jq -r '.fingerprint // ""' "$OUT/status-hosta.json" 2>/dev/null)"
 	hosta_fp=""
 	if [[ -n "$peer_fp" ]]; then
 		hosta_fp="$(printf '%s' "$peer_fp" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \n')"
@@ -362,6 +368,7 @@ rs_hosta_recv 'a\b'
 
 "$R/run" rsprobe status >"$OUT/status-end.txt"
 "$R/run" rsprobe status --json >"$OUT/status-end.json"
+rs_status_hosta_json >"$OUT/status-hosta.json"
 rs_excerpt 'cs-' cs-record.jsonl
 rs_excerpt 'lib-' lib-record.jsonl
 rs_excerpt 'hello from api-worker' req022-record.jsonl
