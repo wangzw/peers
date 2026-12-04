@@ -432,7 +432,7 @@ func TestDiscoveryPrivateByDefault(t *testing.T) {
 
 	window := discQuietBound(2)
 	discAbsentConsistently(t, c, window, "C never learns A from a private Broker", []string{fpA}, a.alias, a.addr)
-	harness.ConsistentlyPoll(t, window, harness.TopicCallPollBound, "C never sees A's private topics", watcher.LogBrokerStack, func(deadline time.Time) harness.Observation {
+	harness.ConsistentlyPoll(t, window, harness.TopicCallPollBound, "C never sees A's private topics", watcher.LogStacks, func(deadline time.Time) harness.Observation {
 		out, state := discListTopicsPoll(t, deadline, watcher)
 		if state != "" {
 			return harness.Unobservable(state)
@@ -500,7 +500,7 @@ func TestDiscoveryPrivateByDefault(t *testing.T) {
 		}
 		return true, ""
 	})
-	harness.ConsistentlyPoll(t, window, harness.TopicCallPollBound, "C never sees A's undeclared topics", watcher.LogBrokerStack, func(deadline time.Time) harness.Observation {
+	harness.ConsistentlyPoll(t, window, harness.TopicCallPollBound, "C never sees A's undeclared topics", watcher.LogStacks, func(deadline time.Time) harness.Observation {
 		out, state := discListTopicsPoll(t, deadline, watcher)
 		if state != "" {
 			return harness.Unobservable(state)
@@ -884,7 +884,7 @@ func TestPublicTopicRejectedOnPrivateBroker(t *testing.T) {
 	watcher := discAgent(t, b, "watcher", t.TempDir())
 	defer watcher.End(t)
 	harness.WaitRegistered(t, watcher, harness.EventTimeout)
-	harness.ConsistentlyPoll(t, discQuietBound(1), harness.TopicCallPollBound, "B never sees the rejected declaration", watcher.LogBrokerStack, func(deadline time.Time) harness.Observation {
+	harness.ConsistentlyPoll(t, discQuietBound(1), harness.TopicCallPollBound, "B never sees the rejected declaration", watcher.LogStacks, func(deadline time.Time) harness.Observation {
 		topics, state := discListTopicsPoll(t, deadline, watcher)
 		if state != "" {
 			return harness.Unobservable(state)

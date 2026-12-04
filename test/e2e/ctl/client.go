@@ -110,6 +110,14 @@ func (c *Client) MCP(ctx context.Context, req SessionMCPRequest) (SessionMCPResu
 	return out, err
 }
 
+// MCPStack returns what a session's MCP server process wrote to standard error
+// after SIGQUIT, including its goroutine dump.
+func (c *Client) MCPStack(ctx context.Context, req SessionIDRequest) (SessionMCPStackResult, error) {
+	var out SessionMCPStackResult
+	err := c.do(ctx, "/v1/session/mcp_stack", req, &out)
+	return out, err
+}
+
 // End ends a session.
 func (c *Client) End(ctx context.Context, req SessionIDRequest) error {
 	return c.do(ctx, "/v1/session/end", req, nil)

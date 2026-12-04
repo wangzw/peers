@@ -425,6 +425,11 @@ func (s *localSession) callErrWithin(bound time.Duration, tool string, args map[
 
 func (s *localSession) mcpLogTail(lines int) (string, bool) { return s.session.MCPLogTail(lines) }
 
+func (s *localSession) mcpStack(t testing.TB) string {
+	t.Helper()
+	return s.session.MCPStack()
+}
+
 func (s *localSession) logBrokerStack(t testing.TB) string {
 	t.Helper()
 	if s.node == nil {

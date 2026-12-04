@@ -691,6 +691,28 @@ func (a *Agent) mcp(sessionID, op string, sig syscall.Signal) AgentMCPResult {
 	return AgentMCPResult{}
 }
 
+// MCPStack sends SIGQUIT to a session's current MCP server process and returns
+// what it wrote to standard error, including its goroutine dump. A session that
+// does not exist, and a process that already exited, get a note instead of an
+// empty result.
+func (a *Agent) MCPStack(sessionID string) ([]byte, error) {
+	var data []byte
+	err := Guard(func() {
+		a.mu.Lock()
+		s, ok := a.sessions[sessionID]
+		a.mu.Unlock()
+		if !ok {
+			data = []byte(fmt.Sprintf("node: unknown session %q; no MCP server stack was collected", sessionID))
+			return
+		}
+		data = []byte(s.session.MCPStack())
+	})
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // EndSession ends a session and forgets it.
 func (a *Agent) EndSession(sessionID string) error {
 	return Guard(func() {

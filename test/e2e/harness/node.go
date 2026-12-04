@@ -508,6 +508,7 @@ func (n *Node) Workspace(t testing.TB, kind, origin, projectYAML string) string 
 type sessionBackend interface {
 	callErrWithin(bound time.Duration, tool string, args map[string]any) (Result, error)
 	mcpLogTail(lines int) (string, bool)
+	mcpStack(t testing.TB) string
 	logBrokerStack(t testing.TB) string
 	tools(t testing.TB) []node.ToolInfo
 	stopMCP(t testing.TB, sig syscall.Signal) int
@@ -534,13 +535,13 @@ type Session struct {
 
 // Call invokes a tool on the session's current MCP server process. A transport
 // or protocol failure fails the test with the backend's error, after logging
-// the MCP server's standard error tail and the node's Broker stack.
+// the MCP server's standard error tail and both diagnostic stacks.
 func (s *Session) Call(t testing.TB, tool string, args map[string]any) Result {
 	t.Helper()
 	result, err := s.impl.callErrWithin(sessionCallBound, tool, args)
 	if err != nil {
 		s.logMCPTailOnce(t)
-		s.LogBrokerStack(t)
+		s.LogStacks(t)
 		t.Fatalf("%v", err)
 		return Result{}
 	}
@@ -632,16 +633,32 @@ func (s *Session) logMCPTailOnce(t testing.TB) {
 	})
 }
 
-// LogBrokerStack logs the stack of the node's Broker by sending SIGQUIT through
-// the backend's Broker handle and returns where the stack was logged. SIGQUIT
-// makes a Go program write every goroutine's stack and exit, so this is
-// evidence collection for a failing or stalled run only. The handle refuses a
-// process it has already waited for, so a reused pid never receives the signal.
-func (s *Session) LogBrokerStack(t testing.TB) string {
+// LogStacks logs the session's diagnostic stacks: the MCP server's goroutine
+// dump and then the node's Broker dump. It sends SIGQUIT through the backend's
+// process handles, which makes a Go program write every goroutine's stack and
+// exit, so this is evidence collection for a failing or stalled run only. The
+// MCP server is dumped first, before the Broker's exit can unblock the call
+// under investigation.
+//
+// The dump is taken after the failed call or stalled sample returned. By then
+// the call's context may have expired and the MCP SDK may have sent its
+// cancellation, so a goroutine that observes the call context may already have
+// returned when SIGQUIT arrives; the dump still catches a blocking section that
+// takes no context. The Broker stack is taken after the MCP server exits, so a
+// Broker goroutine that observes the connection's context may likewise have
+// returned.
+//
+// Each backend reports why a stack could not be collected. The Broker handle
+// refuses a process it has already waited for, while the MCP server's check and
+// send are not atomic (see node.MCPProc.Stack). It returns where the stacks
+// were logged.
+func (s *Session) LogStacks(t testing.TB) string {
 	t.Helper()
-	stack := s.impl.logBrokerStack(t)
-	t.Logf("harness: session %s: Broker stack after SIGQUIT:\n%s", s.name, stack)
-	return fmt.Sprintf("the Broker stack of session %s, logged above", s.name)
+	mcpStack := s.impl.mcpStack(t)
+	t.Logf("harness: session %s: MCP server stack after SIGQUIT:\n%s", s.name, quitDump([]byte(mcpStack)))
+	brokerStack := s.impl.logBrokerStack(t)
+	t.Logf("harness: session %s: Broker stack after SIGQUIT:\n%s", s.name, brokerStack)
+	return fmt.Sprintf("the MCP server and Broker stacks of session %s, logged above", s.name)
 }
 
 // Tools lists the tools of the session's current MCP server process, with the

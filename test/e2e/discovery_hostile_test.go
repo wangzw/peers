@@ -298,7 +298,7 @@ func TestDirectoryPublicTopicReceiveLimits(t *testing.T) {
 		watcher := discAgent(t, b, "mal-watcher", t.TempDir())
 		defer watcher.End(t)
 		harness.WaitRegistered(t, watcher, harness.EventTimeout)
-		harness.ConsistentlyPoll(t, discQuietBound(2), harness.TopicCallPollBound, "B never lists the malformed declarations", watcher.LogBrokerStack, func(deadline time.Time) harness.Observation {
+		harness.ConsistentlyPoll(t, discQuietBound(2), harness.TopicCallPollBound, "B never lists the malformed declarations", watcher.LogStacks, func(deadline time.Time) harness.Observation {
 			out, state := discListTopicsPoll(t, deadline, watcher)
 			if state != "" {
 				return harness.Unobservable(state)

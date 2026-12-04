@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -67,6 +68,20 @@ func runMCPStub() int {
 				IsError: true,
 				Content: []mcp.Content{&mcp.TextContent{Text: "stub failure"}},
 			}, nil, nil
+		},
+	)
+	mcp.AddTool[any, any](
+		server,
+		&mcp.Tool{Name: "block", Description: "Writes a marker file and blocks until the call is cancelled."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ any) (*mcp.CallToolResult, any, error) {
+			if name := os.Getenv("STUB_SESSION_NAME"); name != "" {
+				_, _ = fmt.Fprintf(os.Stderr, "stub block entered for %s\n", name)
+			}
+			if path := os.Getenv("STUB_BLOCK_MARKER"); path != "" {
+				_ = os.WriteFile(path, []byte("blocked"), 0o644)
+			}
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
 		},
 	)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
@@ -215,6 +230,112 @@ func TestCtlSessionRoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(info.RecordPath); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("record %s still present after End: %v", info.RecordPath, err)
+	}
+}
+
+// TestCtlMCPStackRoundTrip checks that the control route returns the goroutine
+// dump of the blocked session's MCP server process, leaves another session
+// answering, and returns a note for a process that already exited or a session
+// that does not exist.
+func TestCtlMCPStackRoundTrip(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := context.Background()
+
+	stubEnv := func(name string) map[string]string {
+		return map[string]string{
+			"E2E_NODE_STUB":     "mcp",
+			"GORACE":            "atexit_sleep_ms=0",
+			"STUB_SESSION_NAME": name,
+		}
+	}
+	marker := filepath.Join(t.TempDir(), "blocked")
+	blockedEnv := stubEnv("blocked")
+	blockedEnv["STUB_BLOCK_MARKER"] = marker
+	blocked, err := client.StartSession(ctx, ctl.SessionStartRequest{
+		Name:     "blocked",
+		Mode:     "close-after-read",
+		StartMCP: true,
+		Env:      blockedEnv,
+	})
+	if err != nil {
+		t.Fatalf("starting the blocked session: %v", err)
+	}
+	defer func() { _ = client.End(context.Background(), ctl.SessionIDRequest{ID: blocked.ID}) }()
+
+	idle, err := client.StartSession(ctx, ctl.SessionStartRequest{
+		Name:     "idle",
+		Mode:     "close-after-read",
+		StartMCP: true,
+		Env:      stubEnv("idle"),
+	})
+	if err != nil {
+		t.Fatalf("starting the idle session: %v", err)
+	}
+	defer func() { _ = client.End(context.Background(), ctl.SessionIDRequest{ID: idle.ID}) }()
+
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := client.Call(ctx, ctl.SessionCallRequest{ID: blocked.ID, Tool: "block", TimeoutMS: 60000})
+		callDone <- err
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the block tool did not start within 5s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	res, err := client.MCPStack(ctx, ctl.SessionIDRequest{ID: blocked.ID})
+	if err != nil {
+		t.Fatalf("reading the MCP server stack: %v", err)
+	}
+	dump := string(res.Data)
+	if !strings.Contains(dump, "SIGQUIT: quit") || !strings.Contains(dump, "goroutine ") {
+		t.Fatalf("MCPStack returned no goroutine dump:\n%s", dump)
+	}
+	if !strings.Contains(dump, "stub block entered for blocked") {
+		t.Fatalf("the dump does not carry the blocked session's marker:\n%s", dump)
+	}
+	if strings.Contains(dump, "stub block entered for idle") {
+		t.Fatalf("the dump carries the idle session's marker:\n%s", dump)
+	}
+
+	result, err := client.Call(ctx, ctl.SessionCallRequest{ID: idle.ID, Tool: "echo_env"})
+	if err != nil {
+		t.Fatalf("the idle session stopped answering: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("the idle session returned a tool error: %s", result.Text)
+	}
+
+	select {
+	case err := <-callDone:
+		if err == nil {
+			t.Error("the blocked call returned no error after the MCP server exited")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the blocked call did not return after SIGQUIT")
+	}
+
+	again, err := client.MCPStack(ctx, ctl.SessionIDRequest{ID: blocked.ID})
+	if err != nil {
+		t.Fatalf("reading the stack of an exited process: %v", err)
+	}
+	if !strings.Contains(string(again.Data), "had already exited") {
+		t.Fatalf("a second MCPStack on an exited process returned:\n%s", again.Data)
+	}
+
+	missing, err := client.MCPStack(ctx, ctl.SessionIDRequest{ID: "no-such-session"})
+	if err != nil {
+		t.Fatalf("reading the stack of an unknown session: %v", err)
+	}
+	if note := string(missing.Data); note == "" || !strings.Contains(note, "unknown session") {
+		t.Fatalf("MCPStack for an unknown session returned %q, want a note", note)
 	}
 }
 

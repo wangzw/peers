@@ -177,7 +177,7 @@ func TestSessionCallResults(t *testing.T) {
 	for i, tool := range tools {
 		names[i] = tool.Name
 	}
-	if want := []string{"echo_env", "fail"}; !slices.Equal(names, want) {
+	if want := []string{"block", "echo_env", "fail"}; !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}
 }
@@ -234,6 +234,55 @@ func readSignalLog(t *testing.T, path string) []string {
 		t.Fatalf("reading the signal log: %v", err)
 	}
 	return strings.Fields(string(data))
+}
+
+// TestMCPStackIsAGoroutineDump checks that MCPStack sends SIGQUIT to a blocked
+// MCP server process and collects the goroutine dump it writes to standard
+// error, and that a second call reports the process had already exited instead
+// of signalling it again.
+func TestMCPStackIsAGoroutineDump(t *testing.T) {
+	s := startStubSession(t, sessionTestEnv(t), SessionSpec{Name: "stack"})
+	defer func() { _ = s.End() }()
+
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := s.Call(context.Background(), "block", nil)
+		callDone <- err
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tail, ok := s.MCPLogTail(5)
+		if ok && strings.Contains(tail, "stub block tool entered") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the block tool did not start within 5s; log tail:\n%s", tail)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	dump := s.MCPStack()
+	if !strings.Contains(dump, "SIGQUIT: quit") || !strings.Contains(dump, "goroutine ") {
+		t.Fatalf("MCPStack returned no goroutine dump:\n%s", tailLines(dump, 20))
+	}
+	if !strings.Contains(dump, "stub block tool entered") {
+		t.Errorf("the dump does not keep standard error written before the signal:\n%s", tailLines(dump, 20))
+	}
+
+	select {
+	case err := <-callDone:
+		if err == nil {
+			t.Error("the blocked call returned no error after the MCP server exited")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the blocked call did not return after SIGQUIT")
+	}
+
+	again := s.MCPStack()
+	if !strings.Contains(again, "had already exited") {
+		t.Fatalf("a second MCPStack on an exited process returned:\n%s", again)
+	}
 }
 
 // TestEndRemovesRecord checks that ending a session removes its registry

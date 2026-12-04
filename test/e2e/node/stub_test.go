@@ -76,6 +76,15 @@ func runMCPStub() int {
 			}, nil, nil
 		},
 	)
+	mcp.AddTool[any, any](
+		server,
+		&mcp.Tool{Name: "block", Description: "Writes a marker to standard error and blocks until the call is cancelled."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ any) (*mcp.CallToolResult, any, error) {
+			_, _ = fmt.Fprintln(os.Stderr, "stub block tool entered")
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		},
+	)
 
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		fmt.Fprintf(os.Stderr, "node stub: serving MCP: %v\n", err)
