@@ -94,6 +94,9 @@ func localEnvExtra(root, acct string) map[string]string {
 	extra := map[string]string{
 		"PEERS_TEST_RUNTIME_ROOT": root,
 		"PEERS_TEST_HOME":         acct,
+		// The trust directory is a fixed host path another local account can
+		// write, so a host-local node does not read it.
+		"SSL_CERT_DIR": "",
 	}
 	if coverDir := CoverageDir(); coverDir != "" {
 		extra["GOCOVERDIR"] = coverDir

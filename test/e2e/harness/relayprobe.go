@@ -24,7 +24,7 @@ type RelayProbe struct {
 	// verifying a chain; empty verifies the chain.
 	Fingerprint string
 	// RootCAsPEM holds the roots the chain is verified against; nil reads the
-	// node's system bundle at this probe.
+	// node's system bundle and trust directory at this probe.
 	RootCAsPEM []byte
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool

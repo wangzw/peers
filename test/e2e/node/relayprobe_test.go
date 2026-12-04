@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,181 @@ func serveRelayProbeTLS(t *testing.T, cfg *tls.Config, handle func(*tls.Conn)) s
 		}
 	}()
 	return listener.Addr().String()
+}
+
+// redirectRelayProbeRoots points the probe's system bundle and trust directory
+// at the given paths for the rest of the test.
+func redirectRelayProbeRoots(t *testing.T, bundle, dir string) {
+	t.Helper()
+	oldBundle, oldDir := relayProbeSystemCABundle, relayProbeTrustDir
+	relayProbeSystemCABundle = bundle
+	relayProbeTrustDir = dir
+	t.Cleanup(func() {
+		relayProbeSystemCABundle = oldBundle
+		relayProbeTrustDir = oldDir
+	})
+}
+
+// TestProbeRelayReadsTheTrustDirectory checks that a probe without explicit
+// roots verifies against the system bundle and every file in the trust
+// directory, and fails when the authority is in neither.
+func TestProbeRelayReadsTheTrustDirectory(t *testing.T) {
+	cert := newRelayProbeTestCert(t, "127.0.0.1")
+	other := newRelayProbeTestCert(t, "127.0.0.1")
+	addr := serveRelayProbeTLS(t, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert.cert},
+		NextProtos:   []string{relaypb.ALPN},
+	}, nil)
+
+	writeFile := func(t *testing.T, path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatalf("node: writing %s: %v", path, err)
+		}
+	}
+
+	t.Run("authority only in the trust directory", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "ca-certificates.crt")
+		writeFile(t, bundle, other.caPEM)
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "test-ca.crt"), cert.caPEM)
+		redirectRelayProbeRoots(t, bundle, dir)
+
+		result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+			Addr:    addr,
+			Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if result.HandshakeErr != "" {
+			t.Fatalf("handshake error: %s", result.HandshakeErr)
+		}
+	})
+
+	t.Run("authority only in the system bundle", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "ca-certificates.crt")
+		writeFile(t, bundle, cert.caPEM)
+		redirectRelayProbeRoots(t, bundle, t.TempDir())
+
+		result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+			Addr:    addr,
+			Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if result.HandshakeErr != "" {
+			t.Fatalf("handshake error: %s", result.HandshakeErr)
+		}
+	})
+
+	t.Run("authority in neither", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "ca-certificates.crt")
+		writeFile(t, bundle, other.caPEM)
+		redirectRelayProbeRoots(t, bundle, t.TempDir())
+
+		result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+			Addr:    addr,
+			Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if result.HandshakeErr == "" {
+			t.Fatal("a probe verified a relay whose authority is in neither place")
+		}
+	})
+}
+
+// TestAgentRelayProbeUsesItsOwnTrustDir checks that the agent's probe trusts
+// the directory its child processes get and reads none when their environment
+// carries no SSL_CERT_DIR.
+func TestAgentRelayProbeUsesItsOwnTrustDir(t *testing.T) {
+	cert := newRelayProbeTestCert(t, "127.0.0.1")
+	other := newRelayProbeTestCert(t, "127.0.0.1")
+	addr := serveRelayProbeTLS(t, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert.cert},
+	}, nil)
+	bundle := filepath.Join(t.TempDir(), "ca-certificates.crt")
+	if err := os.WriteFile(bundle, other.caPEM, 0o644); err != nil {
+		t.Fatalf("node: writing the system bundle: %v", err)
+	}
+	redirectRelayProbeRoots(t, bundle, "")
+
+	trustDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(trustDir, "test-ca.crt"), cert.caPEM, 0o644); err != nil {
+		t.Fatalf("node: writing the test authority: %v", err)
+	}
+
+	probe := func(t *testing.T, extra map[string]string, wantErr bool) {
+		t.Helper()
+		tb := NewTB("relay-probe", t.TempDir())
+		agent := NewAgent(tb, BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH"), Extra: extra}, os.Args[0], t.TempDir())
+		t.Cleanup(func() { _ = agent.Close() })
+
+		result, err := agent.ProbeRelay(RelayProbeSpec{Addr: addr, Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if wantErr && result.HandshakeErr == "" {
+			t.Fatal("the probe verified the relay with no trust directory in the agent's environment")
+		}
+		if !wantErr && result.HandshakeErr != "" {
+			t.Fatalf("handshake error: %s", result.HandshakeErr)
+		}
+	}
+
+	probe(t, map[string]string{"SSL_CERT_DIR": trustDir}, false)
+	probe(t, map[string]string{"SSL_CERT_DIR": ""}, true)
+}
+
+// TestProbeRelaySkipsUnreadableTrustDirEntries checks that a directory, a
+// symlink to one, an unreadable file and a file that is not a certificate in
+// the trust directory are skipped instead of failing the probe.
+func TestProbeRelaySkipsUnreadableTrustDirEntries(t *testing.T) {
+	cert := newRelayProbeTestCert(t, "127.0.0.1")
+	other := newRelayProbeTestCert(t, "127.0.0.1")
+	addr := serveRelayProbeTLS(t, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert.cert},
+	}, nil)
+	bundle := filepath.Join(t.TempDir(), "ca-certificates.crt")
+	if err := os.WriteFile(bundle, other.caPEM, 0o644); err != nil {
+		t.Fatalf("node: writing the system bundle: %v", err)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "test-ca.crt"), cert.caPEM, 0o644); err != nil {
+		t.Fatalf("node: writing the test authority: %v", err)
+	}
+	subdir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatalf("node: creating a subdirectory: %v", err)
+	}
+	if err := os.Symlink(subdir, filepath.Join(dir, "link-to-dir")); err != nil {
+		t.Fatalf("node: creating a symlink to a directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "not-a-certificate"), []byte("not a certificate\n"), 0o644); err != nil {
+		t.Fatalf("node: writing a non-certificate file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unreadable.crt"), cert.caPEM, 0o000); err != nil {
+		t.Fatalf("node: writing an unreadable file: %v", err)
+	}
+	redirectRelayProbeRoots(t, bundle, dir)
+
+	result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+		Addr:    addr,
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("ProbeRelay: %v", err)
+	}
+	if result.HandshakeErr != "" {
+		t.Fatalf("handshake error: %s", result.HandshakeErr)
+	}
 }
 
 // TestProbeRelayVerifiesRoots checks that a PEM root set verifies the leaf for

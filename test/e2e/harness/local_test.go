@@ -160,8 +160,8 @@ func TestLocalHostCleanupKillsDetached(t *testing.T) {
 }
 
 // TestLocalEnvCarriesCoverageDir checks that the children of a host-local node
-// inherit GOCOVERDIR only when coverage is on, and that the node's own
-// variables are always present.
+// inherit GOCOVERDIR only when coverage is on, that the node's own variables are
+// always present, and that the fixed trust directory never reaches them.
 func TestLocalEnvCarriesCoverageDir(t *testing.T) {
 	t.Setenv(CoverageDirEnv, "")
 	off := localEnvExtra("/runtime", "/account")
@@ -179,6 +179,16 @@ func TestLocalEnvCarriesCoverageDir(t *testing.T) {
 	}
 	if on["PEERS_TEST_RUNTIME_ROOT"] != "/runtime" || on["PEERS_TEST_HOME"] != "/account" {
 		t.Fatalf("node variables under coverage = %v", on)
+	}
+
+	built := node.BaseEnv{Home: "/home", Path: "/usr/bin", Extra: on}.Build(nil)
+	if _, ok := envMap(built)["SSL_CERT_DIR"]; ok {
+		t.Fatalf("local node environment = %v, want no SSL_CERT_DIR", built)
+	}
+	for _, name := range []string{"LANG", "PEERS_TEST_INBOUND_LIMIT_INTERVAL", "PEERS_TEST_DIRECTORY_REPLACE_INTERVAL"} {
+		if _, ok := envMap(built)[name]; !ok {
+			t.Errorf("local node environment = %v, want it to keep %s", built, name)
+		}
 	}
 }
 

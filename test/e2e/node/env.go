@@ -18,6 +18,11 @@ const (
 	testDirectoryReplaceInterval    = "1s"
 )
 
+// TrustDir is the directory a node trusts in addition to its system bundle. It
+// reaches every child process as SSL_CERT_DIR, so a test can install an
+// authority without writing the system certificate store.
+const TrustDir = "/tmp/e2e-trust"
+
 // BaseEnv is the complete environment of every child process. Nothing is
 // inherited from os.Environ, so a test run from inside a Claude Code session
 // cannot pass that session's variables to the processes under test.
@@ -38,6 +43,7 @@ func (e BaseEnv) Build(more map[string]string) []string {
 		"HOME":                          e.Home,
 		"PATH":                          e.Path,
 		"LANG":                          "C.UTF-8",
+		"SSL_CERT_DIR":                  TrustDir,
 		testInboundLimitIntervalEnv:     testInboundLimitInterval,
 		testDirectoryReplaceIntervalEnv: testDirectoryReplaceInterval,
 	}

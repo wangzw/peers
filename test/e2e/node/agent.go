@@ -1294,11 +1294,22 @@ func (a *Agent) probeRelay(spec RelayProbeSpec) RelayProbeResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), agentCallTimeout+relayProbeAgentMargin)
 	defer cancel()
-	result, err := ProbeRelay(ctx, spec)
+	result, err := probeRelay(ctx, spec, a.trustDir())
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}
 	return result
+}
+
+// trustDir returns the SSL_CERT_DIR the agent gives its child processes, or the
+// empty string when their environment carries none.
+func (a *Agent) trustDir() string {
+	for _, entry := range a.env.Build(nil) {
+		if dir, ok := strings.CutPrefix(entry, "SSL_CERT_DIR="); ok {
+			return dir
+		}
+	}
+	return ""
 }
 
 // StartRelay starts the man-in-the-middle relay.

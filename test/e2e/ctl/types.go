@@ -563,7 +563,7 @@ type RelayProbeRequest struct {
 	ServerName string `json:"server_name,omitempty"`
 	// Fingerprint pins the leaf's fingerprint instead of verifying a chain.
 	Fingerprint string `json:"fingerprint,omitempty"`
-	// RootCAsPEM holds the roots the chain is verified against; empty uses the node's system bundle.
+	// RootCAsPEM holds the roots the chain is verified against; empty uses the node's system bundle and trust directory.
 	RootCAsPEM []byte `json:"root_cas_pem,omitempty"`
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool `json:"no_alpn,omitempty"`

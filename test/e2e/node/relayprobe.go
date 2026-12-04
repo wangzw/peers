@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,11 +22,18 @@ import (
 
 const (
 	relayProbeDefaultTimeout = 15 * time.Second
-	// relayProbeSystemCABundle is read on every probe: x509.SystemCertPool is
-	// loaded once per process, before a test can install its authority.
-	relayProbeSystemCABundle = "/etc/ssl/certs/ca-certificates.crt"
 	relayProbeIDLength       = 32
 	relayProbeIDAlphabet     = "0123456789abcdefghjkmnpqrstvwxyz"
+)
+
+// relayProbeSystemCABundle is read on every probe: x509.SystemCertPool is
+// loaded once per process, before a test can install its authority. The probe
+// also trusts every file in the trust directory it is given; both are package
+// variables so a test can redirect them. The agent passes the directory its
+// child processes get; a direct call reads none by default.
+var (
+	relayProbeSystemCABundle = "/etc/ssl/certs/ca-certificates.crt"
+	relayProbeTrustDir       = ""
 )
 
 // RelayProbeSpec describes one probe of a relay from a node.
@@ -38,7 +47,7 @@ type RelayProbeSpec struct {
 	// letter case, instead of verifying a chain; empty verifies the chain.
 	Fingerprint string
 	// RootCAsPEM holds the roots the chain is verified against; nil reads the
-	// node's system bundle at this probe.
+	// node's system bundle and the trust directory its processes get.
 	RootCAsPEM []byte
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool
@@ -72,6 +81,12 @@ type RelayProbeResult struct {
 // and reads its one answer. A handshake or verification failure is reported in
 // the result; an error means the probe could not be carried out.
 func ProbeRelay(ctx context.Context, spec RelayProbeSpec) (RelayProbeResult, error) {
+	return probeRelay(ctx, spec, relayProbeTrustDir)
+}
+
+// probeRelay is ProbeRelay trusting trustDir in addition to the system bundle.
+// The agent passes the directory its child processes get as SSL_CERT_DIR.
+func probeRelay(ctx context.Context, spec RelayProbeSpec, trustDir string) (RelayProbeResult, error) {
 	timeout := spec.Timeout
 	if timeout <= 0 {
 		timeout = relayProbeDefaultTimeout
@@ -79,7 +94,7 @@ func ProbeRelay(ctx context.Context, spec RelayProbeSpec) (RelayProbeResult, err
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cfg, err := relayProbeTLSConfig(spec)
+	cfg, err := relayProbeTLSConfig(spec, trustDir)
 	if err != nil {
 		return RelayProbeResult{}, err
 	}
@@ -112,7 +127,7 @@ func ProbeRelay(ctx context.Context, spec RelayProbeSpec) (RelayProbeResult, err
 	return result, nil
 }
 
-func relayProbeTLSConfig(spec RelayProbeSpec) (*tls.Config, error) {
+func relayProbeTLSConfig(spec RelayProbeSpec, trustDir string) (*tls.Config, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if !spec.NoALPN {
 		cfg.NextProtos = []string{relaypb.ALPN}
@@ -137,17 +152,18 @@ func relayProbeTLSConfig(spec RelayProbeSpec) (*tls.Config, error) {
 		return cfg, nil
 	}
 
-	roots := spec.RootCAsPEM
-	if roots == nil {
-		data, err := os.ReadFile(relayProbeSystemCABundle)
-		if err != nil {
-			return nil, fmt.Errorf("node: relay probe: reading the system bundle %s: %w", relayProbeSystemCABundle, err)
+	var pool *x509.CertPool
+	if spec.RootCAsPEM != nil {
+		pool = x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(spec.RootCAsPEM) {
+			return nil, errors.New("node: relay probe: the root bundle holds no certificate")
 		}
-		roots = data
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(roots) {
-		return nil, errors.New("node: relay probe: the root bundle holds no certificate")
+	} else {
+		var err error
+		pool, err = relayProbeRoots(trustDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cfg.RootCAs = pool
 	cfg.ServerName = spec.ServerName
@@ -159,6 +175,47 @@ func relayProbeTLSConfig(spec RelayProbeSpec) (*tls.Config, error) {
 		cfg.ServerName = host
 	}
 	return cfg, nil
+}
+
+// relayProbeRoots builds the pool a probe without explicit roots verifies
+// against: the system bundle plus every file in trustDir. A missing trust
+// directory is not an error, a file it cannot read is skipped as Go's system
+// root loader skips it, and a probe with no certificate anywhere fails.
+func relayProbeRoots(trustDir string) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	data, err := os.ReadFile(relayProbeSystemCABundle)
+	if err != nil {
+		return nil, fmt.Errorf("node: relay probe: reading the system bundle %s: %w", relayProbeSystemCABundle, err)
+	}
+	added := pool.AppendCertsFromPEM(data)
+
+	if trustDir != "" {
+		entries, err := os.ReadDir(trustDir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// A node that trusts no test authority has no directory.
+		case err != nil:
+			return nil, fmt.Errorf("node: relay probe: reading the trust directory %s: %w", trustDir, err)
+		default:
+			for _, entry := range entries {
+				file := filepath.Join(trustDir, entry.Name())
+				data, err := os.ReadFile(file)
+				if err != nil {
+					// A directory, a symlink to one or an unreadable file is
+					// skipped rather than failing every probe.
+					continue
+				}
+				if pool.AppendCertsFromPEM(data) {
+					added = true
+				}
+			}
+		}
+	}
+
+	if !added {
+		return nil, errors.New("node: relay probe: the root bundle holds no certificate")
+	}
+	return pool, nil
 }
 
 func relayProbeDial(ctx context.Context, conn *tls.Conn, spec RelayProbeSpec, result *RelayProbeResult) error {
