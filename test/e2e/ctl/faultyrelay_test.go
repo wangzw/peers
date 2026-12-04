@@ -142,9 +142,8 @@ func ctlStartJoin(t *testing.T, addr string, reg *tls.Conn, dialID string) (*tls
 // waitCtlFaultyRelayLeg waits until the faulty relay has recorded an answer on
 // its one leg and returns that leg. The relay records the answer after it has
 // written the answer to the leg, so a test that has already read the answer from
-// the connection can still find the relay's own record without one. The wait
-// re-reads the record instead of sleeping: each control round trip yields the
-// processor, which lets the relay's goroutine run and record the answer.
+// the connection can still find the relay's own record without one. It re-reads
+// the record every 10ms, bounded, rather than asserting once.
 func waitCtlFaultyRelayLeg(t *testing.T, ctx context.Context, client *ctl.Client) ctl.FaultyRelayLeg {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -159,6 +158,7 @@ func waitCtlFaultyRelayLeg(t *testing.T, ctx context.Context, client *ctl.Client
 		if !time.Now().Before(deadline) {
 			t.Fatalf("legs = %+v, want one leg with an answer within 5s", legs.Legs)
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
