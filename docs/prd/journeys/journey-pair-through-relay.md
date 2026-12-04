@@ -63,4 +63,4 @@ A and B are each other's peers, connected by a [relayed link](../../glossary.md)
 
 ## End-to-End Test
 
-Not implemented
+`test/e2e/relay_journey_test.go` `TestJourneyPairThroughRelay`; the alternate paths that report a reason are also covered by `test/e2e/relay_pair_failures_test.go` `TestRelayPairingFailureReasons`, `test/e2e/relay_wrong_endpoint_test.go` `TestRelayWrongEndpoint`, `test/e2e/relay_pair_limits_test.go` `TestRelayPairingLimitRefusals` and `test/e2e/relay_stopped_test.go` `TestRelayStoppedPairing`.
