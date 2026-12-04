@@ -22,6 +22,8 @@ services:
     image: ${PEERS_E2E_SYSTEM_IMAGE:?}
     privileged: true
     cgroup: host
+    depends_on:
+      - release
     labels:
       peers.e2e.owner: ${PEERS_E2E_OWNER:?}
     tmpfs:
@@ -39,6 +41,29 @@ services:
       system:
         aliases:
           - hostA
+  # The remote-install tests fetch a fake release. The system network has no
+  # host-side address, so the release is served by this service on the same
+  # network and reached by this name. It runs the test binary from the
+  # test-binary mount with PEERS_E2E_ROLE set to the release role; the
+  # remote-install test stages the release under that mount and names its
+  # directory in PEERS_E2E_SYSTEM_RELEASE_DIR. The role exits at once when that
+  # variable is empty, which is every other system test.
+  release:
+    image: ${PEERS_E2E_SYSTEM_IMAGE:?}
+    init: true
+    user: peer
+    labels:
+      peers.e2e.owner: ${PEERS_E2E_OWNER:?}
+    environment:
+      PEERS_E2E_IN_CONTAINER: "1"
+      PEERS_E2E_ROLE: remote-install-release
+      PEERS_E2E_SYSTEM_RELEASE_DIR: ${PEERS_E2E_SYSTEM_RELEASE_DIR:-}
+    volumes:
+      - ${PEERS_E2E_BIN:?}:/opt/peers-test:ro
+    command:
+      - ${PEERS_E2E_SYSTEM_RELEASE_TEST_BIN:-/opt/peers-test/system.test}
+    networks:
+      - system
   # The second host of a pair, equal to hostA so either side can run a system or
   # user Broker; only syscontainer.RunPairTest starts it.
   hostB:
