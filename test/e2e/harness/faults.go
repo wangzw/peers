@@ -4,27 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/ctl"
-)
-
-// Direction selects the netfilter chain a counter watches.
-type Direction int
-
-const (
-	// Inbound counts packets entering the node: the INPUT chain, SYNs from
-	// peerAddr to the watched port.
-	Inbound Direction = iota + 1
-	// Outbound counts packets leaving the node: the OUTPUT chain, SYNs to
-	// peerAddr and the watched port, excluding loopback.
-	Outbound
 )
 
 // faultPlan tells Cut which dial targets reach the other endpoint. A topology
@@ -43,10 +28,6 @@ var (
 	faultPlans   = map[*Cluster]*faultPlan{}
 	activeCuts   = map[*Cluster]*cutState{}
 	activeBlocks = map[*Cluster]map[string][]*blockState{}
-
-	// counterSeq numbers the counter rules of one test process, so a read
-	// cannot pick up another rule in the same chain.
-	counterSeq atomic.Uint64
 )
 
 // registerFaults records how Cut and Restore should treat c; a topology's init
@@ -559,151 +540,6 @@ func normalizeHost(host string) string {
 	return ip.String()
 }
 
-// SYNCounter inserts a counting rule for TCP SYNs on node and returns a
-// function that reads the packet count. port 0 watches every destination port.
-// The counter is not removed when the test ends; the container goes away with
-// the project.
-func (c *Cluster) SYNCounter(t testing.TB, node string, dir Direction, peerAddr string, port int) func() int64 {
-	t.Helper()
-	var (
-		chain string
-		spec  []string
-	)
-	switch dir {
-	case Inbound:
-		chain = "INPUT"
-		spec = []string{"-p", "tcp", "--syn"}
-		if peerAddr != "" {
-			spec = append(spec, "-s", peerAddr)
-		}
-	case Outbound:
-		chain = "OUTPUT"
-		spec = []string{"-p", "tcp", "--syn", "!", "-o", "lo"}
-		if peerAddr != "" {
-			spec = append(spec, "-d", peerAddr)
-		}
-	default:
-		t.Fatalf("harness: node %s: unknown direction %d", node, dir)
-		return nil
-	}
-	if port > 0 {
-		spec = append(spec, "--dport", strconv.Itoa(port))
-	}
-	return c.addCounter(t, node, chain, spec, true)
-}
-
-// ByteCounter inserts a counting rule for the bytes node receives from
-// fromAddr on port and returns a function that reads the byte count. An empty
-// fromAddr counts every source; port 0 counts every destination port.
-func (c *Cluster) ByteCounter(t testing.TB, node string, fromAddr string, port int) func() int64 {
-	t.Helper()
-	spec := []string{"-p", "tcp"}
-	if fromAddr != "" {
-		spec = append(spec, "-s", fromAddr)
-	}
-	if port > 0 {
-		spec = append(spec, "--dport", strconv.Itoa(port))
-	}
-	return c.addCounter(t, node, "INPUT", spec, false)
-}
-
-// addCounter inserts one counting rule with a unique comment, which is what
-// counter matches, so a rule that ACCEPTs other traffic in the same chain cannot
-// be read by mistake.
-func (c *Cluster) addCounter(t testing.TB, node, chain string, spec []string, packets bool) func() int64 {
-	t.Helper()
-	comment := fmt.Sprintf("ape2e-counter-%d-%d", os.Getpid(), counterSeq.Add(1))
-	full := append([]string(nil), spec...)
-	full = append(full, "-m", "comment", "--comment", comment, "-j", "ACCEPT")
-	c.iptables(t, node, append([]string{"-I", chain, "1"}, full...)...)
-	return func() int64 { return c.counter(t, node, chain, comment, packets) }
-}
-
-// counter reads the packets or bytes of the one rule on chain carrying comment;
-// a listing without it means the rule was lost, not that the count is zero.
-func (c *Cluster) counter(t testing.TB, node, chain, comment string, packets bool) int64 {
-	t.Helper()
-	out := c.Root(t, node, "iptables", "-nvx", "-L", chain)
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.Contains(line, comment) {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 || !allDigits(fields[0]) || !allDigits(fields[1]) {
-			t.Fatalf("harness: node %s: rule %q has no packet and byte columns: %q", node, comment, line)
-		}
-		column := fields[1]
-		if packets {
-			column = fields[0]
-		}
-		value, err := strconv.ParseInt(column, 10, 64)
-		if err != nil {
-			t.Fatalf("harness: node %s: parsing counter %q: %v", node, column, err)
-		}
-		return value
-	}
-	t.Fatalf("harness: node %s: no counter rule with comment %q in %s: %q", node, comment, chain, out)
-	return 0
-}
-
-const captureBound = EventTimeout
-
-// Capture starts tcpdump on node for TCP port and returns a function that
-// stops it and returns the pcap bytes. The capture file lives in the
-// container's /tmp and is read back through the node agent.
-func (c *Cluster) Capture(t testing.TB, node string, port int) (stop func() []byte) {
-	t.Helper()
-	path := fmt.Sprintf("/tmp/e2e-capture-%d.pcap", port)
-	logPath := fmt.Sprintf("/tmp/e2e-capture-%d.log", port)
-	pidPath := fmt.Sprintf("/tmp/e2e-capture-%d.pid", port)
-	// The pid file lets stop address this tcpdump and no other one on the node.
-	// Redirecting both output streams lets the exec return while tcpdump keeps
-	// running under the container's init process.
-	script := fmt.Sprintf("rm -f %s %s %s; nohup tcpdump -i any -w %s -U tcp port %d >%s 2>&1 & echo $! > %s",
-		path, logPath, pidPath, path, port, logPath, pidPath)
-	c.Root(t, node, "sh", "-c", script)
-
-	// tcpdump prints "listening on <device>" only after it has opened the
-	// capture device. The process existing is not enough: a capture started a
-	// moment later would miss the first packets.
-	Eventually(t, captureBound, "tcpdump on "+node+" to attach", func() (bool, string) {
-		out, err := c.RootOK(t, node, "cat", logPath)
-		if err != nil {
-			return false, fmt.Sprintf("reading %s: %v", logPath, err)
-		}
-		if !strings.Contains(out, "listening on") {
-			return false, strings.TrimSpace(out)
-		}
-		return true, ""
-	})
-
-	pidText := strings.TrimSpace(c.Root(t, node, "cat", pidPath))
-	pid, err := strconv.Atoi(pidText)
-	if err != nil || pid <= 0 {
-		t.Fatalf("harness: node %s: tcpdump wrote no usable pid (%q): %v", node, pidText, err)
-	}
-
-	var (
-		once sync.Once
-		data []byte
-	)
-	return func() []byte {
-		once.Do(func() {
-			if _, err := c.RootOK(t, node, "kill", "-INT", strconv.Itoa(pid)); err != nil {
-				t.Logf("harness: node %s: stopping tcpdump %d: %v", node, pid, err)
-			}
-			Eventually(t, captureBound, fmt.Sprintf("tcpdump %d on %s to stop", pid, node), func() (bool, string) {
-				if _, err := c.RootOK(t, node, "kill", "-0", strconv.Itoa(pid)); err == nil {
-					return false, "tcpdump is still running"
-				}
-				return true, ""
-			})
-			data = c.Node(node).ReadFile(t, path)
-		})
-		return data
-	}
-}
-
 // HoldPort asks the node agent to listen on addr for the rest of the project
 // and returns the identifier ReleasePort takes. Container nodes use this in
 // place of a listener on the test host.
@@ -843,11 +679,6 @@ func (c *Cluster) AddDefaultRoute6(t testing.TB, node string) {
 	c.Root(t, node, "ip", "-6", "route", "add", "default", "dev", dev)
 }
 
-func (c *Cluster) iptables(t testing.TB, node string, args ...string) string {
-	t.Helper()
-	return c.Root(t, node, append([]string{"iptables"}, args...)...)
-}
-
 func (c *Cluster) control(node string) *ctl.Client {
 	c.mu.Lock()
 	client := c.clients[node]
@@ -856,16 +687,4 @@ func (c *Cluster) control(node string) *ctl.Client {
 		c.t.Fatalf("harness: cluster %s has no control client for node %q", c.project, node)
 	}
 	return client
-}
-
-func allDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
