@@ -32,9 +32,13 @@ const (
 	// assertions: more than two address-check intervals (500ms each), so an
 	// implementation that broadcasts private topic names on a periodic sync
 	// has several chances to do so.
-	secLeakWindow        = 1500 * time.Millisecond
-	secRelayStartBound   = harness.EventTimeout
-	secCaptureWriteBound = harness.EventTimeout
+	secLeakWindow      = 1500 * time.Millisecond
+	secRelayStartBound = harness.EventTimeout
+	// secRecordLimit is the per-direction recording bound TestLinkEncrypted
+	// records with. A connection that carries this many bytes in a direction may
+	// have been recorded only up to the bound, so the test fails rather than scan
+	// a truncated prefix.
+	secRecordLimit = 1 << 20
 )
 
 var secFingerprintPattern = regexp.MustCompile(`[0-9a-f]{64}`)
@@ -122,15 +126,12 @@ func TestLinkEncrypted(t *testing.T) {
 	c := harness.Up(t, harness.TopoNAT)
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 
-	// Capture returns only after tcpdump has attached, so no frame is sent into
-	// a capture that is not running yet.
-	stop := c.Capture(t, "hostA", 17443)
-	stopped := false
-	defer func() {
-		if !stopped {
-			stop()
-		}
-	}()
+	// Record covers connections dialed after the call, so the recording starts
+	// before either Broker does and sees hostB's pairing dial from its first
+	// byte. An empty target records every product connection, so a dial by name
+	// or to any of hostA's addresses is covered.
+	proxyB := c.DialProxy(t, "hostB")
+	proxyB.Record("", secRecordLimit)
 
 	secStartBroker(t, aNode, secConfig())
 	secStartBroker(t, bNode, secConfig())
@@ -151,7 +152,10 @@ func TestLinkEncrypted(t *testing.T) {
 		nameA := "secret-agent-" + token
 		nameB := "secret-agent-" + secToken(t)
 		topic := "secret-topic-" + token
-		body := "secret-body-" + token
+		// The body is several kilobytes, so each direction of the link carries
+		// enough application data for a recording bound below the exchange to
+		// show up as a truncation.
+		body := "secret-body-" + token + strings.Repeat("b", 8192)
 
 		wsA := aNode.Workspace(t, "plain", "", "")
 		wsB := bNode.Workspace(t, "plain", "", "")
@@ -188,23 +192,65 @@ func TestLinkEncrypted(t *testing.T) {
 			t.Fatalf("hostA received reply body %q, want %q", content, body)
 		}
 
-		// tcpdump loses queued packets when interrupted, so wait until it has
-		// written the capture before stopping it.
-		secWaitCaptureBytes(t, c, "hostA", 17443, 2048)
-		stopped = true
-		pcap := stop()
-		if len(pcap) <= 2048 {
-			t.Fatalf("the capture is %d bytes, want more than 2048", len(pcap))
+		// Every product connection hostB opened is recorded, and hostA is its only
+		// reachable peer, so each connected connection is a link connection. A
+		// refused or abandoned dial has no stream, so only connected connections
+		// are read. The recording must cover the whole exchange: an empty or a
+		// truncated recording fails instead of passing over too few bytes.
+		var recorded []harness.DialConn
+		for _, conn := range proxyB.Conns("", true) {
+			if conn.Outcome != "connected" {
+				continue
+			}
+			recorded = append(recorded, conn)
 		}
-		if !bytes.Contains(pcap, []byte{0x17, 0x03, 0x03}) {
-			t.Fatal("the capture contains no TLS application-data record header (17 03 03)")
+		if len(recorded) == 0 {
+			t.Fatalf("hostB's dial proxy recorded no connected product connection")
 		}
-		for _, marker := range []string{nameA, nameB, topic, body} {
-			for _, form := range secForbiddenForms(marker) {
-				if bytes.Contains(pcap, form) {
-					t.Fatalf("the capture contains %q (one of its plain, base64 or UTF-16 forms)", marker)
+
+		for _, conn := range recorded {
+			for _, marker := range []string{nameA, nameB, topic, body} {
+				forms := secForbiddenForms(marker)
+				for i, found := range proxyB.Scan(conn.ID, forms) {
+					if found {
+						t.Fatalf("connection %s to %s carries %q, one of the forbidden forms of %q", conn.ID, conn.Target, forms[i], marker)
+					}
 				}
 			}
+			for _, dir := range []string{"up", "down"} {
+				records := proxyB.TLSRecords(conn.ID, dir)
+				if len(records) == 0 {
+					t.Fatalf("the %s direction of connection %s recorded no TLS record", dir, conn.ID)
+				}
+				appData := false
+				for _, record := range records {
+					if record.Type == 23 {
+						appData = true
+					}
+				}
+				if !appData {
+					t.Fatalf("the %s direction of connection %s carries no TLS application-data record", dir, conn.ID)
+				}
+			}
+		}
+
+		// Re-read the connections: one that carried the recording bound in either
+		// direction may hold only a prefix of that direction, and one still open
+		// after the exchange is the link that carried it.
+		open := false
+		for _, conn := range proxyB.Conns("", true) {
+			if conn.Outcome != "connected" {
+				continue
+			}
+			if conn.BytesUp >= secRecordLimit || conn.BytesDown >= secRecordLimit {
+				t.Fatalf("connection %s to %s carried %d bytes up and %d down, at or over the %d-byte recording bound, so its recording may be truncated", conn.ID, conn.Target, conn.BytesUp, conn.BytesDown, secRecordLimit)
+			}
+			if conn.State == "open" {
+				open = true
+			}
+		}
+		if !open {
+			t.Fatalf("no recorded connection to hostA is still open after the exchange")
 		}
 	})
 }
@@ -437,20 +483,6 @@ func secReadOnlyTools(sessionName string) []string {
 		return []string{"list_brokers"}
 	}
 	return []string{"list_agents", "list_topics", "list_brokers"}
-}
-
-func secWaitCaptureBytes(t *testing.T, c *harness.Cluster, node string, port, want int) []byte {
-	t.Helper()
-	path := fmt.Sprintf("/tmp/e2e-capture-%d.pcap", port)
-	var data []byte
-	harness.Eventually(t, secCaptureWriteBound, fmt.Sprintf("tcpdump on %s writes more than %d bytes", node, want), func() (bool, string) {
-		data = c.Node(node).ReadFile(t, path)
-		if len(data) > want {
-			return true, ""
-		}
-		return false, fmt.Sprintf("the capture file is %d bytes", len(data))
-	})
-	return data
 }
 
 func secStartBroker(t *testing.T, node *harness.Node, config string) {
