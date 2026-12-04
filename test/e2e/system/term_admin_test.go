@@ -84,7 +84,7 @@ var e2ePairOptions = syscontainer.PairOptions{SharedDir: syscontainer.PairShared
 func TestREQBrokerConfig039_TerminalAdminCommands(t *testing.T) {
 	if !syscontainer.InContainer() {
 		t.Parallel()
-		syscontainer.RunPairTest(t, e2ePairOptions)
+		syscontainer.RunPairTest(t, e2ePairOptions, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

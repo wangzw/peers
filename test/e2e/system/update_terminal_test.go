@@ -108,7 +108,7 @@ func TestREQUpdate009_UserLevelRewritesAndRestarts(t *testing.T) {
 func TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageHostAssets(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 	updateRequireFeature(t)
@@ -219,7 +219,7 @@ func updateStoppedUserScenario(t *testing.T, fake *harness.FakeGitHub) {
 func TestREQUpdate014_SystemUpdateRestartsBrokerService(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageHostAssets(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 	updateRequireFeature(t)
@@ -255,7 +255,7 @@ func TestREQUpdate014_SystemUpdateRestartsBrokerService(t *testing.T) {
 func TestREQUpdate031_OtherLevelUntouched(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageHostAssets(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 	updateRequireFeature(t)

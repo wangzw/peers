@@ -63,7 +63,7 @@ type caListOut struct {
 func TestREQAgentMessaging047_CrossAccountImpersonation(t *testing.T) {
 	if !syscontainer.InContainer() {
 		t.Parallel()
-		syscontainer.RunPairTest(t, e2ePairOptions)
+		syscontainer.RunPairTest(t, e2ePairOptions, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 	switch syscontainer.PairRole() {
@@ -84,7 +84,7 @@ func TestREQAgentMessaging047_CrossAccountImpersonation(t *testing.T) {
 func TestREQAgentMessaging048_CrossAccountInterception(t *testing.T) {
 	if !syscontainer.InContainer() {
 		t.Parallel()
-		syscontainer.RunPairTest(t, e2ePairOptions)
+		syscontainer.RunPairTest(t, e2ePairOptions, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 	switch syscontainer.PairRole() {

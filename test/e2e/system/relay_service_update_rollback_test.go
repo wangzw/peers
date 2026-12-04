@@ -92,7 +92,7 @@ func TestRelayUpdate011FailedPostUpdate(t *testing.T) {
 			relayUpdatePostUpdateFailEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateFailStepArtifact,
 			relayUpdateFailStepChecksums, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -117,7 +117,7 @@ func TestRelayUpdate011PostUpdateTimeout(t *testing.T) {
 			relayUpdatePostUpdateTimeoutEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateTimeoutArtifact,
 			relayUpdateTimeoutChecksums, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -143,7 +143,7 @@ func TestRelayUpdate011DefinitionNotLoaded(t *testing.T) {
 			relayUpdateDefinitionNotLoadedEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateUnloadedArtifact,
 			relayUpdateUnloadedChecksums, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -169,7 +169,7 @@ func TestRelayUpdate011RelayDoesNotStart(t *testing.T) {
 			relayUpdateRelayExitEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateRelayExitArtifact,
 			relayUpdateRelayExitChecksums, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -194,7 +194,7 @@ func TestRelayUpdate011RelayOnAnotherVersion(t *testing.T) {
 			relayUpdateRelayVersionEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateRelayVersionArtifact,
 			relayUpdateRelayVersionChecksums, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -221,7 +221,7 @@ func TestRelayUpdate035WaitTimeout(t *testing.T) {
 			relayUpdateSlowStatusEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateSlowArtifact,
 			relayUpdateSlowChecksums, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -272,7 +272,7 @@ func TestRelayUpdate036RunningServicesBackOnOldVersion(t *testing.T) {
 			relayUpdateBrokerExitEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateBrokerExitArtifact,
 			relayUpdateBrokerExitChecksums, brokerExit)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -353,7 +353,7 @@ func TestRelayUpdate037RollbackFailureReportsState(t *testing.T) {
 			relayUpdateLinkDeletedEdits()...)
 		postUpdateStageNext(t, relayUpdateNewVersion, relayUpdateLinkDeletedArtifact,
 			relayUpdateLinkDeletedChecksums, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -388,7 +388,7 @@ func TestRelayUpdate039StagingFailuresChangeNothing(t *testing.T) {
 	if !syscontainer.InContainer() {
 		relayUpdateStageOld(t)
 		relayUpdateStageStagingFailures(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 

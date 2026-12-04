@@ -41,7 +41,7 @@ const (
 // a forged response into its standard output.
 func TestREQBrokerConfig021_AccessCheckCannotBeForged(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

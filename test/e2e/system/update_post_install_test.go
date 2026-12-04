@@ -48,7 +48,7 @@ const (
 func TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageHostAssets(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 	updateRequireFeature(t)
@@ -146,7 +146,7 @@ func TestREQUpdate010_UpdateWithoutPostUpdateStep(t *testing.T) {
 		})
 		postUpdateStageNext(t, postUpdateNoStepVersion, postUpdateNoStepReleaseArtifact,
 			postUpdateNoStepChecksumsArtifact, next)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 	updateRequireFeature(t)

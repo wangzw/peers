@@ -33,7 +33,7 @@ const (
 // system Broker.
 func TestREQBrokerConfig023_NoPermissionStillWorksOnSystemBroker(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -83,7 +83,7 @@ func TestREQBrokerConfig023_NoPermissionStillWorksOnSystemBroker(t *testing.T) {
 // caller's MCP server.
 func TestREQBrokerConfig021_WriteNeedsConfigWritePermission(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -261,7 +261,7 @@ func TestREQBrokerConfig021_WriteNeedsConfigWritePermission(t *testing.T) {
 // permission bits alone would deny it.
 func TestREQBrokerConfig022_ReadNeedsConfigReadPermission(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -323,7 +323,7 @@ func TestREQBrokerConfig022_ReadNeedsConfigReadPermission(t *testing.T) {
 // that may read the configuration.
 func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -460,7 +460,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 // grant takes effect without a restart.
 func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

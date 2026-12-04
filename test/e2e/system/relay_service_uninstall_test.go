@@ -34,7 +34,7 @@ const (
 // installed alone the same way.
 func TestUninstallREQBrokerConfig092RelayService(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 
@@ -149,7 +149,7 @@ func TestUninstallREQBrokerConfig092RelayService(t *testing.T) {
 // issued before the purge.
 func TestUninstallREQBrokerConfig093RelayPurge(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 

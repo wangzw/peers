@@ -41,7 +41,7 @@ const (
 func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-043"))
 		return
 	}
 
@@ -342,7 +342,7 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 // configuration file.
 func TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-043"))
 		return
 	}
 

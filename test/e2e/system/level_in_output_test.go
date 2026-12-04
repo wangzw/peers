@@ -31,7 +31,7 @@ const (
 // offline say whether the state changed and are audited only when it did.
 func TestLevelInCommandOutput(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

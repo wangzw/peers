@@ -50,7 +50,7 @@ type brokerEntry struct {
 // a user manager restart, without a session.
 func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -69,7 +69,7 @@ func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T
 	t.Logf("the paired Broker runs as other with pid %d", otherBroker.PID)
 
 	waitUserManager(t, peerUID)
-	mustRun(t, "root", nil, "systemctl", "restart", "user@"+uid+".service")
+	restartUserManager(t, peerUID, "peer")
 	harness.Consistently(t, noUnitQuietWindow, "no peer Broker starts without an installed unit", func() (bool, string) {
 		if procs := peerBrokers(peerUID); len(procs) > 0 {
 			return false, fmt.Sprintf("found peer Broker processes %v", procs)
@@ -122,7 +122,7 @@ func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T
 		return len(syscontainer.Pids("peers", "mcp")) == 0
 	})
 
-	mustRun(t, "root", nil, "systemctl", "restart", "user@"+uid+".service")
+	restartUserManager(t, peerUID, "peer")
 	harness.Eventually(t, userServiceRecoveryBound, "the peer Broker and its link after the user manager restarts", func() (bool, string) {
 		if procs := peerBrokers(peerUID); len(procs) == 0 {
 			return false, "no peer Broker process is running"
@@ -226,6 +226,83 @@ func waitUserManager(t *testing.T, uid uint32) {
 		}
 		return true, ""
 	})
+}
+
+// userManagerPID returns the pid of the account's systemd --user process, the
+// one the image's Restart= drop-in starts again after a SIGKILL.
+func userManagerPID(t *testing.T, uid uint32) int {
+	t.Helper()
+
+	pids := userManagerPIDs(uid)
+	if len(pids) != 1 {
+		t.Fatalf("user manager processes for uid %d = %v, want exactly one", uid, pids)
+	}
+	return pids[0]
+}
+
+func userManagerPIDs(uid uint32) []int {
+	var pids []int
+	for _, proc := range syscontainer.Pids("systemd", "--user") {
+		if proc.UID == uid {
+			pids = append(pids, proc.PID)
+		}
+	}
+	return pids
+}
+
+// restartUserManager ends the account's user manager the way the account can
+// without root: it has the account itself SIGKILL its own systemd --user, and
+// the image's Restart= drop-in makes systemd[1] start user@UID again. The new
+// manager reads default.target and starts the enabled user services, as a login
+// would. It returns once the unit is active again with a new MainPID.
+func restartUserManager(t *testing.T, uid uint32, account string) {
+	t.Helper()
+
+	before := userManagerPID(t, uid)
+	// The account signals its own manager; even from an AsRoot run the kill runs
+	// as the account, so the signal never comes from root against another uid.
+	mustRun(t, account, nil, "timeout", "5", "kill", "-KILL", strconv.Itoa(before))
+	unit := "user@" + strconv.FormatUint(uint64(uid), 10) + ".service"
+	harness.Eventually(t, userManagerBound, "the user manager to restart after the SIGKILL", func() (bool, string) {
+		res := runWithEnv(t, account, nil, "timeout", "5", "systemctl", "show", unit, "-p", "ActiveState", "-p", "MainPID")
+		if res.ExitCode != 0 {
+			return false, fmt.Sprintf("systemctl show %s: exit %d\nstderr: %s", unit, res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		state, mainPID, err := parseUserManagerShow(res.Stdout)
+		if err != nil {
+			return false, err.Error()
+		}
+		if state != "active" {
+			return false, fmt.Sprintf("ActiveState is %q", state)
+		}
+		if mainPID == 0 || mainPID == before {
+			return false, fmt.Sprintf("MainPID is %d, want a non-zero pid different from %d", mainPID, before)
+		}
+		return true, ""
+	})
+}
+
+// parseUserManagerShow reads ActiveState and MainPID from systemctl show output.
+func parseUserManagerShow(out string) (state string, mainPID int, err error) {
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "ActiveState":
+			state = value
+		case "MainPID":
+			mainPID, err = strconv.Atoi(value)
+			if err != nil {
+				return "", 0, fmt.Errorf("MainPID %q is not a number: %w", value, err)
+			}
+		}
+	}
+	if state == "" {
+		return "", 0, fmt.Errorf("systemctl show printed no ActiveState")
+	}
+	return state, mainPID, nil
 }
 
 func writeAccountFile(t *testing.T, account, path, content string) {

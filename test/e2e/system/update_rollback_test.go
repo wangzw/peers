@@ -329,7 +329,7 @@ func TestREQUpdate011_FailedPostUpdateRollsBack(t *testing.T) {
 			postUpdateSourceEdit{path: "internal/service/units.go", original: postUpdateSystemUnitHeader, replacement: postUpdateSystemUnitMarked},
 			postUpdateSourceEdit{path: "internal/service/postupdate.go", original: postUpdateReloadTail, replacement: postUpdateReloadTailFailed},
 		)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -367,7 +367,7 @@ func TestREQUpdate011_PostUpdateTimeoutRollsBack(t *testing.T) {
 			postUpdateSourceEdit{path: "cmd/peers/internal_cmd.go", original: postUpdateInternalImports, replacement: postUpdateInternalImportsWithTime},
 			postUpdateSourceEdit{path: "cmd/peers/internal_cmd.go", original: postUpdateCmdHead, replacement: postUpdateCmdHeadSleeps},
 		)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -399,7 +399,7 @@ func TestREQUpdate011_UnloadedDefinitionRollsBack(t *testing.T) {
 			postUpdateSourceEdit{path: "internal/service/units.go", original: postUpdateSystemUnitHeader, replacement: postUpdateSystemUnitMarked},
 			postUpdateSourceEdit{path: "internal/service/postupdate.go", original: postUpdateReloadTail, replacement: "\treturn nil\n}"},
 		)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -434,7 +434,7 @@ func TestREQUpdate036_BrokerThatDoesNotStartRollsBack(t *testing.T) {
 			postUpdateSourceEdit{path: "internal/service/units.go", original: postUpdateSystemUnitHeader, replacement: postUpdateSystemUnitMarked},
 			postUpdateSourceEdit{path: "internal/service/postupdate.go", original: postUpdateReloadTail, replacement: postUpdateReloadTailFailed},
 		)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -535,7 +535,7 @@ func TestREQUpdate011_AnotherVersionRollsBack(t *testing.T) {
 		postUpdateRollbackStage(t, postUpdateLieVersion,
 			postUpdateSourceEdit{path: "internal/broker/status.go", original: postUpdateStatusVersion, replacement: postUpdateStatusLie},
 		)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -568,7 +568,7 @@ func TestREQUpdate035_WaitTimeoutRollsBack(t *testing.T) {
 			postUpdateSourceEdit{path: "internal/service/units.go", original: postUpdateSystemUnitHeader, replacement: postUpdateSystemUnitMarked},
 			postUpdateSourceEdit{path: "internal/broker/run.go", original: postUpdateRunHead, replacement: postUpdateRunHeadSlow},
 		)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -602,7 +602,7 @@ func TestREQUpdate037_RollbackFailureReportsState(t *testing.T) {
 		postUpdateRollbackStage(t, postUpdateRollbackVersion,
 			postUpdateSourceEdit{path: "internal/service/postupdate.go", original: postUpdateRewriteHead, replacement: postUpdateRewriteHeadDeletesLink},
 		)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -653,7 +653,7 @@ func TestREQUpdate039_SystemStagingFailuresChangeNothing(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageOld(t)
 		postUpdateStageStagingFailures(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 

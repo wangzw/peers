@@ -34,7 +34,7 @@ const (
 // act on the system-level relay service while the Broker service keeps running.
 func TestRelayServiceControl(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 
@@ -189,7 +189,7 @@ func TestRelayServiceControl(t *testing.T) {
 // installed.
 func TestRelayServiceAlone(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 
@@ -224,7 +224,7 @@ func TestRelayServiceAlone(t *testing.T) {
 // to the sudo hint when only a system-level relay is installed.
 func TestRelayServiceBothLevels(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 	relayControlStartUserManager(t)
@@ -395,7 +395,7 @@ func TestRelayServiceBothLevels(t *testing.T) {
 func TestRelayServiceStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 	relayControlStartUserManager(t)
@@ -568,7 +568,7 @@ func TestRelayServiceStatus(t *testing.T) {
 // relay registration as they were.
 func TestRelayServiceConfigurationApart(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
 		return
 	}
 	relayControlStartUserManager(t)

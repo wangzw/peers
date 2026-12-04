@@ -31,7 +31,7 @@ const (
 // that label, a dot and the account name.
 func TestREQBrokerPairing002_DefaultAliasHostAndAccount(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 

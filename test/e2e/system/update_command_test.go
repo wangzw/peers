@@ -20,7 +20,7 @@ func TestREQUpdate028_NonRootRefusedOnSystemInstallation(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-028"))
 		return
 	}
 	updateRequireFeature(t)
@@ -84,7 +84,7 @@ func TestREQUpdate029_CommandDownloadsNotTheService(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-029"))
 		return
 	}
 	updateRequireFeature(t)

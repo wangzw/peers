@@ -21,16 +21,21 @@ const (
 	// imageCoverSudoers is the drop-in that keeps GOCOVERDIR across sudo.
 	imageCoverSudoers = "/etc/sudoers.d/e2e-cover"
 	imageCoverLine    = `Defaults env_keep += "GOCOVERDIR"`
+	// imageUserManagerRestart is the drop-in that makes a killed user manager
+	// come back, so a test can simulate a login without root.
+	imageUserManagerRestart     = "/etc/systemd/system/user@.service.d/restart.conf"
+	imageUserManagerRestartBody = "[Service]\nRestart=always\nRestartSec=1s"
 )
 
 // TestHarnessSystemImagePresets checks that the system image carries the
 // linger files that start the three accounts' user managers at boot, the fake
-// claude with its world-writable state directory, and the coverage sudoers
-// drop-in. It runs in the systemd container and runs no command as root: it
-// reads files and runs account commands through syscontainer.Command.
+// claude with its world-writable state directory, the coverage sudoers
+// drop-in, and the drop-in that restarts a killed user manager. It runs in the
+// systemd container and runs no command as root: it reads files and runs
+// account commands through syscontainer.Command.
 func TestHarnessSystemImagePresets(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -128,6 +133,7 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 			{imageClaudeBinary, 0, 0, 0o755},
 			{imageClaudeState, 0, 0, 0o777},
 			{imageCoverSudoers, 0, 0, 0o440},
+			{imageUserManagerRestart, 0, 0, 0o644},
 		} {
 			uid, gid, mode := fileOwnerAndMode(t, want.path)
 			if uid != want.uid || gid != want.gid || mode != want.mode {
@@ -158,6 +164,14 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 		}
 		if got := strings.TrimSuffix(string(data), "\n"); got != imageCoverLine {
 			t.Errorf("%s content = %q, want %q", imageCoverSudoers, got, imageCoverLine)
+		}
+
+		restart, err := os.ReadFile(imageUserManagerRestart)
+		if err != nil {
+			t.Fatalf("reading %s: %v", imageUserManagerRestart, err)
+		}
+		if got := strings.TrimSuffix(string(restart), "\n"); got != imageUserManagerRestartBody {
+			t.Errorf("%s content = %q, want %q", imageUserManagerRestart, got, imageUserManagerRestartBody)
 		}
 	})
 }

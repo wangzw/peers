@@ -363,7 +363,7 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 // a system installation.
 func TestUninstallREQBrokerConfig051SystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -446,7 +446,7 @@ func TestUninstallREQBrokerConfig051SystemLevel(t *testing.T) {
 // removal command.
 func TestUninstallREQBrokerConfig051UnrecordedGroup(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -544,7 +544,7 @@ func TestUninstallREQBrokerConfig051NoService(t *testing.T) {
 // command, and that the command then removes it.
 func TestUninstallREQBrokerConfig052NonRootSystemOnly(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-052"))
 		return
 	}
 
@@ -596,7 +596,7 @@ func TestUninstallREQBrokerConfig052NonRootSystemOnly(t *testing.T) {
 // only the user installation and names the system command.
 func TestUninstallREQBrokerConfig052TwoLevels(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -634,7 +634,7 @@ func TestUninstallREQBrokerConfig052TwoLevels(t *testing.T) {
 // names another account's user Broker before it removes the shared binary.
 func TestUninstallREQBrokerConfig054OtherAccountBroker(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-054"))
 		return
 	}
 

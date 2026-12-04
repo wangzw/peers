@@ -59,11 +59,11 @@ func TestHarnessAccountsAndBinary(t *testing.T) {
 	if got := syscontainer.AccountUID(t, "other"); got != 2000 {
 		t.Errorf("AccountUID(other) = %d, want 2000", got)
 	}
-	if got := runID(t, "other", "-u"); got != "2000" {
-		t.Errorf("id -u as other = %q, want 2000", got)
+	if got := runID(t, "peer", "-u", "other"); got != "2000" {
+		t.Errorf("id -u other as peer = %q, want 2000", got)
 	}
-	if groups := runID(t, "other", "-G"); hasGroup(groups, "2001") {
-		t.Errorf("id -G as other = %q, want it not to contain 2001", groups)
+	if groups := runID(t, "peer", "-G", "other"); hasGroup(groups, "2001") {
+		t.Errorf("id -G other as peer = %q, want it not to contain 2001", groups)
 	}
 }
 
@@ -203,7 +203,7 @@ func assertDialFails(t *testing.T, addr string) {
 // the system Broker through the socket and process under /run/peers.
 func TestHarnessSystemBrokerAndSessions(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -238,7 +238,7 @@ func TestHarnessSystemBrokerAndSessions(t *testing.T) {
 // creates its socket under /run/peers.
 func TestHarnessSystemService(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

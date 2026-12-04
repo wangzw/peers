@@ -80,7 +80,7 @@ func TestRelayUpdateRewritesDefinitionsSystemLevel(t *testing.T) {
 		relayUpdateStageOld(t)
 		relayUpdateStageNextRelease(t, relayUpdateSystemMarkerArtifact, relayUpdateSystemMarkerChecksums,
 			relayUpdateBrokerSystemMarkerEdit())
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -111,7 +111,7 @@ func TestRelayUpdateWithoutPostUpdateStep(t *testing.T) {
 				original:    postUpdateNoStepInternalCmd,
 				replacement: "",
 			})
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -151,7 +151,7 @@ func TestRelayUpdateRestartsRunningServices(t *testing.T) {
 		relayUpdateStageOld(t)
 		relayUpdateStageNextRelease(t, relayUpdateNextArtifact, relayUpdateNextChecksums,
 			relayUpdateBrokerUserMarkerEdit(), relayUpdateBrokerSystemMarkerEdit())
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -229,7 +229,7 @@ func TestRelayUpdateRootRequired(t *testing.T) {
 		relayUpdateStageOld(t)
 		relayUpdateStageNextRelease(t, relayUpdateSystemMarkerArtifact, relayUpdateSystemMarkerChecksums,
 			relayUpdateBrokerSystemMarkerEdit())
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-028"))
 		return
 	}
 
@@ -301,7 +301,7 @@ func TestRelayUpdateCommandDownloads(t *testing.T) {
 		relayUpdateStageOld(t)
 		relayUpdateStageNextRelease(t, relayUpdateNextArtifact, relayUpdateNextChecksums,
 			relayUpdateBrokerUserMarkerEdit(), relayUpdateBrokerSystemMarkerEdit())
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
@@ -388,7 +388,7 @@ func TestRelayUpdateOtherLevelUntouched(t *testing.T) {
 		relayUpdateStageOld(t)
 		relayUpdateStageNextRelease(t, relayUpdateNextArtifact, relayUpdateNextChecksums,
 			relayUpdateBrokerUserMarkerEdit(), relayUpdateBrokerSystemMarkerEdit())
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 

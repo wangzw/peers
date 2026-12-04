@@ -96,7 +96,7 @@ type cteLevel struct {
 // configuration file the installation generates.
 func TestREQBrokerConfig040_SystemInstallWritesTemplate(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

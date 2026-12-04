@@ -41,7 +41,7 @@ const (
 // no session of another account on the same host.
 func TestREQHumanChannel014_ListsSessionsOfTheAccount(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -87,7 +87,7 @@ func TestREQHumanChannel014_ListsSessionsOfTheAccount(t *testing.T) {
 func TestREQHumanChannel022_RecordReadableOnlyByTheOwner(t *testing.T) {
 	if !syscontainer.InContainer() {
 		t.Parallel()
-		syscontainer.RunPairTest(t, e2ePairOptions)
+		syscontainer.RunPairTest(t, e2ePairOptions, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -106,7 +106,7 @@ func TestREQHumanChannel022_RecordReadableOnlyByTheOwner(t *testing.T) {
 // identifier, and that the owner's session and record stay intact.
 func TestREQHumanChannel029_TouchesOnlyOwnSessions(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
@@ -165,7 +165,7 @@ func TestREQHumanChannel029_TouchesOnlyOwnSessions(t *testing.T) {
 // topic, told apart by name ownership.
 func TestREQHumanChannel031_SameNameAcrossAccounts(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain)
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
