@@ -641,7 +641,22 @@ func aaInteropExchange(t *testing.T, a1, b1 *harness.Session) {
 	if !strings.HasPrefix(fromB.FromName, "b1@hostB.peer#") {
 		t.Fatalf("the 0.7 sender field is %q, want b1@hostB.peer and B's fingerprint", fromB.FromName)
 	}
-	senderFingerprint(t, fromB.FromName)
+	var bFP string
+	harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "A lists B's fingerprint", func(deadline time.Time) (bool, string) {
+		out, state := pairListBrokersPoll(t, deadline, a1)
+		if state != "" {
+			return false, state
+		}
+		broker, ok := pairBrokerByAlias(out, "hostB.peer")
+		if !ok || len(broker.Fingerprint) < 12 {
+			return false, "hostB.peer is not listed with a fingerprint"
+		}
+		bFP = broker.Fingerprint
+		return true, ""
+	})
+	if got := senderFingerprint(t, fromB.FromName); got != bFP[:12] {
+		t.Fatalf("the sender fingerprint is %q, want B's %q", got, bFP[:12])
+	}
 	backReply := vrMark("interop-b-reply-")
 	a1.Call(t, "send_message", map[string]any{"to": fromB.FromName, "message": backReply}).MustOK(t)
 	if body := vrEnvelopeBody(t, b1.WaitFrame(t, vrWaitBound).Content); body != backReply {

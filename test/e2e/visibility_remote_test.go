@@ -394,7 +394,20 @@ func TestRemoteVisibility(t *testing.T) {
 		// the display address; a verbatim reply must still reach the sender.
 		const alias24 = "aaaaaaaaaaaaaaaaaaaaaaaa"
 		opA.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": alias24}).MustOK(t)
-		defer opA.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostA.peer"}).MustOK(t)
+		defer func() {
+			opA.Call(t, "set_config", map[string]any{"key": "broker.alias", "value": "hostA.peer"}).MustOK(t)
+			harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "B lists hostA.peer again", func(deadline time.Time) (bool, string) {
+				out, state := vrListAgentsPoll(t, deadline, b1)
+				if state != "" {
+					return false, state
+				}
+				_, _, alias, ok := vrFindNamePrefix(out, longName)
+				if !ok || alias != "hostA.peer" {
+					return false, fmt.Sprintf("the long agent's alias is %q, want hostA.peer", alias)
+				}
+				return true, ""
+			})
+		}()
 		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "B lists the long agent under the longest alias", func(deadline time.Time) (bool, string) {
 			out, state := vrListAgentsPoll(t, deadline, b1)
 			if state != "" {
