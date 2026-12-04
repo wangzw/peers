@@ -1029,6 +1029,196 @@ func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
 	waitJoinWithAgent(t, srv, "team", "agent-1")
 }
 
+// TestRegistrationPendingJoinSurvivesAttachAttempt forces the order in which
+// the goroutine joining a topic recorded before the handle attached runs its
+// Join before the completion is in effect, so the join ends as not_registered
+// and that goroutine parks while the topic is still the completion's to join.
+// The completion must join the topic whichever order the two run in; only it
+// can join while the attach goroutine is parked.
+func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	// Record the default topic before the handle exists, as a completion that
+	// arrives while Open is in flight does.
+	ctrl.mu.Lock()
+	ctrl.opening = true
+	ctrl.mu.Unlock()
+	ctrl.onComplete(context.Background(), &adapter.Registration{}, true, true)
+
+	// Park the attach goroutine once its join has ended as not_registered, so a
+	// completion arrives in the window a lost join would open.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	ctrl.beforePendingEnded = func() {
+		enterOnce.Do(func() { close(entered) })
+		<-release
+	}
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+
+	ctrl.openRegistration(sessionRecord{Name: "API Worker", Status: localpb.AgentStatus_AGENT_STATUS_IDLE})
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the attach goroutine never attempted the pending join")
+	}
+
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	// The attach goroutine is still parked, so a join here can only have come
+	// from the completion.
+	waitJoinWithAgent(t, srv, "team", "agent-1")
+}
+
+// TestRegistrationPendingJoinIsNotRepeatedAfterLeave checks the quota backoff
+// of the attach goroutine: while it waits, a completion joins the same pending
+// default topic and the user then leaves it. When the backoff ends the attach
+// goroutine must not join the topic again, which would re-add a topic the user
+// left and record it in memory.
+func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	var attempts atomic.Int32
+	joined := make(chan struct{})
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			switch attempts.Add(1) {
+			case 1:
+				return nil, fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
+					Code:    localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
+					Message: "topic rate limit",
+				})
+			case 2:
+				close(joined)
+			}
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	parked := make(chan struct{})
+	release := make(chan struct{})
+	var parkOnce sync.Once
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
+		}},
+		onDemand:   &onDemandConn{connector: connector},
+		socketPath: sock,
+		wait: func(ctx context.Context, _ time.Duration) error {
+			parkOnce.Do(func() { close(parked) })
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	// Complete a registration before the handle is attached, then attach it
+	// with the default topic a completion in that window would have recorded.
+	// The attach goroutine's join therefore reaches a registered handle.
+	cleaned := filepath.Clean(sock)
+	reg := ctrl.client.Open(adapter.Statement{
+		Name:            "API Worker",
+		StableID:        cleaned,
+		InboxSocketPath: cleaned,
+	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+	t.Cleanup(reg.Close)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		if _, ok := reg.AgentID(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the registration never completed")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	ctrl.mu.Lock()
+	ctrl.reg = reg
+	ctrl.pending = []string{"team"}
+	stopCtx := ctrl.stopCtx
+	ctrl.mu.Unlock()
+	ctrl.pendingWG.Add(1)
+	go func() {
+		defer ctrl.pendingWG.Done()
+		ctrl.joinPending(stopCtx, reg, []string{"team"})
+	}()
+	select {
+	case <-parked:
+	case <-time.After(eventTimeout):
+		t.Fatal("the attach goroutine never parked in the quota backoff")
+	}
+
+	// The completion joins the topic and forgets it while the attach goroutine
+	// waits.
+	ctrl.onComplete(context.Background(), reg, false, true)
+	select {
+	case <-joined:
+	default:
+		t.Fatal("the completion did not join the pending default topic")
+	}
+
+	// The user leaves the topic the completion joined.
+	if _, err := ctrl.Leave(context.Background(), "team"); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+
+	before := len(topicsJoinRequests(srv))
+	close(release)
+	ctrl.pendingWG.Wait()
+
+	if after := len(topicsJoinRequests(srv)); after != before {
+		t.Errorf("the attach goroutine sent %d JoinTopic calls after the user left the topic", after-before)
+	}
+	ctrl.mu.Lock()
+	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	ctrl.mu.Unlock()
+	for _, topic := range membership {
+		if topic.Name == "team" {
+			t.Errorf("the left topic %q is back in the controller's memory", topic.Name)
+		}
+	}
+}
+
 // TestOnDemandConnectionSurvivesInFlightRequest checks that releasing the
 // on-demand connection does not cancel a Broker request already in flight; it
 // closes once that request finishes.

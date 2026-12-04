@@ -64,6 +64,10 @@ type registrationController struct {
 	// pendingWG tracks the goroutines joining defaults recorded before their
 	// handle was attached, so a Broker call does not outlive stop.
 	pendingWG sync.WaitGroup
+	// beforePendingEnded, when set, runs in joinPending after a default topic's
+	// join ended without success and before joinPending returns; tests use it to
+	// interleave a completion with the attach goroutine. It is nil in production.
+	beforePendingEnded func()
 }
 
 // start begins watching the session record; the initial lookup runs before it
@@ -197,9 +201,9 @@ func (c *registrationController) openRegistration(rec sessionRecord) {
 	}
 	c.reg = reg
 	// A completion may have arrived before this handle was attached; join the
-	// defaults it recorded now.
-	pending := c.pending
-	c.pending = nil
+	// defaults it recorded now. They stay pending until a join succeeds, so a
+	// completion that arrives while this join runs still finds them.
+	pending := append([]string(nil), c.pending...)
 	stopCtx := c.stopCtx
 	c.mu.Unlock()
 
@@ -363,14 +367,13 @@ func (c *registrationController) publishWaiting(reg *adapter.Registration, probl
 // onComplete joins the process's default topics once the Broker's auto-join
 // setting and the project file allow it, retrying a quota refusal while the
 // completion lasts. A default topic left pending is joined at the next
-// completion.
+// completion or when the next handle is attached.
 func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Registration, first bool, autoJoin bool) {
 	c.mu.Lock()
 	ended := c.ended || c.stopped
 	current := c.reg
 	opening := c.opening
 	settled := c.defaultsSettled
-	pending := append([]string(nil), c.pending...)
 	c.mu.Unlock()
 	if ended || (current != nil && current != reg) || (current == nil && !opening) {
 		return
@@ -381,7 +384,6 @@ func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Re
 		if ctx.Err() != nil {
 			return
 		}
-		pending = appendUnique(pending, res.Automatic(autoJoin)...)
 		c.mu.Lock()
 		if c.ended || c.stopped || (c.reg != nil && c.reg != reg) {
 			c.mu.Unlock()
@@ -390,9 +392,10 @@ func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Re
 		if res.Settled {
 			c.defaultsSettled = true
 		}
-		if c.reg == reg {
-			c.pending = nil
-		}
+		// Record the automatic defaults in the controller, so a handle that is
+		// not attached yet joins them at attach and this call's join removes
+		// each one only once it succeeds.
+		c.pending = appendUnique(c.pending, res.Automatic(autoJoin)...)
 		c.mu.Unlock()
 	}
 
@@ -402,30 +405,32 @@ func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Re
 		return
 	}
 	if c.reg != reg {
-		// The handle is not attached yet. Record the joins so openRegistration
-		// makes them as soon as it attaches the handle.
-		if c.reg == nil && c.opening {
-			c.pending = appendUnique(c.pending, pending...)
-		}
+		// The handle is not attached yet. The defaults stay pending for
+		// openRegistration to join as soon as it attaches the handle.
 		c.mu.Unlock()
 		return
 	}
-	c.pending = nil
+	pending := append([]string(nil), c.pending...)
 	c.mu.Unlock()
 
 	c.joinPending(ctx, reg, pending)
 }
 
-// joinPending joins pending default topics through reg, keeping the rest for
-// the next completion when ctx ends or the registration ends.
+// joinPending joins pending default topics through reg, forgetting each one
+// once it is joined or dropped. A topic whose join ends before it succeeds
+// stays pending for the next completion or the next handle's attach.
 func (c *registrationController) joinPending(ctx context.Context, reg *adapter.Registration, pending []string) {
-	for i, name := range pending {
+	for _, name := range pending {
 		if ctx.Err() != nil {
-			c.keepPending(pending[i:]...)
 			return
 		}
-		if c.joinDefault(ctx, reg, name) == defaultEnded {
-			c.keepPending(pending[i:]...)
+		switch c.joinDefault(ctx, reg, name) {
+		case defaultJoined, defaultDropped:
+			c.forgetPending(name)
+		case defaultEnded:
+			if c.beforePendingEnded != nil {
+				c.beforePendingEnded()
+			}
 			return
 		}
 	}
@@ -442,6 +447,13 @@ const (
 func (c *registrationController) joinDefault(ctx context.Context, reg *adapter.Registration, name string) defaultJoinOutcome {
 	backoff := defaultTopicBackoffInitial
 	for {
+		// A concurrent completion may have joined this topic and forgotten it,
+		// or dropped it, while this call waited. It is no longer a pending
+		// default then, and joining it again could re-add a topic the user has
+		// since left.
+		if !c.pendingStillHolds(name) {
+			return defaultJoined
+		}
 		_, err := reg.Join(ctx, name, false, "")
 		if err == nil {
 			return defaultJoined
@@ -469,10 +481,31 @@ func (c *registrationController) joinDefault(ctx context.Context, reg *adapter.R
 	}
 }
 
-func (c *registrationController) keepPending(names ...string) {
+// pendingStillHolds reports whether name is still a default topic the
+// controller owns, so a join that waited may proceed. The lock is released
+// before the caller makes its Broker call.
+func (c *registrationController) pendingStillHolds(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pending = appendUnique(c.pending, names...)
+	for _, p := range c.pending {
+		if p == name {
+			return true
+		}
+	}
+	return false
+}
+
+// forgetPending removes one default topic from the pending list once it has
+// been joined or dropped.
+func (c *registrationController) forgetPending(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, p := range c.pending {
+		if p == name {
+			c.pending = append(c.pending[:i], c.pending[i+1:]...)
+			return
+		}
+	}
 }
 
 func appendUnique(have []string, add ...string) []string {
