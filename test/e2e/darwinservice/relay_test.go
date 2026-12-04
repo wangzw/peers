@@ -419,17 +419,25 @@ func installedPeersVersion(t *testing.T) string {
 	return strings.TrimPrefix(binaryVersion(t, installedBinary), "peers ")
 }
 
+// resetRelayService removes the relay service and its configuration, users and
+// keys file and data directory at one level, matching the workflow's cleanup, so
+// a test never inherits another run's files.
 func resetRelayService(t *testing.T, system bool) {
 	t.Helper()
 	if system {
 		_ = sudo(installedBinary, "service", "remove", "--relay")
 		_ = sudo("launchctl", "bootout", "system/"+relayServiceLabel)
 		_ = sudo("rm", "-f", relayDaemonPlistPath)
+		_ = sudo("rm", "-f", relaySystemConfigPath, relaySystemUsersPath)
+		_ = sudo("rm", "-rf", "/var/lib/peers/relay")
 		return
 	}
 	_ = exec.Command(installedBinary, "service", "remove", "--relay").Run()
 	_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), relayServiceLabel)).Run()
 	_ = os.Remove(relayAgentPlistPath())
+	_ = os.Remove(relayConfigPath(false))
+	_ = os.Remove(relayUsersPath(false))
+	_ = os.RemoveAll(filepath.Join(os.Getenv("HOME"), ".peers", "relay"))
 }
 
 func relayLaunchctlPrint(domain string) (string, bool) {
@@ -711,13 +719,12 @@ func installRunningSystemRelay(t *testing.T) string {
 	resetRelayService(t, true)
 	t.Cleanup(func() { resetRelayService(t, true) })
 
+	// Write the certificate configuration first, so the install starts the
+	// relay instead of leaving it installed and disabled.
 	certFile, keyFile, fingerprint := writeRelayCertificate(t)
+	setRelayConfigCertificate(t, true, certFile, keyFile)
 	if res := runSudo(t, installedBinary, "service", "install", "--relay"); res.exitCode != 0 {
 		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
-	}
-	setRelayConfigCertificate(t, true, certFile, keyFile)
-	if res := runSudo(t, installedBinary, "service", "start", "--relay"); res.exitCode != 0 {
-		t.Fatalf("service start --relay: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
 	}
 	waitRelayRunning(t, true, updateOldVersion, fingerprint)
 	return fingerprint
