@@ -104,6 +104,7 @@ func TestAdapterRegistration(t *testing.T) {
 
 		humanFields, botFields := humanEntry, botEntry
 		humanFields.Address, botFields.Address = "", ""
+		humanFields.UniqueAddress, botFields.UniqueAddress = "", ""
 		if !reflect.DeepEqual(humanFields, botFields) {
 			t.Fatalf("the two list entries differ beyond the address: human %+v, adapter %+v", humanFields, botFields)
 		}
@@ -252,10 +253,14 @@ func TestAdapterRegistration(t *testing.T) {
 		adapter := arStartAdapter(t, host)
 		first, firstState := arOpenRegistered(t, adapter, harness.AdapterAgentSpec{Name: "bot", StableID: "stable-bot-070"})
 		arJoin(t, first, "t-stable")
-		if _, ref, _ := slSplitAddress(firstState.Address); ref == "" {
+		_, ref, _ := slSplitAddress(firstState.Address)
+		if ref == "" {
 			t.Fatalf("the adapter's address %q carries no disambiguator while the session holds the name", firstState.Address)
 		}
-		arWaitAgentAt(t, observer, "bot", firstState.Address)
+		firstEntry := arWaitAgentAt(t, observer, "bot", firstState.Address)
+		if !strings.HasPrefix(firstEntry.UniqueAddress, "bot ["+ref+"]@") {
+			t.Fatalf("the adapter's unique address is %q, want it to start with %q", firstEntry.UniqueAddress, "bot ["+ref+"]@")
+		}
 
 		adapter.Stop(t)
 
@@ -268,7 +273,10 @@ func TestAdapterRegistration(t *testing.T) {
 		if secondState.Address != firstState.Address {
 			t.Fatalf("the same stable identifier gives the addresses %q and %q", firstState.Address, secondState.Address)
 		}
-		arWaitAgentAt(t, observer, "bot", firstState.Address)
+		relisted := arWaitUniqueAddress(t, observer, firstEntry.UniqueAddress)
+		if relisted.Address != firstState.Address {
+			t.Fatalf("after the restart the agent is listed as %q, want the same display address %q", relisted.Address, firstState.Address)
+		}
 	})
 
 	t.Run("REQ-agent-messaging-071 disambiguator format", func(t *testing.T) {
@@ -364,11 +372,14 @@ func TestAdapterRegistration(t *testing.T) {
 			}
 			return true, ""
 		})
-		arWaitAgentAt(t, observer, "two-bot", firstState.Address)
-		arWaitAgentAt(t, observer, "two-bot", secondState.Address)
+		firstEntry := arWaitAgentAt(t, observer, "two-bot", firstState.Address)
+		secondEntry := arWaitAgentAt(t, observer, "two-bot", secondState.Address)
+		if firstEntry.UniqueAddress == secondEntry.UniqueAddress {
+			t.Fatalf("both registrations have the unique address %q", firstEntry.UniqueAddress)
+		}
 
 		firstMark := arMark("s1-")
-		r := observer.Call(t, "send_message", map[string]any{"to": firstState.Address, "message": firstMark})
+		r := observer.Call(t, "send_message", map[string]any{"to": firstEntry.UniqueAddress, "message": firstMark})
 		r.MustOK(t)
 		firstDeliveries := first.WaitDeliveries(t, 1, harness.EventTimeout)
 		if got := firstDeliveries[0].Text; got != firstMark {
@@ -379,7 +390,7 @@ func TestAdapterRegistration(t *testing.T) {
 		}
 
 		secondMark := arMark("s2-")
-		r = observer.Call(t, "send_message", map[string]any{"to": secondState.Address, "message": secondMark})
+		r = observer.Call(t, "send_message", map[string]any{"to": secondEntry.UniqueAddress, "message": secondMark})
 		r.MustOK(t)
 		secondDeliveries := second.WaitDeliveries(t, 1, harness.EventTimeout)
 		if got := secondDeliveries[0].Text; got != secondMark {
@@ -488,10 +499,12 @@ func arWaitAgent(t *testing.T, observer *harness.Session, name string) mcpserver
 	return entry
 }
 
-// arWaitAgentAt waits until the observer lists the address, which proves a
-// re-registration returned the identity an earlier one had.
-func arWaitAgentAt(t *testing.T, observer *harness.Session, name, address string) {
+// arWaitAgentAt waits until the observer lists the display address and returns
+// its entry, which proves a re-registration returned the identity an earlier
+// one had.
+func arWaitAgentAt(t *testing.T, observer *harness.Session, name, address string) mcpserver.AgentOut {
 	t.Helper()
+	var entry mcpserver.AgentOut
 	registrationEventually(t, harness.ListAgentsWaitBound, "the agent "+name+" is listed as "+address, func(deadline time.Time) (bool, string) {
 		out, state := registrationListAgentsInWait(t, observer, deadline, nil)
 		if state != "" {
@@ -499,11 +512,35 @@ func arWaitAgentAt(t *testing.T, observer *harness.Session, name, address string
 		}
 		for _, agent := range out.Agents {
 			if agent.Address == address {
+				entry = agent
 				return true, ""
 			}
 		}
 		return false, address + " is not listed"
 	})
+	return entry
+}
+
+// arWaitUniqueAddress waits until the observer lists the unique address, which
+// proves a re-registration returned the identity an earlier one had, and returns
+// the entry it found.
+func arWaitUniqueAddress(t *testing.T, observer *harness.Session, address string) mcpserver.AgentOut {
+	t.Helper()
+	var entry mcpserver.AgentOut
+	registrationEventually(t, harness.ListAgentsWaitBound, "the agent is listed as "+address, func(deadline time.Time) (bool, string) {
+		out, state := registrationListAgentsInWait(t, observer, deadline, nil)
+		if state != "" {
+			return false, state
+		}
+		for _, agent := range out.Agents {
+			if agent.UniqueAddress == address {
+				entry = agent
+				return true, ""
+			}
+		}
+		return false, address + " is not listed"
+	})
+	return entry
 }
 
 // arWaitAgentStatus waits until the observer lists the agent with the status.

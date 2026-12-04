@@ -81,8 +81,24 @@ func TestAdapterAcrossHosts(t *testing.T) {
 
 		deliveries := recv.WaitDeliveries(t, 1, harness.EventTimeout)
 		want := taListedAddress(t, b1, "api-worker")
-		if deliveries[0].Sender != want {
+		if got := arBeforeFingerprint(deliveries[0].Sender); got != want {
 			t.Fatalf("the delivery is signed %q, want the sender as B names it, %q", deliveries[0].Sender, want)
+		}
+		var aFP string
+		harness.EventuallyPoll(t, harness.ListAgentsWaitBound, "B lists A's fingerprint", func(deadline time.Time) (bool, string) {
+			out, state := pairListBrokersPoll(t, deadline, b1)
+			if state != "" {
+				return false, state
+			}
+			broker, ok := pairBrokerByAlias(out, "hostA")
+			if !ok || len(broker.Fingerprint) < 12 {
+				return false, "hostA is not listed with a fingerprint"
+			}
+			aFP = broker.Fingerprint
+			return true, ""
+		})
+		if got := senderFingerprint(t, deliveries[0].Sender); got != aFP[:12] {
+			t.Fatalf("the delivery is signed with the fingerprint prefix %q, want A's %q", got, aFP[:12])
 		}
 	})
 
