@@ -371,17 +371,9 @@ func (c *Cluster) Addr6(node, network string) string {
 	return c.address(node, network, "GlobalIPv6Address")
 }
 
-// Gateway returns the IPv4 gateway Docker gave node on network. On a routed
-// network this is the host-side bridge address, the one a container could use
-// to reach a service listening on the test host.
-func (c *Cluster) Gateway(node, network string) string {
-	return c.address(node, network, "Gateway")
-}
-
-// GatewayOK is Gateway without the failure on an absent value: it reports
-// whether Docker named a gateway. An internal network, and isolated gateway
-// mode in particular, names none, and Docker 29.1.3 renders that absence as the
-// literal "invalid IP".
+// GatewayOK reports the IPv4 gateway Docker gave node on network and whether it
+// named one. An internal network, and isolated gateway mode in particular,
+// names none.
 func (c *Cluster) GatewayOK(node, network string) (string, bool) {
 	addr, err := c.inspectNetworkField(node, network, "Gateway")
 	if err != nil {
