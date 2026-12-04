@@ -401,7 +401,7 @@ func TestPublicTopicExpiresWithDeclarer(t *testing.T) {
 	aHost.StopBroker(t, syscall.SIGKILL)
 
 	dxSetClock(t, clockB, 144*time.Hour)
-	harness.ConsistentlyPoll(t, dxQuietWindow, harness.TopicCallPollBound, "B still lists "+dxPublicTopic+" after 144h", b1.LogBrokerStack,
+	harness.ConsistentlyPoll(t, dxQuietWindow, harness.TopicCallPollBound, "B still lists "+dxPublicTopic+" after 144h", b1.LogStacks,
 		func(deadline time.Time) harness.Observation {
 			out, state := dxListTopicsPoll(t, deadline, b1)
 			if state != "" {

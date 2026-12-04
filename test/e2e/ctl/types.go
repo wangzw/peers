@@ -190,6 +190,14 @@ type SessionMCPResult struct {
 	PID int `json:"pid"`
 }
 
+// SessionMCPStackResult carries what a session's MCP server process wrote to
+// standard error after SIGQUIT, including its goroutine dump. encoding/json
+// carries the bytes base64 encoded.
+type SessionMCPStackResult struct {
+	// Data is the standard error content, or a note explaining why no dump was collected.
+	Data []byte `json:"data"`
+}
+
 // InboxConnectionsResult reports the number of connected inbox peers.
 type InboxConnectionsResult struct {
 	// N is the number of connected peers.

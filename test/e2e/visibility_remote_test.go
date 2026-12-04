@@ -179,7 +179,7 @@ func TestRemoteVisibility(t *testing.T) {
 	t.Run("REQ-topics-006 no topic invisible", func(t *testing.T) {
 		lonely := vrStartSession(t, bNode, "lonely")
 		defer lonely.End(t)
-		harness.ConsistentlyPoll(t, vrQuietWindow, harness.ListAgentsPollBound, "the topicless session stays invisible", lonely.LogBrokerStack, func(deadline time.Time) harness.Observation {
+		harness.ConsistentlyPoll(t, vrQuietWindow, harness.ListAgentsPollBound, "the topicless session stays invisible", lonely.LogStacks, func(deadline time.Time) harness.Observation {
 			for _, check := range []struct {
 				session *harness.Session
 				name    string

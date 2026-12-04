@@ -349,6 +349,22 @@ func (s *remoteSession) callErrWithin(bound time.Duration, tool string, args map
 // the container.
 func (s *remoteSession) mcpLogTail(int) (string, bool) { return "", false }
 
+// mcpStack asks the node agent to send SIGQUIT to the session's MCP server
+// inside the container and returns the standard error it wrote, including its
+// goroutine dump; a host process cannot signal a pid in the container's
+// namespace. The agent reports why no dump was collected when the session is
+// unknown or its process already exited.
+func (s *remoteSession) mcpStack(tb testing.TB) string {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := s.client.MCPStack(ctx, ctl.SessionIDRequest{ID: s.id})
+	if err != nil {
+		return fmt.Sprintf("reading the MCP server stack of session %s in the container: %v", s.name, err)
+	}
+	return string(res.Data)
+}
+
 // logBrokerStack asks the node agent to send SIGQUIT to the Broker inside the
 // container and reads the log the runtime writes its stack to; a host process
 // cannot signal a pid in the container's namespace.

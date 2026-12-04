@@ -229,12 +229,12 @@ func Unobservable(state string) Observation {
 // bound. pollBound is the stall threshold on a sample's whole run: one that took
 // longer counts as stalled even when its call returned, and a non-positive
 // pollBound turns that backstop off. onStall may be nil; when it is not, it logs
-// evidence such as the node's Broker stack and returns where it logged it, and
-// that location goes into the failure message. An inconclusive sample is
-// retried, a conclusive violation fails at once, and a window with no conclusive
-// sample fails as "could not be observed"; a stalled sample ends the window at
-// once. The condition stays the last argument so the wait guard treats the call
-// like the other waits.
+// evidence such as the session's MCP server and Broker stacks and returns where
+// it logged it, and that location goes into the failure message. An inconclusive
+// sample is retried, a conclusive violation fails at once, and a window with no
+// conclusive sample fails as "could not be observed"; a stalled sample ends the
+// window at once. The condition stays the last argument so the wait guard treats
+// the call like the other waits.
 func ConsistentlyPoll(t testing.TB, window, pollBound time.Duration, what string, onStall func(testing.TB) string, cond func(deadline time.Time) Observation) {
 	t.Helper()
 	deadline := time.Now().Add(window)
@@ -253,13 +253,13 @@ func ConsistentlyPoll(t testing.TB, window, pollBound time.Duration, what string
 			if state == "" {
 				state = "the sample took " + elapsed.String() + " and was cut off"
 			}
-			t.Logf("=== harness STALL: %s: a sample was cut off after %s; logging the node's Broker stack ===",
+			t.Logf("=== harness STALL: %s: a sample was cut off after %s; logging the session's MCP server and Broker stacks ===",
 				what, elapsed)
 			location := "no stall hook was given"
 			if onStall != nil {
 				location = onStall(t)
 			}
-			t.Fatalf("%s: could not be observed within %s: 1 sample stalled after %s (first stall): %s; the Broker stack is at %s",
+			t.Fatalf("%s: could not be observed within %s: 1 sample stalled after %s (first stall): %s; the diagnostic stacks are at %s",
 				what, window, elapsed, state, location)
 			return
 		}

@@ -275,6 +275,9 @@ func TestConsistentlyFailsOnFirstViolation(t *testing.T) {
 type blockingBackend struct {
 	mu    sync.Mutex
 	calls int
+
+	mcpDump    string
+	brokerDump string
 }
 
 func (b *blockingBackend) callErrWithin(bound time.Duration, tool string, args map[string]any) (Result, error) {
@@ -294,7 +297,8 @@ func (b *blockingBackend) callCount() int {
 }
 
 func (b *blockingBackend) mcpLogTail(int) (string, bool)      { return "", false }
-func (b *blockingBackend) logBrokerStack(testing.TB) string   { return "" }
+func (b *blockingBackend) mcpStack(testing.TB) string         { return b.mcpDump }
+func (b *blockingBackend) logBrokerStack(testing.TB) string   { return b.brokerDump }
 func (b *blockingBackend) tools(t testing.TB) []node.ToolInfo { return nil }
 func (b *blockingBackend) stopMCP(t testing.TB, sig syscall.Signal) int {
 	return 0
@@ -444,6 +448,8 @@ func (b *startupBackend) callErrWithin(_ time.Duration, tool string, args map[st
 }
 
 func (b *startupBackend) mcpLogTail(int) (string, bool) { return "", false }
+
+func (b *startupBackend) mcpStack(testing.TB) string { return "" }
 
 func (b *startupBackend) logBrokerStack(testing.TB) string { return "" }
 

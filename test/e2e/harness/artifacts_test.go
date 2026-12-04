@@ -55,6 +55,33 @@ func TestLocalBrokerStackIsAGoroutineDump(t *testing.T) {
 	}
 }
 
+// TestLogStacksLogsMCPAndBrokerStacks checks that the stall hook logs both the
+// MCP server's dump and the Broker's dump, with the MCP server first so a
+// stalled call has its own stack before the Broker's exit can unblock it.
+func TestLogStacksLogsMCPAndBrokerStacks(t *testing.T) {
+	backend := &blockingBackend{
+		mcpDump:    "SIGQUIT: quit\ngoroutine 7 [chan receive]: mcp server stack",
+		brokerDump: "SIGQUIT: quit\ngoroutine 1 [running]: broker stack",
+	}
+	session := &Session{name: "stacks", impl: backend}
+	tb := &recordTB{}
+
+	location := session.LogStacks(tb)
+
+	logged := strings.Join(tb.logs, "\n")
+	mcp := strings.Index(logged, "mcp server stack")
+	broker := strings.Index(logged, "broker stack")
+	if mcp < 0 || broker < 0 {
+		t.Fatalf("the hook did not log both stacks:\n%s", logged)
+	}
+	if mcp > broker {
+		t.Errorf("the hook logged the Broker stack before the MCP server stack:\n%s", logged)
+	}
+	if !strings.Contains(location, "MCP server and Broker stacks") {
+		t.Errorf("the hook returned %q, which does not name both stacks", location)
+	}
+}
+
 // TestBrokerStackRefusesReapedBroker checks that brokerStack returns a note instead of signalling a Broker that has already been waited for.
 func TestBrokerStackRefusesReapedBroker(t *testing.T) {
 	host := NewLocalHost(t, LocalOptions{Name: "reaped"})

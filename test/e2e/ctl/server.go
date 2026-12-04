@@ -156,6 +156,17 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return SessionMCPResult{ExitCode: result.ExitCode, PID: result.PID}, nil
 
+	case "/v1/session/mcp_stack":
+		req, err := decode[SessionIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		data, err := h.agent.MCPStack(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		return SessionMCPStackResult{Data: data}, nil
+
 	case "/v1/session/end":
 		req, err := decode[SessionIDRequest](body)
 		if err != nil {

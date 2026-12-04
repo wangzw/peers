@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
@@ -346,6 +347,22 @@ func (s *Session) MCPLogTail(lines int) (string, bool) {
 	return proc.logTail(lines), true
 }
 
+// MCPStack sends SIGQUIT to the current MCP server process and returns what it
+// wrote to standard error, including the goroutine dump the runtime writes on
+// SIGQUIT. SIGQUIT makes a Go program write every goroutine's stack and exit,
+// so this is evidence collection for a failing or stalled run only. A session
+// with no process, or one whose process already exited, returns a note instead
+// of a dump, because there is no stack left to collect.
+func (s *Session) MCPStack() string {
+	s.mu.Lock()
+	proc := s.proc
+	s.mu.Unlock()
+	if proc == nil {
+		return fmt.Sprintf("session %q has no MCP server process; no stack was collected", s.spec.Name)
+	}
+	return proc.Stack()
+}
+
 func (s *Session) currentProc() (*MCPProc, error) {
 	s.mu.Lock()
 	proc := s.proc
@@ -516,6 +533,37 @@ func (p *MCPProc) logTail(lines int) string {
 		return ""
 	}
 	return tailLines(string(data), lines)
+}
+
+// Stack sends SIGQUIT through procsig and returns the standard error the
+// process wrote before exiting, including its goroutine dump. It checks the
+// wait channel first and sends nothing once the process has been waited for;
+// the check and the send are not atomic, so a process reaped between them could
+// in principle have its pid reused, a window this diagnostic narrows but does
+// not close. It reports why no dump was collected when the process had exited
+// on its own or the signal could not be delivered.
+func (p *MCPProc) Stack() string {
+	select {
+	case <-p.done:
+		return fmt.Sprintf("MCP server process %d had already exited; no stack was collected", p.pid)
+	default:
+	}
+	if err := procsig.SendSignal(p.pid, syscall.SIGQUIT); err != nil {
+		return fmt.Sprintf("sending SIGQUIT to MCP server process %d: %v", p.pid, err)
+	}
+	// The runtime writes the dump before exiting, so wait for the exit before
+	// reading the log.
+	if !p.exited(3 * time.Second) {
+		return fmt.Sprintf("MCP server process %d did not exit within 3s of SIGQUIT; no stack was collected", p.pid)
+	}
+	if p.log == nil {
+		return fmt.Sprintf("MCP server process %d has no standard error log; no stack was collected", p.pid)
+	}
+	data, err := os.ReadFile(p.log.Name())
+	if err != nil {
+		return fmt.Sprintf("reading the MCP server log %s: %v", p.log.Name(), err)
+	}
+	return string(data)
 }
 
 func tailLines(text string, n int) string {
