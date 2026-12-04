@@ -61,36 +61,36 @@ var (
 // Options configures a service command at one deployment level. DefaultOptions
 // fills it from the running process.
 type Options struct {
-	Kind                 Kind                                                                    // the kind of service this command acts on; the zero value is the Broker
-	Level                Level                                                                   // the level of the slot this command acts on
-	GOOS                 string                                                                  // runtime.GOOS
-	EUID                 int                                                                     // os.Geteuid()
-	UID                  int                                                                     // os.Getuid(), used in the start hint
-	Exe                  string                                                                  // absolute path of os.Executable()
-	Home                 string                                                                  // account home directory
-	XDGConfigHome        string                                                                  // XDG_CONFIG_HOME
-	TempDir              string                                                                  // os.TempDir()
-	Root                 string                                                                  // filesystem prefix for tests; empty in production
-	ProcRoot             string                                                                  // Linux: /proc tree used to find a port's occupant; empty uses /proc
-	AdminGroup           string                                                                  // group that administers a system Broker; empty uses DefaultAdminGroup
-	LookPath             func(file string) (string, error)                                       // exec.LookPath
-	Run                  func(name string, args ...string) ([]byte, error)                       // run a command, returning combined output
-	RunOutput            func(name string, args ...string) ([]byte, error)                       // run a command, returning only its standard output; nil uses Run
-	GroupGID             func(name string) (gid int, exists bool, err error)                     // group id lookup; nil queries the platform through Run
-	GroupMembers         func(name string) ([]string, error)                                     // group member list; nil queries the platform through Run
-	PrimaryGroupAccounts func(gid int) ([]string, error)                                         // accounts whose primary group is gid; nil queries the platform through Run
-	Owner                func(path string) (uid uint32, mode fs.FileMode, err error)             // owner and permission bits, not following symlinks
-	Chown                func(path string, uid, gid int) error                                   // ownership setter for the configuration file; nil uses os.Chown in production
-	Chmod                func(path string, mode fs.FileMode) error                               // permission setter for the configuration file; nil uses os.Chmod
-	EvalSymlinks         func(path string) (string, error)                                       // filepath.EvalSymlinks
-	Probe                func(socketPath string) (pid int, answering bool)                       // peer pid of the Broker answering on the local socket
-	ListenProbe          func(addr string) error                                                 // whether the service's listen address can be bound; nil uses config.ProbeListen
-	Ready                func(ctx context.Context, mainPID int) (ReadyState, error)              // service readiness probe; nil makes the readiness wait fail
-	Relay                RelayHooks                                                              // the relay module's hooks; used when Kind is KindRelay
-	ReadyTimeout         time.Duration                                                           // wait for readiness after start; zero uses readyBound
-	StopTimeout          time.Duration                                                           // one stop-and-replace budget; zero uses serviceStopBound
-	BootstrapTimeout     time.Duration                                                           // wait for a bootstrap that keeps failing with exit 5; zero uses bootstrapRetryBound
-	Now                  func() time.Time                                                        // current time; nil uses time.Now
+	Kind                 Kind                                                        // the kind of service this command acts on; the zero value is the Broker
+	Level                Level                                                       // the level of the slot this command acts on
+	GOOS                 string                                                      // runtime.GOOS
+	EUID                 int                                                         // os.Geteuid()
+	UID                  int                                                         // os.Getuid(), used in the start hint
+	Exe                  string                                                      // absolute path of os.Executable()
+	Home                 string                                                      // account home directory
+	XDGConfigHome        string                                                      // XDG_CONFIG_HOME
+	TempDir              string                                                      // os.TempDir()
+	Root                 string                                                      // filesystem prefix for tests; empty in production
+	ProcRoot             string                                                      // Linux: /proc tree used to find a port's occupant; empty uses /proc
+	AdminGroup           string                                                      // group that administers a system Broker; empty uses DefaultAdminGroup
+	LookPath             func(file string) (string, error)                           // exec.LookPath
+	Run                  func(name string, args ...string) ([]byte, error)           // run a command, returning combined output
+	RunOutput            func(name string, args ...string) ([]byte, error)           // run a command, returning only its standard output; nil uses Run
+	GroupGID             func(name string) (gid int, exists bool, err error)         // group id lookup; nil queries the platform through Run
+	GroupMembers         func(name string) ([]string, error)                         // group member list; nil queries the platform through Run
+	PrimaryGroupAccounts func(gid int) ([]string, error)                             // accounts whose primary group is gid; nil queries the platform through Run
+	Owner                func(path string) (uid uint32, mode fs.FileMode, err error) // owner and permission bits, not following symlinks
+	Chown                func(path string, uid, gid int) error                       // ownership setter for the configuration file; nil uses os.Chown in production
+	Chmod                func(path string, mode fs.FileMode) error                   // permission setter for the configuration file; nil uses os.Chmod
+	EvalSymlinks         func(path string) (string, error)                           // filepath.EvalSymlinks
+	Probe                func(socketPath string) (pid int, answering bool)           // peer pid of the Broker answering on the local socket
+	ListenProbe          func(addr string) error                                     // whether the service's listen address can be bound; nil uses config.ProbeListen
+	Ready                func(ctx context.Context, mainPID int) (ReadyState, error)  // service readiness probe; nil makes the readiness wait fail
+	Relay                RelayHooks                                                  // the relay module's hooks; used when Kind is KindRelay
+	ReadyTimeout         time.Duration                                               // wait for readiness after start; zero uses readyBound
+	StopTimeout          time.Duration                                               // one stop-and-replace budget; zero uses serviceStopBound
+	BootstrapTimeout     time.Duration                                               // wait for a bootstrap that keeps failing with exit 5; zero uses bootstrapRetryBound
+	Now                  func() time.Time                                            // current time; nil uses time.Now
 }
 
 // Result describes what Install or Uninstall did. On error it lists the steps

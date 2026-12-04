@@ -322,7 +322,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
 ```
 
 `<latest>` is the newest release and `<current_version>` the version the running Broker reports; `sudo ` appears only when the level is `system`. No newer release means no such line. Turning off `update.check` removes the line: the Broker stops checking and stops reporting an available version. [Configuration keys]({{< relref "docs/reference/configuration" >}}) lists the two update keys.
-With `--relay`, the command shows the relay service of the caller's level instead of the Broker. It reads the service manager and the relay's status record and never contacts a Broker.
+- `--relay` shows the relay service of the caller's level instead of the Broker. It reads the service manager and the relay's status record and never contacts a Broker.
 
 The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use. `sudo` is needed only when this account runs a user-level Broker and the command must act on the system Broker.
 

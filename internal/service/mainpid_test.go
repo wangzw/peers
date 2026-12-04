@@ -1,7 +1,6 @@
 package service
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -95,12 +94,5 @@ func TestServiceMainPIDReadsTheKindsSlot(t *testing.T) {
 	}
 	if want := "launchctl print gui/1000/io.github.wangzw.peers.relay"; cmds[len(cmds)-1] != want {
 		t.Errorf("last command = %q, want %q", cmds[len(cmds)-1], want)
-	}
-}
-
-func writeExecutable(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("write %s: %v", path, err)
 	}
 }

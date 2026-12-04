@@ -322,7 +322,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
 ```
 
 `<latest>` 是最新版本，`<current_version>` 是正在运行的 Broker 报告的版本；只有级别为 `system` 时才出现 `sudo `。没有可用版本时不输出这一行。关闭 `update.check` 后它立即消失：Broker 不再检查，也不再报告可用版本。两个更新相关的键见[配置键]({{< relref "docs/reference/configuration" >}})。
-带 `--relay` 时，命令改为显示执行者所在级别的中继服务，而不是 Broker。它读取服务管理器与中继的状态记录，完全不连接 Broker。
+- `--relay` 改为显示执行者所在级别的中继服务，而不是 Broker。它读取服务管理器与中继的状态记录，完全不连接 Broker。
 
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。只有本账户有用户级 Broker 在运行且命令需要作用于系统级 Broker 时，才需要 `sudo`。
 
