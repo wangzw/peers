@@ -176,8 +176,9 @@ var (
 )
 
 // systemImage builds the systemd-derived image once per test process and
-// returns its tag; the tag covers the base image and the system Dockerfile, and
-// an existing image with that tag is reused.
+// returns its tag; the tag covers the base image, the system Dockerfile and
+// every file the Dockerfile copies, and an existing image with that tag is
+// reused.
 func systemImage(t *testing.T) string {
 	t.Helper()
 
@@ -187,13 +188,10 @@ func systemImage(t *testing.T) string {
 		if err != nil {
 			t.Fatalf("syscontainer: %v", err)
 		}
-		// The tag covers the system Dockerfile as well as the base image, so a
-		// change confined to the system layer builds a new image.
-		dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+		tag, err := systemImageTagFor(base, dir)
 		if err != nil {
-			t.Fatalf("syscontainer: reading the system Dockerfile: %v", err)
+			t.Fatalf("syscontainer: %v", err)
 		}
-		tag := "peers-e2e-system:" + shortHash(base+"\x00"+string(dockerfile))
 		if imageExists(tag) {
 			systemImageTag = tag
 			return
@@ -217,9 +215,48 @@ func systemImage(t *testing.T) string {
 	return systemImageTag
 }
 
-func shortHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])[:12]
+// systemImageTagFor returns the tag for the system image built from base with
+// the Dockerfile and copied files in dir. It covers the base image, the
+// Dockerfile and every source the Dockerfile copies, so a change to any of them
+// builds a new image instead of reusing a stale one.
+func systemImageTagFor(base, dir string) (string, error) {
+	dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		return "", fmt.Errorf("reading the system Dockerfile: %w", err)
+	}
+	sum := sha256.New()
+	sum.Write([]byte(base + "\x00"))
+	sum.Write(dockerfile)
+	for _, name := range dockerfileCopies(dockerfile) {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return "", fmt.Errorf("reading the copied file %s: %w", name, err)
+		}
+		sum.Write([]byte("\x00" + name + "\x00"))
+		sum.Write(data)
+	}
+	return "peers-e2e-system:" + hex.EncodeToString(sum.Sum(nil))[:12], nil
+}
+
+// dockerfileCopies returns the sources of a Dockerfile's COPY instructions. A
+// source is every argument but the last and any leading --flag; no instruction
+// in the system Dockerfile copies several sources, uses the JSON form or copies
+// a directory.
+func dockerfileCopies(dockerfile []byte) []string {
+	var copies []string
+	for _, line := range strings.Split(string(dockerfile), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || !strings.EqualFold(fields[0], "COPY") {
+			continue
+		}
+		for _, field := range fields[1 : len(fields)-1] {
+			if strings.HasPrefix(field, "--") {
+				continue
+			}
+			copies = append(copies, field)
+		}
+	}
+	return copies
 }
 
 func imageExists(tag string) bool {

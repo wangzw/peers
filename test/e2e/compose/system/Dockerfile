@@ -1,6 +1,8 @@
 # Container image for the system Broker end-to-end tests: the base image plus
-# systemd and the peers-users (gid 2001) and peers-admins (gid 2002) groups. A
-# test adds members to peers-admins at run time.
+# systemd, the peers-users (gid 2001) and peers-admins (gid 2002) groups, the
+# linger files for the peer, other and diruser accounts, the fake claude and
+# the coverage sudoers drop-in. A test adds members to peers-admins at run
+# time.
 ARG BASE
 FROM ${BASE}
 
@@ -51,6 +53,28 @@ RUN mkdir -p /var/lib/extrausers \
  && grep -Eq '^passwd:[[:space:]]+files[[:space:]]+extrausers' /etc/nsswitch.conf \
  && grep -Eq '^group:[[:space:]]+files[[:space:]]+extrausers' /etc/nsswitch.conf \
  && grep -Eq '^shadow:[[:space:]]+files[[:space:]]+extrausers' /etc/nsswitch.conf
+
+# The linger files start these three accounts' user managers at boot. The step
+# comes after the extrausers layer for diruser, which logind resolves through
+# NSS.
+RUN mkdir -p /var/lib/systemd/linger \
+ && touch /var/lib/systemd/linger/peer /var/lib/systemd/linger/other /var/lib/systemd/linger/diruser \
+ && chmod 0644 /var/lib/systemd/linger/peer /var/lib/systemd/linger/other /var/lib/systemd/linger/diruser
+
+# The fake claude every system test shares: /usr/bin/claude lets the fixed
+# account PATH find it, and the state directory is world-writable without the
+# sticky bit so every account can replace what another account wrote.
+COPY claude /usr/local/bin/claude
+RUN chmod 0755 /usr/local/bin/claude \
+ && ln -sf /usr/local/bin/claude /usr/bin/claude \
+ && install -d -o root -g root -m 0777 /var/lib/peers-claude-state
+
+# The coverage drop-in keeps GOCOVERDIR across sudo. sudo ignores a file not
+# owned by uid 0, and visudo checks the content at build time.
+RUN printf 'Defaults env_keep += "GOCOVERDIR"\n' > /etc/sudoers.d/e2e-cover \
+ && chown root:root /etc/sudoers.d/e2e-cover \
+ && chmod 0440 /etc/sudoers.d/e2e-cover \
+ && visudo -cf /etc/sudoers.d/e2e-cover
 
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT []

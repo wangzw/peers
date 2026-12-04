@@ -1,0 +1,107 @@
+#!/bin/sh
+# The fake claude the system end-to-end tests run. It keeps one MCP
+# registration per host and appends every call to the state directory. umask
+# 000 and a world-writable state directory let every account read, replace and
+# append what another account wrote.
+set -u
+umask 000
+
+state=/var/lib/peers-claude-state
+registered="$state/registered-peer"
+registered_args="$state/registered-peer-args"
+log="$state/invocations"
+
+{
+	printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+		"$(id -u)" "$(id -un)" "${USER:-}" "${HOME:-}" "${SUDO_USER:-}" "$*"
+} >> "$log" 2>/dev/null || true
+
+if [ "$#" -ge 3 ] && [ "$1" = mcp ] && [ "$2" = get ] && [ "$3" = peer ]; then
+	if [ -f "$registered" ]; then
+		printf 'peer:\n  Scope: user\n  Command: %s\n  Args: %s\n' \
+			"$(cat "$registered")" "$(cat "$registered_args" 2>/dev/null)"
+		exit 0
+	fi
+	printf 'No MCP server found with name: peer\n' >&2
+	exit 1
+fi
+
+if [ "$#" -ge 2 ] && [ "$1" = mcp ] && [ "$2" = add ]; then
+	shift 2
+	name=
+	path=
+	args=
+	after_separator=0
+	skip_value=0
+	for argument in "$@"; do
+		if [ "$skip_value" -eq 1 ]; then
+			skip_value=0
+			continue
+		fi
+		if [ "$after_separator" -eq 1 ]; then
+			if [ -z "$path" ]; then
+				path=$argument
+			elif [ -z "$args" ]; then
+				args=$argument
+			else
+				args="$args $argument"
+			fi
+			continue
+		fi
+		case "$argument" in
+		--)
+			after_separator=1
+			;;
+		--scope|-s)
+			skip_value=1
+			;;
+		-*)
+			;;
+		*)
+			if [ -z "$name" ]; then
+				name=$argument
+			fi
+			;;
+		esac
+	done
+	if [ -z "$name" ] || [ -z "$path" ]; then
+		printf 'fake claude: mcp add without a name or command\n' >&2
+		exit 2
+	fi
+	printf '%s\n' "$path" > "$registered"
+	printf '%s\n' "$args" > "$registered_args"
+	exit 0
+fi
+
+if [ "$#" -ge 2 ] && [ "$1" = mcp ] && [ "$2" = remove ]; then
+	shift 2
+	name=
+	skip_value=0
+	for argument in "$@"; do
+		if [ "$skip_value" -eq 1 ]; then
+			skip_value=0
+			continue
+		fi
+		case "$argument" in
+		-s|--scope)
+			skip_value=1
+			;;
+		-*)
+			;;
+		*)
+			if [ -z "$name" ]; then
+				name=$argument
+			fi
+			;;
+		esac
+	done
+	if [ "$name" != peer ]; then
+		printf 'No MCP server found with name: %s\n' "$name" >&2
+		exit 1
+	fi
+	rm -f "$registered" "$registered_args"
+	exit 0
+fi
+
+printf 'fake claude: unsupported command: %s\n' "$*" >&2
+exit 2
