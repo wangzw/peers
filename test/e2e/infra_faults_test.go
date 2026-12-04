@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,9 +28,10 @@ const faultDialBound = harness.EventTimeout
 // dial fast and bounds the wait on a cut connection and the post-Restore polls.
 const faultFailBound = time.Second
 
-// TestInfraNAT checks that the NAT topology is one-directional: hostB can
-// reach hostA, hostA cannot reach hostB, and hostA's default route points at
-// the router.
+// TestInfraNAT checks that the NAT topology is one-directional: hostB reaches
+// hostA only through the router's forwarder, hostA cannot reach hostB, the
+// forwarder dials the upstream from the router's wan address, and hostA's view
+// presents the router's lanb address as its own.
 func TestInfraNAT(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
@@ -37,23 +39,87 @@ func TestInfraNAT(t *testing.T) {
 	c.HoldPort(t, "hostA", ":17443")
 	c.HoldPort(t, "hostB", ":17443")
 
-	hostA := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
-	hostB := net.JoinHostPort(c.Addr("hostB", "lanb"), "17443")
-	if !c.TCPReachable(t, "hostB", hostA, faultDialBound) {
-		t.Fatalf("hostB cannot reach hostA at %s; the NAT topology is not connected", hostA)
+	public := c.PublicAddr("hostA", "17443")
+	if !c.TCPReachable(t, "hostB", public, faultDialBound) {
+		t.Fatalf("hostB cannot reach hostA at %s; the NAT topology is not connected", public)
 	}
+
+	hostAWan := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+	if c.TCPReachable(t, "hostB", hostAWan, faultFailBound) {
+		t.Fatalf("hostB reached hostA's own wan address %s; the forwarder must be the only path", hostAWan)
+	}
+
+	hostB := net.JoinHostPort(c.Addr("hostB", "lanb"), "17443")
 	if c.TCPReachable(t, "hostA", hostB, faultFailBound) {
 		t.Fatalf("hostA reached hostB at %s; it must not be able to reach a host behind the router", hostB)
 	}
 
-	route := c.Node("hostA").Exec(t, []string{"ip", "-j", "route", "show", "default"}, nil)
-	if route.ExitCode != 0 {
-		t.Fatalf("hostA: listing the default route: exit %d: %s", route.ExitCode, route.Stderr)
+	routerWan := c.Addr("router", "wan")
+	harness.Eventually(t, faultDialBound, "the fwd forwarder to dial the upstream from the router's wan address", func() (bool, string) {
+		for _, conn := range c.Forward("router", "fwd").Conns(t) {
+			if host, _, err := net.SplitHostPort(conn.UpstreamLocal); err == nil && host == routerWan {
+				return true, ""
+			}
+		}
+		return false, "no forwarded connection has an upstream source on " + routerWan
+	})
+
+	natHostAView(t, c)
+}
+
+// natHostAView checks that hostA's view presents the router's lanb address on
+// the wan interface that carries its default route.
+func natHostAView(t *testing.T, c *harness.Cluster) {
+	t.Helper()
+	dir := filepath.Join(c.CTLDir(t, "hostA"), "net")
+
+	route, err := os.ReadFile(filepath.Join(dir, "route"))
+	if err != nil {
+		t.Fatalf("reading hostA's view route: %v", err)
 	}
-	want := `"gateway":"` + c.Addr("router", "wan") + `"`
-	if !strings.Contains(route.Stdout, want) {
-		t.Fatalf("hostA's default route does not go through the router on wan: %s", route.Stdout)
+	dev := ""
+	for _, line := range strings.Split(strings.TrimSpace(string(route)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] == "Iface" || fields[1] != "00000000" {
+			continue
+		}
+		dev = fields[0]
 	}
+	if dev == "" {
+		t.Fatalf("hostA's view has no IPv4 default route: %q", route)
+	}
+
+	// The view overrides the interface that carries hostA's real wan address.
+	wan := c.Addr("hostA", "wan")
+	res := c.Node("hostA").Exec(t, []string{"ip", "-o", "-4", "addr", "show", "to", wan}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("hostA: finding the interface carrying %s: exit %d: %s", wan, res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	fields := strings.Fields(res.Stdout)
+	if len(fields) < 2 {
+		t.Fatalf("hostA: no interface carries %s: %q", wan, res.Stdout)
+	}
+	wanDev := strings.TrimSuffix(fields[1], ":")
+	if dev != wanDev {
+		t.Fatalf("hostA's view routes by default over %s, want the wan interface %s", dev, wanDev)
+	}
+
+	addrs, err := os.ReadFile(filepath.Join(dir, "ifaddrs"))
+	if err != nil {
+		t.Fatalf("reading hostA's view ifaddrs: %v", err)
+	}
+	want := netip.PrefixFrom(netip.MustParseAddr(c.Addr("router", "lanb")), 24).Masked()
+	for _, line := range strings.Split(strings.TrimSpace(string(addrs)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != wanDev {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(fields[1])
+		if err == nil && prefix.Masked() == want {
+			return
+		}
+	}
+	t.Fatalf("hostA's view does not present the router's lanb address %s on %s: %q", want, wanDev, addrs)
 }
 
 // TestInfraCutRestore checks that Cut ends established connections at once,
@@ -64,7 +130,7 @@ func TestInfraCutRestore(t *testing.T) {
 	c := harness.Up(t, harness.TopoNAT)
 
 	c.HoldPort(t, "hostA", ":17443")
-	addr := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+	addr := c.PublicAddr("hostA", "17443")
 	if !c.TCPReachable(t, "hostB", addr, faultDialBound) {
 		t.Fatalf("hostB cannot reach hostA at %s before the cut", addr)
 	}
@@ -73,6 +139,13 @@ func TestInfraCutRestore(t *testing.T) {
 	harness.Eventually(t, faultDialBound, "hostB to list the established connection", func() (bool, string) {
 		conns := c.Conns(t, "hostB", addr)
 		return len(conns) >= 1, fmt.Sprintf("%d established connections", len(conns))
+	})
+	// The forwarder accepted the connection before dialing hostA, so hostA must
+	// show its accepted side before the cut: otherwise a cut that only tore down
+	// hostB's side would still pass.
+	harness.Eventually(t, faultDialBound, "hostA to accept the connection", func() (bool, string) {
+		got := establishedOnLocalPort(t, c, "hostA", 17443)
+		return got >= 1, fmt.Sprintf("%d established connections on hostA's port 17443", got)
 	})
 
 	c.Cut(t, "hostA", "hostB")
@@ -116,8 +189,11 @@ func TestInfraDialProxyRecording(t *testing.T) {
 	c := harness.Up(t, harness.TopoNAT)
 
 	c.HoldPort(t, "hostA", ":17443")
-	hostA := c.Addr("hostA", "wan")
-	addr := net.JoinHostPort(hostA, "17443")
+	addr := c.PublicAddr("hostA", "17443")
+	hostA, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("splitting the public address %q: %v", addr, err)
+	}
 
 	// The probes and OpenConn are the agent's own dials, so the attempt list is
 	// read with the agent option; Record covers connections dialed after it.
@@ -192,14 +268,18 @@ func TestInfraBlock(t *testing.T) {
 	c := harness.Up(t, harness.TopoNAT)
 
 	c.HoldPort(t, "hostA", ":17443")
-	wan := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
-	wan2 := net.JoinHostPort(c.Addr("hostA", "wan2"), "17443")
+	wan := c.PublicAddr("hostA", "17443")
+	wan2 := c.PublicAddr2("hostA", "17443")
+	wanAddr, _, err := net.SplitHostPort(wan)
+	if err != nil {
+		t.Fatalf("splitting the public address %q: %v", wan, err)
+	}
 	if !c.TCPReachable(t, "hostB", wan, faultDialBound) {
 		t.Fatalf("hostB cannot reach hostA at %s before the block", wan)
 	}
 
-	dials := c.DialCounter(t, "hostB", c.Addr("hostA", "wan"))
-	undo := c.Block(t, "hostB", c.Addr("hostA", "wan"))
+	dials := c.DialCounter(t, "hostB", wanAddr)
+	undo := c.Block(t, "hostB", wanAddr)
 	if c.TCPReachable(t, "hostB", wan, faultFailBound) {
 		t.Fatalf("hostB still reaches the blocked address %s", wan)
 	}
@@ -212,7 +292,7 @@ func TestInfraBlock(t *testing.T) {
 		t.Fatalf("probe-hello against the blocked address %s succeeded", wan)
 	}
 	if got := dials(); got < 1 {
-		t.Fatalf("DialCounter counted %d dials to %s, want the refused one", got, c.Addr("hostA", "wan"))
+		t.Fatalf("DialCounter counted %d dials to %s, want the refused one", got, wanAddr)
 	}
 
 	undo()
@@ -231,10 +311,22 @@ func TestInfraPortForward(t *testing.T) {
 	c := harness.Up(t, harness.TopoPortForward)
 
 	c.HoldPort(t, "hostA", ":17443")
-	forwarded := net.JoinHostPort(c.Addr("router", "wan"), "17443")
+	forwarded := c.PublicAddr("hostA", "17443")
 	if !c.TCPReachable(t, "hostB", forwarded, faultDialBound) {
 		t.Fatalf("hostB cannot reach the forwarded port %s", forwarded)
 	}
+
+	// The forwarder accepts the connection before it dials the upstream, so a
+	// connection from hostB is proof only when the forwarder also recorded the
+	// upstream local address it dialed from.
+	harness.Eventually(t, faultDialBound, "the forwarder to record its upstream local address", func() (bool, string) {
+		for _, conn := range c.Forward("router", "fwd").Conns(t) {
+			if conn.UpstreamLocal != "" {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("no forwarded connection to %s has an upstream local address", forwarded)
+	})
 
 	direct := net.JoinHostPort(c.Addr("hostA", "lana"), "17443")
 	if c.TCPReachable(t, "hostB", direct, faultFailBound) {
@@ -242,8 +334,9 @@ func TestInfraPortForward(t *testing.T) {
 	}
 }
 
-// TestInfraMITMRedirect checks that a connection aimed at hostA's port is
-// redirected to the router, where the relay listens, and never reaches hostA.
+// TestInfraMITMRedirect checks that hostB cannot reach hostA's own address and
+// that a connection to the public address is established on the router, where
+// the relay listens, and never reaches hostA.
 func TestInfraMITMRedirect(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoMITM)
@@ -251,10 +344,14 @@ func TestInfraMITMRedirect(t *testing.T) {
 	c.HoldPort(t, "router", ":17443")
 	c.HoldPort(t, "hostA", ":17443")
 
-	addr := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+	direct := net.JoinHostPort(c.Addr("hostA", "wan"), "17443")
+	if c.TCPReachable(t, "hostB", direct, faultFailBound) {
+		t.Fatalf("hostB reached hostA's own address %s; only the public address may work", direct)
+	}
+
 	// Keep the connection open: a probe that closes at once leaves nothing to
 	// count as established.
-	c.OpenConn(t, "hostB", addr)
+	c.OpenConn(t, "hostB", c.PublicAddr("hostA", "17443"))
 
 	waitEstablished(t, c, "router", 17443, 1)
 	if got := establishedOn(t, c, "hostA", 17443); got != 0 {

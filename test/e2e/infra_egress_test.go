@@ -47,13 +47,10 @@ var egressHostServicePorts = []string{"22", "6443", "10250"}
 type egressTopology struct {
 	name string
 	topo harness.Topology
-	// routeNodes take the route lookup. It is empty when the topology's init
-	// installs a default route; the flat topologies install none, so every node
-	// is listed.
+	// routeNodes take the route lookup, tcpNodes try the public addresses and
+	// probeNodes take the gateway and DNS checks. Every topology lists every
+	// node, because no topology's init installs a default route.
 	routeNodes []string
-	// tcpNodes try the public addresses; probeNodes take the gateway and DNS
-	// checks. A routed topology keeps the smaller sets it had because its
-	// intermediate hosts have a route the endpoints do not.
 	tcpNodes   []string
 	probeNodes []string
 	// publicV6 adds the public IPv6 probe.
@@ -64,22 +61,22 @@ var egressTopologies = []egressTopology{
 	{
 		name:       "NAT",
 		topo:       harness.TopoNAT,
-		routeNodes: []string{"router", "hostB"},
-		tcpNodes:   []string{"hostB"},
+		routeNodes: []string{"hostA", "router", "hostB"},
+		tcpNodes:   []string{"hostA", "router", "hostB"},
 		probeNodes: []string{"hostA", "router", "hostB"},
 	},
 	{
 		name:       "PortForward",
 		topo:       harness.TopoPortForward,
-		routeNodes: []string{"router", "hostB"},
-		tcpNodes:   []string{"hostB"},
+		routeNodes: []string{"hostA", "router", "hostB"},
+		tcpNodes:   []string{"hostA", "router", "hostB"},
 		probeNodes: []string{"hostA", "router", "hostB"},
 	},
 	{
 		name:       "MITM",
 		topo:       harness.TopoMITM,
-		routeNodes: []string{"router", "hostB"},
-		tcpNodes:   []string{"hostB"},
+		routeNodes: []string{"hostA", "router", "hostB"},
+		tcpNodes:   []string{"hostA", "router", "hostB"},
 		probeNodes: []string{"hostA", "router", "hostB"},
 	},
 	{
