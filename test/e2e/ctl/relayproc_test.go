@@ -134,15 +134,20 @@ func TestCtlRelayProcRoundTrip(t *testing.T) {
 
 // TestCtlRelayProcLongBound checks that a readiness bound above the control
 // client's default request timeout is honoured: the stand-in writes its status
-// record at second 31 and the start still reports running.
+// record at about second 32 and the start still reports running.
 func TestCtlRelayProcLongBound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "relay-slow")
-	// The stand-in waits about 31 seconds in half-second steps, so a signal
-	// between steps still stops it promptly.
+	// The stand-in becomes ready after about 32 seconds of wall-clock time, above
+	// the control client's 30-second default request timeout but inside the
+	// 35-second bound. Anchoring the wait to the clock rather than counting a
+	// fixed number of sleepy steps keeps a loaded runner from stretching the
+	// total past the bound: each step's wake is delayed under contention, and
+	// the delays add up. The half-second steps still let a signal stop it
+	// promptly between them.
 	script := "#!/bin/sh\n" +
 		"trap 'exit 0' TERM\n" +
-		"i=0\n" +
-		"while [ \"$i\" -lt 62 ]; do sleep 0.5; i=$((i + 1)); done\n" +
+		"deadline=$(( $(date +%s) + 32 ))\n" +
+		"while [ \"$(date +%s)\" -lt \"$deadline\" ]; do sleep 0.5; done\n" +
 		"printf '{\"pid\":%d}' \"$$\" > \"$RELAY_STATUS_FILE\"\n" +
 		"while :; do sleep 0.5; done\n"
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
