@@ -146,7 +146,7 @@ func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
 		return nil, c.failureStatus(ctx, t, err.Error())
 	}
 
-	res, err := c.hello(ctx, client, c.protocolVersion)
+	res, err := c.helloAfterReady(ctx, cc, client)
 	if err != nil {
 		info, probed := c.probeInfo(ctx, t)
 		// Only an answering socket plus a connection that is not READY means the
@@ -179,6 +179,16 @@ func (c *Connector) Connect(ctx context.Context) (*Conn, error) {
 	}
 
 	return &Conn{CC: cc, Client: client, Target: t, Hello: res}, nil
+}
+
+// helloAfterReady waits for cc to reach READY and then exchanges Hello, both
+// within the same helloTimeout bound so that a Broker that neither completes
+// the connection nor answers cannot hold up Connect longer than before.
+func (c *Connector) helloAfterReady(ctx context.Context, cc *grpc.ClientConn, client localpb.LocalClient) (HelloResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, helloTimeout)
+	defer cancel()
+	waitReady(ctx, cc)
+	return c.hello(ctx, client, c.protocolVersion)
 }
 
 // Lost classifies, by probing the selected target, a connection from Connect

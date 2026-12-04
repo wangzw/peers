@@ -14,6 +14,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -622,6 +623,37 @@ func TestConnectorHelloFailureOnAnsweringSocket(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestConnectorSendsHelloOnceConnected checks that Connect lets the dialed
+// connection reach READY before sending Hello. grpc-go updates the picker that
+// lets an RPC through before the channel's connectivity state, so without the
+// wait a Hello answered by the Broker could be read while the state still says
+// CONNECTING, and a state that is not READY could no longer mean the Broker
+// closed the transport.
+func TestConnectorSendsHelloOnceConnected(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{})
+	c := connectorAt(path, KindUser)
+	dial := c.dial
+	var cc *grpc.ClientConn
+	c.dial = func(target Target) (*grpc.ClientConn, localpb.LocalClient, error) {
+		var client localpb.LocalClient
+		var err error
+		cc, client, err = dial(target)
+		return cc, client, err
+	}
+	c.hello = func(context.Context, localpb.LocalClient, uint32) (HelloResult, error) {
+		if s := cc.GetState(); s != connectivity.Ready {
+			t.Errorf("Hello sent while the connection state is %v, want READY", s)
+		}
+		return HelloResult{Compatible: true, BrokerVersion: localpb.ProtocolVersion}, nil
+	}
+	conn, err := c.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	closeConn(t, conn)
 }
 
 // TestConnectorHandshakeRejection checks that a Broker closing the handshake is

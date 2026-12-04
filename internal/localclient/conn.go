@@ -195,3 +195,25 @@ func waitNotReady(ctx context.Context, cc *grpc.ClientConn) {
 		s = cc.GetState()
 	}
 }
+
+// waitReady lets a freshly dialed connection reach READY before Hello is sent.
+// grpc-go makes the picker that lets an RPC through available before it updates
+// the channel's connectivity state, so the first Hello can complete while the
+// state still reads CONNECTING. Waiting first keeps a state other than READY
+// after a failed Hello meaning that the Broker closed the transport during the
+// handshake. It stops on READY, on a failed connection attempt, or when ctx
+// ends; the caller bounds ctx.
+func waitReady(ctx context.Context, cc *grpc.ClientConn) {
+	for {
+		s := cc.GetState()
+		if s == connectivity.Idle {
+			cc.Connect()
+		}
+		if s == connectivity.Ready || s == connectivity.TransientFailure || s == connectivity.Shutdown {
+			return
+		}
+		if !cc.WaitForStateChange(ctx, s) {
+			return
+		}
+	}
+}
