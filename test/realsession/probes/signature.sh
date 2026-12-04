@@ -275,9 +275,15 @@ rs_decoded_content() {
 # cross-session message is unaffected. Observation only, because the exact
 # field is what the real session alone can show.
 rs_req098() {
-	local content hosta_fp from_name
+	local content hosta_fp peer_fp sid transcript
 	content="$(rs_decoded_content "$OUT/req022-record.jsonl")"
-	hosta_fp="$(grep -F 'hostA' "$OUT/status-end.txt" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1)"
+	# StatusResponse.peers carries each peer's fingerprint as base64 bytes; the
+	# text status does not print it.
+	peer_fp="$(jq -r '.peers[]? | select((.alias // "") | startswith("hostA")) | .fingerprint' "$OUT/status-end.json" 2>/dev/null | head -1)"
+	hosta_fp=""
+	if [[ -n "$peer_fp" ]]; then
+		hosta_fp="$(printf '%s' "$peer_fp" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+	fi
 	from_name="$(printf '%s' "$content" | grep -oE 'from-name="[^"]*"' | head -1 | sed 's/from-name="//; s/"$//')"
 	if [[ -n "$hosta_fp" && "$from_name" == "api-worker@hostA#${hosta_fp:0:12}" ]]; then
 		rs_obs "REQ-098: the peer message's from-name is the sender field ($from_name)"
@@ -303,7 +309,14 @@ rs_req098() {
 		rs_obs "REQ-098: the same-Broker message carries no from attribute"
 	fi
 
-	if grep -qF 'builtin-probe' "$OUT/req098-builtin-record.jsonl" 2>/dev/null; then
+	# Read only the receiver's transcript: the sender's own prompt names the
+	# marker and would otherwise satisfy the check.
+	sid="$(rs_session_id_of sig-target 2>/dev/null || true)"
+	transcript=""
+	if [[ -n "$sid" ]]; then
+		transcript="$(find "$R/cfg/projects" -type f -name "$sid.jsonl" -print -quit 2>/dev/null)"
+	fi
+	if [[ -n "$transcript" ]] && grep -qF 'builtin-probe' "$transcript"; then
 		rs_obs "REQ-098: the built-in cross-session message reached the session"
 	else
 		rs_obs "REQ-098: no built-in cross-session message was observed"
@@ -348,6 +361,7 @@ rs_hosta_recv "$n70"
 rs_hosta_recv 'a\b'
 
 "$R/run" rsprobe status >"$OUT/status-end.txt"
+"$R/run" rsprobe status --json >"$OUT/status-end.json"
 rs_excerpt 'cs-' cs-record.jsonl
 rs_excerpt 'lib-' lib-record.jsonl
 rs_excerpt 'hello from api-worker' req022-record.jsonl
