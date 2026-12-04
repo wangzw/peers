@@ -362,7 +362,7 @@ func TestRelayUpdate037RollbackFailureReportsState(t *testing.T) {
 	// The faulty relay exits after a second; a long RestartSec keeps systemd
 	// from restarting it before the rollback reports the state, so "Not running"
 	// is a stable observation rather than a race with the restart loop.
-	relayUpdateWriteUnitDropIn(t, "root", relayFilesFor(t, "root").Unit, "e2e-norestart.conf",
+	relayUpdateWriteDropIn(t, "root", relayFilesFor(t, "root").Unit, "e2e-norestart.conf",
 		"[Service]\nRestartSec=1h\n")
 
 	res := relayUpdateRunSystem(t, fake, relayUpdateShortWait)
@@ -748,7 +748,8 @@ func relayUpdateBrokerPID(t *testing.T, account string) (int, bool) {
 	res := runWithEnv(t, account, relayUserEnv(t, account),
 		"systemctl", "--user", "show", "--property", "MainPID", "--value", "peers.service")
 	if res.ExitCode != 0 {
-		return 0, false
+		t.Fatalf("systemctl --user show MainPID of peers.service as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	return relayUpdateParsePID(strings.TrimSpace(res.Stdout))
 }
@@ -759,23 +760,6 @@ func relayUpdateParsePID(text string) (int, bool) {
 		return 0, false
 	}
 	return pid, true
-}
-
-// relayUpdateWriteUnitDropIn writes content to a drop-in of the unit path at
-// account's level and reloads the level's service manager.
-func relayUpdateWriteUnitDropIn(t *testing.T, account, unit, name, content string) {
-	t.Helper()
-
-	dir := unit + ".d"
-	uid, gid := accountIDs(t, account)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", dir, err)
-	}
-	if err := os.Chown(dir, uid, gid); err != nil {
-		t.Fatalf("chown %s to %s: %v", dir, account, err)
-	}
-	writeOwnedFile(t, filepath.Join(dir, name), []byte(content), uid, gid, 0o644)
-	relayUpdateDaemonReload(t, account)
 }
 
 // relayUpdateRequireLine checks that output carries want as a whole line.

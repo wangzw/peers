@@ -370,27 +370,19 @@ func TestRelayServiceBothLevels(t *testing.T) {
 		}
 		requireUserRelayUnchanged(t)
 
-		// Finally remove each service separately. Removing the user-level relay
-		// leaves the system-level relay running with the same process id and
-		// unit; removing the system-level relay then leaves the user-level files
-		// in place and the user Broker untouched.
-		systemRelayPIDBeforeRemove, _ := relayMainPID(t, "root")
-		systemRelayUnitBeforeRemove := readFile(t, relayFilesFor(t, "root").Unit)
+		// Finally remove each service separately. Root's sudo remove acts on the
+		// system-level relay while the user-level relay still runs, and must
+		// leave that relay's main process, unit and Broker unchanged; removing
+		// the user-level relay afterwards leaves the user Broker untouched.
+		systemRemoved := systemCommand("service", "remove", "--relay")
+		relayControlRequireLine(t, systemRemoved, "Removed the system-level relay service (peers-relay.service).\n")
+		relayControlWaitUnitGone(t, "root", relayUnitName)
+		requireUserRelayUnchanged(t)
 
 		userRemoved := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "remove", "--relay")
 		relayControlRequireLine(t, userRemoved, "Removed the user-level relay service (peers-relay.service).\n")
 		relayControlWaitUnitGone(t, relayControlUserAccount, relayUnitName)
-		if pid, running := relayMainPID(t, "root"); !running || pid != systemRelayPIDBeforeRemove {
-			t.Errorf("the system-level relay MainPID = %d (running %v), want the unchanged %d", pid, running, systemRelayPIDBeforeRemove)
-		}
-		if got := readFile(t, relayFilesFor(t, "root").Unit); got != systemRelayUnitBeforeRemove {
-			t.Errorf("the system-level relay unit changed across the user-level removal:\n%s", got)
-		}
-
-		systemRemoved := systemCommand("service", "remove", "--relay")
-		relayControlRequireLine(t, systemRemoved, "Removed the system-level relay service (peers-relay.service).\n")
-		relayControlWaitUnitGone(t, "root", relayUnitName)
-		relayControlRequireUnitGone(t, relayControlUserAccount, relayUnitName)
+		relayControlRequireUnitGone(t, "root", relayUnitName)
 		if got := relayControlBrokerMainPID(t, relayControlUserAccount); got != userBrokerPID {
 			t.Errorf("the user Broker service MainPID = %d, want the unchanged %d", got, userBrokerPID)
 		}
@@ -770,9 +762,6 @@ func relayControlUnitLoadState(t *testing.T, account, unit string) string {
 	}
 	res := runWithEnv(t, account, env, "systemctl", args...)
 	if res.ExitCode != 0 {
-		if systemctlNamesMissingUnit(res) {
-			return "not-found"
-		}
 		t.Fatalf("systemctl show LoadState of %s at the %s level: exit %d\nstdout: %s\nstderr: %s",
 			unit, account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}

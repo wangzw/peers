@@ -203,9 +203,6 @@ func relayMainPID(t *testing.T, account string) (pid int, running bool) {
 	}
 	res := runWithEnv(t, account, env, "systemctl", args...)
 	if res.ExitCode != 0 {
-		if systemctlNamesMissingUnit(res) {
-			return 0, false
-		}
 		t.Fatalf("systemctl show MainPID of %s at the %s level: exit %d\nstdout: %s\nstderr: %s",
 			relayUnitName, account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
@@ -214,18 +211,6 @@ func relayMainPID(t *testing.T, account string) (pid int, running bool) {
 		return 0, false
 	}
 	return pid, true
-}
-
-// systemctlNamesMissingUnit reports whether a failed systemctl query failed
-// because the service manager does not know the unit.
-func systemctlNamesMissingUnit(res syscontainer.Result) bool {
-	text := res.Stdout + res.Stderr
-	for _, marker := range []string{"not found", "not-found", "could not be found", "No such file or directory"} {
-		if strings.Contains(text, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 // relayStatus holds the fields of design-relay "Status Record File" the tests

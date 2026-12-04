@@ -322,7 +322,8 @@ func uninstallServiceMainPID(t *testing.T, account, unit string) (int, bool) {
 	}
 	res := runWithEnv(t, account, env, "systemctl", args...)
 	if res.ExitCode != 0 {
-		return 0, false
+		t.Fatalf("systemctl show MainPID of %s at the %s level: exit %d\nstdout: %s\nstderr: %s",
+			unit, account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(res.Stdout))
 	if err != nil || pid <= 0 {
@@ -341,9 +342,6 @@ func uninstallServiceLoadState(t *testing.T, account, unit string) string {
 	}
 	res := runWithEnv(t, account, env, "systemctl", args...)
 	if res.ExitCode != 0 {
-		if systemctlNamesMissingUnit(res) {
-			return "not-found"
-		}
 		t.Fatalf("systemctl show LoadState of %s at the %s level: exit %d\nstdout: %s\nstderr: %s",
 			unit, account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}

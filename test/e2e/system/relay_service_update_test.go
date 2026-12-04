@@ -501,12 +501,12 @@ func relayUpdateCheckRewrites(t *testing.T, account, level string, brokerRunning
 	beforeRelay, _ := relayMainPID(t, account)
 
 	if brokerRunning {
-		relayUpdateWriteDropIn(t, account, relayUpdateUnitPath(t, account, "Broker"), "e2e-kept.conf", relayUpdateKeptEnv)
+		relayUpdateWriteDropIn(t, account, relayUpdateUnitPath(t, account, "Broker"), "e2e-kept.conf", "[Service]\nEnvironment="+relayUpdateKeptEnv+"\n")
 		relayUpdateRestartUnit(t, account, "peers.service")
 		relayUpdateWaitBroker(t, account, relayUpdateOldVersion)
 	}
 	if relayRunning {
-		relayUpdateWriteDropIn(t, account, relayUpdateUnitPath(t, account, "relay"), "e2e-kept.conf", relayUpdateKeptEnv)
+		relayUpdateWriteDropIn(t, account, relayUpdateUnitPath(t, account, "relay"), "e2e-kept.conf", "[Service]\nEnvironment="+relayUpdateKeptEnv+"\n")
 		relayUpdateRestartUnit(t, account, relayUnitName)
 		waitRelayRunning(t, account, relayUpdateOldVersion)
 	}
@@ -757,9 +757,9 @@ func relayUpdateAllowSudo(t *testing.T, account string) {
 	}
 }
 
-// relayUpdateWriteDropIn writes a drop-in with the environment entries and
-// reloads the level's service manager.
-func relayUpdateWriteDropIn(t *testing.T, account, unit, name string, env ...string) {
+// relayUpdateWriteDropIn writes content to a drop-in of the unit path at
+// account's level and reloads the level's service manager.
+func relayUpdateWriteDropIn(t *testing.T, account, unit, name, content string) {
 	t.Helper()
 
 	dir := unit + ".d"
@@ -770,12 +770,7 @@ func relayUpdateWriteDropIn(t *testing.T, account, unit, name string, env ...str
 	if err := os.Chown(dir, uid, gid); err != nil {
 		t.Fatalf("chown %s to %s: %v", dir, account, err)
 	}
-	var content strings.Builder
-	content.WriteString("[Service]\n")
-	for _, entry := range env {
-		fmt.Fprintf(&content, "Environment=%s\n", entry)
-	}
-	writeOwnedFile(t, filepath.Join(dir, name), []byte(content.String()), uid, gid, 0o644)
+	writeOwnedFile(t, filepath.Join(dir, name), []byte(content), uid, gid, 0o644)
 	relayUpdateDaemonReload(t, account)
 }
 
@@ -955,8 +950,7 @@ func relayUpdatePointBrokerAt(t *testing.T, account string, fake *harness.FakeGi
 	t.Helper()
 
 	relayUpdateWriteDropIn(t, account, relayUpdateUnitPath(t, account, "Broker"), "e2e-check.conf",
-		"PEERS_TEST_UPDATE_API="+fake.URL(),
-		"PEERS_TEST_UPDATE_INITIAL_DELAY=3s")
+		"[Service]\nEnvironment=PEERS_TEST_UPDATE_API="+fake.URL()+"\nEnvironment=PEERS_TEST_UPDATE_INITIAL_DELAY=3s\n")
 	relayUpdateRestartUnit(t, account, "peers.service")
 	relayUpdateWaitBroker(t, account, relayUpdateOldVersion)
 }
