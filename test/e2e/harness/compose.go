@@ -134,6 +134,9 @@ type Cluster struct {
 	// image is an older release.
 	hookless map[string]bool
 	netViews map[string]NetView
+	// down is true once Down has begun, so a forwarder's cleanup stops calling
+	// into a project that is already being torn down.
+	down bool
 
 	downOnce sync.Once
 }
@@ -470,11 +473,21 @@ func (c *Cluster) RootOK(t testing.TB, node string, argv ...string) (string, err
 // cleanup.
 func (c *Cluster) Down() {
 	c.downOnce.Do(func() {
+		c.mu.Lock()
+		c.down = true
+		c.mu.Unlock()
 		cmd := c.composeCommand("down", "-v", "--remove-orphans", "--timeout", DownTimeout())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			c.t.Errorf("harness: tearing down compose project %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
 		}
 	})
+}
+
+// downed reports whether Down has begun.
+func (c *Cluster) downed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.down
 }
 
 // composeCommand builds one docker compose invocation for this project with every

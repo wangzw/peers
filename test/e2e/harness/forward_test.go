@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -18,8 +19,9 @@ import (
 )
 
 // newForwardCluster returns a cluster whose only node, "router", is a real
-// node agent served by the control protocol on a unix socket.
-func newForwardCluster(t *testing.T) *Cluster {
+// node agent served by the control protocol on a unix socket, together with the
+// listener carrying that protocol.
+func newForwardCluster(t *testing.T) (*Cluster, net.Listener) {
 	t.Helper()
 	dir := t.TempDir()
 	agent := node.NewAgent(node.NewTB("harness-forward", t.TempDir()), node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH")}, os.Args[0], dir)
@@ -40,7 +42,7 @@ func newForwardCluster(t *testing.T) *Cluster {
 		t:       t,
 		project: "harness-forward",
 		clients: map[string]*ctl.Client{"router": client},
-	}
+	}, listener
 }
 
 // forwardHarnessUpstream starts a loopback listener that accepts every
@@ -152,7 +154,7 @@ func forwardHarnessCloseWithin(t *testing.T, what string, close func() error) {
 // byte counts, reset, stop and the cleanup that stops a forwarder when its test
 // ends.
 func TestForwardHarness(t *testing.T) {
-	c := newForwardCluster(t)
+	c, _ := newForwardCluster(t)
 	upstream, accepted := forwardHarnessUpstream(t)
 
 	listen := forwardHarnessFreeAddr(t)
@@ -211,6 +213,31 @@ func TestForwardHarness(t *testing.T) {
 	}
 }
 
+// TestForwardStopAfterDownSkipsTheControlCall checks that a forwarder's Stop
+// makes no control call once Down has begun: the node agent went down with the
+// project, so a Stop that still called ForwardStop would fail here.
+func TestForwardStopAfterDownSkipsTheControlCall(t *testing.T) {
+	c, listener := newForwardCluster(t)
+	installFakeDocker(t)
+	upstream, _ := forwardHarnessUpstream(t)
+	f := c.StartForward(t, "router", "fwd", ForwardSpec{Listen: forwardHarnessFreeAddr(t), Upstream: upstream.Addr().String()})
+
+	c.Down()
+
+	// Down tore the project down, so its agent is gone: closing the listener and
+	// the client's idle connections makes every later control call fail.
+	if err := listener.Close(); err != nil {
+		t.Fatalf("closing the agent listener: %v", err)
+	}
+	client := c.control("router")
+	client.Close()
+	if _, err := client.ForwardConns(context.Background(), ctl.ForwardConnsRequest{ID: "fwd"}); err == nil {
+		t.Fatal("the control protocol still answers after the agent went away")
+	}
+
+	f.Stop(t)
+}
+
 // TestForwardLookupUnknownIDFails checks that Forward fails the test when no
 // forwarder was started under the id. It runs the lookup in a child test
 // process, because a fatal failure ends the test that calls it.
@@ -242,7 +269,7 @@ func TestForwardLookupUnknownIDFails(t *testing.T) {
 // test process, because a fatal failure ends the test that calls it.
 func TestForwardLookupAfterStopFails(t *testing.T) {
 	if os.Getenv("E2E_FORWARD_STOPPED_HELPER") == "1" {
-		c := newForwardCluster(t)
+		c, _ := newForwardCluster(t)
 		upstream, _ := forwardHarnessUpstream(t)
 		f := c.StartForward(t, "router", "fwd", ForwardSpec{Listen: "127.0.0.1:0", Upstream: upstream.Addr().String()})
 		f.Stop(t)

@@ -130,8 +130,11 @@ func (f *Forward) Stop(t testing.TB) {
 		return
 	}
 	f.stopped = true
-	if err := f.cluster.control(f.node).ForwardStop(context.Background(), ctl.ForwardStopRequest{ID: f.id}); err != nil {
-		t.Fatalf("harness: node %s: stopping forwarder %q: %v", f.node, f.id, err)
+	// After Down there is no agent left to ask, and the forwarder went with it.
+	if !f.cluster.downed() {
+		if err := f.cluster.control(f.node).ForwardStop(context.Background(), ctl.ForwardStopRequest{ID: f.id}); err != nil {
+			t.Fatalf("harness: node %s: stopping forwarder %q: %v", f.node, f.id, err)
+		}
 	}
 	c := f.cluster
 	c.mu.Lock()
