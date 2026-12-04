@@ -821,20 +821,6 @@ func (c *Cluster) DelDefaultRoute(t testing.TB, node string) {
 	c.Root(t, node, "ip", "route", "del", "default")
 }
 
-// AddDefaultRoute6 adds an IPv6 default route over the interface that carries
-// node's address on net.
-func (c *Cluster) AddDefaultRoute6(t testing.TB, node string) {
-	t.Helper()
-	addr := c.Addr6(node, "net")
-	out := c.Root(t, node, "ip", "-o", "-6", "addr", "show", "to", addr)
-	fields := strings.Fields(out)
-	if len(fields) < 2 {
-		t.Fatalf("harness: node %s: no interface carries %s: %q", node, addr, out)
-	}
-	dev := strings.TrimSuffix(fields[1], ":")
-	c.Root(t, node, "ip", "-6", "route", "add", "default", "dev", dev)
-}
-
 func (c *Cluster) iptables(t testing.TB, node string, args ...string) string {
 	t.Helper()
 	return c.Root(t, node, append([]string{"iptables"}, args...)...)
