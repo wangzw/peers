@@ -3,8 +3,6 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTA_NAME:-hostA}
     init: true
-    environment:
-      PEERS_TEST_NET_DIR: /ctl/net
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -12,6 +10,7 @@ services:
       - "${CTL_HOSTA}:/ctl"
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks:
       - net
 

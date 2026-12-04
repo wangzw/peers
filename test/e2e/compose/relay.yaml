@@ -5,36 +5,33 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTA_NAME:-hostA}
     init: true
-    environment:
-      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTA}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
 
   hostB:
     image: ${E2E_IMAGE}
     hostname: ${HOSTB_NAME:-hostB}
     init: true
-    environment:
-      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTB}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
 
   hostC:
     image: ${E2E_IMAGE}
     hostname: ${HOSTC_NAME:-hostC}
     init: true
-    environment:
-      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTC}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
     profiles: ["hostC"]
 
@@ -42,12 +39,11 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTD_NAME:-hostD}
     init: true
-    environment:
-      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_HOSTD}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
     profiles: ["hostD"]
 
@@ -55,24 +51,22 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${RELAY1_NAME:-relay1}
     init: true
-    environment:
-      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_RELAY1}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
 
   relay2:
     image: ${E2E_IMAGE}
     hostname: ${RELAY2_NAME:-relay2}
     init: true
-    environment:
-      PEERS_TEST_NET_DIR: /ctl/net
     cap_add: [NET_ADMIN, NET_RAW]
     volumes: ["${CTL_RELAY2}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
+      PEERS_TEST_NET_DIR: /ctl/net
     networks: [net]
     profiles: ["relay2"]
 
