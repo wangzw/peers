@@ -76,6 +76,9 @@ type Topology struct {
 	// Up, so values that must differ per project are not shared between two
 	// concurrent projects in one test process.
 	envFunc func(t *testing.T) map[string]string
+	// faults builds the dial-target plan the topology registers with Cut; nil
+	// when the topology cannot be cut.
+	faults func(addr func(node, network string) string) faultPlan
 	// init runs once every node agent answers, before Up returns.
 	init func(t *testing.T, c *Cluster)
 	// hostImages runs the named host on another image instead of the build
@@ -246,6 +249,9 @@ func Up(t *testing.T, topo Topology) *Cluster {
 
 	if topo.init != nil {
 		topo.init(t, c)
+	}
+	if topo.faults != nil {
+		registerFaults(c, topo.faults(c.Addr))
 	}
 	return c
 }
@@ -601,6 +607,10 @@ func (c *Cluster) containerID(node string) string {
 }
 
 func (c *Cluster) cleanup() {
+	faultPlanMu.Lock()
+	delete(faultPlans, c)
+	delete(activeBlocks, c)
+	faultPlanMu.Unlock()
 	if c.t.Failed() {
 		c.collectArtifacts()
 	}

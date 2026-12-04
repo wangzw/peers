@@ -27,22 +27,22 @@ const (
 	Outbound
 )
 
-// faultPlan describes how a topology is cut: a router topology inserts the
-// reject rules on the router's FORWARD chain, a flat topology on both
-// endpoints. peer maps each endpoint to the far end of its established
-// connection as that endpoint sees it, so ss -K can tear the socket down;
-// masquerading and DNAT make that address differ from either host's own.
+// faultPlan tells Cut which dial targets reach the other endpoint. A topology
+// registers one after Up has created the cluster. The targets are the
+// addresses the dialing side asks its proxy for, not the addresses the far
+// side sees: a masquerading router or a forwarded port changes only the latter.
 type faultPlan struct {
-	router  string
-	network string
-	peer    map[string]string
+	// targets returns the targets on from's proxy that reach to. An endpoint
+	// with no route to the other has none.
+	targets func(from, to string) []string
 }
 
 var (
-	// faultPlanMu guards faultPlans and activeCuts.
-	faultPlanMu sync.Mutex
-	faultPlans  = map[*Cluster]*faultPlan{}
-	activeCuts  = map[*Cluster]*cutState{}
+	// faultPlanMu guards faultPlans, activeCuts and activeBlocks.
+	faultPlanMu  sync.Mutex
+	faultPlans   = map[*Cluster]*faultPlan{}
+	activeCuts   = map[*Cluster]*cutState{}
+	activeBlocks = map[*Cluster]map[string][]*blockState{}
 
 	// counterSeq numbers the counter rules of one test process, so a read
 	// cannot pick up another rule in the same chain.
@@ -62,28 +62,39 @@ func faultPlanOf(t testing.TB, c *Cluster) *faultPlan {
 	faultPlanMu.Lock()
 	plan := faultPlans[c]
 	faultPlanMu.Unlock()
-	if plan == nil {
+	if plan == nil || plan.targets == nil {
 		t.Fatalf("harness: cluster %s: no fault plan; Cut needs a topology that registers one", c.project)
 		return nil
 	}
 	return plan
 }
 
-type cutRule struct {
-	node  string
-	chain string
-	spec  []string
+// connGoneBound bounds the wait for a reset connection to leave the table; a
+// variable so the harness self-tests can shorten it.
+var connGoneBound = EventTimeout
+
+// ruleRef names one dial proxy rule a fault call added.
+type ruleRef struct {
+	node string
+	id   string
+}
+
+// removeRuleRefs removes refs in reverse order.
+func (c *Cluster) removeRuleRefs(t testing.TB, refs []ruleRef) {
+	t.Helper()
+	for i := len(refs) - 1; i >= 0; i-- {
+		c.DialProxy(t, refs[i].node).RemoveRule(refs[i].id)
+	}
 }
 
 type cutState struct {
-	rules []cutRule
+	refs []ruleRef
 }
 
-// Cut makes node a and node b unreachable from each other. On a router topology
-// it rejects all forwarded traffic at the router; on a flat topology it rejects
-// the peer address in both directions on both endpoints. Established
-// connections are torn down with ss -K, and the test cleanup restores the
-// network even when the test does not call Restore.
+// Cut makes node a and node b unreachable from each other. On each side's dial
+// proxy it refuses the targets that reach the other side, and it resets the
+// connections already open to them. The test cleanup restores the network even
+// when the test does not call Restore.
 func (c *Cluster) Cut(t testing.TB, a, b string) {
 	t.Helper()
 	plan := faultPlanOf(t, c)
@@ -98,51 +109,27 @@ func (c *Cluster) Cut(t testing.TB, a, b string) {
 	activeCuts[c] = st
 	faultPlanMu.Unlock()
 
-	// Register the teardown before inserting rules, so a failure midway leaves
+	// Register the teardown before adding rules, so a failure midway leaves
 	// none behind.
 	t.Cleanup(func() { c.restore(t) })
 
-	insert := func(node, chain string, spec ...string) {
-		c.iptables(t, node, append([]string{"-I", chain, "1"}, spec...)...)
-		st.rules = append(st.rules, cutRule{node: node, chain: chain, spec: spec})
-	}
-
-	if plan.router != "" {
-		// The TCP reject comes first so a connection fails with a reset
-		// rather than with the ICMP unreachable of the second rule.
-		insert(plan.router, "FORWARD", "-j", "REJECT", "--reject-with", "icmp-host-unreachable")
-		insert(plan.router, "FORWARD", "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset")
-	} else {
-		for _, pair := range []struct {
-			node, peer string
-		}{
-			{a, c.Addr(b, plan.network)},
-			{b, c.Addr(a, plan.network)},
-		} {
-			insert(pair.node, "INPUT", "-s", pair.peer, "-j", "REJECT", "--reject-with", "icmp-host-unreachable")
-			insert(pair.node, "INPUT", "-s", pair.peer, "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset")
-			insert(pair.node, "OUTPUT", "-d", pair.peer, "-j", "REJECT", "--reject-with", "icmp-host-unreachable")
-			insert(pair.node, "OUTPUT", "-d", pair.peer, "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset")
+	// Ask for both proxies before adding anything, so a Cut naming a hookless
+	// node fails even when that side has no targets.
+	proxies := map[string]*DialProxy{a: c.DialProxy(t, a), b: c.DialProxy(t, b)}
+	for _, side := range []struct {
+		node    string
+		targets []string
+	}{{a, plan.targets(a, b)}, {b, plan.targets(b, a)}} {
+		if len(side.targets) == 0 {
+			continue
 		}
+		id := proxies[side.node].AddRule(DialRule{Targets: side.targets, Action: "refuse"})
+		st.refs = append(st.refs, ruleRef{node: side.node, id: id})
 	}
-
-	// Break the connections that are already established. gRPC keepalive alone
-	// would take up to its ten-second minimum to notice the cut.
-	for _, node := range []string{a, b} {
-		peer := plan.peer[node]
-		if peer == "" {
-			if node == a {
-				peer = c.Addr(b, plan.network)
-			} else {
-				peer = c.Addr(a, plan.network)
-			}
-		}
-		for _, selector := range []string{"dst", "src"} {
-			if _, err := c.RootOK(t, node, "ss", "-K", selector, peer); err != nil {
-				t.Logf("harness: node %s: ss -K %s %s: %v", node, selector, peer, err)
-			}
-		}
-	}
+	// Refuse rules are in place first, so a connection redialed during the
+	// reset is refused rather than opened.
+	resetDialConnsTo(t, proxies[a], plan.targets(a, b))
+	resetDialConnsTo(t, proxies[b], plan.targets(b, a))
 }
 
 // Restore removes the rules Cut inserted. It is idempotent and also runs from
@@ -161,45 +148,81 @@ func (c *Cluster) restore(t testing.TB) {
 	if st == nil {
 		return
 	}
-	for i := len(st.rules) - 1; i >= 0; i-- {
-		rule := st.rules[i]
-		c.iptables(t, rule.node, append([]string{"-D", rule.chain}, rule.spec...)...)
-	}
+	c.removeRuleRefs(t, st.refs)
+	st.refs = nil
 }
 
-// Block rejects all traffic from node toAddr in the node's OUTPUT chain and
-// returns a function that removes the rules. The block is one-directional: the
-// peer can still reach the node.
+// blockState is the rules one Block call added.
+type blockState struct {
+	refs []ruleRef
+	once sync.Once
+}
+
+func blockKey(from, toAddr string) string {
+	return from + "\x00" + toAddr
+}
+
+// Block refuses every dial from node to toAddr on the node's dial proxy, and
+// resets the node's existing connections to it at their next byte. The block is
+// one-directional and covers the node's own dials only: the peer can still
+// reach the node. The returned function removes the rules and is idempotent.
 func (c *Cluster) Block(t testing.TB, from, toAddr string) (undo func()) {
 	t.Helper()
-	specs := [][]string{
-		{"-d", toAddr, "-j", "REJECT", "--reject-with", "icmp-host-unreachable"},
-		{"-d", toAddr, "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"},
+	proxy := c.DialProxy(t, from)
+	st := &blockState{}
+	faultPlanMu.Lock()
+	if activeBlocks[c] == nil {
+		activeBlocks[c] = map[string][]*blockState{}
 	}
-	for _, spec := range specs {
-		c.iptables(t, from, append([]string{"-I", "OUTPUT", "1"}, spec...)...)
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			for i := len(specs) - 1; i >= 0; i-- {
-				c.iptables(t, from, append([]string{"-D", "OUTPUT"}, specs[i]...)...)
+	activeBlocks[c][blockKey(from, toAddr)] = append(activeBlocks[c][blockKey(from, toAddr)], st)
+	faultPlanMu.Unlock()
+
+	undo = func() { c.removeBlock(t, from, toAddr, st) }
+	// Register the teardown before adding rules, so a failure midway leaves
+	// none behind.
+	t.Cleanup(undo)
+	st.refs = append(st.refs, ruleRef{node: from, id: proxy.AddRule(DialRule{Targets: []string{toAddr}, Action: "refuse"})})
+	st.refs = append(st.refs, ruleRef{node: from, id: proxy.AddRule(DialRule{Targets: []string{toAddr}, Action: "reset_on_data"})})
+	return undo
+}
+
+func (c *Cluster) removeBlock(t testing.TB, from, toAddr string, st *blockState) {
+	t.Helper()
+	st.once.Do(func() {
+		c.removeRuleRefs(t, st.refs)
+		st.refs = nil
+		faultPlanMu.Lock()
+		states := activeBlocks[c][blockKey(from, toAddr)]
+		kept := states[:0]
+		for _, other := range states {
+			if other != st {
+				kept = append(kept, other)
 			}
-		})
-	}
+		}
+		if len(kept) == 0 {
+			delete(activeBlocks[c], blockKey(from, toAddr))
+		} else {
+			activeBlocks[c][blockKey(from, toAddr)] = kept
+		}
+		faultPlanMu.Unlock()
+	})
 }
 
 // Unblock removes the rules Block inserted for the pair. The function Block
 // returns is the usual way to undo it; Unblock exists for the case where the
-// caller did not keep that function.
+// caller did not keep that function. It removes every block for the pair and is
+// idempotent.
 func (c *Cluster) Unblock(t testing.TB, from, toAddr string) {
 	t.Helper()
-	specs := [][]string{
-		{"-d", toAddr, "-j", "REJECT", "--reject-with", "icmp-host-unreachable"},
-		{"-d", toAddr, "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"},
-	}
-	for i := len(specs) - 1; i >= 0; i-- {
-		c.iptables(t, from, append([]string{"-D", "OUTPUT"}, specs[i]...)...)
+	// Ask for the proxy even when nothing is tracked, so Unblock on a hookless
+	// node fails like every other fault call.
+	c.DialProxy(t, from)
+	faultPlanMu.Lock()
+	states := activeBlocks[c][blockKey(from, toAddr)]
+	delete(activeBlocks[c], blockKey(from, toAddr))
+	faultPlanMu.Unlock()
+	for _, st := range states {
+		c.removeBlock(t, from, toAddr, st)
 	}
 }
 
@@ -210,16 +233,12 @@ type TCPConn struct {
 	Remote string
 }
 
-// faultSeq numbers the rules of one BlockPair or StallConn call, so undo
-// removes exactly the rules of that call.
-var faultSeq atomic.Uint64
-
 // BlockPair makes nodes a and b unreachable from each other on every network
-// they share: it rejects the peer address in both directions on both nodes and
-// ends the TCP connections already established between them. The returned
-// function removes exactly the rules this call inserted, is idempotent and also
-// runs from the test cleanup. Several pairs may be blocked at once, and an
-// active Cut is unaffected.
+// they share: on each node's dial proxy it refuses the other's address on each
+// shared network, and it resets the connections already open between them. The
+// returned function removes exactly the rules this call added, is idempotent
+// and also runs from the test cleanup. Several pairs may be blocked at once,
+// and an active Cut is unaffected.
 func (c *Cluster) BlockPair(t testing.TB, a, b string) (undo func()) {
 	t.Helper()
 	shared := sharedNetworks(c.Networks(a), c.Networks(b))
@@ -227,53 +246,81 @@ func (c *Cluster) BlockPair(t testing.TB, a, b string) (undo func()) {
 		t.Fatalf("%v", err)
 		return func() {}
 	}
-	comment := fmt.Sprintf("ape2e-blockpair-%d-%d", os.Getpid(), faultSeq.Add(1))
-	type rule struct {
-		node, chain string
-		spec        []string
+	// Ask for both proxies before adding anything, so a BlockPair naming a
+	// hookless node fails.
+	proxies := map[string]*DialProxy{a: c.DialProxy(t, a), b: c.DialProxy(t, b)}
+	var targetsA, targetsB []string
+	for _, network := range shared {
+		targetsA = append(targetsA, c.Addr(b, network))
+		targetsB = append(targetsB, c.Addr(a, network))
 	}
-	var rules []rule
+	var refs []ruleRef
 	var once sync.Once
 	undo = func() {
 		once.Do(func() {
-			for i := len(rules) - 1; i >= 0; i-- {
-				rule := rules[i]
-				if _, err := c.RootOK(t, rule.node, append([]string{"iptables", "-D", rule.chain}, rule.spec...)...); err != nil {
-					t.Logf("harness: node %s: removing a BlockPair rule from %s: %v", rule.node, rule.chain, err)
-				}
-			}
+			c.removeRuleRefs(t, refs)
+			refs = nil
 		})
 	}
-	// Register the teardown before inserting rules, so a failure midway leaves
+	// Register the teardown before adding rules, so a failure midway leaves
 	// none behind.
 	t.Cleanup(undo)
-
-	insert := func(node, chain string, match []string, rejectWith string) {
-		spec := append(append([]string(nil), match...),
-			"-m", "comment", "--comment", comment,
-			"-j", "REJECT", "--reject-with", rejectWith)
-		c.iptables(t, node, append([]string{"-I", chain, "1"}, spec...)...)
-		rules = append(rules, rule{node: node, chain: chain, spec: spec})
-	}
-	// The TCP reject goes in last so it sits above the ICMP rule, as Cut
-	// orders them.
-	for _, network := range shared {
-		aAddr := c.Addr(a, network)
-		bAddr := c.Addr(b, network)
-		for _, pair := range []struct {
-			node, peer string
-		}{{a, bAddr}, {b, aAddr}} {
-			insert(pair.node, "INPUT", []string{"-s", pair.peer}, "icmp-host-unreachable")
-			insert(pair.node, "INPUT", []string{"-s", pair.peer, "-p", "tcp"}, "tcp-reset")
-			insert(pair.node, "OUTPUT", []string{"-d", pair.peer}, "icmp-host-unreachable")
-			insert(pair.node, "OUTPUT", []string{"-d", pair.peer, "-p", "tcp"}, "tcp-reset")
-		}
-	}
-	for _, network := range shared {
-		c.endConnsTo(t, a, c.Addr(b, network))
-		c.endConnsTo(t, b, c.Addr(a, network))
-	}
+	refs = append(refs, ruleRef{node: a, id: proxies[a].AddRule(DialRule{Targets: targetsA, Action: "refuse"})})
+	refs = append(refs, ruleRef{node: b, id: proxies[b].AddRule(DialRule{Targets: targetsB, Action: "refuse"})})
+	resetDialConnsTo(t, proxies[a], targetsA)
+	resetDialConnsTo(t, proxies[b], targetsB)
 	return undo
+}
+
+// resetDialConnsTo resets the open connections of p whose requested target
+// matches one of targets and returns the ids it reset. Agent dials are
+// included: connections the test opened through the node agent must be torn
+// down too. A dial can be in flight when the refuse rules go in, because the
+// proxy checks the rules once before it connects upstream; a connection that is
+// dialing in the first listing can open after it and then carry data past the
+// cut. The loop therefore keeps polling while such a connection is still
+// dialing, and resets it when it opens. A connection the proxy registers after
+// the first listing is not waited for: a fault call has already put its refuse
+// rules in place, so the rule check refuses it before it can open, and without
+// a refuse rule it is a dial started after the call, which this reset does not
+// cover.
+func resetDialConnsTo(t testing.TB, p *DialProxy, targets []string) []string {
+	t.Helper()
+	var resetIDs []string
+	// initial marks the connections the first listing showed. Only those are
+	// waited for or reset again; a later registration is not this reset's.
+	initial := map[string]bool{}
+	first := true
+	deadline := time.Now().Add(connGoneBound)
+	for {
+		dialing := false
+		for _, target := range targets {
+			for _, conn := range p.ConnsIncludingAgent(target, false) {
+				switch conn.State {
+				case "open":
+					if first || initial[conn.ID] {
+						initial[conn.ID] = true
+						if p.Reset(DialMatch{ID: conn.ID}) > 0 {
+							resetIDs = append(resetIDs, conn.ID)
+						}
+					}
+				case "dialing":
+					if first || initial[conn.ID] {
+						initial[conn.ID] = true
+						dialing = true
+					}
+				}
+			}
+		}
+		first = false
+		if !dialing {
+			return resetIDs
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("harness: node %s: connections to %v are still dialing after %s; they would open past the reset", p.node, targets, connGoneBound)
+		}
+		time.Sleep(PollInterval)
+	}
 }
 
 // sharedNetworkError reports two nodes with no network in common, which
@@ -288,18 +335,25 @@ func sharedNetworkError(a, b string, shared []string) error {
 // Conns returns the established TCP connections on node whose remote end is
 // remote, each as host:port with an IPv4-mapped IPv6 address written as plain
 // IPv4. remote's host must be an IP literal; it returns no connections when
-// there are none.
+// there are none. It reads the table as the node's ordinary account.
 func (c *Cluster) Conns(t testing.TB, node, remote string) []TCPConn {
 	t.Helper()
 	if err := connsRemoteError(node, remote); err != nil {
 		t.Fatalf("%v", err)
 	}
+	if c.Hookless(node) {
+		t.Fatalf("harness: node %s runs without a dial proxy; the connection table it reports cannot be tied to one", node)
+	}
 	want, ok := normalizeHostPort(remote)
 	if !ok {
 		t.Fatalf("harness: node %s: bad remote address %q", node, remote)
 	}
+	out := c.Node(node).Exec(t, []string{"ss", "-Htn", "state", "established"}, nil)
+	if out.ExitCode != 0 {
+		t.Fatalf("harness: node %s: listing established connections: exit %d: %s", node, out.ExitCode, strings.TrimSpace(out.Stderr))
+	}
 	var conns []TCPConn
-	for _, line := range strings.Split(c.Root(t, node, "ss", "-Htn", "state", "established"), "\n") {
+	for _, line := range strings.Split(out.Stdout, "\n") {
 		conn, ok := parseSSConn(line)
 		if ok && conn.Remote == want {
 			conns = append(conns, conn)
@@ -327,92 +381,99 @@ func connsRemoteError(node, remote string) error {
 }
 
 // ResetConn ends the established connection conn on node with a reset, which
-// the far end sees; other connections are unaffected. It fails the test when
-// conn is not established on node.
+// the far end sees; other connections are unaffected. It acts through the
+// dial proxy that holds the connection, so it fails the test when conn is not
+// established on node or no proxy holds it.
 func (c *Cluster) ResetConn(t testing.TB, node string, conn TCPConn) {
 	t.Helper()
 	conn = normalizeTCPConn(t, node, conn)
 	if _, ok := findConn(c.Conns(t, node, conn.Remote), conn.Local); !ok {
 		t.Fatalf("harness: node %s: connection %s -> %s is not established", node, conn.Local, conn.Remote)
 	}
-	localHost, localPort := splitHostPort(t, node, conn.Local)
-	remoteHost, remotePort := splitHostPort(t, node, conn.Remote)
-	c.Root(t, node, "ss", "-K", fmt.Sprintf("src %s sport = :%s dst %s dport = :%s",
-		localHost, localPort, remoteHost, remotePort))
-	// ss -K can report success without removing the socket; recheck the
-	// four-tuple rather than trust it.
-	deadline := time.Now().Add(EventTimeout)
+	holder := c.dialProxyHolding(t, node, conn)
+	if count := holder.Reset(DialMatch{Local: conn.Local, Remote: conn.Remote}); count == 0 {
+		t.Fatalf("harness: node %s: the dial proxy of %s holds no open connection %s -> %s", node, holder.node, conn.Local, conn.Remote)
+	}
+	// The proxy resets its upstream leg; the four-tuple on node disappears once
+	// the process there sees the reset. Recheck it rather than trust the count.
+	deadline := time.Now().Add(connGoneBound)
 	for {
 		if _, ok := findConn(c.Conns(t, node, conn.Remote), conn.Local); !ok {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("harness: node %s: connection %s -> %s is still established after ss -K", node, conn.Local, conn.Remote)
+			t.Fatalf("harness: node %s: connection %s -> %s is still established after its dial proxy reset it", node, conn.Local, conn.Remote)
 		}
 		time.Sleep(PollInterval)
 	}
 }
 
-// StallConn drops silently every packet of conn in both directions on node, so
-// the connection stops carrying data without either end receiving a reset;
-// other connections are unaffected. The returned function removes the rules,
-// is idempotent and also runs from the test cleanup.
+// StallConn holds delivery on conn in both directions at the dial proxy that
+// carries it, so the connection stops carrying data without either end
+// receiving a reset; other connections are unaffected. The returned function
+// releases the hold, is idempotent and also runs from the test cleanup.
 func (c *Cluster) StallConn(t testing.TB, node string, conn TCPConn) (undo func()) {
 	t.Helper()
 	conn = normalizeTCPConn(t, node, conn)
-	localHost, localPort := splitHostPort(t, node, conn.Local)
-	remoteHost, remotePort := splitHostPort(t, node, conn.Remote)
-	comment := fmt.Sprintf("ape2e-stallconn-%d-%d", os.Getpid(), faultSeq.Add(1))
-	rules := stallConnRules(localHost, localPort, remoteHost, remotePort, comment)
-	var inserted []stallRule
+	holder := c.dialProxyHolding(t, node, conn)
+	id := holder.Stall(DialMatch{Local: conn.Local, Remote: conn.Remote})
 	var once sync.Once
 	undo = func() {
-		once.Do(func() {
-			for i := len(inserted) - 1; i >= 0; i-- {
-				rule := inserted[i]
-				if _, err := c.RootOK(t, node, append([]string{"iptables", "-D", rule.chain}, rule.spec...)...); err != nil {
-					t.Logf("harness: node %s: removing a StallConn rule from %s: %v", node, rule.chain, err)
-				}
-			}
-		})
+		once.Do(func() { holder.Unstall(id) })
 	}
-	// Register the teardown before inserting rules, so a failure midway leaves
-	// none behind.
 	t.Cleanup(undo)
-	for _, rule := range rules {
-		c.iptables(t, node, append([]string{"-I", rule.chain, "1"}, rule.spec...)...)
-		inserted = append(inserted, rule)
-	}
 	return undo
 }
 
-// stallRule is one DROP rule StallConn inserts.
-type stallRule struct {
-	chain string
-	spec  []string
-}
-
-// stallConnRules returns the two DROP rules that stop a connection in both
-// directions: one in OUTPUT for the node's own sends and one in INPUT for the
-// peer's.
-func stallConnRules(localHost, localPort, remoteHost, remotePort, comment string) []stallRule {
-	return []stallRule{
-		{"OUTPUT", []string{"-p", "tcp", "-s", localHost, "--sport", localPort,
-			"-d", remoteHost, "--dport", remotePort,
-			"-m", "comment", "--comment", comment, "-j", "DROP"}},
-		{"INPUT", []string{"-p", "tcp", "-s", remoteHost, "--sport", remotePort,
-			"-d", localHost, "--dport", localPort,
-			"-m", "comment", "--comment", comment, "-j", "DROP"}},
-	}
-}
-
-func (c *Cluster) endConnsTo(t testing.TB, node, peer string) {
+// dialProxyHolding returns the dial proxy that carries conn. The connection may
+// be listed on the node that accepted it, so it asks node's proxy first and
+// then the proxy of the node owning conn.Remote.
+func (c *Cluster) dialProxyHolding(t testing.TB, node string, conn TCPConn) *DialProxy {
 	t.Helper()
-	for _, selector := range []string{"dst", "src"} {
-		if _, err := c.RootOK(t, node, "ss", "-K", selector, peer); err != nil {
-			t.Logf("harness: node %s: ss -K %s %s: %v", node, selector, peer, err)
+	if proxy := c.proxyHolding(t, node, conn); proxy != nil {
+		return proxy
+	}
+	host, _, err := net.SplitHostPort(conn.Remote)
+	if err != nil {
+		t.Fatalf("harness: node %s: bad remote address %q: %v", node, conn.Remote, err)
+	}
+	owner, ok := c.nodeOwning(t, host)
+	if !ok || owner == node {
+		t.Fatalf("harness: node %s: no dial proxy holds connection %s -> %s", node, conn.Local, conn.Remote)
+	}
+	if proxy := c.proxyHolding(t, owner, conn); proxy != nil {
+		return proxy
+	}
+	t.Fatalf("harness: node %s: no dial proxy holds connection %s -> %s", node, conn.Local, conn.Remote)
+	return nil
+}
+
+// proxyHolding returns node's dial proxy when it carries conn.
+func (c *Cluster) proxyHolding(t testing.TB, node string, conn TCPConn) *DialProxy {
+	t.Helper()
+	proxy := c.DialProxy(t, node)
+	for _, dc := range proxy.ConnsIncludingAgent("", false) {
+		if dc.State != "open" {
+			continue
+		}
+		if (dc.Local == conn.Local && dc.Remote == conn.Remote) || (dc.Local == conn.Remote && dc.Remote == conn.Local) {
+			return proxy
 		}
 	}
+	return nil
+}
+
+// nodeOwning returns the node that holds host as one of its addresses.
+func (c *Cluster) nodeOwning(t testing.TB, host string) (string, bool) {
+	t.Helper()
+	for _, node := range c.order {
+		for _, network := range c.Networks(node) {
+			if c.Addr(node, network) == host {
+				return node, true
+			}
+		}
+	}
+	return "", false
 }
 
 // sharedNetworks returns the names common to a and b, in b's order.
@@ -450,15 +511,6 @@ func normalizeTCPConn(t testing.TB, node string, conn TCPConn) TCPConn {
 		t.Fatalf("harness: node %s: bad remote address %q", node, conn.Remote)
 	}
 	return TCPConn{Local: local, Remote: remote}
-}
-
-func splitHostPort(t testing.TB, node, addr string) (host, port string) {
-	t.Helper()
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatalf("harness: node %s: bad address %q: %v", node, addr, err)
-	}
-	return host, port
 }
 
 // parseSSConn parses one line of ss -Htn without a state column: the first

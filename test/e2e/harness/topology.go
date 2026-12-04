@@ -8,6 +8,39 @@ import (
 	"testing"
 )
 
+// flatFaultPlan has every endpoint reach every other at the other's address on
+// the topology's single shared network.
+func flatFaultPlan(addr func(node, network string) string) faultPlan {
+	return faultPlan{targets: func(from, to string) []string {
+		if from == to {
+			return nil
+		}
+		return []string{addr(to, "net")}
+	}}
+}
+
+// natFaultPlan has hostB dial hostA at both of hostA's wide-area addresses.
+// hostA is behind the router and has no path to hostB.
+func natFaultPlan(addr func(node, network string) string) faultPlan {
+	return faultPlan{targets: func(from, to string) []string {
+		if from == "hostB" && to == "hostA" {
+			return []string{addr("hostA", "wan"), addr("hostA", "wan2")}
+		}
+		return nil
+	}}
+}
+
+// portForwardFaultPlan has hostB dial hostA only through the router's forwarded
+// address; hostA's own address is not routable from hostB.
+func portForwardFaultPlan(addr func(node, network string) string) faultPlan {
+	return faultPlan{targets: func(from, to string) []string {
+		if from == "hostB" && to == "hostA" {
+			return []string{addr("router", "wan")}
+		}
+		return nil
+	}}
+}
+
 // TopoNAT is one host behind a masquerading router and one host on the wide
 // area side. hostB can open connections to hostA; hostA cannot open a
 // connection to hostB.
@@ -48,17 +81,8 @@ var TopoNAT = Topology{
 		c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
 		c.Root(t, "router", "iptables", "-t", "nat", "-A", "POSTROUTING",
 			"-s", c.subnet(t, "router", lanbDev), "-o", wanDev, "-j", "MASQUERADE")
-
-		registerFaults(c, faultPlan{
-			router: "router",
-			peer: map[string]string{
-				// hostA accepts connections whose source the router
-				// masquerades; hostB dialed hostA's own WAN address.
-				"hostA": c.Addr("router", "wan"),
-				"hostB": c.Addr("hostA", "wan"),
-			},
-		})
 	},
+	faults: natFaultPlan,
 }
 
 // TopoMITM has the services and networks of TopoNAT. The router additionally
@@ -102,17 +126,8 @@ var TopoMITM = Topology{
 		c.Root(t, "router", "iptables", "-t", "nat", "-A", "PREROUTING",
 			"-i", lanbDev, "-p", "tcp", "-d", c.Addr("hostA", "wan"), "--dport", "17443",
 			"-j", "REDIRECT", "--to-ports", "17443")
-
-		registerFaults(c, faultPlan{
-			router: "router",
-			peer: map[string]string{
-				// hostA sees the relay's upstream connection from the
-				// router; hostB dialed hostA's own WAN address.
-				"hostA": c.Addr("router", "wan"),
-				"hostB": c.Addr("hostA", "wan"),
-			},
-		})
 	},
+	faults: natFaultPlan,
 }
 
 // TopoPortForward puts hostA behind a router whose port 17443 is forwarded to
@@ -151,18 +166,8 @@ var TopoPortForward = Topology{
 		c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "DNAT", "-j", "ACCEPT")
 		c.Root(t, "router", "iptables", "-A", "FORWARD", "-i", lanaDev, "-o", wanDev, "-j", "ACCEPT")
 		c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
-
-		registerFaults(c, faultPlan{
-			router: "router",
-			peer: map[string]string{
-				// hostA accepts the DNATed connection from hostB; hostB
-				// dialed the router's forwarded port, whose replies are
-				// masqueraded back to the router's WAN address.
-				"hostA": c.Addr("hostB", "wan"),
-				"hostB": c.Addr("router", "wan"),
-			},
-		})
 	},
+	faults: portForwardFaultPlan,
 }
 
 // TopoFlat returns a topology of n hosts on one flat network, named hostA to
@@ -177,18 +182,19 @@ func TopoFlat(n int) Topology {
 	for _, node := range nodes {
 		networks[node] = "net"
 	}
-	return Topology{
+	topo := Topology{
 		file:     "flat.yaml",
 		nodes:    nodes,
 		networks: networks,
 		env:      map[string]string{"COMPOSE_PROFILES": strconv.Itoa(n)},
-		init: func(t *testing.T, c *Cluster) {
-			for _, node := range nodes {
-				c.SetDefaultRoute(t, node, "")
-			}
-			registerFaults(c, faultPlan{network: "net"})
-		},
+		faults:   flatFaultPlan,
 	}
+	topo.init = func(t *testing.T, c *Cluster) {
+		for _, node := range nodes {
+			c.SetDefaultRoute(t, node, "")
+		}
+	}
+	return topo
 }
 
 // TopoRelay returns a topology of brokers Broker nodes and relays relay nodes
@@ -218,18 +224,19 @@ func TopoRelay(brokers, relays int) Topology {
 	if relays >= 2 {
 		profiles = append(profiles, "relay2")
 	}
-	return Topology{
+	topo := Topology{
 		file:     "relay.yaml",
 		nodes:    nodes,
 		networks: networks,
 		env:      map[string]string{"COMPOSE_PROFILES": strings.Join(profiles, ",")},
-		init: func(t *testing.T, c *Cluster) {
-			for _, node := range nodes {
-				c.SetDefaultRoute(t, node, "")
-			}
-			registerFaults(c, faultPlan{network: "net"})
-		},
+		faults:   flatFaultPlan,
 	}
+	topo.init = func(t *testing.T, c *Cluster) {
+		for _, node := range nodes {
+			c.SetDefaultRoute(t, node, "")
+		}
+	}
+	return topo
 }
 
 // TopoFlatV6 has hostA and hostB on one dual-stack network and hostB on a
