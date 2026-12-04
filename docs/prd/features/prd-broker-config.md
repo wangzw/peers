@@ -1035,6 +1035,14 @@ A system-level `peers uninstall`, with or without `--purge`, MUST NOT remove or 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/uninstall_chat_test.go` `TestUninstallREQBrokerConfig128`
 
+### REQ-broker-config-129
+
+A system Broker MUST decide whether a caller's account may read or write the Broker's configuration file in a check process that runs as root with that account's effective user id, effective group id and groups, while the process's real and saved user ids remain root.
+
+- **Acceptance**: On a Linux host, start a system Broker's permission check for account A: while it runs, the check process's real and saved user ids are 0, its effective user id, effective group id and groups are A's, and a process of A that sends signal 0 to the check process gets "operation not permitted". For files owned by root: a file of mode 0640 whose group is A's primary group is judged readable for A and not readable for an account outside that group, a file of mode 0757 whose group is root is judged writable for A, and a file of mode 0750 whose group is root is judged not writable for A.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and is not deleted by the system. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
