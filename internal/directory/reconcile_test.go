@@ -874,7 +874,8 @@ func reconcileRequestBatchSizes(t *testing.T, ep *fakeLinks, to Fingerprint) []i
 }
 
 // TestReconcileCapsInflightFetchPerPeer checks that repeated RecordList frames
-// for an identifier already in flight start no second request.
+// for an identifier already in flight start one repeat request after the flight
+// ends, not one per frame.
 func TestReconcileCapsInflightFetchPerPeer(t *testing.T) {
 	net := newFakeNet()
 	b := newReconcileNode(t, net, 1)
@@ -910,8 +911,8 @@ func TestReconcileCapsInflightFetchPerPeer(t *testing.T) {
 	close(release)
 	b.d.inflight.Wait()
 
-	if got := reconcileFrames(b.ep, pfp, directorypb.KindRecordRequest); got != 1 {
-		t.Fatalf("B sent %d record requests for one identifier while one was in flight, want 1", got)
+	if got := reconcileFrames(b.ep, pfp, directorypb.KindRecordRequest); got != 2 {
+		t.Fatalf("B sent %d record requests for one identifier re-announced while one was in flight, want 2: the original and one repeat", got)
 	}
 }
 

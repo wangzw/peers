@@ -18,8 +18,12 @@ const (
 // value is not usable; newPeerReconcile returns an initialized one. Every field
 // is guarded by Directory.mu.
 type peerReconcile struct {
-	pending   map[recordID]struct{}
-	inflight  map[recordID]struct{}
+	pending  map[recordID]struct{}
+	inflight map[recordID]struct{}
+	// redo holds identifiers announced again while a request for them is in
+	// flight. Their reply may predate the announcement, so each is requested
+	// once more when that request ends.
+	redo      map[recordID]struct{}
 	requested map[recordID]requestedEntry
 	// windows holds the request windows in creation order, each with a deadline
 	// no earlier than the one before it. expireWindows examines only the front
@@ -46,6 +50,7 @@ func newPeerReconcile() *peerReconcile {
 	return &peerReconcile{
 		pending:     make(map[recordID]struct{}),
 		inflight:    make(map[recordID]struct{}),
+		redo:        make(map[recordID]struct{}),
 		requested:   make(map[recordID]requestedEntry),
 		refetch:     make(map[recordID]time.Time),
 		refetchWake: make(chan struct{}, 1),
@@ -103,10 +108,15 @@ func (d *Directory) reconcileForLocked(peer Fingerprint) *peerReconcile {
 }
 
 // enqueuePendingLocked adds id to pr's pending set unless it is already in
-// flight or pending or the queue is full, and reports whether it was added. The
-// caller must hold d.mu.
+// flight or pending or the queue is full, and reports whether it was added. An
+// identifier announced while a request for it is in flight is recorded for one
+// more request once that flight ends, because the reply in flight may predate
+// the announcement. The caller must hold d.mu.
 func enqueuePendingLocked(pr *peerReconcile, id recordID, limit int) bool {
 	if _, ok := pr.inflight[id]; ok {
+		if _, seen := pr.redo[id]; !seen && len(pr.redo) < limit {
+			pr.redo[id] = struct{}{}
+		}
 		return false
 	}
 	if _, ok := pr.pending[id]; ok {
@@ -305,8 +315,13 @@ func (d *Directory) fetchLoop(peer Fingerprint, pr *peerReconcile) {
 
 		d.mu.Lock()
 		if d.recon[peer] == pr {
+			limit := d.settings.MaxRecords()
 			for _, id := range batch {
 				delete(pr.inflight, id)
+				if _, ok := pr.redo[id]; ok {
+					delete(pr.redo, id)
+					enqueuePendingLocked(pr, id, limit)
+				}
 			}
 		}
 		d.mu.Unlock()
