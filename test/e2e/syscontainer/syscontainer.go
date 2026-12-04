@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,6 +282,58 @@ func moduleRoot() (string, error) {
 	return moduleRootPath, moduleRootErr
 }
 
+// WaitTCPEnv names a host:port the inner test needs ready before it starts;
+// WaitLogsEnv names the compose service whose logs explain a failure to reach
+// it. Both are read from the extraEnv entries Run is given.
+const (
+	WaitTCPEnv  = "PEERS_E2E_WAIT_TCP"
+	WaitLogsEnv = "PEERS_E2E_WAIT_LOGS"
+)
+
+// waitProbeBound bounds one connect probe in waitTCP.
+const waitProbeBound = 5 * time.Second
+
+// envEntryValue returns the value of name in env, or "".
+func envEntryValue(env []string, name string) string {
+	prefix := name + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix)
+		}
+	}
+	return ""
+}
+
+// waitTCP polls target from service as peer until a connection succeeds. On
+// timeout it fails with the last probe output and, when logsService is named,
+// that service's compose logs.
+func (c *container) waitTCP(t *testing.T, service, target, logsService string) {
+	t.Helper()
+	host, port, err := net.SplitHostPort(target)
+	if err != nil {
+		t.Fatalf("syscontainer: %s=%q is not host:port: %v", WaitTCPEnv, target, err)
+	}
+	last := "no probe completed"
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		if logsService != "" {
+			logs := c.docker(context.Background(), c.composeArgs("logs", "--no-color", logsService)...)
+			t.Logf("the last connect probe to %s: %s\ncompose logs %s:\n%s", target, last, logsService, logs)
+			return
+		}
+		t.Logf("the last connect probe to %s: %s", target, last)
+	}()
+	WaitFor(t, "a connection from "+service+" to "+target, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), waitProbeBound)
+		defer cancel()
+		out, err := c.commandWithin(ctx, c.composeArgs("exec", "-T", "-u", "peer", service, "nc", "-z", "-w", "1", host, port)...).CombinedOutput()
+		last = strings.TrimSpace(string(out))
+		return err == nil
+	})
+}
+
 // Run runs the current test inside a fresh container of svc and fails t when
 // the inner run fails. It calls t.Parallel, so a t.Setenv before Run panics.
 // The test must not touch the container itself. Each extraEnv entry is a
@@ -316,6 +369,9 @@ func Run(t *testing.T, svc Service, extraEnv ...string) {
 			t.Fatalf("syscontainer: starting systemd in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
 		}
 		c.waitSystemd(string(Systemd))
+		if target := envEntryValue(extraEnv, WaitTCPEnv); target != "" {
+			c.waitTCP(t, string(Systemd), target, envEntryValue(extraEnv, WaitLogsEnv))
+		}
 		args := c.composeArgs("exec", "-T")
 		args = append(args, c.forwardEnvArgs()...)
 		args = append(args, string(Systemd))
@@ -567,6 +623,13 @@ type container struct {
 
 func (c *container) command(args ...string) *exec.Cmd {
 	cmd := exec.Command("docker", args...)
+	cmd.Env = c.env
+	return cmd
+}
+
+// commandWithin is command bounded by ctx.
+func (c *container) commandWithin(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = c.env
 	return cmd
 }

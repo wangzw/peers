@@ -25,6 +25,8 @@ func TestMain(m *testing.M) {
 		os.Exit(runUpdateStatusClientRole())
 	case syscontainer.TestAdapterRole:
 		os.Exit(syscontainer.RunTestAdapterRole())
+	case remoteInstallReleaseRole:
+		os.Exit(runRemoteInstallReleaseRole())
 	}
 	os.Exit(syscontainer.RunPair(m, e2ePairOptions))
 }

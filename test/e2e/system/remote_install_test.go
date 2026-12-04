@@ -8,11 +8,10 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -52,9 +51,20 @@ const (
 	// the success path answers at once.
 	remoteInstallServiceBound = harness.EventTimeout
 
-	// The host forwards the port the kernel assigns, so the two sides never derive
-	// it independently.
-	remoteInstallReleasePortEnv = "PEERS_E2E_SYSTEM_RELEASE_PORT"
+	// The fake release runs as the release service of the test's own compose
+	// project, reached by that name on the system network. The port is fixed and
+	// private to each project's network, so the host hands over no port.
+	remoteInstallReleaseService = "release"
+	remoteInstallReleasePort    = "18080"
+
+	// remoteInstallServeDirEnv names the directory, inside the test-binary
+	// mount, where the host stages the release. The release service exits at
+	// once when it is empty.
+	remoteInstallServeDirEnv = "PEERS_E2E_SYSTEM_RELEASE_DIR"
+
+	// remoteInstallTestBinaryEnv names the test binary the release service
+	// runs, which is the same binary inside the test-binary mount.
+	remoteInstallTestBinaryEnv = "PEERS_E2E_SYSTEM_RELEASE_TEST_BIN"
 )
 
 // TestREQBrokerConfig042_RemoteInstallUser checks that a user install through the
@@ -290,9 +300,10 @@ type remoteInstallReleaseOptions struct {
 	omitInstallScript bool
 }
 
-// remoteInstallServe starts the fake release service on the host and returns its
-// kernel-assigned port, which the container reaches through the bridge gateway.
-func remoteInstallServe(t *testing.T, opts remoteInstallReleaseOptions) int {
+// remoteInstallStageRelease writes the fake release under the test-binary mount
+// at a directory named for this test, so parallel remote-install tests do not
+// overwrite each other, and returns the directory the release service reads.
+func remoteInstallStageRelease(t *testing.T, opts remoteInstallReleaseOptions) string {
 	t.Helper()
 
 	root := remoteInstallModuleRoot(t)
@@ -306,47 +317,147 @@ func remoteInstallServe(t *testing.T, opts remoteInstallReleaseOptions) int {
 		inPackageScript = nil
 	}
 
-	versions := append([]string{remoteInstallLatestVersion}, opts.extraVersions...)
-	var releases []*remoteInstallRelease
-	for _, version := range versions {
-		releases = append(releases, &remoteInstallRelease{
-			version: version,
-			tarball: remoteInstallTarGz(t, version,
-				remoteInstallBuildPeers(t, root, version),
-				inPackageScript, readme, license),
-		})
-	}
-
-	set := &remoteInstallReleaseSet{
-		newest:       remoteInstallLatestVersion,
-		remoteScript: remoteScript,
-		releases:     map[string]*remoteInstallRelease{},
-	}
-	for _, release := range releases {
-		set.releases[release.version] = release
+	dir := filepath.Join("release", remoteInstallSlug(t.Name()))
+	manifest := remoteInstallServeManifest{
+		Newest:       remoteInstallLatestVersion,
+		RemoteScript: "remote-install.sh",
 	}
 	if opts.badChecksum {
-		set.badChecksumVersion = remoteInstallLatestVersion
+		manifest.BadChecksumVersion = remoteInstallLatestVersion
 	}
-
-	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	syscontainer.StageArtifact(t, filepath.Join(dir, manifest.RemoteScript), remoteScript, 0o644)
+	for _, version := range append([]string{remoteInstallLatestVersion}, opts.extraVersions...) {
+		name := remoteInstallPackageName(version)
+		tarball := remoteInstallTarGz(t, version,
+			remoteInstallBuildPeers(t, root, version), inPackageScript, readme, license)
+		syscontainer.StageArtifact(t, filepath.Join(dir, name), tarball, 0o644)
+		manifest.Releases = append(manifest.Releases, remoteInstallServeRelease{Version: version, Tarball: name})
+	}
+	data, err := json.Marshal(manifest)
 	if err != nil {
-		t.Fatalf("starting the fake release service: %v", err)
+		t.Fatalf("encoding the fake release manifest: %v", err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	server := &http.Server{Handler: set}
-	t.Cleanup(func() { _ = server.Close() })
-	go func() { _ = server.Serve(listener) }()
-	t.Logf("fake release service listening on the host at port %d", port)
-	return port
+	syscontainer.StageArtifact(t, filepath.Join(dir, "manifest.json"), data, 0o644)
+	return syscontainer.ArtifactPath(dir)
 }
 
-// remoteInstallRunInContainer starts the fake release service on the host and
-// reruns the test in a systemd container with the port forwarded.
+// remoteInstallSlug turns a test name into a directory name.
+func remoteInstallSlug(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// remoteInstallTestBinaryPath is where this package's test binary is mounted in
+// the container; buildTestBinary names it after the package directory.
+func remoteInstallTestBinaryPath(t *testing.T) string {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("reading the package directory: %v", err)
+	}
+	return syscontainer.ArtifactPath(filepath.Base(cwd) + ".test")
+}
+
+// remoteInstallServeManifest is what the host stages for the release service:
+// the version the latest redirect picks, the remote script's file name, an
+// optional version whose checksum is wrong, and each release archive.
+type remoteInstallServeManifest struct {
+	Newest             string                      `json:"newest"`
+	RemoteScript       string                      `json:"remoteScript"`
+	BadChecksumVersion string                      `json:"badChecksumVersion,omitempty"`
+	Releases           []remoteInstallServeRelease `json:"releases"`
+}
+
+type remoteInstallServeRelease struct {
+	Version string `json:"version"`
+	Tarball string `json:"tarball"`
+}
+
+// remoteInstallReleaseRole makes the test binary serve the staged fake release
+// instead of running tests. The release service of compose/system/compose.yaml
+// sets PEERS_E2E_ROLE to this value.
+const remoteInstallReleaseRole = "remote-install-release"
+
+// runRemoteInstallReleaseRole serves the staged fake release until the
+// container stops. With no staged release it returns at once, so the release
+// service is harmless to every other system test.
+func runRemoteInstallReleaseRole() int {
+	dir := os.Getenv(remoteInstallServeDirEnv)
+	if dir == "" {
+		return 0
+	}
+	set, err := remoteInstallLoadReleaseSet(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "remote-install release service: %v\n", err)
+		return 1
+	}
+	server := &http.Server{Addr: ":" + remoteInstallReleasePort, Handler: set}
+	fmt.Fprintf(os.Stderr, "remote-install release service listening on %s\n", server.Addr)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(os.Stderr, "remote-install release service: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// remoteInstallLoadReleaseSet reads the manifest and archives the host staged.
+func remoteInstallLoadReleaseSet(dir string) (*remoteInstallReleaseSet, error) {
+	read := func(name string) ([]byte, error) {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, fmt.Errorf("reading the staged release file %s: %w", name, err)
+		}
+		return data, nil
+	}
+	manifestData, err := read("manifest.json")
+	if err != nil {
+		return nil, err
+	}
+	var manifest remoteInstallServeManifest
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		return nil, fmt.Errorf("parsing the fake release manifest: %w", err)
+	}
+	remoteScript, err := read(manifest.RemoteScript)
+	if err != nil {
+		return nil, err
+	}
+	set := &remoteInstallReleaseSet{
+		newest:             manifest.Newest,
+		remoteScript:       remoteScript,
+		releases:           map[string]*remoteInstallRelease{},
+		badChecksumVersion: manifest.BadChecksumVersion,
+	}
+	for _, release := range manifest.Releases {
+		tarball, err := read(release.Tarball)
+		if err != nil {
+			return nil, err
+		}
+		set.releases[release.Version] = &remoteInstallRelease{version: release.Version, tarball: tarball}
+	}
+	return set, nil
+}
+
+// remoteInstallRunInContainer stages the fake release and reruns the test in a
+// systemd container whose project also starts the release service. The wait
+// entries make Run poll the service from inside the container before the inner
+// test starts and attach its logs if it never answers.
 func remoteInstallRunInContainer(t *testing.T, opts remoteInstallReleaseOptions) {
 	t.Helper()
-	port := remoteInstallServe(t, opts)
-	syscontainer.Run(t, syscontainer.Systemd, remoteInstallReleasePortEnv+"="+strconv.Itoa(port))
+	dir := remoteInstallStageRelease(t, opts)
+	syscontainer.Run(t, syscontainer.Systemd,
+		remoteInstallServeDirEnv+"="+dir,
+		remoteInstallTestBinaryEnv+"="+remoteInstallTestBinaryPath(t),
+		syscontainer.WaitTCPEnv+"="+remoteInstallReleaseService+":"+remoteInstallReleasePort,
+		syscontainer.WaitLogsEnv+"="+remoteInstallReleaseService,
+	)
 }
 
 type remoteInstallRelease struct {
@@ -546,55 +657,10 @@ func remoteInstallTarGz(t *testing.T, version string, binary, installScript, rea
 	return buf.Bytes()
 }
 
-// remoteInstallPort reads the kernel-assigned port the host forwards through
-// remoteInstallReleasePortEnv.
-func remoteInstallPort(t *testing.T) int {
-	t.Helper()
-	raw := os.Getenv(remoteInstallReleasePortEnv)
-	if raw == "" {
-		t.Fatalf("%s is empty; the host must forward the fake release service's port", remoteInstallReleasePortEnv)
-	}
-	port, err := strconv.Atoi(raw)
-	if err != nil {
-		t.Fatalf("%s=%q is not a port: %v", remoteInstallReleasePortEnv, raw, err)
-	}
-	if port < 1 || port > 65535 {
-		t.Fatalf("%s=%q is outside the port range 1-65535", remoteInstallReleasePortEnv, raw)
-	}
-	return port
-}
-
+// remoteInstallBaseURL is the release service's address on the system network.
 func remoteInstallBaseURL(t *testing.T) string {
 	t.Helper()
-	return fmt.Sprintf("http://%s:%d%s", remoteInstallGateway(t), remoteInstallPort(t), remoteInstallReleasePath)
-}
-
-// remoteInstallGateway is the first address of the subnet Run allocated; when that
-// subnet is absent, the prefix on eth0 gives the same subnet.
-func remoteInstallGateway(t *testing.T) string {
-	t.Helper()
-	if subnet := os.Getenv("PEERS_E2E_SYSTEM_SUBNET"); subnet != "" {
-		if prefix, err := netip.ParsePrefix(subnet); err == nil {
-			return prefix.Masked().Addr().Next().String()
-		}
-	}
-	res := runWithEnv(t, "root", nil, "ip", "-4", "-o", "addr", "show", "dev", "eth0")
-	if res.ExitCode != 0 {
-		t.Fatalf("ip -4 -o addr show dev eth0: exit %d\n%s", res.ExitCode, strings.TrimSpace(res.Stderr))
-	}
-	fields := strings.Fields(res.Stdout)
-	for i, field := range fields {
-		if field != "inet" || i+1 >= len(fields) {
-			continue
-		}
-		prefix, err := netip.ParsePrefix(fields[i+1])
-		if err != nil {
-			continue
-		}
-		return prefix.Masked().Addr().Next().String()
-	}
-	t.Fatalf("no IPv4 address on eth0:\n%s", res.Stdout)
-	return ""
+	return fmt.Sprintf("http://%s:%s%s", remoteInstallReleaseService, remoteInstallReleasePort, remoteInstallReleasePath)
 }
 
 func remoteInstallHome(t *testing.T) string {
