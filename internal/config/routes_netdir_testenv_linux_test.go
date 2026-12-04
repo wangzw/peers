@@ -3,7 +3,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -230,13 +229,12 @@ func TestNetDirOverrideErrors(t *testing.T) {
 	t.Run("if_inet6 read error", func(t *testing.T) {
 		dir := base(t)
 		writeNetDirFile(t, dir, "ipv6_route", netDirIPv6RouteDefault("eth0", 0))
-		baseRead := func(name string) ([]byte, error) {
-			if name == "/proc/net/if_inet6" {
-				return nil, errors.New("permission denied")
-			}
-			return nil, os.ErrNotExist
+		// A directory in place of the override file exists but cannot be read;
+		// the error must come from the override, not from the base reader.
+		if err := os.Mkdir(filepath.Join(dir, "if_inet6"), 0o755); err != nil {
+			t.Fatalf("replace if_inet6 with a directory: %v", err)
 		}
-		installNetDirForTest(t, dir, baseRead, nil)
+		installNetDirForTest(t, dir, nil, nil)
 		if _, err := defaultRouteAddresses(); err == nil {
 			t.Fatal("an unreadable if_inet6 was accepted")
 		}
