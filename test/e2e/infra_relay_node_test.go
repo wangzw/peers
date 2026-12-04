@@ -31,8 +31,8 @@ func TestInfraRelayNodeStarted(t *testing.T) {
 	if !ok {
 		t.Fatalf("relay1 has no status record after StartRelayNode returned")
 	}
-	if _, err := c.RootOK(t, "relay1", "test", "-d", "/proc/"+fmt.Sprint(status.PID)); err != nil {
-		t.Fatalf("the status record names pid %d, which is not a live process: %v", status.PID, err)
+	if res := c.Node("relay1").Exec(t, []string{"test", "-d", "/proc/" + fmt.Sprint(status.PID)}, nil); res.ExitCode != 0 {
+		t.Fatalf("the status record names pid %d, which is not a live process: exit code %d: %s", status.PID, res.ExitCode, res.Stderr)
 	}
 	if want := relayNodeVersion(t, c, "relay1"); status.Version != want {
 		t.Errorf("status record version = %q, want the version peers --version prints, %q", status.Version, want)

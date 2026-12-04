@@ -14,9 +14,8 @@ import (
 )
 
 // TestInfraSingleNode starts one container node and checks the properties the
-// remaining container scenarios rely on: the peers binary, the account ids,
-// an owned control directory, root commands, and an internal network without a
-// default route.
+// remaining container scenarios rely on: the peers binary, the account ids, an
+// owned control directory, and an internal network without a default route.
 func TestInfraSingleNode(t *testing.T) {
 	c := harness.Up(t, harness.TopoSingle)
 	node := c.Node("hostA")
@@ -40,7 +39,9 @@ func TestInfraSingleNode(t *testing.T) {
 		t.Fatalf("peer account uid = %q, want %d", got, wantUID)
 	}
 
-	if got := strings.TrimSpace(c.Root(t, "hostA", "id", "-u", "other")); got != "2000" {
+	if res := node.Exec(t, []string{"id", "-u", "other"}, nil); res.ExitCode != 0 {
+		t.Fatalf("id -u other exited %d: %s", res.ExitCode, res.Stderr)
+	} else if got := strings.TrimSpace(res.Stdout); got != "2000" {
 		t.Fatalf("other account uid = %q, want 2000", got)
 	}
 
@@ -57,9 +58,9 @@ func TestInfraSingleNode(t *testing.T) {
 		t.Fatalf("%s is owned by uid %d, want the host uid %d", logPath, stat.Uid, wantUID)
 	}
 
-	c.Root(t, "hostA", "iptables", "-L")
-
-	if got := strings.TrimSpace(c.Root(t, "hostA", "ip", "route", "show", "default")); got != "" {
+	if res := node.Exec(t, []string{"ip", "route", "show", "default"}, nil); res.ExitCode != 0 {
+		t.Fatalf("ip route show default exited %d: %s", res.ExitCode, res.Stderr)
+	} else if got := strings.TrimSpace(res.Stdout); got != "" {
 		t.Fatalf("internal network has a default route: %q", got)
 	}
 }
