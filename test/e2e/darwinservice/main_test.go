@@ -1,39 +1,26 @@
 //go:build e2e_darwin
 
-// Package darwinservice exercises the launchd installation on macOS: the
-// install step starts the Broker, launchd restarts it after a crash, and
-// uninstall stops it and removes the plist.
+// Package darwinservice exercises the user-level launchd installation on macOS:
+// the install step starts the account's Broker, launchd restarts it after a
+// crash, and uninstall stops it and removes the plist. The system-level
+// installation is exercised by the system package.
 package darwinservice
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
-	"github.com/wangzw/peers/test/e2e/node"
 )
 
 const (
-	// installedBinary is the root-owned copy of the product the tests run.
-	installedBinary  = "/usr/local/libexec/peers-test"
-	e2eBinary        = "/usr/local/libexec/peers-e2e"
-	serviceLabel     = "io.github.wangzw.peers"
-	daemonPlist      = "/Library/LaunchDaemons/" + serviceLabel + ".plist"
-	systemSocketPath = "/var/run/peers/broker.sock"
-
-	// roleEnv selects a helper role of the test binary; TestMain dispatches it
-	// before the build so a sudo re-execution does not build again.
-	roleEnv                = "PEERS_DARWIN_E2E_ROLE"
-	systemPairKeyRole      = "system-pair-key"
-	systemUpdateStatusRole = "system-update-status"
+	serviceLabel = "io.github.wangzw.peers"
 
 	// serviceStartBound covers launchd's RunAtLoad start after install, with
 	// room for a loaded runner.
@@ -47,118 +34,60 @@ const (
 	eventTimeout     = 30 * time.Second
 )
 
-// TestMain dispatches the helper roles, refuses service resets outside CI,
-// installs the test binaries and runs the tests.
+// installedBinary is the user-owned copy of the product the tests run. TestMain
+// sets it before any test runs.
+var installedBinary string
+
+// TestMain refuses service resets outside CI, builds the product into a
+// user-owned directory outside the temporary directory, and removes it after
+// the run.
 func TestMain(m *testing.M) {
 	if runtime.GOOS != "darwin" {
 		fmt.Fprintln(os.Stderr, "darwinservice: these tests run on macOS only")
 		os.Exit(1)
 	}
-	if os.Getenv(roleEnv) == systemPairKeyRole {
-		os.Exit(runSystemPairKeyRole())
-	}
-	switch os.Getenv(roleEnv) {
-	case accessCheckRole:
-		os.Exit(runAccessCheckRole())
-	case getConfigRole:
-		os.Exit(runGetConfigRole())
-	case systemUpdateStatusRole:
-		os.Exit(runSystemUpdateStatusRole())
-	}
 	if os.Getenv("CI") == "" && os.Getenv("PEERS_E2E_ALLOW_SERVICE_RESET") != "1" {
 		fmt.Fprintln(os.Stderr, "darwinservice: refusing to uninstall a possibly real service outside CI; set PEERS_E2E_ALLOW_SERVICE_RESET=1 to allow it")
 		os.Exit(1)
 	}
-	if err := buildAndInstallBinary(); err != nil {
-		fmt.Fprintf(os.Stderr, "darwinservice: install the test binary: %v\n", err)
+	dir, err := buildBinary()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "darwinservice: build the test binary: %v\n", err)
 		os.Exit(1)
 	}
-	if err := installE2EBinary(); err != nil {
-		fmt.Fprintf(os.Stderr, "darwinservice: install the e2e binary: %v\n", err)
-		os.Exit(1)
-	}
+	installedBinary = filepath.Join(dir, "peers-test")
 	code := m.Run()
-	removeInstalledBinary()
+	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
 
-func runSystemPairKeyRole() int {
-	oracle, err := node.DialOracle(systemSocketPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "system-pair-key: %v\n", err)
-		return 1
-	}
-	defer func() { _ = oracle.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-	resp, err := oracle.CreatePairingKey(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "system-pair-key: %v\n", err)
-		return 1
-	}
-	fmt.Println(resp.GetKey())
-	return 0
-}
-
-func runSystemUpdateStatusRole() int {
-	oracle, err := node.DialOracle(systemSocketPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "system-update-status: %v\n", err)
-		return 1
-	}
-	defer func() { _ = oracle.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-	resp, err := oracle.UpdateStatus(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "system-update-status: %v\n", err)
-		return 1
-	}
-	fmt.Println(resp.GetCurrentVersion())
-	return 0
-}
-
-func buildAndInstallBinary() error {
+// buildBinary builds the product into a fresh directory under the account's
+// home, which keeps the executable out of os.TempDir(), and returns the
+// directory. The binary is named peers-test, not peers, because uninstall
+// removes only a binary named peers.
+func buildBinary() (string, error) {
 	root, err := repoRoot()
 	if err != nil {
-		return err
+		return "", err
 	}
-	tmp, err := os.MkdirTemp("", "peers-darwin-")
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-
-	built := filepath.Join(tmp, "peers")
+	dir, err := os.MkdirTemp(home, "peers-darwin-e2e-")
+	if err != nil {
+		return "", err
+	}
+	built := filepath.Join(dir, "peers-test")
 	build := exec.Command("go", "build", "-o", built, "./cmd/peers")
 	build.Dir = root
 	build.Stdout = os.Stdout
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
-		return fmt.Errorf("go build ./cmd/peers: %w", err)
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("go build ./cmd/peers: %w", err)
 	}
-	if err := sudo("mkdir", "-p", filepath.Dir(installedBinary)); err != nil {
-		return err
-	}
-	return sudo("install", "-o", "root", "-g", "wheel", "-m", "0755", built, installedBinary)
-}
-
-func installE2EBinary() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if err := sudo("mkdir", "-p", filepath.Dir(e2eBinary)); err != nil {
-		return err
-	}
-	return sudo("install", "-o", "root", "-g", "wheel", "-m", "0755", exe, e2eBinary)
-}
-
-func removeInstalledBinary() {
-	_ = sudo("rm", "-f", installedBinary)
-	_ = sudo("rm", "-f", e2eBinary)
+	return dir, nil
 }
 
 func repoRoot() (string, error) {
@@ -169,67 +98,30 @@ func repoRoot() (string, error) {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..")), nil
 }
 
-func sudo(args ...string) error {
-	cmd := exec.Command("sudo", append([]string{"-n"}, args...)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("sudo %v: %w: %s", args, err, string(out))
-	}
-	return nil
-}
-
-// launchdQuery answers launchctl print for a domain and label; the system
-// domain is queried with privileges.
-func launchdQuery(domain, label string) (string, bool) {
-	if domain == "system" {
-		out, err := exec.Command("sudo", "-n", "launchctl", "print", domain+"/"+label).CombinedOutput()
-		return string(out), err == nil
-	}
-	return dsutil.LaunchctlPrint(domain, label)
-}
-
+// launchctlPrint queries the account's launchd domain for the Broker service.
 func launchctlPrint(domain string) (string, bool) {
-	return launchdQuery(domain, serviceLabel)
+	return dsutil.LaunchctlPrint(domain, serviceLabel)
 }
 
 func launchdPID(domain string) int {
-	return dsutil.PID(launchdQuery, domain, serviceLabel)
+	return dsutil.PID(dsutil.LaunchctlPrint, domain, serviceLabel)
 }
 
 func waitForPID(t *testing.T, domain string, bound time.Duration) int {
 	t.Helper()
-	return dsutil.WaitForPID(t, launchdQuery, domain, serviceLabel, bound)
+	return dsutil.WaitForPID(t, dsutil.LaunchctlPrint, domain, serviceLabel, bound)
 }
 
 func waitForNewPID(t *testing.T, domain string, old int, bound time.Duration) int {
 	t.Helper()
-	return dsutil.WaitForNewPID(t, launchdQuery, domain, serviceLabel, old, bound)
+	return dsutil.WaitForNewPID(t, dsutil.LaunchctlPrint, domain, serviceLabel, old, bound)
 }
 
 func waitForGone(t *testing.T, domain string, bound time.Duration) {
 	t.Helper()
-	dsutil.WaitForGone(t, launchdQuery, domain, serviceLabel, bound)
-}
-
-func killPID(t *testing.T, pid int, root bool) {
-	t.Helper()
-	var err error
-	if root {
-		err = sudo("kill", "-9", strconv.Itoa(pid))
-	} else {
-		err = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
-	}
-	// The process may have exited between sampling the pid and killing it.
-	if err != nil && dsutil.ProcessAlive(pid) {
-		t.Fatalf("killing pid %d: %v", pid, err)
-	}
+	dsutil.WaitForGone(t, dsutil.LaunchctlPrint, domain, serviceLabel, bound)
 }
 
 func bootout(domain string) {
-	target := domain + "/" + serviceLabel
-	if domain == "system" {
-		_ = sudo("launchctl", "bootout", target)
-		return
-	}
-	_ = exec.Command("launchctl", "bootout", target).Run()
+	_ = exec.Command("launchctl", "bootout", domain+"/"+serviceLabel).Run()
 }
