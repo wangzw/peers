@@ -832,7 +832,12 @@ func TestAgentAddresses(t *testing.T) {
 			c := harness.Up(t, harness.TopoFlat(2).WithHostImage("hostB", harness.ReleaseImage(t, "v0.6.3")))
 			aNode, bNode := c.Node("hostA"), c.Node("hostB")
 			vrStartBroker(t, aNode, vrConfig())
-			start := bNode.StartBroker(t, harness.BrokerSpec{Args: []string{"--user"}, ConfigYAML: vrConfig()})
+			// The v0.6.3 Broker has no injection point and the internal network
+			// has no default route, so it is told what to advertise.
+			start := bNode.StartBroker(t, harness.BrokerSpec{
+				Args:       []string{"--user"},
+				ConfigYAML: harness.ConfigYAML(vrConfig(), c.SelfAdvertise("hostB", "net")),
+			})
 			if !start.Running {
 				t.Fatalf("the v0.6.3 Broker did not start: exit %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 			}
