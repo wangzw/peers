@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,10 +17,12 @@ import (
 // on one host exchanges messages with an agent on a host paired through a
 // relay, and the client process itself opens no connection to the relay.
 //
-// The check reads the client's own sockets rather than the host's, because the
-// host's Broker does connect to the relay for the relayed link. To show the
-// check discriminates, the same sampling runs against the Broker process, which
-// holds the relayed connection, and must find it.
+// The check reads the dial proxy's record rather than the host's sockets. Only
+// a dial that goes through internal/netdial crosses the proxy, and the
+// checkdials lint (make lint) requires product code to dial TCP only through
+// netdial, so the client's pid must not appear against the relay's address. The
+// host's Broker does connect to the relay for the relayed link, so to show the
+// check discriminates, the same lookup against the Broker's pid must find it.
 func TestRelayChatClientStaysLocal(t *testing.T) {
 	t.Parallel()
 
@@ -75,66 +76,54 @@ func TestRelayChatClientStaysLocal(t *testing.T) {
 	chatWaitVisible(t, worker, "alice")
 
 	relayAddr := relay.Address()
-	// The Broker on B holds the relayed connection; the sampling must find it.
-	brokerConns := rcjConnsToRelay(t, hostB, brokerB.PID, relayAddr)
+	proxy := c.DialProxy(t, "hostB")
+	// The Broker on B dials the relay for the relayed link; the lookup must find
+	// it.
+	brokerConns := rcjProxyConnsToRelay(t, proxy, brokerB.PID, relayAddr)
 	if len(brokerConns) == 0 {
-		t.Fatalf("the Broker process %d holds no connection to %s; the socket check would not discriminate", brokerB.PID, relayAddr)
+		t.Fatalf("the Broker process %d has no dial proxy attempt to %s; the record would not discriminate", brokerB.PID, relayAddr)
 	}
 
 	sent := "relay-chat-outgoing"
 	reply := "relay-chat-reply"
 
-	// Send from the client and let the reply arrive while sampling the client's
-	// sockets on every step.
+	// Send from the client and let the reply arrive while sampling the proxy's
+	// record on every step.
 	send := chatOp(t, chat, map[string]any{"op": "send", "to": workerOut.Self, "text": sent})
 	chatMustOK(t, send)
-	rcjSampleFor(t, hostB, chat.PID(), relayAddr, time.Second)
+	rcjSampleProxyFor(t, proxy, chat.PID(), relayAddr, time.Second)
 	chatExpectFrame(t, worker, self, sent)
 
 	chatSendFromWorker(t, worker, self, reply)
-	rcjSampleUntilLine(t, hostB, chat.PID(), relayAddr, chat, func(ev chatEvent) bool {
+	rcjSampleProxyUntilLine(t, proxy, chat.PID(), relayAddr, chat, func(ev chatEvent) bool {
 		return ev.Type == "message" && strings.Contains(ev.Text, reply)
 	})
 	message := chatExpectMessage(t, chat, reply)
 	if !senderFieldHas(t, message.From, workerOut.Self) {
 		t.Fatalf("the reply is from %q, want %q and a fingerprint", message.From, workerOut.Self)
 	}
+	rcjAssertNoProxyConns(t, proxy, chat.PID(), relayAddr)
 }
 
-// rcjConnsToRelay returns the established sockets of pid whose peer is
-// relayAddr, as ss prints them.
-func rcjConnsToRelay(t *testing.T, host *harness.Node, pid int, relayAddr string) []string {
+// rcjProxyConnsToRelay returns the dial proxy attempts pid made to relayAddr.
+func rcjProxyConnsToRelay(t *testing.T, proxy *harness.DialProxy, pid int, relayAddr string) []harness.DialConn {
 	t.Helper()
-	res := host.Exec(t, []string{"ss", "-Htnp"}, nil)
-	if res.ExitCode != 0 {
-		t.Fatalf("ss -Htnp exited %d: %s", res.ExitCode, res.Stderr)
-	}
-	pidField := "pid=" + strconv.Itoa(pid)
-	var conns []string
-	for _, line := range strings.Split(res.Stdout, "\n") {
-		if !strings.Contains(line, pidField) {
-			continue
-		}
-		fields := strings.Fields(line)
-		// The local and peer addresses are the fourth and fifth fields of an
-		// `ss -Htnp` line.
-		if len(fields) < 5 {
-			continue
-		}
-		if fields[4] == relayAddr {
-			conns = append(conns, line)
+	var conns []harness.DialConn
+	for _, conn := range proxy.Conns(relayAddr, true) {
+		if conn.PID == pid {
+			conns = append(conns, conn)
 		}
 	}
 	return conns
 }
 
-// rcjSampleUntilLine samples the client's sockets until a line-mode record
-// matches, failing when any sample finds a connection to the relay.
-func rcjSampleUntilLine(t *testing.T, host *harness.Node, pid int, relayAddr string, chat *harness.Chat, match func(chatEvent) bool) {
+// rcjSampleProxyUntilLine samples the dial proxy until a line-mode record
+// matches, failing when any sample finds an attempt from pid to relayAddr.
+func rcjSampleProxyUntilLine(t *testing.T, proxy *harness.DialProxy, pid int, relayAddr string, chat *harness.Chat, match func(chatEvent) bool) {
 	t.Helper()
 	deadline := time.Now().Add(harness.EventTimeout)
 	for {
-		rcjAssertNoConns(t, host, pid, relayAddr)
+		rcjAssertNoProxyConns(t, proxy, pid, relayAddr)
 		if rcjHasLine(chat, match) {
 			return
 		}
@@ -145,12 +134,12 @@ func rcjSampleUntilLine(t *testing.T, host *harness.Node, pid int, relayAddr str
 	}
 }
 
-// rcjSampleFor samples the client's sockets for one window.
-func rcjSampleFor(t *testing.T, host *harness.Node, pid int, relayAddr string, window time.Duration) {
+// rcjSampleProxyFor samples the dial proxy for one window.
+func rcjSampleProxyFor(t *testing.T, proxy *harness.DialProxy, pid int, relayAddr string, window time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(window)
 	for {
-		rcjAssertNoConns(t, host, pid, relayAddr)
+		rcjAssertNoProxyConns(t, proxy, pid, relayAddr)
 		if !time.Now().Before(deadline) {
 			return
 		}
@@ -158,10 +147,10 @@ func rcjSampleFor(t *testing.T, host *harness.Node, pid int, relayAddr string, w
 	}
 }
 
-func rcjAssertNoConns(t *testing.T, host *harness.Node, pid int, relayAddr string) {
+func rcjAssertNoProxyConns(t *testing.T, proxy *harness.DialProxy, pid int, relayAddr string) {
 	t.Helper()
-	if conns := rcjConnsToRelay(t, host, pid, relayAddr); len(conns) > 0 {
-		t.Fatalf("the chat client %d holds a connection to %s: %v", pid, relayAddr, conns)
+	if conns := rcjProxyConnsToRelay(t, proxy, pid, relayAddr); len(conns) > 0 {
+		t.Fatalf("the chat client %d dialed %s: %+v", pid, relayAddr, conns)
 	}
 }
 
