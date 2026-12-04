@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -140,7 +139,7 @@ const postUpdateNoStepInternalCmd = "\t\t&cobra.Command{\n" +
 func TestREQUpdate010_UpdateWithoutPostUpdateStep(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageOld(t)
-		next := postUpdateBuildOverlayVersion(t, postUpdateNoStepVersion, postUpdateSourceEdit{
+		next := postUpdateBuildEdits(t, postUpdateNoStepVersion, postUpdateSourceEdit{
 			path:        "cmd/peers/internal_cmd.go",
 			original:    postUpdateNoStepInternalCmd,
 			replacement: "",
@@ -269,52 +268,6 @@ type postUpdateSourceEdit struct {
 	path        string
 	original    string
 	replacement string
-}
-
-// postUpdateBuildOverlayVersion builds version with an overlay substituting
-// edited source copies; each edit must match exactly once so a tree change fails
-// instead of building an unmodified release. Edits naming the same file apply
-// in order to one copy, and each must still match exactly once.
-func postUpdateBuildOverlayVersion(t *testing.T, version string, edits ...postUpdateSourceEdit) string {
-	t.Helper()
-
-	root := harness.ModuleRoot(t)
-	dir := t.TempDir()
-	current := make(map[string][]byte, len(edits))
-	replace := make(map[string]string, len(edits))
-	for i, edit := range edits {
-		source := filepath.Join(root, edit.path)
-		data, ok := current[source]
-		if !ok {
-			var err error
-			data, err = os.ReadFile(source)
-			if err != nil {
-				t.Fatalf("reading %s: %v", source, err)
-			}
-		}
-		if got := strings.Count(string(data), edit.original); got != 1 {
-			t.Fatalf("%s has %d matches of the text the next-version build replaces, want exactly 1", source, got)
-		}
-		modified := []byte(strings.Replace(string(data), edit.original, edit.replacement, 1))
-		modifiedPath := filepath.Join(dir, fmt.Sprintf("%d-%s", i, filepath.Base(edit.path)))
-		if err := os.WriteFile(modifiedPath, modified, 0o644); err != nil {
-			t.Fatalf("writing the overlaid %s: %v", edit.path, err)
-		}
-		current[source] = modified
-		replace[source] = modifiedPath
-	}
-
-	overlayPath := filepath.Join(dir, "overlay.json")
-	overlay, err := json.Marshal(struct {
-		Replace map[string]string `json:"Replace"`
-	}{Replace: replace})
-	if err != nil {
-		t.Fatalf("encoding the build overlay: %v", err)
-	}
-	if err := os.WriteFile(overlayPath, overlay, 0o644); err != nil {
-		t.Fatalf("writing the build overlay: %v", err)
-	}
-	return harness.BuildBinaryVersionOverlay(t, version, "linux", runtime.GOARCH, overlayPath)
 }
 
 func postUpdateReadFile(t *testing.T, path string) string {

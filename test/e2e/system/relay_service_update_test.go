@@ -540,13 +540,13 @@ func relayUpdateCheckRewrites(t *testing.T, account, level string, brokerRunning
 		if after, _ := relayUpdateBrokerPID(t, account); after == beforeBroker {
 			t.Errorf("the Broker kept main process id %d, want it restarted", beforeBroker)
 		}
-		relayUpdateAssertUnitSetting(t, account, "Broker", relayUpdateBrokerEnv, relayUpdateKeptEnv)
+		relayUpdateAssertProcessEnvironment(t, account, "Broker", relayUpdateBrokerEnv, relayUpdateKeptEnv)
 	} else {
 		relayUpdateAssertStopped(t, account, "Broker")
 		relayUpdateAssertUnitMarker(t, account, "Broker", relayUpdateBrokerEnv)
 		relayUpdateStartService(t, account, "Broker")
 		relayUpdateWaitBroker(t, account, relayUpdateNewVersion)
-		relayUpdateAssertUnitSetting(t, account, "Broker", relayUpdateBrokerEnv)
+		relayUpdateAssertProcessEnvironment(t, account, "Broker", relayUpdateBrokerEnv)
 	}
 
 	if relayRunning {
@@ -554,13 +554,13 @@ func relayUpdateCheckRewrites(t *testing.T, account, level string, brokerRunning
 		if after, _ := relayMainPID(t, account); after == beforeRelay {
 			t.Errorf("the relay kept main process id %d, want it restarted", beforeRelay)
 		}
-		relayUpdateAssertUnitSetting(t, account, "relay", relayNextUnitEnv, relayUpdateKeptEnv)
+		relayUpdateAssertProcessEnvironment(t, account, "relay", relayNextUnitEnv, relayUpdateKeptEnv)
 	} else {
 		relayUpdateAssertStopped(t, account, "relay")
 		relayUpdateAssertUnitMarker(t, account, "relay", relayNextUnitEnv)
 		relayUpdateStartService(t, account, "relay")
 		waitRelayRunning(t, account, relayUpdateNewVersion)
-		relayUpdateAssertUnitSetting(t, account, "relay", relayNextUnitEnv)
+		relayUpdateAssertProcessEnvironment(t, account, "relay", relayNextUnitEnv)
 	}
 }
 
@@ -572,7 +572,7 @@ func relayUpdateStageNextRelease(t *testing.T, artifact, checksums string, edits
 	all := make([]postUpdateSourceEdit, 0, len(edits)+1)
 	all = append(all, relayDefinitionMarkerEdit())
 	all = append(all, edits...)
-	next := postUpdateBuildOverlayVersion(t, relayUpdateNewVersion, all...)
+	next := postUpdateBuildEdits(t, relayUpdateNewVersion, all...)
 	postUpdateStageNext(t, relayUpdateNewVersion, artifact, checksums, next)
 }
 
@@ -757,22 +757,6 @@ func relayUpdateAllowSudo(t *testing.T, account string) {
 	}
 }
 
-// relayUpdateUnitEnvironment is the Environment systemd loaded for unit.
-func relayUpdateUnitEnvironment(t *testing.T, account, unit string) string {
-	t.Helper()
-
-	args := []string{"show", "--property", "Environment", "--value", unit}
-	env := relayUserEnv(t, account)
-	if account != "root" {
-		args = append([]string{"--user"}, args...)
-	}
-	res := runWithEnv(t, account, env, "systemctl", args...)
-	if res.ExitCode != 0 {
-		t.Fatalf("systemctl show %s: exit %d\nstderr: %s", unit, res.ExitCode, strings.TrimSpace(res.Stderr))
-	}
-	return res.Stdout
-}
-
 // relayUpdateWriteDropIn writes a drop-in with the environment entries and
 // reloads the level's service manager.
 func relayUpdateWriteDropIn(t *testing.T, account, unit, name string, env ...string) {
@@ -868,14 +852,37 @@ func relayUpdateAssertUnitMarker(t *testing.T, account, kind, marker string) {
 	}
 }
 
-// relayUpdateAssertUnitSetting checks the Environment systemd loaded for kind.
-func relayUpdateAssertUnitSetting(t *testing.T, account, kind string, want ...string) {
+// relayUpdateAssertProcessEnvironment checks that the running kind service's
+// process environment carries each entry, read from /proc/<pid>/environ. The
+// next version's marker is in the rewritten definition and the kept entry is in
+// the user's drop-in, so both prove the setting took effect on the new process.
+func relayUpdateAssertProcessEnvironment(t *testing.T, account, kind string, want ...string) {
 	t.Helper()
 
-	text := relayUpdateUnitEnvironment(t, account, filepath.Base(relayUpdateUnitPath(t, account, kind)))
+	var pid int
+	if kind == "relay" {
+		pid, _ = relayMainPID(t, account)
+	} else {
+		pid, _ = relayUpdateBrokerPID(t, account)
+	}
+	if pid <= 0 {
+		t.Fatalf("the %s service at the %s level reports no main process", kind, account)
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		t.Fatalf("reading the environment of pid %d: %v", pid, err)
+	}
+	entries := strings.Split(string(data), "\x00")
 	for _, entry := range want {
-		if !strings.Contains(text, entry) {
-			t.Errorf("the %s service environment does not contain %q:\n%s", kind, entry, text)
+		found := false
+		for _, got := range entries {
+			if got == entry {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("the %s service environment (pid %d) does not contain %q:\n%q", kind, pid, entry, entries)
 		}
 	}
 }
