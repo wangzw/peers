@@ -495,16 +495,8 @@ func levelTestPlantUserInstallation(t *testing.T) {
 		t.Fatalf("copying the binary for %s: %v\n%s", levelTestUserAccount, err, strings.TrimSpace(string(out)))
 	}
 
-	const claude = `#!/bin/sh
-if [ "$1" = "mcp" ] && [ "$2" = "get" ] && [ "$3" = "peer" ]; then
-  printf 'Command: /home/peer/.local/bin/peers\n'
-fi
-exit 0
-`
-	if err := os.WriteFile("/usr/bin/claude", []byte(claude), 0o755); err != nil {
-		t.Fatalf("writing the fake claude: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Remove("/usr/bin/claude") })
+	resetImageClaudeState(t)
+	writeImageClaudeRegistration(t, "/home/peer/.local/bin/peers")
 }
 
 func levelTestStartUserManager(t *testing.T) {

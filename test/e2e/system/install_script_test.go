@@ -37,12 +37,6 @@ const (
 
 	installArchiveDir = "/var/lib/peers-install-archive"
 
-	installClaudePath = "/usr/local/bin/claude"
-
-	// installStateDir is world-writable because the script runs claude as the
-	// ordinary account in both scenarios.
-	installStateDir = "/var/lib/peers-install-state"
-
 	// installSudoersPath has no dot, which sudo requires of a file in
 	// /etc/sudoers.d.
 	installSudoersPath = "/etc/sudoers.d/peers-install-script"
@@ -86,59 +80,6 @@ const (
 )
 
 const installArchiveReadme = "peers release archive for the install-script end-to-end test.\n"
-
-// installFakeClaudeScript records each call and answers claude mcp get peer
-// from the marker an earlier mcp add wrote.
-const installFakeClaudeScript = `#!/bin/sh
-state=/var/lib/peers-install-state
-log="$state/invocations"
-registered="$state/registered-peer"
-registered_args="$state/registered-peer-args"
-mkdir -p "$state" 2>/dev/null || true
-printf '%s\t%s\t%s\t%s\t%s\n' "$(id -u)" "${USER:-}" "${HOME:-}" "${SUDO_USER:-}" "$*" >> "$log" 2>/dev/null || true
-
-if [ "$1" = "mcp" ] && [ "$2" = "get" ] && [ "$3" = "peer" ]; then
-	if [ -f "$registered" ]; then
-		printf 'peer:\n  Scope: User\n  Command: %s\n  Args: %s\n' "$(cat "$registered")" "$(cat "$registered_args" 2>/dev/null)"
-		exit 0
-	fi
-	printf 'No MCP server found with name: peer\n' >&2
-	exit 1
-fi
-
-if [ "$1" = "mcp" ] && [ "$2" = "add" ]; then
-	shift 2
-	path=
-	args=
-	after_separator=0
-	for argument in "$@"; do
-		if [ "$after_separator" -eq 1 ]; then
-			if [ -z "$path" ]; then
-				path=$argument
-			else
-				args="$args $argument"
-			fi
-			continue
-		fi
-		if [ "$argument" = "--" ]; then
-			after_separator=1
-		fi
-	done
-	args=${args# }
-	if [ -n "$path" ]; then
-		printf '%s\n' "$path" > "$registered"
-		printf '%s\n' "$args" > "$registered_args"
-	fi
-	exit 0
-fi
-
-if [ "$1" = "mcp" ] && [ "$2" = "remove" ]; then
-	rm -f "$registered" "$registered_args"
-	exit 0
-fi
-
-exit 0
-`
 
 // TestREQBrokerConfig041_UserInstallScript checks that a user install places the
 // binary at the user default path, starts the user service, registers the MCP
@@ -237,7 +178,7 @@ func TestREQBrokerConfig083_UserInstallRegistersAgentType(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-083 a removed registration is written again", func(t *testing.T) {
-		res := runWithEnv(t, installAccount, installUserEnv(), installClaudePath, "mcp", "remove", "-s", "user", "peer")
+		res := runWithEnv(t, installAccount, installUserEnv(), imageClaudeBinary, "mcp", "remove", "-s", "user", "peer")
 		if res.ExitCode != 0 {
 			t.Fatalf("claude mcp remove as %s: exit %d\nstdout: %s\nstderr: %s",
 				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -281,7 +222,7 @@ func TestREQBrokerConfig083_SystemInstallRegistersAgentType(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-083 a removed registration is written again", func(t *testing.T) {
-		res := runWithEnv(t, installAccount, installUserEnv(), installClaudePath, "mcp", "remove", "-s", "user", "peer")
+		res := runWithEnv(t, installAccount, installUserEnv(), imageClaudeBinary, "mcp", "remove", "-s", "user", "peer")
 		if res.ExitCode != 0 {
 			t.Fatalf("claude mcp remove as %s: exit %d\nstdout: %s\nstderr: %s",
 				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -595,7 +536,7 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 			t.Fatalf("no system Broker process is running")
 		}
 
-		registration, err := os.ReadFile(filepath.Join(installStateDir, "registered-peer"))
+		registration, err := os.ReadFile(filepath.Join(imageClaudeState, "registered-peer"))
 		if err != nil {
 			t.Fatalf("reading the fake claude's registration: %v", err)
 		}
@@ -1123,27 +1064,7 @@ func copyInstallFile(src, dst string, mode os.FileMode) error {
 func installFakeClaude(t *testing.T) {
 	t.Helper()
 
-	writeInstallFakeClaude(t, installFakeClaudeScript)
-}
-
-func writeInstallFakeClaude(t *testing.T, script string) {
-	t.Helper()
-
-	if err := os.RemoveAll(installStateDir); err != nil {
-		t.Fatalf("clearing the fake claude's state directory %s: %v", installStateDir, err)
-	}
-	if err := os.MkdirAll(installStateDir, 0o777); err != nil {
-		t.Fatalf("creating the fake claude's state directory %s: %v", installStateDir, err)
-	}
-	if err := os.Chmod(installStateDir, 0o777); err != nil {
-		t.Fatalf("chmod %s: %v", installStateDir, err)
-	}
-	if err := os.WriteFile(installClaudePath, []byte(script), 0o755); err != nil {
-		t.Fatalf("writing the fake claude %s: %v", installClaudePath, err)
-	}
-	if err := os.Chmod(installClaudePath, 0o755); err != nil {
-		t.Fatalf("chmod %s: %v", installClaudePath, err)
-	}
+	resetImageClaudeState(t)
 }
 
 func removePreinstalledSystemBinary(t *testing.T) {
@@ -1208,7 +1129,7 @@ func assertInstallScriptRefusesRoot(t *testing.T, archive string) {
 		}
 	}
 
-	invocations := filepath.Join(installStateDir, "invocations")
+	invocations := filepath.Join(imageClaudeState, "invocations")
 	data, err := os.ReadFile(invocations)
 	if err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
@@ -1567,7 +1488,7 @@ func installMCPCalls(t *testing.T, args string) []installClaudeCall {
 func assertInstallMCPRegistration(t *testing.T, account string, env []string, binary string) {
 	t.Helper()
 
-	res := runWithEnv(t, account, env, installClaudePath, "mcp", "get", "peer")
+	res := runWithEnv(t, account, env, imageClaudeBinary, "mcp", "get", "peer")
 	if res.ExitCode != 0 {
 		t.Fatalf("claude mcp get peer as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -1587,7 +1508,7 @@ func assertInstallMCPRegistration(t *testing.T, account string, env []string, bi
 func assertInstallNewSessionRegisters(t *testing.T, account string, env []string) {
 	t.Helper()
 
-	res := runWithEnv(t, account, env, installClaudePath, "mcp", "get", "peer")
+	res := runWithEnv(t, account, env, imageClaudeBinary, "mcp", "get", "peer")
 	if res.ExitCode != 0 {
 		t.Fatalf("claude mcp get peer as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -1667,31 +1588,103 @@ func installMCPRegistration(t *testing.T, output string) (command, args string) 
 func readInstallClaudeCalls(t *testing.T) []installClaudeCall {
 	t.Helper()
 
-	path := filepath.Join(installStateDir, "invocations")
+	var calls []installClaudeCall
+	for _, call := range imageClaudeCalls(t) {
+		calls = append(calls, installClaudeCall{
+			UID:      call.UID,
+			User:     call.User,
+			Home:     call.Home,
+			SudoUser: call.SudoUser,
+			Args:     call.Args,
+		})
+	}
+	return calls
+}
+
+// imageClaudeCall is one call the image's fake claude recorded.
+type imageClaudeCall struct {
+	UID      uint32
+	User     string // id -un
+	EnvUser  string // USER
+	Home     string // HOME
+	SudoUser string // SUDO_USER
+	Args     string
+}
+
+// resetImageClaudeState deletes the fake claude's recorded calls and
+// registration but keeps the state directory, whose parent belongs to root.
+func resetImageClaudeState(t *testing.T) {
+	t.Helper()
+
+	entries, err := os.ReadDir(imageClaudeState)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("reading the fake claude's state directory %s: %v", imageClaudeState, err)
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(imageClaudeState, entry.Name())); err != nil {
+			t.Fatalf("removing %s from the fake claude's state directory: %v", entry.Name(), err)
+		}
+	}
+}
+
+// writeImageClaudeRegistration plants the peer registration the image's fake
+// claude reports, as an earlier mcp add would have left it.
+func writeImageClaudeRegistration(t *testing.T, command string, args ...string) {
+	t.Helper()
+
+	writeImageClaudeFile(t, "registered-peer", command+"\n")
+	writeImageClaudeFile(t, "registered-peer-args", strings.Join(args, " ")+"\n")
+}
+
+func writeImageClaudeFile(t *testing.T, name, content string) {
+	t.Helper()
+
+	path := filepath.Join(imageClaudeState, name)
+	if err := os.WriteFile(path, []byte(content), 0o666); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+// imageClaudeCalls returns every call the image's fake claude recorded, or nil
+// when it has run none.
+func imageClaudeCalls(t *testing.T) []imageClaudeCall {
+	t.Helper()
+
+	path := filepath.Join(imageClaudeState, "invocations")
 	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		t.Fatalf("reading the fake claude's invocation log %s: %v", path, err)
 	}
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	calls := make([]installClaudeCall, 0, len(lines))
+	calls := make([]imageClaudeCall, 0, len(lines))
 	for i, line := range lines {
 		if line == "" {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) != 5 {
-			t.Fatalf("invocation %d has %d fields, want 5: %q", i+1, len(fields), line)
+		if len(fields) != 6 {
+			t.Fatalf("invocation %d has %d fields, want 6: %q", i+1, len(fields), line)
 		}
 		uid, err := strconv.ParseUint(fields[0], 10, 32)
 		if err != nil {
 			t.Fatalf("invocation %d has a non-numeric uid %q: %v", i+1, fields[0], err)
 		}
-		calls = append(calls, installClaudeCall{
+		calls = append(calls, imageClaudeCall{
 			UID:      uint32(uid),
 			User:     fields[1],
-			Home:     fields[2],
-			SudoUser: fields[3],
-			Args:     fields[4],
+			EnvUser:  fields[2],
+			Home:     fields[3],
+			SudoUser: fields[4],
+			Args:     fields[5],
 		})
 	}
 	return calls

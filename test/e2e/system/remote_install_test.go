@@ -47,14 +47,6 @@ const (
 
 	remoteInstallScriptPath = "/tmp/remote-install.sh"
 
-	// install.sh looks the CLI up through a login shell in the system case, so it
-	// must be in /usr/local/bin.
-	remoteInstallFakeClaudePath = "/usr/local/bin/claude"
-
-	// remoteInstallFakeClaudeDir lives under /tmp so the ordinary account can
-	// create it without root.
-	remoteInstallFakeClaudeDir = "/tmp/peers-e2e-fakeclaude"
-
 	// remoteInstallServiceBound is the fallback for the wait for the installed
 	// service to report active; install starts the service before it returns, so
 	// the success path answers at once.
@@ -631,9 +623,7 @@ func remoteInstallStartUserManager(t *testing.T, uid uint32) {
 
 func remoteInstallWriteFakeClaude(t *testing.T) {
 	t.Helper()
-	if err := os.WriteFile(remoteInstallFakeClaudePath, []byte(remoteInstallFakeClaudeScript), 0o755); err != nil {
-		t.Fatalf("writing %s: %v", remoteInstallFakeClaudePath, err)
-	}
+	resetImageClaudeState(t)
 }
 
 // remoteInstallGrantSudo keeps PEERS_TEST_RELEASE_BASE across sudo so the system
@@ -721,11 +711,13 @@ func remoteInstallRequireUnchanged(t *testing.T, home string, peerUID uint32, tm
 		userUnitPath(t),
 		systemUnitPath,
 		filepath.Join(home, ".peers", "config.yaml"),
-		remoteInstallFakeClaudeDir,
 	} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s exists after the install did not complete (stat error: %v)", path, err)
 		}
+	}
+	if calls := imageClaudeCalls(t); len(calls) != 0 {
+		t.Errorf("the fake claude recorded %d calls after the install did not complete: %+v", len(calls), calls)
 	}
 	if procs := peerBrokers(peerUID); len(procs) != 0 {
 		t.Errorf("peer Broker processes %v are running after the install did not complete", procs)
@@ -843,80 +835,14 @@ func remoteInstallRequireMCPAdd(t *testing.T, binary string) {
 	}
 }
 
+// remoteInstallMCPCalls returns each fake claude call as the user name
+// followed by its arguments.
 func remoteInstallMCPCalls(t *testing.T) [][]string {
 	t.Helper()
-	entries, err := os.ReadDir(remoteInstallFakeClaudeDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatalf("reading %s: %v", remoteInstallFakeClaudeDir, err)
-	}
+
 	var calls [][]string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".log") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(remoteInstallFakeClaudeDir, entry.Name()))
-		if err != nil {
-			t.Fatalf("reading %s: %v", entry.Name(), err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				calls = append(calls, strings.Fields(line))
-			}
-		}
+	for _, call := range imageClaudeCalls(t) {
+		calls = append(calls, append([]string{call.User}, strings.Fields(call.Args)...))
 	}
 	return calls
 }
-
-// remoteInstallFakeClaudeScript records each call as "<user> <args...>" in a
-// per-user log and answers mcp get from the registration mcp add wrote.
-const remoteInstallFakeClaudeScript = `#!/bin/sh
-set -u
-dir=/tmp/peers-e2e-fakeclaude
-mkdir -p "$dir" || exit 2
-who=$(id -un 2>/dev/null || echo unknown)
-{
-	printf '%s' "$who"
-	for arg in "$@"; do printf ' %s' "$arg"; done
-	printf '\n'
-} >> "$dir/$who.log" 2>/dev/null || true
-
-if [ "${1:-}" != "mcp" ]; then
-	printf 'fake claude: unsupported command: %s\n' "$*" >&2
-	exit 2
-fi
-case "${2:-}" in
-get)
-	name="${3:-}"
-	if [ -n "$name" ] && [ -f "$dir/$who-registered-$name" ]; then
-		printf '%s: registered\n' "$name"
-		exit 0
-	fi
-	printf 'No MCP server found with name: %s\n' "$name" >&2
-	exit 1
-	;;
-add)
-	shift 2
-	name=
-	while [ "$#" -gt 0 ]; do
-		case "$1" in
-		--scope) shift 2 ;;
-		--) shift; break ;;
-		-*) shift ;;
-		*) name="$1"; shift ;;
-		esac
-	done
-	if [ -z "$name" ]; then
-		printf 'fake claude: mcp add without a name\n' >&2
-		exit 2
-	fi
-	: > "$dir/$who-registered-$name"
-	printf '%s: added\n' "$name"
-	exit 0
-	;;
-esac
-printf 'fake claude: unsupported mcp subcommand: %s\n' "${2:-}" >&2
-exit 2
-`

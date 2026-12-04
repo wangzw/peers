@@ -39,39 +39,11 @@ const (
 	uninstallUserDropIn  = uninstallPeerHome + "/.config/systemd/user/peers.service.d"
 	uninstallUserDataDir = uninstallPeerHome + "/.peers"
 
-	uninstallFakeClaudePath = "/usr/local/bin/claude"
-	// uninstallFakeClaudeState is world-writable because the registration is
-	// read and removed by both root and the ordinary account.
-	uninstallFakeClaudeState = "/var/lib/peers-uninstall-state"
-	uninstallSudoersPath     = "/etc/sudoers.d/peers-uninstall"
+	uninstallSudoersPath = "/etc/sudoers.d/peers-uninstall"
 	// uninstallPath includes /usr/local/bin, where the fake claude lives.
 	uninstallPath        = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	uninstallPromptBound = harness.EventTimeout
 )
-
-// uninstallFakeClaudeScript prints mcp get output in the real command's shape:
-// the command path on its own line, without the arguments.
-const uninstallFakeClaudeScript = `#!/bin/sh
-state=/var/lib/peers-uninstall-state
-registered="$state/registered-peer"
-mkdir -p "$state" 2>/dev/null || true
-
-if [ "$1" = "mcp" ] && [ "$2" = "get" ] && [ "$3" = "peer" ]; then
-	if [ -f "$registered" ]; then
-		printf 'peer:\n  Scope: user\n  Command: %s\n  Args: mcp\n' "$(cat "$registered")"
-		exit 0
-	fi
-	printf 'No MCP server found with name: peer\n' >&2
-	exit 1
-fi
-
-if [ "$1" = "mcp" ] && [ "$2" = "remove" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "peer" ]; then
-	rm -f "$registered"
-	exit 0
-fi
-
-exit 0
-`
 
 type lockedBuffer struct {
 	mu sync.Mutex
@@ -192,21 +164,8 @@ func installUninstallBinary(t *testing.T, src, dst string, uid, gid uint32) {
 
 func installUninstallFakeClaude(t *testing.T, binary string) {
 	t.Helper()
-	if err := os.RemoveAll(uninstallFakeClaudeState); err != nil {
-		t.Fatalf("clearing %s: %v", uninstallFakeClaudeState, err)
-	}
-	if err := os.MkdirAll(uninstallFakeClaudeState, 0o777); err != nil {
-		t.Fatalf("creating %s: %v", uninstallFakeClaudeState, err)
-	}
-	if err := os.Chmod(uninstallFakeClaudeState, 0o777); err != nil {
-		t.Fatalf("chmod %s: %v", uninstallFakeClaudeState, err)
-	}
-	if err := os.WriteFile(uninstallFakeClaudePath, []byte(uninstallFakeClaudeScript), 0o755); err != nil {
-		t.Fatalf("writing the fake claude: %v", err)
-	}
-	if err := os.Chmod(uninstallFakeClaudePath, 0o755); err != nil {
-		t.Fatalf("chmod the fake claude: %v", err)
-	}
+
+	resetImageClaudeState(t)
 	if binary != "" {
 		setUninstallMCPRegistration(t, binary)
 	}
@@ -214,7 +173,7 @@ func installUninstallFakeClaude(t *testing.T, binary string) {
 
 func setUninstallMCPRegistration(t *testing.T, binary string) {
 	t.Helper()
-	path := filepath.Join(uninstallFakeClaudeState, "registered-peer")
+	path := filepath.Join(imageClaudeState, "registered-peer")
 	if err := os.WriteFile(path, []byte(binary+"\n"), 0o666); err != nil {
 		t.Fatalf("writing the MCP registration: %v", err)
 	}
@@ -225,7 +184,7 @@ func setUninstallMCPRegistration(t *testing.T, binary string) {
 
 func uninstallMCPRegistered(t *testing.T) bool {
 	t.Helper()
-	_, err := os.Stat(filepath.Join(uninstallFakeClaudeState, "registered-peer"))
+	_, err := os.Stat(filepath.Join(imageClaudeState, "registered-peer"))
 	if err == nil {
 		return true
 	}
