@@ -39,7 +39,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 需要手动启动 Broker 吗？
 
-会话不会自己启动 Broker。主机上已经有你能使用的系统级 Broker 时，只需注册 MCP 服务，会话会连接到它。否则需要自己启动：用 `peers service install` 把它安装为用户级服务，安装完成就会启动，此后随登录启动；另一种做法是在 Claude Code 之外的终端里运行 `peers service run`。安装脚本已经默认安装并启动用户级服务，用它装好之后无需再做这一步。见[把 Broker 安装为服务]({{< relref "guides/run-as-service.md" >}})。
+会话不会自己启动 Broker。主机上已经有你能使用的系统级 Broker 时，只需注册 MCP 服务，会话会连接到它。否则需要自己启动：用 `peers service install` 把它安装为用户级服务，安装完成就会启动，此后随登录启动；另一种做法是在 Claude Code 之外的终端里运行 `peers service run`。安装脚本已经安装并启动它所安装级别的 Broker 服务，用它装好之后无需再做这一步，除非传了 `--no-service`。见[把 Broker 安装为服务]({{< relref "guides/run-as-service.md" >}})。
 
 ## 没有 Broker 在运行时会怎样？
 
@@ -47,7 +47,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 一个账户能运行多个 Broker 吗？
 
-不能。一个账户至多运行一个 Broker，用另一个监听地址再启动一个会失败。见[Broker]({{< relref "concepts/broker.md" >}})。
+不能。一个账户至多运行一个 Broker，再启动一个会失败，报错说已有一个实例在运行，无论它用哪个监听地址。见[Broker]({{< relref "concepts/broker.md" >}})。
 
 ## Broker 的默认别名是什么？
 
@@ -63,7 +63,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 怎样更新 peers？
 
-在终端运行 `peers update`。系统级安装以 root 更新，用 `sudo peers update`；调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行。命令校验下载内容，在自己的进程里替换二进制，重写该层级的服务定义，并重启原本在运行的服务；已停止的服务保持停止，下次启动时用上新版本。替换之后的步骤失败时，更新回滚到旧版本。已经打开的会话要用 `/mcp` 重连或重开。从 0.6.x 升级时，改为重跑安装脚本，系统级安装用 `sudo`，并重新注册 MCP 服务；见[更新 peers]({{< relref "guides/update.md" >}}#更新二进制)。
+在终端运行 `peers update`。系统级安装以 root 更新，用 `sudo peers update`；调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令拒绝执行。命令校验下载内容，在自己的进程里替换二进制，重写该层级的服务定义，并重启原本在运行的服务；已停止的服务保持停止，下次启动时用上新版本。替换之后的步骤失败时，恢复旧二进制与保存的服务定义。已经打开的会话要用 `/mcp` 重连或重开。从 0.6.x 升级时，先用 `claude mcp remove -s user peer` 移除旧的注册，改为重跑安装脚本（系统级安装用 `sudo`），再用 `/mcp` 重连；见[更新 peers]({{< relref "guides/update.md" >}}#更新二进制)。
 
 ## 更新之后两台已配对的主机为什么互相看不见？
 
@@ -71,11 +71,11 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 能关闭更新检查吗？
 
-能。运行 `peers config set update.check false`，`Update` 一行和会话里的提示会立刻消失，之后不再检查。检查与更新的工作方式见[更新 peers]({{< relref "guides/update.md" >}})，检查向 GitHub 发送什么见[安全模型]({{< relref "security.md" >}})。
+能。运行 `peers config set update.check false`，`Update` 一行和会话里的提示会立刻消失，之后不再检查。中继服务按它自己的 `update.check` 键检查更新，这个键在它的配置文件里设置，`peers config` 不管它；见[中继配置键]({{< relref "reference/relay-configuration.md" >}})。检查与更新的工作方式见[更新 peers]({{< relref "guides/update.md" >}})，检查向 GitHub 发送什么见[安全模型]({{< relref "security.md" >}})。
 
 ## 两台主机如何开始互相信任？
 
-两台主机里至少要有一台能直接连到另一台，或者两台都能连到双方共用的中继。在对方能连上的那台主机上说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或运行 `peers key create`。结果给出一个一次性密钥、显示的地址，以及一段填好密钥与本 Broker 全部地址、可直接粘贴的连接提示词。把提示词通过系统之外的途径交给另一台主机的用户，不要让 Agent 转发密钥或提示词；原因见[安全模型]({{< relref "security.md" >}}#配对与指纹)。另一台在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的命令；也可以说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址和密钥都给出。配对使用该一次性密钥或接受方配置的预置静态密钥。此后双方各凭指纹认对方。见[配对]({{< relref "concepts/pairing.md" >}})、[两台主机配对]({{< relref "guides/pair-hosts.md" >}})与[两台主机通过中继配对]({{< relref "guides/pair-through-relay.md" >}})。
+两台主机里至少要有一台能直接连到另一台，或者两台都能连到双方共用的中继。在对方能连上的那台主机上说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或运行 `peers key create`。结果给出一个一次性密钥、显示的地址，以及一段填好密钥与本 Broker 地址、可直接粘贴的连接提示词。把提示词通过系统之外的途径交给另一台主机的用户，不要让 Agent 转发密钥或提示词；原因见[安全模型]({{< relref "security.md" >}}#配对与指纹)。另一台在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的命令；也可以说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址和密钥都给出。配对使用该一次性密钥或接受方配置的预置静态密钥。此后双方各凭指纹认对方。见[配对]({{< relref "concepts/pairing.md" >}})、[两台主机配对]({{< relref "guides/pair-hosts.md" >}})与[两台主机通过中继配对]({{< relref "guides/pair-through-relay.md" >}})。
 
 ## 配对时报密钥无效，可是我是照着复制的
 
@@ -103,11 +103,11 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 发送成功就代表对方读到了吗？
 
-不代表。成功只表示消息已经写进目标会话的 inbox socket，并不能说明模型有没有读、有没有处理。投递请求发出后没有收到明确答复时，返回以 `Delivery unknown` 开头的错误。对端 Broker 报来本 Broker 认不出的错误时，同样按 `Delivery unknown` 处理。见[MCP 工具]({{< relref "reference/mcp-tools.md" >}})。
+不代表。成功只表示持有目标 Agent 的适配器接受了消息：目标会话是 Claude Code 会话时，是该会话的 MCP 服务把消息写进了它的 inbox socket；目标会话是 `peers chat` 会话时，是聊天程序把消息显示出来，并记进该会话的消息记录。这并不能说明模型或人有没有读、有没有处理。投递请求发出后没有收到明确答复时，返回以 `Delivery unknown` 开头的错误。对端 Broker 报来本 Broker 认不出的错误时，同样按 `Delivery unknown` 处理。见[MCP 工具]({{< relref "reference/mcp-tools.md" >}})。
 
 ## 为什么重复发送的同一条消息不见了？
 
-接收端的 Claude Code 会丢弃同一个 Agent 在 30 秒内发给同一个会话、与上一条内容完全相同的消息；这条规则属于 Claude Code，可能改动。接收端的 Broker 还会丢弃同一次发送中重试产生的副本，但两次分开的发送不会被去重。见[安全模型]({{< relref "security.md" >}})。
+目标会话是 Claude Code 会话时，接收端的 Claude Code 会丢弃同一个 Agent 在 30 秒内发给同一个会话、与上一条内容完全相同的消息；这条规则属于 Claude Code，可能改动，也不适用于经其他适配器（例如 `peers chat`）接入的 Agent。接收端的 Broker 还会丢弃同一次发送中重试产生的副本，但两次分开的发送不会被去重。见[安全模型]({{< relref "security.md" >}})。
 
 ## 消息为什么被拒，报错里说“is receiving too many messages”？
 

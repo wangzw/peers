@@ -39,7 +39,7 @@ No. Brokers connect directly, or through an optional relay that both users choos
 
 ## Do I have to start a Broker by hand?
 
-A session never starts a Broker. If the host already has a system Broker you can use, register the MCP server only; the session connects to it. Otherwise, start one yourself: install the user service with `peers service install`, which starts it immediately and starts it at login from then on, or run `peers service run` in a terminal outside Claude Code. The install script already installs and starts the user service, so an installation done with it needs no further step. See [Run the Broker as a service]({{< relref "guides/run-as-service.md" >}}).
+A session never starts a Broker. If the host already has a system Broker you can use, register the MCP server only; the session connects to it. Otherwise, start one yourself: install the user service with `peers service install`, which starts it immediately and starts it at login from then on, or run `peers service run` in a terminal outside Claude Code. The install script already installs and starts the Broker service at the level it installs, so an installation done with it needs no further step unless `--no-service` was passed. See [Run the Broker as a service]({{< relref "guides/run-as-service.md" >}}).
 
 ## What happens when no Broker is running?
 
@@ -47,7 +47,7 @@ Tool calls return an error that says what to do, and the guidance depends on the
 
 ## Can one account run more than one Broker?
 
-No. An account runs at most one Broker, and starting another one with a different listen address fails. See [Broker]({{< relref "concepts/broker.md" >}}).
+No. An account runs at most one Broker, and starting a second one fails with an error that an instance is already running, whatever listen address it would use. See [Broker]({{< relref "concepts/broker.md" >}}).
 
 ## What is a Broker's default alias?
 
@@ -63,7 +63,7 @@ Use the first 8 or more hex digits of its fingerprint, for example as the `broke
 
 ## How do I update `peers`?
 
-Run `peers update` in a terminal. The system installation is updated as root with `sudo peers update`; a caller other than root whose binary is the one the system-level service definition starts is refused. The command verifies the download and replaces the binary in its own process, rewrites the level's service definitions and restarts the services that were running; a stopped service stays stopped and runs the new version at its next start. A failure after the replacement restores the old binary and the saved definitions. Sessions that are already open must reconnect with `/mcp` or be restarted. If you are upgrading from 0.6.x, rerun the install script instead, with `sudo` for a system installation, and register the MCP server again; see [Update `peers`]({{< relref "guides/update.md" >}}#update-the-binary).
+Run `peers update` in a terminal. The system installation is updated as root with `sudo peers update`; a caller other than root whose binary is the one the system-level service definition starts is refused. The command verifies the download and replaces the binary in its own process, rewrites the level's service definitions and restarts the services that were running; a stopped service stays stopped and runs the new version at its next start. A failure after the replacement restores the old binary and the saved definitions. Sessions that are already open must reconnect with `/mcp` or be restarted. If you are upgrading from 0.6.x, remove the old MCP registration with `claude mcp remove -s user peer`, rerun the install script instead (with `sudo` for a system installation), and reconnect the server with `/mcp`; see [Update `peers`]({{< relref "guides/update.md" >}}#update-the-binary).
 
 ## Two paired hosts stopped seeing each other after an update
 
@@ -71,7 +71,7 @@ Paired Brokers link only when they speak the same link protocol version, and an 
 
 ## Can I turn off update checks?
 
-Yes. Run `peers config set update.check false`; the `Update` line and the session notice disappear immediately, and no further checks are made. See [Update `peers`]({{< relref "guides/update.md" >}}) for how checks and updates work, or the [security model]({{< relref "security.md" >}}) for what a check sends to GitHub.
+Yes. Run `peers config set update.check false`; the `Update` line and the session notice disappear immediately, and no further checks are made. The relay service checks for updates on its own `update.check` key, in the relay's configuration file and not through `peers config`; [Relay configuration keys]({{< relref "reference/relay-configuration.md" >}}) covers it. See [Update `peers`]({{< relref "guides/update.md" >}}) for how checks and updates work, or the [security model]({{< relref "security.md" >}}) for what a check sends to GitHub.
 
 ## How do two hosts start trusting each other?
 
@@ -103,11 +103,11 @@ No. Messages carry plain text only; files, session history and context are not t
 
 ## Does a successful send mean the other agent read the message?
 
-No. Success means the message was written to the target session's inbox socket, which says nothing about whether the model read or processed it. If a delivery request went out but no definite answer came back, the call returns an error that begins with `Delivery unknown`. When the peer Broker reports an error this Broker does not recognize, the call returns `Delivery unknown` as well. See [MCP tools]({{< relref "reference/mcp-tools.md" >}}).
+No. Success means the adapter holding the target agent accepted the message: for a Claude Code session, its MCP server wrote it into the session's inbox socket; for a `peers chat` session, the chat program displayed it and recorded it in the session's message record. This says nothing about whether the model or the person read or processed it. If a delivery request went out but no definite answer came back, the call returns an error that begins with `Delivery unknown`. When the peer Broker reports an error this Broker does not recognize, the call returns `Delivery unknown` as well. See [MCP tools]({{< relref "reference/mcp-tools.md" >}}).
 
 ## Why did my second identical message disappear?
 
-The receiving Claude Code drops a message from the same agent to the same session whose content repeats the previous one within 30 seconds; this rule belongs to Claude Code and may change. The receiving Broker also drops a copy that a retry within one send produces, but two separate sends are not deduplicated. See the [security model]({{< relref "security.md" >}}).
+When the target is a Claude Code session, the receiving Claude Code drops a message from the same agent to the same session whose content repeats the previous one within 30 seconds; this rule belongs to Claude Code, may change, and does not apply to an agent attached through another adapter such as `peers chat`. The receiving Broker also drops a copy that a retry within one send produces, but two separate sends are not deduplicated. See the [security model]({{< relref "security.md" >}}).
 
 ## Why was my message refused with “is receiving too many messages”?
 
