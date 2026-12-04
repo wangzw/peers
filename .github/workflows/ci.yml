@@ -305,9 +305,10 @@ jobs:
         # scripts/e2e-shards/e2e-shards.txt assigns every package and every
         # top-level test to one of these shards. A package listed by several
         # shards is split by test name, so the system shard, system-b and
-        # system-relay each run part of test/e2e/system, and top-relay runs the
-        # relay end-to-end tests of test/e2e.
-        shard: [top-a, top-b, top-relay, system, system-b, system-relay]
+        # system-relay each run part of test/e2e/system, top-relay runs the
+        # relay end-to-end tests of test/e2e, and relay-reg runs the relay
+        # registration fixtures.
+        shard: [top-a, top-b, top-relay, system, system-b, system-relay, relay-reg]
     steps:
       # The cross-version update test builds the v0.4.0 release from its tag, so
       # the checkout needs the tags and the commits they point at.

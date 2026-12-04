@@ -169,8 +169,8 @@ When a pairing through a relay fails for one of the following reasons, the resul
 The relay administrator MUST be able to create a relay user and issue a relay API key through `peers relay` on the relay host.
 
 - **Acceptance**: As the relay administrator, create a user and issue a key: a Broker configured with that key registers at the relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay017_AdministratorCreatesUserAndKey`
 
 ### REQ-relay-018
 
@@ -225,8 +225,8 @@ A relay MUST limit the total number of connections and the number of unauthentic
 A relay MUST log one line per connection giving the relay user, the rendezvous id, the byte counts, the duration and the reason the connection closed.
 
 - **Acceptance**: After two Brokers exchange a message over a relayed link and the link closes, the relay's log has one line for that connection with each of these fields filled, and no message content.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay027_ConnectionLogRecord`
 
 ### REQ-relay-028
 
@@ -313,16 +313,16 @@ A change to relay users or relay API keys MUST take effect without restarting th
 A relay API key's value MUST appear in the output of the `peers relay` command that issues it.
 
 - **Acceptance**: Issue a key: the command's output shows its value, and a Broker configured with that value registers at the relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay040_IssuedKeyIsShownAndRegisters`
 
 ### REQ-relay-041
 
 A relay user MUST be able to hold several relay API keys at once, each with an optional note.
 
 - **Acceptance**: Issue two keys for one relay user, one with a note and one without: Brokers configured with either key register at the relay at the same time, and listing the user's keys shows both, the first with its note.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay041_TwoKeysForOneUser`
 
 ### REQ-relay-042
 
