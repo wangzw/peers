@@ -99,6 +99,16 @@ func exerciseRelayService(t *testing.T, system bool) {
 
 	resetRelayService(t, system)
 	t.Cleanup(func() { resetRelayService(t, system) })
+	// The exercise installs a Broker service at the same level to prove the
+	// relay controls leave it alone; remove it like every other service test
+	// so the next test does not inherit a system-level installation.
+	if system {
+		resetSystemService(t)
+		t.Cleanup(func() { resetSystemService(t) })
+	} else {
+		resetUserService(t)
+		t.Cleanup(func() { resetUserService(t) })
+	}
 
 	installed := runRelayService(t, system, "service", "install", "--relay")
 	if installed.exitCode != 0 {
