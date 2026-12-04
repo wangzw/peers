@@ -671,6 +671,55 @@ func TestProbeRelayDialFrame(t *testing.T) {
 	}
 }
 
+// TestProbeRelayKeyOnly checks that a key-only probe sends the key in a
+// ClientHello with no request and reports the relay's authentication answer.
+func TestProbeRelayKeyOnly(t *testing.T) {
+	cert := newRelayProbeTestCert(t, "127.0.0.1")
+	hello := make(chan *relaypb.ClientHello, 1)
+	addr := serveRelayProbeTLS(t, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert.cert},
+		NextProtos:   []string{relaypb.ALPN},
+	}, func(conn *tls.Conn) {
+		first := &relaypb.ClientHello{}
+		if err := relaypb.ReadFrame(conn, first); err != nil {
+			return
+		}
+		hello <- first
+		_ = relaypb.WriteFrame(conn, &relaypb.ServerMessage{Message: &relaypb.ServerMessage_Refused{Refused: &relaypb.Refused{
+			Reason: relaypb.RefuseReason_REFUSE_REASON_BAD_REQUEST,
+		}}})
+	})
+
+	result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+		Addr:       addr,
+		RootCAsPEM: cert.caPEM,
+		APIKey:     "prk_test_key",
+		KeyOnly:    true,
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("ProbeRelay: %v", err)
+	}
+	if result.HandshakeErr != "" {
+		t.Fatalf("handshake error: %s", result.HandshakeErr)
+	}
+	if want := relaypb.RefuseReason_REFUSE_REASON_BAD_REQUEST.String(); result.Answer != want {
+		t.Errorf("answer = %q, want %q", result.Answer, want)
+	}
+	select {
+	case got := <-hello:
+		if got.GetRequest() != nil {
+			t.Fatalf("a key-only probe sent a request: %v", got.GetRequest())
+		}
+		if got.GetApiKey() != "prk_test_key" {
+			t.Errorf("api_key = %q, want %q", got.GetApiKey(), "prk_test_key")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay server received no ClientHello")
+	}
+}
+
 // TestProbeRelayNoKeySendsNothing checks that a probe without a key stops after
 // the TLS handshake.
 func TestProbeRelayNoKeySendsNothing(t *testing.T) {

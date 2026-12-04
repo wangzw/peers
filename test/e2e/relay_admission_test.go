@@ -44,7 +44,6 @@ func TestRelayAdmission(t *testing.T) {
 	keyA, _ := relay.IssueKey(t, "alice")
 	relay.AddUser(t, "mallory")
 	keyM, _ := relay.IssueKey(t, "mallory")
-	admWaitKeys(t, relay, 2)
 
 	hostA := c.Node("hostA")
 	admStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
@@ -126,8 +125,6 @@ func TestRelaySourcesPerRelay(t *testing.T) {
 	keyB2, _ := relay2.IssueKey(t, "bob")
 	relay2.AddUser(t, "carol")
 	keyC, _ := relay2.IssueKey(t, "carol")
-	admWaitKeys(t, relay1, 3)
-	admWaitKeys(t, relay2, 2)
 
 	hostA, hostB, hostC, hostD := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
 	admStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers))
@@ -293,17 +290,6 @@ func admAddressAt(t *testing.T, key mcpserver.CreatePairingKeyOut, relayAddr str
 
 func admDirectAddress(c *harness.Cluster, host string) string {
 	return net.JoinHostPort(c.Addr(host, "net"), "17443")
-}
-
-func admWaitKeys(t *testing.T, relay *harness.RelayNode, want int) {
-	t.Helper()
-	harness.Eventually(t, harness.EventTimeout, "the relay adopts its issued keys", func() (bool, string) {
-		status, ok := relay.Status(t)
-		if !ok {
-			return false, "no status record"
-		}
-		return status.Keys >= want, fmt.Sprintf("%d keys", status.Keys)
-	})
 }
 
 func admWaitRegistered(t *testing.T, relay *harness.RelayNode, want int) {

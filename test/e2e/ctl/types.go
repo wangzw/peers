@@ -565,9 +565,11 @@ type RelayProbeRequest struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// RootCAsPEM holds the roots the chain is verified against; empty uses the node's system bundle and trust directory.
 	RootCAsPEM []byte `json:"root_cas_pem,omitempty"`
+	// KeyOnly sends the key in a ClientHello with no request, so the relay only authenticates it.
+	KeyOnly bool `json:"key_only,omitempty"`
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool `json:"no_alpn,omitempty"`
-	// APIKey sends a Dial with this key; empty stops after the TLS handshake.
+	// APIKey sends a Dial with this key; with KeyOnly it sends the key alone; empty stops after the TLS handshake.
 	APIKey string `json:"api_key,omitempty"`
 	// DialID names the rendezvous id the Dial uses; empty draws a fresh one.
 	DialID string `json:"dial_id,omitempty"`
@@ -585,7 +587,7 @@ type RelayProbeResult struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// Answer is "joined", a refusal reason name, "closed", "timeout",
 	// "bad frame" or "unexpected <ServerMessage field name>", or empty when no
-	// request was sent.
+	// ClientHello was sent.
 	Answer string `json:"answer,omitempty"`
 	// RetryAfterMS is the refusal's retry_after_ms.
 	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`

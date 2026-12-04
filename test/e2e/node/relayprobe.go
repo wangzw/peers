@@ -49,9 +49,15 @@ type RelayProbeSpec struct {
 	// RootCAsPEM holds the roots the chain is verified against; nil reads the
 	// node's system bundle and the trust directory its processes get.
 	RootCAsPEM []byte
+	// KeyOnly sends APIKey in a ClientHello with no request, so the relay only
+	// authenticates the key: a known key is refused for the missing request and
+	// an unknown one as a rejected key. No Dial or Register is made, so no
+	// attempt quota is spent.
+	KeyOnly bool
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool
-	// APIKey sends a Dial with this key; empty stops after the TLS handshake.
+	// APIKey sends a Dial with this key; with KeyOnly it sends the key alone.
+	// Empty stops after the TLS handshake.
 	APIKey string
 	// DialID is the rendezvous id the Dial names; empty draws a fresh random id.
 	DialID string
@@ -71,15 +77,16 @@ type RelayProbeResult struct {
 	Fingerprint string
 	// Answer is "joined", a refusal reason name, "closed", "timeout",
 	// "bad frame" or "unexpected <ServerMessage field name>"; empty when no
-	// request was sent.
+	// ClientHello was sent.
 	Answer string
 	// RetryAfter is the refusal's retry_after_ms.
 	RetryAfter time.Duration
 }
 
-// ProbeRelay connects to a relay, verifies it and, with a key, sends one Dial
-// and reads its one answer. A handshake or verification failure is reported in
-// the result; an error means the probe could not be carried out.
+// ProbeRelay connects to a relay, verifies it and, with a key, sends one
+// ClientHello and reads its one answer: a Dial, or with KeyOnly the key alone.
+// A handshake or verification failure is reported in the result; an error means
+// the probe could not be carried out.
 func ProbeRelay(ctx context.Context, spec RelayProbeSpec) (RelayProbeResult, error) {
 	return probeRelay(ctx, spec, relayProbeTrustDir)
 }
@@ -118,10 +125,10 @@ func probeRelay(ctx context.Context, spec RelayProbeSpec, trustDir string) (Rela
 	if len(state.PeerCertificates) > 0 {
 		result.Fingerprint = relayProbeSPKIFingerprint(state.PeerCertificates[0])
 	}
-	if spec.APIKey == "" {
+	if spec.APIKey == "" && !spec.KeyOnly {
 		return result, nil
 	}
-	if err := relayProbeDial(ctx, conn, spec, &result); err != nil {
+	if err := relayProbeHello(ctx, conn, spec, &result); err != nil {
 		return RelayProbeResult{}, err
 	}
 	return result, nil
@@ -218,29 +225,34 @@ func relayProbeRoots(trustDir string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-func relayProbeDial(ctx context.Context, conn *tls.Conn, spec RelayProbeSpec, result *RelayProbeResult) error {
+// relayProbeHello sends one ClientHello and reads its one answer. A Dial names
+// dialID, or a fresh random id when it is empty; a key-only probe sends no
+// request at all.
+func relayProbeHello(ctx context.Context, conn *tls.Conn, spec RelayProbeSpec, result *RelayProbeResult) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
 			return fmt.Errorf("node: relay probe: setting the probe deadline: %w", err)
 		}
 	}
-	dialID := spec.DialID
-	if dialID == "" {
-		id, err := relayProbeRandomID()
-		if err != nil {
-			return err
-		}
-		dialID = id
-	}
 	hello := &relaypb.ClientHello{
 		ProtocolVersion: relaypb.ProtocolVersion,
 		ApiKey:          spec.APIKey,
-		Request: &relaypb.ClientHello_Dial{
+	}
+	if !spec.KeyOnly {
+		dialID := spec.DialID
+		if dialID == "" {
+			id, err := relayProbeRandomID()
+			if err != nil {
+				return err
+			}
+			dialID = id
+		}
+		hello.Request = &relaypb.ClientHello_Dial{
 			Dial: &relaypb.Dial{RendezvousId: dialID},
-		},
+		}
 	}
 	if err := relaypb.WriteFrame(conn, hello); err != nil {
-		return fmt.Errorf("node: relay probe: sending the dial: %w", err)
+		return fmt.Errorf("node: relay probe: sending the hello: %w", err)
 	}
 
 	for {

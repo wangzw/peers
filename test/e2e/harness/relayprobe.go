@@ -26,9 +26,13 @@ type RelayProbe struct {
 	// RootCAsPEM holds the roots the chain is verified against; nil reads the
 	// node's system bundle and trust directory at this probe.
 	RootCAsPEM []byte
+	// KeyOnly sends the key in a ClientHello with no request, so the relay only
+	// authenticates it.
+	KeyOnly bool
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool
-	// APIKey sends a Dial with this key; empty stops after the TLS handshake.
+	// APIKey sends a Dial with this key; with KeyOnly it sends the key alone;
+	// empty stops after the TLS handshake.
 	APIKey string
 	// DialID is the rendezvous id the Dial names; empty draws a fresh one.
 	DialID string
@@ -48,7 +52,7 @@ type RelayProbeResult struct {
 	Fingerprint string
 	// Answer is "joined", a refusal reason name, "closed", "timeout",
 	// "bad frame" or "unexpected <ServerMessage field name>"; empty when no
-	// request was sent.
+	// ClientHello was sent.
 	Answer string
 	// RetryAfter is the refusal's retry_after_ms.
 	RetryAfter time.Duration
@@ -70,6 +74,7 @@ func (c *Cluster) ProbeRelay(t testing.TB, node string, p RelayProbe) RelayProbe
 		ServerName:  p.ServerName,
 		Fingerprint: p.Fingerprint,
 		RootCAsPEM:  p.RootCAsPEM,
+		KeyOnly:     p.KeyOnly,
 		NoALPN:      p.NoALPN,
 		APIKey:      p.APIKey,
 		DialID:      p.DialID,

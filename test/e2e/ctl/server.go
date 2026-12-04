@@ -540,6 +540,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			ServerName:  req.ServerName,
 			Fingerprint: req.Fingerprint,
 			RootCAsPEM:  req.RootCAsPEM,
+			KeyOnly:     req.KeyOnly,
 			NoALPN:      req.NoALPN,
 			APIKey:      req.APIKey,
 			DialID:      req.DialID,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -183,7 +184,15 @@ func (r *RelayNode) AddUser(t testing.TB, user string) {
 }
 
 // IssueKey issues a relay API key to user and returns the key and its id, read
-// from the command's output.
+// from the command's output. It waits until the relay accepts that key: the
+// relay reloads the users file asynchronously, and a Broker started from a key
+// it has not loaded yet is refused as a rejected key for good. Waiting on the
+// key itself, not on a count, also survives a revoke the relay has not adopted
+// yet, which leaves the count unchanged while the new key is still unknown.
+//
+// The wait ends on the requestless probe the relay refuses a bad request, so
+// every IssueKey leaves one refused_bad_request line from the relay node itself
+// in the relay connection log. Such a line does not describe a Broker attempt.
 func (r *RelayNode) IssueKey(t testing.TB, user string) (key, id string) {
 	t.Helper()
 	res := r.Command(t, "key", "issue", user)
@@ -203,7 +212,42 @@ func (r *RelayNode) IssueKey(t testing.TB, user string) (key, id string) {
 	if key == "" || id == "" {
 		t.Fatalf("harness: node %s: peers relay key issue %s printed no key and id: %q", r.node, user, res.Stdout)
 	}
+	waitKeyAdopted(t, func() RelayProbeResult {
+		return r.cluster.ProbeRelay(t, r.node, RelayProbe{
+			Addr:        r.address,
+			Fingerprint: r.fingerprint,
+			KeyOnly:     true,
+			APIKey:      key,
+			Timeout:     10 * time.Second,
+		})
+	})
 	return key, id
+}
+
+// waitKeyAdopted waits until probe reports the relay accepts the key it sends.
+// It asks about the key itself, not about a count: a revoke the relay has not
+// adopted yet leaves every count unchanged while the new key is still unknown.
+func waitKeyAdopted(t testing.TB, probe func() RelayProbeResult) {
+	Eventually(t, EventTimeout, "the relay adopts the issued key", func() (bool, string) {
+		return keyAdopted(probe())
+	})
+}
+
+// keyAdopted reports whether a key-only probe's answer proves the relay knows
+// the key. The relay authenticates the key before it looks for the request, so
+// a known key is refused as a bad request and an unknown one as a rejected key;
+// any other answer proves nothing and is retried.
+func keyAdopted(res RelayProbeResult) (bool, string) {
+	switch {
+	case res.HandshakeErr != "":
+		return false, res.HandshakeErr
+	case res.Answer == relaypb.RefuseReason_REFUSE_REASON_BAD_REQUEST.String():
+		return true, res.Answer
+	case res.Answer == relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String():
+		return false, "the relay still rejects the key"
+	default:
+		return false, "the relay did not authenticate the key: " + res.Answer
+	}
 }
 
 // Command runs peers relay <args> on the node as its account.
