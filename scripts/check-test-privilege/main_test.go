@@ -1,0 +1,1944 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	testReq    = "REQ-test-001"
+	testReason = "the system helper runs as root"
+)
+
+// testPRD holds one requirement whose statement says root and one whose
+// statement does not.
+const testPRD = `### REQ-test-001
+
+The system-level Broker runs its permission check in a helper running as root.
+
+- **Acceptance**: the helper's process runs as root.
+
+### REQ-test-002
+
+A requirement with no privileged behaviour.
+
+- **Acceptance**: nothing runs as root.
+`
+
+// fixture owns a temporary tree and a requirement directory.
+type fixture struct {
+	t    *testing.T
+	root string
+	prd  string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, root: t.TempDir(), prd: filepath.Join(t.TempDir(), "features")}
+	f.writeAbsolute(filepath.Join(f.prd, "prd-test.md"), testPRD)
+	return f
+}
+
+func (f *fixture) write(rel, content string) {
+	f.t.Helper()
+	f.writeAbsolute(filepath.Join(f.root, filepath.FromSlash(rel)), content)
+}
+
+func (f *fixture) writeAbsolute(p, content string) {
+	f.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		f.t.Fatalf("mkdir %s: %v", filepath.Dir(p), err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		f.t.Fatalf("write %s: %v", p, err)
+	}
+}
+
+func (f *fixture) report() (string, int) {
+	f.t.Helper()
+	var buf bytes.Buffer
+	n, err := run(f.root, f.prd, true, &buf)
+	if err != nil {
+		f.t.Fatalf("run: %v", err)
+	}
+	return buf.String(), n
+}
+
+func (f *fixture) check() (string, int) {
+	f.t.Helper()
+	var buf bytes.Buffer
+	n, err := run(f.root, f.prd, false, &buf)
+	if err != nil {
+		f.t.Fatalf("run: %v", err)
+	}
+	return buf.String(), n
+}
+
+func ruleLines(out, rule string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.Contains(line, ": "+rule+": ") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func hasRule(out, rule string) bool {
+	return len(ruleLines(out, rule)) > 0
+}
+
+// goFixture wraps a function body, with @@MARKER@@ where a line marker goes.
+func goFixture(body string) string {
+	return "package e2e\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"syscall\"\n\t\"testing\"\n)\n\n" +
+		"func use(t *testing.T, c *Cluster, cmd *exec.Cmd, bin string) {\n" + body + "\n}\n"
+}
+
+// withMarker reads a fixture template and applies one marker form. It reports
+// whether a directory marker file must be written beside the fixture.
+func withMarker(content, form string, hashComment bool) (string, bool) {
+	linePrefix := "//"
+	if hashComment {
+		linePrefix = "#"
+	}
+	switch form {
+	case "line":
+		return strings.Replace(content, "@@MARKER@@", linePrefix+"rootreq:allow "+testReq+" "+testReason, 1), false
+	case "file":
+		content = strings.Replace(content, "@@MARKER@@", "", 1)
+		return linePrefix + "rootreq:file " + testReq + " " + testReason + "\n" + content, false
+	case "dir":
+		return strings.Replace(content, "@@MARKER@@", "", 1), true
+	default:
+		return strings.Replace(content, "@@MARKER@@", "", 1), false
+	}
+}
+
+func writeDirMarker(f *fixture, rel string) {
+	dir := path.Dir(rel)
+	f.write(path.Join(dir, ".rootreq"), testReq+" "+testReason+"\n")
+}
+
+var markerForms = []string{"none", "line", "file", "dir"}
+
+// TestNetworkProgramsHitAndNoMarkerExempts checks every class N program: it is
+// a finding, and no marker form makes it disappear.
+func TestNetworkProgramsHitAndNoMarkerExempts(t *testing.T) {
+	programs := []string{
+		"iptables", "ip6tables", "iptables-save", "iptables-restore", "nft",
+		"tc", "sysctl", "tcpdump", "tshark", "dumpcap", "conntrack",
+		"ipset", "ifconfig", "brctl",
+	}
+	for _, program := range programs {
+		for _, form := range markerForms {
+			t.Run(program+"/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				rel := "test/e2e/case/prog_test.go"
+				body := "@@MARKER@@\n\t_ = exec.Command(\"" + program + "\", \"-L\")"
+				content, dirMarker := withMarker(goFixture(body), form, false)
+				f.write(rel, content)
+				if dirMarker {
+					writeDirMarker(f, rel)
+				}
+				out, _ := f.report()
+				if !hasRule(out, "network-command") {
+					t.Fatalf("network-command missing for %s with %s marker:\n%s", program, form, out)
+				}
+			})
+		}
+	}
+}
+
+// TestIPAndSSRules checks the mutating ip subcommands and ss -K. A marker
+// leaves every one of them a finding.
+func TestIPAndSSRules(t *testing.T) {
+	cases := []struct {
+		call string
+		rule string
+		text string
+	}{
+		{`exec.Command("ip", "route", "replace", "default", "dev", "eth0")`, "ip-network-change", "ip route replace"},
+		{`exec.Command("ip", "addr", "add", "10.0.0.1/24", "dev", "eth0")`, "ip-network-change", "ip addr add"},
+		{`exec.Command("ip", "link", "set", "eth0", "down")`, "ip-network-change", "ip link set"},
+		{`exec.Command("ss", "-K")`, "ss-kill", "ss -K"},
+		{`exec.Command("ss", "-tK")`, "ss-kill", "ss -tK"},
+	}
+	for _, tc := range cases {
+		for _, form := range markerForms {
+			t.Run(tc.rule+"/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				rel := "test/e2e/case/net_test.go"
+				body := "@@MARKER@@\n\t_ = " + tc.call
+				content, dirMarker := withMarker(goFixture(body), form, false)
+				f.write(rel, content)
+				if dirMarker {
+					writeDirMarker(f, rel)
+				}
+				out, _ := f.report()
+				lines := ruleLines(out, tc.rule)
+				if len(lines) == 0 {
+					t.Fatalf("%s missing with %s marker:\n%s", tc.rule, form, out)
+				}
+				if !strings.Contains(lines[0], tc.text) {
+					t.Fatalf("%s finding = %q, want it to name %q", tc.rule, lines[0], tc.text)
+				}
+			})
+		}
+	}
+}
+
+// TestPacketCapture checks the Go capture imports and AF_PACKET. No marker
+// exempts them.
+func TestPacketCapture(t *testing.T) {
+	cases := map[string]string{
+		"gopacket": "package e2e\n@@MARKER@@\nimport _ \"github.com/google/gopacket\"\n",
+		"pcap":     "package e2e\n@@MARKER@@\nimport _ \"github.com/google/gopacket/pcap\"\n",
+		"afpacket": "package e2e\n\nimport \"syscall\"\n@@MARKER@@\nvar _ = syscall.AF_PACKET\n",
+	}
+	for name, template := range cases {
+		for _, form := range markerForms {
+			t.Run(name+"/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				rel := "test/e2e/case/capture_test.go"
+				content, dirMarker := withMarker(template, form, false)
+				f.write(rel, content)
+				if dirMarker {
+					writeDirMarker(f, rel)
+				}
+				out, _ := f.report()
+				if !hasRule(out, "packet-capture") {
+					t.Fatalf("packet-capture missing with %s marker:\n%s", form, out)
+				}
+			})
+		}
+	}
+}
+
+// TestComposeRules checks the capability, sysctls, routed and privileged
+// rules, including that cap_drop is allowed.
+func TestComposeRules(t *testing.T) {
+	classN := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"cap-add-net-raw", "cap_add: [NET_RAW]", "compose-cap-add-network"},
+		{"cap-add-net-admin", "cap_add: [NET_ADMIN]", "compose-cap-add-network"},
+		{"sysctls", "sysctls:\n      net.ipv4.ip_forward: 1", "compose-sysctls"},
+		{"routed", "driver_opts:\n      com.docker.network.bridge.gateway_mode_ipv4: routed", "compose-routed"},
+		{"network-mode-host", "network_mode: host", "compose-network-mode-host"},
+	}
+	for _, tc := range classN {
+		for _, form := range markerForms {
+			t.Run(tc.name+"/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				rel := "test/e2e/compose/x.yaml"
+				content := "services:\n  a:\n    @@MARKER@@\n    " + tc.body + "\n"
+				content, dirMarker := withMarker(content, form, true)
+				f.write(rel, content)
+				if dirMarker {
+					writeDirMarker(f, rel)
+				}
+				out, _ := f.report()
+				if !hasRule(out, tc.rule) {
+					t.Fatalf("%s missing with %s marker:\n%s", tc.rule, form, out)
+				}
+			})
+		}
+	}
+
+	t.Run("cap-drop-allowed", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/x.yaml", "services:\n  a:\n    cap_drop: [NET_RAW]\n")
+		out, n := f.report()
+		if n != 0 {
+			t.Fatalf("cap_drop produced findings:\n%s", out)
+		}
+	})
+}
+
+// TestDockerfileRules checks installing a capture tool and USER root.
+func TestDockerfileRules(t *testing.T) {
+	for _, pkg := range []string{"iptables", "tcpdump"} {
+		for _, form := range markerForms {
+			t.Run(pkg+"/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				rel := "test/e2e/case/Dockerfile"
+				content := "FROM scratch\n@@MARKER@@\nRUN apt-get install -y " + pkg + "\n"
+				content, dirMarker := withMarker(content, form, true)
+				f.write(rel, content)
+				if dirMarker {
+					writeDirMarker(f, rel)
+				}
+				out, _ := f.report()
+				if !hasRule(out, "dockerfile-network-package") {
+					t.Fatalf("dockerfile-network-package missing with %s marker:\n%s", form, out)
+				}
+			})
+		}
+	}
+
+	// dockerfile-user-root is class R and is covered by TestRootRulesNeedMarker.
+}
+
+// rootCase is one class R rule: a fixture that triggers it and the rule name.
+type rootCase struct {
+	name string
+	rel  string
+	body string
+	rule string
+	hash bool
+}
+
+func rootCases() []rootCase {
+	return []rootCase{
+		{
+			name: "sudo", rel: "test/e2e/case/root_test.go", rule: "sudo",
+			body: "@@MARKER@@\n\t_ = exec.Command(\"sudo\", \"true\")",
+		},
+		{
+			name: "root-call", rel: "test/e2e/case/root_test.go", rule: "root-call",
+			body: "@@MARKER@@\n\tc.Root(t, \"hostA\", \"ls\")",
+		},
+		{
+			name: "root-user-flag", rel: "test/e2e/case/root_test.go", rule: "root-user-flag",
+			body: "@@MARKER@@\n\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"true\")",
+		},
+		{
+			name: "run-as-root", rel: "test/e2e/case/root_test.go", rule: "run-as-root",
+			body: "@@MARKER@@\n\tRunAs(t, \"root\", nil, \"ls\")",
+		},
+		{
+			name: "root-guard", rel: "test/e2e/case/root_test.go", rule: "root-guard",
+			body: "@@MARKER@@\n\tif os.Geteuid() != 0 {\n\t\tt.Skip(\"requires root\")\n\t}",
+		},
+		{
+			name: "root-syscall", rel: "test/e2e/case/root_test.go", rule: "root-syscall",
+			body: "@@MARKER@@\n\t_ = syscall.Setgroups(nil)",
+		},
+		{
+			name: "credential", rel: "test/e2e/case/root_test.go", rule: "credential",
+			body: "@@MARKER@@\n\tcmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{}}",
+		},
+		{
+			name: "compose-user", rel: "test/e2e/compose/x.yaml", rule: "compose-user-root", hash: true,
+			body: "services:\n  a:\n    @@MARKER@@\n    user: root",
+		},
+		{
+			name: "compose-privileged", rel: "test/e2e/compose/x.yaml", rule: "compose-privileged", hash: true,
+			body: "services:\n  a:\n    @@MARKER@@\n    privileged: true",
+		},
+		{
+			name: "dockerfile-user", rel: "test/e2e/case/Dockerfile", rule: "dockerfile-user-root", hash: true,
+			body: "FROM scratch\n@@MARKER@@\nUSER root",
+		},
+		{
+			name: "privileged-flag", rel: "test/e2e/case/root_test.go", rule: "privileged-flag",
+			body: "@@MARKER@@\n\t_ = exec.Command(\"docker\", \"run\", \"--privileged\", \"img\")",
+		},
+		{
+			name: "cap-add", rel: "test/e2e/case/root_test.go", rule: "cap-add",
+			body: "@@MARKER@@\n\t_ = exec.Command(\"docker\", \"run\", \"--cap-add\", \"SYS_ADMIN\", \"img\")",
+		},
+		{
+			name: "compose-cap-add", rel: "test/e2e/compose/x.yaml", rule: "compose-cap-add", hash: true,
+			body: "services:\n  a:\n    @@MARKER@@\n    cap_add: [SYS_ADMIN]",
+		},
+	}
+}
+
+// TestRootRulesNeedMarker checks that every class R rule is a finding without a
+// marker and passes with each marker form.
+func TestRootRulesNeedMarker(t *testing.T) {
+	for _, tc := range rootCases() {
+		for _, form := range markerForms {
+			t.Run(tc.name+"/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				template := tc.body
+				if !tc.hash {
+					template = goFixture(tc.body)
+				}
+				content, dirMarker := withMarker(template, form, tc.hash)
+				f.write(tc.rel, content)
+				if dirMarker {
+					writeDirMarker(f, tc.rel)
+				}
+				out, _ := f.report()
+				switch form {
+				case "none":
+					if !hasRule(out, tc.rule) {
+						t.Fatalf("%s missing without a marker:\n%s", tc.rule, out)
+					}
+				default:
+					if hasRule(out, tc.rule) {
+						t.Fatalf("%s still a finding with a %s marker:\n%s", tc.rule, form, out)
+					}
+					if hasRule(out, "marker-unused") {
+						t.Fatalf("marker reported unused with %s form:\n%s", form, out)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestMarkerProblems checks a marker without a reason, an unknown id, an id
+// whose statement does not say root, and a marker that exempts nothing.
+func TestMarkerProblems(t *testing.T) {
+	tests := []struct {
+		name   string
+		marker string
+		rule   string
+	}{
+		{"no-reason", "//rootreq:allow " + testReq, "marker-no-reason"},
+		{"unknown-id", "//rootreq:allow REQ-nope-999 because", "marker-unknown-req"},
+		{"not-root", "//rootreq:allow REQ-test-002 because", "marker-req-not-root"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			body := tc.marker + "\n\t_ = exec.Command(\"sudo\", \"true\")"
+			f.write("test/e2e/case/root_test.go", goFixture(body))
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+			if !hasRule(out, "sudo") {
+				t.Fatalf("sudo finding was exempted by an invalid marker:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("unused", func(t *testing.T) {
+		f := newFixture(t)
+		body := "//rootreq:allow " + testReq + " " + testReason + "\n\t_ = 1"
+		f.write("test/e2e/case/root_test.go", goFixture(body))
+		out, _ := f.report()
+		if !hasRule(out, "marker-unused") {
+			t.Fatalf("marker-unused missing:\n%s", out)
+		}
+	})
+}
+
+// TestMarkersOnlyInFirstCommentBlock checks that a file marker after the
+// package clause is ignored.
+func TestMarkersOnlyInFirstCommentBlock(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/root_test.go", "package e2e\n\n//rootreq:file "+testReq+" "+testReason+"\n\nimport \"os/exec\"\n\nfunc use() {\n\t_ = exec.Command(\"sudo\", \"true\")\n}\n")
+	out, _ := f.report()
+	if !hasRule(out, "sudo") {
+		t.Fatalf("a file marker after the package clause exempted the finding:\n%s", out)
+	}
+}
+
+// TestFalsePositives checks the precision rules the tree needs.
+func TestFalsePositives(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/fp_test.go", `package e2e
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+func use(t *testing.T, cmd *exec.Cmd, bin string) {
+	want := 1
+	if os.Geteuid() != 0 {
+		want = 2
+	}
+	_ = want
+	if cmd.SysProcAttr.Credential != nil {
+		t.Log("set")
+	}
+	switchSetgroups = func(g []int) error { return nil }
+	_ = filepath.Join(bin, "sudo")
+	_ = append(steps, "sudo")
+	_ = requireContains(t, out, "iptables")
+	_ = []string{"root", "wheel", "staff", "sudo", "broker-ops"}
+	_ = exec.Command("ip", "route", "show")
+	_ = exec.Command("ip", "-o", "-4", "addr", "show", "to", "10.0.0.1")
+	_ = exec.Command("ss", "-Htn")
+}
+`)
+	out, n := f.report()
+	if n != 0 {
+		t.Fatalf("false positives:\n%s", out)
+	}
+}
+
+// TestTextFalsePositives checks the shell side: a quoted sudo message, a
+// read-only ip command and ss -Htn.
+func TestTextFalsePositives(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/fp.sh", `#!/bin/sh
+echo "sudo apt-get install -y acl"
+ip route show
+ip -o addr show to 10.0.0.1
+ss -Htn
+`)
+	out, n := f.report()
+	if n != 0 {
+		t.Fatalf("false positives:\n%s", out)
+	}
+}
+
+// TestMakefileScope checks that only the test and e2e targets are scanned and
+// that a quoted echo message is not a command.
+func TestMakefileScope(t *testing.T) {
+	f := newFixture(t)
+	f.write("Makefile", "e2e:\n\techo \"sudo apt-get install -y acl\"\n\tsudo true\n")
+	out, _ := f.report()
+	lines := ruleLines(out, "sudo")
+	if len(lines) != 1 || !strings.Contains(lines[0], "Makefile:3:") {
+		t.Fatalf("sudo findings = %q, want only line 3", lines)
+	}
+
+	f = newFixture(t)
+	f.write("Makefile", "lint:\n\tsudo true\n")
+	out, _ = f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("lint target was scanned:\n%s", out)
+	}
+}
+
+// TestWorkflowStepReach checks that a marker on a step's name line covers the
+// whole step and does not leak into the next one.
+func TestWorkflowStepReach(t *testing.T) {
+	const withMarker = `name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: system tests # rootreq:allow REQ-test-001 reason
+        run: |
+          echo hi
+          sudo apt-get install -y acl
+`
+	f := newFixture(t)
+	f.write(".github/workflows/ci.yml", withMarker)
+	out, _ := f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("the step marker did not cover the run block:\n%s", out)
+	}
+
+	f = newFixture(t)
+	f.write(".github/workflows/ci.yml", strings.Replace(withMarker, " # rootreq:allow REQ-test-001 reason", "", 1))
+	out, _ = f.report()
+	if !hasRule(out, "sudo") {
+		t.Fatalf("sudo missing without a step marker:\n%s", out)
+	}
+
+	const leaking = `name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: first # rootreq:allow REQ-test-001 reason
+        run: echo ok
+      - run: sudo true
+`
+	f = newFixture(t)
+	f.write(".github/workflows/ci.yml", leaking)
+	out, _ = f.report()
+	if !hasRule(out, "sudo") {
+		t.Fatalf("a marker leaked into the next step:\n%s", out)
+	}
+
+	const inline = `name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sudo true # rootreq:allow REQ-test-001 reason
+`
+	f = newFixture(t)
+	f.write(".github/workflows/ci.yml", inline)
+	out, _ = f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("an inline run marker did not cover its line:\n%s", out)
+	}
+}
+
+// TestReportExitsZero checks that -report prints counts and succeeds, and that
+// a normal run reports the same findings for the caller to fail on.
+func TestReportExitsZero(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/root_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+	out, n := f.report()
+	if n != 1 {
+		t.Fatalf("report returned %d findings, want 1:\n%s", n, out)
+	}
+	if !strings.Contains(out, "sudo: 1 finding(s)") {
+		t.Fatalf("report has no per-rule count:\n%s", out)
+	}
+	if !strings.Contains(out, "report only; not failing") {
+		t.Fatalf("report has no final line:\n%s", out)
+	}
+	out, n = f.check()
+	if n != 1 || !strings.Contains(out, "needs //rootreq:allow") {
+		t.Fatalf("normal run = %d findings:\n%s", n, out)
+	}
+
+	f = newFixture(t)
+	f.write("test/e2e/case/clean_test.go", "package e2e\n\nfunc ok() {}\n")
+	out, n = f.check()
+	if n != 0 || out != "" {
+		t.Fatalf("clean tree = %d findings:\n%s", n, out)
+	}
+}
+
+// TestDirMarkerStale checks that a directory marker covering no finding fails.
+func TestDirMarkerStale(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/clean/.rootreq", testReq+" "+testReason+"\n")
+	f.write("test/e2e/clean/clean_test.go", "package e2e\n\nfunc ok() {}\n")
+	out, _ := f.report()
+	if !hasRule(out, "marker-unused") {
+		t.Fatalf("stale directory marker not reported:\n%s", out)
+	}
+}
+
+// TestInScope checks the paths the policy covers and the ones it leaves alone.
+func TestInScope(t *testing.T) {
+	covered := []string{
+		"internal/foo/bar_test.go",
+		"internal/foo/bar_testenv.go",
+		"test/e2e/x.go",
+		"internal/testkit/x.go",
+		"test/e2e/x.sh",
+		"test/e2e/compose/x.yaml",
+		"test/e2e/case/Dockerfile",
+		"Makefile",
+		".github/workflows/ci.yml",
+		".github/actions/a/action.yml",
+	}
+	for _, rel := range covered {
+		if !inScope(rel) {
+			t.Errorf("inScope(%q) = false, want true", rel)
+		}
+	}
+	uncovered := []string{
+		"internal/foo/bar.go",
+		"scripts/install.sh",
+		"docs/adr/x.md",
+		"test/e2e/data.json",
+	}
+	for _, rel := range uncovered {
+		if inScope(rel) {
+			t.Errorf("inScope(%q) = true, want false", rel)
+		}
+	}
+}
+
+// TestLiteralArguments checks the argument forms a command can take: an append
+// of a []string, a Sprintf script, a literal command table and the shell path
+// forms.
+func TestLiteralArguments(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"append", `_ = append([]string{"iptables"}, args...)`, "network-command"},
+		{"sprintf-script", `script := fmt.Sprintf("iptables -A OUTPUT -d %s -j DROP", gw)
+	_ = exec.Command("sh", "-c", script)`, "network-command"},
+		{"table", `commands := []string{"iptables", "-A", "OUTPUT", "-j", "DROP"}
+	c.RootOK(t, "hostA", commands...)`, "network-command"},
+		{"table-ip", `commands := []string{"ip", "route", "add", "default"}
+	c.RootOK(t, "hostA", commands...)`, "ip-network-change"},
+		{"append-sudo", `_ = append([]string{"sudo"}, args...)`, "sudo"},
+		{"slash-sh-c", `_ = exec.Command("/bin/sh", "-c", "sudo true")`, "sudo"},
+		{"sh-ec", `_ = exec.Command("sh", "-ec", "iptables -L")`, "network-command"},
+		{"arbitrary-callee", `dsutil.Run(t, "sudo", "-n", "true")`, "sudo"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/args_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+// TestWrapperPrefixes checks the wrappers and prefixes before a command:
+// sudo options, an assignment, timeout, docker exec, a Makefile @ prefix and a
+// command substitution.
+func TestWrapperPrefixes(t *testing.T) {
+	const script = `sudo -n iptables -L
+sudo -E ip route add default
+FOO=1 sudo iptables -L
+timeout 5 iptables -L
+docker exec n ip route add default
+@sudo true
+out=$(sudo iptables -L)
+`
+	f := newFixture(t)
+	f.write("test/e2e/case/wrap.sh", script)
+	out, _ := f.report()
+	if len(ruleLines(out, "sudo")) != 5 {
+		t.Fatalf("sudo findings = %q, want 5:\n%s", ruleLines(out, "sudo"), out)
+	}
+	if len(ruleLines(out, "network-command")) != 4 {
+		t.Fatalf("network findings = %q, want 4:\n%s", ruleLines(out, "network-command"), out)
+	}
+	if len(ruleLines(out, "ip-network-change")) != 2 {
+		t.Fatalf("ip findings = %q, want 2:\n%s", ruleLines(out, "ip-network-change"), out)
+	}
+
+	t.Run("makefile-at", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "e2e:\n\t@sudo true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("sudo missing for the @ prefix:\n%s", out)
+		}
+	})
+}
+
+// TestGoAnyPosition checks ip and ss matched anywhere in a call's arguments.
+func TestGoAnyPosition(t *testing.T) {
+	cases := []struct{ body, rule string }{
+		{`_ = exec.Command("nsenter", "-t", "1", "ip", "route", "add", "default")`, "ip-network-change"},
+		{`_ = exec.Command("x", "ss", "-K")`, "ss-kill"},
+		{`_ = exec.Command("sudo", "-n", "iptables", "-L")`, "network-command"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.rule, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/pos_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+// TestAsRootRequirement checks the four AsRoot argument cases.
+func TestAsRootRequirement(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"valid", `AsRoot("REQ-test-001")`, ""},
+		{"unknown", `AsRoot("REQ-nope-999")`, "asroot-unknown-req"},
+		{"not-root", `AsRoot("REQ-test-002")`, "asroot-req-not-root"},
+		{"nonliteral", `AsRoot(req)`, "asroot-nonliteral"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/asroot_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if tc.rule == "" {
+				if strings.Contains(out, ": asroot-") {
+					t.Fatalf("valid AsRoot reported:\n%s", out)
+				}
+				return
+			}
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+// TestNonASCIILineNumbers checks that a multibyte line does not shift the line
+// number of a later finding. Seven check marks on one line make the byte and
+// rune counts differ enough that a rune-indexed map reports the wrong line.
+func TestNonASCIILineNumbers(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/fp.sh", `#!/bin/sh
+# ✔✔✔✔✔✔✔ marks
+iptables -L
+echo done
+`)
+	out, _ := f.report()
+	if !strings.Contains(out, "test/e2e/case/fp.sh:3: network-command:") {
+		t.Fatalf("finding not on line 3:\n%s", out)
+	}
+}
+
+// TestExtendedSyntax checks the extra spellings: container flags, the
+// root-user forms, a /proc/sys/net write, the macOS firewall tools, ip
+// abbreviations, syscalls and compose values.
+func TestExtendedSyntax(t *testing.T) {
+	sh := `docker run --privileged --network=host --cap-add NET_ADMIN --cap-add SYS_ADMIN --sysctl net.ipv4.ip_forward=1 img
+docker exec -u 0 n true
+docker exec --user root n true
+docker exec --user=0 n true
+docker exec --user=root n true
+echo 1 > /proc/sys/net/ipv4/ip_forward
+cat /proc/sys/net/ipv4/ip_forward
+pfctl -f rules
+dnctl list
+networksetup -listallnetworkservices
+`
+	f := newFixture(t)
+	f.write("test/e2e/case/ext.sh", sh)
+	out, _ := f.report()
+	for _, rule := range []string{"privileged-flag", "network-mode-host", "cap-add-network", "cap-add", "sysctl-flag", "proc-sys-net", "network-command"} {
+		if !hasRule(out, rule) {
+			t.Fatalf("%s missing:\n%s", rule, out)
+		}
+	}
+	if len(ruleLines(out, "proc-sys-net")) != 1 {
+		t.Fatalf("proc-sys-net = %q, want the write only", ruleLines(out, "proc-sys-net"))
+	}
+	if len(ruleLines(out, "root-user-flag")) < 3 {
+		t.Fatalf("root-user-flag = %q, want the -u/--user forms", ruleLines(out, "root-user-flag"))
+	}
+
+	t.Run("ip-abbreviations", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/abbr_test.go", goFixture("\t_ = exec.Command(\"ip\", \"r\", \"add\", \"default\")\n\t_ = exec.Command(\"ip\", \"a\", \"add\", \"10.0.0.1/24\")\n\t_ = exec.Command(\"ip\", \"l\", \"set\", \"eth0\", \"down\")\n\t_ = exec.Command(\"ip\", \"-n\", \"ns\", \"route\", \"add\", \"default\")\n\t_ = exec.Command(\"ss\", \"--kill\")"))
+		out, _ := f.report()
+		if len(ruleLines(out, "ip-network-change")) != 4 {
+			t.Fatalf("ip abbreviations = %q, want 4", ruleLines(out, "ip-network-change"))
+		}
+		if !hasRule(out, "ss-kill") {
+			t.Fatalf("ss --kill missing:\n%s", out)
+		}
+	})
+
+	t.Run("go-syscalls", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/sys_test.go", goFixture("\t_ = syscall.Seteuid(0)\n\t_ = syscall.Setresuid(0, 0, 0)\n\t_ = syscall.Setns(0, 0)"))
+		out, _ := f.report()
+		if len(ruleLines(out, "root-syscall")) != 3 {
+			t.Fatalf("root-syscall = %q, want 3", ruleLines(out, "root-syscall"))
+		}
+	})
+
+	t.Run("compose", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/x.yaml", `services:
+  a:
+    user: "0:0"
+  b:
+    user: root:root
+  c:
+    privileged: True
+  d:
+    cap_add: ALL
+  e:
+    cap_add: [CAP_NET_ADMIN]
+  f:
+    cap_add: [cap_net_admin]
+  g:
+    cap_add: [SYS_ADMIN]
+  h:
+    user: "0"
+`)
+		out, _ := f.report()
+		if len(ruleLines(out, "compose-user-root")) != 3 {
+			t.Fatalf("compose-user-root = %q, want 3", ruleLines(out, "compose-user-root"))
+		}
+		if len(ruleLines(out, "compose-privileged")) != 1 {
+			t.Fatalf("compose-privileged = %q, want 1", ruleLines(out, "compose-privileged"))
+		}
+		if len(ruleLines(out, "compose-cap-add-network")) != 3 {
+			t.Fatalf("compose-cap-add-network = %q, want 3", ruleLines(out, "compose-cap-add-network"))
+		}
+		if len(ruleLines(out, "compose-cap-add")) != 1 {
+			t.Fatalf("compose-cap-add = %q, want 1", ruleLines(out, "compose-cap-add"))
+		}
+	})
+
+	t.Run("dockerfile-user-zero", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/Dockerfile", "FROM scratch\nUSER 0\n")
+		out, _ := f.report()
+		if !hasRule(out, "dockerfile-user-root") {
+			t.Fatalf("USER 0 missing:\n%s", out)
+		}
+	})
+}
+
+// TestActionFile checks an inline run in a composite action and a folded run
+// block.
+func TestActionFile(t *testing.T) {
+	t.Run("inline", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/actions/a/action.yml", "name: a\nruns:\n  using: composite\n  steps:\n    - run: sudo true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("inline action run not scanned:\n%s", out)
+		}
+	})
+	t.Run("folded", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/workflows/ci.yml", "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: >\n          echo hi\n          sudo true\n")
+		out, _ := f.report()
+		if !strings.Contains(out, ".github/workflows/ci.yml:9: sudo:") {
+			t.Fatalf("folded run line wrong:\n%s", out)
+		}
+	})
+}
+
+// TestMarkerEdges checks the marker reach rules: an illegal directory marker,
+// a relative -prd, a tail marker, a standalone marker and directory reach.
+func TestMarkerEdges(t *testing.T) {
+	t.Run("root-dir-marker", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".rootreq", testReq+" "+testReason+"\n")
+		if _, err := run(f.root, f.prd, true, &bytes.Buffer{}); err == nil {
+			t.Fatal("a .rootreq at the root was accepted")
+		}
+	})
+	t.Run("dir-marker-outside-test", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("cmd/.rootreq", testReq+" "+testReason+"\n")
+		if _, err := run(f.root, f.prd, true, &bytes.Buffer{}); err == nil {
+			t.Fatal("a .rootreq outside test/ was accepted")
+		}
+	})
+	t.Run("prd-relative-to-root", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("docs/prd/features/prd.md", testPRD)
+		f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"sudo\", \"true\")"))
+		var buf bytes.Buffer
+		if _, err := run(f.root, "docs/prd/features", true, &buf); err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		if hasRule(buf.String(), "marker-unknown-req") || hasRule(buf.String(), "sudo") {
+			t.Fatalf("relative -prd did not resolve:\n%s", buf.String())
+		}
+	})
+	t.Run("tail-marker-covers-own-line", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/root_test.go", goFixture("\tx := 1 //rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"sudo\", \"true\")"))
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a tail marker exempted the next line:\n%s", out)
+		}
+	})
+	t.Run("standalone-marker-covers-next-line", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"sudo\", \"true\")"))
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a standalone marker did not exempt the next line:\n%s", out)
+		}
+	})
+	t.Run("dir-marker-subdir-not-sibling", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/system/.rootreq", testReq+" "+testReason+"\n")
+		f.write("test/e2e/system/a_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+		f.write("test/e2e/systemx/b_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+		out, _ := f.report()
+		lines := ruleLines(out, "sudo")
+		if len(lines) != 1 || !strings.Contains(lines[0], "systemx/b_test.go") {
+			t.Fatalf("directory reach = %q, want only the sibling:\n%s", lines, out)
+		}
+	})
+}
+
+// TestMixedMarkerIDs checks that one bad id invalidates the whole marker.
+func TestMixedMarkerIDs(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow "+testReq+" REQ-nope-999 because\n\t_ = exec.Command(\"sudo\", \"true\")"))
+	out, _ := f.report()
+	if !hasRule(out, "marker-unknown-req") {
+		t.Fatalf("unknown id in a mixed marker not reported:\n%s", out)
+	}
+	if !hasRule(out, "sudo") {
+		t.Fatalf("an invalid marker exempted the finding:\n%s", out)
+	}
+}
+
+// TestSkipPath checks root-relative skips: only the top-level docs is skipped.
+func TestSkipPath(t *testing.T) {
+	skipped := []string{"docs", "docs/x", "third_party/x", "scripts/check-test-privilege", "scripts/check-test-privilege/x", ".workflow/scratch"}
+	for _, rel := range skipped {
+		if !skipPath(rel) {
+			t.Errorf("skipPath(%q) = false, want true", rel)
+		}
+	}
+	kept := []string{"test/docs/x", "internal/docs/x", "scripts/check-test-privilege-other"}
+	for _, rel := range kept {
+		if skipPath(rel) {
+			t.Errorf("skipPath(%q) = true, want false", rel)
+		}
+	}
+}
+
+// TestCallForms checks the command call forms and the root guard's sudo branch.
+func TestCallForms(t *testing.T) {
+	t.Run("exec-forms", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/forms_test.go", goFixture(`	Exec(t, []string{"sudo", "-n", "true"}, nil)
+	ExecTimeout(t, []string{"iptables", "-L"}, nil, time.Second)
+	exec.CommandContext(ctx, "sudo", "true")
+	c.RootOK(t, "hostA", "sudo", "true")
+	NewSession("root")`))
+		out, _ := f.report()
+		if len(ruleLines(out, "sudo")) != 3 {
+			t.Fatalf("sudo = %q, want 3", ruleLines(out, "sudo"))
+		}
+		if !hasRule(out, "network-command") {
+			t.Fatalf("network-command missing:\n%s", out)
+		}
+		if !hasRule(out, "run-as-root") {
+			t.Fatalf("run-as-root missing:\n%s", out)
+		}
+	})
+
+	t.Run("credential-assignment", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/cred_test.go", goFixture("\tcmd.SysProcAttr.Credential = &syscall.Credential{}"))
+		out, _ := f.report()
+		if !hasRule(out, "credential") {
+			t.Fatalf("credential assignment missing:\n%s", out)
+		}
+	})
+
+	t.Run("guard-sudo-branch", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/guard_test.go", goFixture("\tif os.Geteuid() != 0 {\n\t\t_ = exec.Command(\"sudo\", os.Args[0])\n\t}"))
+		out, _ := f.report()
+		if !hasRule(out, "root-guard") {
+			t.Fatalf("root-guard missing for a sudo re-run:\n%s", out)
+		}
+	})
+}
+
+// TestNestedCommandTable checks a [][]string command table, whose inner
+// literals may omit the []string type. Each row is one command.
+func TestNestedCommandTable(t *testing.T) {
+	t.Run("compose-rows", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/harness/x_test.go", `package harness
+
+import "testing"
+
+func f(t *testing.T, c *Cluster) {
+	for _, command := range [][]string{
+		{"ip", "addr"},
+		{"ip", "route"},
+		{"iptables-save"},
+	} {
+		_, _ = c.RootOK(t, "node", command...)
+	}
+}
+`)
+		out, _ := f.report()
+		lines := ruleLines(out, "network-command")
+		if len(lines) != 1 || !strings.Contains(lines[0], "iptables-save") {
+			t.Fatalf("network-command = %q, want only iptables-save:\n%s", lines, out)
+		}
+	})
+	t.Run("two-rows", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/x_test.go", `package e2e
+
+func f() {
+	rows := [][]string{{"iptables", "-L"}, {"tcpdump", "-i", "any"}}
+	_ = rows
+}
+`)
+		out, _ := f.report()
+		if len(ruleLines(out, "network-command")) != 2 {
+			t.Fatalf("network-command = %q, want two rows:\n%s", ruleLines(out, "network-command"), out)
+		}
+	})
+}
+
+// TestDoubleQuoteSubstitution checks a command substitution inside double
+// quotes, with nested quotes, in a shell and in a Go sh -c argument.
+func TestDoubleQuoteSubstitution(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/subst.sh", `have="$(sudo dscl . -read "/Users/$name" UniqueID 2>/dev/null | awk '{print $2}')" || true
+x="$(iptables -S)"
+v="`+"`"+`tcpdump -c 1`+"`"+`"
+`)
+	out, _ := f.report()
+	lines := ruleLines(out, "sudo")
+	if len(lines) != 1 || !strings.Contains(lines[0], "case/subst.sh:1:") {
+		t.Fatalf("sudo = %q, want the substitution on line 1:\n%s", lines, out)
+	}
+	if len(ruleLines(out, "network-command")) != 2 {
+		t.Fatalf("network-command = %q, want iptables and tcpdump:\n%s", ruleLines(out, "network-command"), out)
+	}
+
+	t.Run("go-sh-c", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/subst_test.go", goFixture(`	_ = exec.Command("sh", "-c", "have=\"$(sudo dscl . -read /Users/x UniqueID)\"")
+	_ = exec.Command("sh", "-c", "x=\"$(iptables -S)\"")`))
+		out, _ := f.report()
+		lines := ruleLines(out, "sudo")
+		if len(lines) != 1 || strings.Contains(lines[0], ":0:") {
+			t.Fatalf("sudo = %q, want one finding on a real line:\n%s", lines, out)
+		}
+		if !hasRule(out, "network-command") {
+			t.Fatalf("iptables substitution missing:\n%s", out)
+		}
+	})
+}
+
+// TestCommandProgramForms checks a program name followed by a variadic
+// argument, a program alone and an arbitrary runner with a variadic sudo.
+func TestCommandProgramForms(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"variadic-network", `_ = exec.Command("iptables", args...)`, "network-command"},
+		{"alone-network", `_ = exec.Command("tcpdump")`, "network-command"},
+		{"path-sudo", `_ = exec.Command("/usr/bin/sudo", "true")`, "sudo"},
+		{"path-iptables", `_ = exec.Command("/usr/sbin/iptables", "-L")`, "network-command"},
+		{"variadic-sudo", `_ = exec.Command("sudo", args...)`, "sudo"},
+		{"run-variadic-sudo", `dsutil.Run(t, "sudo", args...)`, "sudo"},
+		{"runner-variadic-sudo", `runWithEnv(t, account, nil, "sudo", argv...)`, "sudo"},
+		{"install-variadic-sudo", `runInstallScriptAs(t, account, env(), archive, "sudo", args...)`, "sudo"},
+		{"network-split", `_ = exec.Command("docker", "run", "--network", "host", "img")`, "network-mode-host"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/forms_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+// TestProgramPath checks that a program's directory path is dropped before it
+// is compared.
+func TestProgramPath(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/path.sh", `/usr/sbin/iptables -L
+/usr/bin/sudo true
+/sbin/tc qdisc add dev eth0 root
+`)
+	out, _ := f.report()
+	if len(ruleLines(out, "network-command")) != 2 {
+		t.Fatalf("network-command = %q, want iptables and tc:\n%s", ruleLines(out, "network-command"), out)
+	}
+	if !hasRule(out, "sudo") {
+		t.Fatalf("sudo missing for /usr/bin/sudo:\n%s", out)
+	}
+}
+
+// TestTextLongNamesAnyPosition checks a long network program at any word
+// position, with variables, a retry prefix and xargs.
+func TestTextLongNamesAnyPosition(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/long.sh", `$SUDO iptables -F
+${SUDO} tcpdump -i any
+retry 3 iptables -A INPUT -j DROP
+xargs tc qdisc add dev eth0 root
+`)
+	out, _ := f.report()
+	if len(ruleLines(out, "network-command")) != 4 {
+		t.Fatalf("network-command = %q, want four:\n%s", ruleLines(out, "network-command"), out)
+	}
+}
+
+// TestIPObjects checks the mutating subcommands of every ip object, full and
+// abbreviated, and keeps the read-only ones clean.
+func TestIPObjects(t *testing.T) {
+	mutating := [][]string{
+		{"ip", "ro", "add", "default"},
+		{"ip", "route", "add", "default"},
+		{"ip", "address", "add", "10.0.0.1/24"},
+		{"ip", "link", "set", "eth0", "down"},
+		{"ip", "rule", "add", "priority", "100"},
+		{"ip", "neighbour", "add", "10.0.0.1", "lladdr", "00:11:22:33:44:55"},
+		{"ip", "neighbor", "add", "10.0.0.1", "lladdr", "00:11:22:33:44:55"},
+		{"ip", "nei", "add", "10.0.0.1", "lladdr", "00:11:22:33:44:55"},
+		{"ip", "netns", "add", "ns1"},
+		{"ip", "tuntap", "add", "tun0", "mode", "tap"},
+		{"ip", "tunnel", "add", "tun0", "mode", "gre"},
+		{"ip", "maddress", "add", "33:33:00:00:00:01", "dev", "eth0"},
+		{"ip", "mroute", "add", "10.0.0.0/8", "dev", "eth0"},
+		{"ip", "nexthop", "add", "id", "1", "via", "10.0.0.1"},
+		{"ip", "xfrm", "state", "add", "src", "10.0.0.1"},
+		{"ip", "vrf", "add", "vrf1"},
+	}
+	for _, args := range mutating {
+		t.Run(strings.Join(args, "-"), func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/ip_test.go", goFixture("\t_ = exec.Command("+quoteArgs(args)+")"))
+			out, _ := f.report()
+			if !hasRule(out, "ip-network-change") {
+				t.Fatalf("ip-network-change missing for %v:\n%s", args, out)
+			}
+		})
+	}
+
+	t.Run("read-only", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/ip_test.go", goFixture(`	_ = exec.Command("ip", "route", "show")
+	_ = exec.Command("ip", "address", "show")
+	_ = exec.Command("ip", "neigh", "show")
+	_ = exec.Command("ip", "netns", "list")
+	_ = exec.Command("ip", "netns", "exec", "ns1", "true")
+	_ = exec.Command("ip", "r", "s")
+	_ = exec.Command("ip", "route", "sh")
+	_ = exec.Command("ip", "ro", "lst")
+	_ = exec.Command("ip", "monitor", "route")`))
+		out, _ := f.report()
+		if hasRule(out, "ip-network-change") {
+			t.Fatalf("a read-only ip command was reported:\n%s", out)
+		}
+	})
+}
+
+// quoteArgs renders a string list as Go string literals.
+func quoteArgs(args []string) string {
+	var parts []string
+	for _, a := range args {
+		parts = append(parts, `"`+a+`"`)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// TestDockerfileForms checks an environment assignment before the package
+// manager, a versioned package, USER with a group and a *.Dockerfile.
+func TestDockerfileForms(t *testing.T) {
+	t.Run("env-assignment", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/Dockerfile", "FROM debian\nRUN DEBIAN_FRONTEND=noninteractive apt-get install -y tcpdump\n")
+		out, _ := f.report()
+		if !hasRule(out, "dockerfile-network-package") {
+			t.Fatalf("dockerfile-network-package missing:\n%s", out)
+		}
+		if hasRule(out, "network-command") {
+			t.Fatalf("an install line also produced a network-command:\n%s", out)
+		}
+	})
+	t.Run("versioned-package", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/Dockerfile", "FROM debian\nRUN apt-get install -y iptables=1.8.9-2\n")
+		out, _ := f.report()
+		if !hasRule(out, "dockerfile-network-package") {
+			t.Fatalf("dockerfile-network-package missing:\n%s", out)
+		}
+	})
+	t.Run("user-forms", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/Dockerfile", "FROM debian\nUSER root:root\nUSER 0:0\n")
+		out, _ := f.report()
+		if len(ruleLines(out, "dockerfile-user-root")) != 2 {
+			t.Fatalf("dockerfile-user-root = %q, want 2:\n%s", ruleLines(out, "dockerfile-user-root"), out)
+		}
+	})
+	t.Run("dockerfile-suffix", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/realsession/hosta.Dockerfile", "FROM debian\nRUN apt-get install -y tcpdump\n")
+		out, _ := f.report()
+		if !hasRule(out, "dockerfile-network-package") {
+			t.Fatalf("a *.Dockerfile was not scanned:\n%s", out)
+		}
+	})
+}
+
+// TestComposeScopeAndCommands checks that a test YAML with services is compose
+// even outside compose/, and that command, entrypoint and healthcheck.test are
+// commands.
+func TestComposeScopeAndCommands(t *testing.T) {
+	t.Run("services-outside-compose-dir", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/other.yaml", "services:\n  a:\n    cap_add: [NET_ADMIN]\n")
+		out, _ := f.report()
+		if !hasRule(out, "compose-cap-add-network") {
+			t.Fatalf("a test YAML with services was not treated as compose:\n%s", out)
+		}
+	})
+	t.Run("command", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    command: [\"sh\", \"-c\", \"iptables -L\"]\n")
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("compose command not scanned:\n%s", out)
+		}
+	})
+	t.Run("entrypoint", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    entrypoint: tcpdump -i any\n")
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("compose entrypoint not scanned:\n%s", out)
+		}
+	})
+	t.Run("healthcheck", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    healthcheck:\n      test: [\"CMD-SHELL\", \"iptables -L\"]\n")
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("compose healthcheck.test not scanned:\n%s", out)
+		}
+	})
+	t.Run("non-compose-yaml-run", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/data/steps.yaml", "run: sudo true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a test YAML was not scanned at all:\n%s", out)
+		}
+	})
+	t.Run("test-makefile-all-targets", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/Makefile", "check:\n\tsudo true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a Makefile under test/ did not scan its targets:\n%s", out)
+		}
+	})
+}
+
+// TestWorkflowOptionsAndShell checks container and service options and the
+// shell values.
+func TestWorkflowOptionsAndShell(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"container-cap-add", "container:\n      image: x\n      options: --cap-add NET_ADMIN --privileged\n", "cap-add-network"},
+		{"container-privileged", "container:\n      image: x\n      options: --privileged\n", "privileged-flag"},
+		{"service-sysctl", "services:\n      redis:\n        image: r\n        options: --sysctl net.ipv4.ip_forward=1\n", "sysctl-flag"},
+		{"step-shell", "steps:\n      - run: echo hi\n        shell: sudo bash {0}\n", "sudo"},
+		{"defaults-shell", "defaults:\n  run:\n    shell: sudo -E bash -e {0}\n", "sudo"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			body := "name: t\non: push\n"
+			if tc.name == "defaults-shell" {
+				body += tc.body + "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n"
+			} else {
+				body += "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    " + tc.body
+			}
+			f.write(".github/workflows/ci.yml", body)
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+// TestCredentialForms checks a Credential literal anywhere and through a local
+// variable.
+func TestCredentialForms(t *testing.T) {
+	t.Run("local-variable", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/cred_test.go", goFixture(`	cred := &syscall.Credential{Uid: 0}
+	attr.Credential = cred`))
+		out, _ := f.report()
+		if !hasRule(out, "credential") {
+			t.Fatalf("credential missing:\n%s", out)
+		}
+	})
+	t.Run("literal", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/cred_test.go", goFixture("\t_ = &syscall.Credential{Uid: 0}"))
+		out, _ := f.report()
+		if !hasRule(out, "credential") {
+			t.Fatalf("credential literal missing:\n%s", out)
+		}
+	})
+	t.Run("field-assignment", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/cred_test.go", goFixture("\tattr.Credential = &unix.Credential{}"))
+		out, _ := f.report()
+		if !hasRule(out, "credential") {
+			t.Fatalf("Credential field assignment missing:\n%s", out)
+		}
+	})
+}
+
+// TestNetworkFalsePositives checks a Sprintf message, a data argument named
+// route, a package list without a program at its first word, a string function
+// argument and sudo as data.
+func TestNetworkFalsePositives(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/harness/fp_test.go", `package harness
+
+import (
+	"fmt"
+	"os/exec"
+)
+
+func f(t *testing.T, dir string, pid int, node string) {
+	_ = fmt.Sprintf("tcpdump %d on %s to stop", pid, node)
+	writeNetDirFile(t, dir, "route", "eth0 00000000\n")
+	for _, args := range [][]string{{"route", "show"}, {"-6", "route", "show"}} {
+		_, _ = exec.Command("ip", args...).CombinedOutput()
+	}
+	_ = strings.Contains(err.Error(), "ifconfig")
+	_ = strings.Contains(joined, "iptables-save")
+	_ = filepath.Join(dir, "iptables")
+	_ = requireContains(t, out, "sudo")
+	_ = append(steps, "sudo")
+}
+
+var packages = []string{"ca-certificates", "tcpdump"}
+var tools = []string{"iptables", "ip6tables", "nftables", "tcpdump"}
+`)
+	out, _ := f.report()
+	lines := ruleLines(out, "network-command")
+	if len(lines) != 1 || !strings.Contains(lines[0], "iptables") {
+		t.Fatalf("network-command = %q, want only the iptables table header:\n%s", lines, out)
+	}
+}
+
+// TestNetworkTrueHitsKeep checks the real forms: a RootOK with an appended
+// table, a Root program and a Sprintf script that reaches sh -c.
+func TestNetworkTrueHitsKeep(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/harness/tp_test.go", `package harness
+
+import "fmt"
+
+func f(t *testing.T, c *Cluster, node string, spec []string) {
+	c.RootOK(t, node, append([]string{"iptables", "-D", "chain"}, spec...)...)
+	c.Root(t, node, "iptables", "-nvx", "-L", "chain")
+	script := fmt.Sprintf("rm -f %s; nohup tcpdump -i any -w %s &", "/tmp/a", "/tmp/b")
+	c.Root(t, node, "sh", "-c", script)
+}
+
+func g(t *testing.T, bin string) {
+	run(t, "sudo", "-n", bin, "service", "install")
+}
+`)
+	out, _ := f.report()
+	if len(ruleLines(out, "network-command")) < 3 {
+		t.Fatalf("network-command = %q, want the real forms:\n%s", ruleLines(out, "network-command"), out)
+	}
+	if !hasRule(out, "sudo") {
+		t.Fatalf("sudo missing for run(t, \"sudo\", ...):\n%s", out)
+	}
+}
+
+// TestClassNMarkerForms checks that no marker form exempts a class N rule
+// added after the first rule set.
+func TestClassNMarkerForms(t *testing.T) {
+	cases := []struct {
+		name   string
+		rel    string
+		goFile bool
+		body   string
+		rule   string
+	}{
+		{"sysctl-flag", "test/e2e/case/n_test.go", true, "@@MARKER@@\n\t_ = exec.Command(\"docker\", \"run\", \"--sysctl\", \"net.ipv4.ip_forward=1\", \"img\")", "sysctl-flag"},
+		{"proc-sys-net", "test/e2e/case/n.sh", false, "@@MARKER@@\necho 1 > /proc/sys/net/ipv4/ip_forward\n", "proc-sys-net"},
+		{"cap-add-network", "test/e2e/case/n_test.go", true, "@@MARKER@@\n\t_ = exec.Command(\"docker\", \"run\", \"--cap-add\", \"NET_ADMIN\", \"img\")", "cap-add-network"},
+		{"network-mode-host", "test/e2e/case/n_test.go", true, "@@MARKER@@\n\t_ = exec.Command(\"docker\", \"run\", \"--network\", \"host\", \"img\")", "network-mode-host"},
+	}
+	for _, tc := range cases {
+		for _, form := range markerForms {
+			t.Run(tc.name+"/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				content := tc.body
+				if tc.goFile {
+					content = goFixture(content)
+				}
+				content, dirMarker := withMarker(content, form, !tc.goFile)
+				f.write(tc.rel, content)
+				if dirMarker {
+					writeDirMarker(f, tc.rel)
+				}
+				out, _ := f.report()
+				if !hasRule(out, tc.rule) {
+					t.Fatalf("%s missing with %s marker:\n%s", tc.rule, form, out)
+				}
+			})
+		}
+	}
+}
+
+// TestReportExitCode checks the status a run with findings has, with and
+// without -report.
+func TestReportExitCode(t *testing.T) {
+	if got := exitCode(1, true); got != 0 {
+		t.Fatalf("exitCode(1, report) = %d, want 0", got)
+	}
+	if got := exitCode(1, false); got != 1 {
+		t.Fatalf("exitCode(1) = %d, want 1", got)
+	}
+	if got := exitCode(0, false); got != 0 {
+		t.Fatalf("exitCode(0) = %d, want 0", got)
+	}
+}
+
+// TestDirMarkerSubdirectory checks that a directory marker covers a nested
+// subdirectory.
+func TestDirMarkerSubdirectory(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/system/.rootreq", testReq+" "+testReason+"\n")
+	f.write("test/e2e/system/sub/x_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+	out, _ := f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("a directory marker did not cover its subdirectory:\n%s", out)
+	}
+}
+
+// TestProcSysNetWrites checks the writes without a space and through tee -a,
+// and keeps a read clean.
+func TestProcSysNetWrites(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/proc.sh", `echo 1 >/proc/sys/net/ipv4/ip_forward
+echo 1 | tee -a /proc/sys/net/ipv4/ip_forward
+cat /proc/sys/net/ipv4/ip_forward
+`)
+	out, _ := f.report()
+	if len(ruleLines(out, "proc-sys-net")) != 2 {
+		t.Fatalf("proc-sys-net = %q, want the two writes:\n%s", ruleLines(out, "proc-sys-net"), out)
+	}
+}
+
+// TestRootUserFlagAdjacency checks that -u pairs with 0 only next to it in the
+// same call or composite literal.
+func TestRootUserFlagAdjacency(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/u_test.go", goFixture(`	var a = []string{"-u"}
+	_ = a
+	var b = "0"
+	_ = b`))
+	out, _ := f.report()
+	if hasRule(out, "root-user-flag") {
+		t.Fatalf("unrelated -u and 0 were paired:\n%s", out)
+	}
+
+	f = newFixture(t)
+	f.write("test/e2e/case/u_test.go", goFixture("\tvar a = []string{\"-u\", \"0\"}\n\t_ = a"))
+	out, _ = f.report()
+	if !hasRule(out, "root-user-flag") {
+		t.Fatalf("an adjacent -u 0 was not paired:\n%s", out)
+	}
+}
+
+// TestFileMarkerFirstBlock checks that a file marker counts only in the first
+// comment block.
+func TestFileMarkerFirstBlock(t *testing.T) {
+	t.Run("first-block", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/first.sh", "# rootreq:file "+testReq+" "+testReason+"\nsudo true\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a first-block file marker did not exempt:\n%s", out)
+		}
+	})
+	t.Run("second-block-ignored", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/second.sh", "# a header\n\n# rootreq:file "+testReq+" "+testReason+"\nsudo true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a second-block file marker exempted:\n%s", out)
+		}
+	})
+	t.Run("go-second-group-ignored", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/second_test.go", "// a header\n\n//rootreq:file "+testReq+" "+testReason+"\n\npackage e2e\n\nimport \"os/exec\"\n\nfunc f() { _ = exec.Command(\"sudo\", \"true\") }\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a second Go comment group exempted:\n%s", out)
+		}
+	})
+}
+
+// TestIllegalDirMarkers checks that a .rootreq at test or test/e2e is refused.
+func TestIllegalDirMarkers(t *testing.T) {
+	for _, dir := range []string{"test", "test/e2e"} {
+		t.Run(dir, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(dir+"/.rootreq", testReq+" "+testReason+"\n")
+			if _, err := run(f.root, f.prd, true, &bytes.Buffer{}); err == nil {
+				t.Fatalf("a .rootreq at %s was accepted", dir)
+			}
+		})
+	}
+}
+
+// TestRequirementHeadingStop checks that a requirement statement ends at any
+// heading, so a root word under a later heading does not count.
+func TestRequirementHeadingStop(t *testing.T) {
+	f := newFixture(t)
+	f.writeAbsolute(filepath.Join(f.prd, "prd-more.md"), `### REQ-test-003
+
+Nothing privileged here.
+
+## Details
+
+the root
+`)
+	f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow REQ-test-003 because\n\t_ = exec.Command(\"sudo\", \"true\")"))
+	out, _ := f.report()
+	if !hasRule(out, "marker-req-not-root") || !hasRule(out, "sudo") {
+		t.Fatalf("the statement did not stop at the heading:\n%s", out)
+	}
+}
+
+// TestGeteuidForms checks the syscall and unix geteuid guards.
+func TestGeteuidForms(t *testing.T) {
+	for _, body := range []string{`	if syscall.Geteuid() != 0 {
+		t.Skip("requires root")
+	}`, `	if unix.Geteuid() != 0 {
+		t.Skip("requires root")
+	}`} {
+		f := newFixture(t)
+		f.write("test/e2e/case/guard_test.go", goFixture(body))
+		out, _ := f.report()
+		if !hasRule(out, "root-guard") {
+			t.Fatalf("geteuid guard missing:\n%s\n%s", body, out)
+		}
+	}
+}
+
+// TestSudoFamily checks that su, runuser and doas count as sudo.
+func TestSudoFamily(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/family.sh", "su -c true\nrunuser -u root -- true\ndoas true\n")
+	out, _ := f.report()
+	if len(ruleLines(out, "sudo")) != 3 {
+		t.Fatalf("sudo = %q, want su, runuser and doas:\n%s", ruleLines(out, "sudo"), out)
+	}
+}
+
+// TestShebangWithoutExtension checks an extensionless script under test/.
+func TestShebangWithoutExtension(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/runme", "#!/bin/sh\nsudo true\n")
+	out, _ := f.report()
+	if !hasRule(out, "sudo") {
+		t.Fatalf("an extensionless shebang script was not scanned:\n%s", out)
+	}
+}
+
+// TestRunLineMarkerChecksBlock checks that a marker on a run: | line covers the
+// whole block, including a command on its second line.
+func TestRunLineMarkerChecksBlock(t *testing.T) {
+	const marked = `name: t
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: system tests
+        run: | # rootreq:allow REQ-test-001 reason
+          echo hi
+          sudo true
+`
+	f := newFixture(t)
+	f.write(".github/workflows/ci.yml", marked)
+	out, _ := f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("the run-line marker did not cover the second block line:\n%s", out)
+	}
+
+	f = newFixture(t)
+	f.write(".github/workflows/ci.yml", strings.Replace(marked, " # rootreq:allow REQ-test-001 reason", "", 1))
+	out, _ = f.report()
+	if !hasRule(out, "sudo") {
+		t.Fatalf("sudo missing without the run-line marker:\n%s", out)
+	}
+}
+
+// TestArbitraryCalleeNetworkPrograms checks a long network program in any
+// callee, whatever its name and whether or not a variadic follows.
+func TestArbitraryCalleeNetworkPrograms(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/callee_test.go", goFixture(`	runWithin(t, d, "tcpdump", "-i", "any")
+	helper(t, "nft", "flush", "ruleset")
+	helper(t, "conntrack", "-F")
+	helper(t, "sysctl", "-w", "net.ipv4.ip_forward=1")
+	run(t, "iptables", "-L")
+	runOut(t, "/usr/sbin/iptables", "-L")`))
+	out, _ := f.report()
+	if len(ruleLines(out, "network-command")) != 6 {
+		t.Fatalf("network-command = %q, want six arbitrary callees:\n%s", ruleLines(out, "network-command"), out)
+	}
+}
+
+// TestIPPrefixResolution checks an ip object prefix resolved in iproute2
+// table order, so l is link, m is maddress, n is neighbor, net is netns and t
+// is tunnel.
+func TestIPPrefixResolution(t *testing.T) {
+	args := [][]string{
+		{"ip", "n", "add", "10.0.0.1", "lladdr", "00:11:22:33:44:55"},
+		{"ip", "n", "flush", "dev", "eth0"},
+		{"ip", "ne", "add", "10.0.0.1", "lladdr", "00:11:22:33:44:55"},
+		{"ip", "tun", "add", "tun0", "mode", "gre"},
+		{"ip", "m", "add", "33:33:00:00:00:01", "dev", "eth0"},
+		{"ip", "mr", "add", "10.0.0.0/8", "dev", "eth0"},
+		{"ip", "nex", "add", "id", "1", "via", "10.0.0.1"},
+		{"ip", "x", "state", "add", "src", "10.0.0.1"},
+		{"ip", "mptcp", "endpoint", "add", "10.0.0.1"},
+		{"ip", "ioam", "namespace", "add", "ioam0"},
+		{"ip", "ntbl", "add", "table1"},
+		{"ip", "tunl", "add", "tun0"},
+		{"ip", "stats", "flush"},
+		{"ip", "tcp_metrics", "flush"},
+		{"ip", "l", "set", "eth0", "down"},
+		{"ip", "net", "add", "ns1"},
+	}
+	for _, a := range args {
+		t.Run(strings.Join(a, "-"), func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/ip_test.go", goFixture("\t_ = exec.Command("+quoteArgs(a)+")"))
+			out, _ := f.report()
+			if !hasRule(out, "ip-network-change") {
+				t.Fatalf("ip-network-change missing for %v:\n%s", a, out)
+			}
+		})
+	}
+}
+
+// TestCallbackCallsIgnored checks that a call passing a function literal, such
+// as t.Run("route", func(...)), names a callback and not a command.
+// TestCallbackCallsIgnored checks that a subtest registration, exactly a name
+// and a function literal, names a callback and not a command.
+func TestCallbackCallsIgnored(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/callback_test.go", goFixture(`	t.Run("route", func(t *testing.T) {})
+	t.Run("sysctl", func(t *testing.T) {})
+	b.Run("iptables", func(b *testing.B) {})`))
+	out, _ := f.report()
+	if hasRule(out, "network-command") {
+		t.Fatalf("a callback name was treated as a command:\n%s", out)
+	}
+}
+
+// TestFuncLitDoesNotHideCommand checks that a function literal among other
+// arguments does not stop the command words from being checked.
+func TestFuncLitDoesNotHideCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"sh-script-after-funclit", `helper(t, func() {}, "sh", "-c", "iptables -F")`, "network-command"},
+		{"sudo-after-funclit", `helper(t, func() {}, "sudo", "true")`, "sudo"},
+		{"ip-before-funclit", `helper(t, "ip", "link", "set", "eth0", "down", func() {})`, "ip-network-change"},
+		{"iptables-before-funclit", `helper(t, "iptables", "-F", func() {})`, "network-command"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/funclit_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing beside a function literal:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
+
+// TestTCAndRoutePosition checks tc as a long name in any call and route only
+// in execution position with a mutating verb.
+func TestTCAndRoutePosition(t *testing.T) {
+	tc := []struct {
+		name string
+		body string
+	}{
+		{"helper", `helper(t, "tc", "qdisc", "add", "dev", "eth0", "root", "netem")`},
+		{"docker-exec", `_ = exec.Command("docker", "exec", ctr, "tc", "qdisc", "add")`},
+		{"netns-exec", `_ = exec.Command("ip", "netns", "exec", ns, "tc", "qdisc", "add")`},
+		{"timeout", `_ = exec.Command("timeout", dur, "tc", "qdisc", "add")`},
+		{"run", `Run(t, "node-a", "tc", "qdisc", "add")`},
+		{"run-command-as", `runCommandAs(t, "root", "tc", "qdisc", "add")`},
+	}
+	for _, c := range tc {
+		t.Run("tc/"+c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/tc_test.go", goFixture("\t"+c.body))
+			out, _ := f.report()
+			if !hasRule(out, "network-command") {
+				t.Fatalf("tc missing in %s:\n%s", c.name, out)
+			}
+		})
+	}
+
+	t.Run("tc-variable-arg", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/tc_test.go", goFixture(`	helper(t, "tc", cmd)`))
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("tc with a variable argument missing:\n%s", out)
+		}
+	})
+
+	t.Run("tc-table", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/tc_test.go", goFixture(`	_ = []string{"tc", "qdisc", "add"}
+	_ = [][]string{{"tc", "qdisc", "add"}}`))
+		out, _ := f.report()
+		if len(ruleLines(out, "network-command")) != 2 {
+			t.Fatalf("tc table = %q, want both literals:\n%s", ruleLines(out, "network-command"), out)
+		}
+	})
+
+	t.Run("route-shell-mutates", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/route.sh", "docker exec ctr route add default gw 10.0.0.1\n")
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("route add after docker exec missing:\n%s", out)
+		}
+	})
+
+	t.Run("route-go-mutates", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/route_test.go", goFixture(`	_ = exec.Command("route", "add", "default")`))
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("route add missing:\n%s", out)
+		}
+	})
+
+	t.Run("route-table-mutates", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/route_test.go", goFixture(`	_ = []string{"route", "add", "default"}`))
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("route add table missing:\n%s", out)
+		}
+	})
+
+	t.Run("route-after-variable-container", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/route_test.go", goFixture(`	_ = exec.Command("docker", "exec", node, "route", "del", "default")`))
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("route after a docker exec container variable missing:\n%s", out)
+		}
+	})
+
+	t.Run("route-after-variable-netns", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/route_test.go", goFixture(`	_ = exec.Command("ip", "netns", "exec", node, "route", "add", "default")`))
+		out, _ := f.report()
+		if !hasRule(out, "network-command") {
+			t.Fatalf("route after an ip netns exec name variable missing:\n%s", out)
+		}
+	})
+
+	clean := []struct {
+		name    string
+		rel     string
+		content string
+	}{
+		{"route-show", "test/e2e/case/route_test.go", goFixture(`	_ = exec.Command("route", "show")`)},
+		{"route-flag", "test/e2e/case/route.sh", "route -n\n"},
+		{"route-bare", "test/e2e/case/route.sh", "route\n"},
+		{"route-table", "test/e2e/case/route_test.go", goFixture(`	_ = []string{"route", "show"}
+	_ = [][]string{{"route", "show"}}`)},
+		{"echo-tc", "test/e2e/case/echo.sh", "echo tc qdisc add\n"},
+		{"foo-ip-route", "test/e2e/case/foo.sh", "foo ip route add default\n"},
+	}
+	for _, c := range clean {
+		t.Run("clean/"+c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(c.rel, c.content)
+			out, _ := f.report()
+			if hasRule(out, "network-command") {
+				t.Fatalf("read-only or data form reported in %s:\n%s", c.name, out)
+			}
+		})
+	}
+}
+
+// TestJoinedProgramPath checks an exec program built with path.Join or
+// filepath.Join: the last literal is the program word.
+func TestJoinedProgramPath(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/join_test.go", goFixture(`	_ = exec.Command(filepath.Join(sbin, "iptables"), "-F")
+	_ = exec.Command(filepath.Join("/usr/sbin", "tcpdump"), "-i", "any")
+	_ = exec.Command(filepath.Join("/usr/bin", "sudo"), "true")`))
+	out, _ := f.report()
+	if len(ruleLines(out, "network-command")) != 2 {
+		t.Fatalf("network-command = %q, want the joined iptables and tcpdump:\n%s", ruleLines(out, "network-command"), out)
+	}
+	if !hasRule(out, "sudo") {
+		t.Fatalf("joined sudo missing:\n%s", out)
+	}
+
+	t.Run("joined-data", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/join_test.go", goFixture(`	_ = filepath.Join(dir, "iptables")
+	_ = helper(t, filepath.Join(dir, "iptables"))
+	_ = append(steps, filepath.Join(dir, "sudo"))`))
+		out, _ := f.report()
+		if hasRule(out, "network-command") || hasRule(out, "sudo") {
+			t.Fatalf("a joined path as data was reported:\n%s", out)
+		}
+	})
+}
+
+// TestMatchModuleNotProgram checks that an iptables -m module name, such as
+// conntrack, is not counted as a second program.
+func TestMatchModuleNotProgram(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/match_test.go", goFixture(`	c.Root(t, "router", "iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED", "-j", "ACCEPT")`))
+	out, _ := f.report()
+	lines := ruleLines(out, "network-command")
+	if len(lines) != 1 || !strings.Contains(lines[0], "iptables") {
+		t.Fatalf("network-command = %q, want only iptables:\n%s", lines, out)
+	}
+}
+
+// TestSoleProgramArgument checks a program name that is the last argument of a
+// call. Only an exec call counts it; an arbitrary callee needs a following
+// argument.
+func TestSoleProgramArgument(t *testing.T) {
+	hit := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"command-tcpdump", `_ = exec.Command("tcpdump")`, "network-command"},
+		{"command-context-tcpdump", `_ = exec.CommandContext(ctx, "tcpdump")`, "network-command"},
+		{"command-sudo", `_ = exec.Command("sudo")`, "sudo"},
+		{"command-path-iptables", `_ = exec.Command("/usr/sbin/iptables")`, "network-command"},
+	}
+	for _, tc := range hit {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/sole_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing for an exec last argument:\n%s", tc.rule, out)
+			}
+		})
+	}
+
+	clean := []struct {
+		name string
+		body string
+		rule string
+	}{
+		{"helper-tcpdump", `helper(t, "tcpdump")`, "network-command"},
+		{"helper-sysctl", `helper(t, "sysctl")`, "network-command"},
+		{"require-contains-iptables", `requireContains(t, out, "iptables")`, "network-command"},
+		{"filepath-join-iptables", `_ = filepath.Join(dir, "iptables")`, "network-command"},
+		{"append-sudo", `_ = append(steps, "sudo")`, "sudo"},
+	}
+	for _, tc := range clean {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/sole_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if hasRule(out, tc.rule) {
+				t.Fatalf("%s reported for a last argument outside an exec call:\n%s", tc.rule, out)
+			}
+		})
+	}
+}
