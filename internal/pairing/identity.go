@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -46,17 +47,21 @@ type identity struct {
 // rather than replacing an existing key or a certificate that does not match
 // its key.
 func loadIdentity(dataDir string, now func() time.Time) (*identity, error) {
+	return loadIdentityWith(dataDir, now, os.Lstat)
+}
+
+func loadIdentityWith(dataDir string, now func() time.Time, lstat func(string) (fs.FileInfo, error)) (*identity, error) {
 	if dataDir == "" {
 		return nil, fmt.Errorf("%w: empty data directory", ErrIdentity)
 	}
 	keyPath := filepath.Join(dataDir, identityKeyFileName)
 	certPath := filepath.Join(dataDir, identityCertFileName)
 
-	keyData, keyErr := readIdentityFile(keyPath)
+	keyData, keyErr := readIdentityFileWith(keyPath, lstat)
 	if keyErr != nil && !errors.Is(keyErr, os.ErrNotExist) {
 		return nil, keyErr
 	}
-	certData, certErr := readIdentityFile(certPath)
+	certData, certErr := readIdentityFileWith(certPath, lstat)
 	if certErr != nil && !errors.Is(certErr, os.ErrNotExist) {
 		return nil, certErr
 	}
@@ -231,7 +236,11 @@ func parseEd25519PublicKeyInfo(der []byte) (ed25519.PublicKey, error) {
 // access and a foreign owner; a missing file is returned unchanged so callers
 // can tell it from a rejected one.
 func readIdentityFile(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
+	return readIdentityFileWith(path, os.Lstat)
+}
+
+func readIdentityFileWith(path string, lstat func(string) (fs.FileInfo, error)) ([]byte, error) {
+	info, err := lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, err

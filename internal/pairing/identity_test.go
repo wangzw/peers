@@ -7,9 +7,12 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -485,22 +488,57 @@ func TestIdentityPublicKeyReturnsCopy(t *testing.T) {
 	}
 }
 
-// TestIdentityRejectsForeignOwner checks that a key owned by another uid is
-// rejected, skipping without root to change ownership.
-func TestIdentityRejectsForeignOwner(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("requires root to change file ownership")
+// identityOwnerFileInfo reports the uid the owner check reads, so a test can
+// present a real file as owned by another account without changing ownership.
+type identityOwnerFileInfo struct {
+	fs.FileInfo
+	uid uint32
+}
+
+func (f identityOwnerFileInfo) Sys() any {
+	return &syscall.Stat_t{Uid: f.uid}
+}
+
+// identityOwnerLstat returns an lstat that wraps every entry it reads so the
+// owner check sees uid instead of the file's real owner.
+func identityOwnerLstat(uid uint32) func(string) (fs.FileInfo, error) {
+	return func(path string) (fs.FileInfo, error) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		return identityOwnerFileInfo{FileInfo: info, uid: uid}, nil
 	}
+}
+
+// TestIdentityRejectsForeignOwner checks that a key owned by another uid is
+// rejected.
+func TestIdentityRejectsForeignOwner(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 	identityMustLoad(t, dir)
-	path := filepath.Join(dir, identityKeyFileName)
-	if err := os.Chown(path, 1, 1); err != nil {
-		t.Skipf("cannot change file ownership: %v", err)
-	}
-	if _, err := loadIdentity(dir, identityTestTime); !errors.Is(err, ErrIdentity) {
+	foreignUID := uint32(os.Geteuid() + 1)
+	if _, err := loadIdentityWith(dir, identityTestTime, identityOwnerLstat(foreignUID)); !errors.Is(err, ErrIdentity) {
 		t.Fatalf("loadIdentity with a foreign-owned key = %v, want ErrIdentity", err)
+	} else if !strings.Contains(err.Error(), fmt.Sprintf("owned by uid %d", foreignUID)) {
+		t.Fatalf("loadIdentity with a foreign-owned key = %v, want the owner uid %d named", err, foreignUID)
+	}
+}
+
+// TestIdentityAcceptsOwnOwner checks that the owner seam does not reject a key
+// the running account owns.
+func TestIdentityAcceptsOwnOwner(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	want := identityMustLoad(t, dir)
+	got, err := loadIdentityWith(dir, identityTestTime, identityOwnerLstat(uint32(os.Geteuid())))
+	if err != nil {
+		t.Fatalf("loadIdentity with our own owner = %v", err)
+	}
+	if got.fingerprint() != want.fingerprint() {
+		t.Fatalf("identity loaded through the owner seam has fingerprint %v, want %v", got.fingerprint(), want.fingerprint())
 	}
 }
 
