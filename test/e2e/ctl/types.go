@@ -656,6 +656,172 @@ type FaultyRelayLegsResult struct {
 	Legs []FaultyRelayLeg `json:"legs"`
 }
 
+// DialProxyAddRuleRequest adds a dial proxy rule.
+type DialProxyAddRuleRequest struct {
+	// Targets name requested host:port pairs, host names or IP addresses.
+	Targets []string `json:"targets"`
+	// Action is "refuse", "hold" or "reset_on_data".
+	Action string `json:"action"`
+}
+
+// DialProxyAddRuleResult reports the new rule's id.
+type DialProxyAddRuleResult struct {
+	// ID names the rule to remove.
+	ID string `json:"id"`
+}
+
+// DialProxyRemoveRuleRequest removes a dial proxy rule.
+type DialProxyRemoveRuleRequest struct {
+	// ID is the rule to remove.
+	ID string `json:"id"`
+}
+
+// DialProxyRemoveRuleResult is empty.
+type DialProxyRemoveRuleResult struct{}
+
+// DialProxySetHostsRequest replaces the dial proxy's name table.
+type DialProxySetHostsRequest struct {
+	// Hosts maps a name to an address.
+	Hosts map[string]string `json:"hosts"`
+}
+
+// DialProxySetHostsResult is empty.
+type DialProxySetHostsResult struct{}
+
+// DialProxyMatch selects dial proxy connections; an empty field matches all.
+type DialProxyMatch struct {
+	ID     string `json:"id,omitempty"`
+	Local  string `json:"local,omitempty"`
+	Remote string `json:"remote,omitempty"`
+	Target string `json:"target,omitempty"`
+}
+
+// DialProxyConn is one dial proxy attempt or connection.
+type DialProxyConn struct {
+	// ID names the attempt.
+	ID string `json:"id"`
+	// Network is tcp, tcp4 or tcp6.
+	Network string `json:"network"`
+	// Target is the requested host:port.
+	Target string `json:"target"`
+	// Local and Remote are the upstream addresses once connected.
+	Local  string `json:"local,omitempty"`
+	Remote string `json:"remote,omitempty"`
+	// Outcome, State and CloseBy carry the dial proxy's value sets.
+	Outcome string `json:"outcome,omitempty"`
+	State   string `json:"state"`
+	CloseBy string `json:"close_by,omitempty"`
+	// Origin is "product" or "agent"; PID is the dialing process.
+	Origin string `json:"origin"`
+	PID    int    `json:"pid,omitempty"`
+	// At, ConnectedAt and ClosedAt are the attempt's times.
+	At          time.Time `json:"at"`
+	ConnectedAt time.Time `json:"connected_at"`
+	ClosedAt    time.Time `json:"closed_at"`
+	// BytesUp, BytesDown and BytesHeld are the byte counts.
+	BytesUp   int64 `json:"bytes_up"`
+	BytesDown int64 `json:"bytes_down"`
+	BytesHeld int64 `json:"bytes_held"`
+}
+
+// DialProxyConnsRequest lists the dial proxy's connections.
+type DialProxyConnsRequest struct {
+	// Target filters by host:port, IP:port, IP or host; empty matches all.
+	Target string `json:"target,omitempty"`
+	// IncludeClosed includes connections that have closed.
+	IncludeClosed bool `json:"include_closed,omitempty"`
+	// IncludeAgent includes dials made through the agent's own Dial.
+	IncludeAgent bool `json:"include_agent,omitempty"`
+}
+
+// DialProxyConnsResult lists the dial proxy's connections.
+type DialProxyConnsResult struct {
+	// Conns are the attempts in arrival order.
+	Conns []DialProxyConn `json:"conns"`
+}
+
+// DialProxyResetRequest resets the selected connections.
+type DialProxyResetRequest struct {
+	// Match selects the connections.
+	Match DialProxyMatch `json:"match"`
+}
+
+// DialProxyResetResult reports how many connections were reset.
+type DialProxyResetResult struct {
+	// Count is the number reset.
+	Count int `json:"count"`
+}
+
+// DialProxyStallRequest stalls the selected connections.
+type DialProxyStallRequest struct {
+	// Match selects the connections.
+	Match DialProxyMatch `json:"match"`
+}
+
+// DialProxyStallResult reports the stall's id.
+type DialProxyStallResult struct {
+	// ID names the stall to release.
+	ID string `json:"id"`
+}
+
+// DialProxyUnstallRequest releases a stall.
+type DialProxyUnstallRequest struct {
+	// ID is the stall to release.
+	ID string `json:"id"`
+}
+
+// DialProxyUnstallResult is empty.
+type DialProxyUnstallResult struct{}
+
+// DialProxyRecordRequest records connections to a target dialed after it.
+type DialProxyRecordRequest struct {
+	// Target records connections to it; empty records all.
+	Target string `json:"target,omitempty"`
+	// Limit is the bytes recorded per direction; 0 records 4 MiB.
+	Limit int `json:"limit"`
+}
+
+// DialProxyRecordResult is empty.
+type DialProxyRecordResult struct{}
+
+// DialProxyScanRequest scans a recorded connection for needles.
+type DialProxyScanRequest struct {
+	// ID is the connection to scan.
+	ID string `json:"id"`
+	// Needles are the byte strings to look for.
+	Needles [][]byte `json:"needles"`
+}
+
+// DialProxyScanResult reports for each needle whether it was found.
+type DialProxyScanResult struct {
+	// Found has one entry per needle.
+	Found []bool `json:"found"`
+}
+
+// DialProxyTLSRecordsRequest parses a recorded direction as TLS records.
+type DialProxyTLSRecordsRequest struct {
+	// ID is the connection to parse.
+	ID string `json:"id"`
+	// Direction is "up" or "down".
+	Direction string `json:"direction"`
+}
+
+// DialProxyTLSRecord is one parsed TLS record.
+type DialProxyTLSRecord struct {
+	// Type is the record content type.
+	Type uint8 `json:"type"`
+	// Version is the record layer version.
+	Version uint16 `json:"version"`
+	// Length is the declared body length.
+	Length int `json:"length"`
+}
+
+// DialProxyTLSRecordsResult lists the parsed TLS records.
+type DialProxyTLSRecordsResult struct {
+	// Records are the records in order.
+	Records []DialProxyTLSRecord `json:"records"`
+}
+
 // RelayDialerStartRequest starts the test relay dialer on a node.
 type RelayDialerStartRequest struct {
 	// Relay is the relay's host:port.

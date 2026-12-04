@@ -259,6 +259,7 @@ type Agent struct {
 	recorder              *CertRecorder
 	faultyRelay           *FaultyRelay
 	faultySeq             int
+	dialProxy             *DialProxy
 	relayDialer           *relayDialer
 	relayClientIdentities map[string]*relayClientIdentity
 	relayClientLegs       map[string]*relayClientLeg
@@ -346,6 +347,8 @@ func (a *Agent) Close() error {
 		a.recorder = nil
 		faulty := a.faultyRelay
 		a.faultyRelay = nil
+		dialProxy := a.dialProxy
+		a.dialProxy = nil
 		relayDialer := a.relayDialer
 		a.relayDialer = nil
 		relayClientLegs := a.relayClientLegs
@@ -386,6 +389,9 @@ func (a *Agent) Close() error {
 		}
 		if faulty != nil {
 			_ = faulty.Close()
+		}
+		if dialProxy != nil {
+			_ = dialProxy.Close()
 		}
 		if relayDialer != nil {
 			relayDialer.Close()
@@ -1439,6 +1445,137 @@ func (a *Agent) StopFaultyRelay() error {
 			a.tb.Fatalf("%v", err)
 		}
 	})
+}
+
+// SetDialProxy installs the dial proxy the agent's dial routes act on. The
+// agent holds at most one: an earlier proxy is closed before the new one is
+// installed, and Close closes the installed proxy.
+func (a *Agent) SetDialProxy(p *DialProxy) {
+	a.mu.Lock()
+	old := a.dialProxy
+	a.dialProxy = p
+	a.mu.Unlock()
+	if old != nil && old != p {
+		_ = old.Close()
+	}
+}
+
+// dialProxyOrFatal returns the installed dial proxy; when none is set it fails
+// through tb, so Guard turns the call into an error naming the missing proxy.
+func (a *Agent) dialProxyOrFatal() *DialProxy {
+	a.mu.Lock()
+	p := a.dialProxy
+	a.mu.Unlock()
+	if p == nil {
+		a.tb.Fatalf("node: no dial proxy has been set")
+	}
+	return p
+}
+
+// AddDialRule adds a rule to the dial proxy and returns its id. A rule that
+// cannot take effect is an error.
+func (a *Agent) AddDialRule(rule DialRule) (string, error) {
+	var id string
+	err := Guard(func() {
+		if err := validDialRule(rule); err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+		id = a.dialProxyOrFatal().AddRule(rule)
+	})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// RemoveDialRule removes a rule from the dial proxy.
+func (a *Agent) RemoveDialRule(id string) error {
+	return Guard(func() { a.dialProxyOrFatal().RemoveRule(id) })
+}
+
+// SetDialHosts replaces the dial proxy's name table.
+func (a *Agent) SetDialHosts(hosts map[string]string) error {
+	return Guard(func() { a.dialProxyOrFatal().SetHosts(hosts) })
+}
+
+// DialConns lists the dial proxy's attempts and connections.
+func (a *Agent) DialConns(target string, includeClosed, includeAgent bool) ([]DialConn, error) {
+	var conns []DialConn
+	err := Guard(func() { conns = a.dialProxyOrFatal().Conns(target, includeClosed, includeAgent) })
+	if err != nil {
+		return nil, err
+	}
+	return conns, nil
+}
+
+// ResetDialConns resets the selected open connections and reports how many.
+func (a *Agent) ResetDialConns(match ConnMatch) (int, error) {
+	var count int
+	err := Guard(func() { count = a.dialProxyOrFatal().Reset(match) })
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// StallDialConns stalls the selected open connections and returns an id.
+func (a *Agent) StallDialConns(match ConnMatch) (string, error) {
+	var id string
+	err := Guard(func() {
+		p := a.dialProxyOrFatal()
+		var err error
+		id, err = p.Stall(match)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// UnstallDialConns releases a stall.
+func (a *Agent) UnstallDialConns(id string) error {
+	return Guard(func() { a.dialProxyOrFatal().Unstall(id) })
+}
+
+// RecordDialConns records connections to target dialed after the call.
+func (a *Agent) RecordDialConns(target string, limit int) error {
+	return Guard(func() { a.dialProxyOrFatal().Record(target, limit) })
+}
+
+// ScanDialConn scans a recorded connection for needles. An unknown or
+// unrecorded connection is an error.
+func (a *Agent) ScanDialConn(id string, needles [][]byte) ([]bool, error) {
+	var found []bool
+	err := Guard(func() {
+		found = a.dialProxyOrFatal().Scan(id, needles)
+		if found == nil {
+			a.tb.Fatalf("node: dial proxy: no recorded connection %q", id)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// DialConnTLSRecords parses a recorded direction of a connection as TLS.
+func (a *Agent) DialConnTLSRecords(id, direction string) ([]TLSRecord, error) {
+	var records []TLSRecord
+	err := Guard(func() {
+		p := a.dialProxyOrFatal()
+		var err error
+		records, err = p.TLSRecords(id, direction)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return records, nil
 }
 
 // Exec runs a one-off command as the node account.

@@ -84,6 +84,14 @@ func runBrokerFailStub() int {
 
 func newTestAgent(t *testing.T) (node.BaseEnv, *ctl.Client) {
 	t.Helper()
+	env, _, client := newTestAgentWithNode(t)
+	return env, client
+}
+
+// newTestAgentWithNode is newTestAgent, also returning the agent so a test can
+// install state on it.
+func newTestAgentWithNode(t *testing.T) (node.BaseEnv, *node.Agent, *ctl.Client) {
+	t.Helper()
 
 	executable, err := os.Executable()
 	if err != nil {
@@ -111,7 +119,7 @@ func newTestAgent(t *testing.T) (node.BaseEnv, *ctl.Client) {
 
 	client := ctl.Dial(socket)
 	t.Cleanup(client.Close)
-	return env, client
+	return env, agent, client
 }
 
 // TestCtlSessionRoundTrip starts, calls, renames, reads frames from, lists tools of and ends a session through the control protocol, and checks its tools match a session started directly through the node library.

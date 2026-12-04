@@ -344,6 +344,76 @@ func (c *Client) StopFaultyRelay(ctx context.Context) error {
 	return c.do(ctx, "/v1/faultyrelay/stop", struct{}{}, nil)
 }
 
+// DialProxyAddRule adds a dial proxy rule and returns its id.
+func (c *Client) DialProxyAddRule(ctx context.Context, req DialProxyAddRuleRequest) (DialProxyAddRuleResult, error) {
+	var out DialProxyAddRuleResult
+	err := c.do(ctx, "/v1/dialproxy/rule/add", req, &out)
+	return out, err
+}
+
+// DialProxyRemoveRule removes a dial proxy rule.
+func (c *Client) DialProxyRemoveRule(ctx context.Context, req DialProxyRemoveRuleRequest) (DialProxyRemoveRuleResult, error) {
+	var out DialProxyRemoveRuleResult
+	err := c.do(ctx, "/v1/dialproxy/rule/remove", req, &out)
+	return out, err
+}
+
+// DialProxySetHosts replaces the dial proxy's name table.
+func (c *Client) DialProxySetHosts(ctx context.Context, req DialProxySetHostsRequest) (DialProxySetHostsResult, error) {
+	var out DialProxySetHostsResult
+	err := c.do(ctx, "/v1/dialproxy/hosts", req, &out)
+	return out, err
+}
+
+// DialProxyConns lists the dial proxy's connections.
+func (c *Client) DialProxyConns(ctx context.Context, req DialProxyConnsRequest) (DialProxyConnsResult, error) {
+	var out DialProxyConnsResult
+	err := c.do(ctx, "/v1/dialproxy/conns", req, &out)
+	return out, err
+}
+
+// DialProxyReset resets the selected connections.
+func (c *Client) DialProxyReset(ctx context.Context, req DialProxyResetRequest) (DialProxyResetResult, error) {
+	var out DialProxyResetResult
+	err := c.do(ctx, "/v1/dialproxy/reset", req, &out)
+	return out, err
+}
+
+// DialProxyStall stalls the selected connections.
+func (c *Client) DialProxyStall(ctx context.Context, req DialProxyStallRequest) (DialProxyStallResult, error) {
+	var out DialProxyStallResult
+	err := c.do(ctx, "/v1/dialproxy/stall", req, &out)
+	return out, err
+}
+
+// DialProxyUnstall releases a stall.
+func (c *Client) DialProxyUnstall(ctx context.Context, req DialProxyUnstallRequest) (DialProxyUnstallResult, error) {
+	var out DialProxyUnstallResult
+	err := c.do(ctx, "/v1/dialproxy/unstall", req, &out)
+	return out, err
+}
+
+// DialProxyRecord records connections to a target dialed after it.
+func (c *Client) DialProxyRecord(ctx context.Context, req DialProxyRecordRequest) (DialProxyRecordResult, error) {
+	var out DialProxyRecordResult
+	err := c.do(ctx, "/v1/dialproxy/record", req, &out)
+	return out, err
+}
+
+// DialProxyScan scans a recorded connection for needles.
+func (c *Client) DialProxyScan(ctx context.Context, req DialProxyScanRequest) (DialProxyScanResult, error) {
+	var out DialProxyScanResult
+	err := c.do(ctx, "/v1/dialproxy/scan", req, &out)
+	return out, err
+}
+
+// DialProxyTLSRecords parses a recorded direction of a connection as TLS.
+func (c *Client) DialProxyTLSRecords(ctx context.Context, req DialProxyTLSRecordsRequest) (DialProxyTLSRecordsResult, error) {
+	var out DialProxyTLSRecordsResult
+	err := c.do(ctx, "/v1/dialproxy/tls", req, &out)
+	return out, err
+}
+
 // StartRelayDialer starts the test relay dialer on the node.
 func (c *Client) StartRelayDialer(ctx context.Context, req RelayDialerStartRequest) error {
 	return c.do(ctx, "/v1/relaydialer/start", req, nil)

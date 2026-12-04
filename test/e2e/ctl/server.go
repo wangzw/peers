@@ -602,6 +602,112 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return struct{}{}, nil
 
+	case "/v1/dialproxy/rule/add":
+		req, err := decode[DialProxyAddRuleRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		id, err := h.agent.AddDialRule(node.DialRule{Targets: req.Targets, Action: req.Action})
+		if err != nil {
+			return nil, err
+		}
+		return DialProxyAddRuleResult{ID: id}, nil
+
+	case "/v1/dialproxy/rule/remove":
+		req, err := decode[DialProxyRemoveRuleRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RemoveDialRule(req.ID); err != nil {
+			return nil, err
+		}
+		return DialProxyRemoveRuleResult{}, nil
+
+	case "/v1/dialproxy/hosts":
+		req, err := decode[DialProxySetHostsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.SetDialHosts(req.Hosts); err != nil {
+			return nil, err
+		}
+		return DialProxySetHostsResult{}, nil
+
+	case "/v1/dialproxy/conns":
+		req, err := decode[DialProxyConnsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		conns, err := h.agent.DialConns(req.Target, req.IncludeClosed, req.IncludeAgent)
+		if err != nil {
+			return nil, err
+		}
+		return dialProxyConnsResult(conns), nil
+
+	case "/v1/dialproxy/reset":
+		req, err := decode[DialProxyResetRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		count, err := h.agent.ResetDialConns(dialProxyMatch(req.Match))
+		if err != nil {
+			return nil, err
+		}
+		return DialProxyResetResult{Count: count}, nil
+
+	case "/v1/dialproxy/stall":
+		req, err := decode[DialProxyStallRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		id, err := h.agent.StallDialConns(dialProxyMatch(req.Match))
+		if err != nil {
+			return nil, err
+		}
+		return DialProxyStallResult{ID: id}, nil
+
+	case "/v1/dialproxy/unstall":
+		req, err := decode[DialProxyUnstallRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.UnstallDialConns(req.ID); err != nil {
+			return nil, err
+		}
+		return DialProxyUnstallResult{}, nil
+
+	case "/v1/dialproxy/record":
+		req, err := decode[DialProxyRecordRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RecordDialConns(req.Target, req.Limit); err != nil {
+			return nil, err
+		}
+		return DialProxyRecordResult{}, nil
+
+	case "/v1/dialproxy/scan":
+		req, err := decode[DialProxyScanRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		found, err := h.agent.ScanDialConn(req.ID, req.Needles)
+		if err != nil {
+			return nil, err
+		}
+		return DialProxyScanResult{Found: found}, nil
+
+	case "/v1/dialproxy/tls":
+		req, err := decode[DialProxyTLSRecordsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		records, err := h.agent.DialConnTLSRecords(req.ID, req.Direction)
+		if err != nil {
+			return nil, err
+		}
+		return dialProxyTLSRecordsResult(records), nil
+
 	case "/v1/relaydialer/start":
 		req, err := decode[RelayDialerStartRequest](body)
 		if err != nil {
@@ -964,6 +1070,43 @@ func relayClientStatsResult(stats node.RelayClientStats) RelayClientStatsResult 
 		FirstRead:    stats.FirstRead,
 		LastRead:     stats.LastRead,
 	}
+}
+
+func dialProxyMatch(match DialProxyMatch) node.ConnMatch {
+	return node.ConnMatch{ID: match.ID, Local: match.Local, Remote: match.Remote, Target: match.Target}
+}
+
+func dialProxyConnsResult(conns []node.DialConn) DialProxyConnsResult {
+	out := make([]DialProxyConn, 0, len(conns))
+	for _, conn := range conns {
+		out = append(out, DialProxyConn{
+			ID:          conn.ID,
+			Network:     conn.Network,
+			Target:      conn.Target,
+			Local:       conn.Local,
+			Remote:      conn.Remote,
+			Outcome:     conn.Outcome,
+			State:       conn.State,
+			CloseBy:     conn.CloseBy,
+			Origin:      conn.Origin,
+			PID:         conn.PID,
+			At:          conn.At,
+			ConnectedAt: conn.ConnectedAt,
+			ClosedAt:    conn.ClosedAt,
+			BytesUp:     conn.BytesUp,
+			BytesDown:   conn.BytesDown,
+			BytesHeld:   conn.BytesHeld,
+		})
+	}
+	return DialProxyConnsResult{Conns: out}
+}
+
+func dialProxyTLSRecordsResult(records []node.TLSRecord) DialProxyTLSRecordsResult {
+	out := make([]DialProxyTLSRecord, 0, len(records))
+	for _, record := range records {
+		out = append(out, DialProxyTLSRecord{Type: record.Type, Version: record.Version, Length: record.Length})
+	}
+	return DialProxyTLSRecordsResult{Records: out}
 }
 
 func faultyRelayLegsResult(legs []node.FaultyRelayLeg) FaultyRelayLegsResult {
