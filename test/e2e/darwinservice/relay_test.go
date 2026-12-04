@@ -720,8 +720,12 @@ func installRunningSystemRelay(t *testing.T) string {
 	t.Cleanup(func() { resetRelayService(t, true) })
 
 	// Write the certificate configuration first, so the install starts the
-	// relay instead of leaving it installed and disabled.
+	// relay instead of leaving it installed and disabled. The configuration
+	// directory does not exist before the first system installation.
 	certFile, keyFile, fingerprint := writeRelayCertificate(t)
+	if err := sudo("mkdir", "-p", "/etc/peers"); err != nil {
+		t.Fatalf("creating /etc/peers: %v", err)
+	}
 	setRelayConfigCertificate(t, true, certFile, keyFile)
 	if res := runSudo(t, installedBinary, "service", "install", "--relay"); res.exitCode != 0 {
 		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
