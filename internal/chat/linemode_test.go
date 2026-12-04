@@ -231,11 +231,11 @@ func TestLineModeResult(t *testing.T) {
 		},
 		{
 			name: "list agents",
-			r: opResult{ID: "4", Kind: opListAgents, OK: true, Self: "me@hostA", Agents: []agentInfo{
-				{Address: "worker@hostB", SharedTopics: []string{"t1"}, Status: "idle", Account: "u", PreviousName: "old"},
+			r: opResult{ID: "4", Kind: opListAgents, OK: true, Self: "me@hostA", SelfUnique: "me [abcdef]@6e604beef00d", Agents: []agentInfo{
+				{Address: "worker@hostB", UniqueAddress: "worker [123abc]@6e604beef00d", SharedTopics: []string{"t1"}, Status: "idle", Account: "u", PreviousName: "old"},
 				{Address: "other@hostB"},
 			}},
-			want: `{"type":"result","id":"4","op":"list_agents","ok":true,"data":{"self_address":"me@hostA","agents":[{"address":"worker@hostB","shared_topics":["t1"],"status":"idle","account":"u","previous_name":"old"},{"address":"other@hostB","shared_topics":[]}]}}`,
+			want: `{"type":"result","id":"4","op":"list_agents","ok":true,"data":{"self_address":"me@hostA","self_unique_address":"me [abcdef]@6e604beef00d","agents":[{"address":"worker@hostB","unique_address":"worker [123abc]@6e604beef00d","shared_topics":["t1"],"status":"idle","account":"u","previous_name":"old"},{"address":"other@hostB","unique_address":"","shared_topics":[]}]}}`,
 		},
 		{
 			name: "list topics",

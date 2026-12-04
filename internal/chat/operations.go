@@ -159,18 +159,19 @@ func (s *session) listAgents(ctx context.Context, op operation) (opResult, *Reco
 	if err != nil {
 		return s.operationFailed(op, err), nil
 	}
-	out := opResult{ID: op.ID, Kind: opListAgents, OK: true, Self: resp.GetSelfAddress()}
+	out := opResult{ID: op.ID, Kind: opListAgents, OK: true, Self: resp.GetSelfAddress(), SelfUnique: resp.GetSelfUniqueAddress()}
 	for _, a := range resp.GetAgents() {
 		topics := a.GetSharedTopics()
 		if topics == nil {
 			topics = []string{}
 		}
 		out.Agents = append(out.Agents, agentInfo{
-			Address:      a.GetAddress(),
-			SharedTopics: topics,
-			Status:       agentStatusName(a.GetStatus()),
-			Account:      a.GetAccount(),
-			PreviousName: a.GetPreviousName(),
+			Address:       a.GetAddress(),
+			UniqueAddress: a.GetUniqueAddress(),
+			SharedTopics:  topics,
+			Status:        agentStatusName(a.GetStatus()),
+			Account:       a.GetAccount(),
+			PreviousName:  a.GetPreviousName(),
 		})
 	}
 	return out, nil

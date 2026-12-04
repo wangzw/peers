@@ -377,14 +377,15 @@ func lineResultData(r opResult) (json.RawMessage, error) {
 		agents := make([]lineAgentData, len(r.Agents))
 		for i, a := range r.Agents {
 			agents[i] = lineAgentData{
-				Address:      a.Address,
-				SharedTopics: nonNilStrings(a.SharedTopics),
-				Status:       a.Status,
-				Account:      a.Account,
-				PreviousName: a.PreviousName,
+				Address:       a.Address,
+				UniqueAddress: a.UniqueAddress,
+				SharedTopics:  nonNilStrings(a.SharedTopics),
+				Status:        a.Status,
+				Account:       a.Account,
+				PreviousName:  a.PreviousName,
 			}
 		}
-		v = lineAgentsData{Self: r.Self, Agents: agents}
+		v = lineAgentsData{Self: r.Self, SelfUniqueAddress: r.SelfUnique, Agents: agents}
 	case opListTopics:
 		public := make([]linePublicTopicData, len(r.Public))
 		for i, p := range r.Public {
@@ -449,16 +450,20 @@ type lineTopicsData struct {
 }
 
 type lineAgentsData struct {
-	Self   string          `json:"self_address"`
-	Agents []lineAgentData `json:"agents"`
+	Self string `json:"self_address"`
+	// SelfUniqueAddress is the caller's unique address, which always routes.
+	SelfUniqueAddress string          `json:"self_unique_address"`
+	Agents            []lineAgentData `json:"agents"`
 }
 
 type lineAgentData struct {
-	Address      string   `json:"address"`
-	SharedTopics []string `json:"shared_topics"`
-	Status       string   `json:"status,omitempty"`
-	Account      string   `json:"account,omitempty"`
-	PreviousName string   `json:"previous_name,omitempty"`
+	Address string `json:"address"`
+	// UniqueAddress is the agent's unique address, which always routes.
+	UniqueAddress string   `json:"unique_address"`
+	SharedTopics  []string `json:"shared_topics"`
+	Status        string   `json:"status,omitempty"`
+	Account       string   `json:"account,omitempty"`
+	PreviousName  string   `json:"previous_name,omitempty"`
 }
 
 type lineTopicListData struct {

@@ -66,11 +66,12 @@ type operation struct {
 }
 
 type agentInfo struct {
-	Address      string
-	SharedTopics []string
-	Status       string
-	Account      string
-	PreviousName string
+	Address       string
+	UniqueAddress string
+	SharedTopics  []string
+	Status        string
+	Account       string
+	PreviousName  string
 }
 
 type publicTopic struct {
@@ -79,17 +80,19 @@ type publicTopic struct {
 }
 
 type opResult struct {
-	ID      string
-	Kind    opKind
-	OK      bool
-	To      string
-	Topics  []string
-	Self    string
-	Agents  []agentInfo
-	Joined  []string
-	Public  []publicTopic
-	Code    string
-	Message string
+	ID     string
+	Kind   opKind
+	OK     bool
+	To     string
+	Topics []string
+	Self   string
+	// SelfUnique is the caller's unique address, which always routes.
+	SelfUnique string
+	Agents     []agentInfo
+	Joined     []string
+	Public     []publicTopic
+	Code       string
+	Message    string
 }
 
 type runState struct {
