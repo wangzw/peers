@@ -55,8 +55,8 @@ The name of an agent of the Claude Code agent type MUST be the result of normali
 An agent's [display address](../../glossary.md) MUST be made up in order of these parts: the agent's name; the disambiguator when the name is not enough to uniquely identify the agent on its Broker, when the name belongs to another account, or when the name cannot appear verbatim in a [sender field](../../glossary.md) or does not fit; `@`; and the alias the Broker hosting the agent reports for itself. Every Broker MUST show the same display address for one agent.
 
 - **Acceptance**: B's Broker has the alias `hostB`, and A and C are each paired with B. When there is only one agent named `api-worker` on B, the display address listed on A, on C and on B is `api-worker@hostB`; when there are two agents of the same name and the same account on B, their two display addresses both start with `api-worker` and end with `@hostB`, each carrying a different disambiguator in between; when two same-named agents belong to different accounts, the one belonging to the account that owns the name carries no disambiguator, and the other account's carries the 12-character disambiguator (`REQ-agent-messaging-047`). C has a second peer whose alias is also `hostB`: the display addresses of B's agents listed on C are unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-004 remote refs`
 
 ### REQ-agent-messaging-005
 
@@ -79,8 +79,8 @@ The disambiguator of an agent of the Claude Code agent type MUST use the same al
 When the name part of a send target corresponds to several visible agents on the Broker the target names and carries no disambiguator, the send MUST fail, state that it is ambiguous and list the [unique address](../../glossary.md) of each of those agents.
 
 - **Acceptance**: Two same-named agents of one account run on B. Sending to them by name and B's alias returns an error that states the ambiguity and lists both agents' unique addresses, and neither receives the message; sending to one of the listed unique addresses succeeds, and only that agent receives it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-007 ambiguous`
 
 ### REQ-agent-messaging-008
 
@@ -95,8 +95,8 @@ An agent MUST be able to list all online agents visible to it, including those o
 Each entry in the list MUST give the agent's display address, its unique address and the topics it shares with the caller.
 
 - **Acceptance**: The caller and some agent share topics `t1` and `t2`; the entry gives that agent's display address and unique address, both correct, and the shared topics are exactly `t1` and `t2`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-009 shared topics`; `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-009 and 011 the hosting Broker's fingerprint`
 
 ### REQ-agent-messaging-010
 
@@ -111,8 +111,8 @@ When the list gives the status of an agent of the Claude Code agent type, the va
 The list result MUST contain the caller's own display address and unique address.
 
 - **Acceptance**: Any agent calling the list produces a result with a display address and a unique address marked as the caller itself; the name part of each equals the normalized session name, and the unique address ends with `@` and the first 12 digits of this Broker's fingerprint.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-011 self entry`; `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-009 and 011 the hosting Broker's fingerprint`
 
 ### REQ-agent-messaging-012
 
@@ -199,8 +199,8 @@ When a message admitted by inbound controls reaches an idle target session, the 
 The sender field of a message the target session sees MUST be made up in order of the sender's display address (`REQ-agent-messaging-004`), shortened only as `REQ-agent-messaging-037` provides, `#`, and the first 12 digits of the fingerprint of the sender's Broker.
 
 - **Acceptance**: A's Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`. A message sent by the only agent named `api-worker` on A shows the sender in the target session on B as `api-worker@hostA#1a2b3c4d5e6f`; the same message sent to an agent on A shows the same sender. C, another peer of B, also has the alias `hostA`: the sender fields of messages from A's and C's agents differ in the part after `#`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-022 signature from receiver view`; `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-022 the sender field carries A's fingerprint`
 
 ### REQ-agent-messaging-023
 
@@ -223,8 +223,8 @@ An inbound policy of refuse or of hold for approval set explicitly for a Claude 
 A receiving agent MUST be able to reply to the sender through this system's send capability, targeting the message's sender field verbatim.
 
 - **Acceptance**: The target agent sends a reply with the sender field copied verbatim as the target, and the reply appears in the original sender's session with the target agent's sender field. The same holds when the sender has a same-named agent on its Broker, and when another peer of the receiving Broker has the same alias as the sender's Broker and an agent of the sender's name.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-025 reply by signature`
 
 ### REQ-agent-messaging-026
 
@@ -255,8 +255,8 @@ Between two agents on the same host that can see each other, the send behavior M
 When an agent's name differs from the original after the receiving session cleans the sender field, both that agent's display address and the sender field of its messages MUST carry the disambiguator.
 
 - **Acceptance**: An agent started with the session name `a<b` sends a message to an agent on another host; the target session sees a sender field carrying the disambiguator, and the target agent replies verbatim to the sender field and the reply reaches the `a<b` session; when there is another agent named `ab` on the same host, the reply does not reach it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-029 cleaned name gets ref`
 
 ### REQ-agent-messaging-030
 
@@ -319,8 +319,8 @@ A session running headless or in a host such as an IDE, after enabling this syst
 A sender field MUST be at most 64 code points and at most 200 bytes, and the receiving session's cleaning MUST leave it unchanged. When the sender's display address, `#` and the [fingerprint prefix](../../glossary.md) exceed either limit, the system MUST shorten the name and attach the full 12-character disambiguator, keeping the alias and the fingerprint prefix complete. A reply that targets such a sender field verbatim MUST be delivered to the sender, also after the sender's Broker has changed its alias to one of a different length.
 
 - **Acceptance**: An agent started with a 70-character session name sends a message to an agent on another host; the sender field the target session shows is at most 64 code points, carries the 12-character disambiguator, its name part is the start of the session name, and it ends with `@`, the sender Broker's complete alias, `#` and the 12-digit fingerprint prefix. The target agent replies verbatim to the sender field and the reply reaches the original sender. Repeat with the sender's Broker alias changed from `ab` to a 24-character alias between the message and the reply: the reply still reaches the original sender.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-037 truncated signature`
 
 ### REQ-agent-messaging-038
 
@@ -767,72 +767,72 @@ The limit of `REQ-agent-messaging-091` MUST be an item of the Broker's configura
 An agent's unique address MUST be made up in order of these parts: the agent's whole name; a space, `[`, its disambiguator and `]`, whether or not the name alone identifies the agent; `@`; and the first 12 digits of the fingerprint of the Broker hosting the agent, this Broker's own for a local agent. Every Broker MUST show the same unique address for one agent.
 
 - **Acceptance**: B's fingerprint begins `6e604bee53a1`, and the only agent named `api-worker` on B has the disambiguator `d4e5f6`: the unique address A, C and B list for it is `api-worker [d4e5f6]@6e604bee53a1`, and its last 12 digits equal the start of the fingerprint A's `list_brokers` shows for B. An agent on A is listed on A with A's own fingerprint prefix. An agent with a 70-character name is listed with all 70 characters in its unique address. A send to each of these unique addresses reaches that agent.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-093 unique_address always routes`
 
 ### REQ-agent-messaging-094
 
 When the part of a target address after its last `@` is 8 to 64 lowercase hexadecimal digits that begin the fingerprint of this Broker or of one of its peers, the system MUST take it as naming that Broker, except as `REQ-agent-messaging-095` and `REQ-agent-messaging-101` provide. A Broker that is not this Broker or one of its peers MUST NOT be named this way.
 
 - **Acceptance**: A is paired with B, whose fingerprint begins `6e604bee53a1`. From A, sends to `api-worker@6e604bee`, `api-worker@6e604bee53a1` and `api-worker@` followed by all 64 digits of B's fingerprint each reach B's only `api-worker`. A send to `api-worker@6e604be` (7 digits) fails as not found unless a Broker has that alias. A holds the card of D, which is not its peer: a send naming D's fingerprint prefix fails as not found. A send naming A's own prefix reaches A's local agent of that name.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-094 a prefix names a Broker`
 
 ### REQ-agent-messaging-095
 
 When the Broker part of a target address is a fingerprint prefix that begins the fingerprints of more than one of this Broker and its peers, the send MUST fail, state that the prefix is ambiguous and list the alias and fingerprint of each Broker it begins, delivering to none.
 
 - **Acceptance**: A is paired with B and C, whose fingerprints share their first 8 digits `6e604bee` and differ in the ninth. A send from A to `api-worker@6e604bee` fails with an error that states the ambiguity and lists B's and C's aliases and fingerprints, and neither B's nor C's `api-worker` receives it; a send with B's 12-digit prefix reaches B's agent. The same holds for `api-worker@hostB#6e604bee`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-095 an ambiguous fingerprint prefix`
 
 ### REQ-agent-messaging-096
 
 When the Broker part of a target address contains no `#` and is the alias of one or more of this Broker and its peers and the fingerprint prefix of none of the others, the system MUST deliver when exactly one agent visible to the sender on those Brokers matches the name part, and when several match it MUST fail, state that the address is ambiguous and list the unique address of each match, delivering to none.
 
 - **Acceptance**: A is paired with B and C, both with the alias `hostB`. Only B has an `api-worker` visible to A's sender: a send to `api-worker@hostB` reaches it. C then gets a visible `api-worker`: the same send fails with an error listing `api-worker [<ref>]@<B's prefix>` and `api-worker [<ref>]@<C's prefix>`, and neither receives it; a send to either listed unique address reaches that agent only.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-096 a display address over a shared alias`
 
 ### REQ-agent-messaging-097
 
 When the part of a target address after its last `@` contains `#`, the system MUST take the Broker only from the part after `#`, as a fingerprint prefix (`REQ-agent-messaging-094`, `REQ-agent-messaging-095`), and the part between `@` and `#` MUST NOT affect which agent receives the message.
 
 - **Acceptance**: B's fingerprint begins `6e604bee53a1` and C's alias is `hostB`. From A, a send to `api-worker@hostB#6e604bee53a1` reaches B's `api-worker`, and so does `api-worker@anything#6e604bee53a1`; C's `api-worker` receives neither. A send to `api-worker@hostB#hostB` fails as not found and no agent receives it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-097 the Broker is read after #`
 
 ### REQ-agent-messaging-098
 
 A message the system delivers to an agent of the Claude Code agent type MUST carry its sender field in the envelope's `from-name` attribute and leave the envelope's `from` attribute empty.
 
 - **Acceptance**: Real-session probe: a message from an agent on a peer and one from an agent on the same Broker each reach the session with `from-name` equal to the sender field of `REQ-agent-messaging-022` and with `from` empty; Claude Code's built-in cross-session messages to the same session are unaffected.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realsession/probes/signature.sh` (run through `.github/workflows/real-session.yml` pushing `probe/signature`)
 
 ### REQ-agent-messaging-099
 
 Filtering `list_agents` by Broker MUST accept the alias of this Broker or a peer, returning the agents of every Broker with that alias, and a fingerprint prefix as `REQ-agent-messaging-094` accepts it, returning the agents of the Broker it names; a value that is both returns the agents of all those Brokers; a prefix that begins more than one fingerprint MUST fail as `REQ-agent-messaging-095` states.
 
 - **Acceptance**: A is paired with B and C, both with the alias `hostB`. On A, the filter `hostB` returns the visible agents of B and of C; the filter with B's 12-digit prefix returns only B's; the filter with A's own prefix returns only A's local agents; a prefix that begins both B's and C's fingerprints returns an error listing both. D, another peer of A, reports the alias that is B's 12-digit prefix: the filter with that value returns the agents of B and D.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-099 list_agents broker filter`
 
 ### REQ-agent-messaging-100
 
 A Broker MUST exchange messages in both directions with a peer that speaks the same link protocol but shows agents under the aliases it assigned to their Brokers in place of the aliases those Brokers report and puts no fingerprint prefix in sender fields, and on each side a reply that targets the sender the receiving agent sees, copied verbatim, MUST reach the original sender.
 
 - **Acceptance**: B runs the release tagged `v0.6.3`, which has these properties, and A the Broker under test; pair them once with A initiating and once with B initiating. An agent on A sends to an agent on B by its display address and by its unique address: both reach it, and the receiving session's verbatim reply reaches A's agent. An agent on B sends to an agent on A: it reaches it with a sender field ending in `#` and B's 12-digit fingerprint prefix, and the verbatim reply reaches B's agent.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-100 interoperation with 0.6.3`; `test/e2e/release_image_test.go` `TestReleaseImageV063NodeStarts`
 
 ### REQ-agent-messaging-101
 
 When the Broker part of a target address contains no `#` and is the alias of one of this Broker and its peers and the fingerprint prefix of another, the send MUST fail, state that the Broker part is ambiguous and list the alias and fingerprint of each such Broker, delivering to none, whether or not their agents match the name part.
 
 - **Acceptance**: A is paired with B, whose alias is `cafe1234ab56`, and C, whose fingerprint begins `cafe1234ab56`; only C has an agent `api-worker`. A send from A to `api-worker@cafe1234ab56` fails with an error listing B's and C's aliases and fingerprints, and C's agent does not receive it; a send to `api-worker@x#cafe1234ab56` and one with C's first 13 digits each reach C's agent.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-101 an alias that is another peer's prefix`
 
 ## Data Requirements
 
