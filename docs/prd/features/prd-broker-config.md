@@ -369,7 +369,7 @@ When installing the system-level Broker service, the system MUST provide an admi
 
 - **Acceptance**: On a fresh host, run `sh ./install.sh` as an ordinary account, answer y to the level prompt, enter the sudo password and answer y to the admin group prompt; after the account that ran sudo logs in again, it successfully runs, without sudo in the terminal, generating a pairing key, modifying a configuration option and initiating pairing, and the audit records that account; when the prompt is answered with a blank line, or the script runs without a terminal, the account is not added to the admin group, and the output gives the command to add it; run with `--join-admin-group`, it joins without asking; an ordinary account not in the group running the same commands returns insufficient permission. When the configuration file already exists, reinstalling leaves its owning group and permissions unchanged. On a host that already has a `peers` group with members, with no `/var/lib/peers/admin-group` record and no configuration file, run `sudo peers service install` without `--admin-group`; the installation fails, the error lists the members and gives two ways out, `--admin-group peers` and switching to another group name, and the configuration file is not generated; reinstall with `--admin-group peers` and it succeeds, the summary's `admin group:` line marks the group as reused (after explicit specification it no longer reads the members), and the configuration file's owning group is this group. A group with gid 0 is refused even when explicitly specified.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/admin_group_test.go` `TestREQBrokerConfig043_SystemInstallAdminGroup` (the test environment configures sudo with NOPASSWD; the "enter the sudo password" step is covered jointly by statically reading the install script and the sudo re-execution case), `TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation` (existing same-named group with members: refused without specifying and does not write the configuration file, succeeds after explicit specification, and the summary only marks it as reused and skips reading members)
+- **E2E test**: `test/e2e/system/admin_group_test.go` `TestREQBrokerConfig043_SystemInstallAdminGroup` (the test environment configures sudo with NOPASSWD; the "enter the sudo password" step is covered jointly by statically reading the install script and the sudo re-execution case), `TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation` (existing same-named group with members: refused without specifying and does not write the configuration file, succeeds after explicit specification, and the summary only marks it as reused and skips reading members); `test/e2e/darwinservice/system/admin_group_test.go` `TestSystemInstallCountsNestedAdminGroupMember` (macOS: a group nested in an existing `peers` group is named among its members when the installation refuses it)
 
 ### REQ-broker-config-044
 
@@ -433,7 +433,7 @@ After installation or upgrade succeeds, the output MUST give the installation le
 
 - **Acceptance**: Complete one user installation and one system installation separately; the output contains each of the above, the paths in it exist on the host, and the start, stop, restart and uninstall commands it gives all succeed when copied and run.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/install_summary_test.go` `TestREQBrokerConfig050_SystemServiceInstallPrintsSummary`, `TestREQBrokerConfig050_UserServiceInstallPrintsSummary` (Linux: system and user, the paths exist and the configuration is reused, and the `start`, `stop`, `restart` and `uninstall` commands in the summary all run successfully when copied); `test/e2e/darwinservice/install_summary_test.go` `TestREQBrokerConfig050_UserServiceInstallPrintsSummary`, `TestREQBrokerConfig050_SystemServiceInstallPrintsSummary` (macOS: user and system, the same assertions and copying); `test/e2e/system/install_script_test.go` `TestREQBrokerConfig050_InstallScriptUserSummary`, `TestREQBrokerConfig050_InstallScriptSystemSummary` (Linux: user and system installations through the install script in the release package, the summary appears in the script output, and the paths exist and are copied and run)
+- **E2E test**: `test/e2e/system/install_summary_test.go` `TestREQBrokerConfig050_SystemServiceInstallPrintsSummary`, `TestREQBrokerConfig050_UserServiceInstallPrintsSummary` (Linux: system and user, the paths exist and the configuration is reused, and the `start`, `stop`, `restart` and `uninstall` commands in the summary all run successfully when copied); `test/e2e/darwinservice/install_summary_test.go` `TestREQBrokerConfig050_UserServiceInstallPrintsSummary` and `test/e2e/darwinservice/system/install_summary_test.go` `TestREQBrokerConfig050_SystemServiceInstallPrintsSummary` (macOS: user and system, the same assertions and copying); `test/e2e/system/install_script_test.go` `TestREQBrokerConfig050_InstallScriptUserSummary`, `TestREQBrokerConfig050_InstallScriptSystemSummary` (Linux: user and system installations through the install script in the release package, the summary appears in the script output, and the paths exist and are copied and run)
 
 ### REQ-broker-config-051
 
@@ -473,7 +473,7 @@ A user MUST be able to start, stop and restart the Broker service with `peers se
 
 - **Acceptance**: On a host with both a system service and account A's user service, A runs `peers service stop` and A's user Broker stops while the system Broker is unaffected; A runs `sudo peers service restart` and the system Broker runs with a new process id while A's user Broker is still stopped; A runs `peers service start` and the user Broker runs again.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/stop and start act on one level only`; `test/e2e/darwinservice/control_test.go` `TestUserServiceControl`, `TestSystemServiceControl`
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/stop and start act on one level only`; `test/e2e/darwinservice/control_test.go` `TestUserServiceControl`; `test/e2e/darwinservice/system/control_test.go` `TestSystemServiceControl`
 
 ### REQ-broker-config-100
 
@@ -481,7 +481,7 @@ When no Broker service is installed at the level it acts on, `peers service star
 
 - **Acceptance**: On a host with no Broker service installed, run `sudo peers service start`: the command exits nonzero and states that no system-level service is installed.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/no installed service names the level`; `test/e2e/darwinservice/control_test.go` `TestServiceControlNotInstalled`
+- **E2E test**: `test/e2e/system/service_control_test.go` `TestServiceControl/no installed service names the level`; `test/e2e/darwinservice/system/control_test.go` `TestServiceControlNotInstalled`
 
 ### REQ-broker-config-101
 
@@ -569,7 +569,7 @@ When the Broker enters degraded run after the service is registered, `peers serv
 
 - **Acceptance**: On a host with installation completed, make the audit log's directory unwritable and run `peers service install`: the command exits with 3; the service definition and binary are both there, the service manager reports the service as running, and `peers service status` reports degraded run.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog` (Linux); `test/e2e/darwinservice/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog` (macOS)
+- **E2E test**: `test/e2e/system/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog` (Linux); `test/e2e/darwinservice/install_summary_test.go` `TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog` (macOS, user level); `test/e2e/darwinservice/system/install_summary_test.go` `TestREQBrokerConfig064_SystemReinstallReportsDegradedAuditLog` (macOS, system level)
 
 ### REQ-broker-config-103
 
@@ -969,7 +969,7 @@ The start command in a service definition that peers writes MUST carry no parame
 
 - **Acceptance**: As an ordinary account and with sudo, run `peers service install` without and with the parameter that selects the relay service, on Linux and on macOS: the start command of each service definition the service manager loaded contains neither `--system` nor `--user`, each service runs at the level of the account that installed it, and the relay service's start command carries the parameter that selects the relay service.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/darwin_test.go` `TestSystemService` and `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `TestRelayServiceLaunchDaemon` (the macOS relay half). The implementation and the tests on both platforms exist, but no macOS service test has run yet, which is the part keeping the status at Not implemented.
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/system/darwin_test.go` `TestSystemService` and `test/e2e/darwinservice/darwin_test.go` `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon` (the macOS relay half). The implementation and the tests on both platforms exist, but no macOS service test has run yet, which is the part keeping the status at Not implemented.
 
 ### REQ-broker-config-121
 
