@@ -260,6 +260,7 @@ type Agent struct {
 	faultyRelay           *FaultyRelay
 	faultySeq             int
 	dialProxy             *DialProxy
+	forwards              map[string]*Forwarder
 	relayDialer           *relayDialer
 	relayClientIdentities map[string]*relayClientIdentity
 	relayClientLegs       map[string]*relayClientLeg
@@ -288,6 +289,7 @@ func NewAgent(tb *TB, env BaseEnv, binary, logDir string) *Agent {
 		sessions:              make(map[string]*agentSession),
 		ports:                 make(map[string]net.Listener),
 		conns:                 make(map[string]net.Conn),
+		forwards:              make(map[string]*Forwarder),
 		testAdapters:          NewTestAdapters(TestAdapterSpec{BrokerSocket: socket}, nil),
 		relayClientIdentities: make(map[string]*relayClientIdentity),
 		relayClientLegs:       make(map[string]*relayClientLeg),
@@ -326,8 +328,8 @@ func (a *Agent) Shutdown() {
 }
 
 // Close ends every session, stops the Broker, closes the relay, the
-// certificate recorder, the held ports and the open probe connections, and
-// releases the temporary directories. It is idempotent.
+// certificate recorder, the forwarders, the held ports and the open probe
+// connections, and releases the temporary directories. It is idempotent.
 func (a *Agent) Close() error {
 	a.closeOne.Do(func() {
 		a.mu.Lock()
@@ -349,6 +351,8 @@ func (a *Agent) Close() error {
 		a.faultyRelay = nil
 		dialProxy := a.dialProxy
 		a.dialProxy = nil
+		forwards := a.forwards
+		a.forwards = nil
 		relayDialer := a.relayDialer
 		a.relayDialer = nil
 		relayClientLegs := a.relayClientLegs
@@ -392,6 +396,9 @@ func (a *Agent) Close() error {
 		}
 		if dialProxy != nil {
 			_ = dialProxy.Close()
+		}
+		for _, forward := range forwards {
+			_ = forward.Close()
 		}
 		if relayDialer != nil {
 			relayDialer.Close()
@@ -1576,6 +1583,94 @@ func (a *Agent) DialConnTLSRecords(id, direction string) ([]TLSRecord, error) {
 		return nil, err
 	}
 	return records, nil
+}
+
+// StartForward starts a forwarder under id and returns its listen address.
+// Starting an id already in use fails.
+func (a *Agent) StartForward(id string, spec ForwardSpec) (string, error) {
+	var addr string
+	err := Guard(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.closed {
+			a.tb.Fatalf("node: the agent is closed")
+		}
+		if id == "" {
+			a.tb.Fatalf("node: forwarder id is empty")
+		}
+		if a.forwards == nil {
+			a.forwards = make(map[string]*Forwarder)
+		}
+		if _, ok := a.forwards[id]; ok {
+			a.tb.Fatalf("node: forwarder %q is already running", id)
+		}
+		forward, err := StartForwarder(spec)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+		a.forwards[id] = forward
+		addr = forward.Addr()
+	})
+	if err != nil {
+		return "", err
+	}
+	return addr, nil
+}
+
+// ForwardConns lists the connections of the forwarder named id.
+func (a *Agent) ForwardConns(id string) ([]ForwardConn, error) {
+	var conns []ForwardConn
+	err := Guard(func() {
+		forward := a.forward(id)
+		conns = forward.Conns()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return conns, nil
+}
+
+// ResetForwardConns resets the connections of the forwarder named id whose
+// directions have not both ended and returns how many it reset.
+func (a *Agent) ResetForwardConns(id string) (int, error) {
+	var count int
+	err := Guard(func() {
+		forward := a.forward(id)
+		count = forward.ResetConns()
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// StopForward stops the forwarder named id. Naming an unknown id fails.
+func (a *Agent) StopForward(id string) error {
+	return Guard(func() {
+		a.mu.Lock()
+		forward, ok := a.forwards[id]
+		if ok {
+			delete(a.forwards, id)
+		}
+		a.mu.Unlock()
+		if !ok {
+			a.tb.Fatalf("node: no forwarder %q", id)
+		}
+		if err := forward.Close(); err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+	})
+}
+
+// forward returns the running forwarder named id, failing when none runs.
+func (a *Agent) forward(id string) *Forwarder {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	forward := a.forwards[id]
+	if forward == nil {
+		a.tb.Fatalf("node: no forwarder %q", id)
+	}
+	return forward
 }
 
 // Exec runs a one-off command as the node account.

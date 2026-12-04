@@ -106,7 +106,7 @@ func newTestAgentWithNode(t *testing.T) (node.BaseEnv, *node.Agent, *ctl.Client)
 	env := node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH")}
 	tb := node.NewTB("ctl-test", t.TempDir())
 	agent := node.NewAgent(tb, env, executable, dir)
-	t.Cleanup(func() { _ = agent.Close() })
+	t.Cleanup(func() { closeWithin(t, "the agent", agent.Close) })
 
 	socket := filepath.Join(dir, "ctl.sock")
 	listener, err := net.Listen("unix", socket)

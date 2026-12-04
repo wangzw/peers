@@ -414,6 +414,33 @@ func (c *Client) DialProxyTLSRecords(ctx context.Context, req DialProxyTLSRecord
 	return out, err
 }
 
+// ForwardStart starts a forwarder under an id and returns its listen address.
+func (c *Client) ForwardStart(ctx context.Context, req ForwardStartRequest) (ForwardStartResult, error) {
+	var out ForwardStartResult
+	err := c.do(ctx, "/v1/forward/start", req, &out)
+	return out, err
+}
+
+// ForwardStop stops a forwarder by id.
+func (c *Client) ForwardStop(ctx context.Context, req ForwardStopRequest) error {
+	return c.do(ctx, "/v1/forward/stop", req, nil)
+}
+
+// ForwardConns lists a forwarder's connections in accept order.
+func (c *Client) ForwardConns(ctx context.Context, req ForwardConnsRequest) (ForwardConnsResult, error) {
+	var out ForwardConnsResult
+	err := c.do(ctx, "/v1/forward/conns", req, &out)
+	return out, err
+}
+
+// ForwardReset resets a forwarder's connections whose directions have not both
+// ended and reports how many.
+func (c *Client) ForwardReset(ctx context.Context, req ForwardResetRequest) (ForwardResetResult, error) {
+	var out ForwardResetResult
+	err := c.do(ctx, "/v1/forward/reset", req, &out)
+	return out, err
+}
+
 // StartRelayDialer starts the test relay dialer on the node.
 func (c *Client) StartRelayDialer(ctx context.Context, req RelayDialerStartRequest) error {
 	return c.do(ctx, "/v1/relaydialer/start", req, nil)

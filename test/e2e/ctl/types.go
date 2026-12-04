@@ -822,6 +822,72 @@ type DialProxyTLSRecordsResult struct {
 	Records []DialProxyTLSRecord `json:"records"`
 }
 
+// ForwardStartRequest starts a forwarder on a node under an id.
+type ForwardStartRequest struct {
+	// ID names the forwarder on this node; starting an id already in use fails.
+	ID string `json:"id"`
+	// Listen is the TCP address the forwarder accepts connections on; port 0
+	// picks one.
+	Listen string `json:"listen"`
+	// Upstream is the TCP address each accepted connection is dialed to.
+	Upstream string `json:"upstream"`
+}
+
+// ForwardStartResult reports the forwarder's listen address.
+type ForwardStartResult struct {
+	// Addr is the address the forwarder listens on.
+	Addr string `json:"addr"`
+}
+
+// ForwardStopRequest stops a forwarder by id.
+type ForwardStopRequest struct {
+	// ID names the forwarder to stop.
+	ID string `json:"id"`
+}
+
+// ForwardConnsRequest lists the connections of a forwarder by id.
+type ForwardConnsRequest struct {
+	// ID names the forwarder.
+	ID string `json:"id"`
+}
+
+// ForwardConn is one connection a forwarder accepted.
+type ForwardConn struct {
+	// Remote is the downstream peer's address.
+	Remote string `json:"remote"`
+	// UpstreamLocal is the local address of the connection dialed to the
+	// upstream, which is the address the upstream end sees as its peer.
+	UpstreamLocal string `json:"upstream_local"`
+	// Accepted is the TCP accept time.
+	Accepted time.Time `json:"accepted"`
+	// Up is the bytes copied from the downstream to the upstream.
+	Up int64 `json:"up"`
+	// Down is the bytes copied from the upstream to the downstream.
+	Down int64 `json:"down"`
+	// Open is true while the upstream is being dialed and, once connected,
+	// until either direction ends. It is false after a failed dial.
+	Open bool `json:"open"`
+}
+
+// ForwardConnsResult lists a forwarder's connections in accept order.
+type ForwardConnsResult struct {
+	// Conns are the accepted connections in accept order.
+	Conns []ForwardConn `json:"conns"`
+}
+
+// ForwardResetRequest resets a forwarder's connections whose directions have
+// not both ended by id.
+type ForwardResetRequest struct {
+	// ID names the forwarder.
+	ID string `json:"id"`
+}
+
+// ForwardResetResult reports how many connections were reset.
+type ForwardResetResult struct {
+	// Count is the number of connections that were reset.
+	Count int `json:"count"`
+}
+
 // RelayDialerStartRequest starts the test relay dialer on a node.
 type RelayDialerStartRequest struct {
 	// Relay is the relay's host:port.

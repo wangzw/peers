@@ -707,6 +707,51 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		return dialProxyTLSRecordsResult(records), nil
+	case "/v1/forward/start":
+		req, err := decode[ForwardStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		addr, err := h.agent.StartForward(req.ID, node.ForwardSpec{
+			Listen:   req.Listen,
+			Upstream: req.Upstream,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return ForwardStartResult{Addr: addr}, nil
+
+	case "/v1/forward/stop":
+		req, err := decode[ForwardStopRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.StopForward(req.ID); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/forward/conns":
+		req, err := decode[ForwardConnsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		conns, err := h.agent.ForwardConns(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		return forwardConnsResult(conns), nil
+
+	case "/v1/forward/reset":
+		req, err := decode[ForwardResetRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		count, err := h.agent.ResetForwardConns(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		return ForwardResetResult{Count: count}, nil
 
 	case "/v1/relaydialer/start":
 		req, err := decode[RelayDialerStartRequest](body)
@@ -1122,4 +1167,19 @@ func faultyRelayLegsResult(legs []node.FaultyRelayLeg) FaultyRelayLegsResult {
 		})
 	}
 	return FaultyRelayLegsResult{Legs: out}
+}
+
+func forwardConnsResult(conns []node.ForwardConn) ForwardConnsResult {
+	out := make([]ForwardConn, 0, len(conns))
+	for _, conn := range conns {
+		out = append(out, ForwardConn{
+			Remote:        conn.Remote,
+			UpstreamLocal: conn.UpstreamLocal,
+			Accepted:      conn.Accepted,
+			Up:            conn.Up,
+			Down:          conn.Down,
+			Open:          conn.Open,
+		})
+	}
+	return ForwardConnsResult{Conns: out}
 }
