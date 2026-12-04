@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -860,5 +861,68 @@ func TestTestAdapterConcurrentCalls(t *testing.T) {
 	got, err := a.Deliveries(handle, 5, testAdapterWait)
 	if err != nil || !got.OK {
 		t.Fatalf("Deliveries = %+v, %v, want five", got, err)
+	}
+}
+
+// TestTestAdapterConcurrentOpenAndClose checks that an Open racing a Stop is
+// safe: no handle may be seen by the stop before its registration is set.
+func TestTestAdapterConcurrentOpenAndClose(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{})
+	set := NewTestAdapters(TestAdapterSpec{BrokerSocket: path}, discardTestLog())
+	t.Cleanup(set.Close)
+	id := set.Start(TestAdapterSpec{})
+	a, err := set.Get(id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 100 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			handle, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: fmt.Sprintf("open-%d", i)})
+			if err != nil {
+				return
+			}
+			_ = a.Close(handle)
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = set.Stop(id)
+	}()
+	wg.Wait()
+}
+
+// TestTestAdapterSendIsBounded checks that a Broker call that never answers
+// returns at the call bound instead of hanging the caller.
+func TestTestAdapterSendIsBounded(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	release := make(chan struct{})
+	s := fakelocal.Start(t, path, fakelocal.Handlers{
+		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+			<-release
+			return &localpb.SendResponse{}, nil
+		},
+	})
+	t.Cleanup(func() { close(release) })
+	a := startTestAdapter(t, path)
+	handle, _ := openRegisteredAdapter(t, a, s, AdapterAgentSpec{Name: "bot", StableID: "bound-7"}, "agent-7", "bot@hostB")
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.Send(handle, "bob@hostB", "hi")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Send against a handler that never answers returned nil error")
+		}
+	case <-time.After(callTimeout + 2*time.Second):
+		t.Fatalf("Send did not return within %s", callTimeout+2*time.Second)
 	}
 }

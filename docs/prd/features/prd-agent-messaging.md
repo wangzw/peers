@@ -583,7 +583,7 @@ A Broker MUST refuse, with the reason stated, a registration whose stated name i
 When an adapter registers an agent again under the same account and with the same stable identifier string as before, the agent MUST keep the same disambiguator.
 
 - **Acceptance**: While an agent named `bot` of the same account is registered, a test adapter registers `bot` with the stable identifier string S, and another agent in a shared topic lists its display address with a disambiguator. End the test adapter, start it again and register `bot` with S: the other agent lists the same display address and the same unique address.
-- **Status**: Implemented
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-070 stable identity keeps its ref`
 
 ### REQ-agent-messaging-071
@@ -647,7 +647,7 @@ While the receiving Broker does not restart, one send call MUST NOT hand more th
 A message handed to an adapter other than the MCP adapter for one of its agents MUST carry the sender field of `REQ-agent-messaging-022`.
 
 - **Acceptance**: A's Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`; a message sent by the only agent named `api-worker` on A to a test adapter's agent on B reaches the test adapter with the sender `api-worker@hostA#1a2b3c4d5e6f`.
-- **Status**: Implemented
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-078 sender signature as the target Broker names it`
 
 ### REQ-agent-messaging-079
@@ -719,7 +719,7 @@ When the MCP adapter writes a message into its session's inbox socket, it MUST p
 Two agents registered on one Broker under one account with the same name and different stable identifier strings MUST have different disambiguators.
 
 - **Acceptance**: One test adapter process registers `bot` with the stable identifier string S1 and `bot` with S2, both in a topic shared with another agent: that agent lists two display addresses for `bot`, each carrying a disambiguator, and the two disambiguators differ; a message sent to each unique address reaches only the registration that address names.
-- **Status**: Implemented
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/adapter_registration_test.go` `TestAdapterRegistration/REQ-agent-messaging-087 stable identifiers differ`
 
 ### REQ-agent-messaging-088

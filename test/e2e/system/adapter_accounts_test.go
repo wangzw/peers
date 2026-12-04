@@ -25,7 +25,7 @@ func TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker(t *testing
 		return
 	}
 
-	syscontainer.StartUserBroker(t, "peer")
+	broker := syscontainer.StartUserBroker(t, "peer")
 	socket := syscontainer.UserSocketPath(t, "peer")
 
 	owner := syscontainer.NewSession(t, "peer", "owner")
@@ -70,6 +70,15 @@ func TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker(t *testing
 		}
 		aaRequireUnregistered(t, agent)
 		aaRequireOnlyOwner(t, "peer", false, "intruder")
+
+		// The client's own peer check refuses the dial, so prove the
+		// connection still reached the Broker and the Broker rejected it: read
+		// the log after the process stopped, when its captured output is
+		// complete.
+		broker.Stop(t)
+		if other := int(syscontainer.AccountUID(t, "other")); !aaLogRecord(broker.Stderr.Bytes(), "local_connection_rejected", other) {
+			t.Fatalf("the peer Broker log has no local_connection_rejected record carrying other's uid %d:\n%s", other, broker.Stderr.String())
+		}
 	})
 }
 
@@ -150,11 +159,9 @@ func TestREQAgentMessaging091_AgentLimitAcrossAdapters(t *testing.T) {
 	second := syscontainer.StartTestAdapter(t, "peer", "", true)
 	three := second.Open(t, harness.AdapterAgentSpec{Name: "u-three", StableID: "aa-091-three"})
 	state := three.WaitState(t, harness.AdapterStateMatch{Phase: "connecting", RefusalCode: "quota_exceeded"}, harness.EventTimeout)
-	if !strings.Contains(state.RefusalMessage, "broker.max_agents_per_account") {
-		t.Fatalf("the quota refusal %q does not name the limit key", state.RefusalMessage)
-	}
-	if !strings.Contains(state.RefusalMessage, "already holds 3 agents") {
-		t.Fatalf("the quota refusal %q does not state the account's count of 3", state.RefusalMessage)
+	wantRefusal := "cannot register: account peer already holds 3 agents, the limit set by broker.max_agents_per_account"
+	if state.RefusalMessage != wantRefusal {
+		t.Fatalf("the quota refusal is %q, want %q", state.RefusalMessage, wantRefusal)
 	}
 	aaRequireAgents(t, "peer", 3, "u-one", "u-two", "u-session")
 
@@ -276,6 +283,28 @@ func aaReason(state harness.AdapterState) string {
 		return state.RefusalCode + ": " + state.RefusalMessage
 	}
 	return ""
+}
+
+// aaLogRecord reports whether the JSON-lines log holds a record of event
+// carrying uid.
+func aaLogRecord(data []byte, event string, uid int) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var record struct {
+			Event string `json:"event"`
+			UID   *int   `json:"uid"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil {
+			continue
+		}
+		if record.Event == event && record.UID != nil && *record.UID == uid {
+			return true
+		}
+	}
+	return false
 }
 
 // aaSplitAddress splits "name [ref]@alias".

@@ -294,7 +294,9 @@ func (l *localNode) startTestAdapter(tb testing.TB) *TestAdapter {
 		tb.Fatalf("harness: node %s: starting a test adapter: %v", l.name, err)
 		return nil
 	}
-	return &TestAdapter{impl: &localTestAdapter{set: l.testAdapters, id: id, adapter: adapter}}
+	started := &TestAdapter{impl: &localTestAdapter{set: l.testAdapters, id: id, adapter: adapter}}
+	tb.Cleanup(func() { started.Stop(tb) })
+	return started
 }
 
 func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {

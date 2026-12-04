@@ -15,6 +15,10 @@ import (
 	"github.com/wangzw/peers/internal/localclient"
 )
 
+// callTimeout bounds one local-interface call the test adapter makes on a
+// handle; without it a Broker that never answers would hang the caller.
+const callTimeout = 5 * time.Second
+
 // TestAdapterSpec names the Broker a test adapter registers with.
 type TestAdapterSpec struct {
 	// BrokerSocket is the Broker's local socket; empty selects the Broker by the
@@ -257,14 +261,25 @@ func (a *TestAdapter) Open(spec AdapterAgentSpec) (string, error) {
 		mode:   spec.Mode,
 		notify: make(chan struct{}),
 	}
-	a.handles[id] = h
 	a.mu.Unlock()
 
+	// Set the registration before the handle enters the map: a concurrent stop
+	// collects the handles under a.mu and closes them, and must never see one
+	// whose registration is not set yet.
 	h.reg = a.client.Open(adapter.Statement{
 		Name:     spec.Name,
 		StableID: spec.StableID,
 		Status:   status,
 	}, h, adapter.Options{})
+
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		h.close()
+		return "", fmt.Errorf("test adapter %s is stopped", a.id)
+	}
+	a.handles[id] = h
+	a.mu.Unlock()
 	return id, nil
 }
 
@@ -398,7 +413,9 @@ func (a *TestAdapter) Join(handle, topic string, public bool, description string
 	if _, ok := h.reg.AgentID(); !ok {
 		return notRegisteredResult(), nil
 	}
-	topics, err := h.reg.Join(context.Background(), topic, public, description)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	topics, err := h.reg.Join(ctx, topic, public, description)
 	if err != nil {
 		return callError(err)
 	}
@@ -414,7 +431,9 @@ func (a *TestAdapter) Leave(handle, topic string) (AdapterCallResult, error) {
 	if _, ok := h.reg.AgentID(); !ok {
 		return notRegisteredResult(), nil
 	}
-	topics, err := h.reg.Leave(context.Background(), topic)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	topics, err := h.reg.Leave(ctx, topic)
 	if err != nil {
 		return callError(err)
 	}
@@ -431,7 +450,9 @@ func (a *TestAdapter) ListTopics(handle string) (AdapterCallResult, error) {
 	if local == nil {
 		return notRegisteredResult(), nil
 	}
-	resp, err := local.ListTopics(context.Background(), &localpb.ListTopicsRequest{AgentId: id})
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	resp, err := local.ListTopics(ctx, &localpb.ListTopicsRequest{AgentId: id})
 	if err != nil {
 		return callError(err)
 	}
@@ -448,7 +469,9 @@ func (a *TestAdapter) Send(handle, to, text string) (AdapterCallResult, error) {
 	if local == nil {
 		return notRegisteredResult(), nil
 	}
-	_, err = local.Send(context.Background(), &localpb.SendRequest{AgentId: id, ToAddress: to, Message: text})
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	_, err = local.Send(ctx, &localpb.SendRequest{AgentId: id, ToAddress: to, Message: text})
 	if err != nil {
 		return callError(err)
 	}

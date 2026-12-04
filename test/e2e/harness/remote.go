@@ -176,7 +176,9 @@ func (r *remoteNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
 
 func (r *remoteNode) startTestAdapter(tb testing.TB) *TestAdapter {
 	tb.Helper()
-	return ControlTestAdapter(tb, r.client, node.TestAdapterSpec{})
+	adapter := ControlTestAdapter(tb, r.client, node.TestAdapterSpec{})
+	tb.Cleanup(func() { adapter.Stop(tb) })
+	return adapter
 }
 
 func (r *remoteNode) exec(tb testing.TB, argv []string, env map[string]string) ExecResult {

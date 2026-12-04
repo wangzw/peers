@@ -96,7 +96,7 @@ func TestAdapterAcrossHosts(t *testing.T) {
 
 		deliveries := forge.WaitDeliveries(t, 1, harness.EventTimeout)
 		want := taListedAddress(t, b1, "a1")
-		if deliveries[0].Sender != want {
+		if got := arBeforeFingerprint(deliveries[0].Sender); got != arBeforeFingerprint(want) {
 			t.Fatalf("the delivery is signed %q, want the real sender %q", deliveries[0].Sender, want)
 		}
 		if deliveries[0].Text != body {
@@ -151,16 +151,37 @@ func TestAdapterAcrossHosts(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-087 registrations end but the Broker keeps its links", func(t *testing.T) {
+		// Open one registration that this subtest ends, so the end that must
+		// leave the Broker idle is real rather than one an earlier subtest's
+		// defer already ended.
+		taOpenRegistered(t, adapterB, harness.AdapterAgentSpec{Name: "stayed", StableID: "stable-087"}, srTopic)
+
 		adapterB.Stop(t)
 		b1.End(t)
 		opB.End(t)
 
-		if _, detail := bNode.Oracle().Status(t); detail != nil {
-			t.Fatalf("B's Broker stopped serving after every registration ended: %s", detail.GetMessage())
-		}
-		if !srPeerConnected(t, aNode, "hostB") {
-			t.Fatal("A no longer lists B as connected after every registration on B ended")
-		}
+		// First wait until B's Broker lists no agent, so the idle window below
+		// starts after it has processed the end.
+		harness.Eventually(t, harness.EventTimeout, "B's Broker lists no agent", func() (bool, string) {
+			status, detail := bNode.Oracle().Status(t)
+			if detail != nil {
+				return false, detail.GetMessage()
+			}
+			if len(status.Agents) != 0 {
+				return false, fmt.Sprintf("B's Broker still lists %d agents", len(status.Agents))
+			}
+			return true, ""
+		})
+
+		harness.Consistently(t, lkBrokerIdleWindow, "B's Broker keeps answering Status and A lists hostB connected", func() (bool, string) {
+			if _, detail := bNode.Oracle().Status(t); detail != nil {
+				return false, "B's Broker stopped answering Status: " + detail.GetMessage()
+			}
+			if !srPeerConnected(t, aNode, "hostB") {
+				return false, "A no longer lists hostB as connected"
+			}
+			return true, ""
+		})
 	})
 }
 

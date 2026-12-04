@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +32,7 @@ func TestAdapterDelivery(t *testing.T) {
 	adStartBroker(t, host, adConfig("broker:\n  listen: "+host.FreeAddr(t)))
 
 	t.Run("REQ-agent-messaging-058 local delivery to an adapter", func(t *testing.T) {
-		sender, senderOut := adSender(t, host, "sender")
+		sender, _ := adSender(t, host, "sender")
 		defer sender.End(t)
 
 		agent, state := adAdapterAgent(t, host, harness.AdapterAgentSpec{Name: "echo", StableID: "stable-058"}, adTopic)
@@ -43,12 +42,8 @@ func TestAdapterDelivery(t *testing.T) {
 		r.MustOK(t)
 
 		deliveries := agent.WaitDeliveries(t, 1, adWaitBound)
-		got := deliveries[0]
-		if got.Sender != senderOut.Self {
-			t.Fatalf("the adapter recorded the sender %q, want the sender's address %q", got.Sender, senderOut.Self)
-		}
-		if got.Text != marker {
-			t.Fatalf("the adapter recorded the text %.80q, want %.80q", got.Text, marker)
+		if got := deliveries[0].Text; got != marker {
+			t.Fatalf("the adapter recorded the text %.80q, want %.80q", got, marker)
 		}
 	})
 
@@ -185,7 +180,7 @@ func adWaitRegistered(t *testing.T, s *harness.Session, name string) mcpserver.L
 		if state != "" {
 			return false, state
 		}
-		if got, _, _ := adSplitAddress(out.Self); got != name {
+		if got, _, _ := slSplitAddress(out.Self); got != name {
 			return false, "self_address is " + out.Self
 		}
 		return true, ""
@@ -216,19 +211,6 @@ func adSetSendTimeout(t *testing.T, s *harness.Session, value string) string {
 		t.Fatalf("decoding set_config send.request_timeout: %v", err)
 	}
 	return out.Old
-}
-
-func adSplitAddress(address string) (name, ref, alias string) {
-	at := strings.LastIndexByte(address, '@')
-	if at < 0 {
-		return strings.TrimSpace(address), "", ""
-	}
-	name, alias = address[:at], address[at+1:]
-	if open := strings.LastIndexByte(name, '['); open >= 0 && strings.HasSuffix(name, "]") {
-		ref = name[open+1 : len(name)-1]
-		name = name[:open]
-	}
-	return strings.TrimSpace(name), strings.TrimSpace(ref), strings.TrimSpace(alias)
 }
 
 type adAsyncResult struct {

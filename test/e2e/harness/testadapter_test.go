@@ -156,6 +156,33 @@ func TestTestAdapterNodeCleanupStopsAdapter(t *testing.T) {
 	}
 }
 
+// TestTestAdapterSubtestCleanupEndsRegistration checks that StartTestAdapter
+// ties the adapter to the testing.TB it was given, so a subtest's end closes
+// the registration stream.
+func TestTestAdapterSubtestCleanupEndsRegistration(t *testing.T) {
+	host, _, server := startTestAdapterNode(t, fakelocal.Handlers{})
+
+	var conn *fakelocal.AgentConn
+	if ok := t.Run("inner", func(t *testing.T) {
+		adapter := host.StartTestAdapter(t)
+		adapter.Open(t, AdapterAgentSpec{Name: "sub", StableID: "stable-sub"})
+		conn = nextTestAdapterStream(t, server)
+		if err := conn.Complete("agent-sub", "sub@hostA", false); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+	}); !ok {
+		t.Fatal("the inner subtest failed before its cleanup could be checked")
+	}
+	if conn == nil {
+		t.Fatal("the inner subtest left no registration stream")
+	}
+	select {
+	case <-conn.Done():
+	case <-time.After(EventTimeout):
+		t.Fatal("the stream is still open after the subtest returned")
+	}
+}
+
 func findCall(calls []fakelocal.Call, method string) *fakelocal.Call {
 	for i := range calls {
 		if calls[i].Method == method {

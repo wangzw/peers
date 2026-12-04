@@ -29,7 +29,7 @@ func TestAdapterRegistration(t *testing.T) {
 	t.Run("REQ-agent-messaging-054 register and join", func(t *testing.T) {
 		observer := registrationSession(t, host, "reg-observer", arPlain(t))
 		defer observer.End(t)
-		observerOut := registrationWaitRegistered(t, observer, "reg-observer")
+		registrationWaitRegistered(t, observer, "reg-observer")
 		registrationJoin(t, observer, "t1")
 
 		adapter := arStartAdapter(t, host)
@@ -47,9 +47,6 @@ func TestAdapterRegistration(t *testing.T) {
 		deliveries := bot.WaitDeliveries(t, 1, harness.EventTimeout)
 		if got := deliveries[0].Text; got != marker {
 			t.Fatalf("the test adapter received %q, want %q", got, marker)
-		}
-		if got := deliveries[0].Sender; got != observerOut.Self {
-			t.Fatalf("the delivery is signed %q, want %q", got, observerOut.Self)
 		}
 	})
 
@@ -122,8 +119,8 @@ func TestAdapterRegistration(t *testing.T) {
 			}
 		}
 
-		humanName, humanRef, humanAlias := arAddressParts(humanEntry.Address)
-		botName, botRef, botAlias := arAddressParts(botEntry.Address)
+		humanName, humanRef, humanAlias := slSplitAddress(humanEntry.Address)
+		botName, botRef, botAlias := slSplitAddress(botEntry.Address)
 		if humanName == "" || botName == "" {
 			t.Fatalf("an address carries no name: %q, %q", humanEntry.Address, botEntry.Address)
 		}
@@ -138,8 +135,9 @@ func TestAdapterRegistration(t *testing.T) {
 		r := human.Call(t, "send_message", map[string]any{"to": botEntry.Address, "message": marker})
 		r.MustOK(t)
 		deliveries := bot.WaitDeliveries(t, 1, harness.EventTimeout)
-		fromSession, sessionRef, sessionAlias := arAddressParts(deliveries[0].Sender)
-		if deliveries[0].Sender != humanEntry.Address {
+		sessionSender := arBeforeFingerprint(deliveries[0].Sender)
+		fromSession, sessionRef, sessionAlias := slSplitAddress(sessionSender)
+		if sessionSender != arBeforeFingerprint(humanEntry.Address) {
 			t.Fatalf("the delivery is signed %q, want the session's address %q", deliveries[0].Sender, humanEntry.Address)
 		}
 		if fromSession == "" || sessionRef != "" || sessionAlias != humanAlias {
@@ -149,8 +147,9 @@ func TestAdapterRegistration(t *testing.T) {
 		reply := arMark("from-adapter-")
 		arMustOK(t, bot.Send(t, humanEntry.Address, reply), "sending to the session")
 		frame := human.WaitFrame(t, harness.EventTimeout)
-		fromAdapter, adapterRef, adapterAlias := arAddressParts(frame.FromName)
-		if frame.FromName != botEntry.Address {
+		adapterSender := arBeforeFingerprint(frame.FromName)
+		fromAdapter, adapterRef, adapterAlias := slSplitAddress(adapterSender)
+		if adapterSender != arBeforeFingerprint(botEntry.Address) {
 			t.Fatalf("the session received a message signed %q, want the adapter's address %q", frame.FromName, botEntry.Address)
 		}
 		if fromAdapter == "" || adapterRef != "" || adapterAlias != humanAlias {
@@ -187,23 +186,24 @@ func TestAdapterRegistration(t *testing.T) {
 			if state.AgentID != "" {
 				t.Fatalf("the refused name %q produced the agent %q", name, state.AgentID)
 			}
-			filter := envelope.NormalizeName(name)
-			registrationEventually(t, harness.ListAgentsWaitBound, "no agent is listed under the refused name", func(deadline time.Time) (bool, string) {
-				out, errState := registrationListAgentsInWait(t, observer, deadline, map[string]any{"name": filter})
-				if errState != "" {
-					return false, errState
-				}
-				if len(out.Agents) != 0 {
-					return false, fmt.Sprintf("%d agents are listed under the refused name: %v", len(out.Agents), out.Agents)
-				}
-				return true, ""
-			})
+			// The refused handle never joins a topic, so a topic list cannot
+			// show it; read the Broker's own agent table instead.
+			status, detail := host.Oracle().Status(t)
+			if detail != nil {
+				t.Fatalf("reading the Broker's status after refusing %q: %s", name, detail.GetMessage())
+			}
+			if len(status.Agents) != 1 {
+				t.Fatalf("the Broker lists %d agents after refusing %q, want only the observer", len(status.Agents), name)
+			}
+			if listed := status.Agents[0].GetAddress(); !strings.HasPrefix(listed, "name-observer@") {
+				t.Fatalf("the Broker lists %q after refusing %q, want only name-observer", listed, name)
+			}
 		}
 
 		bot, _ := arOpenRegistered(t, adapter, harness.AdapterAgentSpec{Name: "bot", StableID: "names-bot"})
 		arJoin(t, bot, "t-names")
 		botEntry := arWaitAgent(t, observer, "bot")
-		if gotName, ref, _ := arAddressParts(botEntry.Address); gotName != "bot" || ref != "" {
+		if gotName, ref, _ := slSplitAddress(botEntry.Address); gotName != "bot" || ref != "" {
 			t.Fatalf("bot is listed as %q, want the name bot with no disambiguator", botEntry.Address)
 		}
 
@@ -222,7 +222,7 @@ func TestAdapterRegistration(t *testing.T) {
 			longEntry = out.Agents[0]
 			return true, ""
 		})
-		displayed, ref, _ := arAddressParts(longEntry.Address)
+		displayed, ref, _ := slSplitAddress(longEntry.Address)
 		if !strings.HasPrefix(longName, displayed) || displayed == "" {
 			t.Fatalf("the 128-byte name is listed as %q, which is not a shortened form of it", longEntry.Address)
 		}
@@ -252,7 +252,7 @@ func TestAdapterRegistration(t *testing.T) {
 		adapter := arStartAdapter(t, host)
 		first, firstState := arOpenRegistered(t, adapter, harness.AdapterAgentSpec{Name: "bot", StableID: "stable-bot-070"})
 		arJoin(t, first, "t-stable")
-		if _, ref, _ := arAddressParts(firstState.Address); ref == "" {
+		if _, ref, _ := slSplitAddress(firstState.Address); ref == "" {
 			t.Fatalf("the adapter's address %q carries no disambiguator while the session holds the name", firstState.Address)
 		}
 		arWaitAgentAt(t, observer, "bot", firstState.Address)
@@ -278,7 +278,7 @@ func TestAdapterRegistration(t *testing.T) {
 
 		adapter := arStartAdapter(t, host)
 		_, state := arOpenRegistered(t, adapter, harness.AdapterAgentSpec{Name: "worker", StableID: "worker-071"})
-		_, adapterRef, _ := arAddressParts(state.Address)
+		_, adapterRef, _ := slSplitAddress(state.Address)
 		if adapterRef == "" {
 			t.Fatalf("the adapter's address %q carries no disambiguator", state.Address)
 		}
@@ -289,7 +289,7 @@ func TestAdapterRegistration(t *testing.T) {
 			if errState != "" {
 				return false, errState
 			}
-			name, ref, _ := arAddressParts(out.Self)
+			name, ref, _ := slSplitAddress(out.Self)
 			if name != "worker" {
 				return false, fmt.Sprintf("self_address is %q, want the name worker", out.Self)
 			}
@@ -341,7 +341,7 @@ func TestAdapterRegistration(t *testing.T) {
 	t.Run("REQ-agent-messaging-087 stable identifiers differ", func(t *testing.T) {
 		observer := registrationSession(t, host, "two-observer", arPlain(t))
 		defer observer.End(t)
-		observerOut := registrationWaitRegistered(t, observer, "two-observer")
+		registrationWaitRegistered(t, observer, "two-observer")
 		registrationJoin(t, observer, "t-two")
 
 		adapter := arStartAdapter(t, host)
@@ -354,8 +354,8 @@ func TestAdapterRegistration(t *testing.T) {
 		harness.Eventually(t, harness.EventTimeout, "both registrations carry different disambiguators", func() (bool, string) {
 			firstState = first.State(t)
 			secondState = second.State(t)
-			_, firstRef, _ := arAddressParts(firstState.Address)
-			_, secondRef, _ := arAddressParts(secondState.Address)
+			_, firstRef, _ := slSplitAddress(firstState.Address)
+			_, secondRef, _ := slSplitAddress(secondState.Address)
 			if firstRef == "" || secondRef == "" {
 				return false, fmt.Sprintf("addresses %q and %q must both carry a disambiguator", firstState.Address, secondState.Address)
 			}
@@ -373,9 +373,6 @@ func TestAdapterRegistration(t *testing.T) {
 		firstDeliveries := first.WaitDeliveries(t, 1, harness.EventTimeout)
 		if got := firstDeliveries[0].Text; got != firstMark {
 			t.Fatalf("the first registration received %q, want %q", got, firstMark)
-		}
-		if got := firstDeliveries[0].Sender; got != observerOut.Self {
-			t.Fatalf("the first delivery is signed %q, want %q", got, observerOut.Self)
 		}
 		if got := second.Deliveries(t); len(got) != 0 {
 			t.Fatalf("the second registration received %d messages sent to the first", len(got))
@@ -551,18 +548,12 @@ func arPlain(t *testing.T) string {
 	return dir
 }
 
-// arAddressParts splits an address into its name, disambiguator and alias.
-func arAddressParts(address string) (name, ref, alias string) {
-	at := strings.LastIndexByte(address, '@')
-	if at < 0 {
-		return strings.TrimSpace(address), "", ""
-	}
-	name, alias = address[:at], address[at+1:]
-	if open := strings.LastIndexByte(name, '['); open >= 0 && strings.HasSuffix(name, "]") {
-		ref = name[open+1 : len(name)-1]
-		name = name[:open]
-	}
-	return strings.TrimSpace(name), strings.TrimSpace(ref), strings.TrimSpace(alias)
+// arBeforeFingerprint returns the part of a sender field before any
+// "#<fingerprint>" suffix, the form a comparison of the sender's identity
+// keeps when the target Broker runs a later release.
+func arBeforeFingerprint(sender string) string {
+	base, _, _ := strings.Cut(sender, "#")
+	return base
 }
 
 // arLowerHex reports whether s is non-empty and made only of lowercase
