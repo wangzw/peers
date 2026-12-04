@@ -402,14 +402,22 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 9, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 10, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("config_tools_test.go", "TestConfigTools", "ctWaitConfigValue", 11, "the callback polls no statically resolvable tool"),
-	// The five darwinservice sites below wait on a callback that checks
-	// launchd state rather than polling a tool, so the walk resolves no tool
-	// for them and cannot compare the bound with a tool wait bound.
-	boundGuardSkipAt("darwinservice/install_summary_test.go", "TestREQBrokerConfig050_UserServiceInstallPrintsSummary", "waitForFile", 1, "the callback polls no statically resolvable tool"), // waitForFile stats userAuditPath with os.Stat
-	boundGuardSkipAt("darwinservice/install_summary_test.go", "TestREQBrokerConfig050_UserServiceInstallPrintsSummary", "waitForFile", 2, "the callback polls no statically resolvable tool"), // waitForFile stats userRunLogPath with os.Stat
-	boundGuardSkipAt("darwinservice/relay_test.go", "exerciseRelayService", "waitForNewRelayPID", 1, "the callback polls no statically resolvable tool"),                                      // relayPID reads the pid from launchctl print
-	boundGuardSkipAt("darwinservice/relay_test.go", "exerciseRelayService", "waitForRelayGone", 1, "the callback polls no statically resolvable tool"),                                        // relayPID reads the pid from launchctl print
-	boundGuardSkipAt("darwinservice/relay_test.go", "exerciseRelayService", "waitForRelayGone", 2, "the callback polls no statically resolvable tool"),                                        // relayPID reads the pid from launchctl print
+	// The darwinservice sites below wait on a callback that checks launchd state
+	// rather than polling a tool, so the walk resolves no tool for them and
+	// cannot compare the bound with a tool wait bound. The system package
+	// repeats the same launchd waits under root.
+	boundGuardSkipAt("darwinservice/install_summary_test.go", "TestREQBrokerConfig050_UserServiceInstallPrintsSummary", "waitForFile", 1, "the callback polls no statically resolvable tool"),              // waitForFile stats userAuditPath with os.Stat
+	boundGuardSkipAt("darwinservice/install_summary_test.go", "TestREQBrokerConfig050_UserServiceInstallPrintsSummary", "waitForFile", 2, "the callback polls no statically resolvable tool"),              // waitForFile stats userRunLogPath with os.Stat
+	boundGuardSkipAt("darwinservice/relay_test.go", "exerciseRelayService", "waitForNewRelayPID", 1, "the callback polls no statically resolvable tool"),                                                   // relayPID reads the pid from launchctl print
+	boundGuardSkipAt("darwinservice/relay_test.go", "exerciseRelayService", "waitForRelayGone", 1, "the callback polls no statically resolvable tool"),                                                     // relayPID reads the pid from launchctl print
+	boundGuardSkipAt("darwinservice/relay_test.go", "exerciseRelayService", "waitForRelayGone", 2, "the callback polls no statically resolvable tool"),                                                     // relayPID reads the pid from launchctl print
+	boundGuardSkipAt("darwinservice/system/install_summary_test.go", "TestREQBrokerConfig050_SystemServiceInstallPrintsSummary", "waitForRootFile", 1, "the callback polls no statically resolvable tool"), // waitForRootFile runs `sudo test -e` on the audit path
+	boundGuardSkipAt("darwinservice/system/install_summary_test.go", "TestREQBrokerConfig050_SystemServiceInstallPrintsSummary", "waitForRootFile", 2, "the callback polls no statically resolvable tool"), // waitForRootFile runs `sudo test -e` on the run log
+	boundGuardSkipAt("darwinservice/system/relay_test.go", "exerciseRelayService", "waitForNewRelayPID", 1, "the callback polls no statically resolvable tool"),                                            // relayPID reads the pid from `sudo launchctl print`
+	boundGuardSkipAt("darwinservice/system/relay_test.go", "exerciseRelayService", "waitForRelayGone", 1, "the callback polls no statically resolvable tool"),                                              // relayPID reads the pid from `sudo launchctl print`
+	boundGuardSkipAt("darwinservice/system/relay_test.go", "exerciseRelayService", "waitForRelayGone", 2, "the callback polls no statically resolvable tool"),                                              // relayPID reads the pid from `sudo launchctl print`
+	boundGuardSkipAt("darwinservice/system/relay_test.go", "TestRelayUpdateLaunchd", "waitForNewRelayPID", 1, "the callback polls no statically resolvable tool"),                                          // relayPID reads the pid from `sudo launchctl print`
+	boundGuardSkipAt("darwinservice/system/relay_test.go", "TestRelayUpdateLaunchd", "waitForRelayGone", 1, "the callback polls no statically resolvable tool"),                                            // relayPID reads the pid from `sudo launchctl print`
 	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "EventuallyPoll", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("degraded_run_test.go", "TestDegradedRun", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
