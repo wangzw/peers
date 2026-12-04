@@ -259,8 +259,9 @@ func TestDialProxyHoldDeadline(t *testing.T) {
 	p.AddRule(DialRule{Targets: []string{addr}, Action: "hold"})
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	if _, err := p.Dial(ctx, "tcp", addr); err == nil {
-		t.Fatal("held dial returned no error at its context deadline")
+	_, err := p.Dial(ctx, "tcp", addr)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("held dial error = %v, want context.DeadlineExceeded", err)
 	}
 	waitConns(t, p, addr, true, true, func(cs []DialConn) bool {
 		for _, c := range cs {
@@ -790,8 +791,8 @@ func TestDialProxyHoldCancel(t *testing.T) {
 		return len(cs) == 1 && cs[0].State == "held"
 	})
 	cancel()
-	if err := receiveError(t, result, "the cancelled dial"); err == nil {
-		t.Fatal("cancelled dial returned no error")
+	if err := receiveError(t, result, "the cancelled dial"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled dial error = %v, want context.Canceled", err)
 	}
 }
 

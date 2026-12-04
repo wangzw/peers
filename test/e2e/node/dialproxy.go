@@ -795,42 +795,7 @@ func connMatches(match ConnMatch, dc DialConn) bool {
 // Dial is the wire protocol's client, for the agent's own tools. It fails
 // closed when the socket is unreachable.
 func (p *DialProxy) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", p.socket)
-	if err != nil {
-		return nil, fmt.Errorf("node: dial proxy: connect to %s: %w", p.socket, err)
-	}
-	// Wake the reply read on cancellation even without a deadline, so a held
-	// dial does not block forever.
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
-	if _, err := io.WriteString(conn, "DIAL "+network+" "+addr+"\n"); err != nil {
-		stop()
-		_ = conn.Close()
-		return nil, err
-	}
-	line, err := readLine(conn)
-	if !stop() {
-		_ = conn.Close()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, errors.New("node: dial proxy: dial canceled")
-	}
-	_ = conn.SetDeadline(time.Time{})
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("node: dial proxy: reading the reply: %w", err)
-	}
-	fields := strings.Fields(line)
-	if len(fields) == 3 && fields[0] == "OK" {
-		return &dialClientConn{Conn: conn, local: parseTCPAddr(fields[1]), remote: parseTCPAddr(fields[2])}, nil
-	}
-	if len(fields) >= 2 && fields[0] == "ERR" {
-		_ = conn.Close()
-		return nil, dialErrCodeName(fields[1], strings.Join(fields[2:], " "))
-	}
-	_ = conn.Close()
-	return nil, fmt.Errorf("node: dial proxy: unexpected reply %q", line)
+	return dialThroughProxy(ctx, p.socket, network, addr)
 }
 
 // dialConn is one recorded attempt or relayed connection.

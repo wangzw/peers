@@ -1193,7 +1193,24 @@ func (a *Agent) ProbeTCP(addr string, timeout time.Duration) bool {
 	if timeout <= 0 {
 		timeout = agentDialBound
 	}
-	return TCPReachable(addr, timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := a.dial(ctx, "tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// dial is the agent's one dial path: through the node's dial proxy when its
+// environment names one, and directly otherwise. It never falls back to a direct
+// dial when the proxy does not answer.
+func (a *Agent) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if socket := a.env.Extra[DialProxyEnv]; socket != "" {
+		return dialThroughProxy(ctx, socket, network, addr)
+	}
+	return directDial(ctx, network, addr)
 }
 
 // OpenConn opens a TCP connection to addr and returns its identifier.
@@ -1210,7 +1227,9 @@ func (a *Agent) openConn(addr string, timeout time.Duration) string {
 	if timeout <= 0 {
 		timeout = agentDialBound
 	}
-	conn, err := OpenConn(addr, timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := a.dial(ctx, "tcp", addr)
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}
@@ -1269,7 +1288,7 @@ func (a *Agent) probeHello(addr string, timeout time.Duration) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	reason, err := ProbeHello(ctx, addr)
+	reason, err := probeHello(ctx, addr, a.dial)
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}
@@ -1294,7 +1313,7 @@ func (a *Agent) probeRelay(spec RelayProbeSpec) RelayProbeResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), agentCallTimeout+relayProbeAgentMargin)
 	defer cancel()
-	result, err := probeRelay(ctx, spec, a.trustDir())
+	result, err := probeRelay(ctx, spec, a.trustDir(), a.dial)
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}

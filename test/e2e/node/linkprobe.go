@@ -28,7 +28,17 @@ import (
 // A stream that ends, or a ctx that expires, before a Reject arrives is an
 // error.
 func ProbeHello(ctx context.Context, addr string) (linkpb.RejectReason, error) {
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	return probeHello(ctx, addr, directDial)
+}
+
+// ProbeHelloFromEnv is ProbeHello over DialFromEnv: through the dial proxy named
+// by PEERS_TEST_DIAL_PROXY when it is set, and directly otherwise.
+func ProbeHelloFromEnv(ctx context.Context, addr string) (linkpb.RejectReason, error) {
+	return probeHello(ctx, addr, DialFromEnv)
+}
+
+func probeHello(ctx context.Context, addr string, dial dialFunc) (linkpb.RejectReason, error) {
+	raw, err := dial(ctx, "tcp", addr)
 	if err != nil {
 		return linkpb.RejectReason_REJECT_REASON_UNSPECIFIED, fmt.Errorf("node: probe hello: dial %s: %w", addr, err)
 	}
@@ -36,6 +46,9 @@ func ProbeHello(ctx context.Context, addr string) (linkpb.RejectReason, error) {
 	reason, _, err := linkHelloOver(ctx, raw)
 	return reason, err
 }
+
+// dialFunc opens a connection to a network address.
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // linkHelloOver runs the link's client side over an established connection: TLS
 // 1.3 with a fresh certificate, then a Hello, and returns the Reject reason and
