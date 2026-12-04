@@ -31,6 +31,8 @@ type fakePeerWire struct {
 	Count       int                  `json:"count"`
 	Reason      string               `json:"reason"`
 	Message     string               `json:"message"`
+	Sender      string               `json:"sender"`
+	Target      string               `json:"target"`
 	Address     string               `json:"address"`
 	Digests     []string             `json:"digests"`
 	Sent        []string             `json:"sent"`
@@ -226,6 +228,13 @@ func (f *fakePeer) WaitLinked(t *testing.T, bound time.Duration) string {
 		t.Fatal("the fake peer's linked event carries no peer")
 	}
 	return event.Peer
+}
+
+// WaitDelivered waits for a message the Broker delivered to an agent on this
+// fake peer and returns the event carrying it.
+func (f *fakePeer) WaitDelivered(t *testing.T, bound time.Duration) *fakePeerEvent {
+	t.Helper()
+	return f.waitEvent(t, "delivered", bound)
 }
 
 func (f *fakePeer) Records(t *testing.T, records ...*directorypb.Record) {

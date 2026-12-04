@@ -230,7 +230,7 @@ For a relay with registration off through which the Broker has stopped dialing (
 When this Broker has refused a peer's advertised address list (`REQ-broker-pairing-048`), that peer's `status_detail` in `list_brokers` and its status detail in `peers broker list` MUST state that the peer's advertised address list exceeded the limit and was not adopted.
 
 - **Acceptance**: B pairs with a test acceptor A whose advertised address list holds 9 direct items: A's `status_detail` in B's `list_brokers` result and A's status detail in B's `peers broker list` state that A's advertised address list exceeded the limit and was not adopted. With A and B linked and A's list within the limits, A sends an update holding 5 relay items: A's detail in both outputs states the same.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole`
 
 ### REQ-broker-discovery-027
@@ -278,8 +278,8 @@ For each connected peer, `peers broker list` MUST show whether the link is direc
 `peers broker list` MUST show for each listed Broker the status detail that `list_brokers` gives for it in `status_detail`.
 
 - **Acceptance**: Build a peer that has unpaired this Broker (`REQ-broker-pairing-035`) and each case of `REQ-broker-discovery-024`, `REQ-broker-discovery-026` and `REQ-broker-discovery-028`: in each, the detail `peers broker list` shows for that peer states the same reason as its `status_detail` in `list_brokers`. A listed Broker whose `status_detail` is empty is shown with no detail.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-discovery-032 broker list shows each peer's status detail` (the unpaired case; the cases of `REQ-broker-discovery-024` and `-028` are relay cases and stay with batch two)
+- **Status**: Implemented
+- **E2E test**: `test/e2e/status_division_test.go` `TestStatusAndBrokerListDivision/REQ-broker-discovery-032 broker list shows each peer's status detail` (the unpaired and empty-detail cases); `test/e2e/relay_wrong_endpoint_test.go` `TestRelayWrongEndpoint` (`REQ-broker-discovery-024`); `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole` (`REQ-broker-discovery-026`); `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits` (`REQ-broker-discovery-028`)
 
 ### REQ-broker-discovery-033
 

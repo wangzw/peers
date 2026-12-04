@@ -403,6 +403,7 @@ func TestREQBrokerPairing048_OverLimitListRefusedWhole(t *testing.T) {
 		}
 		return ""
 	})
+	limWaitBrokerListDetail(t, b, fpA, limRefusedText)
 
 	reconnect := limStartForwarder(t, aAddr)
 	counter := limStartCounter(t)
@@ -443,6 +444,7 @@ func TestREQBrokerPairing048_OverLimitListRefusedWhole(t *testing.T) {
 		}
 		return ""
 	})
+	limWaitBrokerListDetail(t, b, fpA, limRefusedText)
 	for _, event := range limAudit(t, b, beforeRefusal) {
 		if event.GetEvent() == localpb.AuditEventKind_AUDIT_EVENT_KIND_LINK_DOWN &&
 			hex.EncodeToString(event.GetPeer().GetFingerprint()) == fpA {
@@ -472,6 +474,20 @@ func TestREQBrokerPairing048_OverLimitListRefusedWhole(t *testing.T) {
 	}
 	if got := reconnect.Accepted(); got != 0 {
 		t.Fatalf("B re-established the link through the adopted list %d times before the link was cut", got)
+	}
+
+	// REQ-broker-pairing-049: the refused update left the link able to carry a
+	// message. Read the audit and the forwarder once more after the message, so
+	// a link that broke and re-established around it cannot pass this.
+	limCarryMessageAcross(t, b, a, "limits-link-topic", "link-card", "message after the refused update")
+	for _, event := range limAudit(t, b, beforeRefusal) {
+		if event.GetEvent() == localpb.AuditEventKind_AUDIT_EVENT_KIND_LINK_DOWN &&
+			hex.EncodeToString(event.GetPeer().GetFingerprint()) == fpA {
+			t.Fatal("B logged a link_down for A after the message crossed the refused link")
+		}
+	}
+	if got := reconnect.Accepted(); got != 0 {
+		t.Fatalf("B re-established the link through the adopted list %d times after the message crossed the refused link", got)
 	}
 
 	a.DropLink(t, peerB)
@@ -554,6 +570,7 @@ func TestREQBrokerPairing048_OverLimitListRefusedWhole(t *testing.T) {
 			}
 			return ""
 		})
+		limWaitBrokerListDetail(t, rb, fpRelay, limRefusedText)
 		for _, event := range limAudit(t, rb, beforeRefusal) {
 			if event.GetEvent() == localpb.AuditEventKind_AUDIT_EVENT_KIND_LINK_DOWN &&
 				hex.EncodeToString(event.GetPeer().GetFingerprint()) == fpRelay {
@@ -570,6 +587,83 @@ func TestREQBrokerPairing048_OverLimitListRefusedWhole(t *testing.T) {
 			}
 			return ""
 		})
+
+		// REQ-broker-pairing-049: the refused update left the link able to carry
+		// a message. Read the audit once more after the message, so a link that
+		// broke and re-established around it cannot pass this.
+		limCarryMessageAcross(t, rb, ra, "relay-limits-link-topic", "relay-link-card", "message after the refused relay-item update")
+		for _, event := range limAudit(t, rb, beforeRefusal) {
+			if event.GetEvent() == localpb.AuditEventKind_AUDIT_EVENT_KIND_LINK_DOWN &&
+				hex.EncodeToString(event.GetPeer().GetFingerprint()) == fpRelay {
+				t.Fatal("B logged a link_down for A after the message crossed the refused relay-item link")
+			}
+		}
+	})
+}
+
+// limCarryMessageAcross checks that the link still carries a message after the
+// refused update: the fake peer publishes a member in topic, the Broker's agent
+// joins that topic and sees the member, and a message to the member arrives at
+// the fake peer with its text and target intact.
+func limCarryMessageAcross(t *testing.T, b *discNode, f *fakePeer, topic, member, text string) {
+	t.Helper()
+	sender := discAgent(t, b, "limits-message-sender", t.TempDir())
+	defer sender.End(t)
+	harness.WaitConnected(t, sender, harness.EventTimeout)
+	secJoin(t, sender, topic)
+	digests := f.SendTopicDigests(t, topic)
+	if len(digests.Sent) != 1 {
+		t.Fatalf("the fake peer sent %d digests, want 1", len(digests.Sent))
+	}
+	// A Roster carries the sending side's own digest, the receiving Broker's
+	// recv value, so it is the Sent entry rather than the Want one.
+	f.SendRoster(t, digests.Sent[0], fakePeerWireMember{Name: member, Ref: "abcdef", Status: "idle"})
+	var addr string
+	harness.EventuallyPoll(t, harness.EventTimeout, "the peer's member is visible to the sender", func(deadline time.Time) (bool, string) {
+		out, state := secListAgentsPoll(t, deadline, sender)
+		if state != "" {
+			return false, state
+		}
+		entry, ok := secFindAgent(out, member)
+		if !ok {
+			addrs := make([]string, 0, len(out.Agents))
+			for _, a := range out.Agents {
+				addrs = append(addrs, a.Address)
+			}
+			return false, member + " is not visible; agents: " + strings.Join(addrs, ", ")
+		}
+		addr = entry.UniqueAddress
+		return true, ""
+	})
+	sender.CallUntilOK(t, harness.EventTimeout, "send_message", map[string]any{"to": addr, "message": text})
+	delivered := f.WaitDelivered(t, harness.EventTimeout)
+	if delivered.Message != text {
+		t.Fatalf("the fake peer received %q, want %q", delivered.Message, text)
+	}
+	if delivered.Target != member {
+		t.Fatalf("the fake peer received a message for %q, want %q", delivered.Target, member)
+	}
+}
+
+// limWaitBrokerListDetail waits until peers broker list shows the peer whose
+// FINGERPRINT is fpHex with want in its DETAIL cell, the text list_brokers
+// carries in status_detail.
+func limWaitBrokerListDetail(t *testing.T, d *discNode, fpHex, want string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "peers broker list states "+want, func() (bool, string) {
+		header, rows := sdBrokerList(t, d)
+		fpAt := sdColumnIndex(header, "FINGERPRINT")
+		detailAt := sdColumnIndex(header, "DETAIL")
+		if fpAt < 0 || detailAt < 0 {
+			return false, fmt.Sprintf("the table has no FINGERPRINT or DETAIL column: %v", header)
+		}
+		for _, row := range rows {
+			if row[fpAt] != fpHex {
+				continue
+			}
+			return strings.Contains(row[detailAt], want), "DETAIL is " + row[detailAt]
+		}
+		return false, "the peer is not listed"
 	})
 }
 

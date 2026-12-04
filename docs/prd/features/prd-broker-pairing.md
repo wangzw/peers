@@ -367,8 +367,8 @@ When the local Broker holds no relay API key for the relay a relay address names
 A Broker MUST refuse as a whole, adopting none of its addresses, an advertised address list received from a peer that holds more than 8 direct items or more than 4 relay items: a list received in the handshake leaves no advertised address recorded for that peer, and a list received on an established link leaves the addresses recorded before in place.
 
 - **Acceptance**: B pairs with a test acceptor A whose advertised address list holds 9 direct items: in B's `list_brokers` result A's advertised address list is empty. The same with a list of 5 relay items. A and B are linked and A's advertised address list recorded on B has 2 direct items; A sends an update of its list holding 9 direct items: B's `list_brokers` result still shows the 2 earlier items and none of the 9, and after the link is cut B re-establishes it over the earlier items. A list of 8 direct items and 4 relay items is adopted whole (`REQ-broker-pairing-045`). The status detail B shows for A after a refusal is specified by `REQ-broker-discovery-026`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/address_limits_test.go` `TestREQBrokerPairing048_OverLimitListRefusedWhole`; `test/e2e/relay_candidates_test.go` `TestRelayCandidates`
 
 ### REQ-broker-pairing-049
 

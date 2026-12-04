@@ -26,6 +26,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wangzw/peers/internal/broker/deliverpb"
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/link"
@@ -174,6 +176,15 @@ type servedEvent struct {
 	Kind      string `json:"kind"`
 	Object    string `json:"object"`
 	Version   uint64 `json:"version"`
+}
+
+// deliveredEvent reports a message a Broker delivered to an agent on this
+// fake peer.
+type deliveredEvent struct {
+	Event   string `json:"event"`
+	Sender  string `json:"sender"`
+	Target  string `json:"target"`
+	Message string `json:"message"`
 }
 
 // Sent holds the digests computed under the fake peer's fingerprint; Want
@@ -543,6 +554,32 @@ func run() error {
 			})
 		}
 		return link.Frame{Kind: directorypb.KindRecords, Payload: marshal(records)}
+	})
+	l.HandleRequest(link.FrameKind(deliverpb.KindDeliver), func(_ context.Context, _ link.Fingerprint, f link.Frame) link.Frame {
+		req := new(deliverpb.DeliverRequest)
+		result := &deliverpb.DeliverResult{
+			Result: &deliverpb.DeliverResult_Delivered{Delivered: &deliverpb.Delivered{}},
+		}
+		if err := proto.Unmarshal(f.Payload, req); err != nil {
+			result = &deliverpb.DeliverResult{Result: &deliverpb.DeliverResult_Error{
+				Error: &localpb.ErrorDetail{
+					Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+					Message: err.Error(),
+				},
+			}}
+		} else {
+			text := ""
+			for _, part := range req.GetBody().GetParts() {
+				text += part.GetText()
+			}
+			e.emit(deliveredEvent{
+				Event:   "delivered",
+				Sender:  req.GetSenderName(),
+				Target:  req.GetTargetName(),
+				Message: text,
+			})
+		}
+		return link.Frame{Kind: link.FrameKind(deliverpb.KindDeliverResult), Payload: marshal(result)}
 	})
 
 	l.HandleState(topicpb.KindTopicDigests, func(peer link.Fingerprint, f link.Frame) {
