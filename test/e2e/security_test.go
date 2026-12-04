@@ -414,7 +414,7 @@ func secStartRelayAgent(t *testing.T, c *harness.Cluster) *ctl.Client {
 	ctlDir := c.CTLDir(t, "router")
 	const socket = "/ctl/relay/ctl.sock"
 	script := "install -d -o peer -g peer /ctl/relay && " +
-		"setsid setpriv --reuid=peer --regid=peer --init-groups env GRPC_ENFORCE_ALPN_ENABLED=false " +
+		"setsid setpriv --reuid=peer --regid=peer --init-groups env GRPC_ENFORCE_ALPN_ENABLED=false E2E_DIAL_PROXY= " +
 		"/usr/local/bin/e2e-node serve --ctl " + socket + " --home /home/peer --bin /usr/local/bin/peers " +
 		">/dev/null 2>&1 </dev/null &"
 	c.Root(t, "router", "sh", "-c", script)
