@@ -37,11 +37,11 @@ relays:
   home:
     address: relay.example.net:17444
     api_key: "prk_…"
-    fingerprint: ""
     register: true
+    trust_self_signed: false
 ```
 
-`<name>` is a local label shown in the Relays table and in `list_brokers`. `address` is the relay's `host:port`. `api_key` is the relay API key the relay administrator gave the user; no command and no tool shows it, and setting or replacing it takes effect without a restart. `fingerprint` pins the relay's certificate: leave it empty when the certificate is issued by a public certificate authority, and otherwise set the 64-digit fingerprint the relay administrator gives you. `register: true` keeps a relay registration at the relay and advertises this Broker's relay address there; `register: false` still lets this Broker dial through the relay, but it registers nothing and advertises no relay address. At most four entries may set `register: true`. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists every key and its default.
+`<name>` is a local label shown in the Relays table and in `list_brokers`. `address` is the relay's `host:port`. `api_key` is the relay API key the relay administrator gave the user; no command and no tool shows it, and setting or replacing it takes effect without a restart. `trust_self_signed` stays `false` for a relay whose certificate is issued by a public certificate authority, which the Broker verifies for the relay's host. Set it to `true` only for a relay you know presents a self-signed certificate, such as one you run yourself: the Broker then accepts a self-signed certificate that names the relay's host and is within its validity period, and remembers nothing about it. Neither `peers config set` nor the tools can change it. A `fingerprint` key left in an entry is no longer used and is ignored; the Broker logs a warning, and `peers service status` lists the key until you remove it. `register: true` keeps a relay registration at the relay and advertises this Broker's relay address there; `register: false` still lets this Broker dial through the relay, but it registers nothing and advertises no relay address. At most four entries may set `register: true`. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists every key and its default.
 
 ## Check the registration
 
@@ -91,7 +91,7 @@ Each reason names what happened. A pairing through a relay can fail with:
 | Reason | What to do |
 |---|---|
 | `relay unreachable: relay <name> (<host:port>): <cause>` | The relay could not be reached. Check its address and that its service is running; nothing was sent to the other Broker. |
-| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | The relay's certificate cannot be verified: it is neither issued by a public certificate authority nor pinned, or it does not match the pinned fingerprint (`the certificate does not match the configured fingerprint`). Get the relay's fingerprint from its administrator and set `relays.<name>.fingerprint`; when the cause is a fingerprint mismatch, confirm the relay's current fingerprint with the administrator before you change the entry, because the relay's certificate may have been replaced or the pinned value may be wrong. |
+| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | The relay's certificate did not pass the check, and the Broker sent the relay no key. The cause names the problem: the certificate is signed by an untrusted authority, does not name this host, or has expired or is not yet valid. If the cause says that the relay presents a self-signed certificate and this relay is yours, trust it with `relays.<name>.trust_self_signed: true` in the configuration file; otherwise ask the relay administrator to give the relay a certificate from a public certificate authority, or check the address in the entry. |
 | `relay rejected the API key: relay <name> (<host:port>)` | The key is unknown, revoked, or its relay user is disabled or removed. Ask the relay administrator. The Broker stops using this relay until the entry changes or the Broker restarts. |
 | `no API key for the relay named in the address: <host:port> has no entry in the configuration file` | This Broker has no relay entry for that relay. Add one with the user's key. |
 | `target not registered at the relay: relay <name> (<host:port>)` | The other Broker holds no relay registration there. Check its Relays table; it may still be `registering`, have `register: false`, or have lost its registration. |

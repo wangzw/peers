@@ -37,11 +37,11 @@ relays:
   home:
     address: relay.example.net:17444
     api_key: "prk_…"
-    fingerprint: ""
     register: true
+    trust_self_signed: false
 ```
 
-`<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的 `host:port`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。`fingerprint` 用于固定中继证书：证书由公共证书颁发机构签发时留空，否则填入中继管理员给出的 64 位指纹。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。
+`<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的 `host:port`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers service status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。
 
 ## 检查注册
 
@@ -91,7 +91,7 @@ peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
 | 原因 | 处理办法 |
 |---|---|
 | `relay unreachable: relay <name> (<host:port>): <cause>` | 连不到中继。检查中继的 `host:port` 以及它的服务是否在运行；没有向对方 Broker 发出任何内容。 |
-| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | 中继证书无法核实：它既不是由公共证书颁发机构签发，也没有被固定，或者与固定的指纹不符（`the certificate does not match the configured fingerprint`）。向中继管理员取得指纹，设置 `relays.<name>.fingerprint`；原因是指纹不符时，先向管理员核实中继当前的指纹再改条目，因为中继的证书可能已经更换，也可能是固定值填错了。 |
+| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | 中继的证书没有通过核对，Broker 没有向中继发送密钥。原因部分说明问题所在：证书由不受信任的颁发机构签发，证书没有写明这个主机，或者证书已过期或尚未生效。如果原因说中继出示的是自签名证书，并且这个中继是你自己的，就在配置文件里设置 `relays.<name>.trust_self_signed: true` 来信任它；否则请中继管理员为中继换用公共证书颁发机构签发的证书，或者检查条目里的地址。 |
 | `relay rejected the API key: relay <name> (<host:port>)` | 密钥未知、已吊销，或所属中继用户（relay user）已停用或已移除。联系中继管理员。在条目变化或 Broker 重启之前，本 Broker 不再使用该中继。 |
 | `no API key for the relay named in the address: <host:port> has no entry in the configuration file` | 本 Broker 没有这个中继的条目。用该用户的密钥添加一个。 |
 | `target not registered at the relay: relay <name> (<host:port>)` | 对方 Broker 在该中继上没有注册。检查它的 Relays 表；它可能仍在 `registering`，设了 `register: false`，或已经丢失注册。 |

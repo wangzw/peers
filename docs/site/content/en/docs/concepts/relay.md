@@ -14,7 +14,7 @@ Relay users and relay API keys are managed on the relay host with `peers relay u
 
 ## The Broker side
 
-A Broker lists its relays in its configuration file. Each entry has an address, a relay API key that is set only in the configuration file, an optional certificate fingerprint and whether to register. A Broker set to register keeps a relay registration at the relay and advertises its relay address, `relay://<relay host:port>/<rendezvous id>`, to other Brokers. To dial through a relay, a Broker also needs an entry for that relay with a key, whether or not it registers there. Each configured relay is in one of four relay states, with a detail.
+A Broker lists its relays in its configuration file. Each entry has an address, a relay API key that is set only in the configuration file, whether to trust the relay's self-signed certificate and whether to register. A Broker set to register keeps a relay registration at the relay and advertises its relay address, `relay://<relay host:port>/<rendezvous id>`, to other Brokers. To dial through a relay, a Broker also needs an entry for that relay with a key, whether or not it registers there. Each configured relay is in one of four relay states, with a detail.
 
 ## Connections
 
