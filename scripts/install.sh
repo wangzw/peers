@@ -22,7 +22,8 @@
 #                   /usr/local/bin for a system install. Without it, when a
 #                   service of the same level is installed, the binary goes
 #                   into the directory of the binary that service runs.
-#   --no-service    do not install the Broker service.
+#   --no-service    do not install the Broker service; the configuration file
+#                   is still written.
 #   --no-mcp        do not register the MCP server with Claude Code.
 #   --admin-group <name>
 #                   manage the system Broker through <name> instead of
@@ -223,7 +224,8 @@ Install peers from the extracted release archive.
                   system install. Without it, when a service of the same
                   level is installed, the binary goes into the directory of
                   the binary that service runs.
-  --no-service    do not install the Broker service
+  --no-service    do not install the Broker service; the configuration file
+                  is still written
   --no-mcp        do not register the MCP server with Claude Code
   --admin-group <name>
                   manage the system Broker through <name> instead of
@@ -513,6 +515,24 @@ if [ "$system" -eq 1 ] && [ "$_current_uid" -ne 0 ]; then
 			exit "$_sudo_status"
 			;;
 	esac
+fi
+
+# The directory test is sd_booted(3); PEERS_INSTALL_SYSTEMD_DIR lets the tests
+# replace /run/systemd/system.
+_no_service_reason=
+if [ "$_os" != "Darwin" ] && [ "$install_service" -eq 1 ]; then
+	_systemd_dir=/run/systemd/system
+	if [ -n "${PEERS_INSTALL_SYSTEMD_DIR:-}" ]; then
+		_systemd_dir=$PEERS_INSTALL_SYSTEMD_DIR
+	fi
+	if ! command -v systemctl >/dev/null 2>&1; then
+		_no_service_reason="systemctl was not found"
+	elif [ ! -d "$_systemd_dir" ]; then
+		_no_service_reason="systemd is not running on this host"
+	fi
+	if [ -n "$_no_service_reason" ]; then
+		install_service=0
+	fi
 fi
 
 # service_definition_path prints the service definition for the level being
@@ -840,6 +860,9 @@ fi
 _service_status=0
 _service_degraded=0
 _service_level="user"
+if [ -n "$_no_service_reason" ]; then
+	printf 'install.sh: no Broker service was registered: %s.\n' "$_no_service_reason"
+fi
 if [ "$install_service" -eq 1 ]; then
 	if [ "$system" -eq 1 ]; then
 		_service_level="system"
@@ -870,6 +893,17 @@ fi
 # system share directory, for staged installs and tests; production
 # leaves it unset.
 umask 022
+
+# An installation that registers no service writes the configuration file
+# itself; service install writes it otherwise. The command prints the path and
+# whether it generated or kept the file, and the summary repeats that line.
+_config_line=
+if [ "$install_service" -eq 0 ]; then
+	if ! _config_line=$("$prefix/peers" internal write-config); then
+		fail "cannot write the configuration file"
+	fi
+fi
+
 _share=${DESTDIR:-}/usr/local/share
 _completion_bash_dir=
 _completion_fish_dir=
@@ -1371,15 +1405,25 @@ fi
 
 # 8. Summarize what the script alone knows. service install printed the binary,
 # version, configuration, logs and service commands. Without a service, the
-# script reports the binary it placed.
+# script reports the binary, the configuration file it wrote and the command
+# that starts the Broker in the foreground.
+_start_sudo=
+if [ "$system" -eq 1 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+	_start_sudo="sudo "
+fi
 if [ "$install_service" -eq 0 ]; then
 	printf '\npeers %s installed (no service)\n' "${_version_output#peers }"
 	printf '  %-12s%s\n' 'binary:' "$prefix/peers"
+	printf '  %-12s%s\n' 'config:' "$_config_line"
+	printf '  %-12s%s\n' 'start:' "${_start_sudo}$prefix/peers service run"
 fi
 printf '  %-12s%s\n' 'MCP:' "$_mcp_state"
 if [ -n "$_admin_group_user" ]; then
 	printf "\n%s was added to the %s group; log in again or run \`newgrp %s\` to manage the Broker without sudo.\n" \
 		"$_admin_group_user" "$admin_group" "$admin_group"
+fi
+if [ "$install_service" -eq 0 ]; then
+	printf '\nNo service starts the Broker; run the start command in a terminal and leave it running.\n'
 fi
 printf '\nRestart any Claude Code session that is already running so it loads the peer MCP server.\n'
 
