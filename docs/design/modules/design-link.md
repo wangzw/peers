@@ -123,6 +123,17 @@ func (l *Link) State(peer Fingerprint) LinkState
 // interval; it has no effect when this side is peer's acceptor.
 func (l *Link) Kick(peer Fingerprint)
 
+// KickRelay starts a round, after an offset drawn uniformly from
+// [0, link.reconnect_min/2), for every peer on which this side is the dialer,
+// in backoff, whose candidates include a relay address at relay (canonical
+// host:port).
+func (l *Link) KickRelay(relay string)
+
+// OnFailure registers f, called outside the record lock after every dial round
+// that ends in backoff or rejected and after every incoming Hello refused for an
+// incompatible link protocol version.
+func (l *Link) OnFailure(f func(peer Fingerprint, r FailureReport))
+
 // AnnounceAlias sends PeerInfo on each established link, called by broker when
 // broker.alias changes.
 func (l *Link) AnnounceAlias()
@@ -194,6 +205,16 @@ const (
 type RelayFailure struct {
     Reason RelayFailReason
     Relay  string // the relay's canonical host:port; empty with RelayFailNone
+}
+
+type FailureReport struct {
+    LastFailure      FailReason
+    LastRelayFailure RelayFailure
+    // NotRegisteredOnly is true when every attempt of the round failed and
+    // every relay tried said the peer is not registered there and has not
+    // restarted since the link went down; false until the relay client can
+    // report both.
+    NotRegisteredOnly bool
 }
 
 type LinkState struct {
@@ -442,7 +463,9 @@ Each direct attempt's TCP connection and TLS handshake are bounded by `link.dial
 
 Each relay attempt sets `LastRelayFailure` to its own outcome, so the record always reflects the latest attempt through a relay: an endpoint that fails the check sets `RelayFailWrongEndpoint`; a relay client error whose reason is that this side's relay user exceeded a limit sets `RelayFailUserLimit`; one whose reason is that the relay cannot join the connection sets `RelayFailCannotJoin`; every other outcome sets `RelayFailNone`. A skipped relay address is not an attempt and changes nothing. Establishing the link resets it to `RelayFailNone`. A relay's refusal does not change the round's backoff, and the round still ends in backoff when every attempt fails (`REQ-relay-037`, `REQ-relay-052`); a wait the relay states is enforced by the relay client through `Usable`.
 
-When every attempt in a round fails, or after the link is interrupted, it enters backoff, the interval starting at `link.reconnect_min` and doubling each time up to `link.reconnect_max`, with no random offset; after the link is established the interval resets. This connection's address, direct or relay, is handed to `pairing` to record as the last connected address once `Hello` succeeds, before the link is installed and `onUp` is delivered. Retrying continues without user action and without a limit on its total duration; it stops only on a `Reject` with reason "not a peer" (`REQ-broker-pairing-018`). `Kick` ends the backoff immediately; a `Kick` that arrives while a round is in progress is kept, and when that round fails the wait after it ends at once; establishing the link discards a kept `Kick`. The two boundary values of backoff are read from the configuration at the start of each round, and modifying `link.reconnect_min` or `link.reconnect_max` takes effect on the next round. After receiving a `Reject` with reason "not a peer" it enters the rejected state, no longer dials and writes audit `rejected_by_peer` (`REQ-broker-pairing-035`); with reason "role mismatch" or protocol version incompatible it enters backoff and records the reason to show when listing Brokers. When both sides regard themselves as the dialer, "role mismatch" persists, and the result of listing Brokers hints that pairing again is needed ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)). After a restart, `Start` begins dialing every peer on which this side is the dialer, and peers on which this side is the acceptor are accepted as they dial in (`REQ-broker-pairing-019`).
+When every attempt in a round fails, or after the link is interrupted, it enters backoff, the interval starting at `link.reconnect_min` and doubling each time up to `link.reconnect_max`, with no random offset; after the link is established the interval resets. This connection's address, direct or relay, is handed to `pairing` to record as the last connected address once `Hello` succeeds, before the link is installed and `onUp` is delivered. Retrying continues without user action and without a limit on its total duration; it stops only on a `Reject` with reason "not a peer" (`REQ-broker-pairing-018`). `Kick` ends the backoff immediately; a `Kick` that arrives while a round is in progress is kept, and when that round fails the wait after it ends at once; establishing the link discards a kept `Kick`. The two boundary values of backoff are read from the configuration at the start of each round, and modifying `link.reconnect_min` or `link.reconnect_max` takes effect on the next round. After receiving a `Reject` with reason "not a peer" it enters the rejected state, no longer dials and writes audit `rejected_by_peer` (`REQ-broker-pairing-035`); with reason "role mismatch" or protocol version incompatible it enters backoff, records the reason to show when listing Brokers and reports it through `OnFailure`. When both sides regard themselves as the dialer, "role mismatch" persists, and the result of listing Brokers hints that pairing again is needed ([ADR-initiator-redials](../../adr/adr-initiator-redials.md)). After a restart, `Start` begins dialing every peer on which this side is the dialer, and peers on which this side is the acceptor are accepted as they dial in (`REQ-broker-pairing-019`).
+
+After every round that ends in backoff or rejected, including the `Hello` exchange of a pairing dial, and after refusing an incoming `Hello` for an incompatible link protocol version on a peer with a link record, `link` posts a `FailureReport` carrying the record's `LastFailure` and, for a dialer, its `LastRelayFailure` as they stand after the round; `NotRegisteredOnly` stays false until the relay client can report that a relay says the target is not registered there and has not restarted (`REQ-relay-068`). A round abandoned because its loop was canceled, its record was dropped or replaced, or a connection was installed meanwhile, a failed direct probe and an inbound connection refused for role mismatch post no report. `KickRelay` lets the relay client restart the matching dials when its registration at a relay is established again (`REQ-broker-pairing-063`); nothing calls it until the relay client provides that notification.
 
 ### Test Hooks
 
@@ -519,7 +542,7 @@ The server's keepalive enforcement policy is a probe interval of at least 5 seco
 | A pairing dial through a relay fails at the relay | Return the relay client's error wrapped with `pairing.ErrDialFailed`; no retry |
 | The certificate fingerprint is not in the peer table and the first frame is not `PairRequest` | Reply `Reject` with reason "not a peer", close the connection, write audit |
 | A peer on which this side is the dialer connects in | Reply `Reject` with reason "role mismatch", close the connection, record in the run log; the other side enters backoff on receiving it, and listing Brokers shows this reason |
-| The other side's protocol version is incompatible | Reply `Reject`, close the stream; when this side is the dialer enter backoff, when the acceptor return to waiting; the run log records both versions |
+| The other side's protocol version is incompatible | Reply `Reject`, close the stream; when this side is the dialer enter backoff, when the acceptor return to waiting; the run log records both versions; each side reports it through `OnFailure` |
 | An unpaired party connects in again | Its fingerprint is not in the peer table, handled as the unknown fingerprint above; the other side stops dialing after receiving `Reject` |
 | A direct probe finds no direct address, or its `Hello` exchange fails | The link stays relayed; no state, reason or detail changes, unless the relayed connection ended meanwhile, in which case enter backoff |
 | The send queue is full | Close the connection; when this side is the dialer enter backoff, when the acceptor return to waiting |
@@ -539,7 +562,7 @@ Each link has one read goroutine, one write goroutine, one routing goroutine and
 
 All of one peer's connections together run at most 64 request handler goroutines at once; when the slots run out the routing goroutine stops at taking a slot and no longer reads frames, and the pressure is passed back to the peer through HTTP/2 flow control. When replacing a connection the old connection's handlers may still be running, so the new connection first waits for these slots, and reconnecting cannot stack a second concurrency. A connection closing makes a routing goroutine waiting for a slot exit immediately, so `Close` does not hang because of it. A handler must not wait for a reply on the same link, or when all slots are taken the routing goroutine stops reading frames and the reply can never arrive.
 
-The establishment and teardown notifications are delivered serially by one notification goroutine, the events first-in-first-out, and subscribers are called in `Subscribe` order. A connection's state frames begin to be processed only after all of its `onUp` have returned; a connection's `onDown` is enqueued only after that connection's state-frame handler goroutine exits, so the upper layer never receives this connection's state frames after `onDown`. `onDown` never runs on the caller's stack of `Send`, `Drop`, `Kick` or a queue overflow. When the acceptor replaces an old connection with a new one, and when the dialer's direct probe replaces a relayed connection, it sends exactly one `onDown` then the new connection's `onUp`: the new connection is installed only after the replaced connection's `onDown` is enqueued.
+The establishment and teardown notifications are delivered serially by one notification goroutine, the events first-in-first-out, and subscribers are called in `Subscribe` order. A connection's state frames begin to be processed only after all of its `onUp` have returned; a connection's `onDown` is enqueued only after that connection's state-frame handler goroutine exits, so the upper layer never receives this connection's state frames after `onDown`. `onDown` never runs on the caller's stack of `Send`, `Drop`, `Kick` or a queue overflow. When the acceptor replaces an old connection with a new one, and when the dialer's direct probe replaces a relayed connection, it sends exactly one `onDown` then the new connection's `onUp`: the new connection is installed only after the replaced connection's `onDown` is enqueued. Failure reports travel on the same queue and goroutine as the establishment and teardown notifications, in posting order, so a report of a round never overtakes the `onUp` that ended it; `OnFailure` callbacks run in registration order, write no audit event, and must not block.
 
 Link state transitions are protected by a lock on the link record. While holding the lock it calls no `Peers`, `Settings`, `RelayDialer`, subscriber callback or frame handler, and does no blocking network operation; closing is always asynchronous. A direct probe runs on its own goroutine, at most one per record, and takes the record lock only to mark the replacement and to install the new connection. `Drop` does not wait: it deletes the record and closes the connection asynchronously, sending `onDown` after that connection's state-frame handler goroutine exits; the same peer cannot install a new connection before this `onDown` is enqueued, so the upper layer always sees `onDown` before `onUp`; a probe in flight for a dropped record discards its connection. `AcceptRelayed` returns at once and runs the inbound path on its own goroutine, as the listener does for a TCP connection. After `Close` returns there are no callbacks; a subscriber's callback must not call `Close`, and a frame handler must not call `Close` either (`Close` waits for it to return).
 
@@ -549,6 +572,7 @@ Link state transitions are protected by a lock on the link record. While holding
 |---|---|---|
 | Binding the listen address and handling inbound connections | Implemented | `internal/link/listen.go`, `internal/link/handshake.go`, `internal/link/unauth.go`, `internal/link/source.go` (`Listen`, `acceptStream`, `serveInbound`, `unauthRegistry`, `sourcePrefix`) |
 | Dialing direct candidate addresses, backoff and re-establishing | Implemented | `internal/link/dial.go`, `internal/link/order.go`, `internal/link/transport.go` (`startDialLoop`, `orderCandidates`, `backoffDelay`, `dialTLS`) |
+| Reporting failed rounds and restarting dials by relay | Implemented | `internal/link/notify.go`, `internal/link/dial.go`, `internal/link/record.go`, `internal/link/handshake.go`, `internal/link/pairdial.go` (`OnFailure`, `KickRelay`) |
 | Checking the expected identity inside the TLS handshake | Implemented | `internal/link/expect.go`, `internal/link/transport.go` (`identityCheck`, `clientHandshake`, `dialTLS`), `internal/link/dial.go` (`dialRound`) |
 | Dialing relay candidate addresses and recording the outcome of the latest attempt through a relay | Implemented | `internal/link/dial.go`, `internal/link/order.go`, `internal/link/relaydial.go` (`dialRound`, `orderCandidates`, `dialRelayTLS`) |
 | Pairing dial with an expectation and through a relay | Implemented | `internal/link/pairdial.go` (`PairDial`) |

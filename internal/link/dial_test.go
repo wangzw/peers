@@ -868,3 +868,6 @@ func TestDropStopsDialLoop(t *testing.T) {
 		t.Fatalf("dialed %d more times after Drop, want none", got-before)
 	}
 }
+
+// halfOffset draws half of the bound the wait passes to the source.
+func halfOffset(bound time.Duration) time.Duration { return bound / 2 }
