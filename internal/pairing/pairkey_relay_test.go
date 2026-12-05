@@ -131,6 +131,124 @@ func TestOneTimeKeyListeningShowsDirectAndRelay(t *testing.T) {
 	}
 }
 
+// TestREQBrokerPairing065_RelayAddressesFirstWithoutReachableDirect checks that
+// a listening Broker with no directly reachable direct address shows its relay
+// addresses first, in list order, then its direct addresses, in list order, and
+// keeps the advertised list's order otherwise (REQ-broker-pairing-065).
+func TestREQBrokerPairing065_RelayAddressesFirstWithoutReachableDirect(t *testing.T) {
+	t.Parallel()
+	canonical1 := relayaddr.Format("relay1.example:17444", relayTestRendezvousID)
+	canonical2 := relayaddr.Format("relay2.example:17444", relayTestRendezvousID)
+	relay1 := config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: canonical1}
+	relay2 := config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: canonical2}
+	shown := func(addr string) string { return "nodeA(" + addr + ")" }
+
+	nonReachable := []struct{ name, addr string }{
+		{"private 10.0.0.0/8", "10.0.0.5:17443"},
+		{"private 172.16.0.0/12", "172.20.5.5:17443"},
+		{"private 192.168.0.0/16", "192.168.1.10:17443"},
+		{"loopback", "127.0.0.1:17443"},
+		{"link-local", "169.254.10.1:17443"},
+		{"unique-local IPv6", "[fd00::1]:17443"},
+		{"shared address space 100.64.0.0/10", "100.64.10.1:17443"},
+		{"IPv4-mapped private", "[::ffff:192.168.1.10]:17443"},
+		{"localhost", "localhost:17443"},
+		{"single-label name", "host1:17443"},
+		{"name under .localhost", "host1.localhost:17443"},
+		{"name under .local", "host1.local:17443"},
+		{"name under .home.arpa", "host1.home.arpa:17443"},
+		{"upper case and trailing dot", "HOST1.LOCAL.:17443"},
+	}
+
+	type pairKeyCase struct {
+		name       string
+		noListen   bool
+		advertised []config.AdvertisedAddr
+		want       []string
+	}
+	cases := make([]pairKeyCase, 0, len(nonReachable)+4)
+	for _, nr := range nonReachable {
+		second := "10.9.9.9:17443"
+		cases = append(cases, pairKeyCase{
+			name:       "no reachable direct: " + nr.name,
+			advertised: []config.AdvertisedAddr{direct(nr.addr), relay1, direct(second), relay2},
+			want: []string{
+				shown(canonical1),
+				shown(canonical2),
+				shown(nr.addr),
+				shown(second),
+			},
+		})
+	}
+	cases = append(cases,
+		pairKeyCase{
+			name:       "one globally routable IP keeps the list order",
+			advertised: []config.AdvertisedAddr{direct("192.168.1.10:17443"), relay1, direct("93.184.216.34:17443"), relay2},
+			want: []string{
+				shown("192.168.1.10:17443"),
+				shown(canonical1),
+				shown("93.184.216.34:17443"),
+				shown(canonical2),
+			},
+		},
+		pairKeyCase{
+			name:       "one non-local domain keeps the list order",
+			advertised: []config.AdvertisedAddr{direct("192.168.1.10:17443"), relay1, direct("host1.example.test:17443"), relay2},
+			want: []string{
+				shown("192.168.1.10:17443"),
+				shown(canonical1),
+				shown("host1.example.test:17443"),
+				shown(canonical2),
+			},
+		},
+		pairKeyCase{
+			name:       "no showable relay keeps the list order",
+			advertised: []config.AdvertisedAddr{direct("10.0.0.5:17443"), {Kind: config.AdvertisedKindRelay, Addr: "relay1.example:17444"}, direct("192.168.1.10:17443")},
+			want:       []string{shown("10.0.0.5:17443"), shown("192.168.1.10:17443")},
+		},
+		pairKeyCase{
+			name:       "does not listen shows relay items only",
+			noListen:   true,
+			advertised: []config.AdvertisedAddr{direct("10.0.0.5:17443"), relay1, relay2},
+			want:       []string{shown(canonical1), shown(canonical2)},
+		},
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			s := newHSSettings(t)
+			s.hostname = "nodeA"
+			if tc.noListen {
+				s.listen = ""
+			}
+			setAdvertised(s, tc.advertised...)
+			p := hsNewPairing(t, s, &hsTransport{}, clk)
+			if tc.noListen {
+				p.SetRelayRegistered(func() bool { return true })
+			} else {
+				p.SetRelayRegistered(func() bool {
+					t.Fatal("the relay query was consulted while the Broker listens")
+					return false
+				})
+			}
+
+			_, _, got, err := p.CreateOneTimeKey()
+			if err != nil {
+				t.Fatalf("CreateOneTimeKey: %v", err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("shown = %v, want %v", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("shown[%d] = %q, want %q (shown %v)", i, got[i], tc.want[i], got)
+				}
+			}
+		})
+	}
+}
+
 // TestOneTimeKeyRelayQueryRunsWithoutLock checks that CreateOneTimeKey calls the
 // relay query with none of the pairing locks held.
 func TestOneTimeKeyRelayQueryRunsWithoutLock(t *testing.T) {

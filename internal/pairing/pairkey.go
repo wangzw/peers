@@ -270,7 +270,12 @@ func (k *keyTable) recordVerificationFailure(m keyMatch, maxFailures int, now ti
 
 // CreateOneTimeKey generates a one-time pairing key and returns it with its
 // expiry and the display spellings of this Broker's advertised direct and relay
-// addresses, each as hostname(addr). A Broker that does not listen creates a key
+// addresses, each as hostname(addr). The shown addresses follow the advertised
+// list's order, except that a Broker that listens, shows no directly reachable
+// direct address and shows a relay address lists its relay addresses first, so
+// that the first address, which the connect prompt's command uses, is one the
+// other host can reach. A direct address is directly reachable exactly when
+// checkedPairingAddress accepts it. A Broker that does not listen creates a key
 // while it holds a relay registration and then shows the relay items only. It
 // returns ErrNotListening when no listen address is configured and no relay
 // registration is held, ErrNotOpen before Open, ErrStore when the settings
@@ -302,6 +307,9 @@ func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []str
 		return "", time.Time{}, nil, fmt.Errorf("%w: %v", ErrStore, err)
 	}
 	shown = make([]string, 0, len(advertised))
+	directShown := make([]string, 0, len(advertised))
+	relayShown := make([]string, 0, len(advertised))
+	directReachable := false
 	for _, item := range advertised {
 		addr := item.Addr
 		switch item.Kind {
@@ -310,16 +318,27 @@ func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []str
 			if listen == "" || addr == "" {
 				continue
 			}
+			if checkedPairingAddress(addr) {
+				directReachable = true
+			}
+			display := hostname + "(" + addr + ")"
+			shown = append(shown, display)
+			directShown = append(directShown, display)
 		case config.AdvertisedKindRelay:
 			relay, id, parseErr := relayaddr.Parse(addr)
 			if parseErr != nil {
 				continue
 			}
-			addr = relayaddr.Format(relay, id)
+			display := hostname + "(" + relayaddr.Format(relay, id) + ")"
+			shown = append(shown, display)
+			relayShown = append(relayShown, display)
 		default:
 			continue
 		}
-		shown = append(shown, hostname+"("+addr+")")
+	}
+	if listen != "" && !directReachable && len(relayShown) > 0 {
+		shown = append(shown[:0], relayShown...)
+		shown = append(shown, directShown...)
 	}
 
 	now := p.clock.Now()
