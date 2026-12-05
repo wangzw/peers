@@ -265,11 +265,9 @@ func TestLoadUnreadableFile(t *testing.T) {
 	}
 }
 
-// TestLoadWaitsForExclusiveLock checks that Load blocks while another
-// descriptor holds an exclusive flock and returns once it is released. It
-// asserts no elapsed time, only that Load has not returned before the release
-// and does return after it.
-func TestLoadWaitsForExclusiveLock(t *testing.T) {
+// TestLoadTakesNoLock checks that Load returns while another descriptor holds
+// an exclusive flock, since a replacement renames a new file into place.
+func TestLoadTakesNoLock(t *testing.T) {
 	path := writeUsersFile(t, "users: {}\n")
 	holder, err := os.Open(path)
 	if err != nil {
@@ -286,19 +284,11 @@ func TestLoadWaitsForExclusiveLock(t *testing.T) {
 	}()
 	select {
 	case err := <-done:
-		t.Fatalf("Load returned %v while the exclusive lock was held", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	if err := unix.Flock(int(holder.Fd()), unix.LOCK_UN); err != nil {
-		t.Fatalf("unlock: %v", err)
-	}
-	select {
-	case err := <-done:
 		if err != nil {
-			t.Fatalf("Load after release = %v", err)
+			t.Fatalf("Load = %v, want it to read without a lock", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Load did not return after the exclusive lock was released")
+		t.Fatal("Load blocked on the exclusive lock")
 	}
 }
 

@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -617,8 +616,10 @@ func TestRelayOpenErrors(t *testing.T) {
 			name: "symbolic link changing",
 			args: []string{"relay", "user", "add", "alice"},
 			lvl:  relay.LevelSystem,
-			err:  fmt.Errorf("open: %w", syscall.ELOOP),
-			want: "peers relay user add: cannot change /etc/peers/relay-users.yaml: the file is a symbolic link\n",
+			err: errors.New("cannot change /etc/peers/relay-users.yaml: the file is a symbolic link to " +
+				"/etc/peers/real.yaml; peers relay replaces only a regular file"),
+			want: "peers relay user add: cannot change /etc/peers/relay-users.yaml: the file is a symbolic link to " +
+				"/etc/peers/real.yaml; peers relay replaces only a regular file\n",
 		},
 	}
 	for _, tc := range tests {

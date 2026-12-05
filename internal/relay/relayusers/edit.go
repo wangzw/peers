@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -238,55 +235,19 @@ func RevokeKey(path, id string) (string, error) {
 	return user, nil
 }
 
-// editFile applies change to the file under an exclusive lock and writes the
-// result only when change reports a change and the bytes differ. It reports
-// whether it wrote and the digest of the content now on disk.
+// editFile applies change through Replace and reports whether the content on
+// disk changed and the digest it now has.
 func editFile(path string, change func(doc *yaml.Node, file *File) (bool, error)) (changed bool, digest string, err error) {
-	f, err := os.OpenFile(path, os.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	var before string
+	digest, err = Replace(path, func(file *File) error {
+		before = file.Digest
+		_, err := change(file.doc, file)
+		return err
+	})
 	if err != nil {
 		return false, "", err
 	}
-	defer func() { _ = f.Close() }()
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		return false, "", err
-	}
-	defer func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) }()
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return false, "", err
-	}
-	doc, file, err := decode(path, data)
-	if err != nil {
-		return false, "", err
-	}
-	if changed, err := change(doc, file); err != nil {
-		return false, "", err
-	} else if !changed {
-		return false, Digest(data), nil
-	}
-	out, err := encodeDocument(doc)
-	if err != nil {
-		return false, "", err
-	}
-	if bytes.Equal(out, data) {
-		return false, Digest(data), nil
-	}
-	if _, _, err := decode(path, out); err != nil {
-		return false, "", err
-	}
-	if err := f.Truncate(0); err != nil {
-		return false, "", err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false, "", err
-	}
-	if _, err := f.Write(out); err != nil {
-		return false, "", err
-	}
-	if err := f.Sync(); err != nil {
-		return false, "", err
-	}
-	return true, Digest(out), nil
+	return digest != before, digest, nil
 }
 
 func encodeDocument(doc *yaml.Node) ([]byte, error) {

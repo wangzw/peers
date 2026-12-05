@@ -348,7 +348,8 @@ func TestRelayWireSymbolicLink(t *testing.T) {
 	if code := a.run(context.Background(), []string{"relay", "user", "add", "alice"}); code != exitFailure {
 		t.Fatalf("run(relay user add) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
 	}
-	want := "peers relay user add: cannot change " + link + ": the file is a symbolic link\n"
+	want := "peers relay user add: cannot change " + link + ": the file is a symbolic link to " + target +
+		"; peers relay replaces only a regular file\n"
 	if got := stderr.String(); got != want {
 		t.Errorf("stderr = %q, want %q", got, want)
 	}
