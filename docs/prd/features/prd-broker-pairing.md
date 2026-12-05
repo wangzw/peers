@@ -473,6 +473,13 @@ The result of a successful pairing initiated through `connect_broker` or `peers 
 - **Acceptance**: B initiates pairing with A's direct address: the result names A's alias and fingerprint and states that the link is established and direct. B holds a relay API key for relay R and initiates pairing with A's relay address at R: the result states that the link is established through R. When both Brokers consider themselves the dialer, the result states that the link failed and gives the reason `both Brokers consider themselves the dialer for this pair; pair again to fix the roles`. When the link is not established within the time limit of `REQ-broker-pairing-060`, the result states so and that B keeps trying. The same through `peers broker connect`.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/journey_pair_test.go` `TestJourneyPairBrokers`; `test/e2e/relay_journey_test.go` `TestJourneyPairThroughRelay`; `test/e2e/pairing_keys_test.go` `TestPairingKeys/REQ-broker-pairing-038 connect prompt`; the failed and not-established results are covered by `TestConnectBrokerReportsLink` in `internal/mcpserver/handlers_brokers_test.go` and `TestWritePairingResultLink` in `internal/mcpserver/termcmd/format_test.go`
+### REQ-broker-pairing-063
+
+When this Broker's registration at a relay is established again after it was lost, the dialer MUST start an attempt, after a random offset, with each peer it is not linked with whose candidate addresses include a relay address at that relay.
+
+- **Acceptance**: A and B are registered at relay R, B is A's dialer, the direct path between them drops packets, so attempts on it time out, and the link is relayed through R. Set `link.reconnect_grace` to 10 seconds on B and keep the other settings at their defaults. Cut B's path to R, keeping A registered, until B's waits for A exceed 30 seconds, then restore it: within 2 seconds of B being registered at R again, an attempt of B to A reaches R, and the link is established within 5 seconds of B's registration, with no user action.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with the unit that implements it. `link` starts these attempts when it is told that a registration is established again; the relay client does not yet tell it.
 
 ## Data Requirements
 

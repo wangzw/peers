@@ -120,6 +120,7 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 					rec.lastFailure = failure
 					rec.peerVersion = peerVersion
 				}
+				l.postFailure(fp, failureReportLocked(rec))
 			}
 		}
 		l.mu.Unlock()

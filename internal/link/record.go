@@ -2,6 +2,7 @@ package link
 
 import (
 	"context"
+	"encoding/binary"
 	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
@@ -94,6 +95,15 @@ func (l *Link) State(peer Fingerprint) LinkState {
 	return state
 }
 
+// failureReportLocked builds the report for rec; the caller must hold Link.mu.
+func failureReportLocked(rec *record) FailureReport {
+	r := FailureReport{LastFailure: rec.lastFailure}
+	if rec.role == pairing.RoleDialer {
+		r.LastRelayFailure = rec.lastRelayFailure
+	}
+	return r
+}
+
 // Drop forgets the peer and closes its connection without waiting; the down
 // notification is posted once the connection's state handler exited. It always
 // invalidates the drop generation an earlier install for that peer obtained, so
@@ -169,7 +179,66 @@ func (l *Link) Kick(peer Fingerprint) {
 // [0, link.reconnect_min/2), for every peer on which this side is the dialer,
 // in backoff, whose candidates include a relay address at relay (canonical
 // host:port).
-func (l *Link) KickRelay(relay string) {}
+func (l *Link) KickRelay(relay string) {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
+	var peers []Fingerprint
+	for fp, rec := range l.records {
+		if rec.role == pairing.RoleDialer && rec.phase == PhaseBackoff {
+			peers = append(peers, fp)
+		}
+	}
+	l.mu.Unlock()
+
+	min := l.settings.ReconnectMin()
+	for _, fp := range peers {
+		addrs, _ := l.peers.Candidates(fp)
+		if !candidatesRelayAt(addrs, relay) {
+			continue
+		}
+		l.armRelayKick(fp, l.randomOffset(min/2))
+	}
+}
+
+// armRelayKick ends fp's backoff after delay unless the Link closed meanwhile;
+// Kick itself ignores a record that left backoff.
+func (l *Link) armRelayKick(fp Fingerprint, delay time.Duration) {
+	l.clock.AfterFunc(delay, func() {
+		l.mu.Lock()
+		closed := l.closed
+		l.mu.Unlock()
+		if !closed {
+			l.Kick(fp)
+		}
+	})
+}
+
+// candidatesRelayAt reports whether addrs holds a relay address at relay.
+func candidatesRelayAt(addrs []string, relay string) bool {
+	for _, addr := range addrs {
+		r, _, err := relayaddr.Parse(addr)
+		if err == nil && r == relay {
+			return true
+		}
+	}
+	return false
+}
+
+// randomOffset returns a duration drawn uniformly from [0, d).
+func (l *Link) randomOffset(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	var b [8]byte
+	n, err := l.randRead(b[:])
+	if err != nil || n != len(b) {
+		return 0
+	}
+	return time.Duration(binary.LittleEndian.Uint64(b[:]) % uint64(d))
+}
 
 // dropGeneration returns the current drop generation of peer; a handshake takes
 // it before installing and passes it to install, so a Drop in between rejects

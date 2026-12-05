@@ -159,6 +159,7 @@ func (l *Link) noteVersionFailure(fp Fingerprint, peerVersion uint32) {
 	if rec := l.records[fp]; rec != nil {
 		rec.lastFailure = FailVersionIncompatible
 		rec.peerVersion = peerVersion
+		l.postFailure(fp, failureReportLocked(rec))
 	}
 }
 
