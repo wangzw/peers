@@ -209,6 +209,104 @@ func TestListBrokersLinkPath(t *testing.T) {
 	}
 }
 
+// TestListBrokersReachability checks the reachability fields the model reads
+// for each peer: the state name and, for reconnecting and unreachable, the
+// time the state began in RFC 3339 UTC to the second. A non-peer and a peer
+// with no state carry neither field.
+func TestListBrokersReachability(t *testing.T) {
+	// A fraction and a non-UTC zone must be rendered UTC without the fraction.
+	since := time.Date(2026, 12, 5, 10, 30, 15, 987000000, time.FixedZone("UTC+8", 8*60*60))
+	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
+				{
+					Alias:             "connected",
+					IsPeer:            true,
+					Reachability:      localpb.PeerReachability_PEER_REACHABILITY_CONNECTED,
+					ReachabilitySince: timestamppb.New(since),
+				},
+				{
+					Alias:             "reconnecting",
+					IsPeer:            true,
+					Reachability:      localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING,
+					ReachabilitySince: timestamppb.New(since),
+				},
+				{
+					Alias:             "unreachable",
+					IsPeer:            true,
+					Reachability:      localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE,
+					ReachabilitySince: timestamppb.New(since),
+				},
+				{
+					Alias:             "non-peer",
+					IsPeer:            false,
+					Reachability:      localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE,
+					ReachabilitySince: timestamppb.New(since),
+				},
+				{
+					Alias:             "unspecified",
+					IsPeer:            true,
+					Reachability:      localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED,
+					ReachabilitySince: timestamppb.New(since),
+				},
+			}}, nil
+		},
+	})
+
+	out, err := h.ListBrokers(context.Background(), NoArgs{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(out.Brokers) != 5 {
+		t.Fatalf("got %d brokers, want 5", len(out.Brokers))
+	}
+
+	marshalled := func(b BrokerOut) map[string]any {
+		t.Helper()
+		encoded, err := json.Marshal(b)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return fields
+	}
+	const wantSince = "2026-12-05T02:30:15Z"
+
+	connected := marshalled(out.Brokers[0])
+	if connected["reachability"] != "connected" {
+		t.Errorf("connected reachability = %v, want connected", connected["reachability"])
+	}
+	if _, ok := connected["reachability_since"]; ok {
+		t.Errorf("connected JSON contains reachability_since: %v", connected)
+	}
+
+	for _, tc := range []struct {
+		index int
+		state string
+	}{{1, "reconnecting"}, {2, "unreachable"}} {
+		fields := marshalled(out.Brokers[tc.index])
+		if fields["reachability"] != tc.state {
+			t.Errorf("%s reachability = %v, want %s", out.Brokers[tc.index].Alias, fields["reachability"], tc.state)
+		}
+		if fields["reachability_since"] != wantSince {
+			t.Errorf("%s reachability_since = %v, want %s", out.Brokers[tc.index].Alias, fields["reachability_since"], wantSince)
+		}
+	}
+
+	for _, i := range []int{3, 4} {
+		fields := marshalled(out.Brokers[i])
+		if _, ok := fields["reachability"]; ok {
+			t.Errorf("%s JSON contains reachability: %v", out.Brokers[i].Alias, fields)
+		}
+		if _, ok := fields["reachability_since"]; ok {
+			t.Errorf("%s JSON contains reachability_since: %v", out.Brokers[i].Alias, fields)
+		}
+	}
+}
+
 // TestListBrokersRelays checks that relays are returned in reply order with
 // their state names and details, and every entry carries all four fields.
 func TestListBrokersRelays(t *testing.T) {

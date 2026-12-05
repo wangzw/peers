@@ -128,6 +128,12 @@ type BrokerOut struct {
 	LinkPath string `json:"link_path,omitempty"`
 	// RelayAddress is the relay's host:port, set only when LinkPath is relayed.
 	RelayAddress string `json:"relay_address,omitempty"`
+	// Reachability is the state the Broker holds for the peer: connected,
+	// reconnecting or unreachable; set only for a peer.
+	Reachability string `json:"reachability,omitempty"`
+	// ReachabilitySince is when the reconnecting or unreachable state began, in
+	// RFC 3339 UTC; set only for those states.
+	ReachabilitySince string `json:"reachability_since,omitempty"`
 	// StatusDetail explains a failed peer link and is empty for other reasons.
 	StatusDetail string `json:"status_detail,omitempty"`
 }
