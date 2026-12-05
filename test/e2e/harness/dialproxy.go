@@ -17,6 +17,9 @@ type DialRule struct {
 	Targets []string
 	// Action is "refuse", "hold" or "reset_on_data".
 	Action string
+	// Purpose, when non-empty, limits the rule to connections dialed with
+	// exactly that purpose; empty applies it to every connection to its targets.
+	Purpose string
 }
 
 // DialMatch selects dial proxy connections; an empty field matches all, and
@@ -26,6 +29,9 @@ type DialMatch struct {
 	Local  string
 	Remote string
 	Target string
+	// Purpose, when non-empty, limits the match to connections dialed with that
+	// purpose; empty matches connections with and without one.
+	Purpose string
 }
 
 // DialConn is one dial proxy attempt or connection.
@@ -49,6 +55,8 @@ type DialConn struct {
 	// Origin is "product" or "agent"; PID is the dialing process.
 	Origin string
 	PID    int
+	// Purpose is the purpose the dial carried, or "" when it carried none.
+	Purpose string
 	// At, ConnectedAt and ClosedAt are the attempt's times.
 	At          time.Time
 	ConnectedAt time.Time
