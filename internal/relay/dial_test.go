@@ -157,9 +157,12 @@ func TestDialAttemptRate(t *testing.T) {
 	r := newTestRelay(t, func(cfg *Config) { cfg.limits.attemptsPerMinute = 1 })
 	addr := r.start(t)
 	pub, priv := testBrokerIdentity(t)
-	_, reg := registerTarget(t, addr, aliceKey, pub, priv)
+	regLeg, reg := registerTarget(t, addr, aliceKey, pub, priv)
 
 	_ = sendDial(t, addr, bobKey, reg.RendezvousId)
+	// Wait for the relay to count the first attempt, so the second is the one
+	// refused.
+	readJoinOffer(t, regLeg)
 	dial := sendDial(t, addr, bobKey, reg.RendezvousId)
 	refused := expectRefused(t, dial.readMessage(), relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT)
 	if refused.GetRetryAfterMs() == 0 {
@@ -173,9 +176,12 @@ func TestDialDialerRelayedLimit(t *testing.T) {
 	r := newTestRelay(t, func(cfg *Config) { cfg.limits.relayedConnections = 1 })
 	addr := r.start(t)
 	pub, priv := testBrokerIdentity(t)
-	_, reg := registerTarget(t, addr, aliceKey, pub, priv)
+	regLeg, reg := registerTarget(t, addr, aliceKey, pub, priv)
 
 	_ = sendDial(t, addr, bobKey, reg.RendezvousId)
+	// Wait for the relay to count the first dial, so the second is the one
+	// refused.
+	readJoinOffer(t, regLeg)
 	dial := sendDial(t, addr, bobKey, reg.RendezvousId)
 	expectRefused(t, dial.readMessage(), relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT)
 }
@@ -189,9 +195,12 @@ func TestDialTargetRelayedLimit(t *testing.T) {
 	})
 	addr := r.start(t)
 	pub, priv := testBrokerIdentity(t)
-	_, reg := registerTarget(t, addr, aliceKey, pub, priv)
+	regLeg, reg := registerTarget(t, addr, aliceKey, pub, priv)
 
 	_ = sendDial(t, addr, bobKey, reg.RendezvousId)
+	// Wait for the relay to count the first dial, so the second is the one
+	// refused.
+	readJoinOffer(t, regLeg)
 	dial := sendDial(t, addr, bobKey, reg.RendezvousId)
 	refused := expectRefused(t, dial.readMessage(), relaypb.RefuseReason_REFUSE_REASON_UNAVAILABLE)
 	if refused.GetRetryAfterMs() != 0 {
