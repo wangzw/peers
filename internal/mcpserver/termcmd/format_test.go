@@ -831,6 +831,118 @@ func TestWritePairingResult(t *testing.T) {
 	}
 }
 
+// TestWritePairingResultLink checks the link line WritePairingResult adds for
+// each outcome and level, and that the first line stays as it was.
+func TestWritePairingResultLink(t *testing.T) {
+	levels := []struct {
+		name   string
+		level  localpb.ServiceLevel
+		broker string
+	}{
+		{"user", localpb.ServiceLevel_SERVICE_LEVEL_USER, "user-level Broker"},
+		{"system", localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, "system-level Broker"},
+		{"no level", localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED, "Broker"},
+	}
+	cases := []struct {
+		name string
+		resp *localpb.ConnectResponse
+		want string
+	}{
+		{
+			name: "established direct",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+			},
+			want: "Link established, direct.\n",
+		},
+		{
+			name: "established through a relay",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example.net:17444",
+			},
+			want: "Link established through relay relay.example.net:17444.\n",
+		},
+		{
+			name: "failed",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+				StatusDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+			},
+			want: "Link failed: both Brokers consider themselves the dialer for this pair; pair again to fix the roles.\n",
+		},
+		{
+			name: "failed without a detail",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+			},
+			want: "Link failed.\n",
+		},
+		{
+			name: "not established yet",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "relay relay.example.net:17444 cannot join the connection at this time",
+			},
+			want: "Link not established yet: relay relay.example.net:17444 cannot join the connection at this time; this Broker keeps trying, and peers broker list shows when it is up.\n",
+		},
+		{
+			name: "not established yet without a detail",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+			},
+			want: "Link not established yet; this Broker keeps trying, and peers broker list shows when it is up.\n",
+		},
+		{
+			name: "unspecified",
+			resp: &localpb.ConnectResponse{},
+			want: "",
+		},
+		{
+			name: "control character in the relay address",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay\x01.example:17444",
+			},
+			want: `Link established through relay relay\x01.example:17444.` + "\n",
+		},
+		{
+			name: "control character in the detail",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+				StatusDetail: "reason\x02",
+			},
+			want: `Link failed: reason\x02.` + "\n",
+		},
+	}
+	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
+	for _, tc := range cases {
+		for _, level := range levels {
+			t.Run(tc.name+"/"+level.name, func(t *testing.T) {
+				resp := &localpb.ConnectResponse{
+					Alias:        "hostB",
+					Fingerprint:  fingerprint,
+					LinkOutcome:  tc.resp.GetLinkOutcome(),
+					LinkPath:     tc.resp.GetLinkPath(),
+					RelayAddress: tc.resp.GetRelayAddress(),
+					StatusDetail: tc.resp.GetStatusDetail(),
+				}
+				var buf bytes.Buffer
+				if err := WritePairingResult(&buf, level.level, resp); err != nil {
+					t.Fatalf("WritePairingResult: %v", err)
+				}
+				want := "Paired the " + level.broker + " with hostB (" + strings.Repeat("cd", 32) + ").\n" + tc.want
+				if got := buf.String(); got != want {
+					t.Errorf("WritePairingResult output = %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // TestUnknownLevelNamesNoLevel checks that a level this binary does not know
 // names no level: every line is the one written for SERVICE_LEVEL_UNSPECIFIED.
 func TestUnknownLevelNamesNoLevel(t *testing.T) {

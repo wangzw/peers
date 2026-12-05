@@ -1,7 +1,11 @@
 package main
 
 import (
+	"errors"
+
 	"github.com/spf13/cobra"
+
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 )
 
 func (a *app) addBrokerAndKeyCommands(root *cobra.Command) {
@@ -40,7 +44,15 @@ func (a *app) newBrokerConnectCommand() *cobra.Command {
 			if key == "" {
 				return usageErrorf("missing --key")
 			}
-			return a.deps.runPeerConnect(cmd.Context(), args[0], key, a.stdout)
+			if err := a.deps.runPeerConnect(cmd.Context(), args[0], key, a.stdout); err != nil {
+				// The result lines already state the link's state, so a link
+				// that is not up fails without repeating them.
+				if errors.Is(err, termcmd.ErrLinkNotEstablished) {
+					return commandResult(exitFailure)
+				}
+				return err
+			}
+			return nil
 		},
 	}
 	cmd.Flags().String("key", "", "one-time pairing key printed by the other Broker")

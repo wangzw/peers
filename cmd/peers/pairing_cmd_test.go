@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 )
 
 func pairingCalls(s *termcmdStub) int {
@@ -141,6 +143,23 @@ func TestPeerConnectCallsRunner(t *testing.T) {
 				t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+// TestPeerConnectLinkNotEstablishedExitsOne checks that a link that failed or is
+// not up yet exits 1 without repeating the written lines on standard error.
+func TestPeerConnectLinkNotEstablishedExitsOne(t *testing.T) {
+	stub := &termcmdStub{peerConnectErr: termcmd.ErrLinkNotEstablished}
+	a, stdout, stderr := newTermcmdApp(stub)
+
+	if got := a.run(context.Background(), []string{"broker", "connect", "peer.example:17443", "--key", "secret"}); got != exitFailure {
+		t.Fatalf("run(broker connect) = %d, want %d", got, exitFailure)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
 }
 

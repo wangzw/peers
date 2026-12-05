@@ -355,14 +355,42 @@ func brokerPath(b *localpb.BrokerInfo) string {
 	}
 }
 
-// WritePairingResult writes the line shown after a successful pairing:
-// "Paired the <level>-level Broker with <alias> (<fingerprint>)."
+// WritePairingResult writes the lines shown after a successful pairing:
+// "Paired the <level>-level Broker with <alias> (<fingerprint>)." and, when the
+// reply reports a link outcome, one line stating it.
 func WritePairingResult(w io.Writer, level localpb.ServiceLevel, resp *localpb.ConnectResponse) error {
 	if resp == nil {
 		resp = &localpb.ConnectResponse{}
 	}
-	_, err := fmt.Fprintf(w, "Paired the %s with %s (%s).\n",
-		levelBroker(level), cell(resp.GetAlias()), cell(fingerprintHex(resp.GetFingerprint())))
+	if _, err := fmt.Fprintf(w, "Paired the %s with %s (%s).\n",
+		levelBroker(level), cell(resp.GetAlias()), cell(fingerprintHex(resp.GetFingerprint()))); err != nil {
+		return err
+	}
+
+	var line string
+	switch resp.GetLinkOutcome() {
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED:
+		if resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
+			line = fmt.Sprintf("Link established through relay %s.", cell(resp.GetRelayAddress()))
+		} else {
+			line = "Link established, direct."
+		}
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED:
+		if detail := sanitizeText(resp.GetStatusDetail()); detail != "" {
+			line = fmt.Sprintf("Link failed: %s.", detail)
+		} else {
+			line = "Link failed."
+		}
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
+		if detail := sanitizeText(resp.GetStatusDetail()); detail != "" {
+			line = fmt.Sprintf("Link not established yet: %s; this Broker keeps trying, and peers broker list shows when it is up.", detail)
+		} else {
+			line = "Link not established yet; this Broker keeps trying, and peers broker list shows when it is up."
+		}
+	default:
+		return nil
+	}
+	_, err := fmt.Fprintln(w, line)
 	return err
 }
 

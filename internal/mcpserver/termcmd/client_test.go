@@ -1051,6 +1051,86 @@ func TestRunPeerConnect(t *testing.T) {
 	}
 }
 
+// TestRunPeerConnectLinkOutcome checks that RunPeerConnect reports a link that
+// failed or is not up yet as ErrLinkNotEstablished after writing both lines,
+// and leaves an established or unspecified link successful.
+func TestRunPeerConnectLinkOutcome(t *testing.T) {
+	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
+	cases := []struct {
+		name       string
+		outcome    localpb.ConnectLinkOutcome
+		path       localpb.LinkPath
+		relay      string
+		detail     string
+		wantErr    bool
+		wantSecond string
+	}{
+		{
+			name:       "established direct",
+			outcome:    localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+			path:       localpb.LinkPath_LINK_PATH_DIRECT,
+			wantSecond: "Link established, direct.\n",
+		},
+		{
+			name:       "established through a relay",
+			outcome:    localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+			path:       localpb.LinkPath_LINK_PATH_RELAYED,
+			relay:      "relay.example.net:17444",
+			wantSecond: "Link established through relay relay.example.net:17444.\n",
+		},
+		{
+			name:       "failed",
+			outcome:    localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+			detail:     "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+			wantErr:    true,
+			wantSecond: "Link failed: both Brokers consider themselves the dialer for this pair; pair again to fix the roles.\n",
+		},
+		{
+			name:       "not established yet",
+			outcome:    localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+			detail:     "relay relay.example.net:17444 cannot join the connection at this time",
+			wantErr:    true,
+			wantSecond: "Link not established yet: relay relay.example.net:17444 cannot join the connection at this time; this Broker keeps trying, and peers broker list shows when it is up.\n",
+		},
+		{
+			name:       "unspecified",
+			wantSecond: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			resp := &localpb.ConnectResponse{
+				Alias:        "hostB",
+				Fingerprint:  fingerprint,
+				LinkOutcome:  tc.outcome,
+				LinkPath:     tc.path,
+				RelayAddress: tc.relay,
+				StatusDetail: tc.detail,
+			}
+			fakelocal.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_USER, fakelocal.Handlers{
+				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+					return resp, nil
+				},
+			}))
+
+			var got bytes.Buffer
+			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got)
+			if tc.wantErr {
+				if !errors.Is(err, ErrLinkNotEstablished) {
+					t.Fatalf("RunPeerConnect error = %v, want ErrLinkNotEstablished", err)
+				}
+			} else if err != nil {
+				t.Fatalf("RunPeerConnect: %v", err)
+			}
+			want := "Paired the user-level Broker with hostB (" + strings.Repeat("cd", 32) + ").\n" + tc.wantSecond
+			if got.String() != want {
+				t.Errorf("RunPeerConnect output = %q, want %q", got.String(), want)
+			}
+		})
+	}
+}
+
 // TestRunPeerConnectRelayFailed checks that a pairing through a relay that
 // failed at the relay reports the relay_failed code and the relay's own text.
 func TestRunPeerConnectRelayFailed(t *testing.T) {
