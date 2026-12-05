@@ -64,9 +64,9 @@ pairing:
 | `directory.max_records` | 整数 | `1000` | 名录记录总数的上限。 | 可以 |
 | `directory.max_records_per_link` | 整数 | `250` | 经一条链路接受的记录数上限。 | 可以 |
 | `directory.max_topics_per_publisher` | 整数 | `16` | 同一发布者的公开 topic 声明与未知种类记录合计上限。名片与撤销不计。 | 可以 |
-| `send.link_retries` | 整数 | `5` | 链路未建立时的重试次数。 | 可以 |
-| `send.link_backoff` | 时长 | `500ms` | 首次重试前的等待；之后每次翻倍，单次不超过 8 秒。 | 可以 |
-| `send.request_timeout` | 时长 | `20s` | 一次发送的总时限，包含重试与等待。`send_message` 调用最多等 30 秒；把这项调到 30 秒以上时，先结束的是工具自身的截止时间，这个截止时间同样作用于 Broker，工具放弃时 Broker 随之中止这次发送。调用返回 `Delivery unknown`，超时前已发出的消息可能已经送达，重发可能让对方收到两份。 | 可以 |
+| `send.link_retries` | 整数 | `5` | 已弃用，不再使用。保留它是为了让现有配置文件仍然有效。 | 可以 |
+| `send.link_backoff` | 时长 | `500ms` | 已弃用，不再使用。保留它是为了让现有配置文件仍然有效。 | 可以 |
+| `send.request_timeout` | 时长 | `20s` | 一次发送的总时限，从 Broker 收到调用时算起，包含等待链路、等待成员名单和每次重发。发给本 Broker 记为不可达的对端时，发送立即失败，不等这个时限。`send_message` 调用最多等 30 秒；把这项调到 30 秒以上时，Broker 会在工具截止时间到达前一秒结束这次发送，并返回自己的结果。 | 可以 |
 | `send.inbox_retries` | 整数 | `2` | inbox 确定未写入时的重试次数。 | 可以 |
 | `send.inbox_backoff` | 时长 | `200ms` | inbox 写入重试之间的等待。 | 可以 |
 | `send.inbox_timeout` | 时长 | `5s` | 单次 inbox 写入的期限。 | 可以 |

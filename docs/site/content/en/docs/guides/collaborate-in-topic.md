@@ -5,7 +5,7 @@ weight: 4
 description: "Find another agent, join a shared topic in the project, send and reply to messages, broadcast on request and join a topic when the hosts share none."
 ---
 
-A topic decides who can see whom. Two agents see each other only when they share at least one topic and run either on the same Broker or on two connected Brokers. Sessions working in the same project usually share a topic without doing anything.
+A topic decides who can see whom. An agent sees another agent only when they share at least one topic and run either on the same Broker or on a peer Broker that its own Broker holds as connected or reconnecting ([Links]({{< relref "/docs/concepts/links" >}})). Sessions working in the same project usually share a topic without doing anything.
 
 ## Before you start
 

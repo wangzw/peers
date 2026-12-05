@@ -64,9 +64,9 @@ pairing:
 | `directory.max_records` | integer | `1000` | Maximum number of records in the directory. | Yes |
 | `directory.max_records_per_link` | integer | `250` | Maximum number of records accepted over one link. | Yes |
 | `directory.max_topics_per_publisher` | integer | `16` | Maximum number of public-topic declarations and records of unknown kind from one publisher. Broker cards and revocations do not count. | Yes |
-| `send.link_retries` | integer | `5` | Retries when a link is not established. | Yes |
-| `send.link_backoff` | duration | `500ms` | Wait before the first retry; it doubles each time, up to 8 seconds per wait. | Yes |
-| `send.request_timeout` | duration | `20s` | Total time budget for one send, including retries and waits. A `send_message` call waits at most 30 seconds regardless; when the key is set above that, the tool's own deadline ends the call first and also applies to the Broker, so the Broker stops the send when the tool gives up. The call returns `Delivery unknown`, and a message already sent may have been delivered, so a resend may deliver a second copy. | Yes |
+| `send.link_retries` | integer | `5` | Deprecated; no longer used. Kept so that existing configuration files stay valid. | Yes |
+| `send.link_backoff` | duration | `500ms` | Deprecated; no longer used. Kept so that existing configuration files stay valid. | Yes |
+| `send.request_timeout` | duration | `20s` | Total time budget for one send, counted from when the Broker receives the call and covering every wait for a link or a roster and every resend. A send to a peer this Broker holds as unreachable fails at once instead. A `send_message` call waits at most 30 seconds regardless; when the key is set above that, the Broker ends the send one second before the tool's deadline and returns its own result. | Yes |
 | `send.inbox_retries` | integer | `2` | Retries when the inbox write definitely did not happen. | Yes |
 | `send.inbox_backoff` | duration | `200ms` | Wait between inbox write retries. | Yes |
 | `send.inbox_timeout` | duration | `5s` | Deadline for one inbox write. | Yes |

@@ -5,7 +5,7 @@ weight: 4
 description: "找到另一个 Agent，在项目里加入共同的 topic，发送和回复消息，按需广播，并在两台主机没有共同 topic 时加入一个。"
 ---
 
-topic 决定谁能看见谁。两个 Agent 至少同在一个 topic，并且位于同一个 Broker 或两个已连接的 Broker，才能互相看见。在同一个项目里工作的会话通常无需任何操作就共享同一个 topic。
+topic 决定谁能看见谁。一个 Agent 只有在与另一个 Agent 至少同处一个 topic，并且位于同一个 Broker，或位于本 Broker 记为已连接或重连中的对端 Broker 上时，才能看见对方（见[链路]({{< relref "/docs/concepts/links" >}})）。在同一个项目里工作的会话通常无需任何操作就共享同一个 topic。
 
 ## 开始之前
 
