@@ -14,6 +14,7 @@ const (
 	defaultDialTimeout       = 5 * time.Second
 	defaultReconnectMin      = time.Second
 	defaultReconnectMax      = 60 * time.Second
+	defaultReconnectGrace    = 2 * time.Minute
 	defaultKeepaliveInterval = 15 * time.Second
 	defaultKeepaliveTimeout  = 10 * time.Second
 	defaultDirectProbe       = 5 * time.Minute
@@ -28,6 +29,7 @@ type FakeSettings struct {
 	dialTimeout       time.Duration
 	reconnectMin      time.Duration
 	reconnectMax      time.Duration
+	reconnectGrace    time.Duration
 	keepaliveInterval time.Duration
 	keepaliveTimeout  time.Duration
 	directProbe       time.Duration
@@ -43,6 +45,7 @@ func NewFakeSettings(alias string) *FakeSettings {
 		dialTimeout:       defaultDialTimeout,
 		reconnectMin:      defaultReconnectMin,
 		reconnectMax:      defaultReconnectMax,
+		reconnectGrace:    defaultReconnectGrace,
 		keepaliveInterval: defaultKeepaliveInterval,
 		keepaliveTimeout:  defaultKeepaliveTimeout,
 		directProbe:       defaultDirectProbe,
@@ -80,6 +83,14 @@ func (s *FakeSettings) SetReconnect(min, max time.Duration) {
 	defer s.mu.Unlock()
 	s.reconnectMin = min
 	s.reconnectMax = max
+	s.notifyLocked()
+}
+
+// SetReconnectGrace replaces the reconnect grace period.
+func (s *FakeSettings) SetReconnectGrace(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reconnectGrace = d
 	s.notifyLocked()
 }
 
@@ -134,6 +145,13 @@ func (s *FakeSettings) ReconnectMax() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reconnectMax
+}
+
+// ReconnectGrace implements Settings.
+func (s *FakeSettings) ReconnectGrace() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reconnectGrace
 }
 
 // KeepaliveInterval implements Settings.
