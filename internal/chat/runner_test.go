@@ -1568,7 +1568,13 @@ func TestReopenStartsFromTheMemory(t *testing.T) {
 	if err := next.Complete("agent-2", "alice@hostA", false); err != nil {
 		t.Fatalf("Complete after the reopen: %v", err)
 	}
-	expectNoJoin(t, broker, "t1", 100*time.Millisecond)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && broker.joinCount("t1") == 1 {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if got := broker.joinCount("t1"); got != 1 {
+		t.Fatalf("topic t1 was joined %d times, want once", got)
+	}
 	if got := ts.front.snapshotNoTopics(); len(got) != 1 {
 		t.Fatalf("notices = %v, want one", got)
 	}
