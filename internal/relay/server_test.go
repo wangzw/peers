@@ -54,6 +54,27 @@ func waitUnauthenticated(t *testing.T, conns *connLog, source string, want int) 
 	}
 }
 
+// waitAccepted waits until the relay has accepted the connection and tracked
+// its leg. A reset sent before the relay accepts is dropped on a BSD-derived
+// kernel such as macOS's, where the pending connection is discarded and Go's
+// accept retries silently, so a test that resets must wait for the leg first.
+func waitAccepted(t *testing.T, s *server) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.keys.mu.Lock()
+		n := len(s.legs)
+		s.keys.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the relay did not accept the connection")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // takeUnauthenticated flushes the connection log and returns the
 // unauthenticated line of source, failing when there is no such line.
 func takeUnauthenticated(t *testing.T, r *testRelay, source string) map[string]any {
@@ -310,7 +331,9 @@ func TestServerHandshakeReasonPeerClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newTestRelay(t, nil)
 			addr := r.start(t)
-			tc.act(t, dialRaw(t, addr))
+			conn := dialRaw(t, addr)
+			waitAccepted(t, r.srv)
+			tc.act(t, conn)
 
 			waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
 			line := takeUnauthenticated(t, r, "127.0.0.1/32")
