@@ -288,7 +288,7 @@ A Broker that has stopped connecting to a relay under `REQ-relay-034` MUST resum
 
 When a dialer re-establishing a link with a peer through a relay reaches an endpoint whose certificate does not match the peer's pinned fingerprint, the dialer MUST keep trying to re-establish the link as `REQ-broker-pairing-018` specifies.
 
-- **Acceptance**: As in the setup of `REQ-relay-004`, with the test relay joining every attempt of B to C: B's attempts to re-establish the link keep reaching the relay, and the waits between them grow until they reach `link.reconnect_max`. When the test relay joins B's next attempt to A, the link between B and A is established with no user action. While B is not linked, the peer's status detail states the reason that `REQ-broker-discovery-024` specifies.
+- **Acceptance**: As in the setup of `REQ-relay-004`, with the test relay joining every attempt of B to C: B's attempts to re-establish the link keep reaching the relay, and once `link.reconnect_grace` has passed since the link went down the waits between them grow until they reach `link.reconnect_max`. When the test relay joins B's next attempt to A, the link between B and A is established with no user action. While B is not linked, the peer's status detail states the reason that `REQ-broker-discovery-024` specifies.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_wrong_endpoint_test.go` `TestRelayWrongEndpoint`
 
@@ -400,7 +400,7 @@ When a pairing through a relay fails because the relay refused the dial for a li
 
 When a relay refuses, because of a limit, a dialer's attempt to re-establish the link with a peer, the dialer MUST keep trying to re-establish it as `REQ-broker-pairing-018` specifies.
 
-- **Acceptance**: R refuses every attempt of B to re-establish its link with A for a limit: B's attempts keep reaching R, the waits between them grow until they reach `link.reconnect_max`, and while R keeps refusing no wait between two consecutive attempts exceeds `link.reconnect_max`. When the limit no longer applies, the link is re-established with no user action.
+- **Acceptance**: R refuses every attempt of B to re-establish its link with A for a limit: B's attempts keep reaching R, once `link.reconnect_grace` has passed since the link went down the waits between them grow until they reach `link.reconnect_max`, and while R keeps refusing no wait between two consecutive attempts exceeds 1.5 times `link.reconnect_max`. When the limit no longer applies, the link is re-established with no user action.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits`
 
