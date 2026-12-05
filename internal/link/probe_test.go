@@ -132,6 +132,10 @@ func establishRelayed(t *testing.T, dialer, acceptor *probeNode, relays *relayli
 	})
 	dialer.waitEvents(t, 1)
 	acceptor.waitEvents(t, 1)
+	// The notifier writes each event's audit line after its subscriber
+	// callbacks, so the callback waits above do not order the audit write.
+	dialer.settings.WaitEvent(t, config.EventLinkUp)
+	acceptor.settings.WaitEvent(t, config.EventLinkUp)
 	// install publishes the record and posts its up event before armDirectProbe
 	// registers the probe timer, so a caller that advances the fake clock next
 	// can beat the registration and leave the timer armed one interval past the
