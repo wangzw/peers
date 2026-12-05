@@ -355,6 +355,47 @@ func Install(opts Options) (Result, error) {
 	return res, checkDegraded(ready)
 }
 
+// CreateConfig writes the Broker configuration file of opts' level when it is
+// absent, without installing a service. It sets Result.ConfigPath and
+// Result.ConfigNew; an existing file is left unchanged.
+func CreateConfig(opts Options) (Result, error) {
+	var res Result
+	if err := checkPlatform(opts, "create the configuration file"); err != nil {
+		return res, err
+	}
+	if err := checkRootFor(opts, "peers internal write-config"); err != nil {
+		return res, err
+	}
+	dir := filepath.Dir(configFilePath(opts))
+	dirMode := fs.FileMode(0o755)
+	if opts.Level != LevelSystem {
+		dirMode = 0o700
+	}
+	_, statErr := os.Lstat(rooted(opts, dir))
+	switch {
+	case statErr == nil:
+		// The directory exists, so this call must not touch its mode.
+	case errors.Is(statErr, fs.ErrNotExist):
+		// MkdirAll applies the process umask, so set the mode as soon as the
+		// directory exists, before writing the file: a failed write must not
+		// leave the directory narrowed.
+		if err := os.MkdirAll(rooted(opts, dir), dirMode); err != nil {
+			return res, fmt.Errorf("cannot create the configuration directory: %w", err)
+		}
+		if err := os.Chmod(rooted(opts, dir), dirMode); err != nil {
+			return res, fmt.Errorf("cannot set the mode of the configuration directory: %w", err)
+		}
+	default:
+		return res, fmt.Errorf("cannot inspect the configuration directory %s: %w", dir, statErr)
+	}
+	if err := createConfigWith(opts, &res, -1, 0o600, func(path string) (*os.File, error) {
+		return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	}); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
 func unitPath(opts Options) (string, error) {
 	name := DefinitionName(opts)
 	switch {
@@ -1154,11 +1195,16 @@ func checkPlatform(opts Options, action string) error {
 }
 
 func checkRoot(opts Options, command string) error {
+	return checkRootFor(opts, "service "+command)
+}
+
+// checkRootFor refuses subject at a level that must not run it.
+func checkRootFor(opts Options, subject string) error {
 	if opts.Level == LevelSystem && opts.EUID != 0 {
-		return fmt.Errorf("service %s at the system level must run as root; the effective user id is %d", command, opts.EUID)
+		return fmt.Errorf("%s at the system level must run as root; the effective user id is %d", subject, opts.EUID)
 	}
 	if opts.Level != LevelSystem && opts.EUID == 0 {
-		return fmt.Errorf("service %s at the user level must not run as root; the effective user id is %d", command, opts.EUID)
+		return fmt.Errorf("%s at the user level must not run as root; the effective user id is %d", subject, opts.EUID)
 	}
 	return nil
 }

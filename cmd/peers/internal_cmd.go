@@ -17,6 +17,7 @@ var (
 	runAccessCheckFn    = helper.RunAccessCheck
 	postUpdateOptionsFn = service.PostUpdateOptions
 	postUpdateFn        = service.RewriteDefinitions
+	createConfigFn      = service.CreateConfig
 	effectiveUIDFn      = os.Geteuid
 )
 
@@ -47,6 +48,7 @@ func (a *app) addInternalCommands(root *cobra.Command) {
 				return commandResult(a.postUpdateCmd(cmd.Context(), args))
 			},
 		},
+		a.internalHelperCommand("write-config", "Write the Broker configuration file when it is absent", a.writeConfigCmd),
 	)
 	if addTestInternalCommands != nil {
 		addTestInternalCommands(internal, a)
@@ -69,6 +71,27 @@ func (a *app) internalHelperCommand(use, short string, run func(context.Context,
 func (a *app) accessCheckCmd(_ context.Context, args []string) int {
 	return a.streamHelperCmd("access-check", args, func() error {
 		return runAccessCheckFn(a.stdin, a.stdout)
+	})
+}
+
+// writeConfigCmd writes the Broker configuration file of the account's level
+// when it is absent and prints its path and whether this run generated it.
+func (a *app) writeConfigCmd(_ context.Context, args []string) int {
+	return a.streamHelperCmd("write-config", args, func() error {
+		opts, err := service.DefaultOptions(service.LevelOf(effectiveUIDFn()))
+		if err != nil {
+			return err
+		}
+		res, err := createConfigFn(opts)
+		if err != nil {
+			return err
+		}
+		state := "kept"
+		if res.ConfigNew {
+			state = "generated"
+		}
+		_, err = fmt.Fprintf(a.stdout, "%s (%s)\n", res.ConfigPath, state)
+		return err
 	})
 }
 
