@@ -105,7 +105,7 @@ func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate
 				switch {
 				case c.Name == addr.Name && c.RefRequired && c.Visible:
 					out.ownerSkip = true
-				case c.PrevName == addr.Name && c.Visible && prevNameIncluded(c, owner, owned):
+				case c.PrevName == addr.Name && c.Visible && !c.RefRequired && prevNameIncluded(c, owner, owned):
 					out.prevNameAddrs = append(out.prevNameAddrs, c.Address)
 				}
 				continue
