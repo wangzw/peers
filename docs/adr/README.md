@@ -35,6 +35,7 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [Deliver synchronously without buffering or resending](adr-synchronous-delivery.md) |
+| [Hold each peer as connected, reconnecting or unreachable](adr-peer-reachability-grace.md) |
 | [Count a message as sent once the target's adapter accepts it](adr-inbox-write-is-success.md) |
 | [Write into a Claude Code session from its own MCP adapter, with the child token when present](adr-inbox-write-by-mcp-adapter.md) |
 | [Do not rate-limit or detect message loops in the Broker](adr-no-broker-rate-limiting.md) |
