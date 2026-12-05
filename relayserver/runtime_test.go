@@ -34,7 +34,7 @@ func TestSetUsersFinishRegistration(t *testing.T) {
 	cfg := srv.config()
 	f := newRegFixture(t, cfg.Address, 40)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, f)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	next := newMemUsers()
@@ -59,7 +59,7 @@ func TestSetUsersFinishWaitingDialer(t *testing.T) {
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, 41)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	dialCh := startDialPerforming(context.Background(), ts, routingKey, target.rid)
@@ -206,7 +206,7 @@ func TestSnapshotCounts(t *testing.T) {
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, 42)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	if snap := srv.Snapshot(); snap.Registrations != 1 {
@@ -233,7 +233,7 @@ func TestShutdownClosesRegistration(t *testing.T) {
 	cfg := srv.config()
 	f := newRegFixture(t, cfg.Address, 43)
 	resp, reader := openTargetRegistration(t, srv, ts, routingKey, f)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	done := make(chan error, 1)

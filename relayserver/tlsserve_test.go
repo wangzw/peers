@@ -45,7 +45,7 @@ func TestSelfSignedMode(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	addr, _ := serveOn(t, srv)
-	defer srv.Shutdown(context.Background())
+	defer func() { _ = srv.Shutdown(context.Background()) }()
 
 	// Broker-like client: TLS 1.3 and ALPN http/1.1.
 	conn, err := tls.Dial("tcp", addr, &tls.Config{
@@ -66,27 +66,27 @@ func TestSelfSignedMode(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("info status = %d", resp.StatusCode)
 	}
-	resp.Body.Close()
-	conn.Close()
+	_ = resp.Body.Close()
+	_ = conn.Close()
 
 	// TLS 1.2 is refused.
 	if c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12}); err == nil {
-		c.Close()
+		_ = c.Close()
 		t.Fatal("a TLS 1.2 handshake succeeded")
 	}
 	// ALPN h2 alone is refused.
 	if c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}}); err == nil {
-		c.Close()
+		_ = c.Close()
 		t.Fatal("a handshake offering only h2 succeeded")
 	}
 	// A ClientHello offering only relay protocol version 1 is counted.
 	if c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, NextProtos: []string{relayV1ALPN}}); err == nil {
-		c.Close()
+		_ = c.Close()
 		t.Fatal("a handshake offering only relay protocol version 1 succeeded")
 	}
 	// A client that rejects the certificate is counted.
 	if c, err := tls.Dial("tcp", addr, &tls.Config{ServerName: "relay.example", MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}}); err == nil {
-		c.Close()
+		_ = c.Close()
 		t.Fatal("a client that should reject the certificate completed the handshake")
 	}
 

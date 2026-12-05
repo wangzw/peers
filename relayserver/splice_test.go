@@ -2,7 +2,6 @@ package relayserver
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -71,7 +70,7 @@ func acceptedDial(t *testing.T, srv *Server, ts *httptest.Server, seed byte) (st
 	if err != nil {
 		t.Fatalf("decode dial answer: %v", err)
 	}
-	return dialResp.Token, accept.Token, notification.DialID, func() { resp.Body.Close() }
+	return dialResp.Token, accept.Token, notification.DialID, func() { _ = resp.Body.Close() }
 }
 
 func TestSpliceExchangeAndClose(t *testing.T) {
@@ -92,12 +91,12 @@ func TestSpliceExchangeAndClose(t *testing.T) {
 	if second.err != nil {
 		t.Fatalf("second data connection: %v", second.err)
 	}
-	defer first.conn.Close()
-	defer second.conn.Close()
+	defer func() { _ = first.conn.Close() }()
+	defer func() { _ = second.conn.Close() }()
 
 	// Identify which conn is which by writing from each and reading on the other.
-	first.conn.WriteBinary([]byte("from-first"))
-	second.conn.WriteBinary([]byte("from-second"))
+	_ = first.conn.WriteBinary([]byte("from-first"))
+	_ = second.conn.WriteBinary([]byte("from-second"))
 	got := map[string][]byte{
 		string(readBinaryFrame(t, first.conn)):  nil,
 		string(readBinaryFrame(t, second.conn)): nil,
@@ -113,7 +112,7 @@ func TestSpliceExchangeAndClose(t *testing.T) {
 	if err := first.conn.WriteClose(1000, ""); err != nil {
 		t.Fatalf("write close: %v", err)
 	}
-	second.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = second.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	frame := readFrameUntilClose(t, second.conn)
 	if frame != relayproto.ClosePeerClosed {
 		t.Fatalf("the surviving side got close code %d, want %d", frame, relayproto.ClosePeerClosed)
@@ -134,7 +133,7 @@ func readBinaryFrame(t *testing.T, conn *relayws.Conn) []byte {
 	t.Helper()
 	buf := make([]byte, relayws.MaxMessage)
 	for {
-		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		frame, err := conn.NextFrame(buf)
 		if err != nil {
 			t.Fatalf("read frame: %v", err)
@@ -153,7 +152,7 @@ func readFrameUntilClose(t *testing.T, conn *relayws.Conn) relayproto.CloseCode 
 	t.Helper()
 	buf := make([]byte, relayws.MaxMessage)
 	for {
-		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		frame, err := conn.NextFrame(buf)
 		if err != nil {
 			t.Fatalf("read frame: %v", err)
@@ -269,7 +268,7 @@ func TestConnectNotUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 400 {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
@@ -286,14 +285,4 @@ func TestConnectNotUpgrade(t *testing.T) {
 	if taken {
 		t.Fatal("a non-upgrade request took the token's slot")
 	}
-}
-
-// decodeBody is a test helper that decodes an error body.
-func decodeBody(t *testing.T, data []byte) relayproto.ErrorBody {
-	t.Helper()
-	var body relayproto.ErrorBody
-	if err := json.Unmarshal(data, &body); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	return body
 }

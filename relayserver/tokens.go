@@ -44,7 +44,6 @@ const (
 // token errors, reported as the protocol codes of /v2/connect.
 var (
 	errTokenInvalid = errors.New("relayserver: token invalid")
-	errTokenExpired = errors.New("relayserver: token expired")
 )
 
 // parsedToken is a token whose form is valid and whose MAC the caller has still

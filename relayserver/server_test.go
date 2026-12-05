@@ -47,16 +47,6 @@ func (m *memUsers) add(hash [32]byte, info KeyInfo) {
 	m.users[info.User] = true
 }
 
-func (m *memUsers) setUser(user string, present bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if present {
-		m.users[user] = true
-	} else {
-		delete(m.users, user)
-	}
-}
-
 func (m *memUsers) Lookup(hash [32]byte) (KeyInfo, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

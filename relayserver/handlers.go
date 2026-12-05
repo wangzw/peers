@@ -113,7 +113,6 @@ type reqContext struct {
 	cl   netip.Addr
 
 	tracked *tracked
-	connID  string
 
 	user          string
 	keyID         string
@@ -639,10 +638,4 @@ type trackedKey struct{}
 func trackedFromContext(ctx context.Context) *tracked {
 	t, _ := ctx.Value(trackedKey{}).(*tracked)
 	return t
-}
-
-// notImplemented answers an endpoint whose behaviour a later work item adds.
-func (c *reqContext) notImplemented() {
-	c.w.Header().Set("Cache-Control", "no-store")
-	c.w.WriteHeader(http.StatusNotImplemented)
 }

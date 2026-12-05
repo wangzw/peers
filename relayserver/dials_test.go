@@ -46,7 +46,7 @@ func startDialPerforming(ctx context.Context, ts *httptest.Server, key, rid stri
 			ch <- dialCall{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		data, _ := io.ReadAll(resp.Body)
 		ch <- dialCall{status: resp.StatusCode, body: data}
 	}()
@@ -67,7 +67,7 @@ func TestDialSuccess(t *testing.T) {
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, 20)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	dialCh := startDialPerforming(context.Background(), ts, routingKey, target.rid)
@@ -151,7 +151,7 @@ func TestDialTargetShare(t *testing.T) {
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, 21)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -195,7 +195,7 @@ func TestDialAcceptTimeout(t *testing.T) {
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, 22)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	dialCh := startDialPerforming(context.Background(), ts, routingKey, target.rid)
@@ -220,7 +220,7 @@ func TestDialDecline(t *testing.T) {
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, 23)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	dialCh := startDialPerforming(context.Background(), ts, routingKey, target.rid)
@@ -248,7 +248,7 @@ func TestDialAbandoned(t *testing.T) {
 	cfg := srv.config()
 	target := newRegFixture(t, cfg.Address, 24)
 	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	ctx, cancel := context.WithCancel(context.Background())

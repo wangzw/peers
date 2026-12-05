@@ -28,7 +28,7 @@ func TestRegistrationSuccessAndHeartbeat(t *testing.T) {
 	body := f.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), f.rid)
 
 	resp, reader := openRegistration(t, ts, routingKey, body)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data := readSSEEvent(t, reader, relayproto.EventRegistered)
 	event, err := relayproto.DecodeEvent(relayproto.EventRegistered, data)
 	if err != nil {
@@ -65,12 +65,12 @@ func TestSupersession(t *testing.T) {
 
 	body := f.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), f.rid)
 	resp1, reader1 := openRegistration(t, ts, routingKey, body)
-	defer resp1.Body.Close()
+	defer func() { _ = resp1.Body.Close() }()
 	readSSEEvent(t, reader1, relayproto.EventRegistered)
 
 	body = f.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), f.rid)
 	resp2, reader2 := openRegistration(t, ts, routingKey, body)
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	readSSEEvent(t, reader2, relayproto.EventRegistered)
 
 	readSSEEvent(t, reader1, relayproto.EventSuperseded)
@@ -101,7 +101,7 @@ func TestKeepalive(t *testing.T) {
 	f := newRegFixture(t, cfg.Address, 12)
 	body := f.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), f.rid)
 	resp, reader := openRegistration(t, ts, routingKey, body)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data := readSSEEvent(t, reader, relayproto.EventRegistered)
 	event, _ := relayproto.DecodeEvent(relayproto.EventRegistered, data)
 	regID := event.(relayproto.Registered).RegistrationID
@@ -133,7 +133,7 @@ func TestRegistrationTimeout(t *testing.T) {
 	f := newRegFixture(t, cfg.Address, 13)
 	body := f.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), f.rid)
 	resp, reader := openRegistration(t, ts, routingKey, body)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	clock.WaitArmed(t)

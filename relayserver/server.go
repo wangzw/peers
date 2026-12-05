@@ -590,7 +590,7 @@ func (s *Server) syncWarnings() {
 	}
 	s.ledger.mu.Unlock()
 	for _, warning := range raised {
-		s.emit(WarningRaised{Code: warning.Code, Message: warning.Message})
+		s.emit(WarningRaised(warning))
 	}
 	for _, code := range cleared {
 		s.emit(WarningCleared{Code: code})

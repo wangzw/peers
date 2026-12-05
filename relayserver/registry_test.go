@@ -209,7 +209,7 @@ func TestRegistrationsLimit(t *testing.T) {
 
 	body := first.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), first.rid)
 	resp, reader := openRegistration(t, ts, routingKey, body)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	readSSEEvent(t, reader, relayproto.EventRegistered)
 
 	body = second.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), second.rid)

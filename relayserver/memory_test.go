@@ -62,7 +62,7 @@ func benchmarkMemory(b *testing.B, mode Mode) {
 	if err != nil {
 		b.Fatalf("listen: %v", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(listener) }()
 	defer func() { _ = srv.Shutdown(b.Context()) }()
@@ -235,14 +235,14 @@ func benchmarkPair(b *testing.B, addr string, mode Mode, dialerToken, targetToke
 		return nil, second.err
 	}
 	client := &benchmarkClient{dialer: first.conn, target: second.conn, raws: []net.Conn{first.raw, second.raw}}
-	client.dialer.WriteBinary([]byte("forward"))
+	_ = client.dialer.WriteBinary([]byte("forward"))
 	buf := make([]byte, relayws.MaxMessage)
-	client.target.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.target.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if frame, err := client.target.NextFrame(buf); err != nil || frame.Kind != relayws.FrameBinary {
 		return nil, fmt.Errorf("first message: %v", err)
 	}
-	client.target.WriteBinary([]byte("forward"))
-	client.dialer.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.target.WriteBinary([]byte("forward"))
+	_ = client.dialer.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if frame, err := client.dialer.NextFrame(buf); err != nil || frame.Kind != relayws.FrameBinary {
 		return nil, fmt.Errorf("second message: %v", err)
 	}

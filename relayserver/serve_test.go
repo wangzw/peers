@@ -35,7 +35,7 @@ func TestServeInfoAndShutdown(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("info status = %d", resp.StatusCode)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	if err := srv.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
@@ -47,7 +47,7 @@ func TestServeInfoAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer l2.Close()
+	defer func() { _ = l2.Close() }()
 	if err := srv.Serve(l2); !errors.Is(err, http.ErrServerClosed) {
 		t.Fatalf("second Serve returned %v, want ErrServerClosed", err)
 	}
@@ -56,7 +56,7 @@ func TestServeInfoAndShutdown(t *testing.T) {
 func TestServeAuthenticatedRequest(t *testing.T) {
 	srv, _, _, _, _ := newRoutingServer(t)
 	addr, _ := serveOn(t, srv)
-	defer srv.Shutdown(context.Background())
+	defer func() { _ = srv.Shutdown(context.Background()) }()
 
 	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+relayproto.PathNonces, nil)
 	req.Header.Set("Authorization", "Bearer "+routingKey)
@@ -64,7 +64,7 @@ func TestServeAuthenticatedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("nonce request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("nonce status = %d", resp.StatusCode)
 	}
@@ -79,19 +79,19 @@ func TestServeRelayFull(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	addr, _ := serveOn(t, srv)
-	defer srv.Shutdown(context.Background())
+	defer func() { _ = srv.Shutdown(context.Background()) }()
 
 	first, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("first connection: %v", err)
 	}
-	defer first.Close()
+	defer func() { _ = first.Close() }()
 
 	second, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("second connection: %v", err)
 	}
-	defer second.Close()
+	defer func() { _ = second.Close() }()
 	if _, err := second.Write([]byte("GET /v2/info HTTP/1.1\r\nHost: relay.example\r\n\r\n")); err != nil {
 		t.Fatalf("write request: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestServeRelayFull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("relay_full status = %d", resp.StatusCode)
 	}
