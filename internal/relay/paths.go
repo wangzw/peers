@@ -9,6 +9,8 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+
+	"github.com/wangzw/peers/internal/accountdb"
 )
 
 // Level is the service level of a relay: one account's or the host's.
@@ -17,7 +19,7 @@ type Level int
 const (
 	// LevelUser is the relay service of one account.
 	LevelUser Level = iota
-	// LevelSystem is the relay service of the host, run as root.
+	// LevelSystem is the relay service of the host, run as the relay account.
 	LevelSystem
 )
 
@@ -86,12 +88,33 @@ var errAccountNotFound = errors.New("account not found")
 
 // lookupAccount returns the user id of the named account, or
 // errAccountNotFound when the account does not exist. Tests replace it.
-var lookupAccount = func(string) (uint32, error) { return 0, errAccountNotFound }
+var lookupAccount = func(name string) (uint32, error) {
+	user, err := accountdb.LookupName(name)
+	if errors.Is(err, accountdb.ErrNotFound) {
+		return 0, errAccountNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	return user.UID, nil
+}
 
-// LevelFor returns the relay level of euid: the system level for root and the
-// account's user level otherwise.
+// LevelFor returns the relay level of euid: the system level for root and for
+// the relay account, and the account's user level otherwise. A lookup failure
+// other than a missing relay account is returned.
 func LevelFor(euid int) (Level, error) {
 	if euid == 0 {
+		return LevelSystem, nil
+	}
+	userName, _ := Account()
+	uid, err := lookupAccount(userName)
+	if errors.Is(err, errAccountNotFound) {
+		return LevelUser, nil
+	}
+	if err != nil {
+		return LevelUser, err
+	}
+	if uid == uint32(euid) {
 		return LevelSystem, nil
 	}
 	return LevelUser, nil
@@ -103,15 +126,18 @@ func LevelFor(euid int) (Level, error) {
 // paths and ignores home and runtimeDir.
 func PathsFor(level Level, home, runtimeDir string) Paths {
 	if level == LevelSystem {
-		root := "/run/peers"
+		root := "/run/peers-relay"
 		if goos == "darwin" {
-			root = "/var/run/peers"
+			// macOS clears /var/run at boot, and the relay account cannot create
+			// a directory there again, so the runtime directory lies in the data
+			// directory the account owns.
+			root = "/var/lib/peers-relay/run"
 		}
 		return Paths{
 			Level:      LevelSystem,
 			ConfigFile: "/etc/peers/relay.yaml",
 			UsersFile:  "/etc/peers/relay-users.yaml",
-			DataDir:    "/var/lib/peers/relay",
+			DataDir:    "/var/lib/peers-relay",
 			LockFile:   filepath.Join(root, "relay.lock"),
 			StatusFile: filepath.Join(root, "relay-status.json"),
 		}

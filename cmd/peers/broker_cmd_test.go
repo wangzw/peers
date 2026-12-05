@@ -314,6 +314,9 @@ func TestRelayRunPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("relayRunPaths(%d): %v", euid, err)
 	}
+	if paths.Level != relay.LevelUser {
+		t.Errorf("Level = %v, want LevelUser", paths.Level)
+	}
 	if paths.ConfigFile != filepath.Join(home, ".peers", "relay.yaml") {
 		t.Errorf("ConfigFile = %q, want under %q", paths.ConfigFile, home)
 	}
@@ -330,6 +333,9 @@ func TestRelayRunPaths(t *testing.T) {
 	root, err := relayRunPaths(0)
 	if err != nil {
 		t.Fatalf("relayRunPaths(0) with an unusable HOME: %v", err)
+	}
+	if root.Level != relay.LevelSystem {
+		t.Errorf("Level = %v, want LevelSystem", root.Level)
 	}
 	if want := relay.PathsFor(relay.LevelSystem, "", service.RuntimeDir(0)); root != want {
 		t.Errorf("relayRunPaths(0) = %+v, want %+v", root, want)
