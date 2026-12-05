@@ -283,6 +283,22 @@ func TestDockerfileRules(t *testing.T) {
 	}
 
 	// dockerfile-user-root is class R and is covered by TestRootRulesNeedMarker.
+
+	// Only the final USER decides the image's identity. Switching to root for a
+	// build step and back to the ordinary account leaves the image non-root.
+	f := newFixture(t)
+	f.write("test/e2e/case/Dockerfile", "FROM scratch\nUSER root\nRUN true\nUSER peer\n")
+	out, _ := f.report()
+	if hasRule(out, "dockerfile-user-root") {
+		t.Fatalf("an image that switches back to an ordinary account was reported:\n%s", out)
+	}
+
+	f = newFixture(t)
+	f.write("test/e2e/case/Dockerfile", "FROM scratch\nUSER peer\nUSER root\n")
+	out, _ = f.report()
+	if !strings.Contains(out, "test/e2e/case/Dockerfile:3: dockerfile-user-root:") {
+		t.Fatalf("the final USER root was not reported on line 3:\n%s", out)
+	}
 }
 
 // rootCase is one class R rule: a fixture that triggers it and the rule name.
@@ -725,7 +741,8 @@ func TestGoAnyPosition(t *testing.T) {
 	}
 }
 
-// TestAsRootRequirement checks the four AsRoot argument cases.
+// TestAsRootRequirement checks the AsRoot argument cases. A malformed literal
+// is a refusal fixture, because AsRoot rejects it before any run.
 func TestAsRootRequirement(t *testing.T) {
 	tests := []struct {
 		name string
@@ -733,6 +750,8 @@ func TestAsRootRequirement(t *testing.T) {
 		rule string
 	}{
 		{"valid", `AsRoot("REQ-test-001")`, ""},
+		{"malformed literal", `AsRoot("not-a-requirement")`, ""},
+		{"empty literal", `AsRoot("")`, ""},
 		{"unknown", `AsRoot("REQ-nope-999")`, "asroot-unknown-req"},
 		{"not-root", `AsRoot("REQ-test-002")`, "asroot-req-not-root"},
 		{"nonliteral", `AsRoot(req)`, "asroot-nonliteral"},
@@ -1231,14 +1250,16 @@ func TestDockerfileForms(t *testing.T) {
 			t.Fatalf("dockerfile-network-package missing:\n%s", out)
 		}
 	})
-	t.Run("user-forms", func(t *testing.T) {
-		f := newFixture(t)
-		f.write("test/e2e/case/Dockerfile", "FROM debian\nUSER root:root\nUSER 0:0\n")
-		out, _ := f.report()
-		if len(ruleLines(out, "dockerfile-user-root")) != 2 {
-			t.Fatalf("dockerfile-user-root = %q, want 2:\n%s", ruleLines(out, "dockerfile-user-root"), out)
-		}
-	})
+	for _, user := range []string{"root:root", "0:0"} {
+		t.Run("user-"+user, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/Dockerfile", "FROM debian\nUSER "+user+"\n")
+			out, _ := f.report()
+			if len(ruleLines(out, "dockerfile-user-root")) != 1 {
+				t.Fatalf("dockerfile-user-root = %q, want 1:\n%s", ruleLines(out, "dockerfile-user-root"), out)
+			}
+		})
+	}
 	t.Run("dockerfile-suffix", func(t *testing.T) {
 		f := newFixture(t)
 		f.write("test/realsession/hosta.Dockerfile", "FROM debian\nRUN apt-get install -y tcpdump\n")

@@ -960,6 +960,11 @@ func (s *goScanner) checkAsRoot(call *ast.CallExpr) {
 		return
 	}
 	id := unquote(lit)
+	if !reqID.MatchString(id) {
+		// AsRoot refuses a malformed id when the options are resolved, so the
+		// call never names a root run: it is a refusal fixture.
+		return
+	}
 	hasRoot, exists := s.reqs[id]
 	switch {
 	case !exists:
@@ -2152,21 +2157,26 @@ func composeUserRoot(value string) bool {
 	return false
 }
 
-// scanDockerfile checks USER root or 0 and a package install of a capture or
-// network tool. Instructions are joined across backslash continuations so a
-// package inside a multi-line apt-get line keeps its own line number.
+// scanDockerfile checks the image's final USER and a package install of a
+// capture or network tool. Only the last USER instruction decides the identity
+// the image runs as; a build that switches to root and back leaves the image
+// running as the ordinary account. Instructions are joined across backslash
+// continuations so a package inside a multi-line apt-get line keeps its own
+// line number.
 func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
 	var findings []finding
+	var finalUser *finding
 	for _, ins := range dockerInstructions(lines) {
 		switch ins.keyword {
 		case "USER":
+			finalUser = nil
 			value := ""
 			if fields := strings.Fields(ins.parts[0].text); len(fields) > 1 {
 				value = fields[1]
 			}
 			if composeUserRoot(value) {
-				findings = append(findings, finding{File: rel, Line: ins.parts[0].line, Class: 'R', Rule: "dockerfile-user-root", Text: "USER " + value})
+				finalUser = &finding{File: rel, Line: ins.parts[0].line, Class: 'R', Rule: "dockerfile-user-root", Text: "USER " + value}
 			}
 		case "RUN":
 			parts := stripInstruction(ins.parts)
@@ -2184,6 +2194,9 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 				findings = append(findings, dockerPackages(rel, cmd)...)
 			}
 		}
+	}
+	if finalUser != nil {
+		findings = append(findings, *finalUser)
 	}
 	return findings, textMarkers(rel, lines), nil
 }

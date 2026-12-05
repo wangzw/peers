@@ -1,0 +1,2 @@
+REQ-broker-config-096 the system-level macOS service tests run peers service install, start, stop and restart as root
+REQ-broker-config-089 the system-level relay test starts and stops the root relay service

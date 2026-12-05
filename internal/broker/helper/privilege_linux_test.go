@@ -1,5 +1,7 @@
 //go:build linux
 
+//rootreq:file REQ-broker-config-129 the real-identity tests run as root in the plain e2e container to start the Broker's permission check process
+
 package helper
 
 import (

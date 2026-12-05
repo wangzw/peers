@@ -826,7 +826,7 @@ func TestREQBrokerConfig048_InstallScriptUserFlag(t *testing.T) {
 func TestREQBrokerConfig048_InstallScriptSystemFlag(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-048"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 

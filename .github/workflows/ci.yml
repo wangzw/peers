@@ -252,7 +252,7 @@ jobs:
           rm -rf "$HOME/.peers/relay"
           rm -rf "$HOME"/peers-darwin-e2e-* "$HOME/update-test" "$HOME/uninstall-test"
           rm -rf "$RUNNER_TEMP/e2e-nosudo-bin" "$RUNNER_TEMP/e2e-nosudo-calls"
-      - name: Clean up the system-level services
+      - name: Clean up the system-level services  # rootreq:allow REQ-broker-config-096 the cleanup removes the LaunchDaemons and test accounts the system-level e2e created
         if: always()
         run: |
           sudo launchctl bootout "system/io.github.wangzw.peers" 2>/dev/null || true

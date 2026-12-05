@@ -84,7 +84,7 @@ func TestREQUpdate029_CommandDownloadsNotTheService(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-029"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 	updateRequireFeature(t)
