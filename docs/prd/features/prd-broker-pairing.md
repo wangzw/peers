@@ -458,6 +458,22 @@ A Broker MUST leave unchanged on disk, for peers that stay paired, the aliases a
 - **Status**: Implemented
 - **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-broker-pairing-058 and 059 the 0.6.3 round trip`, `TestRepeatedAliases/REQ-broker-pairing-059 a shared reported alias refuses the 0.6.3 table`, `TestRepeatedAliases/REQ-broker-pairing-059 a retired alias refuses the 0.6.3 table`
 
+### REQ-broker-pairing-060
+
+When a pairing initiated through `connect_broker` or `peers broker connect` succeeds, the call MUST return as soon as the link with the new peer is established or has failed for a reason that retrying without user action cannot remove, and otherwise once a time limit counted from the end of the pairing has passed.
+
+- **Acceptance**: B initiates pairing with A's address and a valid one-time pairing key: the call returns with the link established, and `list_brokers` on B, called right after the call returns, shows A as `connected`. When the link with the new peer fails because A no longer recognizes B as its peer, because both Brokers consider themselves the dialer, or because the link protocol versions are incompatible, the call returns without waiting for the time limit. When the link is neither established nor failed in one of those ways, the call returns once the time limit has passed, or sooner when the call's own deadline is earlier, and B keeps trying to establish the link (`REQ-broker-pairing-018`). The same through `peers broker connect`.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/journey_pair_test.go` `TestJourneyPairBrokers`; the failed links and the time limit are covered by `TestConnectReportsFailedLink`, `TestConnectWaitsForLink`, `TestConnectLinkNotEstablishedAtLimit` and `TestConnectLinkWaitEndsBeforeDeadline` in `internal/broker/connect_rpc_test.go`
+
+### REQ-broker-pairing-061
+
+The result of a successful pairing initiated through `connect_broker` or `peers broker connect` MUST, besides the peer's alias and fingerprint, state whether the link with the new peer was established, failed, or not yet established when the call returned: for an established link, whether it is direct or a [relayed link](../../glossary.md) and through which relay; for a failed link, the reason; for a link not yet established, that this Broker keeps trying.
+
+- **Acceptance**: B initiates pairing with A's direct address: the result names A's alias and fingerprint and states that the link is established and direct. B holds a relay API key for relay R and initiates pairing with A's relay address at R: the result states that the link is established through R. When both Brokers consider themselves the dialer, the result states that the link failed and gives the reason `both Brokers consider themselves the dialer for this pair; pair again to fix the roles`. When the link is not established within the time limit of `REQ-broker-pairing-060`, the result states so and that B keeps trying. The same through `peers broker connect`.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/journey_pair_test.go` `TestJourneyPairBrokers`; `test/e2e/relay_journey_test.go` `TestJourneyPairThroughRelay`; `test/e2e/pairing_keys_test.go` `TestPairingKeys/REQ-broker-pairing-038 connect prompt`; the failed and not-established results are covered by `TestConnectBrokerReportsLink` in `internal/mcpserver/handlers_brokers_test.go` and `TestWritePairingResultLink` in `internal/mcpserver/termcmd/format_test.go`
+
 ## Data Requirements
 
 The Broker's identity key, peers' fingerprints and aliases, this side's role in each peer pair, and the advertised addresses of peers this side paired with are stored on the local disk and readable only by the account running the Broker. One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
