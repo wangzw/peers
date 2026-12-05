@@ -142,11 +142,11 @@ A relay MUST join a dialer only to a Broker registered at that same relay.
 
 ### REQ-relay-014
 
-A dialer MUST try a peer's direct addresses first and then, except as `REQ-relay-034` provides, the relay addresses of relays for which it holds a relay API key, whatever its registration setting for that relay.
+A dialer MUST try a peer's direct addresses first and then, except as `REQ-relay-034` provides, the relay addresses of relays for which it holds a relay API key, whatever its registration setting for that relay. While the peer is reconnecting (`REQ-broker-pairing-062`), the dialer MUST instead try first the address over which the link was last established, while that address is still a candidate and `REQ-relay-034` does not exclude it.
 
-- **Acceptance**: A peer reachable directly is linked directly. With the direct path blocked, the link is relayed through a relay for which the dialer holds a key. With the direct path blocked and the dialer's registration set off for relay R (`REQ-broker-config-073`), the dialer still dials the peer's relay address at R and the link is established through R.
+- **Acceptance**: A peer reachable directly is linked directly. With the direct path blocked, the link is relayed through a relay for which the dialer holds a key. With the direct path blocked and the dialer's registration set off for relay R (`REQ-broker-config-073`), the dialer still dials the peer's relay address at R and the link is established through R. With default settings, A is registered at relay R, its direct address is advertised but the path to it drops packets, so attempts on it time out rather than being refused, and B, A's dialer, is linked to A through R. Cut B's path to R for 10 seconds, so that the relayed connection ends and attempts to R time out, and restore it at an arbitrary moment: no round that starts after the restore tries the direct address before R, and both sides show connected within `link.dial_timeout` plus 3 seconds of the restore.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`, `test/e2e/relay_candidates_test.go` `TestRelayCandidates`
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`, `test/e2e/relay_candidates_test.go` `TestRelayCandidates`, `test/e2e/relay_grace_test.go` `TestRelayGraceLastAddressFirst`
 
 ### REQ-relay-015
 

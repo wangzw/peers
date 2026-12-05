@@ -17,6 +17,58 @@ func orderCandidates(addrs []string, last string, local []*net.IPNet) []string {
 	return append(out, orderRelayCandidates(relay, last)...)
 }
 
+func orderCandidatesInGrace(addrs []string, last string, local []*net.IPNet, usable func(relay string) bool) []string {
+	rest, ok := withoutLastCandidate(addrs, last, usable)
+	if !ok {
+		return orderCandidates(addrs, last, local)
+	}
+	out := make([]string, 0, len(addrs)+1)
+	out = append(out, last)
+	return append(out, orderCandidates(rest, "", local)...)
+}
+
+func withoutLastCandidate(addrs []string, last string, usable func(relay string) bool) ([]string, bool) {
+	if last == "" {
+		return nil, false
+	}
+	if !isRelayAddress(last) {
+		rest := make([]string, 0, len(addrs))
+		found := false
+		for _, addr := range addrs {
+			if addr == last {
+				found = true
+				continue
+			}
+			rest = append(rest, addr)
+		}
+		if !found {
+			return nil, false
+		}
+		return rest, true
+	}
+
+	relay, id, err := relayaddr.Parse(last)
+	if err != nil {
+		return nil, false
+	}
+	key := relayCandidateKey{relay: relay, id: id}
+	rest := make([]string, 0, len(addrs))
+	found := false
+	for _, addr := range addrs {
+		r, i, err := relayaddr.Parse(addr)
+		candidateKey := relayCandidateKey{relay: r, id: i}
+		if err == nil && candidateKey == key {
+			found = true
+			continue
+		}
+		rest = append(rest, addr)
+	}
+	if !found || !usable(relay) {
+		return nil, false
+	}
+	return rest, true
+}
+
 // orderDirectCandidates orders direct candidates: the last connected address
 // first when it is direct, even when the list does not hold it, then the
 // addresses on a local network, then the rest.

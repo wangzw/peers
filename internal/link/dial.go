@@ -170,6 +170,7 @@ func (l *Link) recordLiveLocked(rec *record) bool {
 // the link ended.
 func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	fp := rec.fp
+	now := l.clock.Now()
 
 	l.mu.Lock()
 	if l.staleLocked(rec) {
@@ -177,10 +178,17 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		return roundRejected
 	}
 	rec.phase = PhaseDialing
+	inGrace := !rec.graceUntil.IsZero() && now.Before(rec.graceUntil)
 	l.mu.Unlock()
 
 	addrs, last := l.peers.Candidates(fp)
-	candidates := orderCandidates(addrs, last, l.localNetworks())
+	local := l.localNetworks()
+	var candidates []string
+	if inGrace {
+		candidates = orderCandidatesInGrace(addrs, last, local, l.relayUsable)
+	} else {
+		candidates = orderCandidates(addrs, last, local)
+	}
 
 	for _, addr := range candidates {
 		if ctx.Err() != nil {
@@ -261,6 +269,11 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	}
 	l.mu.Unlock()
 	return roundFailed
+}
+
+// relayUsable is called outside Link.mu.
+func (l *Link) relayUsable(relay string) bool {
+	return l.relays != nil && l.relays.Usable(relay)
 }
 
 // dialCandidate makes one attempt at addr and returns the TLS connection, the

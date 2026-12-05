@@ -339,7 +339,7 @@ The first-frame deadline is 10 seconds, counted from the TCP accept, or from `Ac
 
 ## UML Diagrams
 
-A link's state belongs to "the link with a peer", not to a connection, and the states it can take are decided by this side's role in the pair. The diagram below is the state change when this side is the [dialer](../../glossary.md). One round of dialing tries the direct candidate addresses and then the relay candidate addresses in turn, and enters handshaking as soon as one attempt establishes TLS with the expected fingerprint checked inside the handshake. Moving a relayed link to a direct connection keeps the link established: the replacement is a pair of notifications, not a pass through backoff.
+A link's state belongs to "the link with a peer", not to a connection, and the states it can take are decided by this side's role in the pair. The diagram below is the state change when this side is the [dialer](../../glossary.md). One round of dialing tries the direct candidate addresses and then the relay candidate addresses in turn, except that within `link.reconnect_grace` after the link went down it tries the address of the last link first, and enters handshaking as soon as one attempt establishes TLS with the expected fingerprint checked inside the handshake. Moving a relayed link to a direct connection keeps the link established: the replacement is a pair of notifications, not a pass through backoff.
 
 ```mermaid
 stateDiagram-v2
@@ -401,7 +401,7 @@ One link record per peer, existing only in memory: the other side's fingerprint,
 
 | State | What it means | What is happening (link) | Mental image |
 |---|---|---|---|
-| Dialing | This side is the dialer, connecting the other side's candidate addresses in order | Try each direct address with TCP and TLS, then each usable relay address through the relay client, checking the expected fingerprint inside every TLS handshake | Dialing the numbers in the address book, then asking the switchboard to put the call through |
+| Dialing | This side is the dialer, connecting the other side's candidate addresses in order | Within `link.reconnect_grace` after the link went down, try the address of the last link first; Try each direct address with TCP and TLS, then each usable relay address through the relay client, checking the expected fingerprint inside every TLS handshake | Dialing the numbers in the address book, then asking the switchboard to put the call through |
 | Waiting | This side is the acceptor, the link is not established, only waiting for the other side to connect in | None; the listening port and the relay client's accepted connections are admitted as usual | Sitting by the phone waiting for the call |
 | Handshaking | The connection is up, confirming identity and version | Check the role, exchange `Hello` | Each caller saying its name first after the call connects |
 | Established | The link is usable | Send and receive frames, keepalive on a timer; when relayed and this side is the dialer, probe the direct addresses at `link.direct_probe_interval`; when this side is the acceptor, a new connection from the same peer switches to the new one | On the call, and when it was put through the switchboard, trying the direct number now and then |
@@ -432,14 +432,16 @@ Broker A listens on `198.51.100.7:17443` and is set to register at relay `relay.
 
 | Step | Event | B's link record for A |
 |---|---|---|
-| 1 | The link goes down; B enters backoff at 1 second | backoff; `Via` empty |
-| 2 | The interval expires; B tries `198.51.100.7:17443`, which times out after `link.dial_timeout` | dialing |
+| 1 | The direct link goes down; B enters backoff for an offset below half of `link.reconnect_min` | backoff; `Via` empty |
+| 2 | The offset expires; B first tries `198.51.100.7:17443`, the address of the last link, which times out after `link.dial_timeout` | dialing |
 | 3 | `Relays.Usable("relay.example.net:17444")` is true; `Relays.Dial` returns a connection the relay joined to A; B's inner TLS handshake receives A's certificate, the fingerprint is A's, B presents its own certificate, `Hello` is exchanged; B hands A's list to `pairing` and records `relay://relay.example.net:17444/<id>` as the last connected address | established, `Via` `relay.example.net:17444`, `LastRelayFailure` none; next probe in 5 minutes |
 | 4 | Subscribers receive `onUp` | established through the relay |
 | 5 | The firewall rule is removed; 5 minutes after step 3 the probe dials `198.51.100.7:17443`, A presents A's fingerprint, the TLS handshake and `Hello` complete on the new connection, and A, as acceptor, adopts the newer connection and closes the relayed one | replacement in progress |
 | 6 | B installs the direct connection and closes the relayed one; subscribers receive `onDown` for the relayed connection and then `onUp` with the new salt | established, `Via` empty; no further probe |
 
 The probe at step 5 changes nothing when it fails: the link stays relayed, no failure reason or detail changes, and the next probe follows one interval later. Had the relay joined B's dial at step 3 to a Broker C, B's handshake would have stopped when C's certificate arrived, `LastRelayFailure` would read "wrong endpoint at `relay.example.net:17444`", and the round would have ended in backoff like any failed round.
+
+Had the relayed link of step 4 gone down instead, B's next round within `link.reconnect_grace` would have tried `relay://relay.example.net:17444/<id>` first and would not wait on `198.51.100.7:17443` before it (`REQ-relay-014`).
 
 ### Handling an Inbound Connection
 
@@ -459,6 +461,8 @@ For a peer on which this side is the dialer, this side dials while the link is n
 
 1. The direct addresses: the last connected address when it is direct, then addresses whose host is an IP address in the same subnet as one of this host's interface addresses, then the remaining direct addresses in the order `pairing` gives.
 2. The relay addresses: the last connected address when it is a relay address, then the remaining relay addresses in the order `pairing` gives. A relay address is skipped without any connection when `Options.Relays` is nil or `Relays.Usable` reports false for its relay: this Broker holds no relay API key for it, has stopped using it, or the relay stated a wait that has not passed (`REQ-relay-014`, `REQ-relay-034`, `REQ-relay-053`, `REQ-relay-056`).
+
+For `link.reconnect_grace` after the link went down, a round first tries the address over which the link was last established, direct or relay, while it is still a candidate and, for a relay address, `Usable` reports true; the round then continues in the order above without trying that address again (`REQ-relay-014`). A relayed link whose direct path drops packets therefore comes back through its relay without first waiting out `link.dial_timeout` on each direct address.
 
 Each direct attempt's TCP connection and TLS handshake are bounded by `link.dial_timeout`. Each relay attempt is bounded by the relay client while it reaches the relay and waits for the join ([relayclient](design-relayclient.md)), and its inner TLS handshake by `link.dial_timeout`. The TLS client of every attempt carries the expectation that the leaf certificate's fingerprint equals the peer's; the check runs in the client's connection verification, which in TLS 1.3 runs after the server's certificate is read and before the client sends its own, so an endpoint that fails it receives no certificate and no frame from this side. A unit test in this package asserts that the server side sees no client certificate when the check fails, so a change of the TLS library cannot reverse this order unnoticed. An attempt that cannot connect, times out, fails the check, or fails at the relay is abandoned and the next tried ([ADR-advertised-address](../../adr/adr-advertised-address.md)). When one attempt passes, the round ends and `Hello` is exchanged on the same connection; when the `Hello` exchange fails it enters backoff or rejected by the failure reason.
 
