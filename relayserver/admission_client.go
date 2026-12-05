@@ -100,14 +100,20 @@ func (a *admission) pruneUntrustedLocked(now time.Time) {
 	}
 }
 
-// sourceCountLocked returns the count entry of source, creating it. The caller
-// holds a.mu.
+// sourceCountLocked returns the count entry of source, creating it. A record
+// of a source beyond maxSummaryTable counts into otherCount, adding one to
+// otherCount.sources: a source outside the table is never remembered. The
+// caller holds a.mu.
 func (a *admission) sourceCountLocked(source string) *sourceCount {
-	sc := a.sources[source]
-	if sc == nil {
-		sc = &sourceCount{}
-		a.sources[source] = sc
+	if sc, ok := a.sources[source]; ok {
+		return sc
 	}
+	if len(a.sources) >= maxSummaryTable {
+		a.otherCount.sources++
+		return &a.otherCount
+	}
+	sc := &sourceCount{sources: 1}
+	a.sources[source] = sc
 	return sc
 }
 

@@ -29,5 +29,36 @@ const (
 // String returns the field name the connection log uses for r, or the empty
 // string for reasonNone.
 func (r closeReason) String() string {
-	return ""
+	switch r {
+	case reasonEvicted:
+		return "evicted"
+	case reasonRefusedAtAccept:
+		return "refused_at_accept"
+	case reasonDeadline:
+		return "deadline"
+	case reasonPeerClosed:
+		return "peer_closed"
+	case reasonSourceLimit:
+		return "source_limit"
+	case reasonRelayFull:
+		return "relay_full"
+	case reasonTLSAlert:
+		return "tls_alert"
+	case reasonTLSRelayV1:
+		return "tls_relay_v1"
+	case reasonTLSFailed:
+		return "tls_failed"
+	case reasonNotHTTP:
+		return "not_http"
+	case reasonBadRequest:
+		return "bad_request"
+	case reasonKeyMissing:
+		return "key_missing"
+	case reasonKeyUnknown:
+		return "key_unknown"
+	case reasonTokenInvalid:
+		return "token_invalid"
+	default:
+		return ""
+	}
 }
