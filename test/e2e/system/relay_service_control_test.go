@@ -563,6 +563,35 @@ func TestRelayServiceStatus(t *testing.T) {
 	})
 }
 
+// TestRelayServiceStatusUsersWatchFailed checks that a user-level relay service
+// whose users file watch fails prints the Warnings block and its reason.
+func TestRelayServiceStatusUsersWatchFailed(t *testing.T) {
+	if !syscontainer.InContainer() {
+		updateStageAssets(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+	relayControlStartUserManager(t)
+	relayControlInstallRelay(t, relayControlUserAccount, relayControlUserRelayListen, releaseBinary)
+	// The drop-in is written as the account itself; writeRelayUnitEnv has no
+	// root branch, so this test needs no root run.
+	env := relayUserEnv(t, relayControlUserAccount)
+	writeRelayUnitEnv(t, relayControlUserAccount, "PEERS_TEST_RELAY_USERS_WATCH=fail")
+	mustRun(t, relayControlUserAccount, env, "systemctl", "--user", "daemon-reload")
+	mustRun(t, relayControlUserAccount, env, releaseBinary, "service", "restart", "--relay")
+
+	harness.Eventually(t, relayReadyBound, "the failed users watch to show in peers service status --relay", func() (bool, string) {
+		res := relayControlRelayStatus(t, relayControlUserAccount)
+		if res.ExitCode != 0 {
+			return false, fmt.Sprintf("exit %d: %s", res.ExitCode, res.Stderr)
+		}
+		ok := strings.Contains(res.Stdout, "Warnings:") &&
+			strings.Contains(res.Stdout, "watching the users and keys file has failed since ") &&
+			strings.Contains(res.Stdout, "injected by PEERS_TEST_RELAY_USERS_WATCH")
+		return ok, res.Stdout
+	})
+}
+
 // TestRelayServiceConfigurationApart checks that changing one peers service's
 // configuration leaves the other service's configuration, running process and
 // relay registration as they were.

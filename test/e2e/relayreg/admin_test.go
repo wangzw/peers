@@ -58,6 +58,122 @@ func TestREQRelay040_IssuedKeyIsShownAndRegisters(t *testing.T) {
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 }
 
+// TestREQRelay040_KeyWrittenToFile checks that a key written to a file appears
+// only there, with mode 0600, and that an existing path issues no key.
+func TestREQRelay040_KeyWrittenToFile(t *testing.T) {
+	rc := startRelayCluster(t, relayClusterSpec{Brokers: 2, Relays: 1})
+	rn := rc.relay(t, "relay1")
+	rn.AddUser(t, "alice")
+	home := rc.c.Node(rn.Node()).AccountHome()
+	keyFile := home + "/alice.key"
+
+	res := rn.Command(t, "key", "issue", "alice", "--key-file", keyFile)
+	if res.ExitCode != 0 {
+		t.Fatalf("peers relay key issue --key-file: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, "prk_") || strings.Contains(res.Stderr, "prk_") {
+		t.Fatalf("the command's output holds the key value:\n%s%s", res.Stdout, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "Wrote relay API key ") {
+		t.Errorf("the output does not say where the key was written:\n%s", res.Stdout)
+	}
+	data := rc.c.Node(rn.Node()).ReadFile(t, keyFile)
+	key := strings.TrimSpace(string(data))
+	if !strings.HasPrefix(key, "prk_") {
+		t.Fatalf("the key file holds %q, want one relay API key", data)
+	}
+	mode, uid := fileModeAndOwner(t, rc.c.Node(rn.Node()), keyFile)
+	if mode != "600" {
+		t.Errorf("the key file mode is %s, want 600", mode)
+	}
+	if want := accountUID(t, rc.c.Node(rn.Node())); uid != want {
+		t.Errorf("the key file owner is uid %s, want %s", uid, want)
+	}
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
+
+	before := string(rc.c.Node(rn.Node()).ReadFile(t, keyFile))
+	again := rn.Command(t, "key", "issue", "alice", "--key-file", keyFile)
+	if again.ExitCode == 0 {
+		t.Fatalf("peers relay key issue --key-file over an existing file succeeded")
+	}
+	if !strings.Contains(again.Stderr, "the file exists; no key was issued") {
+		t.Errorf("the failure does not name the existing file: %s", again.Stderr)
+	}
+	if after := string(rc.c.Node(rn.Node()).ReadFile(t, keyFile)); after != before {
+		t.Errorf("the existing key file changed:\nbefore %q\nafter  %q", before, after)
+	}
+}
+
+// TestREQRelay105_UserAddIssuesKey checks that user add --issue-key creates the
+// user and one key, waits for adoption, and writes the key to a file when asked.
+func TestREQRelay105_UserAddIssuesKey(t *testing.T) {
+	rc := startRelayCluster(t, relayClusterSpec{Brokers: 2, Relays: 1})
+	rn := rc.relay(t, "relay1")
+	res := rn.Command(t, "user", "add", "alice", "--issue-key", "--key-note", "laptop")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers relay user add --issue-key: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "Created relay user alice") || !strings.Contains(res.Stdout, "has adopted the key") {
+		t.Errorf("the output lacks the created user or the adoption line:\n%s", res.Stdout)
+	}
+	key, id := parseIssueKeyOutput(t, rn.Node(), "alice", res.Stdout)
+	probeKeyAcceptedAtOnce(t, rc, rn, key)
+	if line := rowWithField(rn.Command(t, "key", "list", "alice").Stdout, id); !strings.Contains(line, "laptop") {
+		t.Errorf("the key's row does not show its note: %q", line)
+	}
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
+
+	home := rc.c.Node(rn.Node()).AccountHome()
+	keyFile := home + "/bob.key"
+	fileRes := rn.Command(t, "user", "add", "bob", "--issue-key", "--key-file", keyFile)
+	if fileRes.ExitCode != 0 {
+		t.Fatalf("peers relay user add --issue-key --key-file: exit code %d: %s%s", fileRes.ExitCode, fileRes.Stdout, fileRes.Stderr)
+	}
+	if strings.Contains(fileRes.Stdout, "prk_") {
+		t.Errorf("the output holds the key value:\n%s", fileRes.Stdout)
+	}
+	bobKey := strings.TrimSpace(string(rc.c.Node(rn.Node()).ReadFile(t, keyFile)))
+	if !strings.HasPrefix(bobKey, "prk_") {
+		t.Fatalf("the key file holds %q, want one relay API key", bobKey)
+	}
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", bobKey, true, false))
+	waitRelayState(t, rc.broker(t, "hostB"), "home", "registered", "")
+}
+
+// fileModeOwnerGroup returns the octal mode, uid and gid of path as stat prints
+// them.
+func fileModeOwnerGroup(t *testing.T, node *harness.Node, path string) (mode, uid, gid string) {
+	t.Helper()
+	res := node.Exec(t, []string{"stat", "-c", "%a %u %g", path}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("stat %s: exit code %d: %s", path, res.ExitCode, res.Stderr)
+	}
+	fields := strings.Fields(res.Stdout)
+	if len(fields) != 3 {
+		t.Fatalf("stat %s printed %q, want mode, uid and gid", path, res.Stdout)
+	}
+	return fields[0], fields[1], fields[2]
+}
+
+// fileModeAndOwner returns the octal mode and uid of path as stat prints them.
+func fileModeAndOwner(t *testing.T, node *harness.Node, path string) (mode, uid string) {
+	t.Helper()
+	mode, uid, _ = fileModeOwnerGroup(t, node, path)
+	return mode, uid
+}
+
+// accountUID returns the node account's uid.
+func accountUID(t *testing.T, node *harness.Node) string {
+	t.Helper()
+	res := node.Exec(t, []string{"id", "-u"}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("id -u: exit code %d: %s", res.ExitCode, res.Stderr)
+	}
+	return strings.TrimSpace(res.Stdout)
+}
+
 // TestREQRelay041_TwoKeysForOneUser checks that one relay user holds several
 // keys, that Brokers with either key register at the same time, and that
 // listing the user's keys shows both, the first with its note.

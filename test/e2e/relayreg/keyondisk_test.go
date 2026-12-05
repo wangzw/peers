@@ -91,6 +91,32 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 	if strings.Contains(revoke.Stdout, key) || strings.Contains(revoke.Stderr, key) {
 		t.Fatalf("the revoke output holds the key value:\n%s", revoke.Stdout)
 	}
+	for _, args := range [][]string{
+		{"key", "list"},
+		{"key", "list", "alice"},
+	} {
+		res := rn.Command(t, args...)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers relay %v: exit code %d: %s%s", args, res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if strings.Contains(res.Stdout, key) {
+			t.Fatalf("the listing of a revoked key holds the key value:\n%s", res.Stdout)
+		}
+	}
+
+	rn.AddUser(t, "bob")
+	keyFile := rc.c.Node(rn.Node()).AccountHome() + "/neverlisted.key"
+	fileRes := rn.Command(t, "key", "issue", "bob", "--key-file", keyFile)
+	if fileRes.ExitCode != 0 {
+		t.Fatalf("peers relay key issue --key-file: exit code %d: %s%s", fileRes.ExitCode, fileRes.Stdout, fileRes.Stderr)
+	}
+	fileKey := strings.TrimSpace(string(rc.c.Node(rn.Node()).ReadFile(t, keyFile)))
+	if fileKey == "" {
+		t.Fatalf("the key file is empty")
+	}
+	if strings.Contains(fileRes.Stdout, fileKey) || strings.Contains(fileRes.Stderr, fileKey) {
+		t.Fatalf("the key-file output holds the key value:\n%s%s", fileRes.Stdout, fileRes.Stderr)
+	}
 
 	harness.Eventually(t, harness.EventTimeout, "the relay to log the revoked leg", func() (bool, string) {
 		records, _ := rn.ConnLog(t)
