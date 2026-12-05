@@ -1346,7 +1346,13 @@ func TestNoTopicNotice(t *testing.T) {
 			reg, _, _, ok := ts.s.agent()
 			return ok && reg != nil
 		})
-		expectNoJoin(t, broker, "d1", 100*time.Millisecond)
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) && broker.joinCount("d1") == 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+		if got := broker.joinCount("d1"); got != 0 {
+			t.Fatalf("topic d1 was joined %d times after the reopen, want none", got)
+		}
 		if got := ts.front.snapshotNoTopics(); len(got) != 1 {
 			t.Fatalf("notices after the reopen = %v, want one", got)
 		}
@@ -1474,9 +1480,12 @@ func TestNoTopicNoticeWaitsForRegisteredLine(t *testing.T) {
 		defer s.memMu.Unlock()
 		return len(s.mem) == 0
 	})
-	// Let the hook reach the output lock if it does not wait for the registered
-	// line; with the wait it stays blocked on that line.
-	for i := 0; i < 100; i++ {
+	// If the hook does not wait for the registered line it reaches the output
+	// lock now. Yield to it and fail on a notice written before the line.
+	for i := 0; i < 10000; i++ {
+		if got := front.snapshotNoTopics(); len(got) != 0 {
+			t.Fatalf("the notice was written before the registered line: %v", got)
+		}
 		runtime.Gosched()
 	}
 	s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
