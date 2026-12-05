@@ -56,6 +56,9 @@ func (c *core) load(mode Mode, listenOverride string) error {
 	if c.notify == nil {
 		c.notify = newNotifier(c.logger)
 	}
+	// The digest is set before the background workers start, so none of them can
+	// observe it while it is written.
+	c.digest = digestString(doc.raw)
 	// Background workers start last, and only when the core was not built for a
 	// test that drives them by hand.
 	if !c.noBackground {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -424,6 +425,7 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	if inGroup && !sameAddresses(oldAdvertised, c.advertised) {
 		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
 	}
+	c.enqueueDigestLocked(data)
 	return old, nil
 }
 
@@ -448,6 +450,28 @@ func (c *core) writeConfigBytes(data, original []byte, existed bool) error {
 		return err
 	}
 	return nil
+}
+
+// digestString returns ConfigDigest's form of the digest of data.
+func digestString(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// enqueueDigestLocked makes the digest of data visible once every notification
+// already queued for the same adoption has been delivered, so a caller that
+// reads the new digest finds the subscribers reconfigured. The caller holds
+// c.mu.
+func (c *core) enqueueDigestLocked(data []byte) {
+	digest := digestString(data)
+	c.notify.enqueue(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.closed {
+			return
+		}
+		c.digest = digest
+	})
 }
 
 func ptrValue(v Value) *Value {
@@ -981,6 +1005,11 @@ func (c *core) reloadLocked() (configBytes, error) {
 	}
 	if !valueEqual(c.values["broker.address_check_interval"], values["broker.address_check_interval"]) {
 		c.startAddressTickerLocked(c.values["broker.address_check_interval"].Duration)
+	}
+	// A section the package kept is not adopted, so its digest stays at the
+	// previous adoption's.
+	if doc.relaysInvalid == nil {
+		c.enqueueDigestLocked(data)
 	}
 	return read, nil
 }

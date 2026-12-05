@@ -121,6 +121,17 @@ func Relays() []RelayEntry
 // nil before Load.
 func ObsoleteKeys() []string
 
+// ConfigDigest returns "sha256:" followed by the 64 lowercase hexadecimal digits
+// of the SHA-256 of the configuration file bytes this Broker last adopted: the
+// bytes Load read (the empty input when the file is missing), the bytes a
+// successful Set wrote, and the bytes of a reload whose relays section was
+// adopted or was unchanged. A reload that keeps the relay entries because the
+// relays section is invalid, a file that cannot be parsed or is empty, and a
+// failed write leave it unchanged. A new digest becomes visible only after every
+// subscriber notification of the same adoption has been delivered. It is empty
+// before Load and after Close.
+func ConfigDigest() string
+
 // SubscribeRelays registers a change notification for the relay entries; each
 // notification carries the whole list before and after and is delivered in commit
 // order with the other notifications.
@@ -475,6 +486,9 @@ This package watches the configuration file, and reload is driven only by filesy
 - Parse fails or an empty file is read: no change is adopted, the value in memory is unchanged, and a run log at error level records the reason. An empty file includes the window between truncation and write when another program rewrites in place; only the startup load treats an empty file as an empty configuration. When the truncation falls exactly on a line boundary, the remaining piece may still be a legal YAML document, and reload adopts it as an external change that deleted the other keys, so keys that no longer appear take their defaults; this is a cost accepted for judging changes by file content alone.
 - Parse succeeds: decide key by key. A key whose value is legal and passes its validation function adopts the new value; a key that is illegal or fails its validation function keeps its old value, recorded at error level. Keys of a paired constraint are decided as a group, adopted together when the combination is legal and all kept otherwise, with the result independent of key-name lexicographic order. `broker.listen`, `broker.advertise` and `broker.advertise_extra` are decided as another group: check the combination rule and item cap against the whole after the change, adopting them together when legal and keeping all three otherwise. When a new value of `broker.listen` has a port below 1024 while the configuration file is writable by the group or others, the new value is not adopted and the old value is kept, recording in the run log at Warn level and appending a `config_rejected` audit record (`REQ-broker-config-043`).
 - For each key that adopted a new value, update memory, append a `config_file_changed` audit record and put it into the notification queue.
+- Put the adopted digest into the notification queue after every other notification of the same adoption; see "The adopted digest" below.
+
+The adopted digest: `ConfigDigest` reports `sha256:` followed by the 64 lowercase hexadecimal digits of the configuration file bytes this Broker last adopted. It is the bytes `Load` read, the empty input when the file is missing, the bytes a successful `Set` wrote, and the bytes of a reload whose `relays` section was adopted or was unchanged. A reload that keeps the relay entries because the `relays` section is invalid, a file that cannot be parsed or is empty, and a failed write leave it as it was. `Load` gives it directly because no subscriber exists yet; `Set` and a reload put the new value into the notification queue after the adoption's user notifications, so a caller that reads the new digest finds the relay client already reconfigured. It is empty before `Load` and after `Close`.
 
 This package does not handle file changes while it writes the file itself; after the write it records the file content's hash as adopted, producing no record. When a file-change notification is lost, `Secret` compares the file content hash before returning the value as a backstop, so the absence of a periodic rescan does not let an old key stay in effect forever.
 
@@ -564,6 +578,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | The audit actor as the initiating agent's unique address | Not implemented | — |
 | The `broker.offline` configuration key | Implemented | `internal/config/keys.go` (`broker.offline` in `keyTable`) |
 | Relay entries, their validation, reading and refusal of a change through `Set` | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `normalizeRelayField`, `checkRelayEntries`, `setLocked`, `ObsoleteKeys`) |
+| The digest of the configuration the Broker last adopted | Implemented | `internal/config/api.go`, `internal/config/state.go`, `internal/config/load.go` (`ConfigDigest`, `digestString`, `enqueueDigestLocked`, `load`) |
 | Relay items in the advertised address list and the cap of 4 | Implemented | `internal/config/advertise.go`, `internal/config/state.go`, `internal/config/load.go`, `internal/config/api.go` (`relayItems`, `composeAdvertised`, `SetLocalFingerprint`, `Advertised`) |
 | The relay API key as a secret configuration key | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `relayFieldValue`, `Get`, `All`, `Secret`, `setLocked`) |
 | The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |

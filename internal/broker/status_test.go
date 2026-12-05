@@ -40,6 +40,26 @@ func statusCurrentUsername(t *testing.T) string {
 	return u.Username
 }
 
+// TestStatusConfigDigestEmptyInDiagnosticsOnly checks that a diagnostics-only
+// Broker reports no configuration digest even when a loaded configuration has
+// one.
+func TestStatusConfigDigestEmptyInDiagnosticsOnly(t *testing.T) {
+	b := degradedTestBroker(t)
+	b.deps.Config.(*fakeConfig).digest = "sha256:" + strings.Repeat("cd", 32)
+	b.setDegraded(&localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: "cannot read identity.key",
+	})
+
+	resp, err := b.Status(withReadGranted(context.Background(), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if got := resp.GetConfigDigest(); got != "" {
+		t.Errorf("config_digest in diagnostics only = %q, want empty", got)
+	}
+}
+
 // TestStatusListsAgentsAndTopics checks that Status lists each agent with its
 // account and topics.
 func TestStatusListsAgentsAndTopics(t *testing.T) {

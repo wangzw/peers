@@ -3,6 +3,7 @@ package broker
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -99,6 +100,31 @@ func TestStatusWithoutCallerIdentity(t *testing.T) {
 		t.Fatalf("Status returned %d agents without caller identity, want 0: %v", len(resp.Agents), resp.Agents)
 	}
 	assertStatusHeader(t, resp, wantFP)
+}
+
+// TestStatusConfigDigestNeedsReadAccess checks that Status reports the
+// configuration digest only to a caller with read permission on the
+// configuration file.
+func TestStatusConfigDigestNeedsReadAccess(t *testing.T) {
+	tb := newTestBroker(t)
+	want := "sha256:" + strings.Repeat("ab", 32)
+	tb.cfg.digest = want
+
+	granted, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status with read access: %v", err)
+	}
+	if got := granted.GetConfigDigest(); got != want {
+		t.Errorf("config_digest with read access = %q, want %q", got, want)
+	}
+
+	denied, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), false), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status without read access: %v", err)
+	}
+	if got := denied.GetConfigDigest(); got != "" {
+		t.Errorf("config_digest without read access = %q, want empty", got)
+	}
 }
 
 // TestStatusRelaysWithoutReadAccess checks that a caller without read
