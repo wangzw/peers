@@ -104,7 +104,7 @@ func (h *topicsLogHandler) warnings() []topicsLogRecord {
 // topics and that list returns a copy.
 func TestTopicMemoryInitialAndList(t *testing.T) {
 	initial := []Topic{{Name: "a", Public: true, Description: "d"}}
-	m := newTopicMemory(initial, nil, nil)
+	m := newTopicMemory(initial, nil, nil, nil)
 
 	initial[0].Name = "changed"
 	want := []Topic{{Name: "a", Public: true, Description: "d"}}
@@ -137,7 +137,7 @@ func TestTopicJoinAndLeave(t *testing.T) {
 	var snapshots [][]Topic
 	m := newTopicMemory(nil, func(topics []Topic) {
 		snapshots = append(snapshots, topics)
-	}, nil)
+	}, nil, nil)
 
 	topics, err := m.join(context.Background(), client, "agent-1", "t1", true, "d")
 	if err != nil {
@@ -198,7 +198,7 @@ func TestTopicJoinIfCondition(t *testing.T) {
 	var snapshots [][]Topic
 	m := newTopicMemory([]Topic{{Name: "a"}}, func(topics []Topic) {
 		snapshots = append(snapshots, topics)
-	}, nil)
+	}, nil, nil)
 
 	_, joined, err := m.joinIf(context.Background(), client, "agent-1", "t1", false, "", func() bool { return false })
 	if err != nil {
@@ -252,7 +252,7 @@ func TestTopicJoinIfConditionUnderOpsLock(t *testing.T) {
 		},
 	})
 	client := topicsTestClient(t, sock)
-	m := newTopicMemory(nil, nil, nil)
+	m := newTopicMemory(nil, nil, nil, nil)
 
 	conditionEntered := make(chan struct{})
 	release := make(chan struct{})
@@ -323,7 +323,7 @@ func TestTopicJoinLeaveFailureNotRemembered(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	notified := false
-	m := newTopicMemory([]Topic{{Name: "a"}}, func([]Topic) { notified = true }, nil)
+	m := newTopicMemory([]Topic{{Name: "a"}}, func([]Topic) { notified = true }, nil, nil)
 
 	if _, err := m.join(context.Background(), client, "agent-1", "b", false, ""); err == nil {
 		t.Fatal("join with a refused Broker call returned nil error")
@@ -361,7 +361,7 @@ func TestTopicRestoreRejoins(t *testing.T) {
 		{Name: "a", Public: true, Description: "da"},
 		{Name: "b", Public: false, Description: "db"},
 	}
-	m := newTopicMemory(initial, nil, nil)
+	m := newTopicMemory(initial, nil, nil, nil)
 	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	joins := topicsJoinRequests(srv)
@@ -401,7 +401,7 @@ func TestTopicRestoreSequential(t *testing.T) {
 	})
 	client := topicsTestClient(t, sock)
 
-	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}, {Name: "c"}}, nil, nil)
+	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}, {Name: "c"}}, nil, nil, nil)
 	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	if got := atomic.LoadInt32(&maxActive); got != 1 {
@@ -426,7 +426,7 @@ func TestTopicRestoreDropsPublicDeclaration(t *testing.T) {
 	var snapshots [][]Topic
 	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, func(topics []Topic) {
 		snapshots = append(snapshots, topics)
-	}, nil)
+	}, nil, nil)
 	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	joins := topicsJoinRequests(srv)
@@ -500,7 +500,7 @@ func TestTopicRestorePublicFallbackOutcomes(t *testing.T) {
 			client := topicsTestClient(t, sock)
 
 			logs := &topicsLogHandler{}
-			m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, nil, slog.New(logs))
+			m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, nil, nil, slog.New(logs))
 			m.wait = func(context.Context, time.Duration) error { return nil }
 			m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
@@ -531,7 +531,7 @@ func TestTopicRestoreQuotaDefersAndOthersProceed(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	var waits []time.Duration
-	m := newTopicMemory([]Topic{{Name: "slow"}, {Name: "fast"}}, nil, nil)
+	m := newTopicMemory([]Topic{{Name: "slow"}, {Name: "fast"}}, nil, nil, nil)
 	m.wait = func(_ context.Context, d time.Duration) error {
 		waits = append(waits, d)
 		return nil
@@ -573,7 +573,7 @@ func TestTopicRestoreDefiniteRefusalForgetsAndWarns(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	logs := &topicsLogHandler{}
-	m := newTopicMemory([]Topic{{Name: "a"}}, nil, slog.New(logs))
+	m := newTopicMemory([]Topic{{Name: "a"}}, nil, nil, slog.New(logs))
 	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 	if got := m.list(); len(got) != 0 {
@@ -612,7 +612,7 @@ func TestTopicRestoreKeepsTopicOnUncertainEnd(t *testing.T) {
 			client := topicsTestClient(t, sock)
 
 			memory := []Topic{{Name: "a"}, {Name: "b"}}
-			m := newTopicMemory(memory, nil, nil)
+			m := newTopicMemory(memory, nil, nil, nil)
 			m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
 			if got := m.list(); !reflect.DeepEqual(got, memory) {
@@ -642,7 +642,7 @@ func TestTopicRestoreWarnsOnceAfterThreeQuotaRefusals(t *testing.T) {
 	defer cancel()
 
 	logs := &topicsLogHandler{}
-	m := newTopicMemory([]Topic{{Name: "a"}}, nil, slog.New(logs))
+	m := newTopicMemory([]Topic{{Name: "a"}}, nil, nil, slog.New(logs))
 	waited := 0
 	m.wait = func(context.Context, time.Duration) error {
 		waited++
@@ -679,7 +679,7 @@ func TestTopicRestoreContextCancel(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	memory := []Topic{{Name: "a"}}
-	m := newTopicMemory(memory, nil, nil)
+	m := newTopicMemory(memory, nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -720,7 +720,7 @@ func TestTopicRestoreLeaveDuringRound(t *testing.T) {
 	})
 	client := topicsTestClient(t, sock)
 
-	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}}, nil, nil)
+	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}}, nil, nil, nil)
 	restoreDone := make(chan struct{})
 	go func() {
 		defer close(restoreDone)
@@ -746,6 +746,147 @@ func TestTopicRestoreLeaveDuringRound(t *testing.T) {
 	}
 }
 
+// TestTopicRestoreOnDroppedReport checks that each topic restoration removes on
+// a definite refusal is reported to OnDropped with the Broker's error, before
+// OnMembership reports the removal.
+func TestTopicRestoreOnDroppedReport(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			if req.GetName() == "t1" {
+				return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown topic")
+			}
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+	})
+	client := topicsTestClient(t, sock)
+
+	var events, dropped []string
+	m := newTopicMemory([]Topic{{Name: "t1"}, {Name: "t2"}},
+		func(topics []Topic) {
+			events = append(events, "membership:"+strings.Join(topicNames(topics), ","))
+		},
+		func(name string, err error) {
+			events = append(events, "dropped:"+name)
+			dropped = append(dropped, name)
+			d := topicErrorDetail(err)
+			if d == nil {
+				t.Errorf("OnDropped error %v carries no ErrorDetail", err)
+				return
+			}
+			if d.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT || d.GetMessage() != "unknown topic" {
+				t.Errorf("OnDropped error = %v %q, want invalid_argument unknown topic", d.GetCode(), d.GetMessage())
+			}
+		},
+		nil)
+
+	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
+
+	if !reflect.DeepEqual(dropped, []string{"t1"}) {
+		t.Fatalf("OnDropped names = %v, want t1", dropped)
+	}
+	if want := []string{"dropped:t1", "membership:t2"}; !reflect.DeepEqual(events, want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+// TestTopicRestoreOnDroppedSecondRefusal checks that a public topic refused
+// with its declaration and then without it is reported with the second
+// refusal's error.
+func TestTopicRestoreOnDroppedSecondRefusal(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	fakelocal.Start(t, sock, fakelocal.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			message := "unknown topic"
+			if req.GetIsPublic() {
+				message = "the topic is no longer public"
+			}
+			return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, message)
+		},
+	})
+	client := topicsTestClient(t, sock)
+
+	var names []string
+	var droppedErr error
+	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, nil, func(name string, err error) {
+		names = append(names, name)
+		droppedErr = err
+	}, nil)
+
+	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
+
+	if !reflect.DeepEqual(names, []string{"a"}) {
+		t.Fatalf("OnDropped names = %v, want one report for a", names)
+	}
+	if d := topicErrorDetail(droppedErr); d == nil || d.GetMessage() != "unknown topic" {
+		t.Fatalf("OnDropped error = %v, want the second refusal's detail", droppedErr)
+	}
+	if got := m.list(); len(got) != 0 {
+		t.Fatalf("memory = %+v, want the topic removed", got)
+	}
+}
+
+// TestTopicRestoreOnDroppedOnlyForDefiniteRefusals checks that OnDropped is not
+// called for a quota deferral, not_registered, an error without ErrorDetail or a
+// successful retry without the declaration.
+func TestTopicRestoreOnDroppedOnlyForDefiniteRefusals(t *testing.T) {
+	tests := []struct {
+		name string
+		join func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error)
+	}{
+		{
+			name: "quota deferral",
+			join: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				return nil, topicsQuotaError()
+			},
+		},
+		{
+			name: "not_registered",
+			join: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED, "registration gone")
+			},
+		},
+		{
+			name: "no detail",
+			join: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				return nil, status.Error(codes.Unavailable, "connection lost")
+			},
+		},
+		{
+			name: "successful retry without the declaration",
+			join: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				if req.GetIsPublic() {
+					return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "the topic is no longer public")
+				}
+				return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sock := fakelocal.SocketPath(t)
+			fakelocal.Start(t, sock, fakelocal.Handlers{JoinTopic: tt.join})
+			client := topicsTestClient(t, sock)
+
+			called := false
+			m := newTopicMemory([]Topic{{Name: "a", Public: true}}, nil, func(string, error) { called = true }, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m.wait = func(ctx context.Context, _ time.Duration) error {
+				cancel()
+				return ctx.Err()
+			}
+			m.restore(ctx, client, "agent-1", topicNames(m.list()))
+
+			if called {
+				t.Fatal("OnDropped was called for a topic the restore kept")
+			}
+		})
+	}
+}
+
+// item by item: 250 ms, 500 ms, 1 s and so on up to the 30 s cap, each jittered
+// within [d/2, 3d/2) before being clamped to the restore bounds.
 // TestTopicRestoreBackoffSequence checks the waits between restoring rounds
 // item by item: 250 ms, 500 ms, 1 s and so on up to the 30 s cap, each jittered
 // within [d/2, 3d/2) before being clamped to the restore bounds.
@@ -775,7 +916,7 @@ func TestTopicRestoreBackoffSequence(t *testing.T) {
 	defer cancel()
 	var mu sync.Mutex
 	var waits []time.Duration
-	m := newTopicMemory([]Topic{{Name: "slow"}}, nil, nil)
+	m := newTopicMemory([]Topic{{Name: "slow"}}, nil, nil, nil)
 	m.wait = func(ctx context.Context, d time.Duration) error {
 		mu.Lock()
 		waits = append(waits, d)

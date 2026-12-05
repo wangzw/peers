@@ -15,6 +15,12 @@ import (
 	"time"
 
 	"golang.org/x/term"
+	"google.golang.org/grpc/codes"
+
+	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
 
 // safeBuffer is a bytes.Buffer that the line editor's escaped read goroutine
@@ -1412,5 +1418,57 @@ func TestInteractiveEditorEscapeBound(t *testing.T) {
 	}
 	if got := ed.screen(); !reflect.DeepEqual(got, []string{"bob> abc" + strings.Repeat("1", 21)}) {
 		t.Fatalf("screen = %q, want the bytes after the bound inserted", got)
+	}
+}
+
+// TestInteractiveDroppedTopicWarning checks that the interactive interface
+// shows a topic the Broker definitely refuses to rejoin with the Broker's
+// text, escaped.
+func TestInteractiveDroppedTopicWarning(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string
+		want    string
+	}{
+		{
+			name:    "plain text",
+			message: "unknown topic",
+			want:    `Warning: chat session "alice" left topic "t1" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)`,
+		},
+		{
+			name:    "control character",
+			message: "unknown\x1btopic",
+			want:    `Warning: chat session "alice" left topic "t1" because the Broker refused to rejoin it: unknown\x1btopic (code: invalid_argument)`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
+			broker := &scriptedBroker{}
+			broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+					Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: tc.message,
+				})
+			}
+			server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+			out := &safeBuffer{}
+			front := newInteractive(strings.NewReader(""), out)
+			front.ed.render = false
+			connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+				Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
+			})
+			s := newSession(resumed, connector, front, false, adapter.DefaultTopicsResult{})
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			if err := s.start(ctx); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			t.Cleanup(s.stop)
+			conn := nextAgentConn(t, server)
+			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			waitForSession(t, "the warning line", func() bool { return strings.Contains(out.String(), tc.want) })
+		})
 	}
 }

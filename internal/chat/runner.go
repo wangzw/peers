@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -399,6 +400,7 @@ func (s *session) openRegistration(topics []Topic) *adapter.Registration {
 			Topics:       adapterTopics(topics),
 			OnComplete:   s.onComplete,
 			OnMembership: s.onMembership,
+			OnDropped:    s.onDropped,
 		},
 	)
 	s.regMu.Lock()
@@ -632,6 +634,24 @@ func (s *session) endMembershipOp() {
 	s.memMu.Lock()
 	s.membershipOps--
 	s.memMu.Unlock()
+}
+
+// onDropped shows a topic the runtime removed after a definite refusal to
+// rejoin it, with the Broker's text, unless the run has ended. The hook fires
+// before the membership change, so the warning precedes the session file
+// rewrite.
+func (s *session) onDropped(name string, err error) {
+	select {
+	case <-s.doneCh:
+		return
+	default:
+	}
+	text := fmt.Sprintf("chat session %q left topic %q because the Broker refused to rejoin it: %s",
+		s.stored.Name, name, errorExplanation(err))
+	if code := errorCodeNameOf(err); code != "" {
+		text += " (code: " + code + ")"
+	}
+	s.warn(text)
 }
 
 func (s *session) warn(text string) {
