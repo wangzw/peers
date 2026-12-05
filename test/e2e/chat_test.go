@@ -1590,7 +1590,7 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 
 		projectOff := host.Workspace(t, "project", "https://github.com/org/repo", "topics: [t3]\nauto_join: false\n")
 		carol, _ := chatStartNewWithTopics(t, host, "carol", projectOff, "t1")
-		chatWaitTopics(t, carol, "t1")
+		chatStayTopics(t, carol, "t1")
 		joined := chatJoinDefault(t, carol)
 		chatMustOK(t, joined)
 		if topics := chatData[chatChangeTopicsData](t, joined).Topics; !chatSameSet(topics, []string{"t1", "t3"}) {
