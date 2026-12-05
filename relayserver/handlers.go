@@ -182,6 +182,9 @@ func (c *reqContext) serve() {
 	case epInfo:
 		c.handleInfo()
 		return
+	case epConnect:
+		c.handleConnect()
+		return
 	}
 	if !c.authenticate() {
 		return
@@ -210,8 +213,6 @@ func (c *reqContext) serve() {
 		c.handleAccept(routed.id)
 	case epDecline:
 		c.handleDecline(routed.id)
-	case epConnect:
-		c.handleConnect()
 	}
 }
 
@@ -637,5 +638,3 @@ func (c *reqContext) notImplemented() {
 	c.w.Header().Set("Cache-Control", "no-store")
 	c.w.WriteHeader(http.StatusNotImplemented)
 }
-
-func (c *reqContext) handleConnect() { c.notImplemented() }

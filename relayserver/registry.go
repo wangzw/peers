@@ -1,6 +1,7 @@
 package relayserver
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/relayws"
 )
 
 // Registration close reasons reported by RegistrationClosed.
@@ -362,12 +364,23 @@ type dial struct {
 	dialerTag     string
 	reservation   *reservation
 	result        chan dialResult
+	pairCh        chan struct{}
+	pairSignal    chan struct{}
 
 	// guarded by ledger.mu
 	done             bool
 	accepted         bool
 	acceptingKeyID   string
 	acceptingKeyHash [32]byte
+	dialerConn       *relayws.Conn
+	targetConn       *relayws.Conn
+	dialerClient     netip.Addr
+	targetClient     netip.Addr
+	arrivals         int
+	paired           bool
+	failed           bool
+	ended            bool
+	cancel           context.CancelCauseFunc
 }
 
 // endpoints returns the data-plane endpoints this relay offers.
@@ -437,6 +450,8 @@ func (c *reqContext) handleDials() {
 		dialerTag:     dialerTag(c.s.deps.DialerTagKey, c.user, target),
 		reservation:   reservation,
 		result:        make(chan dialResult, 1),
+		pairCh:        make(chan struct{}),
+		pairSignal:    make(chan struct{}),
 	}
 	c.s.dials[id] = d
 	reg.dialsNotified++
@@ -599,6 +614,7 @@ func (c *reqContext) handleAccept(id string) {
 	targetToken := issueToken(c.s.macKey, tokenTarget, d.id, expires, d.targetUser, c.keyID)
 	dialerToken := issueToken(c.s.macKey, tokenDialer, d.id, expires, d.dialerUser, d.dialerKeyID)
 	c.s.ledger.mu.Unlock()
+	go c.s.watchTokenLifetime(d, cfg.TokenLifetime)
 
 	endpoints := c.s.endpoints()
 	d.result <- dialResult{
