@@ -157,9 +157,9 @@ type session struct {
 	// mem is the topic memory as the membership hook last delivered it,
 	// starting from the stored topics. noTopicShown reports that the no-topic
 	// notice was written for the current empty memory; noticePending reports a
-	// change that emptied the memory during an operation, whose result has not
-	// been written yet. membershipOps counts the join and leave calls whose
-	// membership hook must not write the notice before the result.
+	// notice a join or leave deferred until its result is written.
+	// membershipOps counts the join and leave operations whose result has not
+	// been written yet, so no notice precedes it.
 	memMu         sync.Mutex
 	mem           []Topic
 	noTopicShown  bool
@@ -264,12 +264,17 @@ func (s *session) err() error {
 }
 
 // do runs op, emits its result and appends a send's record under the output
-// lock.
+// lock. A join or leave holds a membership operation open until its result is
+// written, so a no-topic notice the change defers follows the result.
 func (s *session) do(ctx context.Context, op operation) {
 	select {
 	case <-s.doneCh:
 		return
 	default:
+	}
+	membership := op.Kind == opJoin || op.Kind == opLeave
+	if membership {
+		s.beginMembershipOp()
 	}
 	result, record := s.runOperation(ctx, op)
 	s.outputMu.Lock()
@@ -279,8 +284,11 @@ func (s *session) do(ctx context.Context, op operation) {
 			_ = s.frontend.warning(appendErr.Error())
 		}
 	}
-	if noticeErr := s.flushNoTopicLocked(); noticeErr != nil && err == nil {
-		err = noticeErr
+	if membership {
+		s.endMembershipOp()
+		if noticeErr := s.flushNoTopicLocked(); noticeErr != nil && err == nil {
+			err = noticeErr
+		}
 	}
 	s.outputMu.Unlock()
 	if err != nil {
@@ -428,11 +436,12 @@ func (s *session) reopen() {
 		return
 	default:
 	}
-	s.openRegistration(s.running.Session().Topics)
+	s.openRegistration(s.memoryTopics())
 }
 
 // onComplete joins the stored default topics on the first completion of a
-// first run when both auto-join switches allow it.
+// first run when both auto-join switches allow it, then checks for the no-topic
+// notice.
 func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first bool, autoJoin bool) {
 	s.completeMu.Lock()
 	runFirst := first && !s.anyCompletion
@@ -441,7 +450,7 @@ func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first
 
 	if s.first && runFirst {
 		joined := make(map[string]bool)
-		for _, t := range s.running.Session().Topics {
+		for _, t := range s.memoryTopics() {
 			joined[t.Name] = true
 		}
 		for _, name := range s.defaults.Automatic(autoJoin) {
@@ -453,9 +462,7 @@ func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first
 			}
 		}
 	}
-	if runFirst {
-		s.checkFirstRegistrationNoTopic()
-	}
+	s.checkFirstRegistrationNoTopic()
 }
 
 // onMembership stores every topic-memory change in the session file and
@@ -473,8 +480,8 @@ func (s *session) onMembership(topics []adapter.Topic) {
 }
 
 // membershipChanged updates the memory mirror and writes the no-topic notice
-// when the change left it empty after it held a topic. A change made by a join
-// or leave call is deferred: that operation writes the notice after its
+// when the change left it empty after it held a topic. A change made during a
+// join or leave is deferred: that operation writes the notice after its
 // result, so it never precedes the result.
 func (s *session) membershipChanged(topics []Topic) {
 	s.memMu.Lock()
@@ -486,7 +493,7 @@ func (s *session) membershipChanged(topics []Topic) {
 		s.memMu.Unlock()
 		return
 	}
-	if wasEmpty || s.noTopicShown {
+	if wasEmpty || s.noTopicShown || s.noticePending {
 		s.memMu.Unlock()
 		return
 	}
@@ -495,32 +502,45 @@ func (s *session) membershipChanged(topics []Topic) {
 		s.memMu.Unlock()
 		return
 	}
-	s.noTopicShown = true
 	s.memMu.Unlock()
 	s.writeNoTopic()
 }
 
-// checkFirstRegistrationNoTopic writes the no-topic notice after the first
-// registration of a run when the memory is empty. It runs after OnComplete, so
-// a first run's default-topic joins have already reported through the hook.
+// checkFirstRegistrationNoTopic writes the no-topic notice when a completion
+// finds the memory empty and no notice was written for the current empty state.
+// It is not gated on the adapter's first argument, so a first completion whose
+// callback never ran does not lose the notice, and a later completion finds the
+// flag set.
 func (s *session) checkFirstRegistrationNoTopic() {
+	s.waitRegistered()
+	s.outputMu.Lock()
 	s.memMu.Lock()
-	if len(s.mem) != 0 || s.noTopicShown {
-		s.memMu.Unlock()
-		return
+	write := len(s.mem) == 0 && !s.noTopicShown
+	if write && s.membershipOps > 0 {
+		s.noticePending = true
+		write = false
 	}
-	s.noTopicShown = true
+	if write {
+		s.noTopicShown = true
+	}
 	s.memMu.Unlock()
-	s.writeNoTopic()
+	var err error
+	if write {
+		err = s.frontend.noTopic(s.stored.DefaultTopics)
+	}
+	s.outputMu.Unlock()
+	if err != nil {
+		s.fail(err)
+	}
 }
 
 // flushNoTopicLocked writes a notice a membership change deferred to the
-// operation whose result was just written. The caller holds the output lock.
+// operation whose result was just written. The caller holds the output lock and
+// has ended the membership operation.
 func (s *session) flushNoTopicLocked() error {
 	s.memMu.Lock()
-	due := s.noticePending
+	write := s.noticePending && len(s.mem) == 0 && !s.noTopicShown
 	s.noticePending = false
-	write := due && len(s.mem) == 0 && !s.noTopicShown
 	if write {
 		s.noTopicShown = true
 	}
@@ -531,18 +551,42 @@ func (s *session) flushNoTopicLocked() error {
 	return s.frontend.noTopic(s.stored.DefaultTopics)
 }
 
-// writeNoTopic writes the no-topic notice under the output lock, after the
-// run's registered state has been shown.
+// writeNoTopic writes the no-topic notice for a membership change under the
+// output lock, after the run's registered state has been shown.
 func (s *session) writeNoTopic() {
-	select {
-	case <-s.registeredCh:
-	case <-s.doneCh:
-		return
+	s.waitRegistered()
+	s.outputMu.Lock()
+	s.memMu.Lock()
+	write := len(s.mem) == 0 && !s.noTopicShown
+	if write {
+		s.noTopicShown = true
 	}
-	err := s.output(func() error { return s.frontend.noTopic(s.stored.DefaultTopics) })
+	s.memMu.Unlock()
+	var err error
+	if write {
+		err = s.frontend.noTopic(s.stored.DefaultTopics)
+	}
+	s.outputMu.Unlock()
 	if err != nil {
 		s.fail(err)
 	}
+}
+
+// waitRegistered waits until the run's registered state has been shown, or the
+// run has ended.
+func (s *session) waitRegistered() {
+	select {
+	case <-s.registeredCh:
+	case <-s.doneCh:
+	}
+}
+
+// memoryTopics returns the topic memory as the membership hook last delivered
+// it.
+func (s *session) memoryTopics() []Topic {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	return append([]Topic(nil), s.mem...)
 }
 
 func (s *session) beginMembershipOp() {

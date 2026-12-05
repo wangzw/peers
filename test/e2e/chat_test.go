@@ -1643,9 +1643,12 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		if registered < 0 || noticed < registered {
 			t.Fatalf("the no-topic record at line %d does not follow the registered state at line %d", noticed, registered)
 		}
-		if n := chatTypeCount(chat, "no_topic"); n != 1 {
-			t.Fatalf("after the first registration %d no-topic records are present, want 1", n)
-		}
+		harness.Consistently(t, chatStableWindow, "one no-topic record after the first registration", func() (bool, string) {
+			if n := chatTypeCount(chat, "no_topic"); n != 1 {
+				return false, fmt.Sprintf("%d no-topic records are present, want 1", n)
+			}
+			return true, ""
+		})
 
 		mark := len(chat.Lines())
 		chatJoin(t, chat, "t1")
@@ -1686,6 +1689,28 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		if again.Message != notice.Message || len(again.DefaultTopics) != 0 {
 			t.Fatalf("the resumed no-topic notice = %+v, want the same statement", again)
 		}
+		registered, noticed = -1, -1
+		for i, line := range resumed.Lines() {
+			ev, ok := chatParse(line)
+			if !ok {
+				continue
+			}
+			if ev.Type == "state" && ev.Registered {
+				registered = i
+			}
+			if ev.Type == "no_topic" {
+				noticed = i
+			}
+		}
+		if registered < 0 || noticed < registered {
+			t.Fatalf("the resumed no-topic record at line %d does not follow the registered state at line %d", noticed, registered)
+		}
+		harness.Consistently(t, chatStableWindow, "one no-topic record after resuming", func() (bool, string) {
+			if n := chatTypeCount(resumed, "no_topic"); n != 1 {
+				return false, fmt.Sprintf("%d no-topic records are present, want 1", n)
+			}
+			return true, ""
+		})
 		chatStop(t, resumed)
 
 		repo := host.Workspace(t, "git", "https://github.com/org/repo", "")
