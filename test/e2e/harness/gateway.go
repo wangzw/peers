@@ -1,10 +1,11 @@
 package harness
 
 import (
-	"errors"
+	"context"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -50,28 +51,56 @@ type testGatewayKey struct {
 
 // StartTestGateway starts a test gateway on node under id and stops it when the
 // test ends.
-func (c *Cluster) StartTestGateway(t testing.TB, node, id string, spec TestGatewaySpec) *TestGateway {
+func (c *Cluster) StartTestGateway(t testing.TB, nodeName, id string, spec TestGatewaySpec) *TestGateway {
 	t.Helper()
-	_, _ = node, spec
-	gw := &TestGateway{cluster: c, node: node, id: id}
+	leaf := node.Leaf{}
+	if spec.Leaf != nil {
+		leaf = *spec.Leaf
+	} else {
+		hosts := append([]string{c.Addr(nodeName, "net"), nodeName}, spec.Hosts...)
+		issued, err := c.CA(t).Issue(node.LeafOptions{Hosts: hosts})
+		if err != nil {
+			t.Fatalf("harness: node %s: issuing the gateway certificate: %v", nodeName, err)
+		}
+		leaf = issued
+	}
+	res, err := c.control(nodeName).GatewayStart(context.Background(), ctl.GatewayStartRequest{
+		ID:       id,
+		Listen:   spec.Listen,
+		Upstream: spec.Upstream,
+		CertPEM:  leaf.CertPEM,
+		KeyPEM:   leaf.KeyPEM,
+		Header:   spec.Header,
+	})
+	if err != nil {
+		t.Fatalf("harness: node %s: starting test gateway %q: %v", nodeName, id, err)
+		return nil
+	}
+	gw := &TestGateway{cluster: c, node: nodeName, id: id, addr: res.Addr}
+	c.mu.Lock()
+	if c.testGateways == nil {
+		c.testGateways = make(map[testGatewayKey]*TestGateway)
+	}
+	c.testGateways[testGatewayKey{node: nodeName, id: id}] = gw
+	c.mu.Unlock()
 	t.Cleanup(func() { gw.Stop(t) })
 	return gw
 }
 
 // TestGateway returns the test gateway started under id on node, failing the
 // cluster's test when none was started.
-func (c *Cluster) TestGateway(node, id string) *TestGateway {
-	if gw := c.lookupTestGateway(node, id); gw != nil {
+func (c *Cluster) TestGateway(nodeName, id string) *TestGateway {
+	if gw := c.lookupTestGateway(nodeName, id); gw != nil {
 		return gw
 	}
-	c.t.Fatalf("harness: cluster %s has no test gateway %q on node %q", c.project, id, node)
+	c.t.Fatalf("harness: cluster %s has no test gateway %q on node %q", c.project, id, nodeName)
 	return nil
 }
 
-func (c *Cluster) lookupTestGateway(node, id string) *TestGateway {
+func (c *Cluster) lookupTestGateway(nodeName, id string) *TestGateway {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.testGateways[testGatewayKey{node: node, id: id}]
+	return c.testGateways[testGatewayKey{node: nodeName, id: id}]
 }
 
 // Addr returns the address the gateway listens on.
@@ -91,41 +120,96 @@ func (g *TestGateway) RequestLines(t testing.TB) []string {
 // RequestLinesOK returns the request lines the gateway read, for waits that
 // poll it.
 func (g *TestGateway) RequestLinesOK() ([]string, error) {
-	return nil, errors.New("harness: test gateway: not implemented")
+	res, err := g.cluster.control(g.node).GatewayRequests(context.Background(), ctl.GatewayIDRequest{ID: g.id})
+	if err != nil {
+		return nil, err
+	}
+	return res.Lines, nil
 }
 
 // BufferStreams switches stream buffering on the gateway.
-func (g *TestGateway) BufferStreams(t testing.TB, on bool) { _, _ = t, on }
+func (g *TestGateway) BufferStreams(t testing.TB, on bool) {
+	t.Helper()
+	g.apply(t, "buffering", g.cluster.control(g.node).GatewayBuffer(context.Background(), ctl.GatewayBufferRequest{ID: g.id, On: on}))
+}
 
 // CutStreamsAfter switches the idle cut on the gateway.
-func (g *TestGateway) CutStreamsAfter(t testing.TB, d time.Duration) { _, _ = t, d }
+func (g *TestGateway) CutStreamsAfter(t testing.TB, d time.Duration) {
+	t.Helper()
+	g.apply(t, "the idle cut", g.cluster.control(g.node).GatewayCut(context.Background(), ctl.GatewayCutRequest{ID: g.id, IdleMS: d.Milliseconds()}))
+}
 
 // ForgeHeader switches the forged forwarding header on the gateway.
-func (g *TestGateway) ForgeHeader(t testing.TB, value string) { _, _ = t, value }
+func (g *TestGateway) ForgeHeader(t testing.TB, value string) {
+	t.Helper()
+	g.apply(t, "forging the header", g.cluster.control(g.node).GatewayForge(context.Background(), ctl.GatewayForgeRequest{ID: g.id, Value: value}))
+}
 
 // StripHeader switches forwarding-header stripping on the gateway.
-func (g *TestGateway) StripHeader(t testing.TB, on bool) { _, _ = t, on }
+func (g *TestGateway) StripHeader(t testing.TB, on bool) {
+	t.Helper()
+	g.apply(t, "stripping the header", g.cluster.control(g.node).GatewayStrip(context.Background(), ctl.GatewayStripRequest{ID: g.id, On: on}))
+}
 
 // DelayUpgrade switches the upgrade-answer delay on the gateway.
-func (g *TestGateway) DelayUpgrade(t testing.TB, d time.Duration) { _, _ = t, d }
+func (g *TestGateway) DelayUpgrade(t testing.TB, d time.Duration) {
+	t.Helper()
+	g.apply(t, "the upgrade delay", g.cluster.control(g.node).GatewayDelayUpgrade(context.Background(), ctl.GatewayDelayUpgradeRequest{ID: g.id, DelayMS: d.Milliseconds()}))
+}
 
 // PoolUpstream switches the gateway's upstream pool.
-func (g *TestGateway) PoolUpstream(t testing.TB, n int) { _, _ = t, n }
+func (g *TestGateway) PoolUpstream(t testing.TB, n int) {
+	t.Helper()
+	g.apply(t, "the upstream pool", g.cluster.control(g.node).GatewayPool(context.Background(), ctl.GatewayPoolRequest{ID: g.id, Size: n}))
+}
 
 // Stall stalls the gateway's connections that match and returns the stall's id.
 func (g *TestGateway) Stall(t testing.TB, match TestGatewayMatch) string {
-	_ = match
-	return ""
+	t.Helper()
+	res, err := g.cluster.control(g.node).GatewayStall(context.Background(), ctl.GatewayStallRequest{
+		ID:    g.id,
+		Match: ctl.GatewayMatch{Path: match.Path, Remote: match.Remote},
+	})
+	if err != nil {
+		t.Fatalf("harness: node %s: stalling gateway %q: %v", g.node, g.id, err)
+		return ""
+	}
+	return res.Stall
 }
 
 // Unstall releases a stall of the gateway.
-func (g *TestGateway) Unstall(t testing.TB, id string) { _ = id }
+func (g *TestGateway) Unstall(t testing.TB, id string) {
+	t.Helper()
+	g.apply(t, "unstalling", g.cluster.control(g.node).GatewayUnstall(context.Background(), ctl.GatewayUnstallRequest{ID: g.id, Stall: id}))
+}
+
+// apply fails the test when a gateway control returns an error.
+func (g *TestGateway) apply(t testing.TB, what string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("harness: node %s: changing %s on gateway %q: %v", g.node, what, g.id, err)
+	}
+}
 
 // Stop stops the gateway. It is idempotent and also runs from the test
 // cleanup.
 func (g *TestGateway) Stop(t testing.TB) {
+	t.Helper()
 	if g.stopped {
 		return
 	}
 	g.stopped = true
+	// After Down there is no agent left to ask, and the gateway went with it.
+	if !g.cluster.downed() {
+		if err := g.cluster.control(g.node).GatewayStop(context.Background(), ctl.GatewayIDRequest{ID: g.id}); err != nil {
+			t.Fatalf("harness: node %s: stopping test gateway %q: %v", g.node, g.id, err)
+		}
+	}
+	c := g.cluster
+	c.mu.Lock()
+	key := testGatewayKey{node: g.node, id: g.id}
+	if c.testGateways[key] == g {
+		delete(c.testGateways, key)
+	}
+	c.mu.Unlock()
 }
