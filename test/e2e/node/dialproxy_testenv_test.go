@@ -25,6 +25,7 @@ const (
 	contractCaseEnv    = "PEERS_NODE_CONTRACT_CASE"
 	contractAddrEnv    = "PEERS_NODE_CONTRACT_ADDR"
 	contractNetworkEnv = "PEERS_NODE_CONTRACT_NETWORK"
+	contractPurposeEnv = "PEERS_NODE_CONTRACT_PURPOSE"
 )
 
 // TestDialProxyContract drives internal/netdial.DialContext against a real
@@ -57,6 +58,7 @@ func TestDialProxyContract(t *testing.T) {
 	tests := []struct {
 		name    string
 		network string
+		purpose string
 		target  func(t *testing.T) string
 		setup   func(t *testing.T, p *DialProxy, addr string)
 		outcome string
@@ -114,6 +116,19 @@ func TestDialProxyContract(t *testing.T) {
 			outcome: "lookup",
 			closed:  true,
 		},
+		{
+			// A rule naming a purpose refuses a dial carrying it; the same
+			// target dialed without a purpose still connects.
+			name:    "purpose",
+			purpose: "relay-stream",
+			target:  startEchoTarget,
+			setup: func(t *testing.T, p *DialProxy, addr string) {
+				id := p.AddRule(DialRule{Targets: []string{addr}, Action: "refuse", Purpose: "relay-stream"})
+				t.Cleanup(func() { p.RemoveRule(id) })
+			},
+			outcome: "refused",
+			closed:  true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,13 +140,16 @@ func TestDialProxyContract(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(t, p, addr)
 			}
-			pid, local := runContractChild(t, p.socket, tt.name, network, addr)
+			pid, local := runContractChild(t, p.socket, tt.name, network, addr, tt.purpose)
 			waitConns(t, p, addr, true, false, func(cs []DialConn) bool {
 				for _, c := range cs {
 					if c.Origin != "product" || c.PID != pid {
 						continue
 					}
 					if c.Outcome != tt.outcome || (tt.closed && c.State != "closed") {
+						continue
+					}
+					if c.Purpose != tt.purpose {
 						continue
 					}
 					if local != "" && c.Local != local {
@@ -141,6 +159,18 @@ func TestDialProxyContract(t *testing.T) {
 				}
 				return false
 			})
+			if tt.purpose != "" {
+				// The same target dialed without a purpose still connects.
+				pid, _ := runContractChild(t, p.socket, "connect", network, addr, "")
+				waitConns(t, p, addr, true, false, func(cs []DialConn) bool {
+					for _, c := range cs {
+						if c.Origin == "product" && c.PID == pid && c.Outcome == "connected" && c.Purpose == "" {
+							return true
+						}
+					}
+					return false
+				})
+			}
 		})
 	}
 }
@@ -149,7 +179,7 @@ func TestDialProxyContract(t *testing.T) {
 // socket and the case in its environment, and returns the child's pid and, for
 // the OK case, the local address it reported. It fails on a child that does not
 // pass.
-func runContractChild(t *testing.T, socket, name, network, addr string) (pid int, local string) {
+func runContractChild(t *testing.T, socket, name, network, addr, purpose string) (pid int, local string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDialProxyContract$", "-test.v")
 	cmd.Env = contractChildEnvOf(
@@ -157,6 +187,7 @@ func runContractChild(t *testing.T, socket, name, network, addr string) (pid int
 		contractCaseEnv+"="+name,
 		contractNetworkEnv+"="+network,
 		contractAddrEnv+"="+addr,
+		contractPurposeEnv+"="+purpose,
 		DialProxyEnv+"="+socket,
 	)
 	out, err := cmd.CombinedOutput()
@@ -203,11 +234,18 @@ func runDialProxyContractChild(t *testing.T) {
 		network = "tcp"
 	}
 	addr := os.Getenv(contractAddrEnv)
+	purpose := netdial.Purpose(os.Getenv(contractPurposeEnv))
+	withPurpose := func(ctx context.Context) context.Context {
+		if purpose == "" {
+			return ctx
+		}
+		return netdial.WithPurpose(ctx, purpose)
+	}
 	switch name {
 	case "ok":
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		conn, err := netdial.DialContext(ctx, network, addr)
+		conn, err := netdial.DialContext(withPurpose(ctx), network, addr)
 		if err != nil {
 			t.Fatalf("DialContext through the proxy: %v", err)
 		}
@@ -245,7 +283,7 @@ func runDialProxyContractChild(t *testing.T) {
 	case "refused":
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, err := netdial.DialContext(ctx, network, addr)
+		_, err := netdial.DialContext(withPurpose(ctx), network, addr)
 		if err == nil {
 			t.Fatal("a refused dial returned no error")
 		}
@@ -259,14 +297,14 @@ func runDialProxyContractChild(t *testing.T) {
 	case "hold":
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		_, err := netdial.DialContext(ctx, network, addr)
+		_, err := netdial.DialContext(withPurpose(ctx), network, addr)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("held dial error = %v, want context.DeadlineExceeded", err)
 		}
 	case "unreachable":
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, err := netdial.DialContext(ctx, network, addr)
+		_, err := netdial.DialContext(withPurpose(ctx), network, addr)
 		if err == nil {
 			t.Fatal("an unreachable dial returned no error")
 		}
@@ -280,7 +318,7 @@ func runDialProxyContractChild(t *testing.T) {
 	case "lookup family", "lookup name":
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, err := netdial.DialContext(ctx, network, addr)
+		_, err := netdial.DialContext(withPurpose(ctx), network, addr)
 		if err == nil {
 			t.Fatal("a lookup-failing dial returned no error")
 		}
@@ -295,6 +333,24 @@ func runDialProxyContractChild(t *testing.T) {
 		if !dnsErr.IsNotFound {
 			t.Fatal("DNSError.IsNotFound = false, want true")
 		}
+	case "purpose":
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := netdial.DialContext(withPurpose(ctx), network, addr)
+		if err == nil {
+			t.Fatal("a refused dial returned no error")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("error %v is not ECONNREFUSED", err)
+		}
+	case "connect":
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		conn, err := netdial.DialContext(withPurpose(ctx), network, addr)
+		if err != nil {
+			t.Fatalf("DialContext: %v", err)
+		}
+		_ = conn.Close()
 	default:
 		t.Fatalf("unknown contract case %q", name)
 	}

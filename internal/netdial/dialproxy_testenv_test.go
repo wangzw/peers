@@ -510,3 +510,82 @@ func childEnv(overrides ...string) []string {
 	}
 	return append(env, overrides...)
 }
+
+// purposeProxy starts a proxy that reports the DIAL line it receives and
+// answers it with a fixed OK reply.
+func purposeProxy(t *testing.T) (string, <-chan string) {
+	t.Helper()
+	lines := make(chan string, 1)
+	socket := startProxy(t, func(conn net.Conn) {
+		defer func() { _ = conn.Close() }()
+		line, err := readLine(conn)
+		if err != nil {
+			return
+		}
+		lines <- line
+		_, _ = io.WriteString(conn, "OK 127.0.0.1:40000 127.0.0.1:40001\n")
+	})
+	return socket, lines
+}
+
+// TestDialProxyPurposeRequestLine checks that a dial carrying a purpose writes
+// it as the fourth DIAL field and a dial carrying none writes three fields, and
+// that the purpose nearest the dial applies.
+func TestDialProxyPurposeRequestLine(t *testing.T) {
+	const target = "127.0.0.1:443"
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"relay request", WithPurpose(context.Background(), PurposeRelayRequest), "DIAL tcp " + target + " relay-request"},
+		{"relay stream", WithPurpose(context.Background(), PurposeRelayStream), "DIAL tcp " + target + " relay-stream"},
+		{"relay data", WithPurpose(context.Background(), PurposeRelayData), "DIAL tcp " + target + " relay-data"},
+		{"no purpose", context.Background(), "DIAL tcp " + target},
+		{"empty purpose", WithPurpose(context.Background(), ""), "DIAL tcp " + target},
+		{"nearest purpose", WithPurpose(WithPurpose(context.Background(), PurposeRelayRequest), PurposeRelayData), "DIAL tcp " + target + " relay-data"},
+		{"empty purpose nearest", WithPurpose(WithPurpose(context.Background(), PurposeRelayRequest), ""), "DIAL tcp " + target},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			socket, lines := purposeProxy(t)
+			conn, err := dialProxy(tt.ctx, socket, "tcp", target)
+			if err != nil {
+				t.Fatalf("dialProxy: %v", err)
+			}
+			_ = conn.Close()
+			select {
+			case got := <-lines:
+				if got != tt.want {
+					t.Fatalf("DIAL line = %q, want %q", got, tt.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the proxy saw no DIAL line")
+			}
+		})
+	}
+}
+
+// TestDialProxyInvalidPurposeFailsWithoutConnecting checks that a malformed
+// purpose fails the dial before the proxy is contacted.
+func TestDialProxyInvalidPurposeFailsWithoutConnecting(t *testing.T) {
+	connected := make(chan struct{}, 1)
+	socket := startProxy(t, func(conn net.Conn) {
+		connected <- struct{}{}
+		_ = conn.Close()
+	})
+	for _, purpose := range []Purpose{"Bad_Purpose", "UPPER", Purpose(strings.Repeat("a", 33))} {
+		_, err := dialProxy(WithPurpose(context.Background(), purpose), socket, "tcp", "127.0.0.1:1")
+		if err == nil {
+			t.Fatalf("dialProxy accepted purpose %q", purpose)
+		}
+		if !strings.Contains(err.Error(), "not valid") {
+			t.Fatalf("error for purpose %q = %v, want a message saying it is not valid", purpose, err)
+		}
+	}
+	select {
+	case <-connected:
+		t.Fatal("the proxy was contacted for a malformed purpose")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
