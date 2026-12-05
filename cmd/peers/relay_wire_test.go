@@ -251,10 +251,10 @@ func TestRelayWirePermissionDenied(t *testing.T) {
 			if err := os.WriteFile(path, relayusers.Template(), 0o600); err != nil {
 				t.Fatalf("write template: %v", err)
 			}
-			if err := relayusers.AddUser(path, "alice", "home lab"); err != nil {
+			if _, err := relayusers.AddUser(path, "alice", "home lab", nil); err != nil {
 				t.Fatalf("add user: %v", err)
 			}
-			issued, err := relayusers.IssueKey(path, "alice", "")
+			issued, err := relayusers.IssueKey(path, "alice", "", "")
 			if err != nil {
 				t.Fatalf("issue key: %v", err)
 			}
@@ -382,10 +382,10 @@ func TestRelayWireRevokeRefusesAKeyValue(t *testing.T) {
 	if err := os.WriteFile(path, relayusers.Template(), 0o600); err != nil {
 		t.Fatalf("write template: %v", err)
 	}
-	if err := relayusers.AddUser(path, "alice", ""); err != nil {
+	if _, err := relayusers.AddUser(path, "alice", "", nil); err != nil {
 		t.Fatalf("add user: %v", err)
 	}
-	issued, err := relayusers.IssueKey(path, "alice", "")
+	issued, err := relayusers.IssueKey(path, "alice", "", "")
 	if err != nil {
 		t.Fatalf("issue key: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestRelayWireRefusesAKeyValueAsUserName(t *testing.T) {
 			if err := os.WriteFile(path, relayusers.Template(), 0o600); err != nil {
 				t.Fatalf("write template: %v", err)
 			}
-			if err := relayusers.AddUser(path, "alice", ""); err != nil {
+			if _, err := relayusers.AddUser(path, "alice", "", nil); err != nil {
 				t.Fatalf("add user: %v", err)
 			}
 			before, err := os.ReadFile(path)

@@ -58,7 +58,7 @@ func (a *app) newRelayUserAddCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := a.deps.relayAddUser(path, args[0], note); err != nil {
+			if _, err := a.deps.relayAddUser(path, args[0], note, nil); err != nil {
 				return relayChangeError(lvl, path, err)
 			}
 			_, err = fmt.Fprintf(a.stdout, "Created relay user %s in the %s-level relay's users file %s.\n",
@@ -127,7 +127,7 @@ func (a *app) newRelayUserDisableCommand(disable bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			changed, err := a.deps.relaySetDisabled(path, args[0], disable)
+			changed, _, err := a.deps.relaySetDisabled(path, args[0], disable)
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}
@@ -156,7 +156,7 @@ func (a *app) newRelayUserRemoveCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			keys, err := a.deps.relayRemoveUser(path, args[0])
+			keys, _, err := a.deps.relayRemoveUser(path, args[0])
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}
@@ -204,7 +204,7 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			issued, err := a.deps.relayIssueKey(path, args[0], note)
+			issued, err := a.deps.relayIssueKey(path, args[0], note, "")
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}

@@ -101,10 +101,10 @@ type deps struct {
 	// level the effective uid selects, and the rest edit or read that file.
 	relayUsersFile   func(euid int) (relay.Level, string, error)
 	relayList        func(path string) ([]relayUserRow, []relayKeyRow, error)
-	relayAddUser     func(path, name, note string) error
-	relaySetDisabled func(path, name string, disabled bool) (changed bool, err error)
-	relayRemoveUser  func(path, name string) (removedKeys int, err error)
-	relayIssueKey    func(path, user, note string) (relayusers.Issued, error)
+	relayAddUser     func(path, name, note string, k *relayusers.IssueRequest) (*relayusers.Issued, error)
+	relaySetDisabled func(path, name string, disabled bool) (changed bool, digest string, err error)
+	relayRemoveUser  func(path, name string) (removedKeys int, digest string, err error)
+	relayIssueKey    func(path, user, note, keyFile string) (relayusers.Issued, error)
 	relayWaitAdopted func(ctx context.Context, euid int, usersFile string, issued relayusers.Issued) (relay.AdoptionResult, error)
 	relayRevokeKey   func(path, id string) (relayusers.Revoked, error)
 }

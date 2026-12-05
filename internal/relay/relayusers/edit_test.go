@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,10 +46,10 @@ func userNamed(f *File, name string) (User, bool) {
 // and no keys.
 func TestAddUser(t *testing.T) {
 	path := writeUsersFile(t, string(Template()))
-	if err := AddUser(path, "alice", "home lab"); err != nil {
+	if _, err := AddUser(path, "alice", "home lab", nil); err != nil {
 		t.Fatalf("AddUser(alice) = %v", err)
 	}
-	if err := AddUser(path, "bob", ""); err != nil {
+	if _, err := AddUser(path, "bob", "", nil); err != nil {
 		t.Fatalf("AddUser(bob) = %v", err)
 	}
 	file := mustLoad(t, path)
@@ -75,7 +76,7 @@ func TestAddUser(t *testing.T) {
 // and that an unchanged state reports changed false and leaves the bytes alone.
 func TestSetDisabled(t *testing.T) {
 	path := writeUsersFile(t, "users:\n  alice: {}\n")
-	changed, err := SetDisabled(path, "alice", true)
+	changed, _, err := SetDisabled(path, "alice", true)
 	if err != nil || !changed {
 		t.Fatalf("SetDisabled(alice, true) = %v, %v, want true, nil", changed, err)
 	}
@@ -83,14 +84,14 @@ func TestSetDisabled(t *testing.T) {
 		t.Errorf("alice is enabled, want disabled")
 	}
 	before := readBytes(t, path)
-	changed, err = SetDisabled(path, "alice", true)
+	changed, _, err = SetDisabled(path, "alice", true)
 	if err != nil || changed {
 		t.Fatalf("SetDisabled(alice, true) again = %v, %v, want false, nil", changed, err)
 	}
 	if got := readBytes(t, path); string(got) != string(before) {
 		t.Errorf("file changed on an unchanged state:\nbefore %q\nafter  %q", before, got)
 	}
-	changed, err = SetDisabled(path, "alice", false)
+	changed, _, err = SetDisabled(path, "alice", false)
 	if err != nil || !changed {
 		t.Fatalf("SetDisabled(alice, false) = %v, %v, want true, nil", changed, err)
 	}
@@ -103,7 +104,7 @@ func TestSetDisabled(t *testing.T) {
 // returned.
 func TestRemoveUser(t *testing.T) {
 	path := writeUsersFile(t, fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n      - id: 8k2m9x4q\n        hash: %q\n  bob: {}\n", testHashA, testHashB))
-	removed, err := RemoveUser(path, "alice")
+	removed, _, err := RemoveUser(path, "alice")
 	if err != nil {
 		t.Fatalf("RemoveUser(alice) = %v", err)
 	}
@@ -114,7 +115,7 @@ func TestRemoveUser(t *testing.T) {
 	if len(file.Users) != 1 || file.Users[0].Name != "bob" {
 		t.Errorf("remaining users = %+v, want just bob", file.Users)
 	}
-	if removed, err := RemoveUser(path, "carol"); !errors.Is(err, ErrUnknownUser) || removed != 0 {
+	if removed, _, err := RemoveUser(path, "carol"); !errors.Is(err, ErrUnknownUser) || removed != 0 {
 		t.Errorf("RemoveUser(carol) = %d, %v, want 0, ErrUnknownUser", removed, err)
 	}
 }
@@ -122,7 +123,7 @@ func TestRemoveUser(t *testing.T) {
 // TestRemoveLastUser checks that the empty set is written as users: {}.
 func TestRemoveLastUser(t *testing.T) {
 	path := writeUsersFile(t, "users:\n  alice: {}\n")
-	if _, err := RemoveUser(path, "alice"); err != nil {
+	if _, _, err := RemoveUser(path, "alice"); err != nil {
 		t.Fatalf("RemoveUser(alice) = %v", err)
 	}
 	if got := string(readBytes(t, path)); !strings.Contains(got, "users: {}") {
@@ -138,10 +139,10 @@ func TestRemoveLastUser(t *testing.T) {
 // file it wrote and the user's state.
 func TestIssueKey(t *testing.T) {
 	path := writeUsersFile(t, string(Template()))
-	if err := AddUser(path, "alice", ""); err != nil {
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
 		t.Fatalf("AddUser(alice) = %v", err)
 	}
-	issued, err := IssueKey(path, "alice", "laptop")
+	issued, err := IssueKey(path, "alice", "laptop", "")
 	if err != nil {
 		t.Fatalf("IssueKey(alice) = %v", err)
 	}
@@ -154,6 +155,12 @@ func TestIssueKey(t *testing.T) {
 	}
 	if issued.UserDisabled {
 		t.Error("UserDisabled = true, want false for an enabled user")
+	}
+	if issued.Hash != HashKey(key) {
+		t.Errorf("Hash = %q, want %q", issued.Hash, HashKey(key))
+	}
+	if issued.KeyFile != "" {
+		t.Errorf("KeyFile = %q, want empty", issued.KeyFile)
 	}
 	if loaded := mustLoad(t, path); issued.Digest != loaded.Digest {
 		t.Errorf("Issued.Digest = %q, want the Load digest %q", issued.Digest, loaded.Digest)
@@ -183,7 +190,7 @@ func TestIssueKey(t *testing.T) {
 // user.
 func TestIssueKeyUserDisabled(t *testing.T) {
 	path := writeUsersFile(t, "users:\n  carol:\n    disabled: true\n")
-	issued, err := IssueKey(path, "carol", "")
+	issued, err := IssueKey(path, "carol", "", "")
 	if err != nil {
 		t.Fatalf("IssueKey(carol) = %v", err)
 	}
@@ -199,7 +206,7 @@ func TestIssueKeyUserDisabled(t *testing.T) {
 // sequence with its own note.
 func TestIssueKeySecondKey(t *testing.T) {
 	path := writeUsersFile(t, fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n", testHashA))
-	issued, err := IssueKey(path, "alice", "")
+	issued, err := IssueKey(path, "alice", "", "")
 	if err != nil {
 		t.Fatalf("IssueKey(alice) = %v", err)
 	}
@@ -296,7 +303,7 @@ users:
 			}
 		}
 	}
-	if err := AddUser(path, "carol", "third"); err != nil {
+	if _, err := AddUser(path, "carol", "third", nil); err != nil {
 		t.Fatalf("AddUser(carol) = %v", err)
 	}
 	checkComments("AddUser")
@@ -307,14 +314,14 @@ users:
 	if bob, _ := userNamed(file, "bob"); len(bob.Keys) != 1 || bob.Keys[0].Note != "laptop" {
 		t.Errorf("bob's key changed after AddUser: %+v", bob.Keys)
 	}
-	if _, err := IssueKey(path, "alice", "desktop"); err != nil {
+	if _, err := IssueKey(path, "alice", "desktop", ""); err != nil {
 		t.Fatalf("IssueKey(alice) = %v", err)
 	}
 	checkComments("IssueKey")
 	if bob, _ := userNamed(mustLoad(t, path), "bob"); len(bob.Keys) != 1 || bob.Keys[0].ID != "7k2m9x4q" {
 		t.Errorf("bob's key changed after IssueKey: %+v", bob.Keys)
 	}
-	if _, err := SetDisabled(path, "bob", false); err != nil {
+	if _, _, err := SetDisabled(path, "bob", false); err != nil {
 		t.Fatalf("SetDisabled(bob, false) = %v", err)
 	}
 	checkComments("SetDisabled")
@@ -330,7 +337,7 @@ users:
 	if alice, _ := userNamed(mustLoad(t, path), "alice"); len(alice.Keys) != 1 || alice.Keys[0].Note != "desktop" {
 		t.Errorf("alice's other key changed by RevokeKey: %+v", alice.Keys)
 	}
-	if _, err := RemoveUser(path, "carol"); err != nil {
+	if _, _, err := RemoveUser(path, "carol"); err != nil {
 		t.Fatalf("RemoveUser(carol) = %v", err)
 	}
 	checkComments("RemoveUser")
@@ -343,7 +350,7 @@ users:
 // an edit.
 func TestTemplateCommentsSurvive(t *testing.T) {
 	path := writeUsersFile(t, string(Template()))
-	if err := AddUser(path, "alice", ""); err != nil {
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
 		t.Fatalf("AddUser(alice) = %v", err)
 	}
 	text := string(readBytes(t, path))
@@ -368,7 +375,7 @@ func TestEditReplacesInodeKeepsOwnerAndMode(t *testing.T) {
 	if err := unix.Stat(path, &before); err != nil {
 		t.Fatalf("stat before: %v", err)
 	}
-	if err := AddUser(path, "alice", "note"); err != nil {
+	if _, err := AddUser(path, "alice", "note", nil); err != nil {
 		t.Fatalf("AddUser(alice) = %v", err)
 	}
 	if err := unix.Stat(path, &after); err != nil {
@@ -401,28 +408,28 @@ func TestEditSentinels(t *testing.T) {
 		{
 			name: "user exists",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { return AddUser(path, "alice", "") },
+			run:  func(path string) error { _, err := AddUser(path, "alice", "", nil); return err },
 			want: ErrUserExists,
 			text: "relay user alice already exists in %s",
 		},
 		{
 			name: "unknown user set disabled",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, err := SetDisabled(path, "bob", true); return err },
+			run:  func(path string) error { _, _, err := SetDisabled(path, "bob", true); return err },
 			want: ErrUnknownUser,
 			text: "no relay user bob in %s",
 		},
 		{
 			name: "unknown user remove",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, err := RemoveUser(path, "bob"); return err },
+			run:  func(path string) error { _, _, err := RemoveUser(path, "bob"); return err },
 			want: ErrUnknownUser,
 			text: "no relay user bob in %s",
 		},
 		{
 			name: "unknown user issue",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, err := IssueKey(path, "bob", ""); return err },
+			run:  func(path string) error { _, err := IssueKey(path, "bob", "", ""); return err },
 			want: ErrUnknownUser,
 			text: "no relay user bob in %s",
 		},
@@ -436,42 +443,42 @@ func TestEditSentinels(t *testing.T) {
 		{
 			name: "invalid name add",
 			body: "users: {}\n",
-			run:  func(path string) error { return AddUser(path, "Alice", "") },
+			run:  func(path string) error { _, err := AddUser(path, "Alice", "", nil); return err },
 			want: ErrInvalidName,
 			text: `invalid relay user name "Alice": a name matches [a-z0-9][a-z0-9_-]{0,31}; %s was not changed`,
 		},
 		{
 			name: "invalid name set disabled",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, err := SetDisabled(path, "Alice", true); return err },
+			run:  func(path string) error { _, _, err := SetDisabled(path, "Alice", true); return err },
 			want: ErrInvalidName,
 			text: `invalid relay user name "Alice": a name matches [a-z0-9][a-z0-9_-]{0,31}; %s was not changed`,
 		},
 		{
 			name: "invalid name remove",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, err := RemoveUser(path, "Alice"); return err },
+			run:  func(path string) error { _, _, err := RemoveUser(path, "Alice"); return err },
 			want: ErrInvalidName,
 			text: `invalid relay user name "Alice": a name matches [a-z0-9][a-z0-9_-]{0,31}; %s was not changed`,
 		},
 		{
 			name: "invalid name issue",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, err := IssueKey(path, "Alice", ""); return err },
+			run:  func(path string) error { _, err := IssueKey(path, "Alice", "", ""); return err },
 			want: ErrInvalidName,
 			text: `invalid relay user name "Alice": a name matches [a-z0-9][a-z0-9_-]{0,31}; %s was not changed`,
 		},
 		{
 			name: "invalid note add",
 			body: "users: {}\n",
-			run:  func(path string) error { return AddUser(path, "alice", longNote) },
+			run:  func(path string) error { _, err := AddUser(path, "alice", longNote, nil); return err },
 			want: ErrInvalidNote,
 			text: "invalid note: a note has at most 200 characters and no control characters; %s was not changed",
 		},
 		{
 			name: "invalid note issue",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, err := IssueKey(path, "alice", "a\tb"); return err },
+			run:  func(path string) error { _, err := IssueKey(path, "alice", "a\tb", ""); return err },
 			want: ErrInvalidNote,
 			text: "invalid note: a note has at most 200 characters and no control characters; %s was not changed",
 		},
@@ -498,13 +505,13 @@ func TestEditSentinels(t *testing.T) {
 // without opening the file, so a missing path still reports the rule.
 func TestEditValidatesBeforeOpening(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent.yaml")
-	if err := AddUser(missing, "Alice", ""); !errors.Is(err, ErrInvalidName) {
+	if _, err := AddUser(missing, "Alice", "", nil); !errors.Is(err, ErrInvalidName) {
 		t.Errorf("AddUser(missing, bad name) = %v, want ErrInvalidName", err)
 	}
-	if err := AddUser(missing, "alice", strings.Repeat("a", 201)); !errors.Is(err, ErrInvalidNote) {
+	if _, err := AddUser(missing, "alice", strings.Repeat("a", 201), nil); !errors.Is(err, ErrInvalidNote) {
 		t.Errorf("AddUser(missing, bad note) = %v, want ErrInvalidNote", err)
 	}
-	if _, err := IssueKey(missing, "alice", ""); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := IssueKey(missing, "alice", "", ""); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("IssueKey(missing) = %v, want fs.ErrNotExist", err)
 	}
 }
@@ -514,7 +521,7 @@ func TestEditValidatesBeforeOpening(t *testing.T) {
 func TestEditRefusesInvalidFile(t *testing.T) {
 	path := writeUsersFile(t, "users: hello\n")
 	before := readBytes(t, path)
-	err := AddUser(path, "alice", "")
+	_, err := AddUser(path, "alice", "", nil)
 	var fe *FileError
 	if !errors.As(err, &fe) {
 		t.Fatalf("AddUser(invalid) = %T %v, want *FileError", err, err)
@@ -531,7 +538,7 @@ func TestEditRefusesInvalidFile(t *testing.T) {
 // fs.ErrNotExist and creates nothing.
 func TestEditMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent.yaml")
-	if err := AddUser(path, "alice", ""); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := AddUser(path, "alice", "", nil); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("AddUser(missing) = %v, want fs.ErrNotExist", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
@@ -552,7 +559,7 @@ func TestEditUnwritableFile(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 	before := readBytes(t, path)
-	if err := AddUser(path, "alice", ""); !errors.Is(err, fs.ErrPermission) {
+	if _, err := AddUser(path, "alice", "", nil); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("AddUser(unwritable) = %v, want fs.ErrPermission", err)
 	}
 	if got := readBytes(t, path); string(got) != string(before) {
@@ -574,7 +581,7 @@ func TestEditSymlink(t *testing.T) {
 	}
 	want := "cannot change " + link + ": the file is a symbolic link to " + target +
 		"; peers relay replaces only a regular file"
-	if err := AddUser(link, "alice", ""); err == nil || err.Error() != want {
+	if _, err := AddUser(link, "alice", "", nil); err == nil || err.Error() != want {
 		t.Fatalf("AddUser(symlink) = %v, want %q", err, want)
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -589,7 +596,7 @@ func TestEditSymlink(t *testing.T) {
 // its own descriptor and the file stays valid.
 func TestIssueKeyConcurrent(t *testing.T) {
 	path := writeUsersFile(t, string(Template()))
-	if err := AddUser(path, "alice", ""); err != nil {
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
 		t.Fatalf("AddUser(alice) = %v", err)
 	}
 	const n = 8
@@ -599,7 +606,7 @@ func TestIssueKeyConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := IssueKey(path, "alice", ""); err != nil {
+			if _, err := IssueKey(path, "alice", "", ""); err != nil {
 				errs <- err
 			}
 		}()
@@ -654,10 +661,10 @@ func TestRevokeKeyDoesNotEchoSecrets(t *testing.T) {
 	}
 
 	path := writeUsersFile(t, string(Template()))
-	if err := AddUser(path, "alice", ""); err != nil {
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
 		t.Fatalf("AddUser: %v", err)
 	}
-	issued, err := IssueKey(path, "alice", "")
+	issued, err := IssueKey(path, "alice", "", "")
 	if err != nil {
 		t.Fatalf("IssueKey: %v", err)
 	}
@@ -695,7 +702,8 @@ func TestEditWaitsForLock(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				done <- AddUser(path, "alice", "")
+				_, err := AddUser(path, "alice", "", nil)
+				done <- err
 			}()
 			select {
 			case err := <-done:
@@ -714,5 +722,300 @@ func TestEditWaitsForLock(t *testing.T) {
 				t.Fatal("AddUser did not return after the lock was released")
 			}
 		})
+	}
+}
+
+// TestIssueKeyKeyFile checks that the key goes to a new 0600 file and the users
+// file holds only its hash.
+func TestIssueKeyKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUsersFile(t, string(Template()))
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
+		t.Fatalf("AddUser(alice) = %v", err)
+	}
+	keyFile := filepath.Join(dir, "alice.key")
+	issued, err := IssueKey(path, "alice", "laptop", keyFile)
+	if err != nil {
+		t.Fatalf("IssueKey() = %v", err)
+	}
+	if issued.Key != "" {
+		t.Errorf("Issued.Key = %q, want empty when the key goes to a file", issued.Key)
+	}
+	if issued.KeyFile != keyFile {
+		t.Errorf("Issued.KeyFile = %q, want %q", issued.KeyFile, keyFile)
+	}
+	data, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatalf("read key file: %v", err)
+	}
+	key := strings.TrimSuffix(string(data), "\n")
+	if !strings.HasPrefix(key, "prk_") || len(key) != 56 {
+		t.Errorf("key file holds %q, want one relay API key", data)
+	}
+	if issued.Hash != HashKey(key) {
+		t.Errorf("Issued.Hash = %q, want %q", issued.Hash, HashKey(key))
+	}
+	info, err := os.Stat(keyFile)
+	if err != nil {
+		t.Fatalf("stat key file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("key file mode = %04o, want 0600", info.Mode().Perm())
+	}
+	if sys, ok := info.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Geteuid() {
+		t.Errorf("key file owner = %d, want %d", sys.Uid, os.Geteuid())
+	}
+	if strings.Contains(string(readBytes(t, path)), key) {
+		t.Error("the users file holds the key text")
+	}
+}
+
+// TestIssueKeyKeyFileExists checks that an existing key file fails without
+// issuing a key or changing anything.
+func TestIssueKeyKeyFileExists(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUsersFile(t, string(Template()))
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
+		t.Fatalf("AddUser(alice) = %v", err)
+	}
+	keyFile := filepath.Join(dir, "alice.key")
+	if err := os.WriteFile(keyFile, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := readBytes(t, path)
+	_, err := IssueKey(path, "alice", "", keyFile)
+	want := "cannot write the relay API key to " + keyFile + ": the file exists; no key was issued"
+	if err == nil || err.Error() != want {
+		t.Fatalf("IssueKey() = %v, want %q", err, want)
+	}
+	if got := readBytes(t, keyFile); string(got) != "keep\n" {
+		t.Errorf("the existing key file changed to %q", got)
+	}
+	if got := readBytes(t, path); string(got) != string(before) {
+		t.Error("the users file changed although no key was issued")
+	}
+}
+
+// TestIssueKeyKeyFileSymlink checks that a symbolic link at the key file path is
+// refused.
+func TestIssueKeyKeyFileSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUsersFile(t, string(Template()))
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
+		t.Fatalf("AddUser(alice) = %v", err)
+	}
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IssueKey(path, "alice", "", link); err == nil ||
+		!strings.Contains(err.Error(), "the file exists; no key was issued") {
+		t.Fatalf("IssueKey(symlink) = %v, want the file-exists text", err)
+	}
+	if got := readBytes(t, target); string(got) != "keep\n" {
+		t.Errorf("the symlink target changed to %q", got)
+	}
+}
+
+// TestIssueKeyKeyFileRemovedOnFailure checks that a failed users-file
+// replacement removes the key file.
+func TestIssueKeyKeyFileRemovedOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUsersFile(t, "users: hello\n")
+	keyFile := filepath.Join(dir, "alice.key")
+	if _, err := IssueKey(path, "alice", "", keyFile); err == nil {
+		t.Fatal("IssueKey() = nil, want the invalid file's error")
+	}
+	if _, err := os.Stat(keyFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the key file survived a failed replacement: %v", err)
+	}
+}
+
+// failDirectorySync makes every replacement fail after its rename.
+func failDirectorySync(t *testing.T, cause error) {
+	t.Helper()
+	old := replaceSyncDirectory
+	replaceSyncDirectory = func(string) error { return cause }
+	t.Cleanup(func() { replaceSyncDirectory = old })
+}
+
+// assertDirectorySyncError checks the failure text of a directory sync that
+// followed a rename.
+func assertDirectorySyncError(t *testing.T, err error, path string, cause error) {
+	t.Helper()
+	var syncErr *directorySyncError
+	if !errors.As(err, &syncErr) {
+		t.Fatalf("error = %T %v, want *directorySyncError", err, err)
+	}
+	want := path + " was changed, but its directory " + filepath.Dir(path) + " could not be synced: " + cause.Error()
+	if err.Error() != want {
+		t.Errorf("error = %q, want %q", err.Error(), want)
+	}
+}
+
+// TestIssueKeyKeyFileKeptOnDirectorySyncFailure checks that a key file survives
+// a replacement whose rename succeeded and whose directory sync failed: the
+// users file holds the key's hash, so the key is reported and kept.
+func TestIssueKeyKeyFileKeptOnDirectorySyncFailure(t *testing.T) {
+	cause := errors.New("injected directory sync failure")
+	dir := t.TempDir()
+	path := writeUsersFile(t, string(Template()))
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
+		t.Fatalf("AddUser(alice) = %v", err)
+	}
+	keyFile := filepath.Join(dir, "alice.key")
+	failDirectorySync(t, cause)
+
+	issued, err := IssueKey(path, "alice", "", keyFile)
+	assertDirectorySyncError(t, err, path, cause)
+	if issued.ID == "" || issued.KeyFile != keyFile || issued.Digest == "" {
+		t.Fatalf("Issued = %+v, want the id, key file and digest with the error", issued)
+	}
+	data, rerr := os.ReadFile(keyFile)
+	if rerr != nil {
+		t.Fatalf("the key file was removed: %v", rerr)
+	}
+	key := strings.TrimSuffix(string(data), "\n")
+	if key == "" || !strings.HasPrefix(key, "prk_") {
+		t.Fatalf("key file holds %q, want one relay API key", data)
+	}
+	if issued.Hash != HashKey(key) {
+		t.Errorf("Issued.Hash = %q, want the key file's key %q", issued.Hash, HashKey(key))
+	}
+	alice, _ := userNamed(mustLoad(t, path), "alice")
+	if len(alice.Keys) != 1 || alice.Keys[0].Hash != HashKey(key) {
+		t.Errorf("alice holds %+v, want the kept key", alice.Keys)
+	}
+}
+
+// TestIssueKeyKeyPrintedOnDirectorySyncFailure checks that without a key file
+// the key is still printed with the error.
+func TestIssueKeyKeyPrintedOnDirectorySyncFailure(t *testing.T) {
+	cause := errors.New("injected directory sync failure")
+	path := writeUsersFile(t, string(Template()))
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
+		t.Fatalf("AddUser(alice) = %v", err)
+	}
+	failDirectorySync(t, cause)
+
+	issued, err := IssueKey(path, "alice", "", "")
+	assertDirectorySyncError(t, err, path, cause)
+	if issued.ID == "" || !strings.HasPrefix(issued.Key, "prk_") || issued.KeyFile != "" {
+		t.Fatalf("Issued = %+v, want the id and the key itself with the error", issued)
+	}
+	alice, _ := userNamed(mustLoad(t, path), "alice")
+	if len(alice.Keys) != 1 || alice.Keys[0].Hash != HashKey(issued.Key) {
+		t.Errorf("alice holds %+v, want the issued key", alice.Keys)
+	}
+}
+
+// TestAddUserKeyFileKeptOnDirectorySyncFailure checks that user add keeps the
+// user and its key file when only the directory sync failed.
+func TestAddUserKeyFileKeptOnDirectorySyncFailure(t *testing.T) {
+	cause := errors.New("injected directory sync failure")
+	failDirectorySync(t, cause)
+	dir := t.TempDir()
+	path := writeUsersFile(t, string(Template()))
+	keyFile := filepath.Join(dir, "alice.key")
+
+	issued, err := AddUser(path, "alice", "", &IssueRequest{KeyFile: keyFile})
+	assertDirectorySyncError(t, err, path, cause)
+	if issued == nil || issued.ID == "" || issued.KeyFile != keyFile || issued.Digest == "" {
+		t.Fatalf("Issued = %+v, want the id, key file and digest with the error", issued)
+	}
+	data, rerr := os.ReadFile(keyFile)
+	if rerr != nil {
+		t.Fatalf("the key file was removed: %v", rerr)
+	}
+	key := strings.TrimSuffix(string(data), "\n")
+	if !strings.HasPrefix(key, "prk_") {
+		t.Fatalf("key file holds %q, want one relay API key", data)
+	}
+	alice, ok := userNamed(mustLoad(t, path), "alice")
+	if !ok || len(alice.Keys) != 1 || alice.Keys[0].Hash != HashKey(key) {
+		t.Errorf("alice = %+v (present %v), want the user and its key", alice, ok)
+	}
+}
+
+// TestAddUserKeyFileRemovedOnFailure checks that a failed users-file
+// replacement removes the key file a new user's key was written to.
+func TestAddUserKeyFileRemovedOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUsersFile(t, "users: hello\n")
+	keyFile := filepath.Join(dir, "alice.key")
+	if _, err := AddUser(path, "alice", "", &IssueRequest{KeyFile: keyFile}); err == nil {
+		t.Fatal("AddUser() = nil, want the invalid file's error")
+	}
+	if _, err := os.Stat(keyFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the key file survived a failed replacement: %v", err)
+	}
+}
+
+// TestAddUserWithIssueRequest checks that a user and its key are created in one
+// replacement and returned.
+func TestAddUserWithIssueRequest(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUsersFile(t, string(Template()))
+	keyFile := filepath.Join(dir, "alice.key")
+	issued, err := AddUser(path, "alice", "home lab", &IssueRequest{Note: "laptop", KeyFile: keyFile})
+	if err != nil {
+		t.Fatalf("AddUser() = %v", err)
+	}
+	if issued == nil || issued.ID == "" || issued.KeyFile != keyFile || issued.Key != "" {
+		t.Fatalf("Issued = %+v, want the key's id and file", issued)
+	}
+	file := mustLoad(t, path)
+	if issued.Digest != file.Digest {
+		t.Errorf("Digest = %q, want one replacement's digest %q", issued.Digest, file.Digest)
+	}
+	alice, _ := userNamed(file, "alice")
+	if alice.Note != "home lab" || len(alice.Keys) != 1 {
+		t.Fatalf("alice = %+v, want the note and one key", alice)
+	}
+	if alice.Keys[0].Note != "laptop" || alice.Keys[0].ID != issued.ID {
+		t.Errorf("key = %+v, want the issued key with its note", alice.Keys[0])
+	}
+}
+
+// TestAddUserWithoutRequestReturnsNil checks that AddUser without a request
+// creates only the user and returns nil.
+func TestAddUserWithoutRequestReturnsNil(t *testing.T) {
+	path := writeUsersFile(t, string(Template()))
+	issued, err := AddUser(path, "alice", "", nil)
+	if err != nil {
+		t.Fatalf("AddUser() = %v", err)
+	}
+	if issued != nil {
+		t.Errorf("Issued = %+v, want nil", issued)
+	}
+	if alice, _ := userNamed(mustLoad(t, path), "alice"); len(alice.Keys) != 0 {
+		t.Errorf("alice holds %d keys, want none", len(alice.Keys))
+	}
+}
+
+// TestSetDisabledAndRemoveDigests checks that both operations return the digest
+// of the content on disk.
+func TestSetDisabledAndRemoveDigests(t *testing.T) {
+	path := writeUsersFile(t, string(Template()))
+	if _, err := AddUser(path, "alice", "", nil); err != nil {
+		t.Fatalf("AddUser: %v", err)
+	}
+	_, digest, err := SetDisabled(path, "alice", true)
+	if err != nil {
+		t.Fatalf("SetDisabled: %v", err)
+	}
+	if want := mustLoad(t, path).Digest; digest != want {
+		t.Errorf("SetDisabled digest = %q, want %q", digest, want)
+	}
+	_, digest, err = RemoveUser(path, "alice")
+	if err != nil {
+		t.Fatalf("RemoveUser: %v", err)
+	}
+	if want := mustLoad(t, path).Digest; digest != want {
+		t.Errorf("RemoveUser digest = %q, want %q", digest, want)
 	}
 }

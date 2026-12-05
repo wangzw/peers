@@ -39,18 +39,18 @@ func newUsersRelay(t *testing.T, extra string) *usersRelay {
 	if err := os.WriteFile(usersPath, relayusers.Template(), 0o600); err != nil {
 		t.Fatalf("write users template: %v", err)
 	}
-	if err := relayusers.AddUser(usersPath, "alice", ""); err != nil {
+	if _, err := relayusers.AddUser(usersPath, "alice", "", nil); err != nil {
 		t.Fatalf("add alice: %v", err)
 	}
-	aliceIssued, err := relayusers.IssueKey(usersPath, "alice", "")
+	aliceIssued, err := relayusers.IssueKey(usersPath, "alice", "", "")
 	if err != nil {
 		t.Fatalf("issue alice's key: %v", err)
 	}
 	aliceID, aliceKey := aliceIssued.ID, aliceIssued.Key
-	if err := relayusers.AddUser(usersPath, "bob", ""); err != nil {
+	if _, err := relayusers.AddUser(usersPath, "bob", "", nil); err != nil {
 		t.Fatalf("add bob: %v", err)
 	}
-	bobIssued, err := relayusers.IssueKey(usersPath, "bob", "")
+	bobIssued, err := relayusers.IssueKey(usersPath, "bob", "", "")
 	if err != nil {
 		t.Fatalf("issue bob's key: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestUsersReloadRevokesKey(t *testing.T) {
 func TestUsersReloadDisablesUser(t *testing.T) {
 	u := newUsersRelay(t, "log:\n  level: debug\n")
 
-	second, err := relayusers.IssueKey(u.usersPath, "alice", "")
+	second, err := relayusers.IssueKey(u.usersPath, "alice", "", "")
 	if err != nil {
 		t.Fatalf("issue alice's second key: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestUsersReloadDisablesUser(t *testing.T) {
 		t.Fatalf("dial leg answer = %v, want Joined", msg)
 	}
 
-	if _, err := relayusers.SetDisabled(u.usersPath, "alice", true); err != nil {
+	if _, _, err := relayusers.SetDisabled(u.usersPath, "alice", true); err != nil {
 		t.Fatalf("disable alice: %v", err)
 	}
 	leg1.expectClosed()
@@ -304,7 +304,7 @@ func TestUsersReloadAdoptsRenamedFile(t *testing.T) {
 // registers without a restart.
 func TestUsersReloadAdoptsIssuedKey(t *testing.T) {
 	u := newUsersRelay(t, "log:\n  level: debug\n")
-	issued, err := relayusers.IssueKey(u.usersPath, "bob", "")
+	issued, err := relayusers.IssueKey(u.usersPath, "bob", "", "")
 	if err != nil {
 		t.Fatalf("issue key: %v", err)
 	}
@@ -325,10 +325,10 @@ func TestUsersWatchReadsOnStart(t *testing.T) {
 	if err := os.WriteFile(usersPath, relayusers.Template(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := relayusers.AddUser(usersPath, "alice", ""); err != nil {
+	if _, err := relayusers.AddUser(usersPath, "alice", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	issued, err := relayusers.IssueKey(usersPath, "alice", "")
+	issued, err := relayusers.IssueKey(usersPath, "alice", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
