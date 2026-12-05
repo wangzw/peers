@@ -35,11 +35,9 @@ type receiveFixture struct {
 func defaultReceiveSettings() sendSettings {
 	return sendSettings{
 		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    10 * time.Millisecond,
 		InboxBackoff:   2 * time.Millisecond,
 		InboxTimeout:   time.Second,
 		DedupeWindow:   time.Minute,
-		LinkRetries:    2,
 		InboxRetries:   2,
 	}
 }

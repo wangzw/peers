@@ -8,7 +8,6 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,11 +54,9 @@ func newSendPeerFixture(t *testing.T, role pairing.Role) *sendPeerFixture {
 	}
 	settings := newFakeSettings(sendSettings{
 		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    10 * time.Millisecond,
 		InboxBackoff:   5 * time.Millisecond,
 		InboxTimeout:   time.Second,
 		DedupeWindow:   time.Minute,
-		LinkRetries:    3,
 		InboxRetries:   2,
 	}, "hostA")
 
@@ -110,13 +107,14 @@ func (f *sendPeerFixture) send(caller agentView, to, text string) error {
 	if !ok {
 		f.t.Fatalf("parseTarget(%q) rejected the address", to)
 	}
+	now := time.Now()
 	return f.delivery.sendToPeer(context.Background(), peerSend{
 		Caller:    caller,
 		Peer:      f.peer,
 		Addr:      addr,
 		MessageID: sendPeerMsgID,
 		Text:      text,
-		Deadline:  time.Now().Add(f.settings.Send().RequestTimeout),
+		Budget:    sendBudget{Start: now, Deadline: now.Add(f.settings.Send().RequestTimeout)},
 	})
 }
 
@@ -336,14 +334,12 @@ func TestSendPeerNoRetryOnPeerError(t *testing.T) {
 	}
 }
 
-// TestSendPeerDialerKicksAndGivesUp checks that a dialer spends its retry budget on kicks and reports peer_unreachable without sending.
-func TestSendPeerDialerKicksAndGivesUp(t *testing.T) {
+// TestSendPeerDialerWaitsBudget checks that a send with no reachability record
+// waits out the budget once and reports the connected description, without
+// retrying.
+func TestSendPeerDialerWaitsBudget(t *testing.T) {
 	f := newSendPeerFixture(t, pairing.RoleDialer)
-	f.settings.SetSettings(sendSettings{
-		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    10 * time.Millisecond,
-		LinkRetries:    3,
-	})
+	f.settings.SetSettings(sendSettings{RequestTimeout: 200 * time.Millisecond})
 
 	start := time.Now()
 	err := f.send(f.caller("api-worker", "1a2b3c"), "frontend@hostB", "hello")
@@ -353,45 +349,49 @@ func TestSendPeerDialerKicksAndGivesUp(t *testing.T) {
 	if e.Code != localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE {
 		t.Fatalf("Code = %v, want PEER_UNREACHABLE", e.Code)
 	}
-	if !strings.HasPrefix(e.Message, "Not sent") {
-		t.Fatalf("Message = %q, want it to start with %q", e.Message, "Not sent")
+	want := "Not sent: the link to Broker hostB did not carry the request within 200ms; retry shortly"
+	if e.Message != want {
+		t.Fatalf("Message = %q, want %q", e.Message, want)
 	}
-	if kicks := f.net.kicks(f.self, f.peer); kicks != 3 {
-		t.Fatalf("kicks = %d, want 3", kicks)
+	if kicks := f.net.kicks(f.self, f.peer); kicks != 0 {
+		t.Fatalf("kicks = %d, want 0: a send does not retry", kicks)
 	}
 	if n := len(f.net.requests(f.self, f.peer)); n != 0 {
 		t.Fatalf("requests = %d, want 0: nothing was ever sent", n)
 	}
-	if elapsed >= time.Second {
-		t.Fatalf("elapsed = %v, want under 1s: retries must not wait out the 2s budget", elapsed)
+	if elapsed < 150*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("elapsed = %v, want about the 200ms budget", elapsed)
 	}
 }
 
-// TestSendPeerDialerRecoversAfterKick checks that a dialer sends once the link comes up through a kick.
-func TestSendPeerDialerRecoversAfterKick(t *testing.T) {
+// TestSendPeerDialerDeliversWhenLinkReturns checks that a send delivers once the
+// link comes up within the budget.
+func TestSendPeerDialerDeliversWhenLinkReturns(t *testing.T) {
 	f := newSendPeerFixture(t, pairing.RoleDialer)
-	f.settings.SetSettings(sendSettings{
-		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    10 * time.Millisecond,
-		LinkRetries:    5,
-	})
+	f.settings.SetSettings(sendSettings{RequestTimeout: time.Second})
 	caller := f.caller("api-worker", "1a2b3c")
 	f.share(caller.ID, "t1")
 	f.member(remoteMember{Name: "frontend", Ref: "abc123"}, "t1")
 	f.handle(deliveredAnswer(t, nil))
 
-	var kicks atomic.Int32
-	f.net.onKick(f.self, f.peer, func() {
-		if kicks.Add(1) == 2 {
-			f.net.setUp(f.self, f.peer, true)
-		}
-	})
+	done := make(chan error, 1)
+	go func() { done <- f.send(caller, "frontend@hostB", "hello") }()
+	waitForRegistrations(t, f.delivery.waiter, f.peer, 1)
+	f.net.setUp(f.self, f.peer, true)
 
-	if err := f.send(caller, "frontend@hostB", "hello"); err != nil {
-		t.Fatalf("sendToPeer = %v, want nil after the link recovers", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("sendToPeer = %v, want nil after the link recovers", err)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("sendToPeer did not finish once the link returned")
 	}
 	if n := len(f.net.requests(f.self, f.peer)); n != 1 {
 		t.Fatalf("requests = %d, want 1 after the link recovers", n)
+	}
+	if kicks := f.net.kicks(f.self, f.peer); kicks != 0 {
+		t.Fatalf("kicks = %d, want 0", kicks)
 	}
 }
 
@@ -411,17 +411,13 @@ func (l *upDuringEstablishedLink) Established(p peerID) bool {
 // TestSendPeerUpRaceWithGeneration checks that an up event landing before the wait begins still wakes it for both roles.
 func TestSendPeerUpRaceWithGeneration(t *testing.T) {
 	for _, role := range []pairing.Role{pairing.RoleDialer, pairing.RoleAcceptor} {
-		name, wantKicks := "dialer", 1
+		name := "dialer"
 		if role == pairing.RoleAcceptor {
-			name, wantKicks = "acceptor", 0
+			name = "acceptor"
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newSendPeerFixture(t, role)
-			f.settings.SetSettings(sendSettings{
-				RequestTimeout: 2 * time.Second,
-				LinkBackoff:    time.Second,
-				LinkRetries:    3,
-			})
+			f.settings.SetSettings(sendSettings{RequestTimeout: 2 * time.Second})
 			caller := f.caller("api-worker", "1a2b3c")
 			f.share(caller.ID, "t1")
 			f.member(remoteMember{Name: "frontend", Ref: "abc123"}, "t1")
@@ -450,43 +446,10 @@ func TestSendPeerUpRaceWithGeneration(t *testing.T) {
 			if n := len(f.net.requests(f.self, f.peer)); n != 1 {
 				t.Fatalf("requests = %d, want 1", n)
 			}
-			if kicks := f.net.kicks(f.self, f.peer); kicks != wantKicks {
-				t.Fatalf("kicks = %d, want %d: the wait must not burn the retry budget", kicks, wantKicks)
+			if kicks := f.net.kicks(f.self, f.peer); kicks != 0 {
+				t.Fatalf("kicks = %d, want 0: a send does not retry", kicks)
 			}
 		})
-	}
-}
-
-// TestSendPeerBackoffDoubles checks that the wait between kicks doubles.
-func TestSendPeerBackoffDoubles(t *testing.T) {
-	f := newSendPeerFixture(t, pairing.RoleDialer)
-	f.settings.SetSettings(sendSettings{
-		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    10 * time.Millisecond,
-		LinkRetries:    4,
-	})
-
-	var mu sync.Mutex
-	var at []time.Time
-	f.net.onKick(f.self, f.peer, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		at = append(at, time.Now())
-	})
-
-	err := f.send(f.caller("api-worker", "1a2b3c"), "frontend@hostB", "hello")
-	_ = requireSendPeerError(t, err)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(at) != 4 {
-		t.Fatalf("kicks = %d, want 4", len(at))
-	}
-	want := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond}
-	for i := range want {
-		if gap := at[i+1].Sub(at[i]); gap < want[i] {
-			t.Fatalf("gap %d = %v, want at least %v", i+1, gap, want[i])
-		}
 	}
 }
 
@@ -494,11 +457,7 @@ func TestSendPeerBackoffDoubles(t *testing.T) {
 func TestSendPeerAcceptorWaitsBudget(t *testing.T) {
 	const budget = 300 * time.Millisecond
 	f := newSendPeerFixture(t, pairing.RoleAcceptor)
-	f.settings.SetSettings(sendSettings{
-		RequestTimeout: budget,
-		LinkBackoff:    10 * time.Millisecond,
-		LinkRetries:    3,
-	})
+	f.settings.SetSettings(sendSettings{RequestTimeout: budget})
 
 	const margin = 700 * time.Millisecond
 	done := make(chan error, 1)
@@ -516,6 +475,10 @@ func TestSendPeerAcceptorWaitsBudget(t *testing.T) {
 	if e.Code != localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE {
 		t.Fatalf("Code = %v, want PEER_UNREACHABLE", e.Code)
 	}
+	want := "Not sent: the link to Broker hostB did not carry the request within 300ms; retry shortly"
+	if e.Message != want {
+		t.Fatalf("Message = %q, want %q", e.Message, want)
+	}
 	if kicks := f.net.kicks(f.self, f.peer); kicks != 0 {
 		t.Fatalf("kicks = %d, want 0: an acceptor does not dial", kicks)
 	}
@@ -530,11 +493,7 @@ func TestSendPeerAcceptorWaitsBudget(t *testing.T) {
 // TestSendPeerAcceptorDeliversWhenDialerConnects checks that an acceptor waits for the peer to connect and then delivers.
 func TestSendPeerAcceptorDeliversWhenDialerConnects(t *testing.T) {
 	f := newSendPeerFixture(t, pairing.RoleAcceptor)
-	f.settings.SetSettings(sendSettings{
-		RequestTimeout: time.Second,
-		LinkBackoff:    10 * time.Millisecond,
-		LinkRetries:    3,
-	})
+	f.settings.SetSettings(sendSettings{RequestTimeout: time.Second})
 	caller := f.caller("api-worker", "1a2b3c")
 	f.share(caller.ID, "t1")
 	f.member(remoteMember{Name: "frontend", Ref: "abc123"}, "t1")
@@ -614,11 +573,7 @@ func (l *unreadableReplyLink) Request(context.Context, peerID, link.Frame) (link
 func TestSendPeerUnreadableReplyIsDeliveryUnknown(t *testing.T) {
 	f := newSendPeerFixture(t, pairing.RoleDialer)
 	f.net.setUp(f.self, f.peer, true)
-	f.settings.SetSettings(sendSettings{
-		RequestTimeout: 200 * time.Millisecond,
-		LinkBackoff:    10 * time.Millisecond,
-		LinkRetries:    3,
-	})
+	f.settings.SetSettings(sendSettings{RequestTimeout: 200 * time.Millisecond})
 	caller := f.caller("api-worker", "1a2b3c")
 	f.share(caller.ID, "t1")
 	f.member(remoteMember{Name: "frontend", Ref: "abc123"}, "t1")
@@ -938,11 +893,7 @@ func TestSendPeerUnrecognizedErrorLogsEvent(t *testing.T) {
 // alias the peer reports, not a locally assigned one.
 func TestSendPeerErrorUsesReportedAlias(t *testing.T) {
 	f := newSendPeerFixture(t, pairing.RoleDialer)
-	f.settings.SetSettings(sendSettings{
-		RequestTimeout: 200 * time.Millisecond,
-		LinkBackoff:    time.Millisecond,
-		LinkRetries:    1,
-	})
+	f.settings.SetSettings(sendSettings{RequestTimeout: 200 * time.Millisecond})
 	f.peers.effective[f.peer] = "lab-reported"
 
 	err := f.send(f.caller("api-worker", "1a2b3c"), "frontend@hostB", "hello")

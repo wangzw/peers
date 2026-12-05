@@ -68,11 +68,9 @@ type sendFixture struct {
 func defaultSendSettings() sendSettings {
 	return sendSettings{
 		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    10 * time.Millisecond,
 		InboxBackoff:   5 * time.Millisecond,
 		InboxTimeout:   time.Second,
 		DedupeWindow:   time.Minute,
-		LinkRetries:    3,
 		InboxRetries:   2,
 	}
 }
@@ -383,8 +381,8 @@ func TestSendRemoteDispatch(t *testing.T) {
 	timeout := defaultSendSettings().RequestTimeout
 	earliest := before.Add(timeout)
 	latest := after.Add(timeout)
-	if got.Deadline.Before(earliest) || got.Deadline.After(latest) {
-		t.Fatalf("deadline = %v, want between %v and %v", got.Deadline, earliest, latest)
+	if got.Budget.Deadline.Before(earliest) || got.Budget.Deadline.After(latest) {
+		t.Fatalf("deadline = %v, want between %v and %v", got.Budget.Deadline, earliest, latest)
 	}
 	if got.Text != "hi" {
 		t.Fatalf("text = %q, want %q", got.Text, "hi")

@@ -63,11 +63,9 @@ type configSettings struct {
 func (s configSettings) Send() sendSettings {
 	return sendSettings{
 		RequestTimeout: s.duration("send.request_timeout", 20*time.Second),
-		LinkBackoff:    s.duration("send.link_backoff", 500*time.Millisecond),
 		InboxBackoff:   s.duration("send.inbox_backoff", 200*time.Millisecond),
 		InboxTimeout:   s.duration("send.inbox_timeout", 5*time.Second),
 		DedupeWindow:   s.duration("send.dedupe_window", 5*time.Minute),
-		LinkRetries:    s.integer("send.link_retries", 5),
 		InboxRetries:   s.integer("send.inbox_retries", 2),
 	}
 }

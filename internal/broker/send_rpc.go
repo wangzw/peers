@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
@@ -12,6 +13,14 @@ import (
 // own account; the send runs synchronously and its result is returned unchanged
 // as a gRPC status with exactly one ErrorDetail on failure.
 func (b *Broker) Send(ctx context.Context, req *localpb.SendRequest) (*localpb.SendResponse, error) {
+	// The budget is counted from here, before any Broker lock, so a delay
+	// before the delivery starts still comes out of it.
+	entry := time.Now()
+	var budget sendBudget
+	if b.deps.Delivery != nil {
+		budget = b.deps.Delivery.budgetAt(ctx, entry)
+	}
+
 	if _, err := b.agentFor(ctx, req.GetAgentId()); err != nil {
 		return nil, toStatus(err)
 	}
@@ -26,7 +35,7 @@ func (b *Broker) Send(ctx context.Context, req *localpb.SendRequest) (*localpb.S
 			"message delivery is not assembled"))
 	}
 
-	if err := b.deps.Delivery.Send(ctx, viewOf(snap), req.GetToAddress(), req.GetMessage()); err != nil {
+	if err := b.deps.Delivery.sendWithin(ctx, viewOf(snap), req.GetToAddress(), req.GetMessage(), budget); err != nil {
 		return nil, toStatus(b.decoratePeerUnreachable(err, req.GetToAddress()))
 	}
 	return &localpb.SendResponse{}, nil

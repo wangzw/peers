@@ -176,7 +176,8 @@ func (f fakeSendPeers) Role(peerID) pairing.Role { return f.role }
 func TestPeerUnreachableReasonOnlyForAcceptor(t *testing.T) {
 	b := degradedTestBroker(t)
 	newUnreachable := func() error {
-		return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "Broker %s is unreachable", "hostA.peer")
+		return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+			"Broker %s has been unreachable since 2026-01-02T03:04:05Z; latest reason: none of its addresses could be reached", "hostA.peer")
 	}
 	usePeers := func(role pairing.Role, known bool) {
 		var peers []pairing.Peer

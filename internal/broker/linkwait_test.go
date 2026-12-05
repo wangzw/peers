@@ -247,8 +247,6 @@ func TestSendWaitsForUpWhenEstablishedIsStale(t *testing.T) {
 	}
 	settings := newFakeSettings(sendSettings{
 		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    20 * time.Millisecond,
-		LinkRetries:    3,
 		DedupeWindow:   time.Minute,
 	}, "hostA")
 	clock := newFakeClock(time.Now())
@@ -264,6 +262,7 @@ func TestSendWaitsForUpWhenEstablishedIsStale(t *testing.T) {
 	if !ok {
 		t.Fatal("parseTarget rejected frontend@hostB")
 	}
+	now := time.Now()
 	done := make(chan error, 1)
 	go func() {
 		done <- d.sendToPeer(context.Background(), peerSend{
@@ -272,7 +271,7 @@ func TestSendWaitsForUpWhenEstablishedIsStale(t *testing.T) {
 			Addr:      addr,
 			MessageID: "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b",
 			Text:      "hello",
-			Deadline:  time.Now().Add(time.Hour),
+			Budget:    sendBudget{Start: now, Deadline: now.Add(time.Hour)},
 		})
 	}()
 
@@ -283,20 +282,9 @@ func TestSendWaitsForUpWhenEstablishedIsStale(t *testing.T) {
 	}
 
 	waitForWaitOrDone(t, d.waiter, peer, done)
-	if got := l.kickCount(); got != 1 {
-		t.Fatalf("kicks after the first failed request = %d, want 1", got)
-	}
-
-	clock.Advance(20 * time.Millisecond)
-	waitForKicks(t, l, 2)
-	waitForWaitOrDone(t, d.waiter, peer, done)
-	if got := l.kickCount(); got != 2 {
-		t.Fatalf("kicks after one backoff = %d, want 2", got)
-	}
-
 	select {
 	case err := <-done:
-		t.Fatalf("sendToPeer gave up before the link came up: %v (kicks %d)", err, l.kickCount())
+		t.Fatalf("sendToPeer gave up before the link came up: %v", err)
 	default:
 	}
 
@@ -309,6 +297,9 @@ func TestSendWaitsForUpWhenEstablishedIsStale(t *testing.T) {
 		}
 	case <-time.After(eventTimeout):
 		t.Fatal("sendToPeer did not finish after the link came up")
+	}
+	if got := l.kickCount(); got != 0 {
+		t.Fatalf("kicks = %d, want 0: a send does not retry", got)
 	}
 }
 
@@ -357,17 +348,6 @@ func waitForWaitOrDone(t *testing.T, w *linkWaiter, p peerID, done <-chan error)
 		}
 		if !time.Now().Before(deadline) {
 			t.Fatal("sendToPeer never waited for the link to come up")
-		}
-		runtime.Gosched()
-	}
-}
-
-func waitForKicks(t *testing.T, l *staleLink, n int) {
-	t.Helper()
-	deadline := time.Now().Add(eventTimeout)
-	for l.kickCount() < n {
-		if !time.Now().Before(deadline) {
-			t.Fatalf("kicks = %d, want %d", l.kickCount(), n)
 		}
 		runtime.Gosched()
 	}
