@@ -416,4 +416,4 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Default topic at creation, membership storage and restoration | Implemented | `internal/chat/entry.go` (`New`), `internal/chat/runner.go` (`session.onComplete`, `session.onMembership`), `internal/chat/running.go` (`Running.SaveTopics`) |
 | Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
 | Interactive interface | Implemented | `internal/chat/interactive.go` (`interactive`, `editor`), `internal/chat/escape.go` (`escapeText`) |
-| Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.serve`) |
+| Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.warning`, `lineMode.serve`) |
