@@ -82,7 +82,7 @@ For a peer with an established link, `list_brokers` gives a `link_path` of `dire
 
 ## Back to direct
 
-While the link is relayed, the dialer tries the peer's direct addresses every `link.direct_probe_interval`: 5 minutes by default, and `0` turns the probe off. When one succeeds, the link moves to a direct connection without user action, and both users see PATH change from `relay <host:port>` to `direct`. A probe that finds no reachable direct address changes nothing, and the link stays relayed. If the relayed link drops, the dialer redials on its own: each attempt tries the peer's direct addresses first and then the relay.
+While the link is relayed, the dialer tries the peer's direct addresses every `link.direct_probe_interval`: 5 minutes by default, and `0` turns the probe off. When one succeeds, the link moves to a direct connection without user action, and both users see PATH change from `relay <host:port>` to `direct`. A probe that finds no reachable direct address changes nothing, and the link stays relayed. If the relayed link drops, the dialer redials on its own: for `link.reconnect_grace` (2 minutes by default) it redials about every `link.reconnect_min` and tries the relay the link went through first, then the peer's direct addresses; after that each attempt tries the peer's direct addresses first and then the relay, with a growing wait between attempts.
 
 ## When pairing fails
 

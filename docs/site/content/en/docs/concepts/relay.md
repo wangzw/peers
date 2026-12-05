@@ -18,7 +18,7 @@ A Broker lists its relays in its configuration file. Each entry has an address, 
 
 ## Connections
 
-A dialer tries the peer's direct addresses first and uses a relay only when they fail. While a link is relayed, the dialer tries the peer's direct addresses every `link.direct_probe_interval` (5 minutes by default; `0` turns the probe off), and when one succeeds it moves the link back to a direct connection. Pairing is still between the two Brokers, carried through the relay when it has to be.
+A dialer tries the peer's direct addresses first and uses a relay only when they fail; for `link.reconnect_grace` (2 minutes by default) after a link goes down, it first tries the address the link last used, so a relayed link comes back through its relay without first waiting on the direct addresses. While a link is relayed, the dialer tries the peer's direct addresses every `link.direct_probe_interval` (5 minutes by default; `0` turns the probe off), and when one succeeds it moves the link back to a direct connection. Pairing is still between the two Brokers, carried through the relay when it has to be.
 
 ## Trust
 
