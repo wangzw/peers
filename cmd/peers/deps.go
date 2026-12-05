@@ -5,6 +5,8 @@ import (
 	"io"
 	"time"
 
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/service"
@@ -80,8 +82,21 @@ type deps struct {
 	runSetOnline     func(ctx context.Context, online bool, stdout io.Writer) error
 	serviceInstalled func(level service.Level) (bool, error)
 
-	runConfigGet        func(ctx context.Context, key string, stdout io.Writer) error
-	runConfigSet        func(ctx context.Context, key, value string, stdout io.Writer) error
+	runConfigGet func(ctx context.Context, key string, stdout io.Writer) error
+	runConfigSet func(ctx context.Context, key, value string, stdout io.Writer) error
+
+	// The relay entry commands' seams: the running Broker's relay status, the
+	// configuration file's reader and editor, the file each mode uses, the clock
+	// the adoption and outcome waits use, and the key input's terminal check and
+	// no-echo read.
+	relayStatus         func(ctx context.Context) (termcmd.RelayStatus, error)
+	relayRead           func(path string) (*config.RelayEntries, error)
+	relayEdit           func(path string, edit func(*config.RelayEntries) error) (string, error)
+	configFilePath      func(mode config.Mode) (string, error)
+	now                 func() time.Time
+	sleep               func(time.Duration)
+	terminalInput       func(io.Reader) bool
+	readNoEcho          func(io.Reader) (string, error)
 	runPairingKeyCreate func(ctx context.Context, stdout io.Writer) error
 	runPeerList         func(ctx context.Context, stdout io.Writer) error
 	runPeerConnect      func(ctx context.Context, address, key string, stdout io.Writer) error
