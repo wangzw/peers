@@ -64,7 +64,7 @@ peers key create
 
 The result gives a one-time key that expires after 10 minutes and stops working after one successful pairing, and a paste-ready connect prompt. Among the shown addresses is this Broker's relay address, written `hostname(relay://<host:port>/<rendezvous id>)`. The name before the parentheses is the machine's system host name: the name the operating system reports for the machine, with every character other than letters, digits, `.`, `-` and `_` replaced by `-`. It is not `broker.alias`, so a container shows its own host name. It is the same for every address of the key, direct and relay. It is only there for the user to recognise the host and plays no part in the connection or in the Broker's identity. Inside the parentheses is the relay address a dialer uses, the relay's `host:port` and this Broker's rendezvous id there. The address is not secret and may travel separately from the key. Pass the prompt to the other host's user through the trusted channel, and do not let an agent forward the key or the prompt.
 
-A Broker that does not listen can still create a key while it holds a relay registration; its shown addresses are then relay addresses only.
+A Broker that does not listen can still create a key while it holds a relay registration; its shown addresses are then relay addresses only. A Broker that listens but whose direct addresses are all private addresses or local names, such as `192.168.1.10` or `host1.local`, shows its relay addresses first, so the prompt's `peers broker connect` command uses its relay address; [`peers key create`]({{< relref "/docs/reference/cli" >}}#peers-key-create) gives the rule.
 
 ## Connect from the other host
 
