@@ -43,7 +43,10 @@ var (
 	errFrameProtocol   = errors.New("relayserver: protocol error")
 )
 
-var forwardBuffers = sync.Pool{New: func() any { return make([]byte, forwardBufferSize) }}
+var forwardBuffers = sync.Pool{New: func() any {
+	buf := make([]byte, forwardBufferSize)
+	return &buf
+}}
 
 // dataConn is one data connection of a relayed connection.
 //
@@ -170,8 +173,487 @@ type closeResult struct {
 	cause      closeCause
 }
 
+type direction struct {
+	from   dataConn
+	to     dataConn
+	buf    []byte
+	fromIs bool
+	toIs   bool
+
+	fromUser string
+	ping     *pausableTimer
+	frame    *pausableTimer
+}
+
+type forwarding struct {
+	parent  context.Context
+	connCtx context.Context
+	cancel  context.CancelCauseFunc
+
+	dialer dataConn
+	target dataConn
+	sides  sideInfo
+	bw     bandwidth
+	m      *meter
+
+	idle      *pausableTimer
+	dialerDir *direction
+	targetDir *direction
+
+	mu          sync.Mutex
+	terminated  bool
+	cause       closeCause
+	fromDialer  int64
+	fromTarget  int64
+	throttled   time.Duration
+	waitingDirs int
+
+	once      sync.Once
+	stopWatch func() bool
+}
+
 func forward(ctx context.Context, dialer, target dataConn, sides sideInfo, bw bandwidth, m *meter) closeResult {
-	_ = dialer.Close(causeRelayStopping)
-	_ = target.Close(causeRelayStopping)
-	return closeResult{}
+	connCtx, cancel := context.WithCancelCause(ctx)
+	f := &forwarding{
+		parent:  ctx,
+		connCtx: connCtx,
+		cancel:  cancel,
+		dialer:  dialer,
+		target:  target,
+		sides:   sides,
+		bw:      bw,
+		m:       m,
+	}
+	dialerBufPtr := getForwardBuffer()
+	targetBufPtr := getForwardBuffer()
+	defer putForwardBuffer(dialerBufPtr)
+	defer putForwardBuffer(targetBufPtr)
+	dialerBuf := *dialerBufPtr
+	targetBuf := *targetBufPtr
+
+	dialerDir := &direction{
+		from:     dialer,
+		to:       target,
+		buf:      dialerBuf,
+		fromIs:   true,
+		toIs:     false,
+		fromUser: sides.dialerUser,
+	}
+	targetDir := &direction{
+		from:     target,
+		to:       dialer,
+		buf:      targetBuf,
+		fromIs:   false,
+		toIs:     true,
+		fromUser: sides.targetUser,
+	}
+	f.idle = newPausableTimer(sides.idleLimit, false, func() {
+		f.terminate(causeIdleTimeout, causeIdleTimeout, causeIdleTimeout)
+	})
+	dialerDir.ping = newPausableTimer(sides.pingEvery, true, func() { f.ping(dialerDir) })
+	dialerDir.frame = newPausableTimer(sides.frameLimit, false, func() { f.endSide(true, causePingTimeout) })
+	targetDir.ping = newPausableTimer(sides.pingEvery, true, func() { f.ping(targetDir) })
+	targetDir.frame = newPausableTimer(sides.frameLimit, false, func() { f.endSide(false, causePingTimeout) })
+	f.dialerDir = dialerDir
+	f.targetDir = targetDir
+
+	f.stopWatch = context.AfterFunc(ctx, func() {
+		cause := cancellationCause(ctx)
+		f.terminate(cause, cause, cause)
+	})
+
+	f.m.opened(sides.dialerUser, sides.targetUser)
+
+	dialerDir.ping.start()
+	dialerDir.frame.start()
+	targetDir.ping.start()
+	targetDir.frame.start()
+	f.idle.start()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		f.run(targetDir)
+	}()
+	f.run(dialerDir)
+	wg.Wait()
+
+	if f.stopWatch != nil {
+		f.stopWatch()
+	}
+	f.stopTimers()
+	f.waitTimers()
+	f.terminate(causePeerClosed, causePeerClosed, causePeerClosed)
+
+	f.mu.Lock()
+	result := closeResult{
+		fromDialer: f.fromDialer,
+		fromTarget: f.fromTarget,
+		throttled:  f.throttled,
+		cause:      f.cause,
+	}
+	f.mu.Unlock()
+	return result
+}
+
+func (f *forwarding) run(d *direction) {
+	defer d.ping.stop()
+	defer d.frame.stop()
+	for {
+		if f.stopped() {
+			f.cancelOnParentCause()
+			return
+		}
+		n, err := d.from.ReadMessage(d.buf)
+		if f.stopped() {
+			f.cancelOnParentCause()
+			return
+		}
+		if err != nil {
+			if f.handleReadError(d, err) {
+				return
+			}
+			continue
+		}
+		d.frame.reset()
+		if !f.forwardMessage(d, n) {
+			return
+		}
+	}
+}
+
+func (f *forwarding) stopped() bool {
+	return f.isTerminated() || f.connCtx.Err() != nil
+}
+
+func (f *forwarding) handleReadError(d *direction, err error) bool {
+	if f.isTerminated() {
+		return true
+	}
+	f.endSide(d.fromIs, causeSelfClosed)
+	return true
+}
+
+func (f *forwarding) forwardMessage(d *direction, n int) bool {
+	if f.stopped() {
+		return false
+	}
+	if d.fromIs {
+		f.fromDialer += int64(n)
+	} else {
+		f.fromTarget += int64(n)
+	}
+	f.m.add(d.fromUser, int64(n))
+
+	d.ping.pause()
+	d.frame.pause()
+	f.idle.pause()
+	f.beginWait()
+	waited, err := f.bw.takeBandwidth(f.connCtx, d.fromUser, n)
+	f.endWait()
+	if waited > 0 {
+		f.m.throttled(d.fromUser, waited)
+		f.mu.Lock()
+		f.throttled += waited
+		f.mu.Unlock()
+	}
+	if err != nil {
+		f.cancelOnParentCause()
+		if f.isTerminated() {
+			return false
+		}
+		f.endSide(d.fromIs, causeSelfClosed)
+		return false
+	}
+	if f.stopped() {
+		f.cancelOnParentCause()
+		return false
+	}
+
+	err = f.writeWithTimeout(d.toIs, func() error { return d.to.WriteMessage(d.buf[:n]) })
+	if err != nil {
+		f.cancelOnParentCause()
+		if f.isTerminated() {
+			return false
+		}
+		f.endSide(d.toIs, causeSelfClosed)
+		return false
+	}
+	d.ping.resume()
+	d.frame.resume()
+	f.idle.resume()
+	f.idle.reset()
+	return true
+}
+
+func (f *forwarding) ping(d *direction) {
+	if f.isTerminated() || d.ping.isPaused() {
+		return
+	}
+	err := f.writeWithTimeout(d.fromIs, func() error { return d.from.Ping() })
+	if err == nil {
+		return
+	}
+	f.cancelOnParentCause()
+	if f.isTerminated() {
+		return
+	}
+	f.endSide(d.fromIs, causeSelfClosed)
+}
+
+func (f *forwarding) writeWithTimeout(isDialer bool, write func() error) error {
+	timer := time.AfterFunc(f.sides.writeLimit(), func() {
+		f.endSide(isDialer, causeWriteTimeout)
+	})
+	err := write()
+	timer.Stop()
+	return err
+}
+
+func (f *forwarding) cancelOnParentCause() {
+	if f.parent.Err() == nil {
+		return
+	}
+	cause := cancellationCause(f.parent)
+	f.terminate(cause, cause, cause)
+}
+
+func (f *forwarding) endSide(isDialer bool, sideCause closeCause) {
+	if f.isTerminated() {
+		return
+	}
+	if f.parent.Err() != nil {
+		cause := cancellationCause(f.parent)
+		f.terminate(cause, cause, cause)
+		return
+	}
+	connCause := sideCause
+	if sideCause == causeSelfClosed {
+		connCause = causePeerClosed
+	}
+	if isDialer {
+		f.terminate(sideCause, causePeerClosed, connCause)
+	} else {
+		f.terminate(causePeerClosed, sideCause, connCause)
+	}
+}
+
+func (f *forwarding) terminate(dialerCause, targetCause, cause closeCause) {
+	f.once.Do(func() {
+		f.mu.Lock()
+		f.terminated = true
+		f.cause = cause
+		f.mu.Unlock()
+		f.cancel(cause)
+		f.stopTimers()
+		_ = f.dialer.Close(dialerCause)
+		_ = f.target.Close(targetCause)
+	})
+}
+
+func (f *forwarding) isTerminated() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.terminated
+}
+
+func (f *forwarding) beginWait() {
+	f.mu.Lock()
+	f.waitingDirs++
+	first := f.waitingDirs == 1
+	f.mu.Unlock()
+	if first {
+		f.m.waiting(1)
+	}
+}
+
+func (f *forwarding) endWait() {
+	f.mu.Lock()
+	f.waitingDirs--
+	last := f.waitingDirs == 0
+	f.mu.Unlock()
+	if last {
+		f.m.waiting(-1)
+	}
+}
+
+func (f *forwarding) stopTimers() {
+	f.mu.Lock()
+	dialerDir := f.dialerDir
+	targetDir := f.targetDir
+	idle := f.idle
+	f.mu.Unlock()
+	if dialerDir != nil {
+		dialerDir.ping.stop()
+		dialerDir.frame.stop()
+	}
+	if targetDir != nil {
+		targetDir.ping.stop()
+		targetDir.frame.stop()
+	}
+	if idle != nil {
+		idle.stop()
+	}
+}
+
+func (f *forwarding) waitTimers() {
+	f.mu.Lock()
+	dialerDir := f.dialerDir
+	targetDir := f.targetDir
+	idle := f.idle
+	f.mu.Unlock()
+	if dialerDir != nil {
+		dialerDir.ping.wait()
+		dialerDir.frame.wait()
+	}
+	if targetDir != nil {
+		targetDir.ping.wait()
+		targetDir.frame.wait()
+	}
+	if idle != nil {
+		idle.wait()
+	}
+}
+
+func cancellationCause(ctx context.Context) closeCause {
+	var cause closeCause
+	if errors.As(context.Cause(ctx), &cause) {
+		return cause
+	}
+	return causeRelayStopping
+}
+
+// pausableTimer is a one-shot or periodic timer that pause and resume can stop
+// and restart with the time it had left. All state is guarded by one mutex.
+type pausableTimer struct {
+	mu       sync.Mutex
+	period   func() time.Duration
+	periodic bool
+	fn       func()
+
+	timer     *time.Timer
+	deadline  time.Time
+	remaining time.Duration
+	pausers   int
+	stopped   bool
+	fired     bool
+	gen       uint64
+	callbacks sync.WaitGroup
+}
+
+func newPausableTimer(period func() time.Duration, periodic bool, fn func()) *pausableTimer {
+	return &pausableTimer{period: period, periodic: periodic, fn: fn}
+}
+
+func (t *pausableTimer) start() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.pausers > 0 || t.timer != nil || t.fired {
+		return
+	}
+	t.armLocked(t.period())
+}
+
+func (t *pausableTimer) armLocked(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	t.deadline = time.Now().Add(d)
+	t.gen++
+	gen := t.gen
+	t.timer = time.AfterFunc(d, func() { t.fire(gen) })
+}
+
+func (t *pausableTimer) fire(gen uint64) {
+	t.mu.Lock()
+	if t.stopped || t.pausers > 0 || gen != t.gen {
+		t.mu.Unlock()
+		return
+	}
+	t.timer = nil
+	if t.periodic {
+		t.armLocked(t.period())
+	} else {
+		t.fired = true
+	}
+	t.callbacks.Add(1)
+	fn := t.fn
+	t.mu.Unlock()
+	defer t.callbacks.Done()
+	fn()
+}
+
+func (t *pausableTimer) reset() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		return
+	}
+	if t.pausers > 0 {
+		t.remaining = t.period()
+		return
+	}
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	t.fired = false
+	t.armLocked(t.period())
+}
+
+func (t *pausableTimer) pause() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.fired {
+		return
+	}
+	t.pausers++
+	if t.pausers > 1 {
+		return
+	}
+	t.remaining = time.Until(t.deadline)
+	if t.remaining < 0 {
+		t.remaining = 0
+	}
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+}
+
+func (t *pausableTimer) resume() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.pausers == 0 {
+		return
+	}
+	t.pausers--
+	if t.pausers > 0 {
+		return
+	}
+	t.armLocked(t.remaining)
+}
+
+func (t *pausableTimer) isPaused() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.stopped || t.pausers > 0
+}
+
+// wait blocks until every callback that has started has returned. Call it after
+// stop: stop takes the timer's lock, so a fire that passed its stopped check has
+// already recorded its callback by the time stop returns.
+func (t *pausableTimer) wait() {
+	t.callbacks.Wait()
+}
+
+func (t *pausableTimer) stop() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stopped = true
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
 }
