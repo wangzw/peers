@@ -419,6 +419,14 @@ An installation with `--user` MUST complete a user installation without asking; 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig048_InstallScriptBothFlags`, `TestREQBrokerConfig048_InstallScriptUserFlag`, `TestREQBrokerConfig048_InstallScriptSystemFlag`
 
+### REQ-broker-config-132
+
+When the directory of its level's configuration file does not exist, `peers service run` MUST create it with the mode the Broker requires, `0700` for a user Broker's `~/.peers` and `0755` for a system Broker's `/etc/peers`, and start.
+
+- **Acceptance**: As an ordinary account with no `~/.peers`, run `peers service run`: the Broker starts, `peers service status` reports it running, and `~/.peers` exists, is owned by the account and has mode `0700`. A system Broker started with no `/etc/peers` creates it owned by root with mode `0755`.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/service_run_config_dir_test.go` `TestREQBrokerConfig132_ServiceRunCreatesConfigDirectory` (user Broker); the system directories are covered by `TestPrepareDataDirsSystemPaths` in `internal/config/paths_coverage_test.go`, their modes under a restrictive umask by `TestPrepareDataDirsModesUnderUmask` in `internal/config`, and creation through `Load` by `TestLoadCreatesMissingUserDirectory` in `internal/config`
+
 ### REQ-broker-config-049
 
 When installation, upgrade or uninstallation fails, the output MUST state the specific reason, and MUST NOT say only that it cannot connect or did not start.

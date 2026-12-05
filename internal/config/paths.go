@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,12 +271,55 @@ const (
 	permShared
 )
 
+// afterDirCreate is a seam tests replace to race an entry into the path before
+// its mode is set; production code never replaces it.
+var afterDirCreate = func(string) {}
+
+func openDirNoFollow(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 func ensureDir(path string, mode os.FileMode, euid int, rule permRule) error {
-	if err := os.MkdirAll(path, mode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), mode); err != nil {
 		return fmt.Errorf("cannot create %s: %w", path, err)
 	}
-	if err := validateDir(path, euid, rule); err != nil {
+	// Only this call's own creation counts: an entry that already exists is
+	// handed to validateDir and left untouched.
+	if err := os.Mkdir(path, mode); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return validateDir(path, euid, rule)
+		}
+		return fmt.Errorf("cannot create %s: %w", path, err)
+	}
+	afterDirCreate(path)
+	// Mkdir applies the process umask, so the directory this call created may
+	// be narrower than required. Set the mode through a descriptor, not by
+	// path, so an entry another account swaps in is not followed or changed.
+	if err := setCreatedDirMode(path, mode, euid, rule); err != nil {
 		return err
+	}
+	return validateDir(path, euid, rule)
+}
+
+func setCreatedDirMode(path string, mode os.FileMode, euid int, rule permRule) error {
+	f, err := openDirNoFollow(path)
+	if err != nil {
+		return validateDir(path, euid, rule)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot inspect %s: %w", path, err)
+	}
+	if owner, ok := dirOwnerUID(info); ok && owner != euid {
+		return &dirOwnerMismatchError{path: path, owner: owner, want: euid}
+	}
+	if err := unix.Fchmod(int(f.Fd()), uint32(mode.Perm())); err != nil {
+		return fmt.Errorf("cannot set the mode of %s: %w", path, err)
 	}
 	return nil
 }
@@ -301,13 +345,12 @@ func validateDir(path string, euid int, rule permRule) error {
 	if !info.IsDir() {
 		return fmt.Errorf("cannot use %s: it is not a directory", path)
 	}
-	f, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	f, err := openDirNoFollow(path)
 	if err != nil {
 		return fmt.Errorf("cannot open %s: %w", path, err)
 	}
-	file := os.NewFile(uintptr(f), path)
-	st, err := file.Stat()
-	_ = file.Close()
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("cannot inspect %s: %w", path, err)
 	}
