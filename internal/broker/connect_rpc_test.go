@@ -366,7 +366,7 @@ func TestConnectLinkWaitEndsWhenEstablished(t *testing.T) {
 		if got := r.resp.GetLinkPath(); got != localpb.LinkPath_LINK_PATH_DIRECT {
 			t.Fatalf("LinkPath = %v, want DIRECT", got)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventTimeout):
 		t.Fatal("Connect did not return once a poll saw the link established")
 	}
 	if got := tb.clock.pendingTimers(); got != basePending {
@@ -544,7 +544,7 @@ func TestConnectLinkWaitNoDeadline(t *testing.T) {
 		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
 			t.Fatalf("LinkOutcome = %v, want NOT_ESTABLISHED", got)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventTimeout):
 		t.Fatal("Connect did not return after the wait limit")
 	}
 	if got := tb.clock.pendingTimers(); got != basePending {
@@ -636,7 +636,7 @@ func TestConnectReportsRefusedAddressList(t *testing.T) {
 			if got := r.resp.GetStatusDetail(); !strings.Contains(got, refused) {
 				t.Fatalf("StatusDetail = %q, want it to contain %q", got, refused)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(eventTimeout):
 			t.Fatal("Connect did not return after the wait limit")
 		}
 		if got := tb.clock.pendingTimers(); got != basePending {
@@ -687,7 +687,7 @@ func TestConnectClassifiesLinkAtLimit(t *testing.T) {
 				if got := r.resp.GetLinkPath(); got != localpb.LinkPath_LINK_PATH_UNSPECIFIED {
 					t.Fatalf("LinkPath = %v, want unspecified", got)
 				}
-			case <-time.After(2 * time.Second):
+			case <-time.After(eventTimeout):
 				t.Fatal("Connect did not return after the wait limit")
 			}
 			if got := tb.clock.pendingTimers(); got != basePending {
@@ -733,7 +733,7 @@ func TestConnectLinkRecordRemovedWhileWaiting(t *testing.T) {
 		if got := r.resp.GetStatusDetail(); got != noLinkRecordDetail {
 			t.Fatalf("StatusDetail = %q, want %q", got, noLinkRecordDetail)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(eventTimeout):
 		t.Fatal("Connect did not return after the link record disappeared")
 	}
 	if got := tb.clock.pendingTimers(); got != basePending {
