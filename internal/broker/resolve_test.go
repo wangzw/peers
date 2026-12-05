@@ -324,7 +324,8 @@ func TestRemoteRefMatchMutualPrefix(t *testing.T) {
 	}
 }
 
-// TestPickNotFound checks the ordinary miss, with the location in the message.
+// TestPickNotFound checks the ordinary miss, with the location and the
+// shared-topic hint in the message.
 func TestPickNotFound(t *testing.T) {
 	agents := []resolveAgent{{name: "api-worker", ref: "1a2b3c", visible: true}}
 	resolveBothKinds(t, agents, func(t *testing.T, cands []candidate, refMatch func(candidate, string) bool, where string) {
@@ -333,8 +334,31 @@ func TestPickNotFound(t *testing.T) {
 			t.Fatal("pickTarget selected a target, want not_found")
 		}
 		resolveWantCode(t, err, localpb.ErrorCode_ERROR_CODE_NOT_FOUND)
-		resolveWantContains(t, err.Message, where)
+		want := `Not sent: no agent named "nobody" ` + where + `; agents are visible only to agents they share a topic with`
+		if err.Message != want {
+			t.Fatalf("Message = %q, want %q", err.Message, want)
+		}
 	})
+}
+
+// TestSelectAgentsSkipsVisibleOtherAccount checks that a visible same-name
+// agent of another account is reported as skipped, not invisible. The
+// shared-alias path relies on this to leave the visibility hint out when this
+// Broker and a peer share an alias and only the other account's agent matches.
+func TestSelectAgentsSkipsVisibleOtherAccount(t *testing.T) {
+	cands := []candidate{
+		{Name: "worker", UID: 1002, NameOwned: true, NameOwnerUID: 1001, Visible: true},
+	}
+	selected, invisible, skipped := selectAgents(parsedAddress{Name: "worker"}, cands, localRefMatch)
+	if len(selected) != 0 {
+		t.Fatalf("selected = %v, want none", selected)
+	}
+	if invisible {
+		t.Fatal("invisible = true, want false: the agent is visible but of another account")
+	}
+	if !skipped {
+		t.Fatal("skippedVisible = false, want true")
+	}
 }
 
 // TestRemoteCandidatesRefRequired checks that a ref-required remote member

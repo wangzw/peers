@@ -185,8 +185,8 @@ func TestSendBrokerAfterHash(t *testing.T) {
 }
 
 // TestSendDisplayAddressOverSharedAlias checks that a display address whose
-// alias names two Brokers delivers when one agent matches and is ambiguous,
-// listing unique addresses, when two do.
+// alias names two Brokers delivers when one agent matches, is ambiguous, listing
+// unique addresses, when two do, and fails with not_found when no agent matches.
 func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 	first := mustFP(t, "6e604bee"+strings.Repeat("11", 28))
 	second := mustFP(t, "6e604bee"+strings.Repeat("22", 28))
@@ -206,6 +206,12 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 	}
 	member := func(ref string) []deliveryRemoteEntry {
 		return []deliveryRemoteEntry{{Member: remoteMember{Name: "frontend", Ref: ref}, Topics: []string{"t1"}}}
+	}
+	// wantSkipped is the parent's description for a miss where a visible
+	// candidate was matched and skipped: no shared-topic hint.
+	wantSkipped := func(name string) string {
+		return `Not sent: no agent named "` + name + `" on the Brokers known as "hostB": hostB (` +
+			first.String() + `), hostB (` + second.String() + `)`
 	}
 
 	t.Run("one agent matches", func(t *testing.T) {
@@ -234,6 +240,86 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		want := "Not sent: frontend@hostB is ambiguous: frontend [111111]@" + FingerprintPrefix([32]byte(first)) +
 			", frontend [222222]@" + FingerprintPrefix([32]byte(second))
 		if e.Message != want {
+			t.Fatalf("message = %q, want %q", e.Message, want)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
+
+	t.Run("no agent matches", func(t *testing.T) {
+		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{})
+		err := f.delivery.Send(context.Background(), caller, "backend@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		want := `Not sent: no agent named "backend" on the Brokers known as "hostB": hostB (` +
+			first.String() + `), hostB (` + second.String() + `); agents are visible only to agents they share a topic with`
+		if e.Message != want {
+			t.Fatalf("message = %q, want %q", e.Message, want)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
+
+	t.Run("a visible match that requires a ref", func(t *testing.T) {
+		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{
+			first: {{Member: remoteMember{Name: "worker", Ref: "abcdef123456", RefRequired: true}, Topics: []string{"t1"}}},
+		})
+		err := f.delivery.Send(context.Background(), caller, "worker@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		if want := wantSkipped("worker"); e.Message != want {
+			t.Fatalf("message = %q, want %q", e.Message, want)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
+
+	t.Run("a ref a visible candidate holds under another name", func(t *testing.T) {
+		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{
+			first: {{Member: remoteMember{Name: "worker2", Ref: "abcdef123456"}, Topics: []string{"t1"}}},
+		})
+		err := f.delivery.Send(context.Background(), caller, "worker [abcdef123456]@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		if want := wantSkipped("worker"); e.Message != want {
+			t.Fatalf("message = %q, want %q", e.Message, want)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
+
+	t.Run("a visible candidate whose previous name is the name sent to", func(t *testing.T) {
+		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{
+			first: {{Member: remoteMember{Name: "worker3", Ref: "abcdef123456", PrevName: "worker"}, Topics: []string{"t1"}}},
+		})
+		err := f.delivery.Send(context.Background(), caller, "worker@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		if want := wantSkipped("worker"); e.Message != want {
 			t.Fatalf("message = %q, want %q", e.Message, want)
 		}
 		if len(*calls) != 0 {

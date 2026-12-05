@@ -9,6 +9,8 @@ import (
 	"github.com/wangzw/peers/internal/envelope"
 )
 
+const sharedTopicHint = "agents are visible only to agents they share a topic with"
+
 type parsedAddress struct {
 	Name   string
 	Ref    string
@@ -53,24 +55,45 @@ func namesSeveralBrokers(matches []brokerMatch) bool {
 }
 
 // selectAgents returns the indices of the candidates the agent part of addr
-// selects, and whether a candidate matched by shape but was invisible. It
-// applies the same name, ref, ref-required and ownership rules as pickTarget,
-// but reports every selection so a caller can decide across several Brokers.
-func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate, string) bool) (selected []int, invisible bool) {
+// selects, whether a candidate matched by shape but was invisible, and whether
+// a visible candidate matched but was skipped: it requires a ref, belongs to
+// another account, holds the addressed ref under another name, or carries the
+// addressed name as its previous name. It applies the same name, ref,
+// ref-required and ownership rules as pickTarget, but reports every selection
+// so a caller can decide across several Brokers.
+func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate, string) bool) (selected []int, invisible, skippedVisible bool) {
 	owner, owned := nameOwnerOfCandidates(cands, addr.Name)
 	cleaned := envelope.CleanSignature(addr.Name)
 	for i, c := range cands {
 		if addr.Ref != "" {
-			if !refMatch(c, addr.Ref) || !refNameMatches(c, addr.Ref, cleaned, owner, owned) {
+			if !refMatch(c, addr.Ref) {
+				continue
+			}
+			if !refNameMatches(c, addr.Ref, cleaned, owner, owned) {
+				// A visible candidate holds the addressed ref under another
+				// name, so the visibility hint would point at the wrong cause.
+				if c.Visible {
+					skippedVisible = true
+				}
 				continue
 			}
 		} else {
 			if c.Name != addr.Name || c.RefRequired {
+				switch {
+				case c.Name == addr.Name && c.RefRequired && c.Visible:
+					skippedVisible = true
+				case c.PrevName == addr.Name && c.Visible:
+					// A visible candidate carries the addressed name as its
+					// previous name, so the hint would point at the wrong cause.
+					skippedVisible = true
+				}
 				continue
 			}
 			if owned && c.UID != owner {
 				// Another account's agent is reached only by its full address.
-				if !c.Visible {
+				if c.Visible {
+					skippedVisible = true
+				} else {
 					invisible = true
 				}
 				continue
@@ -82,7 +105,7 @@ func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate
 		}
 		selected = append(selected, i)
 	}
-	return selected, invisible
+	return selected, invisible, skippedVisible
 }
 
 type candidate struct {
@@ -306,7 +329,7 @@ func pickTargetByName(addr parsedAddress, cands []candidate, where string, refus
 			sort.Strings(addrs)
 			return -1, notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "%s is now %s %s", addr.Name, strings.Join(addrs, ", "), where)
 		}
-		return -1, notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no agent named %q %s", addr.Name, where)
+		return -1, notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no agent named %q %s; %s", addr.Name, where, sharedTopicHint)
 	default:
 		return -1, ambiguousTarget(addr.Name, matched, cands, where)
 	}

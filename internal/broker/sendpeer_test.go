@@ -708,6 +708,27 @@ func TestSendPeerRemoteNotVisible(t *testing.T) {
 	}
 }
 
+// TestSendPeerNoSharedTopicNotFound checks that a name the peer roster does not
+// hold fails with the shared-topic hint and sends no request.
+func TestSendPeerNoSharedTopicNotFound(t *testing.T) {
+	f := newSendPeerFixture(t, pairing.RoleDialer)
+	f.net.setUp(f.self, f.peer, true)
+	caller := f.caller("api-worker", "1a2b3c")
+
+	err := f.send(caller, "bob@hostB", "hello")
+	e := requireSendPeerError(t, err)
+	if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+		t.Fatalf("Code = %v, want NOT_FOUND", e.Code)
+	}
+	want := `Not sent: no agent named "bob" on Broker hostB; agents are visible only to agents they share a topic with`
+	if e.Message != want {
+		t.Fatalf("Message = %q, want %q", e.Message, want)
+	}
+	if n := len(f.net.requests(f.self, f.peer)); n != 0 {
+		t.Fatalf("requests = %d, want 0: the miss is decided before sending", n)
+	}
+}
+
 // TestSendPeerUnpairedDuringSend checks that a peer that is no longer paired is not dialed.
 func TestSendPeerUnpairedDuringSend(t *testing.T) {
 	f := newSendPeerFixture(t, pairing.RoleUnknown)
