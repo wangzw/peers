@@ -78,19 +78,11 @@ A connection arriving at a Broker through a relay MUST be admitted under the sam
 
 ### REQ-relay-006
 
-When no certificate fingerprint is pinned for a relay, a Broker MUST verify the relay's certificate against public certificate authorities before it sends its relay API key.
+A Broker MUST verify the certificate of a relay, or of the gateway in front of it, against public certificate authorities and the host of the relay entry's address, as an HTTPS client does, and MUST NOT send the relay API key over a connection whose certificate fails that verification, except as the self-signed trust control of that entry allows (`REQ-relay-078`).
 
-- **Acceptance**: A relay presents a certificate that no public certificate authority vouches for, and the Broker has no fingerprint pinned for it. The relay receives no key from the Broker, and the [relay state](../../glossary.md) of that relay is registering. With a certificate a public certificate authority vouches for, the Broker registers.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay006_UntrustedCertificateKeepsRegistering`
-
-### REQ-relay-007
-
-When a certificate fingerprint is pinned for a relay, a Broker MUST accept only a relay certificate with that fingerprint before it sends its relay API key.
-
-- **Acceptance**: A relay presents a certificate that a public certificate authority vouches for but whose fingerprint differs from the pinned one. The relay receives no key from the Broker, and the relay state of that relay is registering. With a certificate whose fingerprint matches the pinned one, the Broker registers.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay007_PinMismatchKeepsRegistering`
+- **Acceptance**: A test gateway presents a certificate issued by an authority the Broker's host does not trust: the gateway receives no request carrying the key, the relay state of that relay is registering, and its detail states that the relay certificate could not be verified. The same holds for a certificate a trusted authority issued for another host name. With a certificate a trusted authority issued for the entry's host, the Broker registers.
+- **Status**: Not implemented
+- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay006_UntrustedCertificateKeepsRegistering` checks the three cases against a relay without a gateway; the case behind a test gateway arrives with the end-to-end tests of relay protocol version 2.
 
 ### REQ-relay-008
 
@@ -264,7 +256,7 @@ When a relay's refusal of a registration states a time to wait, the Broker MUST 
 
 When a relay refuses a registration because the relay user exceeded a limit, or the Broker cannot verify the relay's certificate, the Broker MUST retry at `link.reconnect_max`.
 
-- **Acceptance**: Exhaust the relay user's limit on relay registrations (`REQ-relay-024`) with other Brokers, then start a Broker with that user's key: apart from the random offset of `REQ-relay-031`, every wait between its attempts equals `link.reconnect_max` from the first refusal on. Separately, a relay presents a certificate the Broker cannot verify (`REQ-relay-006`): every wait between its attempts equals `link.reconnect_max` from the first failure on, apart from the offset.
+- **Acceptance**: Exhaust the relay user's limit on relay registrations (`REQ-relay-024`) with other Brokers, then start a Broker with that user's key: apart from the random offset of `REQ-relay-031`, every wait between its attempts equals `link.reconnect_max` from the first refusal on. Separately, a relay presents a self-signed certificate and the Broker's entry has the self-signed trust control off (`REQ-relay-006`): every wait between its attempts equals `link.reconnect_max` from the first failure on, apart from the offset.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay033_UserRegistrationLimitWaits`, `TestREQRelay033_CertificateFailureWaits`
 
@@ -448,7 +440,7 @@ The result of a pairing that fails under `REQ-relay-057` MUST name the relay, st
 
 A relay MUST present to Brokers the certificate read from the certificate file that the relay's configuration names and prove possession of the private key read from the key file it names, one configuration item naming the certificate file and one naming the key file.
 
-- **Acceptance**: Name in the relay's configuration a certificate issued by a test certificate authority and its key, and start the relay: the certificate a connecting Broker receives has that certificate's fingerprint, and a Broker that pins that fingerprint (`REQ-relay-007`) registers at the relay.
+- **Acceptance**: Name in the relay's configuration a certificate issued by a test certificate authority and its key, and start the relay: the certificate a connecting Broker receives has that certificate's fingerprint, and a Broker that trusts that test certificate authority registers at the relay.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay059_ProbeReportsCertificateFingerprint`
 
@@ -524,6 +516,14 @@ When every attempt of a dialer's round to re-establish the link with a reconnect
 - **Status**: Not implemented
 - **E2E test**: None yet; the tests arrive with the unit that implements it. The relay client does not yet report that a relay says the target is not registered there.
 
+### REQ-relay-078
+
+A Broker MUST refuse a relay's self-signed certificate unless the relay entry's self-signed trust control is on. With it on, the Broker MUST accept a self-signed certificate only when it names the host of the entry's address and is within its validity period, and MUST NOT pin, record or compare the certificate between connections.
+
+- **Acceptance**: Relay R listens with a self-signed certificate. With an entry whose trust control is off, R receives no request carrying the key, the relay state is registering and its detail states that the relay presents a self-signed certificate, naming `peers config relay change <name> --trust-self-signed` and `relays.<name>.trust_self_signed`. Turn the control on in the configuration file: the Broker registers. Delete R's certificate files and restart R so that it generates a new certificate: the Broker registers again with no configuration change. A self-signed certificate naming another host is refused with the control on.
+- **Status**: Not implemented
+- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay078_SelfSignedTrustControl` checks the refusal, the control turned on, a new self-signed certificate and one naming another host against a relay that is given its certificates; the case of a relay that generates its own certificate arrives with the end-to-end tests of relay protocol version 2.
+
 ### REQ-relay-101
 
 Besides watching its users and keys file, a relay MUST compare that file's digest with the content it adopted at least once a minute and adopt a changed file. While watching the file fails, the relay MUST read the file often enough that a change is adopted within the bound of `REQ-relay-039`, and MUST show in its status that watching the file failed and why.
@@ -554,7 +554,7 @@ A relay keeps relay registrations in memory only, so after a restart it holds no
 
 ## External Interface Requirements
 
-Public certificate authorities: a relay presents a certificate that a Broker verifies against them, unless a fingerprint is pinned for that relay (`REQ-relay-006`, `REQ-relay-007`).
+Public certificate authorities: a Broker verifies the certificate of a relay or its gateway against them (`REQ-relay-006`), unless the entry's self-signed trust control accepts the relay's self-signed certificate (`REQ-relay-078`).
 
 ## Assumptions and Dependencies
 
