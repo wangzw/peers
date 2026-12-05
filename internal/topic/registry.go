@@ -25,11 +25,13 @@ func New(t Transport, opts Options) *Registry {
 		logger = slog.Default()
 	}
 	r := &Registry{
-		t:     t,
-		log:   logger,
-		self:  opts.Self,
-		local: newLocalTable(),
-		peers: map[link.Fingerprint]*peerState{},
+		t:            t,
+		log:          logger,
+		self:         opts.Self,
+		retainOnDown: opts.RetainOnDown,
+		local:        newLocalTable(),
+		peers:        map[link.Fingerprint]*peerState{},
+		retained:     map[link.Fingerprint]retainedRoster{},
 	}
 	t.HandleState(link.FrameKind(topicpb.KindTopicDigests), r.handleDigests)
 	t.HandleState(link.FrameKind(topicpb.KindRoster), r.handleRoster)
@@ -41,6 +43,9 @@ func New(t Transport, opts Options) *Registry {
 func (r *Registry) onUp(peer link.Fingerprint, salt []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if old, ok := r.peers[peer]; ok {
+		r.retainLocked(peer, old)
+	}
 	ps := newPeerState(salt, r.self, peer, r.local.topicNames())
 	r.peers[peer] = ps
 	r.sendLatestLocked(peer, topicpb.KindTopicDigests, digestsMsg(ps.localDigests()))
@@ -49,6 +54,9 @@ func (r *Registry) onUp(peer link.Fingerprint, salt []byte) {
 func (r *Registry) onDown(peer link.Fingerprint) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if ps, ok := r.peers[peer]; ok {
+		r.retainLocked(peer, ps)
+	}
 	delete(r.peers, peer)
 }
 
@@ -74,8 +82,11 @@ func (r *Registry) handleDigests(peer link.Fingerprint, f link.Frame) {
 		r.frameDropped(peer, f, "digest_length", nil)
 		return
 	}
+	ps.digestsArrived = true
 	ps.setRemote(set)
-	for _, d := range ps.recompute() {
+	entered := ps.recompute()
+	r.reconcileRetainedLocked(peer, ps)
+	for _, d := range entered {
 		r.sendRosterForLocked(peer, ps, d)
 	}
 }
@@ -110,6 +121,7 @@ func (r *Registry) handleRoster(peer link.Fingerprint, f link.Frame) {
 	}
 	if len(msg.Members) > maxInboundMembers {
 		r.frameDropped(peer, f, "too_many_members", &d)
+		r.rosterDroppedLocked(peer, ps, d)
 		return
 	}
 	members, dropped := membersFromWire(msg.Members)
@@ -121,9 +133,15 @@ func (r *Registry) handleRoster(peer link.Fingerprint, f link.Frame) {
 	entries := entriesForRoster(members)
 	if ps.rosterTotalExcept(d)+len(entries) > maxPeerMembers {
 		r.frameDropped(peer, f, "peer_roster_full", &d)
+		r.rosterDroppedLocked(peer, ps, d)
 		return
 	}
 	ps.rosters[d] = entries
+	ps.rostered[d] = struct{}{}
+	r.dropRetainedLocked(peer, ps.recvName[d])
+	if len(r.retained[peer]) > 0 {
+		r.enforceRetainedCapLocked(peer, ps.rosterTotal())
+	}
 }
 
 func (r *Registry) handleDelta(peer link.Fingerprint, f link.Frame) {
@@ -185,6 +203,9 @@ func (r *Registry) handleDelta(peer link.Fingerprint, f link.Frame) {
 		ps.rosters[d] = cur
 	}
 	applyDeltaInPlace(cur, added, removed, changed)
+	if len(r.retained[peer]) > 0 {
+		r.enforceRetainedCapLocked(peer, ps.rosterTotal())
+	}
 }
 
 // An illegal account is sanitized rather than dropping the entry, because the
@@ -240,7 +261,7 @@ func (r *Registry) TopicsOf(agent AgentID) []string {
 func (r *Registry) Visible(local AgentID, other AgentRef) (shared []string, ok bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	shared = visible(r.local, r.peers, local, other)
+	shared = visible(r.local, r.peers, r.retained, local, other)
 	return shared, len(shared) > 0
 }
 
@@ -248,19 +269,23 @@ func (r *Registry) Visible(local AgentID, other AgentRef) (shared []string, ok b
 func (r *Registry) VisibleAgents(local AgentID) []VisibleAgent {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return visibleAgents(r.local, r.peers, local)
+	return visibleAgents(r.local, r.peers, r.retained, local)
 }
 
-// RemoteMembers returns the peer's agents under the shared digests.
+// RemoteMembers returns the peer's agents under the shared digests and, while
+// retention is on, the retained topics that still have a local member.
 func (r *Registry) RemoteMembers(peer link.Fingerprint) []Member {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return remoteMembers(r.peers[peer])
+	return remoteMembers(r.local, r.peers[peer], r.retained[peer])
 }
 
 // DiscardRetained deletes the retained roster of peer at once; broker calls it
 // when the peer becomes unreachable or is unpaired.
 func (r *Registry) DiscardRetained(peer link.Fingerprint) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.retained, peer)
 }
 
 // RosterReady returns a channel closed once, on the peer's current link, the

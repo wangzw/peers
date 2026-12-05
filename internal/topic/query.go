@@ -9,7 +9,7 @@ import (
 // visible returns the local topic names that local and other share, ascending,
 // or nil when they share none; a zero Peer means a local agent named by ID, and a
 // non-zero Peer selects the link with Ref its roster entry.
-func visible(lt *localTable, peers map[link.Fingerprint]*peerState, local AgentID, other AgentRef) []string {
+func visible(lt *localTable, peers map[link.Fingerprint]*peerState, retained map[link.Fingerprint]retainedRoster, local AgentID, other AgentRef) []string {
 	if lt == nil {
 		return nil
 	}
@@ -26,12 +26,13 @@ func visible(lt *localTable, peers map[link.Fingerprint]*peerState, local AgentI
 		}
 		shared = sharedTopicNames(querySortedTopics(la.topics), oa.topics)
 	} else {
-		ps, ok := peers[other.Peer]
-		if !ok {
+		ps := peers[other.Peer]
+		kept := retained[other.Peer]
+		if ps == nil && len(kept) == 0 {
 			return nil
 		}
 		for _, name := range querySortedTopics(la.topics) {
-			if _, ok := sharedMember(ps, name, other.Ref); ok {
+			if _, ok := sharedMember(ps, kept, name, other.Ref); ok {
 				shared = append(shared, name)
 			}
 		}
@@ -44,7 +45,7 @@ func visible(lt *localTable, peers map[link.Fingerprint]*peerState, local AgentI
 
 // visibleAgents orders local agents before remote ones and merges a remote agent
 // in several shared topics into one entry.
-func visibleAgents(lt *localTable, peers map[link.Fingerprint]*peerState, local AgentID) []VisibleAgent {
+func visibleAgents(lt *localTable, peers map[link.Fingerprint]*peerState, retained map[link.Fingerprint]retainedRoster, local AgentID) []VisibleAgent {
 	if lt == nil {
 		return nil
 	}
@@ -80,31 +81,35 @@ func visibleAgents(lt *localTable, peers map[link.Fingerprint]*peerState, local 
 	for fp := range peers {
 		fps = append(fps, fp)
 	}
+	for fp := range retained {
+		if _, ok := peers[fp]; !ok {
+			fps = append(fps, fp)
+		}
+	}
 	sortByBytes(fps)
 
 	for _, fp := range fps {
 		ps := peers[fp]
+		kept := retained[fp]
 		type remoteEntry struct {
 			shared []string
 			member Member
+			onLink bool
 		}
 		byRef := map[string]*remoteEntry{}
 		for _, name := range localTopics {
-			d, ok := ps.recv[name]
-			if !ok {
-				continue
-			}
-			if _, ok := ps.shared[d]; !ok {
-				continue
-			}
-			for ref, member := range ps.rosters[d] {
+			entries, onLink := sourceEntries(ps, kept, name)
+			for ref, member := range entries {
 				if ref == "" {
 					continue
 				}
 				e, ok := byRef[ref]
 				if !ok {
-					e = &remoteEntry{member: member}
+					e = &remoteEntry{member: member, onLink: onLink}
 					byRef[ref] = e
+				} else if onLink && !e.onLink {
+					e.member = member
+					e.onLink = true
 				}
 				e.shared = append(e.shared, name)
 			}
@@ -127,24 +132,41 @@ func visibleAgents(lt *localTable, peers map[link.Fingerprint]*peerState, local 
 	return out
 }
 
-// remoteMembers returns the peer's agents under the shared digests, deduplicated
-// by Ref and ordered by Ref, or nil when there are none.
-func remoteMembers(ps *peerState) []Member {
-	if ps == nil {
-		return nil
-	}
-	first := map[string]Member{}
+// remoteMembers returns the peer's agents under the shared digests and the
+// retained topics that still have a local member, deduplicated by Ref and
+// ordered by Ref, or nil when there are none.
+func remoteMembers(lt *localTable, ps *peerState, retained retainedRoster) []Member {
+	names := map[string]struct{}{}
 	for _, name := range sharedNames(ps) {
-		d, ok := ps.recv[name]
-		if !ok {
+		names[name] = struct{}{}
+	}
+	for name := range retained {
+		if _, ok := names[name]; ok {
 			continue
 		}
-		for ref, member := range ps.rosters[d] {
+		if lt != nil && len(lt.topics[name]) == 0 {
+			continue
+		}
+		names[name] = struct{}{}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+
+	first := map[string]Member{}
+	firstOnLink := map[string]bool{}
+	for _, name := range sortedKeys(names) {
+		entries, onLink := sourceEntries(ps, retained, name)
+		for ref, member := range entries {
 			if ref == "" {
 				continue
 			}
 			if _, ok := first[ref]; !ok {
 				first[ref] = member
+				firstOnLink[ref] = onLink
+			} else if onLink && !firstOnLink[ref] {
+				first[ref] = member
+				firstOnLink[ref] = true
 			}
 		}
 	}
@@ -163,18 +185,12 @@ func remoteMembers(ps *peerState) []Member {
 	return out
 }
 
-func sharedMember(ps *peerState, name, ref string) (Member, bool) {
-	if ps == nil || ref == "" {
+func sharedMember(ps *peerState, retained retainedRoster, name, ref string) (Member, bool) {
+	if ref == "" {
 		return Member{}, false
 	}
-	d, ok := ps.recv[name]
-	if !ok {
-		return Member{}, false
-	}
-	if _, ok := ps.shared[d]; !ok {
-		return Member{}, false
-	}
-	member, ok := ps.rosters[d][ref]
+	entries, _ := sourceEntries(ps, retained, name)
+	member, ok := entries[ref]
 	return member, ok
 }
 

@@ -102,7 +102,7 @@ func TestVisibleLocal(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			lt := buildLocal(t, tc.agents)
-			got := visible(lt, nil, "a", AgentRef{ID: tc.other})
+			got := visible(lt, nil, nil, "a", AgentRef{ID: tc.other})
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("visible(a, %q) = %v, want %v", tc.other, got, tc.want)
 			}
@@ -119,17 +119,17 @@ func TestAgentWithoutTopicsInvisible(t *testing.T) {
 		"z": {Info: Member{Name: "z"}},
 	})
 
-	if got := visible(lt, nil, "a", AgentRef{ID: "z"}); got != nil {
+	if got := visible(lt, nil, nil, "a", AgentRef{ID: "z"}); got != nil {
 		t.Errorf("visible(a, z) = %v, want nil", got)
 	}
-	if got := visible(lt, nil, "z", AgentRef{ID: "a"}); got != nil {
+	if got := visible(lt, nil, nil, "z", AgentRef{ID: "a"}); got != nil {
 		t.Errorf("visible(z, a) = %v, want nil", got)
 	}
-	got := visibleAgents(lt, nil, "a")
+	got := visibleAgents(lt, nil, nil, "a")
 	if len(got) != 1 || got[0].Agent.ID != "b" {
 		t.Errorf("visibleAgents(a) = %+v, want only b", got)
 	}
-	if got := visibleAgents(lt, nil, "z"); got != nil {
+	if got := visibleAgents(lt, nil, nil, "z"); got != nil {
 		t.Errorf("visibleAgents(z) = %+v, want nil", got)
 	}
 }
@@ -147,19 +147,19 @@ func TestVisibleRemoteOnlyInShared(t *testing.T) {
 	notShared := map[link.Fingerprint]*peerState{
 		p: buildPeer(t, salt, queryFingerprint(100), p, []string{"t1"}, nil, map[string][]Member{"t1": {member}}),
 	}
-	if got := visible(lt, notShared, "a", AgentRef{Peer: p, Ref: "r1"}); got != nil {
+	if got := visible(lt, notShared, nil, "a", AgentRef{Peer: p, Ref: "r1"}); got != nil {
 		t.Errorf("visible over a digest outside the intersection = %v, want nil", got)
 	}
 
 	shared := map[link.Fingerprint]*peerState{
 		p: buildPeer(t, salt, queryFingerprint(100), p, []string{"t1"}, []string{"t1"}, map[string][]Member{"t1": {member}}),
 	}
-	if got := visible(lt, shared, "a", AgentRef{Peer: p, Ref: "r1"}); !slices.Equal(got, []string{"t1"}) {
+	if got := visible(lt, shared, nil, "a", AgentRef{Peer: p, Ref: "r1"}); !slices.Equal(got, []string{"t1"}) {
 		t.Errorf("visible over a shared digest = %v, want [t1]", got)
 	}
 
 	unknown := queryFingerprint(9)
-	if got := visible(lt, shared, "a", AgentRef{Peer: unknown, Ref: "r1"}); got != nil {
+	if got := visible(lt, shared, nil, "a", AgentRef{Peer: unknown, Ref: "r1"}); got != nil {
 		t.Errorf("visible over an unknown link = %v, want nil", got)
 	}
 }
@@ -172,10 +172,10 @@ func TestVisibleSelf(t *testing.T) {
 		"b": {Info: Member{Name: "b"}, Topics: []string{"t1"}},
 	})
 
-	if got := visible(lt, nil, "a", AgentRef{ID: "a"}); !slices.Equal(got, []string{"t1", "t2"}) {
+	if got := visible(lt, nil, nil, "a", AgentRef{ID: "a"}); !slices.Equal(got, []string{"t1", "t2"}) {
 		t.Errorf("visible(a, a) = %v, want [t1 t2]", got)
 	}
-	for _, va := range visibleAgents(lt, nil, "a") {
+	for _, va := range visibleAgents(lt, nil, nil, "a") {
 		if va.Agent.Peer.IsZero() && va.Agent.ID == "a" {
 			t.Errorf("visibleAgents(a) includes a itself: %+v", va)
 		}
@@ -216,7 +216,7 @@ func TestVisibleAgentsOrderAndMerge(t *testing.T) {
 		{Agent: AgentRef{Peer: p, Ref: "r2"}, Member: Member{Name: "two", Ref: "r2", Status: "idle"}, Shared: []string{"t1"}},
 		{Agent: AgentRef{Peer: q, Ref: "r0"}, Member: Member{Name: "zero", Ref: "r0", Status: "shell"}, Shared: []string{"t1"}},
 	}
-	if got := visibleAgents(lt, peers, "a"); !reflect.DeepEqual(got, want) {
+	if got := visibleAgents(lt, peers, nil, "a"); !reflect.DeepEqual(got, want) {
 		t.Errorf("visibleAgents(a) = %+v, want %+v", got, want)
 	}
 }
@@ -240,7 +240,7 @@ func TestRemoteMembersDedupe(t *testing.T) {
 		{Name: "one", Ref: "r1", Status: "busy"},
 		{Name: "two", Ref: "r2", Status: "idle"},
 	}
-	if got := remoteMembers(ps); !reflect.DeepEqual(got, want) {
+	if got := remoteMembers(nil, ps, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("remoteMembers(ps) = %+v, want %+v", got, want)
 	}
 }
