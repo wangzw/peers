@@ -26,7 +26,7 @@ peers key create
 Either way the result gives:
 
 - a one-time key that expires after 10 minutes and stops working after one successful pairing;
-- the Broker's advertised addresses, each shown with its host name;
+- the Broker's advertised addresses, each shown with its host name in front: the machine's system host name, the name the operating system reports for the machine, with characters other than letters, digits, `.`, `-` and `_` replaced by `-`, not `broker.alias`;
 - a paste-ready connect prompt that names the key and the addresses.
 
 Pass the connect prompt to the other host's user through a channel outside `peers`, and do not let an agent forward the key or the prompt; [the security model]({{< relref "/docs/security" >}}#pairing-and-fingerprints) explains why. The address is not secret and may travel separately from the key.

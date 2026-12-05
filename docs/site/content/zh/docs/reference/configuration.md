@@ -6,6 +6,8 @@ description: "Broker 读取它所在部署级别的配置文件，这是一个 Y
 
 Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。没有文件时 Broker 照常运行，每个键都可选，未出现的键取默认值。`peers service install` 如何生成这个文件，见下文[生成的配置文件](#生成的配置文件)一节。Broker 会监视该文件，所以无论是手工修改、经 `set_config` 修改，还是经 `peers config set` 修改，合法的改动都会在运行期间生效。两个保活键是例外：它们在建立监听或链路时读取，改动只对之后建立的监听或链路生效。
 
+用户级 Broker 的配置目录 `~/.peers` 必须是 0700 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers service install` 在该目录里写入权限为 0600 的配置文件。在前台启动的 Broker 遇到组或其他账户可访问的目录时会停下，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务则进入只做诊断的降级运行。`chmod 700 ~/.peers` 可以修正这样的目录。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
+
 ## 生成的配置文件
 
 `peers service install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。`relays` 段默认没有条目，模板把整段连同 `relays:` 这一行都写成注释：示例条目名为 `home`，带全部四个字段，每个字段上方有一行说明，示例 API 密钥是一个明显不是真密钥的占位字符串。把这一段每一行开头的 `# ` 去掉，就得到一个条目；实际使用前要先填入真实地址与 API 密钥。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。

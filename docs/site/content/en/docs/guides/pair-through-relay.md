@@ -14,15 +14,23 @@ Use a relay when neither host can reach the other directly, for example when bot
 ## Before you start
 
 - Both Brokers are running and are not yet paired. Each runs a release that supports relays; a Broker from a release without relay support cannot pair through one.
-- Each user holds a relay API key for the same relay, issued by that relay's administrator.
+- Each user holds a relay API key for the same relay. The relay's administrator creates the user with `peers relay user add <user>` and issues the key with `peers relay key issue <user>`; the key is shown once, so the administrator hands it over outside `peers`. A user who runs the relay too does both on the relay host. [Create relay users and keys]({{< relref "run-relay.md" >}}#create-relay-users-and-keys) covers the commands.
 - Each Broker's configuration file names that relay with the user's key, as the next section describes. Both entries name the same relay; the entry names themselves are local labels and need not match.
 - Both hosts can reach the relay. Neither host needs to reach the other.
 - The account running each session or command has write permission on its Broker's configuration file.
+- A user Broker keeps its files in `~/.peers`, and that directory must have mode 0700. The Broker creates it so on its first start. Whoever creates it before that, for example to write the configuration file first, runs `mkdir -m 700 ~/.peers`, because a directory that group or other can access makes the Broker refuse to start with `cannot use <path>: must not be accessible by group or other`; a service started with `--allow-degraded` runs degraded instead. `chmod 700 ~/.peers` repairs an existing one. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) states the permissions.
 - The two users have a trusted channel outside `peers` for the pairing key. [The security model]({{< relref "/docs/security" >}}) explains why the key must not pass through an agent.
 
 ## Add a relay entry
 
-Add the entry by editing the Broker's configuration file. `peers config` and the tools cannot add one, and the API key is set only in this file. Under `relays`, an entry looks like this:
+Add the entry by editing the Broker's configuration file. A user Broker's file is `~/.peers/config.yaml`; a system Broker's is `/etc/peers/config.yaml`, written by root or a member of the admin group ([Manage a Broker by file permission]({{< relref "management-permissions.md" >}}) covers that group). When the file does not exist (a Broker started without `peers service install` has none, and `peers service install` writes it as a template), create it and set its mode to 0600:
+
+```sh
+touch ~/.peers/config.yaml
+chmod 600 ~/.peers/config.yaml
+```
+
+The Broker adopts a file created or edited while it runs. `peers config` and the tools cannot add a relay entry, and the API key is set only in this file. Under `relays`, an entry looks like this:
 
 ```yaml
 relays:
@@ -54,7 +62,7 @@ On the side whose relay state is `registered`, or which listens on an address th
 peers key create
 ```
 
-The result gives a one-time key that expires after 10 minutes and stops working after one successful pairing, and a paste-ready connect prompt. Among the shown addresses is this Broker's relay address, written `hostname(relay://<host:port>/<rendezvous id>)`: outside the parentheses is the host name for the user, and inside is the relay address a dialer uses, the relay's `host:port` and this Broker's rendezvous id there. The address is not secret and may travel separately from the key. Pass the prompt to the other host's user through the trusted channel, and do not let an agent forward the key or the prompt.
+The result gives a one-time key that expires after 10 minutes and stops working after one successful pairing, and a paste-ready connect prompt. Among the shown addresses is this Broker's relay address, written `hostname(relay://<host:port>/<rendezvous id>)`. The name before the parentheses is the machine's system host name: the name the operating system reports for the machine, with every character other than letters, digits, `.`, `-` and `_` replaced by `-`. It is not `broker.alias`, so a container shows its own host name. It is the same for every address of the key, direct and relay. It is only there for the user to recognise the host and plays no part in the connection or in the Broker's identity. Inside the parentheses is the relay address a dialer uses, the relay's `host:port` and this Broker's rendezvous id there. The address is not secret and may travel separately from the key. Pass the prompt to the other host's user through the trusted channel, and do not let an agent forward the key or the prompt.
 
 A Broker that does not listen can still create a key while it holds a relay registration; its shown addresses are then relay addresses only.
 

@@ -14,15 +14,23 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 ## 开始之前
 
 - 两个 Broker 都在运行，彼此尚未配对。两者都运行支持中继的版本；不支持中继的旧版本 Broker 无法通过中继配对。
-- 两位用户各持有一个中继 API 密钥，属于同一个中继，由中继管理员（relay administrator）签发。
+- 两位用户各持有一个中继 API 密钥，属于同一个中继。中继管理员用 `peers relay user add <user>` 创建用户，用 `peers relay key issue <user>` 签发密钥；密钥只显示一次，所以管理员要在 `peers` 之外把它交给用户。自己也在运行中继的用户，就在中继主机上完成这两步。相关命令见[创建中继用户与密钥]({{< relref "run-relay.md" >}}#创建中继用户与密钥)。
 - 每个 Broker 的配置文件都用该用户的密钥写明了这个中继，下一节说明写法。两个条目写的是同一个中继；条目名称本身只是本地标签，不必相同。
 - 两台主机都能到达中继。两台主机之间不需要互相可达。
 - 运行会话或终端命令的账户对各自的 Broker 配置文件有写权限。
+- 用户级 Broker 把文件放在 `~/.peers`，这个目录必须是 0700 权限。首次启动时 Broker 会按此权限创建目录。在此之前创建目录的人（例如要先写配置文件），运行 `mkdir -m 700 ~/.peers`，因为组或其他账户能访问的目录会让 Broker 拒绝启动，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务改为降级运行。已存在的目录用 `chmod 700 ~/.peers` 修正。权限要求见[配置键]({{< relref "/docs/reference/configuration" >}})。
 - 两位用户之间有一条 peers 之外的可信途径，用来传递配对密钥。密钥为何不能经由 Agent 转交，见[安全模型]({{< relref "/docs/security" >}})。
 
 ## 添加中继条目
 
-在 Broker 的配置文件里加入这个中继条目（relay entry）。`peers config` 和工具都不能新增条目，API 密钥也只在这个文件里设置。在 `relays` 下，一个条目如下：
+在 Broker 的配置文件里加入这个中继条目（relay entry）。用户级 Broker 的配置文件是 `~/.peers/config.yaml`；系统级 Broker 的是 `/etc/peers/config.yaml`，由 root 或管理组成员写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。文件不存在时（没有运行 `peers service install` 就启动的 Broker 没有配置文件，而 `peers service install` 会写出模板），创建文件并把权限设为 0600：
+
+```sh
+touch ~/.peers/config.yaml
+chmod 600 ~/.peers/config.yaml
+```
+
+Broker 会采纳运行期间新建或修改的文件。`peers config` 和工具都不能新增中继条目，API 密钥也只在这个文件里设置。在 `relays` 下，一个条目如下：
 
 ```yaml
 relays:
@@ -54,7 +62,7 @@ Broker 会自行重试 `registering` 的中继，重试间隔逐次增长。`reg
 peers key create
 ```
 
-结果给出一个一次性密钥，10 分钟后失效，成功配对一次后也失效，以及一段可直接粘贴的连接提示词。展示的地址中有本 Broker 的中继地址，写作 `hostname(relay://<host:port>/<rendezvous id>)`：括号外是供用户辨认的主机名，括号里是拨号方要用的中继地址，即中继的 `host:port` 和本 Broker 在该中继上的会合标识（rendezvous id）。地址不是秘密，可以与密钥分开传递。把提示词经可信途径交给对方主机的用户，不要让 Agent 转发密钥或提示词。
+结果给出一个一次性密钥，10 分钟后失效，成功配对一次后也失效，以及一段可直接粘贴的连接提示词。展示的地址中有本 Broker 的中继地址，写作 `hostname(relay://<host:port>/<rendezvous id>)`。括号前是机器的系统主机名，即操作系统为本机报告的名称，字母、数字、`.`、`-`、`_` 以外的字符一律替换为 `-`。它不是 `broker.alias`，所以容器展示的是自己的主机名。同一个密钥的每个地址，无论直连还是中继，前面的名称都相同。它只供用户辨认主机，与连接无关，也不属于 Broker 的身份。括号里是拨号方要用的中继地址，即中继的 `host:port` 和本 Broker 在该中继上的会合标识（rendezvous id）。地址不是秘密，可以与密钥分开传递。把提示词经可信途径交给对方主机的用户，不要让 Agent 转发密钥或提示词。
 
 不监听地址的 Broker，只要持有中继注册，仍然可以生成密钥；此时展示的地址只有中继地址。
 
