@@ -1,6 +1,8 @@
 package relayusers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,6 +30,21 @@ func writeUsersFile(t *testing.T, body string) string {
 		t.Fatalf("write users file: %v", err)
 	}
 	return path
+}
+
+// TestLoadSetsDigest checks that Load records the digest of the bytes it read.
+func TestLoadSetsDigest(t *testing.T) {
+	body := "users: {}\n"
+	path := writeUsersFile(t, body)
+	sum := sha256.Sum256([]byte(body))
+	want := "sha256:" + hex.EncodeToString(sum[:])
+	file, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load(%s) = %v", path, err)
+	}
+	if file.Digest != want {
+		t.Errorf("Digest = %q, want %q", file.Digest, want)
+	}
 }
 
 // TestTemplateLoadsWithNoUsers checks that Template is a valid file with zero

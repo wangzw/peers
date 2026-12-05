@@ -36,7 +36,7 @@ func AddUser(path, name, note string) error {
 	if err := checkNote(path, note); err != nil {
 		return err
 	}
-	_, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
+	_, _, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
 		users := usersNode(doc)
 		if findPair(users, name) >= 0 {
 			return false, fmt.Errorf("%w %s already exists in %s", ErrUserExists, name, path)
@@ -65,7 +65,7 @@ func SetDisabled(path, name string, disabled bool) (bool, error) {
 	if err := checkName(path, name); err != nil {
 		return false, err
 	}
-	return editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
+	changed, _, err := editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
 		users := usersNode(doc)
 		idx := findPair(users, name)
 		if idx < 0 {
@@ -91,6 +91,7 @@ func SetDisabled(path, name string, disabled bool) (bool, error) {
 		}
 		return true, nil
 	})
+	return changed, err
 }
 
 // RemoveUser deletes a user and its keys and reports how many keys went with
@@ -100,7 +101,7 @@ func RemoveUser(path, name string) (int, error) {
 		return 0, err
 	}
 	removed := 0
-	_, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
+	_, _, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
 		users := usersNode(doc)
 		idx := findPair(users, name)
 		if idx < 0 {
@@ -118,20 +119,34 @@ func RemoveUser(path, name string) (int, error) {
 	return removed, err
 }
 
+// Issued describes the key IssueKey stored.
+type Issued struct {
+	ID, Key      string
+	Digest       string // Digest of the file content IssueKey wrote
+	UserDisabled bool   // the key's user is disabled, so the key is not in effect until it is enabled
+}
+
 // IssueKey creates a key for a user, stores its hash and returns the key text
-// once.
-func IssueKey(path, user, note string) (id, key string, err error) {
-	if err = checkName(path, user); err != nil {
-		return "", "", err
+// once, the digest of the file it wrote, and whether the user is disabled.
+func IssueKey(path, user, note string) (Issued, error) {
+	if err := checkName(path, user); err != nil {
+		return Issued{}, err
 	}
-	if err = checkNote(path, note); err != nil {
-		return "", "", err
+	if err := checkNote(path, note); err != nil {
+		return Issued{}, err
 	}
-	_, err = editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
+	var issued Issued
+	_, digest, err := editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
 		users := usersNode(doc)
 		idx := findPair(users, user)
 		if idx < 0 {
 			return false, fmt.Errorf("%w %s in %s", ErrUnknownUser, user, path)
+		}
+		for _, u := range file.Users {
+			if u.Name == user {
+				issued.UserDisabled = u.Disabled
+				break
+			}
 		}
 		taken := make(map[string]bool)
 		for _, u := range file.Users {
@@ -140,22 +155,24 @@ func IssueKey(path, user, note string) (id, key string, err error) {
 			}
 		}
 		for {
-			id, err = newKeyID()
+			id, err := newKeyID()
 			if err != nil {
 				return false, err
 			}
 			if !taken[id] {
+				issued.ID = id
 				break
 			}
 		}
-		key, err = newKey()
+		key, err := newKey()
 		if err != nil {
 			return false, err
 		}
+		issued.Key = key
 		hash := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: HashKey(key), Style: yaml.DoubleQuotedStyle}
 		entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		entry.Content = append(entry.Content,
-			scalar("id"), scalar(id),
+			scalar("id"), scalar(issued.ID),
 			scalar("hash"), hash)
 		if note != "" {
 			entry.Content = append(entry.Content, scalar("note"), scalar(note))
@@ -176,9 +193,10 @@ func IssueKey(path, user, note string) (id, key string, err error) {
 		return true, nil
 	})
 	if err != nil {
-		return "", "", err
+		return Issued{}, err
 	}
-	return id, key, nil
+	issued.Digest = digest
+	return issued, nil
 }
 
 // looksLikeKey reports whether s has the shape of a relay API key, whose value
@@ -195,7 +213,7 @@ func RevokeKey(path, id string) (string, error) {
 		return "", fmt.Errorf("a relay API key is not a key id; %s was not changed", path)
 	}
 	user := ""
-	_, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
+	_, _, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
 		users := usersNode(doc)
 		for i := 0; i+1 < len(users.Content); i += 2 {
 			entry := users.Content[i+1]
@@ -221,51 +239,54 @@ func RevokeKey(path, id string) (string, error) {
 }
 
 // editFile applies change to the file under an exclusive lock and writes the
-// result only when change reports a change and the bytes differ.
-func editFile(path string, change func(doc *yaml.Node, file *File) (bool, error)) (bool, error) {
+// result only when change reports a change and the bytes differ. It reports
+// whether it wrote and the digest of the content now on disk.
+func editFile(path string, change func(doc *yaml.Node, file *File) (bool, error)) (changed bool, digest string, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer func() { _ = f.Close() }()
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) }()
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	doc, file, err := decode(path, data)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	if changed, err := change(doc, file); err != nil || !changed {
-		return false, err
+	if changed, err := change(doc, file); err != nil {
+		return false, "", err
+	} else if !changed {
+		return false, Digest(data), nil
 	}
 	out, err := encodeDocument(doc)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if bytes.Equal(out, data) {
-		return false, nil
+		return false, Digest(data), nil
 	}
 	if _, _, err := decode(path, out); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if err := f.Truncate(0); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if _, err := f.Write(out); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if err := f.Sync(); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, nil
+	return true, Digest(out), nil
 }
 
 func encodeDocument(doc *yaml.Node) ([]byte, error) {

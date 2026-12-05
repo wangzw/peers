@@ -135,21 +135,29 @@ func TestRemoveLastUser(t *testing.T) {
 }
 
 // TestIssueKey checks that IssueKey stores the hash and not the key, records
-// the note and an RFC 3339 created time, and returns the key.
+// the note and an RFC 3339 created time, and returns the key, the digest of the
+// file it wrote and the user's state.
 func TestIssueKey(t *testing.T) {
 	path := writeUsersFile(t, string(Template()))
 	if err := AddUser(path, "alice", ""); err != nil {
 		t.Fatalf("AddUser(alice) = %v", err)
 	}
-	id, key, err := IssueKey(path, "alice", "laptop")
+	issued, err := IssueKey(path, "alice", "laptop")
 	if err != nil {
 		t.Fatalf("IssueKey(alice) = %v", err)
 	}
+	id, key := issued.ID, issued.Key
 	if !strings.HasPrefix(key, "prk_") || len(key) != 56 {
 		t.Errorf("key = %q, want prk_ and 52 characters", key)
 	}
 	if !validKeyID(id) {
 		t.Errorf("id = %q, want 8 Crockford characters", id)
+	}
+	if issued.UserDisabled {
+		t.Error("UserDisabled = true, want false for an enabled user")
+	}
+	if loaded := mustLoad(t, path); issued.Digest != loaded.Digest {
+		t.Errorf("Issued.Digest = %q, want the Load digest %q", issued.Digest, loaded.Digest)
 	}
 	data := readBytes(t, path)
 	if strings.Contains(string(data), key) {
@@ -172,14 +180,31 @@ func TestIssueKey(t *testing.T) {
 	}
 }
 
+// TestIssueKeyUserDisabled checks that Issued.UserDisabled reports a disabled
+// user.
+func TestIssueKeyUserDisabled(t *testing.T) {
+	path := writeUsersFile(t, "users:\n  carol:\n    disabled: true\n")
+	issued, err := IssueKey(path, "carol", "")
+	if err != nil {
+		t.Fatalf("IssueKey(carol) = %v", err)
+	}
+	if !issued.UserDisabled {
+		t.Error("UserDisabled = false, want true for a disabled user")
+	}
+	if loaded := mustLoad(t, path); issued.Digest != loaded.Digest {
+		t.Errorf("Issued.Digest = %q, want the Load digest %q", issued.Digest, loaded.Digest)
+	}
+}
+
 // TestIssueKeySecondKey checks that a second key is appended to the existing
 // sequence with its own note.
 func TestIssueKeySecondKey(t *testing.T) {
 	path := writeUsersFile(t, fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n", testHashA))
-	id, key, err := IssueKey(path, "alice", "")
+	issued, err := IssueKey(path, "alice", "")
 	if err != nil {
 		t.Fatalf("IssueKey(alice) = %v", err)
 	}
+	id, key := issued.ID, issued.Key
 	alice, _ := userNamed(mustLoad(t, path), "alice")
 	if len(alice.Keys) != 2 {
 		t.Fatalf("alice holds %d keys, want 2", len(alice.Keys))
@@ -258,7 +283,7 @@ users:
 	if bob, _ := userNamed(file, "bob"); len(bob.Keys) != 1 || bob.Keys[0].Note != "laptop" {
 		t.Errorf("bob's key changed after AddUser: %+v", bob.Keys)
 	}
-	if _, _, err := IssueKey(path, "alice", "desktop"); err != nil {
+	if _, err := IssueKey(path, "alice", "desktop"); err != nil {
 		t.Fatalf("IssueKey(alice) = %v", err)
 	}
 	checkComments("IssueKey")
@@ -373,7 +398,7 @@ func TestEditSentinels(t *testing.T) {
 		{
 			name: "unknown user issue",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, _, err := IssueKey(path, "bob", ""); return err },
+			run:  func(path string) error { _, err := IssueKey(path, "bob", ""); return err },
 			want: ErrUnknownUser,
 			text: "no relay user bob in %s",
 		},
@@ -408,7 +433,7 @@ func TestEditSentinels(t *testing.T) {
 		{
 			name: "invalid name issue",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, _, err := IssueKey(path, "Alice", ""); return err },
+			run:  func(path string) error { _, err := IssueKey(path, "Alice", ""); return err },
 			want: ErrInvalidName,
 			text: `invalid relay user name "Alice": a name matches [a-z0-9][a-z0-9_-]{0,31}; %s was not changed`,
 		},
@@ -422,7 +447,7 @@ func TestEditSentinels(t *testing.T) {
 		{
 			name: "invalid note issue",
 			body: "users:\n  alice: {}\n",
-			run:  func(path string) error { _, _, err := IssueKey(path, "alice", "a\tb"); return err },
+			run:  func(path string) error { _, err := IssueKey(path, "alice", "a\tb"); return err },
 			want: ErrInvalidNote,
 			text: "invalid note: a note has at most 200 characters and no control characters; %s was not changed",
 		},
@@ -455,7 +480,7 @@ func TestEditValidatesBeforeOpening(t *testing.T) {
 	if err := AddUser(missing, "alice", strings.Repeat("a", 201)); !errors.Is(err, ErrInvalidNote) {
 		t.Errorf("AddUser(missing, bad note) = %v, want ErrInvalidNote", err)
 	}
-	if _, _, err := IssueKey(missing, "alice", ""); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := IssueKey(missing, "alice", ""); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("IssueKey(missing) = %v, want fs.ErrNotExist", err)
 	}
 }
@@ -548,7 +573,7 @@ func TestIssueKeyConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := IssueKey(path, "alice", ""); err != nil {
+			if _, err := IssueKey(path, "alice", ""); err != nil {
 				errs <- err
 			}
 		}()
@@ -606,10 +631,11 @@ func TestRevokeKeyDoesNotEchoSecrets(t *testing.T) {
 	if err := AddUser(path, "alice", ""); err != nil {
 		t.Fatalf("AddUser: %v", err)
 	}
-	_, key, err := IssueKey(path, "alice", "")
+	issued, err := IssueKey(path, "alice", "")
 	if err != nil {
 		t.Fatalf("IssueKey: %v", err)
 	}
+	key := issued.Key
 	before := readBytes(t, path)
 	_, err = RevokeKey(path, key)
 	if err == nil {

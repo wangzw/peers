@@ -91,6 +91,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `certificate_fingerprint` | 当前出示证书的指纹，按[中继配置键]({{< relref "docs/reference/relay-configuration" >}}#证书指纹)的定义计算。 |
 | `certificate_not_after` | 证书的到期时间。 |
 | `users`、`keys` | 采用的用户与密钥文件中的中继用户数与中继 API 密钥数。 |
+| `users_digest` | 采用的中继用户与密钥文件的摘要：`sha256:` 加该文件字节的小写十六进制 SHA-256。 |
 | `registrations` | 持有的中继注册数。 |
 | `relayed_connections` | 已加入并打开的中继连接数。 |
 | `throttled_connections` | 当前等待带宽的中继连接数。 |

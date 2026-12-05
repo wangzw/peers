@@ -204,13 +204,13 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id, key, err := a.deps.relayIssueKey(path, args[0], note)
+			issued, err := a.deps.relayIssueKey(path, args[0], note)
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}
 			_, err = fmt.Fprintf(a.stdout, "Issued relay API key %s to relay user %s in the %s-level relay's users file %s.\n%s\n"+
 				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
-				id, args[0], relayLevelName(lvl), path, key)
+				issued.ID, args[0], relayLevelName(lvl), path, issued.Key)
 			return err
 		},
 	}
