@@ -1804,15 +1804,21 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		lines := resumed.Lines()
 		var warnings []chatEvent
 		warningLine := -1
+		noTopicLine := -1
 		for i, line := range lines {
 			ev, ok := chatParse(line)
 			if !ok {
 				continue
 			}
-			if ev.Type == "warning" {
+			switch ev.Type {
+			case "warning":
 				warnings = append(warnings, ev)
 				if warningLine < 0 {
 					warningLine = i
+				}
+			case "no_topic":
+				if noTopicLine < 0 {
+					noTopicLine = i
 				}
 			}
 		}
@@ -1821,6 +1827,12 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		}
 		if warnings[0].Message != want {
 			t.Fatalf("the warning at line %d reads %q, want %q; lines: %q", warningLine, warnings[0].Message, want, lines)
+		}
+		if noTopicLine < 0 {
+			t.Fatalf("no no_topic record after the dropped-topic warning; lines: %q", lines)
+		}
+		if noTopicLine < warningLine {
+			t.Fatalf("the no_topic record at line %d precedes the warning at line %d; lines: %q", noTopicLine, warningLine, lines)
 		}
 	})
 }
