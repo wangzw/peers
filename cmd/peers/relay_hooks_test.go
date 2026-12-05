@@ -62,6 +62,9 @@ func TestRelayServiceOptionsBindTheRelayHooks(t *testing.T) {
 			if hooks.Paths == nil {
 				t.Fatal("Paths hook is nil")
 			}
+			if hooks.Account == nil {
+				t.Fatal("Account hook is nil")
+			}
 			if hooks.ConfigTemplate == nil {
 				t.Error("ConfigTemplate hook is nil")
 			}
@@ -79,6 +82,11 @@ func TestRelayServiceOptionsBindTheRelayHooks(t *testing.T) {
 			}
 			if hooks.V1StatusFiles == nil {
 				t.Error("V1StatusFiles hook is nil")
+			}
+
+			wantUser, wantGroup := relay.Account()
+			if user, group := hooks.Account(); user != wantUser || group != wantGroup {
+				t.Errorf("Account() = (%q, %q), want (%q, %q)", user, group, wantUser, wantGroup)
 			}
 
 			want, err := relayRunPaths(tc.euid)
