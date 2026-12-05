@@ -112,6 +112,7 @@ Output lines:
 - A listing of agents: the caller's own address first, then one line per agent with its address, status and shared topics.
 - A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`, where `<reason>` is the last connection text of `localclient`, the Broker's refusal message, or, for a Broker running with diagnostics only, the detail of its `not_registered` event or `the Broker runs with diagnostics only` when it carries none. The first state of a run carries no reason yet and is not shown. After a refusal, the reopen's generic connecting state is not shown again; the refusal line stands until the reopen reaches another state or the registration succeeds.
 - The session in no topic: `In no topic: no other agent can see this session; join one with /join <topic>`, ending instead in `join one with /join <topic>, or the default topic with /join` when `default_topics` is not empty, at the moments "Saying That the Session Is in No Topic" sets out.
+- A warning: `Warning: <text>`, for the situations "Error and Failure Semantics" lists and, on resumption, before the record lines when the message record has an unreadable line.
 - On resumption, before anything else: every record line in order, each as `[YYYY-MM-DD HH:MM:SS] <peer>: <text>` for a received message and `[YYYY-MM-DD HH:MM:SS] to <peer>: <text> (<result>)` for a send, then `-- resumed chat session <name> (<id>) --`.
 
 `/to` and `/msg` accept the sender field as shown.
@@ -147,6 +148,7 @@ Output records, each an object with `type`:
 | `result` | `id` (when given), `op`, `ok` (bool), and `data` when `ok` is true or `error` (`code`, `message`) when false | Once per input line, in input order |
 | `message` | `from`, `text`, `at` (UTC, RFC 3339) | Per arriving message |
 | `no_topic` | `default_topics` (the stored default topics, an empty array when there are none), `message` | When the session is in no topic, at the moments "Saying That the Session Is in No Topic" sets out. `message` is `In no topic: no other agent can see this session; join one with the join operation and a topic name`, ending instead in `join one with the join operation and a topic name, or the default topic with a join without a name` when `default_topics` is not empty |
+| `warning` | `message` | Per warning: the situations "Error and Failure Semantics" lists and, on resumption, before the first `record` when the message record has an unreadable line. `message` is the text the interactive interface shows after `Warning: `, without its escaping |
 
 `data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration, or `broker_degraded` while the Broker runs with diagnostics only; `error.message` is the text the interactive interface would show. Within one `format` value, record types and fields are only added, never removed or renamed, and a reader skips a record whose `type` it does not know.
 
@@ -285,7 +287,7 @@ Before reading or writing, `chat` checks the chat directory and the session dire
 | `result` | For `out` only: `sent`, `not_sent` or `unknown` |
 | `error` | For `out` only, when the result is not `sent`: the error text shown |
 
-A reader skips a line that does not parse as a record (the torn end of a line written when the program was killed) and shows one warning for the file; an append after such a line first ends it with a newline.
+A reader skips a line that does not parse as a record (the torn end of a line written when the program was killed) and shows one warning for the file, `the message record of chat session "<name>" has an unreadable line that was skipped`, before the replayed records; an append after such a line first ends it with a newline.
 
 ### State at a Glance
 
@@ -393,11 +395,14 @@ Chat sessions live in the account's peers data directory, so a user-level `peers
 | The local protocol versions differ | State `Not registered` with the `version_mismatch` text; the program reconnects when the Broker restarts |
 | The Broker restarts | The registration is lost and reopened with backoff; the same identifier yields the same agent, and the stored membership is rejoined (`REQ-topics-034`) |
 | A topic join is refused definitely during restoration | The topic leaves the memory and `session.json`, and the refusal is shown |
+| A default topic join on the first registration of a first run fails | A warning line with the error as a failed join shows it, `Join failed: <explanation> (code: <code name>)`; the program continues |
 | A topic join meets `quota_exceeded` during restoration | The topic stays in the memory and in `session.json`, and the runtime retries it |
 | The message record cannot be appended | A warning line with `cannot append to the message record of chat session "<name>": <error>`; the program continues |
 | `session.json` cannot be rewritten after a membership change | A warning line naming the file with `cannot store the topics of chat session "<name>" in <path>: <error>`; the membership on the Broker is unaffected, and the next successful rewrite stores the current memory |
-| Standard output fails | The delivery in progress is reported per Receiving a Message, and the program ends with code 1 |
+| Standard output fails | The delivery in progress is reported per Receiving a Message, and the program ends with code 1; this includes a failed write of a warning line, after which a delivery whose message was already written is still `ACCEPTED` |
 | A session file of a newer format | The command fails naming the session; nothing is changed |
+
+In line mode each warning line is one `warning` record (Line Mode).
 
 Resending a `send` after `Delivery unknown` may deliver twice, as for any agent. Creating, renaming and deleting are not retried by `chat`; each either completes or leaves the session as it was, except a `delete` whose removal fails after the rename, which reports the failure and leaves a `.deleting-` directory for the next `new` or `delete`.
 
