@@ -68,7 +68,10 @@ func (r *Relay) serve(raw net.Conn, rec *legRecord) {
 			r.untrackConn(raw)
 		}
 	}()
-	conn := tls.Server(raw, r.tlsConfig)
+	r.mu.Lock()
+	cfg := r.tlsConfig
+	r.mu.Unlock()
+	conn := tls.Server(raw, cfg)
 	if err := conn.Handshake(); err != nil {
 		return
 	}

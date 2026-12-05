@@ -65,6 +65,8 @@ type LegRecord struct {
 // with the test's cleanup.
 type Relay struct {
 	addr        string
+	hosts       []string
+	selfSigned  bool
 	rootCAs     *x509.CertPool
 	caPEM       []byte
 	fingerprint string
@@ -93,7 +95,7 @@ type Relay struct {
 // for opts.Hosts, or for 127.0.0.1 when Hosts is nil.
 func New(t testing.TB, opts Options) *Relay {
 	t.Helper()
-	cert, roots, caPEM, fingerprint := newCertificate(t, opts.Hosts)
+	cert, roots, caPEM, fingerprint := newCertificate(t, opts.Hosts, opts.SelfSigned)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("relaytest: listen on loopback: %v", err)
@@ -105,6 +107,8 @@ func New(t testing.TB, opts Options) *Relay {
 	}
 	r := &Relay{
 		addr:        addr,
+		hosts:       append([]string(nil), opts.Hosts...),
+		selfSigned:  opts.SelfSigned,
 		rootCAs:     roots,
 		caPEM:       caPEM,
 		fingerprint: fingerprint,
@@ -140,10 +144,13 @@ func New(t testing.TB, opts Options) *Relay {
 // newCertificate creates a CA and a leaf certificate for hosts, returning the
 // leaf's chain, a pool trusting the CA, the CA's PEM and the leaf's
 // SubjectPublicKeyInfo fingerprint as 64 lowercase hexadecimal digits.
-func newCertificate(t testing.TB, hosts []string) (tls.Certificate, *x509.CertPool, []byte, string) {
+func newCertificate(t testing.TB, hosts []string, selfSigned bool) (tls.Certificate, *x509.CertPool, []byte, string) {
 	t.Helper()
 	if len(hosts) == 0 {
 		hosts = []string{"127.0.0.1"}
+	}
+	if selfSigned {
+		return newSelfSignedCertificate(t, hosts)
 	}
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -206,11 +213,79 @@ func newCertificate(t testing.TB, hosts []string) (tls.Certificate, *x509.CertPo
 	}, roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), hex.EncodeToString(fingerprint[:])
 }
 
+// newSelfSignedCertificate creates a leaf signed by its own key for hosts. The
+// pool it returns trusts nothing, because the certificate has no authority.
+func newSelfSignedCertificate(t testing.TB, hosts []string) (tls.Certificate, *x509.CertPool, []byte, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("relaytest: generate the self-signed key: %v", err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serialNumber(t),
+		Subject:               pkix.Name{CommonName: hosts[0]},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.AddDate(1, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	for _, host := range hosts {
+		if ip := net.ParseIP(host); ip != nil {
+			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+		} else {
+			tmpl.DNSNames = append(tmpl.DNSNames, host)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("relaytest: create the self-signed certificate: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("relaytest: parse the self-signed certificate: %v", err)
+	}
+	fingerprint := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	return tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  key,
+		Leaf:        leaf,
+	}, x509.NewCertPool(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), hex.EncodeToString(fingerprint[:])
+}
+
 // RenewSelfSignedCertificate replaces a self-signed relay's certificate with a
 // new one for the same hosts and closes every connection, so a client
 // reconnects and meets the new certificate without any other change.
 func (r *Relay) RenewSelfSignedCertificate(t testing.TB) {
 	t.Helper()
+	r.mu.Lock()
+	if !r.selfSigned {
+		r.mu.Unlock()
+		t.Fatalf("relaytest: RenewSelfSignedCertificate on a relay with an authority")
+	}
+	hosts := append([]string(nil), r.hosts...)
+	r.mu.Unlock()
+
+	cert, roots, caPEM, fingerprint := newCertificate(t, hosts, true)
+	cfg := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{relaypb.ALPN},
+	}
+	r.mu.Lock()
+	r.tlsConfig = cfg
+	r.rootCAs = roots
+	r.caPEM = caPEM
+	r.fingerprint = fingerprint
+	conns := make([]net.Conn, 0, len(r.conns))
+	for conn := range r.conns {
+		conns = append(conns, conn)
+	}
+	r.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
 }
 
 // serialNumber returns a random 128-bit certificate serial number.
@@ -242,15 +317,28 @@ func (r *Relay) accept() {
 func (r *Relay) Addr() string { return r.addr }
 
 // RootCAs returns the pool that trusts the relay's certificate chain.
-func (r *Relay) RootCAs() *x509.CertPool { return r.rootCAs }
+func (r *Relay) RootCAs() *x509.CertPool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rootCAs
+}
 
 // CAPEM returns the PEM encoding of the authority that signed the relay's
-// certificate, so a test can install it where its client reads roots.
-func (r *Relay) CAPEM() []byte { return r.caPEM }
+// certificate, or of the self-signed leaf, so a test can install it where its
+// client reads roots.
+func (r *Relay) CAPEM() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.caPEM
+}
 
 // Fingerprint returns the SHA-256 of the relay certificate's
 // SubjectPublicKeyInfo, as 64 lowercase hexadecimal digits.
-func (r *Relay) Fingerprint() string { return r.fingerprint }
+func (r *Relay) Fingerprint() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fingerprint
+}
 
 // Legs returns every accepted connection in arrival order, the connections
 // that sent no ClientHello included.
