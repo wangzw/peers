@@ -185,9 +185,9 @@ func findLogLine(t *testing.T, r *testRelay, msg string, want map[string]string)
 }
 
 // aliceOnlyKeys returns a key set holding only alice's key.
-func aliceOnlyKeys() map[string]relayusers.KeyOwner {
-	return map[string]relayusers.KeyOwner{
-		relayusers.HashKey(aliceKey): {User: "alice", KeyID: aliceKeyID},
+func aliceOnlyKeys() map[[32]byte]relayusers.KeyOwner {
+	return map[[32]byte]relayusers.KeyOwner{
+		keyHash(aliceKey): validOwner("alice", aliceKeyID),
 	}
 }
 

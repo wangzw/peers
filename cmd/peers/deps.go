@@ -106,7 +106,7 @@ type deps struct {
 	relayRemoveUser  func(path, name string) (removedKeys int, err error)
 	relayIssueKey    func(path, user, note string) (relayusers.Issued, error)
 	relayWaitAdopted func(ctx context.Context, euid int, usersFile string, issued relayusers.Issued) (relay.AdoptionResult, error)
-	relayRevokeKey   func(path, id string) (user string, err error)
+	relayRevokeKey   func(path, id string) (relayusers.Revoked, error)
 }
 
 type relayUserRow struct {
@@ -119,6 +119,7 @@ type relayUserRow struct {
 type relayKeyRow struct {
 	ID, User, Note string
 	Created        time.Time
+	Revoked        time.Time
 }
 
 // chatIO carries the chat commands' inputs to the wired functions. WorkDir is

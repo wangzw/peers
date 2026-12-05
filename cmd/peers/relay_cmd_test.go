@@ -458,10 +458,10 @@ func TestRelayKeyList(t *testing.T) {
 			t.Fatalf("run(relay key list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 		}
 		want := "Relay API keys in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
-			"  ID  USER   NOTE    CREATED\n" +
-			"  a1  alice  laptop  -\n" +
-			"  a2  alice  -       2026-12-03T10:00:00Z\n" +
-			"  b2  bob    desk    2026-12-04T00:00:00Z\n"
+			"  ID  USER   STATE   NOTE    CREATED\n" +
+			"  a1  alice  active  laptop  -\n" +
+			"  a2  alice  active  -       2026-12-03T10:00:00Z\n" +
+			"  b2  bob    active  desk    2026-12-04T00:00:00Z\n"
 		if got := stdout.String(); got != want {
 			t.Errorf("stdout = %q, want %q", got, want)
 		}
@@ -482,10 +482,28 @@ func TestRelayKeyList(t *testing.T) {
 			t.Fatalf("run(relay key list alice) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 		}
 		want := "Relay API keys of relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
-			"  ID  USER   NOTE    CREATED\n" +
-			"  a1  alice  laptop  2026-12-03T10:00:00Z\n"
+			"  ID  USER   STATE   NOTE    CREATED\n" +
+			"  a1  alice  active  laptop  2026-12-03T10:00:00Z\n"
 		if got := stdout.String(); got != want {
 			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("revoked key listed with its state", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}}, []relayKeyRow{
+					{ID: "a1", User: "alice", Revoked: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)},
+				}, nil
+			}
+		})
+
+		if code := a.run(context.Background(), []string{"relay", "key", "list"}); code != exitOK {
+			t.Fatalf("run(relay key list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		if line := relayRow(stdout.String(), "a1"); !strings.Contains(line, "revoked 2026-12-05T09:00:00Z") {
+			t.Errorf("key row = %q, want its revoked state", line)
 		}
 	})
 
@@ -551,12 +569,12 @@ func TestRelayKeyRevoke(t *testing.T) {
 			var gotID string
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
-				d.relayRevokeKey = func(p, id string) (string, error) {
+				d.relayRevokeKey = func(p, id string) (relayusers.Revoked, error) {
 					if p != path {
 						t.Errorf("relayRevokeKey received path %q, want %q", p, path)
 					}
 					gotID = id
-					return "alice", nil
+					return relayusers.Revoked{User: "alice", Changed: true}, nil
 				}
 			})
 
@@ -570,6 +588,32 @@ func TestRelayKeyRevoke(t *testing.T) {
 				t.Errorf("relayRevokeKey received id %q, want the lowercased %q", gotID, "7k2m9x4q")
 			}
 		})
+	}
+}
+
+// TestRelayKeyRevokeAlreadyRevoked checks that revoking a revoked key prints
+// the already-revoked line, exits 0 and does not wait for adoption.
+func TestRelayKeyRevokeAlreadyRevoked(t *testing.T) {
+	calledWait := false
+	a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+		d.relayRevokeKey = func(string, string) (relayusers.Revoked, error) {
+			return relayusers.Revoked{User: "alice", Changed: false}, nil
+		}
+		d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {
+			calledWait = true
+			return relay.AdoptionResult{Adoption: relay.NotRunning}, nil
+		}
+	})
+	if code := a.run(context.Background(), []string{"relay", "key", "revoke", "7k2m9x4q"}); code != exitOK {
+		t.Fatalf("run(relay key revoke) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+	}
+	want := "Relay API key 7k2m9x4q of relay user alice is already revoked; the user-level relay's users file /home/alice/.peers/relay-users.yaml was not changed.\n"
+	if got := stdout.String(); got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	if calledWait {
+		t.Error("an already-revoked key waited for adoption")
 	}
 }
 
@@ -764,9 +808,9 @@ func TestRelayKeyRevokeRefusesAKeyValue(t *testing.T) {
 	called := false
 	a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
-		d.relayRevokeKey = func(string, string) (string, error) {
+		d.relayRevokeKey = func(string, string) (relayusers.Revoked, error) {
 			called = true
-			return "alice", nil
+			return relayusers.Revoked{User: "alice", Changed: true}, nil
 		}
 	})
 
@@ -868,7 +912,9 @@ func TestRelayCommandsUseTheEffectiveUID(t *testing.T) {
 					}
 					return relay.AdoptionResult{Adoption: relay.NotRunning}, nil
 				}
-				d.relayRevokeKey = func(string, string) (string, error) { return "alice", nil }
+				d.relayRevokeKey = func(string, string) (relayusers.Revoked, error) {
+					return relayusers.Revoked{User: "alice", Changed: true}, nil
+				}
 			})
 
 			if code := a.run(context.Background(), args); code != exitOK {

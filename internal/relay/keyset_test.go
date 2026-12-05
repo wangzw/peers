@@ -3,6 +3,7 @@ package relay
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
 )
@@ -12,10 +13,12 @@ const (
 	bobKey      = "prk_bob-test-key"
 	carolKey    = "prk_carol-test-key"
 	strangerKey = "prk_stranger-test-key"
+	revokedKey  = "prk_revoked-test-key"
 
-	aliceKeyID = "7k2m9x4q"
-	bobKeyID   = "8n3n0y5r"
-	carolKeyID = "9p4p1z6s"
+	aliceKeyID   = "7k2m9x4q"
+	bobKeyID     = "8n3n0y5r"
+	carolKeyID   = "9p4p1z6s"
+	revokedKeyID = "6j1l8w3p"
 )
 
 // testKeyedConn stands for a relayed connection; its label keeps the pointers
@@ -24,18 +27,60 @@ type testKeyedConn struct {
 	label string
 }
 
+// testKeyFile returns a users file with a valid key, a revoked key, a disabled
+// user's key and another valid key.
 func testKeyFile() *relayusers.File {
 	return &relayusers.File{Users: []relayusers.User{
-		{Name: "alice", Keys: []relayusers.Key{{ID: aliceKeyID, Hash: relayusers.HashKey(aliceKey)}}},
+		{Name: "alice", Keys: []relayusers.Key{
+			{ID: aliceKeyID, Hash: relayusers.HashKey(aliceKey)},
+			{ID: revokedKeyID, Hash: relayusers.HashKey(revokedKey), Revoked: testRevokedTime()},
+		}},
 		{Name: "bob", Keys: []relayusers.Key{{ID: bobKeyID, Hash: relayusers.HashKey(bobKey)}}},
 		{Name: "carol", Disabled: true, Keys: []relayusers.Key{{ID: carolKeyID, Hash: relayusers.HashKey(carolKey)}}},
 	}}
+}
+
+// testRevokedTime returns the revocation time the test key file records.
+func testRevokedTime() time.Time {
+	return time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 }
 
 // newTestKeyServer returns a server over the test key set for tests that
 // authenticate legs directly.
 func newTestKeyServer() *server {
 	return &server{keys: newKeyState(testKeyFile().KeySet()), limits: newLimitState()}
+}
+
+// TestKeySetStates checks that KeySet holds every key with its state and that a
+// revoked key of a disabled user is revoked.
+func TestKeySetStates(t *testing.T) {
+	file := testKeyFile()
+	file.Users[2].Keys = append(file.Users[2].Keys,
+		relayusers.Key{ID: "5h0k7v2n", Hash: relayusers.HashKey("prk_carol-revoked"), Revoked: testRevokedTime()})
+	set := file.KeySet()
+	if len(set) != 5 {
+		t.Fatalf("KeySet() holds %d entries, want 5", len(set))
+	}
+	cases := []struct {
+		key   string
+		state relayusers.KeyState
+	}{
+		{aliceKey, relayusers.KeyValid},
+		{revokedKey, relayusers.KeyRevoked},
+		{bobKey, relayusers.KeyValid},
+		{carolKey, relayusers.UserDisabled},
+		{"prk_carol-revoked", relayusers.KeyRevoked},
+	}
+	for _, tc := range cases {
+		owner, ok := set[keyHash(tc.key)]
+		if !ok {
+			t.Errorf("KeySet() has no entry for %q", tc.key)
+			continue
+		}
+		if owner.State != tc.state {
+			t.Errorf("KeySet()[%q].State = %v, want %v", tc.key, owner.State, tc.state)
+		}
+	}
 }
 
 // TestKeySetAuthenticate checks that a key in the set resolves to its user and
@@ -48,36 +93,36 @@ func TestKeySetAuthenticate(t *testing.T) {
 	if !ok {
 		t.Fatalf("authenticate(%q) did not resolve", aliceKey)
 	}
-	if want := relayusers.HashKey(aliceKey); got.hash != want {
-		t.Errorf("hash = %q, want %q", got.hash, want)
+	if want := keyHash(aliceKey); got.hash != want {
+		t.Errorf("hash = %x, want %x", got.hash, want)
 	}
-	if got.owner.User != "alice" || got.owner.KeyID != aliceKeyID {
+	if got.owner != validOwner("alice", aliceKeyID) {
 		t.Errorf("owner = %+v, want alice/%s", got.owner, aliceKeyID)
 	}
 	if l.key != got || !l.authenticated {
 		t.Errorf("leg = %+v, want it recorded with the resolved key", l)
 	}
-	invalid := s.keys.swapKeySet(map[string]relayusers.KeyOwner{})
+	invalid := s.keys.swapKeySet(map[[32]byte]relayusers.KeyOwner{})
 	if len(invalid) != 1 || invalid[0] != l {
 		t.Fatalf("swap returned %v, want only the authenticated leg", invalid)
 	}
 }
 
-// TestKeySetUnknownKey checks that an unknown key, a key of a disabled user
-// and a key of a user outside the set do not resolve and register no leg.
+// TestKeySetUnknownKey checks that an unknown key, a revoked key, a key of a
+// disabled user and a key of a user outside the set do not resolve.
 func TestKeySetUnknownKey(t *testing.T) {
 	s := newTestKeyServer()
-	for _, key := range []string{strangerKey, carolKey} {
+	for _, key := range []string{strangerKey, carolKey, revokedKey} {
 		if _, ok := s.authenticate(&leg{}, key); ok {
-			t.Errorf("authenticate(%q) resolved a key that is not in the set", key)
+			t.Errorf("authenticate(%q) resolved a key that is not valid", key)
 		}
 	}
-	if invalid := s.keys.swapKeySet(map[string]relayusers.KeyOwner{}); len(invalid) != 0 {
+	if invalid := s.keys.swapKeySet(map[[32]byte]relayusers.KeyOwner{}); len(invalid) != 0 {
 		t.Errorf("swap returned %v, want nothing", invalid)
 	}
 
-	subset := &server{keys: newKeyState(map[string]relayusers.KeyOwner{
-		relayusers.HashKey(aliceKey): {User: "alice", KeyID: aliceKeyID},
+	subset := &server{keys: newKeyState(map[[32]byte]relayusers.KeyOwner{
+		keyHash(aliceKey): validOwner("alice", aliceKeyID),
 	}), limits: newLimitState()}
 	if _, ok := subset.authenticate(&leg{}, bobKey); ok {
 		t.Errorf("authenticate(%q) resolved a key of a user outside the set", bobKey)
@@ -85,7 +130,7 @@ func TestKeySetUnknownKey(t *testing.T) {
 }
 
 // TestKeySetSwap checks that a swap returns the legs whose key the new set
-// lacks and keeps those whose key it holds.
+// lacks or marks revoked and keeps those whose key is still valid.
 func TestKeySetSwap(t *testing.T) {
 	s := newTestKeyServer()
 	aliceLeg, bobLeg := &leg{}, &leg{}
@@ -96,8 +141,9 @@ func TestKeySetSwap(t *testing.T) {
 		t.Fatal("bob's key did not resolve")
 	}
 
-	next := map[string]relayusers.KeyOwner{
-		relayusers.HashKey(bobKey): {User: "bob", KeyID: bobKeyID},
+	next := map[[32]byte]relayusers.KeyOwner{
+		keyHash(bobKey):   validOwner("bob", bobKeyID),
+		keyHash(aliceKey): {User: "alice", KeyID: aliceKeyID, State: relayusers.KeyRevoked},
 	}
 	invalid := s.keys.swapKeySet(next)
 	if len(invalid) != 1 || invalid[0] != aliceLeg {
@@ -109,13 +155,13 @@ func TestKeySetSwap(t *testing.T) {
 }
 
 // TestKeySetTrackRelayed checks that a relayed connection is returned when
-// either of its two keys leaves the set and kept while both remain.
+// either of its two keys leaves the valid set and kept while both remain.
 func TestKeySetTrackRelayed(t *testing.T) {
 	file := testKeyFile()
 	st := newKeyState(file.KeySet())
 	relayed := &testKeyedConn{label: "relayed"}
-	dialer := keyedKey{hash: relayusers.HashKey(aliceKey), owner: relayusers.KeyOwner{User: "alice", KeyID: aliceKeyID}}
-	target := keyedKey{hash: relayusers.HashKey(bobKey), owner: relayusers.KeyOwner{User: "bob", KeyID: bobKeyID}}
+	dialer := keyedKey{hash: keyHash(aliceKey), owner: validOwner("alice", aliceKeyID)}
+	target := keyedKey{hash: keyHash(bobKey), owner: validOwner("bob", bobKeyID)}
 	st.mu.Lock()
 	st.addLocked(relayed, dialer, target)
 	st.mu.Unlock()
@@ -123,7 +169,7 @@ func TestKeySetTrackRelayed(t *testing.T) {
 	if invalid := st.swapKeySet(file.KeySet()); len(invalid) != 0 {
 		t.Fatalf("swap returned %v, want nothing while both keys hold", invalid)
 	}
-	next := map[string]relayusers.KeyOwner{target.hash: target.owner}
+	next := map[[32]byte]relayusers.KeyOwner{target.hash: target.owner}
 	invalid := st.swapKeySet(next)
 	if len(invalid) != 1 || invalid[0] != relayed {
 		t.Fatalf("swap returned %v, want the relayed connection", invalid)
@@ -140,7 +186,7 @@ func TestKeySetForget(t *testing.T) {
 	}
 	s.keys.forget(l)
 
-	if invalid := s.keys.swapKeySet(map[string]relayusers.KeyOwner{}); len(invalid) != 0 {
+	if invalid := s.keys.swapKeySet(map[[32]byte]relayusers.KeyOwner{}); len(invalid) != 0 {
 		t.Errorf("swap returned %v after forget, want nothing", invalid)
 	}
 }
@@ -149,7 +195,7 @@ func TestKeySetForget(t *testing.T) {
 // is swapped either is returned by that swap or is refused by the new set.
 func TestKeySetConcurrentSwap(t *testing.T) {
 	old := testKeyFile().KeySet()
-	next := map[string]relayusers.KeyOwner{}
+	next := map[[32]byte]relayusers.KeyOwner{}
 	for i := 0; i < 200; i++ {
 		s := &server{keys: newKeyState(old), limits: newLimitState()}
 		l := &leg{}

@@ -154,6 +154,23 @@ func TestStatusRecordFields(t *testing.T) {
 	}
 }
 
+// TestUsersStatusExcludesRevokedKeys checks that the status record's key count
+// leaves revoked keys out while counting disabled users and their keys.
+func TestUsersStatusExcludesRevokedKeys(t *testing.T) {
+	srv := &server{}
+	srv.setUsers(&relayusers.File{Users: []relayusers.User{
+		{Name: "alice", Keys: []relayusers.Key{
+			{ID: aliceKeyID, Hash: relayusers.HashKey(aliceKey)},
+			{ID: "6j1l8w3p", Hash: relayusers.HashKey(revokedKey), Revoked: testRevokedTime()},
+		}},
+		{Name: "carol", Disabled: true, Keys: []relayusers.Key{{ID: carolKeyID, Hash: relayusers.HashKey(carolKey)}}},
+	}})
+	users, keys, _ := srv.usersStatus()
+	if users != 2 || keys != 2 {
+		t.Errorf("users, keys = %d, %d; want 2, 2 (a disabled user's key counts and a revoked key does not)", users, keys)
+	}
+}
+
 // TestStatusRecordCounters checks that a registration appears in the record at
 // the next once-a-second check.
 func TestStatusRecordCounters(t *testing.T) {

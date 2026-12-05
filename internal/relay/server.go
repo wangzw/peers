@@ -368,7 +368,7 @@ func (s *server) authenticate(l *leg, key string) (keyedKey, bool) {
 
 // replaceKeySet swaps the key set and closes, outside the mutex, every leg and
 // relayed connection whose key the new set lacks, with close_reason key_invalid.
-func (s *server) replaceKeySet(next map[string]relayusers.KeyOwner) {
+func (s *server) replaceKeySet(next map[[32]byte]relayusers.KeyOwner) {
 	for _, conn := range s.keys.swapKeySet(next) {
 		s.closeKeyInvalid(conn)
 	}

@@ -1,15 +1,16 @@
 package relay
 
 import (
+	"crypto/sha256"
 	"sync"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
 )
 
-// keyedKey is one relay key a connection authenticated with: the key's stored
-// hash and the relay user and key id it resolved to.
+// keyedKey is one relay key a connection authenticated with: the SHA-256 of the
+// key text and the relay user and key id it resolved to.
 type keyedKey struct {
-	hash  string
+	hash  [32]byte
 	owner relayusers.KeyOwner
 }
 
@@ -29,22 +30,22 @@ type keyedEntry struct {
 // registration table and the counters.
 type keyState struct {
 	mu    sync.Mutex
-	keys  map[string]relayusers.KeyOwner
+	keys  map[[32]byte]relayusers.KeyOwner
 	conns map[keyedConn]keyedEntry
 }
 
 // newKeyState returns a key state over keys. keys is not copied and must not
 // be modified afterwards.
-func newKeyState(keys map[string]relayusers.KeyOwner) *keyState {
+func newKeyState(keys map[[32]byte]relayusers.KeyOwner) *keyState {
 	return &keyState{keys: keys, conns: make(map[keyedConn]keyedEntry)}
 }
 
-// lookupLocked returns the owner of key's hash in the current key set. The
-// caller holds the state mutex.
+// lookupLocked returns the owner of key's hash in the current key set when the
+// key is valid. The caller holds the state mutex.
 func (s *keyState) lookupLocked(key string) (keyedKey, bool) {
-	kk := keyedKey{hash: relayusers.HashKey(key)}
+	kk := keyedKey{hash: sha256.Sum256([]byte(key))}
 	owner, ok := s.keys[kk.hash]
-	if !ok {
+	if !ok || owner.State != relayusers.KeyValid {
 		return keyedKey{}, false
 	}
 	kk.owner = owner
@@ -71,16 +72,16 @@ func (s *keyState) forgetLocked(conn keyedConn) {
 }
 
 // swapKeySet installs next and returns, in one critical section, the legs and
-// relayed connections one of whose keys next does not hold. Returned
+// relayed connections one of whose keys next does not hold as valid. Returned
 // connections are no longer tracked; the caller closes them outside the mutex.
 // next is not copied and must not be modified afterwards.
-func (s *keyState) swapKeySet(next map[string]relayusers.KeyOwner) []keyedConn {
+func (s *keyState) swapKeySet(next map[[32]byte]relayusers.KeyOwner) []keyedConn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys = next
 	var invalid []keyedConn
 	for conn, e := range s.conns {
-		if e.allPresent(next) {
+		if e.allValid(next) {
 			continue
 		}
 		invalid = append(invalid, conn)
@@ -89,9 +90,10 @@ func (s *keyState) swapKeySet(next map[string]relayusers.KeyOwner) []keyedConn {
 	return invalid
 }
 
-func (e keyedEntry) allPresent(next map[string]relayusers.KeyOwner) bool {
+func (e keyedEntry) allValid(next map[[32]byte]relayusers.KeyOwner) bool {
 	for _, k := range e.keys {
-		if _, ok := next[k.hash]; !ok {
+		owner, ok := next[k.hash]
+		if !ok || owner.State != relayusers.KeyValid {
 			return false
 		}
 	}

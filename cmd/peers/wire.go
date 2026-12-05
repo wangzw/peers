@@ -257,20 +257,25 @@ func relayList(path string) ([]relayUserRow, []relayKeyRow, error) {
 	users := make([]relayUserRow, 0, len(file.Users))
 	var keys []relayKeyRow
 	for _, user := range file.Users {
-		users = append(users, relayUserRow{
-			Name:     user.Name,
-			Disabled: user.Disabled,
-			Note:     user.Note,
-			Keys:     len(user.Keys),
-		})
+		active := 0
 		for _, key := range user.Keys {
+			if key.Revoked.IsZero() {
+				active++
+			}
 			keys = append(keys, relayKeyRow{
 				ID:      key.ID,
 				User:    user.Name,
 				Note:    key.Note,
 				Created: key.Created,
+				Revoked: key.Revoked,
 			})
 		}
+		users = append(users, relayUserRow{
+			Name:     user.Name,
+			Disabled: user.Disabled,
+			Note:     user.Note,
+			Keys:     active,
+		})
 	}
 	return users, keys, nil
 }

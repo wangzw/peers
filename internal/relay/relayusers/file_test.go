@@ -100,6 +100,32 @@ users:
 	}
 }
 
+// TestLoadRevokedKey checks that a revoked key loads with its revocation time
+// and that the key stays in the file.
+func TestLoadRevokedKey(t *testing.T) {
+	body := fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: 7k2m9x4q
+        hash: %q
+        created: 2026-12-03T10:00:00Z
+        revoked: 2026-12-05T09:00:00Z
+`, testHashA)
+	path := writeUsersFile(t, body)
+	file, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	key := file.Users[0].Keys[0]
+	want := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	if !key.Revoked.Equal(want) {
+		t.Errorf("Revoked = %v, want %v", key.Revoked, want)
+	}
+	if owner := file.KeySet()[hashOf(t, testHashA)]; owner.State != KeyRevoked {
+		t.Errorf("KeySet state = %v, want KeyRevoked", owner.State)
+	}
+}
+
 // TestLoadInvalidFile checks every invalid case with its reported line.
 func TestLoadInvalidFile(t *testing.T) {
 	longNote := strings.Repeat("a", 201)
@@ -119,7 +145,9 @@ func TestLoadInvalidFile(t *testing.T) {
 		{"merge key", "users:\n  alice:\n    <<: {}\n    disabled: false\n", 3},
 		{"unknown top-level key", "users: {}\nextra: 1\n", 2},
 		{"unknown user key", "users:\n  alice:\n    enabled: true\n", 3},
-		{"unknown key key", fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n        revoked: true\n", testHashA), 6},
+		{"revoked not a time", fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n        revoked: true\n", testHashA), 6},
+		{"revoked not a string", fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n        revoked: 2026-12-05\n", testHashA), 6},
+		{"unknown key key", fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n        expires: 2026-12-05T09:00:00Z\n", testHashA), 6},
 		{"bad user name case", "users:\n  Alice: {}\n", 2},
 		{"bad user name character", "users:\n  alice!: {}\n", 2},
 		{"bad user name too long", fmt.Sprintf("users:\n  %s: {}\n", longName), 2},
@@ -219,23 +247,41 @@ func TestLoadAllowsEmptyUsers(t *testing.T) {
 	}
 }
 
-// TestKeySet checks that the key set holds only enabled users' keys and maps
-// each hash to its user and key id.
+// TestKeySet checks that the key set holds every key with its state and maps
+// each hash to its user, key id and state.
 func TestKeySet(t *testing.T) {
+	disabledHash := "sha256:" + strings.Repeat("f", 64)
+	revokedHash := "sha256:" + strings.Repeat("e", 64)
 	file := &File{Users: []User{
 		{Name: "alice", Keys: []Key{{ID: "7k2m9x4q", Hash: testHashA}, {ID: "8k2m9x4q", Hash: testHashB}}},
-		{Name: "bob", Disabled: true, Keys: []Key{{ID: "9k2m9x4q", Hash: "sha256:" + strings.Repeat("f", 64)}}},
+		{Name: "bob", Disabled: true, Keys: []Key{
+			{ID: "9k2m9x4q", Hash: disabledHash},
+			{ID: "6j1l8w3p", Hash: revokedHash, Revoked: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)},
+		}},
 	}}
 	set := file.KeySet()
-	if len(set) != 2 {
-		t.Fatalf("KeySet() holds %d entries, want 2", len(set))
+	if len(set) != 4 {
+		t.Fatalf("KeySet() holds %d entries, want 4", len(set))
 	}
-	if got := set[testHashA]; got != (KeyOwner{User: "alice", KeyID: "7k2m9x4q"}) {
-		t.Errorf("KeySet()[%s] = %+v", testHashA, got)
+	if got := set[hashOf(t, testHashA)]; got != (KeyOwner{User: "alice", KeyID: "7k2m9x4q", State: KeyValid}) {
+		t.Errorf("KeySet()[testHashA] = %+v", got)
 	}
-	if got := set[testHashB]; got != (KeyOwner{User: "alice", KeyID: "8k2m9x4q"}) {
-		t.Errorf("KeySet()[%s] = %+v", testHashB, got)
+	if got := set[hashOf(t, testHashB)]; got != (KeyOwner{User: "alice", KeyID: "8k2m9x4q", State: KeyValid}) {
+		t.Errorf("KeySet()[testHashB] = %+v", got)
 	}
+	if got := set[hashOf(t, revokedHash)]; got.State != KeyRevoked || got.User != "bob" {
+		t.Errorf("KeySet()[revoked] = %+v, want bob and KeyRevoked", got)
+	}
+}
+
+// hashOf converts a stored hash to the 32 bytes KeySet is keyed by.
+func hashOf(t *testing.T, hash string) [32]byte {
+	t.Helper()
+	sum, ok := hashBytes(hash)
+	if !ok {
+		t.Fatalf("hashBytes(%q) failed", hash)
+	}
+	return sum
 }
 
 // TestLoadMissingFile checks that Load returns an error matching
