@@ -36,7 +36,7 @@ Broker 被用户设为公开之后，才会发布写着指纹、别名和对外�
 
 Broker 在向中继发送中继 API 密钥之前，先在 TLS 握手中核对中继的证书：按中继的主机名核对公共证书颁发机构，或者核对配置文件中该中继条目里钉住的指纹。核对不过的中继收不到密钥。
 
-中继 API 密钥只授予使用中继的权限，不参与 Broker 之间的认证；经中继到达的连接，由被拨号的 Broker 按与直接连接（direct connection）相同的规则接纳。在中继这一端，`peers relay key issue` 签发时把新密钥显示一次，中继只保存它的哈希；`peers relay key revoke` 删除一把密钥，`peers relay user disable` 或 `peers relay user remove` 让一个用户的密钥失效，以失效密钥认证的连接会立即关闭。密钥不出现在日志里，也不出现在中继的其他输出里。
+中继 API 密钥只授予使用中继的权限，不参与 Broker 之间的认证；经中继到达的连接，由被拨号的 Broker 按与直接连接（direct connection）相同的规则接纳。在中继这一端，`peers relay key issue` 或 `peers relay user add --issue-key`（都不带 `--key-file`）签发时把新密钥显示一次，带 `--key-file` 时改为写入一个新文件，中继只保存它的哈希；`peers relay key revoke` 把密钥标记为已撤销并继续按该状态列出它，`peers relay user disable` 或 `peers relay user remove` 让一个用户的密钥失效，以失效密钥认证的连接会立即关闭。密钥不出现在日志里，也不出现在中继的其他输出里。
 
 Broker 向中继出示的密钥是 Broker 配置文件里的 `relays.<name>.api_key`。它只能通过编辑这个文件来设置；没有任何命令或工具可以设置、修改或显示它，也没有任何命令、工具或状态输出会返回它。文件以明文保存它，所以能读这个配置文件的账户就能读到密钥并用它连到中继：系统级 Broker 的配置文件归 `peers` 组所有，组内账户可读。
 

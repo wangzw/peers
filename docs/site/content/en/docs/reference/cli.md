@@ -507,11 +507,11 @@ peers relay [flags]
 peers relay [command]
 ```
 
-Manages the relay users and relay API keys stored in this host's relay users and keys file. Every command edits the file of one level and talks to no process: run as root it acts on the system-level file `/etc/peers/relay-users.yaml`, run as any other account on that account's user-level file `~/.peers/relay-users.yaml`. No command takes a level option or reads a home directory when run as root. The commands appear in the `Relay:` group of `peers --help`. The running relay picks a change up by watching the file. Every changing command states the level and the file it changed. `peers relay key issue` also waits until the running relay has adopted the key, so the key is in effect when the command returns.
+Manages the relay users and relay API keys stored in this host's relay users and keys file. Every command edits the file of one level and talks to no process: run as root it acts on the system-level file `/etc/peers/relay-users.yaml`, run as any other account on that account's user-level file `~/.peers/relay-users.yaml`. No command takes a level option or reads a home directory when run as root. The commands appear in the `Relay:` group of `peers --help`. The running relay picks a change up by watching the file. Every changing command states the level and the file it changed. `peers relay key issue`, `peers relay key revoke`, `peers relay user disable`, `peers relay user enable`, `peers relay user remove` and `peers relay user add --issue-key` also wait until the running relay of the same level has adopted the change, so it is in effect when the command returns; when the relay does not confirm it within 10 seconds, the command exits 1.
 
 The commands are `user add`, `user list`, `user disable`, `user enable`, `user remove`, `key issue`, `key list` and `key revoke`. None starts, stops or supervises the relay; `peers service … --relay` does that.
 
-A missing users file fails with `no <level>-level relay is installed for this account: <path> does not exist; install one with peers service install --relay`, with `sudo` before `peers` at the system level. A listing that cannot read the file fails with `cannot read <path>: permission denied`; a changing command that cannot write it fails with `cannot change <path>: permission denied` and leaves the file unchanged. A changing command that finds the file is a symbolic link fails with `cannot change <path>: the file is a symbolic link`. Every other failure prints its own error text: an unknown user or key id, a name that already exists, or a name or note outside the users and keys file's rules.
+A missing users file fails with `no <level>-level relay is installed for this account: <path> does not exist; install one with peers service install --relay`, with `sudo` before `peers` at the system level. A listing that cannot read the file fails with `cannot read <path>: permission denied`; a changing command that cannot write it fails with `cannot change <path>: permission denied` and leaves the file unchanged. A changing command that finds the file is a symbolic link fails with `cannot change <path>: the file is a symbolic link to <target>; peers relay replaces only a regular file`. A replacement that cannot keep the file's owner, group or mode fails with `cannot change <path>: cannot give the new file the owner <owner>, group <group> and mode <mode> of the file it replaces: <cause>`; one that cannot create its temporary file fails with `cannot change <path>: cannot create a file in <directory>: <cause>`; one that another writer kept replacing after three reopenings fails with `cannot change <path>: another writer kept replacing it; try again`. A changing command replaces the file with a new one that keeps its owner, group and mode and carries no ACL. Every other failure prints its own error text: an unknown user or key id, a name that already exists, or a name or note outside the users and keys file's rules.
 
 Exit status is 0 on success, including a `disable` or `enable` that found nothing to change, 1 on any failure and 2 on a usage error.
 
@@ -521,7 +521,9 @@ Exit status is 0 on success, including a `disable` or `enable` that found nothin
 peers relay user add <user> [flags]
 ```
 
-Creates an enabled relay user with no relay API keys and prints `Created relay user <user> in the <level>-level relay's users file <path>.`
+Creates an enabled relay user with no relay API keys and prints `Created relay user <user> in the <level>-level relay's users file <path>.` Without `--issue-key` it does not wait for the relay.
+
+With `--issue-key` it also issues the new user one key: after the line above it prints the lines of `peers relay key issue`, with or without `--key-file`, and the adoption line. `--key-note` or `--key-file` without `--issue-key` is a usage error: `--key-note applies only with --issue-key` or `--key-file applies only with --issue-key`.
 
 - `--note <text>` records a note with the user, shown by `peers relay user list`.
 - `--issue-key` issues the new user a relay API key in the same step.
@@ -536,7 +538,7 @@ A usage error exits with code 2; any other failure exits with code 1.
 peers relay user list [flags]
 ```
 
-Prints the first line `Relay users in the <level>-level relay's users file <path>:`, then a table with the columns `NAME`, `STATE` (`enabled` or `disabled`), `KEYS` (the number of relay API keys) and `NOTE`, sorted by name. An empty note is written `-`. With no user the command prints `Relay users: none` after the first line.
+Prints the first line `Relay users in the <level>-level relay's users file <path>:`, then a table with the columns `NAME`, `STATE` (`enabled` or `disabled`), `KEYS` (the number of relay API keys that are not revoked) and `NOTE`, sorted by name. An empty note is written `-`. With no user the command prints `Relay users: none` after the first line.
 
 The command takes no options apart from `-h`/`--help`. It needs read permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 
@@ -546,7 +548,7 @@ The command takes no options apart from `-h`/`--help`. It needs read permission 
 peers relay user disable <user> [flags]
 ```
 
-Sets a relay user's `disabled` flag and prints `Disabled relay user <user> in the <level>-level relay's users file <path>.` A user that is already disabled is left unchanged and the command prints `Relay user <user> is already disabled; the <level>-level relay's users file <path> was not changed.` It exits with code 0 in both cases.
+Sets a relay user's `disabled` flag and prints `Disabled relay user <user> in the <level>-level relay's users file <path>.` Then it prints `The running <level>-level relay (pid <pid>) has adopted the change; the keys of relay user <user> are refused now.` or `No <level>-level relay is running; the change takes effect when the relay starts.` When the relay does not confirm the change within 10 seconds, the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted the disabling of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`. A user that is already disabled is left unchanged and the command prints `Relay user <user> is already disabled; the <level>-level relay's users file <path> was not changed.` It exits with code 0 in both cases and does not wait when nothing changed.
 
 The command takes no options apart from `-h`/`--help`. It needs write permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 
@@ -556,7 +558,7 @@ The command takes no options apart from `-h`/`--help`. It needs write permission
 peers relay user enable <user> [flags]
 ```
 
-Clears a relay user's `disabled` flag and prints `Enabled relay user <user> in the <level>-level relay's users file <path>.` A user that is already enabled is left unchanged and the command prints `Relay user <user> is already enabled; the <level>-level relay's users file <path> was not changed.` It exits with code 0 in both cases.
+Clears a relay user's `disabled` flag and prints `Enabled relay user <user> in the <level>-level relay's users file <path>.` Then it prints `The running <level>-level relay (pid <pid>) has adopted the change; the active keys of relay user <user> are accepted now.` or `No <level>-level relay is running; the change takes effect when the relay starts.` When the relay does not confirm the change within 10 seconds, the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted the enabling of relay user <user>: <reason>; the user's keys stay refused until the relay adopts the file`. A user that is already enabled is left unchanged and the command prints `Relay user <user> is already enabled; the <level>-level relay's users file <path> was not changed.` It exits with code 0 in both cases and does not wait when nothing changed.
 
 The command takes no options apart from `-h`/`--help`. It needs write permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 
@@ -566,7 +568,7 @@ The command takes no options apart from `-h`/`--help`. It needs write permission
 peers relay user remove <user> [flags]
 ```
 
-Deletes a relay user and its relay API keys and prints `Removed relay user <user> from the <level>-level relay's users file <path>.` When the user held one key the sentence reads `Removed relay user <user> and its relay API key from …`; with more than one it reads `Removed relay user <user> and its <n> relay API keys from …`.
+Deletes a relay user and its relay API keys and prints `Removed relay user <user> from the <level>-level relay's users file <path>.` When the user held one key the sentence reads `Removed relay user <user> and its relay API key from …`; with more than one it reads `Removed relay user <user> and its <n> relay API keys from …`. Then it prints `The running <level>-level relay (pid <pid>) has adopted the change; the keys of relay user <user> are refused now.` or `No <level>-level relay is running; the change takes effect when the relay starts.` When the relay does not confirm the change within 10 seconds, the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted the removal of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`.
 
 The command takes no options apart from `-h`/`--help`. It needs write permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 
@@ -592,9 +594,11 @@ The fourth line is one of four forms:
 - `No <level>-level relay is running; the key takes effect when the relay starts.` for an enabled relay user with no running relay.
 - `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.` for a disabled relay user with no running relay.
 
-The wait ends when the relay's status record reports the adopted file, and is bounded by 10 seconds. When the adoption is not confirmed within that bound, the command is interrupted, or the status record cannot be read, the three lines are still printed, the key included, and the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`. `(pid <pid>)` is left out when no record was read.
+The wait ends when the relay's status record reports the adopted file, and is bounded by 10 seconds. When the adoption is not confirmed within that bound, the command is interrupted, or the status record cannot be read, the lines before the adoption line are still printed (without `--key-file` the three lines with the key, with it the first line and the `Wrote …` line), and the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`. `(pid <pid>)` is left out when no record was read.
 
-The key appears on the second line alone, and this is the only `peers relay` output that contains a key. Issuing a key to a disabled user is allowed.
+Without `--key-file` the key appears on the second line alone; only `peers relay key issue` and `peers relay user add --issue-key`, both without `--key-file`, print a key. Issuing a key to a disabled user is allowed.
+
+With `--key-file <path>` the key goes to a new file instead: the output is the first line, then `Wrote relay API key <id> to <path>.`, then the adoption line, with no key and no `This key is not shown again…` line. The file is created with mode 0600 and is owned by the account that ran the command. When it already exists the command fails with `cannot write the relay API key to <path>: the file exists; no key was issued`; any other failure to create or write it fails with `cannot write the relay API key to <path>: <cause>; no key was issued`, and no key is issued. A failed users-file replacement that leaves the users file unchanged removes the key file. When the users file was changed but its directory could not be synced, the key is kept: the file stays when `--key-file` named one, and without it the key is printed as usual; the command reports the key's id and then fails with `<path> was changed, but its directory <directory> could not be synced: <cause>`, exiting 1.
 
 - `--note <text>` records a note with the key, shown by `peers relay key list`.
 - `--key-file <path>` writes the key to a new file with mode 0600 instead of showing it.
@@ -607,7 +611,7 @@ A usage error exits with code 2; any other failure exits with code 1.
 peers relay key list [<user>] [flags]
 ```
 
-Prints the first line `Relay API keys in the <level>-level relay's users file <path>:`, or with a user `Relay API keys of relay user <user> in the <level>-level relay's users file <path>:`, then a table with the columns `ID`, `USER`, `NOTE` and `CREATED`, sorted by user, then creation time, then id. `CREATED` is the issue time in RFC 3339 UTC at whole seconds; an empty note and an absent creation time are written `-`. With no key the command prints `Relay API keys: none` after the first line.
+Prints the first line `Relay API keys in the <level>-level relay's users file <path>:`, or with a user `Relay API keys of relay user <user> in the <level>-level relay's users file <path>:`, then a table with the columns `ID`, `USER`, `STATE`, `NOTE` and `CREATED`, sorted by user, then creation time, then id. `STATE` is `active` or `revoked <RFC 3339 UTC>`; revoked keys stay listed. `CREATED` is the issue time in RFC 3339 UTC at whole seconds; an empty note and an absent creation time are written `-`. With no key the command prints `Relay API keys: none` after the first line.
 
 Given a user, the command lists that user's keys only and fails when the file holds no such user. No key or hash appears in the table.
 
@@ -619,7 +623,7 @@ The command takes no options apart from `-h`/`--help`. It needs read permission 
 peers relay key revoke <key id> [flags]
 ```
 
-Deletes a relay API key and prints `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.` The id is compared after it is lowercased. An argument shaped like a relay API key is refused, so a key value is never echoed.
+Marks a relay API key revoked; the key stays listed by `peers relay key list` with its state, and the relay refuses it. It prints `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.`, then `The running <level>-level relay (pid <pid>) has adopted the revocation; the key is refused now.` or `No <level>-level relay is running; the change takes effect when the relay starts.` When the relay does not confirm the change within 10 seconds, the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted the revocation of relay API key <id>: <reason>; Brokers using the key may keep working until the relay adopts the file`. A key already revoked prints `Relay API key <id> of relay user <user> is already revoked; the <level>-level relay's users file <path> was not changed.`, exits 0 and does not wait. The id is compared after it is lowercased. An argument shaped like a relay API key is refused, so a key value is never echoed.
 
 The command takes no options apart from `-h`/`--help`. It needs write permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 

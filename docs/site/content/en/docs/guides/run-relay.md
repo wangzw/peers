@@ -51,18 +51,19 @@ The relay terminates TLS itself and presents its own certificate, so a client mu
 
 ## Create relay users and keys
 
-Each Broker that uses the relay authenticates with a relay API key issued to a relay user. On the relay host, create a user and issue a key:
+Each Broker that uses the relay authenticates with a relay API key issued to a relay user. On the relay host, create a user and issue a key in one step:
 
 ```sh
-peers relay user add alice
-peers relay key issue alice
+peers relay user add alice --issue-key
 ```
 
-The key is shown once, and the command's output says to set it as `relays.<name>.api_key` in the Broker's configuration file. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key.
+The two separate commands do the same: `peers relay user add alice` and `peers relay key issue alice`.
 
-`peers relay key issue` returns once the running relay has adopted the key, so the key works as soon as the Broker user sets it. With no relay running, the key takes effect when the relay starts. If the relay does not confirm the adoption within 10 seconds, the command still shows the key, says why, and exits 1.
+The key is shown once, and the command's output says to set it as `relays.<name>.api_key` in the Broker's configuration file. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key. With `--key-file <path>`, `key issue` and `user add --issue-key` write the key to a new file with mode 0600 instead of showing it.
 
-`peers relay user list` shows the users with their state and key count. `peers relay user disable` and `peers relay user enable` turn a user's keys off and on, and `peers relay user remove` deletes the user and its keys. `peers relay key list` shows a user's keys, and `peers relay key revoke` deletes one. Every change applies at once, without a restart, and connections authenticated with a key that is no longer valid are closed at once.
+`peers relay key issue`, `peers relay key revoke`, `peers relay user disable`, `peers relay user enable`, `peers relay user remove` and `peers relay user add --issue-key` return once the running relay has adopted the change, so it works as soon as the command returns. With no relay running, the change takes effect when the relay starts. If the relay does not confirm the change within 10 seconds, the command says why and exits 1.
+
+`peers relay user list` shows the users with their state and key count. `peers relay user disable` and `peers relay user enable` turn a user's keys off and on, and `peers relay user remove` deletes the user and its keys. `peers relay key list` shows a user's keys, and `peers relay key revoke` marks one revoked; it stays listed as revoked. Every change applies at once, without a restart, and connections authenticated with a key that is no longer valid are closed at once. When the relay cannot watch the users and keys file, it reads it every 2 seconds, and `peers service status --relay` shows a `Warnings:` line saying that watching failed and why.
 
 `peers relay` acts on the level that follows from the account running it: as root it changes the system-level relay's users and keys file, and as any other account that account's user-level file. Every command names the level and the file it changed. Write permission on that file decides who may change it; there is no admin group for the relay. [Command line]({{< relref "/docs/reference/cli" >}}) lists every command and flag.
 
