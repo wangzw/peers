@@ -40,15 +40,18 @@ type RelayedConnectionClosed struct {
 }
 
 // DialFailed reports a dial that was created but never reached forwarding.
+// DeclineReason carries the target's reason when CloseReason is declined, and
+// is empty otherwise.
 type DialFailed struct {
-	DialID       string
-	DialerUser   string
-	DialerKeyID  string
-	TargetUser   string
-	RendezvousID string
-	DialerClient netip.Addr
-	Duration     time.Duration
-	CloseReason  string
+	DialID        string
+	DialerUser    string
+	DialerKeyID   string
+	TargetUser    string
+	RendezvousID  string
+	DialerClient  netip.Addr
+	Duration      time.Duration
+	CloseReason   string
+	DeclineReason string
 }
 
 // RegistrationClosed reports a registration that has ended.
