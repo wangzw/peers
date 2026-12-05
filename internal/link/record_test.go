@@ -576,9 +576,10 @@ func TestNotificationsAreSerialAndOrdered(t *testing.T) {
 	}
 }
 
-// TestKickOnlyInDialerBackoff checks that Kick signals only a dialer record in
-// backoff, once for repeated calls.
-func TestKickOnlyInDialerBackoff(t *testing.T) {
+// TestKickSignalsOnlyADialerWait checks that Kick queues a dialer record in
+// backoff, dialing or handshaking once, and does nothing for accept-side
+// records, established links and rejected records.
+func TestKickSignalsOnlyADialerWait(t *testing.T) {
 	h := newRecordHarness(t)
 
 	acceptor := Fingerprint{12}
@@ -594,6 +595,16 @@ func TestKickOnlyInDialerBackoff(t *testing.T) {
 	h.l.Kick(acceptor)
 	if n := kickSignals(h.kickChan(acceptor)); n != 0 {
 		t.Fatalf("Kick on an accept-side record sent %d signals", n)
+	}
+
+	// The dialer phases are the dialer's alone; an accept-side record in one of
+	// them still takes no Kick.
+	h.l.mu.Lock()
+	h.l.records[acceptor].phase = PhaseDialing
+	h.l.mu.Unlock()
+	h.l.Kick(acceptor)
+	if n := kickSignals(h.kickChan(acceptor)); n != 0 {
+		t.Fatalf("Kick on an accept-side record in PhaseDialing sent %d signals", n)
 	}
 
 	established := Fingerprint{13}
@@ -615,6 +626,24 @@ func TestKickOnlyInDialerBackoff(t *testing.T) {
 	h.l.Kick(rejected)
 	if n := kickSignals(h.kickChan(rejected)); n != 0 {
 		t.Fatalf("Kick on a rejected record sent %d signals", n)
+	}
+
+	// A Kick during a round is kept for the wait after it, at most one.
+	dialing := Fingerprint{16}
+	h.l.mu.Lock()
+	h.l.ensureRecord(dialing, pairing.RoleDialer, PhaseDialing)
+	h.l.mu.Unlock()
+	h.l.Kick(dialing)
+	h.l.Kick(dialing)
+	if n := kickSignals(h.kickChan(dialing)); n != 1 {
+		t.Fatalf("two Kicks during a dialing round left %d signals, want 1", n)
+	}
+	h.l.mu.Lock()
+	h.l.records[dialing].phase = PhaseHandshaking
+	h.l.mu.Unlock()
+	h.l.Kick(dialing)
+	if n := kickSignals(h.kickChan(dialing)); n != 1 {
+		t.Fatalf("a Kick during handshaking left %d signals, want 1", n)
 	}
 
 	backoff := Fingerprint{15}

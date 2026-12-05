@@ -132,13 +132,19 @@ func (l *Link) Drop(peer Fingerprint) {
 	}()
 }
 
-// Kick ends the backoff of a dialer peer early; it does nothing for accept-side
-// records, other phases, or while a kick is already queued.
+// Kick ends the backoff of a dialer peer early, and keeps the prompt for the
+// wait after a round in progress; it does nothing for accept-side records, other
+// phases, or while a kick is already queued.
 func (l *Link) Kick(peer Fingerprint) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rec := l.records[peer]
-	if rec == nil || rec.role != pairing.RoleDialer || rec.phase != PhaseBackoff {
+	if rec == nil || rec.role != pairing.RoleDialer {
+		return
+	}
+	switch rec.phase {
+	case PhaseBackoff, PhaseDialing, PhaseHandshaking:
+	default:
 		return
 	}
 	select {
@@ -226,6 +232,12 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.salt = append([]byte(nil), salt...)
 		rec.relay = connectionRelay(c.id.remote)
 		rec.phase = PhaseEstablished
+		// Discard a Kick kept from the round that succeeded, so it cannot end a
+		// later wait.
+		select {
+		case <-rec.kick:
+		default:
+		}
 		rec.lastFailure = FailNone
 		rec.replacedFailure = FailNone
 		rec.lastRelayFailure = RelayFailure{}
