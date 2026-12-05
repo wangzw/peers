@@ -504,9 +504,10 @@ func (n *Node) Workspace(t testing.TB, kind, origin, projectYAML string) string 
 }
 
 // callErrWithin is the single place that names the session and the tool in a
-// failed call, so a reported error carries that prefix once.
+// failed call, so a reported error carries that prefix once. armStall arms the
+// stall watchdog, which only a call whose stall already fails the test sets.
 type sessionBackend interface {
-	callErrWithin(bound time.Duration, tool string, args map[string]any) (Result, error)
+	callErrWithin(bound time.Duration, tool string, args map[string]any, armStall bool) (Result, error)
 	mcpLogTail(lines int) (string, bool)
 	mcpStack(t testing.TB) string
 	logBrokerStack(t testing.TB) string
@@ -538,7 +539,7 @@ type Session struct {
 // the MCP server's standard error tail and both diagnostic stacks.
 func (s *Session) Call(t testing.TB, tool string, args map[string]any) Result {
 	t.Helper()
-	result, err := s.impl.callErrWithin(sessionCallBound, tool, args)
+	result, err := s.impl.callErrWithin(sessionCallBound, tool, args, true)
 	if err != nil {
 		s.logMCPTailOnce(t)
 		s.LogStacks(t)
@@ -552,7 +553,7 @@ func (s *Session) Call(t testing.TB, tool string, args map[string]any) Result {
 // failing the test. A tool that reports an error inside its result still
 // returns a nil error, as Call does. Use it from another goroutine.
 func (s *Session) CallErr(tool string, args map[string]any) (Result, error) {
-	return s.impl.callErrWithin(sessionCallBound, tool, args)
+	return s.impl.callErrWithin(sessionCallBound, tool, args, false)
 }
 
 // CallErrWithin is CallErr bounded by bound instead of sessionCallBound. A
@@ -560,7 +561,7 @@ func (s *Session) CallErr(tool string, args map[string]any) (Result, error) {
 // inside a wait uses PollCall instead, which marks a call that reaches its bound
 // as a stall.
 func (s *Session) CallErrWithin(bound time.Duration, tool string, args map[string]any) (Result, error) {
-	return s.impl.callErrWithin(bound, tool, args)
+	return s.impl.callErrWithin(bound, tool, args, false)
 }
 
 // PollCall invokes a tool from inside a wait, bounded by the tool's own
@@ -587,7 +588,7 @@ func (s *Session) PollCallWithin(t testing.TB, deadline time.Time, pollBound tim
 		return Result{}, fmt.Errorf("harness: session %s: calling %s: no time left in the wait", s.name, tool)
 	}
 	start := time.Now()
-	result, err := s.impl.callErrWithin(pollBound, tool, args)
+	result, err := s.impl.callErrWithin(pollBound, tool, args, inStallWatchSample(t))
 	if err == nil {
 		return result, nil
 	}
@@ -655,7 +656,7 @@ func (s *Session) logMCPTailOnce(t testing.TB) {
 func (s *Session) LogStacks(t testing.TB) string {
 	t.Helper()
 	mcpStack := s.impl.mcpStack(t)
-	t.Logf("harness: session %s: MCP server stack after SIGQUIT:\n%s", s.name, quitDump([]byte(mcpStack)))
+	t.Logf("harness: session %s: MCP server stack after SIGQUIT:\n%s", s.name, quitDumpAll([]byte(mcpStack)))
 	brokerStack := s.impl.logBrokerStack(t)
 	t.Logf("harness: session %s: Broker stack after SIGQUIT:\n%s", s.name, brokerStack)
 	return fmt.Sprintf("the MCP server and Broker stacks of session %s, logged above", s.name)

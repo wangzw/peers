@@ -28,6 +28,11 @@ const (
 	mcpInterruptWait = 100 * time.Millisecond
 	mcpTerminateWait = 400 * time.Millisecond
 	mcpKillWait      = 10 * time.Second
+	// mcpStackWait bounds the exit after SIGQUIT. A server started with
+	// GOTRACEBACK=crash relays the signal to every thread, and the runtime gives
+	// the relay up after 10s, so the bound must exceed that before the dump is
+	// declared missing.
+	mcpStackWait = 15 * time.Second
 )
 
 // MCPCommand names the MCP server program and its arguments. It is normally
@@ -417,9 +422,14 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("node: creating MCP stdin pipe: %w", err)
 	}
+	// A server started with GOTRACEBACK=crash aborts on SIGQUIT; zeroing only
+	// the child's core size limit keeps that abort from writing a core file.
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("node: starting MCP server %s: %w", s.mcp.Path, err)
+	}
+	if err := restrictCoreDumps(cmd.Process.Pid); err != nil {
+		s.tb.Logf("node: session %q: lowering the core size limit of MCP server process %d: %v", s.spec.Name, cmd.Process.Pid, err)
 	}
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-node", Version: "0"}, nil)
@@ -552,9 +562,10 @@ func (p *MCPProc) Stack() string {
 		return fmt.Sprintf("sending SIGQUIT to MCP server process %d: %v", p.pid, err)
 	}
 	// The runtime writes the dump before exiting, so wait for the exit before
-	// reading the log.
-	if !p.exited(3 * time.Second) {
-		return fmt.Sprintf("MCP server process %d did not exit within 3s of SIGQUIT; no stack was collected", p.pid)
+	// reading the log. crash mode relays SIGQUIT to every thread, so allow more
+	// time than a single-thread dump needs.
+	if !p.exited(mcpStackWait) {
+		return fmt.Sprintf("MCP server process %d did not exit within %s of SIGQUIT; no stack was collected", p.pid, mcpStackWait)
 	}
 	if p.log == nil {
 		return fmt.Sprintf("MCP server process %d has no standard error log; no stack was collected", p.pid)

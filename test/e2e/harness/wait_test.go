@@ -53,6 +53,13 @@ func (r *recordTB) lastFatal() string {
 	return r.fatals[len(r.fatals)-1]
 }
 
+// logsSnapshot returns a copy of the recorded log lines.
+func (r *recordTB) logsSnapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.logs...)
+}
+
 // captureFatal returns the message of the Fatalf fn raised and re-raises any
 // other panic.
 func captureFatal(t *testing.T, tb *recordTB, fn func()) string {
@@ -280,7 +287,7 @@ type blockingBackend struct {
 	brokerDump string
 }
 
-func (b *blockingBackend) callErrWithin(bound time.Duration, tool string, args map[string]any) (Result, error) {
+func (b *blockingBackend) callErrWithin(bound time.Duration, tool string, args map[string]any, _ bool) (Result, error) {
 	b.mu.Lock()
 	b.calls++
 	b.mu.Unlock()
@@ -432,7 +439,7 @@ type startupBackend struct {
 	transportErr  error
 }
 
-func (b *startupBackend) callErrWithin(_ time.Duration, tool string, args map[string]any) (Result, error) {
+func (b *startupBackend) callErrWithin(_ time.Duration, tool string, args map[string]any, _ bool) (Result, error) {
 	b.calls = append(b.calls, tool)
 	if b.transportErr != nil {
 		return Result{}, b.transportErr

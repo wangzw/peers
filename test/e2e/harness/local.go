@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -287,7 +288,7 @@ func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartBound)
 	defer cancel()
 
-	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: binaryPath(l.bin, spec.Path), Args: l.sessionMCPArgs(spec)}, spec)
+	session, err := node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: binaryPath(l.bin, spec.Path), Args: l.sessionMCPArgs(spec)}, withStallDumpEnv(spec))
 	if err != nil {
 		tb.Fatalf("harness: node %s: starting session %s: %v", l.name, spec.Name, err)
 		return nil
@@ -295,7 +296,7 @@ func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 
 	s := &Session{
 		name: spec.Name,
-		impl: &localSession{name: spec.Name, session: session, node: l},
+		impl: &localSession{name: spec.Name, session: session, node: l, tb: tb},
 	}
 	l.mu.Lock()
 	l.sessions = append(l.sessions, s)
@@ -330,7 +331,7 @@ func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		startErr error
 	)
 	if err := node.Guard(func() {
-		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: binaryPath(l.bin, spec.Path), Args: l.sessionMCPArgs(spec)}, spec)
+		session, startErr = node.StartSession(ctx, tb, l.env, node.MCPCommand{Path: binaryPath(l.bin, spec.Path), Args: l.sessionMCPArgs(spec)}, withStallDumpEnv(spec))
 	}); err != nil {
 		return nil, fmt.Errorf("harness: node %s: starting session %s: %w", l.name, spec.Name, err)
 	}
@@ -343,7 +344,7 @@ func (l *localNode) tryStartSession(spec SessionSpec) (*Session, error) {
 
 	s := &Session{
 		name: spec.Name,
-		impl: &localSession{name: spec.Name, session: session, node: l, deferred: tb},
+		impl: &localSession{name: spec.Name, session: session, node: l, tb: tb, deferred: tb},
 	}
 	l.mu.Lock()
 	l.sessions = append(l.sessions, s)
@@ -403,24 +404,228 @@ type localSession struct {
 	name    string
 	session *node.Session
 	node    *localNode
+	tb      testing.TB
 	// deferred carries the failures fakesession reports when the session was
 	// started through TryStartSession. A session started on the test goroutine
 	// reports them through the real testing.T immediately.
 	deferred *deferredTB
+
+	stallMu    sync.Mutex
+	stalledPID int
 }
 
-func (s *localSession) callErrWithin(bound time.Duration, tool string, args map[string]any) (Result, error) {
+// callErrWithin runs one tool call. armStall arms the stall watchdog for it;
+// only a call whose stall already fails the test is armed (a single
+// Session.Call and a ConsistentlyPoll sample), never one that a later poll can
+// absorb.
+func (s *localSession) callErrWithin(bound time.Duration, tool string, args map[string]any, armStall bool) (Result, error) {
 	ctx := context.Background()
 	if bound > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, bound)
 		defer cancel()
 	}
+	stopWatch := s.armStallWatch(bound, armStall)
 	result, err := s.session.Call(ctx, tool, args)
+	stalled := stopWatch()
 	if err != nil {
+		if stalled {
+			return Result{}, fmt.Errorf("%sharness: session %s: calling %s: the MCP server was still in the call at %s of its %s bound: %w", stallStatePrefix, s.name, tool, stallWatchdogDelay(bound), bound, err)
+		}
 		return Result{}, fmt.Errorf("harness: session %s: calling %s: %w", s.name, tool, err)
 	}
 	return Result{ToolResult: result}, nil
+}
+
+// stallWatchdogDelay returns how long one call bounded by bound may run before
+// the watchdog dumps the MCP server's diagnostics, and zero when the call is too
+// short to watch. The trigger sits pollBoundMargin/2 before the bound: after the
+// product's own latest end of a call (its handler timeout plus update hint,
+// which the bound mirrors with one full margin) and before the call is cut off.
+func stallWatchdogDelay(bound time.Duration) time.Duration {
+	delay := bound - pollBoundMargin/2
+	if delay <= 0 {
+		return 0
+	}
+	return delay
+}
+
+// armStallWatch starts the stall watchdog for one call, when armStall is set,
+// and returns a function that stops it and reports whether it fired. That
+// function waits for the dump to finish logging, so the test cannot end under a
+// late Logf.
+func (s *localSession) armStallWatch(bound time.Duration, armStall bool) func() bool {
+	if !armStall {
+		return func() bool { return false }
+	}
+	delay := stallWatchdogDelay(bound)
+	if delay == 0 {
+		return func() bool { return false }
+	}
+	done := make(chan struct{})
+	var fired atomic.Bool
+	var running sync.WaitGroup
+	running.Add(1)
+	go func() {
+		defer running.Done()
+		runStallWatch(delay, done, func() {
+			fired.Store(true)
+			s.dumpStall()
+		})
+	}()
+	return func() bool {
+		close(done)
+		running.Wait()
+		return fired.Load()
+	}
+}
+
+// runStallWatch calls dump when delay elapses before done closes, and reports
+// whether it did.
+func runStallWatch(delay time.Duration, done <-chan struct{}, dump func()) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return false
+	case <-timer.C:
+		dump()
+		return true
+	}
+}
+
+// dumpStall writes the MCP server's /proc state and its goroutine dump to the
+// test log. The /proc read comes before SIGQUIT, which ends the process. One
+// dump is taken per MCP server process, so concurrent stalled calls do not send
+// a second signal to a pid that may no longer be the server.
+func (s *localSession) dumpStall() {
+	pid := s.session.MCPPID()
+	if pid <= 0 {
+		s.tb.Logf("harness: session %s: stall watchdog: the session has no MCP server process", s.name)
+		return
+	}
+	s.stallMu.Lock()
+	dumped := s.stalledPID == pid
+	s.stalledPID = pid
+	s.stallMu.Unlock()
+	if dumped {
+		return
+	}
+
+	states, err := readProcStateDir(fmt.Sprintf("/proc/%d", pid))
+	if err != nil {
+		s.tb.Logf("harness: session %s: stall watchdog: reading /proc/%d: %v", s.name, pid, err)
+	}
+	if states != "" {
+		s.tb.Logf("harness: session %s: MCP server process %d state at the stall:\n%s", s.name, pid, states)
+	}
+	stack := s.session.MCPStack()
+	s.tb.Logf("harness: session %s: MCP server dump after SIGQUIT (GOTRACEBACK=crash):\n%s", s.name, quitDumpAll([]byte(stack)))
+}
+
+// withStallDumpEnv returns spec with GOTRACEBACK=crash on Linux, where it makes
+// SIGQUIT relay to every thread and catches a goroutine busy on another thread
+// that GOTRACEBACK=system reports only as "stack unavailable". Other platforms
+// keep the default level, whose dump already lists every goroutine. A value the
+// caller set wins.
+func withStallDumpEnv(spec SessionSpec) SessionSpec {
+	env := make(map[string]string, len(spec.Env)+1)
+	for name, value := range spec.Env {
+		env[name] = value
+	}
+	if _, ok := env["GOTRACEBACK"]; !ok && runtime.GOOS == "linux" {
+		env["GOTRACEBACK"] = "crash"
+	}
+	spec.Env = env
+	return spec
+}
+
+var procStateNames = map[string]string{
+	"R": "running",
+	"S": "sleeping",
+	"D": "uninterruptible",
+	"T": "stopped",
+	"t": "tracing",
+	"Z": "zombie",
+	"X": "dead",
+	"I": "idle",
+}
+
+// readProcStateDir returns the state and thread-count lines of dir's status
+// file and one line per entry of dir/task, dir being a /proc/<pid> directory.
+// Each thread line carries its state, command name, wait channel and syscall
+// file, the last of which shows the system call a thread is in or "running".
+// A platform without /proc returns an error, which the caller logs instead of
+// the states.
+func readProcStateDir(dir string) (string, error) {
+	status, err := os.ReadFile(filepath.Join(dir, "status"))
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(string(status), "\n") {
+		if strings.HasPrefix(line, "State:") || strings.HasPrefix(line, "Threads:") {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+
+	tasks, err := os.ReadDir(filepath.Join(dir, "task"))
+	if err != nil {
+		return b.String(), err
+	}
+	names := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		if task.IsDir() {
+			names = append(names, task.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		stat, err := os.ReadFile(filepath.Join(dir, "task", name, "stat"))
+		if err != nil {
+			fmt.Fprintf(&b, "thread %s: reading stat: %v\n", name, err)
+			continue
+		}
+		comm, state := procStatCommState(string(stat))
+		line := fmt.Sprintf("thread %s: state %s comm %q", name, procStateLabel(state), comm)
+		if wchan, err := os.ReadFile(filepath.Join(dir, "task", name, "wchan")); err == nil {
+			if text := strings.TrimSpace(string(wchan)); text != "" {
+				line += " wchan " + text
+			}
+		}
+		if sc, err := os.ReadFile(filepath.Join(dir, "task", name, "syscall")); err == nil {
+			if text := strings.TrimSpace(string(sc)); text != "" {
+				line += " syscall " + text
+			}
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String(), nil
+}
+
+func procStateLabel(state string) string {
+	if name := procStateNames[state]; name != "" {
+		return state + " (" + name + ")"
+	}
+	return state
+}
+
+// procStatCommState returns the command name and state letter from a
+// /proc/<pid>/stat line. The command name is parenthesised and may itself
+// contain spaces and parentheses, so it is bounded by the last ')'.
+func procStatCommState(stat string) (comm, state string) {
+	open := strings.IndexByte(stat, '(')
+	end := strings.LastIndexByte(stat, ')')
+	if open < 0 || end < open {
+		return "", "?"
+	}
+	comm = stat[open+1 : end]
+	rest := strings.Fields(stat[end+1:])
+	if len(rest) == 0 {
+		return comm, "?"
+	}
+	return comm, rest[0]
 }
 
 func (s *localSession) mcpLogTail(lines int) (string, bool) { return s.session.MCPLogTail(lines) }

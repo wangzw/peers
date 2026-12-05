@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,14 @@ func TestMain(m *testing.M) {
 }
 
 func runHarnessMCPStub() int {
+	// STUB_BUSY_LOOPS starts goroutines that Linux crash mode must show and
+	// GOTRACEBACK=system reports only as "stack unavailable"; the watchdog test
+	// sets it to see one in the dump.
+	if os.Getenv("STUB_BUSY_LOOPS") == "1" {
+		go stubBusyLoop()
+		go stubBusyLoop()
+	}
+
 	server := mcp.NewServer(&mcp.Implementation{Name: "harness-mcp-stub", Version: "0"}, nil)
 	mcp.AddTool[any, any](
 		server,
@@ -44,6 +54,17 @@ func runHarnessMCPStub() int {
 		return 1
 	}
 	return 0
+}
+
+// stubBusyLoop spins on its own thread without blocking, so a crash dump has a
+// running goroutine to show. Its function name is what the watchdog test looks
+// for in the dump.
+func stubBusyLoop() {
+	runtime.LockOSThread()
+	var n uint64
+	for {
+		atomic.AddUint64(&n, 1)
+	}
 }
 
 // TestRemoteMCPStackIsAGoroutineDump checks that the remote session's stack
