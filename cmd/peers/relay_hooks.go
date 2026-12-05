@@ -1,6 +1,8 @@
 package main
 
 import (
+	"time"
+
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/service"
@@ -66,6 +68,14 @@ func relayPathsForService(paths relay.Paths) service.RelayPaths {
 	}
 }
 
+// derefTime returns the time t points at, or the zero time when t is nil.
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
 // relayStatusForService copies the fields of a relay status record into the
 // service package's own type.
 func relayStatusForService(status relay.Status) service.RelayStatus {
@@ -80,6 +90,8 @@ func relayStatusForService(status relay.Status) service.RelayStatus {
 		CertificateFingerprint: status.CertificateFingerprint,
 		Users:                  status.Users,
 		Keys:                   status.Keys,
+		UsersWatch:             status.UsersWatch,
+		UsersWatchFailedSince:  derefTime(status.UsersWatchFailedSince),
 		Registrations:          status.Registrations,
 		RelayedConnections:     status.RelayedConnections,
 		ThrottledConnections:   status.ThrottledConnections,

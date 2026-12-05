@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/service"
@@ -49,6 +50,13 @@ func (a *app) printRelayServiceStatus(view service.RelayView, level service.Leve
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "users:", fmt.Sprintf("%d (%d API keys)", record.Users, record.Keys))
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "registrations:", fmt.Sprintf("%d", record.Registrations))
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "relayed connections:", fmt.Sprintf("%d (%d held to a bandwidth limit)", record.RelayedConnections, record.ThrottledConnections))
+		if record.UsersWatch != "" && record.UsersWatch != "ok" {
+			reason := strings.TrimPrefix(record.UsersWatch, "failed: ")
+			_, _ = fmt.Fprintln(a.stdout)
+			_, _ = fmt.Fprintln(a.stdout, "Warnings:")
+			_, _ = fmt.Fprintf(a.stdout, "  watching the users and keys file has failed since %s: %s; the relay reads the file every 2 seconds\n",
+				formatRelayTime(record.UsersWatchFailedSince), reason)
+		}
 		if record.AvailableVersion != "" {
 			_, _ = fmt.Fprintln(a.stdout)
 			_, _ = fmt.Fprintf(a.stdout, "Update: %s available (running %s); run %speers update\n", record.AvailableVersion, record.Version, sudoPrefix(level))

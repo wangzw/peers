@@ -67,8 +67,10 @@ type RelayStatus struct {
 	UpdatedAt              time.Time // when the record was last written
 	CertificateNotAfter    time.Time // when the certificate expires
 	CertificateFingerprint string    // the certificate fingerprint
-	Users                  int       // enabled users
-	Keys                   int       // the enabled users' keys
+	Users                  int       // relay users
+	Keys                   int       // relay API keys that are not revoked
+	UsersWatch             string    // "ok", or "failed: <reason>" while watching the users and keys file fails
+	UsersWatchFailedSince  time.Time // when watching the users and keys file failed
 	Registrations          int       // registrations
 	RelayedConnections     int       // connections relayed
 	ThrottledConnections   int       // connections held to a bandwidth limit
