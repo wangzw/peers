@@ -233,6 +233,10 @@ Files of the relay service. They are apart from every file of the Broker service
 
 `<runtime dir>` is the account's runtime directory as the Broker resolves it (`/tmp/peers-<uid>` or its fallback). No admin group is created for the relay or given access to its files. The data directory holds no file the relay needs; it is the service's own directory, removed with its data by `peers uninstall --purge`. A system-level relay runs as root (`REQ-broker-config-089`), so the certificate and key files it names may be root's alone; a user-level relay reads them as its account.
 
+#### File Checks
+
+An owner and mode check of a relay file also refuses a file whose access control list grants more. A file without the attribute passes that part. On macOS only root may read the `com.apple.system.Security` attribute: a process that is not root passes the access control list part when that read fails with `EPERM` or `EACCES`, and its owner, group and mode checks still decide. An attribute of non-zero size fails at any level. When the process is root, as on Linux, a read that fails with any other error fails the check and is reported with the path and the error.
+
 ### Configuration File
 
 YAML, under the structural rules of the Broker's configuration file: one document, no anchors, aliases or merge keys. An unknown key makes the file invalid, so a misspelt limit cannot silently leave the default in force. Every key is optional for the file to be valid; the relay starts only when both certificate keys are set (`REQ-relay-060`).
