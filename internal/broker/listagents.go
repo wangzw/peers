@@ -70,6 +70,13 @@ func (b *Broker) ListAgents(ctx context.Context, req *localpb.ListAgentsRequest)
 			continue
 		}
 
+		// Whether a peer's agents are listed follows this Broker's own
+		// reachability record, even before the retained roster is discarded.
+		if b.deps.Reachability != nil {
+			if rec, ok := b.deps.Reachability.Reachability(v.Peer); ok && rec.State == ReachUnreachable {
+				continue
+			}
+		}
 		// A remote agent is listed only when its peer's self-reported alias is
 		// known.
 		if b.deps.Pairing == nil {

@@ -589,6 +589,53 @@ func TestListAgentsIncludesAdapterAgents(t *testing.T) {
 	}
 }
 
+// TestListAgentsFollowsReachability checks that an unreachable peer's agents are
+// omitted from the listing while a reconnecting peer's are listed as when
+// connected, although the topic registry still returns every member.
+func TestListAgentsFollowsReachability(t *testing.T) {
+	var unreachableFP, reconnectingFP [32]byte
+	unreachableFP[0] = 0xd1
+	reconnectingFP[0] = 0xd2
+
+	reach := newFakeReachabilityOps()
+	reach.mu.Lock()
+	reach.records[unreachableFP] = Reachability{State: ReachUnreachable}
+	reach.records[reconnectingFP] = Reachability{State: ReachReconnecting}
+	reach.mu.Unlock()
+
+	tb := newTestBroker(t,
+		withPeerAliases(map[[32]byte]string{unreachableFP: "hostB", reconnectingFP: "hostC"}),
+		func(d *Deps) { d.Reachability = reach },
+	)
+	self := registerAgentAs(t, tb, nil, "caller").id
+	joinListTopics(t, tb, self, "t1")
+	tb.topics.SetRemote(unreachableFP, []Member{{Name: "gone", Ref: "aaaaaa"}}, map[string][]string{"gone": {"t1"}})
+	tb.topics.SetRemote(reconnectingFP, []Member{{Name: "stays", Ref: "bbbbbb"}}, map[string][]string{"stays": {"t1"}})
+
+	// The topic registry still returns both peers' members; the listing follows
+	// this Broker's own record instead.
+	if got := tb.topics.RemoteMembers(unreachableFP); len(got) != 1 {
+		t.Fatalf("the topic fake returns %d members for the unreachable peer, want 1", len(got))
+	}
+
+	resp := mustListAgents(t, tb, &localpb.ListAgentsRequest{AgentId: string(self)})
+	if got := listAddresses(resp); !slices.Equal(got, []string{"stays@hostC"}) {
+		t.Fatalf("agents = %v, want only the reconnecting peer's agent", got)
+	}
+}
+
+// withPeerAliases gives the test Broker a committed peer for each fingerprint,
+// so remote entries have a hosting alias and fingerprint.
+func withPeerAliases(aliases map[[32]byte]string) func(*Deps) {
+	peers := make([]pairing.Peer, 0, len(aliases))
+	for fingerprint, alias := range aliases {
+		peers = append(peers, pairing.Peer{Fingerprint: pairing.Fingerprint(fingerprint), Alias: alias})
+	}
+	return func(d *Deps) {
+		d.Pairing = &fingerprintPairing{fakePairing: &fakePairing{peers: peers}, fingerprint: fp(0x01)}
+	}
+}
+
 // withPairingAlias gives the test Broker a committed peer that reports alias,
 // so remote entries have a hosting alias and fingerprint.
 func withPairingAlias(peerFP [32]byte, alias string) func(*Deps) {
