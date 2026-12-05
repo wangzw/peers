@@ -3,7 +3,9 @@ package adapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -520,7 +522,7 @@ func TestRestoreKeepsTheMemoryOfTheCompletion(t *testing.T) {
 		name:    "bot",
 		local:   client,
 	}
-	r.memory = newTopicMemory(nil, nil, r.log)
+	r.memory = newTopicMemory(nil, nil, nil, r.log)
 
 	s := &streamState{ctx: ctx, client: client, name: "bot"}
 	var completed bool
@@ -1561,5 +1563,60 @@ func TestCloseReturnsWhileAnotherHandleWaitsForVersionMismatch(t *testing.T) {
 	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close of the handle not waiting for the mismatch blocked")
+	}
+}
+
+// TestRegistrationOnDroppedBeforeOnMembership checks that the runtime calls
+// Options.OnDropped with the Broker's error before OnMembership reports the
+// removal.
+func TestRegistrationOnDroppedBeforeOnMembership(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	s := fakelocal.Start(t, path, fakelocal.Handlers{
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return nil, detailStatus(codes.InvalidArgument, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown topic")
+		},
+	})
+
+	var mu sync.Mutex
+	var events []string
+	var droppedErr error
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{
+		Topics: []Topic{{Name: "t1"}},
+		OnDropped: func(name string, err error) {
+			mu.Lock()
+			events = append(events, "dropped:"+name)
+			droppedErr = err
+			mu.Unlock()
+		},
+		OnMembership: func(topics []Topic) {
+			mu.Lock()
+			events = append(events, fmt.Sprintf("membership:%d", len(topics)))
+			mu.Unlock()
+		},
+	})
+	t.Cleanup(r.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Complete("agent-1", "bot@hostB", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(st State) bool { return st.Phase == Registered }, "the registered state")
+	waitUntil(t, "OnDropped and OnMembership", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(events) == 2
+	})
+
+	mu.Lock()
+	got := append([]string(nil), events...)
+	err := droppedErr
+	mu.Unlock()
+	if want := []string{"dropped:t1", "membership:0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
+	}
+	if d := topicErrorDetail(err); d == nil || d.GetMessage() != "unknown topic" {
+		t.Fatalf("OnDropped error = %v, want the Broker's detail", err)
 	}
 }

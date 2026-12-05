@@ -176,7 +176,8 @@ type State struct {
 type Options struct {
     Topics       []Topic                 // memory to restore on the first completion
     OnComplete   func(ctx context.Context, r *Registration, first bool, autoJoin bool)
-    OnMembership func(topics []Topic)    // after each successful join or leave
+    OnMembership func(topics []Topic)    // after each change of the topic memory
+    OnDropped    func(name string, err error) // restoration removed the topic on a definite refusal; before OnMembership reports it
 }
 
 func (c *Client) Open(st Statement, h Handler, opts Options) *Registration
@@ -273,7 +274,7 @@ The actor is the runtime, acting for one registration handle.
 
 ### Topic Memory
 
-Each registration remembers the topics joined through it, each with the public declaration and the description given at join time. The memory is filled from `Options.Topics` when the handle is opened and changed only by successful `Join` and `Leave` calls; it lives as long as the handle and is never written to disk by the runtime. `OnMembership` receives a copy after every change.
+Each registration remembers the topics joined through it, each with the public declaration and the description given at join time. The memory is filled from `Options.Topics` when the handle is opened and changed by successful `Join` and `Leave` calls and by restoration, which removes a topic the Broker refused definitely and clears the public declaration of a topic it rejoins without one; it lives as long as the handle and is never written to disk by the runtime. `OnMembership` receives a copy after every change, and `OnDropped` receives the name of each topic restoration removes, with the Broker's error, before that change.
 
 ### Project Configuration File
 
@@ -310,7 +311,7 @@ After a stream ends without a refusal of the statement, the runtime connects aga
 
 ### Restoring Topic Membership
 
-After each `registration_complete`, the first included when `Options.Topics` is not empty, the runtime rejoins every remembered topic with its original public declaration and description, one call at a time. A topic whose public declaration the Broker refuses because the topic is no longer public is joined without the declaration. A join refused with `quota_exceeded` does not mean the topic is wrong: it is either the topic change rate limit or a count cap (at most 512 topics with local members, at most 128 per account on a system Broker), and the two share one error code. Such a topic stays in memory and goes into a deferred set; the round continues with the remaining topics, and after the round the deferred set is retried as a whole, for as long as the registration lasts. The wait between rounds starts at 250 milliseconds and doubles up to 30 seconds, with random jitter truncated to the same bounds so that several registrations of one account do not retry in step. A round is one loop over the topics, so one topic blocked by a cap does not hold up the others. A refusal with any other code (an invalid name, for example) is definite and removes the topic from memory; an error without `ErrorDetail` stops the round and keeps the topic. So does a refusal with `not_registered`: the registration is ending, and the next completion restores the topic. After several failures in a row for one topic, one warning is logged. The restoring loop belongs to one completion: a new `registration_complete` or `not_registered` on the stream stops the running round and starts the next at once. The round works from the topic memory as it stood when the completion arrived, so a topic joined through `OnComplete` during that same completion is not part of it.
+After each `registration_complete`, the first included when `Options.Topics` is not empty, the runtime rejoins every remembered topic with its original public declaration and description, one call at a time. A topic whose public declaration the Broker refuses because the topic is no longer public is joined without the declaration. A join refused with `quota_exceeded` does not mean the topic is wrong: it is either the topic change rate limit or a count cap (at most 512 topics with local members, at most 128 per account on a system Broker), and the two share one error code. Such a topic stays in memory and goes into a deferred set; the round continues with the remaining topics, and after the round the deferred set is retried as a whole, for as long as the registration lasts. The wait between rounds starts at 250 milliseconds and doubles up to 30 seconds, with random jitter truncated to the same bounds so that several registrations of one account do not retry in step. A round is one loop over the topics, so one topic blocked by a cap does not hold up the others. A refusal with any other code (an invalid name, for example) is definite: the runtime calls `OnDropped` with the topic's name and the Broker's error, removes the topic from memory and logs a warning; an error without `ErrorDetail` stops the round and keeps the topic. So does a refusal with `not_registered`: the registration is ending, and the next completion restores the topic. After several failures in a row for one topic, one warning is logged. The restoring loop belongs to one completion: a new `registration_complete` or `not_registered` on the stream stops the running round and starts the next at once. The round works from the topic memory as it stood when the completion arrived, so a topic joined through `OnComplete` during that same completion is not part of it.
 
 `OnComplete` runs after the restoring round has taken its topics and been started, with `first` true for the first completion of the handle; the MCP adapter joins its default topics there, and the command-line client joins the stored default topic of a new session.
 
@@ -358,7 +359,7 @@ The runtime never ends an adapter's process. Every failure becomes a handle stat
 
 ## Concurrency and Transaction Boundaries
 
-A `Client` serializes opening and closing streams; each registration has one goroutine reading the stream and one writing it, fed by a queue, so reports from concurrent deliveries never interleave on the wire. Topic calls of one registration, including the restoring round, are serialized by a per-registration lock, so a user's `Leave` cannot race the restoring round into rejoining the topic. A conditional `JoinIf` consults its condition under that lock, so the decision and the Broker call are one ordered step against a `Leave` or another join. `Handler.State` is called from one goroutine per registration, in the order the changes happen. Handlers of different deliveries run concurrently and must be safe for that.
+A `Client` serializes opening and closing streams; each registration has one goroutine reading the stream and one writing it, fed by a queue, so reports from concurrent deliveries never interleave on the wire. Topic calls of one registration, including the restoring round, are serialized by a per-registration lock, so a user's `Leave` cannot race the restoring round into rejoining the topic. A conditional `JoinIf` consults its condition under that lock, so the decision and the Broker call are one ordered step against a `Leave` or another join. `OnMembership` and `OnDropped` run under that lock, so they must not call `Join`, `JoinIf` or `Leave` on the same handle. `Handler.State` is called from one goroutine per registration, in the order the changes happen. Handlers of different deliveries run concurrently and must be safe for that.
 
 ## Extension Points
 
@@ -386,6 +387,6 @@ A new agent program served through MCP is added as an agent type of [mcpserver](
 | Runtime: registrations, re-registration and backoff | Implemented | `internal/adapter/client.go` `Client`, `acquire`, `release`; `internal/adapter/registration.go` `Registration`, `Open`, `run`, `serveStream`, `nextRegistrationBackoff` |
 | Runtime: delivery dispatch and reports | Implemented | `internal/adapter/delivery.go` `Delivery`, `Outcome`, `dispatcher`; `internal/adapter/registration.go` `streamState.reportDelivery` |
 | Runtime: name and status reports | Implemented | `internal/adapter/registration.go` `ReportName`, `ReportStatus` |
-| Topic memory and restoration after registration | Implemented | `internal/adapter/topics.go` `topicMemory`, `newTopicMemory`, `join`, `joinIf`, `leave`, `restore` |
+| Topic memory and restoration after registration | Implemented | `internal/adapter/topics.go` `topicMemory`, `newTopicMemory`, `join`, `joinIf`, `leave`, `restore`; `internal/adapter/registration.go` `Options.OnDropped` |
 | Default topic of a working directory | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`, `gitOrigin`; `internal/adapter/project.go` `findProjectConfig`, `checkProjectConfigOwner` |
 | Repository address normalization | Implemented | `internal/adapter/remote.go` `normalizeRemote` |
