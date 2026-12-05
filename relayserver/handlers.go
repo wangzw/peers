@@ -208,6 +208,9 @@ func (c *reqContext) serve() {
 	case epInfo:
 		c.handleInfo()
 		return
+	case epConnect:
+		c.handleConnect()
+		return
 	}
 	if !c.authenticate() {
 		return
@@ -236,8 +239,6 @@ func (c *reqContext) serve() {
 		c.handleAccept(routed.id)
 	case epDecline:
 		c.handleDecline(routed.id)
-	case epConnect:
-		c.handleConnect()
 	}
 }
 
@@ -679,11 +680,3 @@ func trackedFromContext(ctx context.Context) *tracked {
 	t, _ := ctx.Value(trackedKey{}).(*tracked)
 	return t
 }
-
-// notImplemented answers an endpoint whose behaviour a later work item adds.
-func (c *reqContext) notImplemented() {
-	c.w.Header().Set("Cache-Control", "no-store")
-	c.w.WriteHeader(http.StatusNotImplemented)
-}
-
-func (c *reqContext) handleConnect() { c.notImplemented() }
