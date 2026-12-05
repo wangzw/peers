@@ -92,7 +92,27 @@ const (
 
 // Status returns the HTTP status the code carries, and 0 for a code this
 // version does not define.
-func (Code) Status() int {
+func (c Code) Status() int {
+	switch c {
+	case CodeKeyMissing, CodeKeyUnknown, CodeKeyRevoked, CodeTokenInvalid, CodeTokenExpired, CodeTokenUsed:
+		return 401
+	case CodeUserDisabled, CodeQuotaExhausted:
+		return 403
+	case CodeAddressMismatch:
+		return 409
+	case CodeBadRequest, CodeBadRendezvousID, CodeNonceInvalid, CodeBadRegistration:
+		return 400
+	case CodeRequestTooLarge:
+		return 413
+	case CodeUserLimit, CodeDialRateLimited, CodeRateLimited:
+		return 429
+	case CodeRelayFull, CodeTargetUnavailable, CodePairTimeout, CodeRelayStopping:
+		return 503
+	case CodeTargetNotRegistered, CodeDialNotFound, CodeRegistrationNotFound, CodeUnsupportedVersion, CodeNotFound:
+		return 404
+	case CodeMethodNotAllowed:
+		return 405
+	}
 	return 0
 }
 
@@ -148,6 +168,26 @@ const (
 
 // Reason returns the reason string the close code carries, and "" for
 // CloseNormal and any other code.
-func (CloseCode) Reason() string {
+func (c CloseCode) Reason() string {
+	switch c {
+	case CloseRelayStopping:
+		return "relay_stopping"
+	case CloseTextMessage:
+		return "text_message"
+	case CloseMessageTooBig:
+		return "message_too_big"
+	case ClosePeerClosed:
+		return "peer_closed"
+	case CloseIdleTimeout:
+		return "idle_timeout"
+	case CloseKeyInvalid:
+		return "key_invalid"
+	case CloseQuotaExhausted:
+		return "quota_exhausted"
+	case CloseProtocolError:
+		return "protocol_error"
+	case ClosePingTimeout:
+		return "ping_timeout"
+	}
 	return ""
 }
