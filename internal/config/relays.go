@@ -7,7 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // relayFields are a relay entry's fields, in the order KeyPatterns reports

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // relayClientStandIn is a relay that answers one registration and keeps the

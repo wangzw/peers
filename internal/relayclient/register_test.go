@@ -11,9 +11,9 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/internal/testkit/relaytest"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // regRefusedAddress is a loopback address no process listens on, so a dial to

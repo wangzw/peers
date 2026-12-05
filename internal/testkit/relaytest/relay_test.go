@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // dialTLS opens a TLS connection to the relay, verifying its certificate for

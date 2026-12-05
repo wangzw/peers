@@ -1,6 +1,6 @@
 # relayaddr
 
-`relayaddr` defines the spellings that a [Broker](../../glossary.md) and a [relay](../../glossary.md) must compute identically: the canonical form of a relay's `host:port`, the [relay address](../../glossary.md) `relay://<host:port>/<rendezvous id>`, and the derivation of a [rendezvous id](../../glossary.md) from a relay's `host:port` and a Broker's [fingerprint](../../glossary.md). It is a leaf package that depends on the standard library only, so that [config](design-config.md), [link](design-link.md), [pairing](design-pairing.md), [directory](design-directory.md), [relayclient](design-relayclient.md) and the relay service [relay](design-relay.md) can all use it without a dependency between the Broker's packages and the relay's. It holds no state and does no I/O: every function is a pure function of its arguments.
+`relayaddr` defines the spellings that a [Broker](../../glossary.md) and a [relay](../../glossary.md) must compute identically: the canonical form of a relay's `host:port`, the [relay address](../../glossary.md) `relay://<host:port>/<rendezvous id>`, and the derivation of a [rendezvous id](../../glossary.md) from a relay's `host:port` and a Broker's [fingerprint](../../glossary.md). It is a leaf package that depends on the standard library only, so that [config](design-config.md), [link](design-link.md), [pairing](design-pairing.md), [directory](design-directory.md), [relayclient](design-relayclient.md) and the relay service [relay](design-relay.md) can all use it without a dependency between the Broker's packages and the relay's. It holds no state and does no I/O: every function is a pure function of its arguments. It is a root package, `github.com/wangzw/peers/relayaddr`, at the repository root rather than under `internal/`, so that programs outside this module can import it.
 
 ## Responsibilities
 
@@ -19,7 +19,7 @@
 
 ## External Interface Contract
 
-Called by `config`, `link`, `pairing`, `directory`, `relayclient` and `relay`. The functions and the formats they produce are stable: a relay address is stored in peer tables and broker cards and travels between Brokers of different releases, so a change to the canonical form or the derivation changes every relay address and is a breaking change of the link protocol's address items.
+Called by `config`, `link`, `pairing`, `directory`, `relayclient`, `relay` and [relayproto](design-relayproto.md). The functions and the formats they produce are stable: a relay address is stored in peer tables and broker cards and travels between Brokers of different releases, so a change to the canonical form or the derivation changes every relay address and is a breaking change of the link protocol's address items.
 
 ```go
 // Scheme is the prefix of every relay address.
@@ -59,7 +59,7 @@ In every advertised address list, a relay item has the kind `relay` and the valu
 
 ## Dependencies
 
-The standard library only (`crypto/sha256`, `net/netip`, `strconv`, `strings`). No package of this repository, so it sits below `config` and is a leaf of the module dependency graph like `procsig` and `accountdb`. Both the Broker's packages and the relay depend on it, and it depends on neither, which keeps the relay free of every Broker package.
+The standard library only (`crypto/sha256`, `net/netip`, `strconv`, `strings`). No package of this repository, so it sits below `config` and is a leaf of the module dependency graph like `procsig` and `accountdb`. Both the Broker's packages and the relay depend on it, and it depends on neither, which keeps the relay free of every Broker package. As a root package it may reference no package under `internal/`, which the dependency check enforces.
 
 ## Core Data Structures
 
@@ -94,13 +94,13 @@ digest = SHA-256( "peers relay rendezvous v1" ‖ 0x00 ‖ canonical host:port �
 id     = lowercase Crockford Base32 of digest[0:20]
 ```
 
-The fingerprint is the Broker's 32-byte fingerprint, the SHA-256 of its certificate's SubjectPublicKeyInfo. The first 20 bytes are 160 bits, which encode to exactly 32 Base32 characters with no padding. The fixed string with its version keeps the digest apart from every other digest the system computes over a fingerprint.
+The fingerprint is the Broker's 32-byte fingerprint: the SHA-256 of the DER encoding of the SubjectPublicKeyInfo of its Ed25519 identity key ([REF-ed25519-pkix](../../references.md)), which is the 12 bytes `30 2a 30 05 06 03 2b 65 70 03 21 00` followed by the 32-byte public key; `relayproto.Fingerprint` computes it from a public key. The first 20 bytes are 160 bits, which encode to exactly 32 Base32 characters with no padding. The fixed string with its version keeps the digest apart from every other digest the system computes over a fingerprint.
 
 Because the id is a function of the relay's canonical `host:port` and the fingerprint only, it is the same after every restart of the Broker and different at every relay. A relay cannot choose an id for a Broker, and no registering party can produce another Broker's id without that Broker's key: the relay accepts a registration only when the id equals the one derived from the public key the registration is signed with ([relay](design-relay.md)).
 
 ### Parsing and Matching
 
-`Parse` requires the prefix `relay://` in any letter case, one `/` separating the relay part from the id, a relay part that `Canonical` accepts, and an id of exactly 32 characters from the alphabet, in either case. It returns the canonical relay and the id in lowercase; Crockford's decoding aliases (`i`, `l`, `o`, `u`) are not accepted. `Matches` parses the address and compares its id with `ID(relay, fp)`; an address that fails to parse never matches.
+`Parse` requires the prefix `relay://` in any letter case, one `/` separating the relay part from the id, a relay part that `Canonical` accepts, and an id of exactly 32 characters from the alphabet, in either case. It returns the canonical relay and the id in lowercase; Crockford's decoding aliases (`i`, `l`, `o`, `u`) are not accepted. On the wire of relay protocol version 2 a rendezvous id is exactly 32 characters of the alphabet in lowercase, which `relayproto.ValidRendezvousID` checks; a Broker parses an id in either case from a relay address and sends the lowercase form `Parse` returns. `Matches` parses the address and compares its id with `ID(relay, fp)`; an address that fails to parse never matches.
 
 ## Error and Failure Semantics
 
@@ -110,6 +110,6 @@ Every function returns an error or `false` for invalid input and never panics on
 
 | Capability | Status | Code |
 |---|---|---|
-| Canonical form of a relay's `host:port` | Implemented | `internal/relayaddr/relayaddr.go` `Canonical`, `ValidHost` |
-| Rendezvous id derivation | Implemented | `internal/relayaddr/relayaddr.go` `ID` |
-| Formatting, parsing and matching relay addresses | Implemented | `internal/relayaddr/relayaddr.go` `Format`, `Parse`, `Matches` |
+| Canonical form of a relay's `host:port` | Implemented | `relayaddr/relayaddr.go` `Canonical`, `ValidHost` |
+| Rendezvous id derivation | Implemented | `relayaddr/relayaddr.go` `ID` |
+| Formatting, parsing and matching relay addresses | Implemented | `relayaddr/relayaddr.go` `Format`, `Parse`, `Matches` |

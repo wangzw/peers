@@ -12,9 +12,9 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/internal/testkit/relaytest"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 type dialResult struct {

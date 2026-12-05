@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // handleRegister serves a Register request on an authenticated leg: the attempt

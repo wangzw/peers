@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/relayaddr"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/internal/testkit/relaylinktest"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 const relayedLinkRelay = "r1.example:17444"

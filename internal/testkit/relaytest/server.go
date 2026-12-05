@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // maxRetryAfter caps the retry_after_ms field at its largest uint32 value.

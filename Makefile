@@ -18,7 +18,18 @@ JOBS ?= 4
 # makes check fail at its guard instead of running without data.
 CHECK_COVER_DIR := $(if $(filter undefined,$(origin COVER_DIR)),$(CURDIR)/.cover,$(COVER_DIR))
 COVER_DIR ?=
-COVER_PKGS := github.com/wangzw/peers/internal/...,github.com/wangzw/peers/cmd/...
+
+# Root packages are the packages at the repository root outside cmd, internal,
+# scripts, test and third_party, found by the rule the gates use. The unit round
+# names them in -coverpkg beside internal/... and cmd/...; the testenv round
+# names only internal/... and cmd/..., because a root package holds no
+# peers_testenv code and go test warns about a pattern no tested package
+# depends on. The list is computed once per make run and only when coverage is
+# on, so a plain make test runs no go list for it.
+COVER_COMMA := ,
+COVER_ROOT_PKGS := $(if $(COVER_DIR),$(shell go list -f '{{.ImportPath}}' ./... | grep -E '^github\.com/wangzw/peers/[^/]+' | grep -Ev '^github\.com/wangzw/peers/(cmd|internal|scripts|test|third_party)(/|$$)' | sort | paste -sd, -))
+COVER_PKGS = $(if $(COVER_DIR),github.com/wangzw/peers/internal/...$(COVER_COMMA)github.com/wangzw/peers/cmd/...$(if $(COVER_ROOT_PKGS),$(COVER_COMMA))$(COVER_ROOT_PKGS))
+COVER_TESTENV_PKGS = $(if $(COVER_DIR),github.com/wangzw/peers/internal/...$(COVER_COMMA)github.com/wangzw/peers/cmd/...)
 
 # Settings for cover-report and cover-check. COVER_INPUTS names the producer
 # directories under COVER_DIR to merge; COVER_TOTAL and COVER_PACKAGE are the
@@ -48,6 +59,7 @@ COVER_ROUND_PREP = $(if $(COVER_DIR),$(COVER_ROUND_PREP_ON))
 # round's covdata directory to the test binary. -args passes everything after
 # it to the binary, so it must stay last on the go test command line.
 COVER_GO_FLAGS = $(if $(COVER_DIR), -cover -covermode=atomic -coverpkg=$(COVER_PKGS))
+COVER_GO_FLAGS_TESTENV = $(if $(COVER_DIR), -cover -covermode=atomic -coverpkg=$(COVER_TESTENV_PKGS))
 COVER_GO_ARGS = $(if $(COVER_DIR), -args -test.gocoverdir=$(COVER_DIR)/$(1))
 
 # coverreport's -i value: every COVER_INPUTS name, which may be a relative
@@ -57,7 +69,6 @@ COVER_GO_ARGS = $(if $(COVER_DIR), -args -test.gocoverdir=$(COVER_DIR)/$(1))
 # before the value is used.
 COVER_EMPTY :=
 COVER_SPACE := $(COVER_EMPTY) $(COVER_EMPTY)
-COVER_COMMA := ,
 COVER_INPUT_DIRS = $(subst $(COVER_SPACE),$(COVER_COMMA),$(strip $(foreach name,$(COVER_INPUTS),$(COVER_DIR)/$(name))))
 
 # Optional directory for golangci-lint's cache. The global run lock is disabled
@@ -251,7 +262,7 @@ test:
 	echo "test: peers_testenv packages:$$pkgs"; \
 	echo "test: peers_testenv tests:^($$tests)$$"; \
 	PEERS_TEST_RUNTIME_ROOT="$$root" PEERS_TEST_HOME="$$home" \
-		go test -race -count=1 -json -tags peers_testenv -p $(JOBS) -parallel $(JOBS)$(COVER_GO_FLAGS) \
+		go test -race -count=1 -json -tags peers_testenv -p $(JOBS) -parallel $(JOBS)$(COVER_GO_FLAGS_TESTENV) \
 			-run "^($$tests)$$" $$pkgs$(call COVER_GO_ARGS,testenv) > "$$scratch/testenv.json"; \
 	status=$$?; \
 	go run ./scripts/testreport -label test-env "$$scratch/testenv.json" || cleanup $$?; \

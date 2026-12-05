@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // testRelayID is a rendezvous id accepted by relayaddr: 32 characters of its

@@ -11,7 +11,7 @@ import (
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // registerTarget registers a Broker identity as the given relay user and

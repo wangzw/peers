@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 var _ pairing.Transport = (*Link)(nil)

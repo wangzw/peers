@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // newRelayLoadCore builds a core confined to a temporary home with the runtime
