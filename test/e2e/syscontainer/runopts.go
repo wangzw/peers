@@ -132,6 +132,16 @@ func validateRunConfig(svc Service, cfg runConfig) error {
 	return nil
 }
 
+// validatePairRunConfig rejects a pair run config the pair cannot honour: a
+// pair starts two hosts and neither waits for an address before the inner
+// test, so WaitTCP has no meaning there.
+func validatePairRunConfig(cfg runConfig) error {
+	if cfg.waitTarget != "" {
+		return fmt.Errorf("RunPairTest does not support WaitTCP")
+	}
+	return nil
+}
+
 // accountSpec is a parsed run account spec: a uid part and an optional gid part.
 type accountSpec struct {
 	uidPart string

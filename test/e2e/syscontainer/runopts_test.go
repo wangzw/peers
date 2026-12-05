@@ -166,6 +166,28 @@ func TestWaitTCPNeedsSystemd(t *testing.T) {
 	}
 }
 
+func TestWaitTCPRejectedForPairRun(t *testing.T) {
+	cfg, err := resolveRunOptions(WaitTCP("release:18080", "release"))
+	if err != nil {
+		t.Fatalf("resolveRunOptions: %v", err)
+	}
+	err = validatePairRunConfig(cfg)
+	if err == nil {
+		t.Fatalf("validatePairRunConfig with WaitTCP returned nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "RunPairTest") || !strings.Contains(err.Error(), "WaitTCP") {
+		t.Errorf("validatePairRunConfig error %q does not name RunPairTest and WaitTCP", err)
+	}
+
+	plain, err := resolveRunOptions()
+	if err != nil {
+		t.Fatalf("resolveRunOptions: %v", err)
+	}
+	if err := validatePairRunConfig(plain); err != nil {
+		t.Fatalf("validatePairRunConfig without WaitTCP = %v, want nil", err)
+	}
+}
+
 func TestRunOptionsRefusals(t *testing.T) {
 	cases := []struct {
 		name string

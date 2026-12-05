@@ -525,6 +525,9 @@ func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 	if err != nil {
 		t.Fatalf("syscontainer: %v", err)
 	}
+	if err := validatePairRunConfig(cfg); err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
 
 	c := newTestContainer(t, cfg.extraEnv...)
 	up := c.command(c.composeArgs("up", "-d", string(pairHostA), string(pairHostB))...)
