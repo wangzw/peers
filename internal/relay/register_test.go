@@ -10,7 +10,7 @@ import (
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // registrationFor returns a Register request for this leg's exported keying

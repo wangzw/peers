@@ -27,8 +27,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/relayaddr"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // The Broker's link defaults, from the internal/config link keys.

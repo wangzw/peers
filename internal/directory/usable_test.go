@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // TestUsableAddress checks the item kinds and spellings UsableAddress accepts

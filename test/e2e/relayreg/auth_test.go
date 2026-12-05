@@ -11,7 +11,7 @@ import (
 
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
