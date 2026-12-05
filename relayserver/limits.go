@@ -9,7 +9,7 @@ type Limits struct {
 	// user from the splice.
 	RelayedConnections int
 	// ControlConnections is the number of control-plane connections the relay
-	// user may hold. Zero means four times Registrations.
+	// user may hold. A value below 1 means four times Registrations.
 	ControlConnections int
 	// AttemptsPerMinute is the number of registration and dial requests the
 	// relay user may make in any 60 seconds.
@@ -40,9 +40,53 @@ const (
 )
 
 // DefaultLimits returns the relay's default per-user limits. ControlConnections
-// is zero, meaning four times the same value's Registrations.
+// is zero, which means four times the same value's Registrations.
 func DefaultLimits() Limits {
-	return Limits{}
+	return Limits{
+		Registrations:           64,
+		RelayedConnections:      32,
+		ControlConnections:      0,
+		AttemptsPerMinute:       600,
+		DialsPerTargetPerMinute: 120,
+		Bandwidth:               1048576,
+		Quota:                   0,
+		QuotaPeriod:             QuotaPeriodMonth,
+	}
+}
+
+// resolved returns the limits a value puts in force: a ControlConnections
+// below 1 becomes four times Registrations, every other non-positive field
+// except Quota becomes its default, a negative Quota becomes zero, and an
+// unknown period becomes a month.
+func (l Limits) resolved() Limits {
+	d := DefaultLimits()
+	if l.Registrations < 1 {
+		l.Registrations = d.Registrations
+	}
+	if l.RelayedConnections < 1 {
+		l.RelayedConnections = d.RelayedConnections
+	}
+	if l.AttemptsPerMinute < 1 {
+		l.AttemptsPerMinute = d.AttemptsPerMinute
+	}
+	if l.DialsPerTargetPerMinute < 1 {
+		l.DialsPerTargetPerMinute = d.DialsPerTargetPerMinute
+	}
+	if l.Bandwidth < 1 {
+		l.Bandwidth = d.Bandwidth
+	}
+	if l.ControlConnections < 1 {
+		l.ControlConnections = controlConnectionFactor * l.Registrations
+	}
+	if l.Quota < 0 {
+		l.Quota = 0
+	}
+	switch l.QuotaPeriod {
+	case QuotaPeriodDay, QuotaPeriodWeek, QuotaPeriodMonth:
+	default:
+		l.QuotaPeriod = QuotaPeriodMonth
+	}
+	return l
 }
 
 // LimitSource supplies the limits in force for a relay user, with the product's
@@ -51,7 +95,8 @@ func DefaultLimits() Limits {
 // engine.
 type LimitSource interface {
 	// LimitsFor returns the limits configured for user. A value may be partial:
-	// the ledger replaces non-positive fields with DefaultLimits and derives
-	// ControlConnections from Registrations when it is zero.
+	// the ledger replaces non-positive fields with DefaultLimits, derives
+	// ControlConnections from Registrations when it is below 1, turns a
+	// negative Quota into zero and an unknown QuotaPeriod into a month.
 	LimitsFor(user string) Limits
 }
