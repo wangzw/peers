@@ -21,6 +21,7 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 			CurrentVersion: current,
 			Degraded:       degraded,
 			Alias:          b.effectiveAlias(),
+			ObsoleteKeys:   b.obsoleteKeys(),
 		}, nil
 	}
 
@@ -68,11 +69,21 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 		Fingerprint:         b.ownFingerprint(),
 		AdvertisedAddresses: b.advertisedAddresses(),
 		Relays:              b.configuredRelays(),
+		ObsoleteKeys:        b.obsoleteKeys(),
 		AvailableVersion:    available,
 		CurrentVersion:      current,
 		Degraded:            b.degradedState(),
 		Offline:             b.offline(),
 	}, nil
+}
+
+// obsoleteKeys returns the configuration's obsolete relay keys, or nil when the
+// Broker has no configuration source.
+func (b *Broker) obsoleteKeys() []string {
+	if b.deps.Config == nil {
+		return nil
+	}
+	return b.deps.Config.ObsoleteKeys()
 }
 
 // effectiveAlias returns the effective broker.alias; a failed read is logged

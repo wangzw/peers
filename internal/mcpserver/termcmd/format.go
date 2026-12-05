@@ -59,6 +59,9 @@ func WriteStatus(w io.Writer, level localpb.ServiceLevel, resp *localpb.StatusRe
 	if err := writeRelays(w, resp); err != nil {
 		return err
 	}
+	if err := writeObsoleteKeys(w, resp); err != nil {
+		return err
+	}
 
 	if available := resp.GetAvailableVersion(); available != "" {
 		if _, err := io.WriteString(w, "\n"); err != nil {
@@ -149,6 +152,33 @@ func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
 	}
 	header := []string{"NAME", "ADDRESS", "STATE", "DETAIL"}
 	return writeTable(w, header, rows)
+}
+
+// writeObsoleteKeys writes one ignored line per obsolete relay key, right after
+// the relays section, in the reply's order.
+func writeObsoleteKeys(w io.Writer, resp *localpb.StatusResponse) error {
+	for _, key := range resp.GetObsoleteKeys() {
+		name := obsoleteKeyName(key)
+		if _, err := fmt.Fprintf(w, "ignored: %s is no longer used; remove it with peers config relay change %s\n",
+			sanitizeText(key), sanitizeText(name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// obsoleteKeyName returns the entry name inside a relay key of the grammar
+// relays.<name>.<field>, or the empty string for any other key.
+func obsoleteKeyName(key string) string {
+	rest, ok := strings.CutPrefix(key, "relays.")
+	if !ok {
+		return ""
+	}
+	name, _, ok := strings.Cut(rest, ".")
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 // DegradedLevel is the wire enum WriteDegraded prints.

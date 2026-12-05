@@ -224,6 +224,8 @@ func TestStatusDiagnosticsOnlySkipsRelays(t *testing.T) {
 		State:   relayclient.Registered,
 	}}}
 	tb := newTestBroker(t, func(d *Deps) { d.Relays = fake })
+	wantKeys := []string{"relays.home.fingerprint", "relays.office.fingerprint"}
+	tb.cfg.setObsoleteKeys(wantKeys...)
 	tb.b.setDegraded(&localpb.DegradedState{
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
 		Reason: "the data directory is unavailable",
@@ -235,6 +237,15 @@ func TestStatusDiagnosticsOnlySkipsRelays(t *testing.T) {
 	}
 	if got := resp.GetRelays(); len(got) != 0 {
 		t.Fatalf("Status diagnostics-only relays = %v, want none", got)
+	}
+	gotKeys := resp.GetObsoleteKeys()
+	if len(gotKeys) != len(wantKeys) {
+		t.Fatalf("Status diagnostics-only obsolete_keys = %v, want %v", gotKeys, wantKeys)
+	}
+	for i := range wantKeys {
+		if gotKeys[i] != wantKeys[i] {
+			t.Errorf("obsolete_keys[%d] = %q, want %q", i, gotKeys[i], wantKeys[i])
+		}
 	}
 	if fake.calls != 0 {
 		t.Fatalf("States calls = %d, want none in diagnostics only", fake.calls)
@@ -280,5 +291,41 @@ func TestStatusNeedsNoAgent(t *testing.T) {
 	}
 	if got := resp.GetAlias(); got != "hostA" {
 		t.Errorf("alias = %q, want the effective hostA", got)
+	}
+}
+
+// TestStatusCarriesObsoleteKeys checks that Status reports the configuration's
+// obsolete relay keys in order and that ListBrokers carries none of them.
+func TestStatusCarriesObsoleteKeys(t *testing.T) {
+	tb := newTestBroker(t)
+	want := []string{"relays.home.fingerprint", "relays.office.fingerprint"}
+	tb.cfg.setObsoleteKeys(want...)
+
+	resp, err := tb.client.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	got := resp.GetObsoleteKeys()
+	if len(got) != len(want) {
+		t.Fatalf("Status obsolete_keys = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("Status obsolete_keys[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	brokers, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	wire, err := proto.Marshal(brokers)
+	if err != nil {
+		t.Fatalf("marshal ListBrokersResponse: %v", err)
+	}
+	for _, key := range want {
+		if bytes.Contains(wire, []byte(key)) {
+			t.Errorf("ListBrokersResponse carries the obsolete key %q", key)
+		}
 	}
 }

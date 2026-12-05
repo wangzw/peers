@@ -92,7 +92,7 @@ The status and listing messages carry the following; field numbers continue the 
 |---|---|
 | `HelloResponse` | `protocol_version = 1`, `ServiceLevel level = 2` |
 | `ServiceLevel` | `SERVICE_LEVEL_UNSPECIFIED = 0` (answered by a Broker of an earlier release), `SERVICE_LEVEL_USER = 1`, `SERVICE_LEVEL_SYSTEM = 2` |
-| `StatusResponse` | `agents = 1`; number 2 and the name `peers` reserved; `available_version = 3`, `current_version = 4`, `offline = 5`, `degraded = 6`; `alias = 7` (this Broker's alias); `bytes fingerprint = 8`; `repeated AdvertisedAddress advertised_addresses = 9` (this Broker's advertised address list in order, direct and relay items); `repeated RelayInfo relays = 10` |
+| `StatusResponse` | `agents = 1`; number 2 and the name `peers` reserved; `available_version = 3`, `current_version = 4`, `offline = 5`, `degraded = 6`; `alias = 7` (this Broker's alias); `bytes fingerprint = 8`; `repeated AdvertisedAddress advertised_addresses = 9` (this Broker's advertised address list in order, direct and relay items); `repeated RelayInfo relays = 10`; `repeated string obsolete_keys = 11` (the relay entry keys that are no longer used and are ignored, as `relays.<name>.fingerprint`) |
 | `ListBrokersResponse` | `brokers = 1`, `local = 2`, `repeated RelayInfo relays = 3` |
 | `BrokerInfo` | the existing fields 1 to 8, plus `LinkPath link_path = 9` (`LINK_PATH_UNSPECIFIED`, `LINK_PATH_DIRECT`, `LINK_PATH_RELAYED`) and `string relay_address = 10` (the relay's `host:port`), both set only for an established link |
 | `RelayInfo` | `name = 1` (the entry name), `address = 2` (the relay's `host:port`), `RelayState state = 3`, `detail = 4`; never the relay API key |
@@ -673,7 +673,7 @@ The list-agents result consists of the local visible agents and the visible remo
 
 Terminal output cleans strings coming from the Broker: tab, newline, carriage return, the line separator U+2028 and the paragraph separator U+2029 are shown as spaces, other control characters (C0, DEL, C1) and Unicode format characters (category Cf, including bidirectional overrides) are shown as `\xNN` (code point below 0x100), `\uNNNN` (up to 0xFFFF) or `\UNNNNNNNN` (above 0xFFFF), and an invalid UTF-8 byte is shown as `\xNN`. A value already quoted with `strconv.Quote` is not processed again.
 
-`Status` lists all local agents and their membership, never another Broker. When the caller's account lacks read permission on the configuration file, it omits only other accounts' agents; the alias, fingerprint, advertised addresses, versions, offline and degraded state and the relays are given in full to every account that can use the Broker (`REQ-broker-config-010`, `REQ-broker-discovery-034`).
+`Status` lists all local agents and their membership, never another Broker. When the caller's account lacks read permission on the configuration file, it omits only other accounts' agents; the alias, fingerprint, advertised addresses, versions, offline and degraded state, the relays and the obsolete relay keys are given in full to every account that can use the Broker (`REQ-broker-config-010`, `REQ-broker-discovery-034`).
 
 `service status` writes, in order:
 
@@ -692,6 +692,7 @@ ADDRESS  ACCOUNT  STATUS  TOPICS  PREVIOUS NAME
 
 Relays (<n>):
 NAME  ADDRESS  STATE  DETAIL
+ignored: <key> is no longer used; remove it with peers config relay change <name>
 
 Update: <available_version> available (running <current_version>); run [sudo ]peers update
 ```
@@ -700,6 +701,7 @@ Update: <available_version> available (running <current_version>); run [sudo ]pe
 - The degraded lines appear only during a degraded run, and the offline line only when offline and not in diagnostics only (`REQ-broker-config-068`).
 - The Agents table lists agents sorted by address; ADDRESS is the display address, topics joined by commas in lexicographic order; it is `Agents: none` when empty.
 - The Relays table lists every configured relay in configuration order: NAME is the entry name, ADDRESS its `host:port`, STATE its relay state written `registered`, `registering`, `registration failed` or `registration off`, DETAIL the detail; it is `Relays: none` when no relay is configured. No relay API key appears (`REQ-broker-discovery-020`, `REQ-broker-config-076`).
+- One `ignored:` line per item of `obsolete_keys`, in order, follows the Relays table (`REQ-broker-config-072`).
 - The update line appears when `available_version` is non-empty, with `sudo ` when the level is system (`REQ-update-002`, `REQ-update-028`).
 - In diagnostics only it writes the header (the alias from the configuration, `-` for the fingerprint and addresses), the degraded line written `Broker: degraded (diagnostics only): <reason>` and the `Fix:` line, nothing else, and exits 1.
 - When no running Broker is found, it writes the state of the Broker services it can see, from the queries of [service](design-service.md), and exits 1: `Broker service, user level` and `  state:        installed, not running; start it with peers service start` when the caller's user level has an installed Broker service; otherwise `Broker service, system level` and `  state:        installed, not running; start it with sudo peers service start` when the system level has one; otherwise `No Broker service is installed at the user or system level; install one with peers service install.`, which for root names only the system level.
