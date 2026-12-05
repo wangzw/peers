@@ -758,8 +758,14 @@ func TestBothDialersReportRoleMismatch(t *testing.T) {
 	waitState(t, b.Link, fpA, "b to back off with role_mismatch", wantBackoff)
 
 	aBefore, bBefore := aDials.n(), bDials.n()
-	a.Clock.Advance(time.Second)
-	b.Clock.Advance(time.Second)
+	aSt := waitState(t, a.Link, fpB, "a backoff before the redial", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseBackoff && st.NextDial.After(a.Clock.Now())
+	})
+	bSt := waitState(t, b.Link, fpA, "b backoff before the redial", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseBackoff && st.NextDial.After(b.Clock.Now())
+	})
+	a.Clock.Advance(aSt.NextDial.Sub(a.Clock.Now()))
+	b.Clock.Advance(bSt.NextDial.Sub(b.Clock.Now()))
 	aDials.waitAtLeast(t, aBefore+1)
 	bDials.waitAtLeast(t, bBefore+1)
 	waitState(t, a.Link, fpB, "a to back off again with role_mismatch", wantBackoff)

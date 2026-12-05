@@ -33,6 +33,7 @@ type Link struct {
 	enforcementMinTime          time.Duration
 	localNets                   func() ([]*net.IPNet, error)
 	onDial                      func(address string)
+	offset                      func(bound time.Duration) time.Duration
 	randRead                    func([]byte) (int, error)
 	dialContext                 func(ctx context.Context, network, address string) (net.Conn, error)
 	afterHelloSent              func()

@@ -14,7 +14,6 @@ This document covers a Broker's identity and alias, the generation and use of pa
 - Trust through certificates issued by a certificate authority.
 - The system deciding on its own which Broker to connect to. The first connection is always initiated by the user.
 - Overriding the card fingerprint check of `REQ-broker-pairing-023`.
-- A random offset on the waits between attempts to re-establish a link.
 
 ## Actors
 
@@ -156,11 +155,11 @@ A pairing relationship MUST survive a Broker restart.
 
 ### REQ-broker-pairing-018
 
-After the link between peers goes down, the dialer MUST keep trying to re-establish it without user action, with a wait between attempts that starts at `link.reconnect_min`, grows up to `link.reconnect_max` and returns to `link.reconnect_min` once the link is established. The addresses an attempt tries are specified by `REQ-relay-014`, and the relays it does not dial through by `REQ-relay-034`; retrying stops only where `REQ-broker-pairing-035` stops it.
+After the link between peers goes down, the dialer MUST keep trying to re-establish it without user action. While the peer is reconnecting (`REQ-broker-pairing-062`), the first attempt MUST follow the loss after only a random offset and each later wait MUST be `link.reconnect_min`; otherwise the wait MUST start at `link.reconnect_min`, grow up to `link.reconnect_max` and return to `link.reconnect_min` once the link is established. Every wait MUST carry a random offset. The addresses an attempt tries are specified by `REQ-relay-014`, the relays it does not dial through by `REQ-relay-034`, and attempts started at once by `REQ-broker-pairing-063` and `REQ-broker-pairing-064`; retrying stops only where `REQ-broker-pairing-035` stops it.
 
-- **Acceptance**: Disconnect the network between the two hosts and keep it down: the dialer keeps making attempts with no user action, the first wait equals `link.reconnect_min`, the waits grow, and they reach and then stay at `link.reconnect_max`. Restore the network: with no user action both sides' result of listing peers shows connected again. Cut the link once more: the first wait equals `link.reconnect_min` again.
+- **Acceptance**: Keep `link.reconnect_min` at `1s` and `link.reconnect_max` at `1m`, and set `link.reconnect_grace` to 20 seconds. Cut the direct path between the two hosts and keep it cut: the first attempt after the link goes down starts within 1 second; during the first 20 seconds every later wait between the dialer's attempts lies between 1 and 1.5 seconds; after that the waits grow, and they reach and then stay between 1 and 1.5 minutes. Restore the path at an arbitrary moment within the first 20 seconds: both sides show connected within `link.dial_timeout` plus 3 seconds of the restore, with no user action. Cut the path again and restore it after the waits reached `link.reconnect_max`: both sides show connected within 100 seconds of the restore, with no user action. Two dialers whose links are cut at the same moment do not make their attempts at the same instants.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-018 redial after restore`; the growing, bounded and resetting waits are covered by `TestBackoffDelaySequence` in `internal/link/order_test.go` and by `TestAllCandidatesFailBackoff`, `TestBackoffCappedOverManyFailures`, `TestSuccessResetsBackoff` and `TestREQBrokerPairing018_ReconnectAfterOutage` in `internal/link/dial_test.go`
+- **E2E test**: `test/e2e/links_test.go` `TestLinks/REQ-broker-pairing-018 redial after restore`, `test/e2e/link_grace_test.go` `TestLinkGraceRedial`; the waits and their offsets are also covered by the unit tests in `internal/link/order_test.go` and `internal/link/dial_test.go`
 
 ### REQ-broker-pairing-019
 
@@ -473,6 +472,15 @@ The result of a successful pairing initiated through `connect_broker` or `peers 
 - **Acceptance**: B initiates pairing with A's direct address: the result names A's alias and fingerprint and states that the link is established and direct. B holds a relay API key for relay R and initiates pairing with A's relay address at R: the result states that the link is established through R. When both Brokers consider themselves the dialer, the result states that the link failed and gives the reason `both Brokers consider themselves the dialer for this pair; pair again to fix the roles`. When the link is not established within the time limit of `REQ-broker-pairing-060`, the result states so and that B keeps trying. The same through `peers broker connect`.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/journey_pair_test.go` `TestJourneyPairBrokers`; `test/e2e/relay_journey_test.go` `TestJourneyPairThroughRelay`; `test/e2e/pairing_keys_test.go` `TestPairingKeys/REQ-broker-pairing-038 connect prompt`; the failed and not-established results are covered by `TestConnectBrokerReportsLink` in `internal/mcpserver/handlers_brokers_test.go` and `TestWritePairingResultLink` in `internal/mcpserver/termcmd/format_test.go`
+### REQ-broker-pairing-062
+
+A Broker MUST hold each peer in exactly one reachability state: connected, while a link with it is established; reconnecting, from the moment its link goes down until a link is established again or `link.reconnect_grace` has passed; unreachable, when `link.reconnect_grace` has passed without a link, when no link with it has been established since this Broker started, when the latest attempt to link with it ended in a refusal that no redial can overcome (the peer does not recognize this Broker as its peer, both Brokers consider themselves the dialer, or their link protocol versions are incompatible), or as `REQ-relay-068` provides. Establishing a link makes the peer connected from either other state.
+
+- **Acceptance**: Set `link.reconnect_grace` to 10 seconds on both Brokers. After pairing, each side's `list_brokers` shows the other as connected. Cut the path between the hosts: once the link is down each side shows the other as reconnecting, since the time the link went down; 10 seconds later each shows the other as unreachable, since the time the grace period ended. Restart the dialer's Broker with the path still cut: it shows the acceptor as unreachable since its start. Restore the path: both sides show connected, with no user action. With the link established and the grace period at 60 seconds, unpair B on A: B's next attempt is rejected and B shows A as unreachable within 2 seconds of the rejection, without waiting for the grace period.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with the unit that implements it.
+
+
 ### REQ-broker-pairing-063
 
 When this Broker's registration at a relay is established again after it was lost, the dialer MUST start an attempt, after a random offset, with each peer it is not linked with whose candidate addresses include a relay address at that relay.
@@ -480,6 +488,14 @@ When this Broker's registration at a relay is established again after it was los
 - **Acceptance**: A and B are registered at relay R, B is A's dialer, the direct path between them drops packets, so attempts on it time out, and the link is relayed through R. Set `link.reconnect_grace` to 10 seconds on B and keep the other settings at their defaults. Cut B's path to R, keeping A registered, until B's waits for A exceed 30 seconds, then restore it: within 2 seconds of B being registered at R again, an attempt of B to A reaches R, and the link is established within 5 seconds of B's registration, with no user action.
 - **Status**: Not implemented
 - **E2E test**: None yet; the tests arrive with the unit that implements it. `link` starts these attempts when it is told that a registration is established again; the relay client does not yet tell it.
+
+### REQ-broker-pairing-064
+
+When a send fails because the target's Broker is unreachable, a dialer that has not stopped redialing under `REQ-broker-pairing-035` MUST start an attempt with that peer at once, at most once per `link.reconnect_min` for one peer.
+
+- **Acceptance**: Set `link.reconnect_grace` to 10 seconds on both Brokers. Cut the path between the hosts until the dialer's waits exceed 30 seconds, then restore it and send from the dialer's host to an agent of the acceptor: the send fails at once, an attempt of the dialer reaches the acceptor within 1 second, and a send made 3 seconds later succeeds. Ten failed sends to that peer within one second start at most one attempt beyond those the dialer's waits schedule.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with the unit that implements it.
 
 ## Data Requirements
 
