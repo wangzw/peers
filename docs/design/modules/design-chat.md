@@ -427,4 +427,4 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | No-topic notice | Implemented | `internal/chat/runner.go` (`session.membershipChanged`, `session.checkFirstRegistrationNoTopic`, `session.flushNoTopicLocked`, `session.writeNoTopic`), `internal/chat/interactive.go` (`interactive.noTopic`), `internal/chat/linemode.go` (`lineMode.noTopic`) |
 | Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
 | Interactive interface | Implemented | `internal/chat/interactive.go` (`interactive`, `editor`), `internal/chat/escape.go` (`escapeText`) |
-| Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.warning`, `lineMode.serve`) |
+| Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.serve`) |
