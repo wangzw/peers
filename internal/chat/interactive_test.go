@@ -1446,7 +1446,14 @@ func TestInteractiveDroppedTopicWarning(t *testing.T) {
 			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
 				t.Fatalf("Complete: %v", err)
 			}
-			waitForSession(t, "the warning line", func() bool { return strings.Contains(out.String(), tc.want) })
+			waitForSession(t, "the warning line", func() bool {
+				for _, line := range outputLines(out) {
+					if line == tc.want {
+						return true
+					}
+				}
+				return false
+			})
 		})
 	}
 }
