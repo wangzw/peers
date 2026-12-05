@@ -171,11 +171,35 @@ func (l *ledger) limitsFor(user string) Limits {
 
 // held returns the counts the relay user holds now.
 func (l *ledger) held(user string) heldCounts {
-	_ = user
-	return heldCounts{}
+	st := l.users[user]
+	if st == nil {
+		return heldCounts{}
+	}
+	return heldCounts{
+		registrations:      st.registrations,
+		relayedConnections: st.relayedConnections,
+		controlConnections: st.controlConnections,
+	}
 }
 
 // counts returns the relay-wide counts and every user's held counts.
 func (l *ledger) counts() ledgerCounts {
-	return ledgerCounts{}
+	c := ledgerCounts{
+		relayedConnections: l.relayedConnections,
+		pendingDials:       l.pendingDials,
+	}
+	for name, st := range l.users {
+		if st.registrations == 0 && st.relayedConnections == 0 && st.controlConnections == 0 {
+			continue
+		}
+		if c.users == nil {
+			c.users = map[string]heldCounts{}
+		}
+		c.users[name] = heldCounts{
+			registrations:      st.registrations,
+			relayedConnections: st.relayedConnections,
+			controlConnections: st.controlConnections,
+		}
+	}
+	return c
 }
