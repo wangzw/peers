@@ -233,16 +233,16 @@ var keyTable = map[string]*keySpec{
 	},
 	"send.link_retries": {
 		Name: "send.link_retries", Kind: keyInt, Default: intValue(5), Validate: nonNegativeInt(),
-		Doc: "Retries while the link is not up.",
+		Doc: "Deprecated; no longer used. Kept so that existing configuration files stay valid.",
 	},
 	"send.link_backoff": {
 		Name: "send.link_backoff", Kind: keyDuration,
-		Doc:     "Wait before the first retry; it doubles each time, capped at 8 seconds.",
+		Doc:     "Deprecated; no longer used. Kept so that existing configuration files stay valid.",
 		Default: durationValue(500 * time.Millisecond), Validate: positiveDuration(),
 	},
 	"send.request_timeout": {
 		Name: "send.request_timeout", Kind: keyDuration,
-		Doc:     "Budget for one send call, i.e. the total time limit. A call made from a Claude Code session is also bounded by the fixed limit of the tool that makes it, 30 seconds for send_message, so any part of this value above that limit does not apply to calls made from a session.",
+		Doc:     "Budget for one send call, i.e. the total time limit, counted from when the Broker receives the call. A call made from a Claude Code session is also bounded by the fixed limit of the tool that makes it, 30 seconds for send_message; when this value is above that limit, the Broker ends the send one second before the tool's limit and returns its own result.",
 		Default: durationValue(20 * time.Second), Validate: positiveDuration(),
 	},
 	"send.inbox_retries": {
