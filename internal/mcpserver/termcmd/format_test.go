@@ -241,6 +241,82 @@ func TestWriteStatusRelays(t *testing.T) {
 	}
 }
 
+// TestWriteStatusObsoleteKeys checks the ignored lines that follow the relays
+// section, one per obsolete key in the reply's order, and their cleaning.
+func TestWriteStatusObsoleteKeys(t *testing.T) {
+	write := func(t *testing.T, resp *localpb.StatusResponse) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+			t.Fatalf("WriteStatus: %v", err)
+		}
+		return buf.String()
+	}
+
+	t.Run("two keys follow the relays table", func(t *testing.T) {
+		out := write(t, &localpb.StatusResponse{
+			Relays: []*localpb.RelayInfo{{
+				Name:    "home",
+				Address: "relay.example.net:17444",
+				State:   localpb.RelayState_RELAY_STATE_REGISTERED,
+			}},
+			ObsoleteKeys: []string{"relays.home.fingerprint", "relays.office.fingerprint"},
+		})
+		lines := strings.Split(out, "\n")
+		row := -1
+		for i, line := range lines {
+			if strings.HasPrefix(line, "  home") {
+				row = i
+				break
+			}
+		}
+		if row < 0 {
+			t.Fatalf("WriteStatus output = %q, want the relays row", out)
+		}
+		want := []string{
+			"ignored: relays.home.fingerprint is no longer used; remove it with peers config relay change home",
+			"ignored: relays.office.fingerprint is no longer used; remove it with peers config relay change office",
+		}
+		if row+len(want) >= len(lines) {
+			t.Fatalf("WriteStatus output = %q, want %d lines after the relays row", out, len(want))
+		}
+		for i, wantLine := range want {
+			if got := lines[row+1+i]; got != wantLine {
+				t.Errorf("line after the relays table %d = %q, want %q", i, got, wantLine)
+			}
+		}
+	})
+
+	t.Run("none without obsolete keys", func(t *testing.T) {
+		out := write(t, &localpb.StatusResponse{Relays: []*localpb.RelayInfo{{
+			Name:    "home",
+			Address: "relay.example.net:17444",
+			State:   localpb.RelayState_RELAY_STATE_REGISTERED,
+		}}})
+		if strings.Contains(out, "ignored:") {
+			t.Errorf("WriteStatus output = %q, want no ignored line", out)
+		}
+	})
+
+	t.Run("a key after Relays: none", func(t *testing.T) {
+		out := write(t, &localpb.StatusResponse{ObsoleteKeys: []string{"relays.home.fingerprint"}})
+		want := "Relays: none\nignored: relays.home.fingerprint is no longer used; remove it with peers config relay change home\n"
+		if !strings.Contains(out, want) {
+			t.Errorf("WriteStatus output = %q, want it to contain %q", out, want)
+		}
+	})
+
+	t.Run("strings are cleaned", func(t *testing.T) {
+		out := write(t, &localpb.StatusResponse{ObsoleteKeys: []string{"relays.home.fingerprint\tforge"}})
+		if strings.Contains(out, "\t") {
+			t.Errorf("WriteStatus output = %q, carries a tab from the key", out)
+		}
+		if !strings.Contains(out, "relays.home.fingerprint forge is no longer used") {
+			t.Errorf("WriteStatus output = %q, want the cleaned key in one line", out)
+		}
+	})
+}
+
 // TestWriteStatusBrokerState checks the degraded and offline lines before the
 // agents section for each combination.
 func TestWriteStatusBrokerState(t *testing.T) {
