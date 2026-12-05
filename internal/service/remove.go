@@ -199,14 +199,19 @@ func PurgeData(opts Options) (removed []string, err error) {
 		return nil, fmt.Errorf("cannot purge data: the home directory %q is not an absolute path", opts.Home)
 	}
 
-	// Read the group record and the configuration file's owner before anything
-	// is removed, because the loop below deletes the data directory holding the
-	// record.
+	// Read the group record, the relay account record and the configuration
+	// file's owner before anything is removed, because the loop below deletes
+	// the data directory holding both records.
 	record := ""
 	current := ""
 	configExists := false
+	relayRecord := relayAccountRecord{}
 	if opts.Level == LevelSystem {
 		record, err = readAdminGroupRecord(opts)
+		if err != nil {
+			return nil, err
+		}
+		relayRecord, err = readRelayAccountRecord(opts)
 		if err != nil {
 			return nil, err
 		}
@@ -234,6 +239,12 @@ func PurgeData(opts Options) (removed []string, err error) {
 	}
 
 	if opts.Level == LevelSystem {
+		accountEntries, err := purgeRelayAccount(opts, relayRecord)
+		if err != nil {
+			return removed, err
+		}
+		removed = append(removed, accountEntries...)
+
 		deletedName, kept, err := purgeAdminGroup(opts, record, current, configExists)
 		if err != nil {
 			return removed, err
@@ -248,18 +259,160 @@ func PurgeData(opts Options) (removed []string, err error) {
 	return removed, nil
 }
 
+// relayAccountRecord names the relay account and group a peers installation
+// created, each empty when this host's record does not name it.
+type relayAccountRecord struct {
+	account string
+	group   string
+}
+
+// readRelayAccountRecord reads the relay account record. A missing record
+// names neither.
+func readRelayAccountRecord(opts Options) (relayAccountRecord, error) {
+	data, err := os.ReadFile(rooted(opts, relayAccountRecordPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return relayAccountRecord{}, nil
+	}
+	if err != nil {
+		return relayAccountRecord{}, fmt.Errorf("cannot read %s: %w", relayAccountRecordPath, err)
+	}
+	var record relayAccountRecord
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		switch fields[0] {
+		case "account":
+			record.account = fields[1]
+		case "group":
+			record.group = fields[1]
+		}
+	}
+	return record, nil
+}
+
+// purgeRelayAccount deletes the relay account and group the record names, after
+// the relay's directories were removed. A failed deletion is reported as a kept
+// entry and does not stop the purge. On Linux userdel removes a primary group
+// with the account's name when no other account uses it, so the group is
+// decided before userdel runs.
+func purgeRelayAccount(opts Options, record relayAccountRecord) ([]string, error) {
+	var entries []string
+
+	if record.account != "" {
+		user, found, err := lookupRelayAccount(opts, record.account)
+		if err != nil {
+			entries = append(entries, keptRelayAccountEntry(opts, record.account, err.Error()))
+			found = false
+		}
+		if found {
+			keep := false
+			if opts.GOOS == "linux" && record.group == "" {
+				// userdel would remove the same-named primary group, which this
+				// installation did not create. When the group's state is unknown,
+				// running userdel might remove it, so the account is kept.
+				gid, exists, lookupErr := lookupGroup(opts, record.account)
+				switch {
+				case lookupErr != nil:
+					keep = true
+					entries = append(entries, keptRelayAccountEntry(opts, record.account,
+						"its primary group "+record.account+" could not be looked up ("+lookupErr.Error()+") and userdel might remove it"))
+				case exists && gid == int(user.GID):
+					keep = true
+					entries = append(entries, keptRelayAccountEntry(opts, record.account,
+						"its primary group "+record.account+" existed before the installation and userdel would remove it"))
+				}
+			}
+			if !keep {
+				if err := deleteRelayAccount(opts, record.account); err != nil {
+					entries = append(entries, keptRelayAccountEntry(opts, record.account, err.Error()))
+				} else {
+					entries = append(entries, "account "+record.account)
+				}
+			}
+		}
+	}
+
+	if record.group != "" {
+		_, exists, err := lookupGroup(opts, record.group)
+		if err != nil {
+			entries = append(entries, keptRelayGroupEntry(opts, record.group, err.Error()))
+		} else if !exists {
+			// userdel may have removed the group with the account.
+			entries = append(entries, "group "+record.group)
+		} else if err := deleteRelayGroup(opts, record.group); err != nil {
+			entries = append(entries, keptRelayGroupEntry(opts, record.group, err.Error()))
+		} else {
+			entries = append(entries, "group "+record.group)
+		}
+	}
+	return entries, nil
+}
+
+func keptRelayAccountEntry(opts Options, name, reason string) string {
+	return fmt.Sprintf("kept account %s: %s; remove it manually with: %s", name, reason, relayAccountDeleteCommand(opts, name))
+}
+
+func keptRelayGroupEntry(opts Options, name, reason string) string {
+	return fmt.Sprintf("kept group %s: %s; remove it manually with: %s", name, reason, relayGroupDeleteCommand(opts, name))
+}
+
+func relayAccountDeleteCommand(opts Options, name string) string {
+	if opts.GOOS == "darwin" {
+		return "dscl . -delete /Users/" + name
+	}
+	return "userdel " + name
+}
+
+func relayGroupDeleteCommand(opts Options, name string) string {
+	if opts.GOOS == "darwin" {
+		return "dscl . -delete /Groups/" + name
+	}
+	return "groupdel " + name
+}
+
+func deleteRelayAccount(opts Options, name string) error {
+	var argv []string
+	if opts.GOOS == "darwin" {
+		argv = []string{"dscl", ".", "-delete", "/Users/" + name}
+	} else {
+		argv = []string{"userdel", name}
+	}
+	out, err := opts.Run(argv[0], argv[1:]...)
+	if err != nil {
+		return commandError("cannot run "+strings.Join(argv, " "), out, err)
+	}
+	return nil
+}
+
+func deleteRelayGroup(opts Options, name string) error {
+	var argv []string
+	if opts.GOOS == "darwin" {
+		argv = []string{"dscl", ".", "-delete", "/Groups/" + name}
+	} else {
+		argv = []string{"groupdel", name}
+	}
+	out, err := opts.Run(argv[0], argv[1:]...)
+	if err != nil {
+		return commandError("cannot run "+strings.Join(argv, " "), out, err)
+	}
+	return nil
+}
+
 func purgePaths(opts Options) []string {
 	if opts.Level == LevelSystem {
-		paths := []string{systemConfigDir, systemDataDir}
+		paths := []string{systemConfigDir, systemDataDir, "/var/lib/peers-relay"}
 		switch opts.GOOS {
 		case "linux":
 			paths = append(paths,
+				"/run/peers-relay",
 				filepath.Join(systemLogDir, "audit.log"),
 				filepath.Join(systemdUnitDir, UnitName+".d"),
 				filepath.Join(systemdUnitDir, RelayUnitName+".d"),
 			)
 		case "darwin":
-			paths = append(paths, systemLogDir)
+			paths = append(paths, relayLogDir, systemLogDir)
 		}
 		return paths
 	}
