@@ -277,6 +277,10 @@ users:
         hash: "sha256:3f1c9e…"          # 64 lowercase hex digits
         note: laptop
         created: 2026-12-03T10:00:00Z
+      - id: 8n3n0y5r
+        hash: "sha256:9a0b1c…"
+        created: 2026-12-04T11:00:00Z
+        revoked: 2026-12-05T09:00:00Z
 ```
 
 - A user name matches `[a-z0-9][a-z0-9_-]{0,31}`, so it is usable as the `<user>` segment of `user_limits.<user>.<limit>`. Names are unique.
@@ -285,7 +289,8 @@ users:
 - `hash` is `sha256:` and the lowercase hexadecimal SHA-256 of the whole key text, `prk_` included ([ADR-relay-api-key-plain-hash](../../adr/adr-relay-api-key-plain-hash.md)). The file never holds a key (`REQ-relay-023`).
 - `id` is 8 random lowercase Crockford Base32 characters, unique in the file; it names a key in listings, in `revoke` and in the connection log. Key hashes are unique in the file.
 - `created` is the issue time in RFC 3339 UTC.
-- The file follows the structural rules of the configuration file: one document, no anchors, aliases or merge keys. The top level holds only `users`; a user holds only `disabled`, `note` and `keys`; a key holds `id` and `hash`, which are required, and optionally `note` and `created`. Any other key makes the file invalid, so a misspelt `disabled` cannot leave a user enabled.
+- `revoked` is the time the key was revoked, in RFC 3339 UTC; a revoked key keeps its entry, so the relay can tell it from a key it never issued, and removing a user removes its keys, revoked or not, which are then unknown.
+- The file follows the structural rules of the configuration file: one document, no anchors, aliases or merge keys. The top level holds only `users`; a user holds only `disabled`, `note` and `keys`; a key holds `id` and `hash`, which are required, and optionally `note`, `created` and `revoked`. Any other key makes the file invalid, so a misspelt `disabled` cannot leave a user enabled.
 
 A file that does not parse or validate (no `users` mapping, a bad name, a duplicate id or hash, a malformed hash, an unknown key) is not adopted. An empty file is invalid, not an empty set of users.
 
@@ -303,8 +308,12 @@ The relay reports to local commands through this file, read by `peers service st
 | `listen` | string | the bound listen address |
 | `certificate_fingerprint` | string | the fingerprint of the certificate presented now, in the form above |
 | `certificate_not_after` | string, RFC 3339 UTC | its expiry |
-| `users`, `keys` | integer | relay users and relay API keys in the adopted users and keys file |
+| `users`, `keys` | integer | relay users, and relay API keys that are not revoked, in the adopted users and keys file |
 | `users_digest` | string | the digest of the adopted users and keys file: `sha256:` and the lowercase hexadecimal SHA-256 of its bytes |
+| `users_watch` | string | `ok`, or `failed: <reason>` while the relay cannot watch the file and reads it every 2 seconds |
+| `users_watch_failed_since` | string, RFC 3339 UTC | when the watch failed; only while it fails |
+| `users_checked_at` | string, RFC 3339 UTC | the last comparison of the file's digest |
+| `users_error` | string | why the users and keys file on disk is not adopted; absent while it is |
 | `registrations` | integer | relay registrations held |
 | `relayed_connections` | integer | relayed connections joined and open |
 | `throttled_connections` | integer | relayed connections waiting for bandwidth now |
@@ -347,18 +356,20 @@ The log never contains a key, a hash or any byte a relayed connection carries. A
 
 Each command edits the users and keys file of one level and talks to no process: run as root it acts on the system-level file, run as any other account on that account's user-level file (`REQ-relay-064`). No command takes a level parameter. The commands appear in the `Relay:` help group. The running relay picks the change up by watching the file.
 
-`key issue` also reads the level's status record file and waits until the running relay has adopted the written content, so the key is in effect when the command returns (`REQ-relay-039`). The wait ends as adopted when `users_digest` equals the digest `IssueKey` returned, or equals the digest of the users file on disk while that file still holds the new key; a missing record or a record whose pid is no longer alive ends it as no relay running. The wait is bounded by 10 seconds. A confirmed wait prints one more line after the three below: that the running relay adopted the key, or that no relay runs and the key takes effect when one starts, naming the relay user when it is disabled. When the adoption is not confirmed within the bound, the command's context ends, or the status record cannot be read, the three lines still go to standard output and the command exits 1, printing `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`, with `(pid <pid>)` left out when no record was read. The key is still shown, and standard error never holds it.
+`key issue`, `key revoke`, `user disable`, `user enable`, `user remove` and `user add --issue-key` also read the level's status record file and wait until the running relay has adopted the written content, so the change is in effect when the command returns (`REQ-relay-039`). The wait ends as adopted when `users_digest` equals the written digest, or equals the digest of the users file on disk while that file holds the change: an issued key's hash present and not revoked, a revoked key id marked revoked or absent, a user present and disabled or enabled, a user absent, or a new user and its key present. A missing record or a record whose pid is no longer alive ends it as no relay running. The wait is bounded by 10 seconds; when it is not confirmed, the command's context ends, or the status record cannot be read, the lines before the adoption line still go to standard output and the command exits 1 with the failure text below, using `the relay did not adopt the file: <users_error>` as the reason when the record carries `users_error`. A confirmed wait prints one more line: that the running relay adopted the change and what holds now, or that no relay runs and the change takes effect when one starts. `key issue` and `user add --issue-key` are the only commands whose output contains a key, and standard error never holds one.
+
+A key given a file is written before the users file is replaced: the key is generated in memory, written with a newline to a new file created with `O_CREAT|O_EXCL|O_NOFOLLOW` and mode 0600, synced, and only then is the users file replaced. A failed replacement that leaves the users file unchanged removes the key file. When the rename succeeded and only the directory sync failed, the users file holds the key's hash, so the key is kept: the file stays, or without `--key-file` the key is printed as usual, the id is reported, and the command then fails with `<path> was changed, but its directory <directory> could not be synced: <cause>` and exits 1. An existing path fails with `cannot write the relay API key to <path>: the file exists; no key was issued`; any other failure to create or write it fails with `cannot write the relay API key to <path>: <cause>; no key was issued`.
 
 | Command | Effect |
 |---|---|
-| `peers relay user add <user> [--note <text>]` | create an enabled user with no keys |
-| `peers relay user list` | list users: NAME, STATE (`enabled` or `disabled`), KEYS (count), NOTE |
+| `peers relay user add <user> [--note <text>] [--issue-key [--key-note <text>] [--key-file <path>]]` | create an enabled user, optionally with one issued key |
+| `peers relay user list` | list users: NAME, STATE (`enabled` or `disabled`), KEYS (the number of keys that are not revoked), NOTE |
 | `peers relay user disable <user>` | set `disabled: true` |
 | `peers relay user enable <user>` | set `disabled: false` |
 | `peers relay user remove <user>` | delete the user and its keys |
-| `peers relay key issue <user> [--note <text>]` | generate a key, store its hash and print the key once |
-| `peers relay key list [<user>]` | list keys: ID, USER, NOTE, CREATED |
-| `peers relay key revoke <key id>` | delete the key |
+| `peers relay key issue <user> [--note <text>] [--key-file <path>]` | generate a key, store its hash and print the key once, or write it to a file |
+| `peers relay key list [<user>]` | list keys: ID, USER, STATE (`active` or `revoked <RFC 3339 UTC>`), NOTE, CREATED |
+| `peers relay key revoke <key id>` | mark the key revoked |
 
 Output of a changing command, on standard output:
 
@@ -373,10 +384,27 @@ This key is not shown again. Set it as relays.<name>.api_key in the Broker's con
 The running system-level relay (pid 1234) has adopted the key; it is in effect now.
 ```
 
-A command that finds nothing to change (`disable` of a disabled user, `enable` of an enabled one) says so and that the file was not changed. Listings start with one line naming the level and the file. Exit status is 0 on success, 1 on any failure and 2 on a usage error. Failures, each naming the file:
+```text
+Revoked relay API key 7k2m9x4q of relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.
+The running system-level relay (pid 1234) has adopted the revocation; the key is refused now.
+```
+
+When the wait is not confirmed, the lines before the adoption line are still printed and the command exits 1 with one of the following, where `<relay>` is `the running <level>-level relay (pid <pid>)`, or `the running <level>-level relay` when no record was read, and `<reason>` is the record's `users_error` as `the relay did not adopt the file: <users_error>` when the bound passes and the record carries it:
+
+- issue, and `user add --issue-key`: `cannot confirm that <relay> adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`;
+- revoke: `cannot confirm that <relay> adopted the revocation of relay API key <id>: <reason>; Brokers using the key may keep working until the relay adopts the file`;
+- disable: `cannot confirm that <relay> adopted the disabling of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`;
+- enable: `cannot confirm that <relay> adopted the enabling of relay user <user>: <reason>; the user's keys stay refused until the relay adopts the file`;
+- remove: `cannot confirm that <relay> adopted the removal of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`.
+
+A command that finds nothing to change (`disable` of a disabled user, `enable` of an enabled one, a key already revoked) says so and that the file was not changed, and does not wait. Listings start with one line naming the level and the file. Exit status is 0 on success, 1 on any failure and 2 on a usage error. Failures, each naming the file:
 
 - the file does not exist: `no <level>-level relay is installed for this account: <path> does not exist; install one with [sudo ]peers service install --relay`;
 - the account cannot write the file (changing commands) or read it (listings): `cannot change <path>: permission denied` for a changing command and `cannot read <path>: permission denied` for a listing, with nothing changed (`REQ-relay-042`);
+- the file is a symbolic link: `cannot change <path>: the file is a symbolic link to <target>; peers relay replaces only a regular file`;
+- the replacement cannot keep the file's owner, group or mode: `cannot change <path>: cannot give the new file the owner <owner>, group <group> and mode <mode> of the file it replaces: <cause>`;
+- the replacement cannot create its temporary file: `cannot change <path>: cannot create a file in <directory>: <cause>`;
+- another writer kept replacing the file after three reopenings: `cannot change <path>: another writer kept replacing it; try again`;
 - the file does not parse or validate: the parse error with its line;
 - an unknown user or key id, a user name that already exists, or a name or note that breaks the rules of the users and keys file.
 
@@ -567,9 +595,11 @@ The idle deadline, `relay.idle_timeout`, closes a relayed connection when no byt
 
 ### Reloading the Users and Keys File
 
-The relay watches the file's directory and reads the file 100 ms after the last change event, holding a shared `flock` on it while reading, so it never adopts a file `peers relay` is half way through writing. A hand edit made by an editor that replaces the file is read once it is complete. An invalid file is not adopted: the relay logs the error with the file's path and keeps the previous set. On adopting a file, the relay builds the new key set, compares it with the old one, and closes at once every leg authenticated with a key that is no longer valid, because it was revoked, its user was removed or disabled: registration legs, pending dial and accept legs, and every relayed connection either of whose legs used such a key, each logged with `close_reason=key_invalid` (`REQ-relay-018`, `REQ-relay-019`, `REQ-relay-039`). Later legs with such a key are refused `KEY_REJECTED`. The relay sends no message on a registration leg it closes this way; the Broker learns of the rejection when it registers again. The relay records the adopted file's digest, published as `users_digest`, after it has swapped the key set, so a record holding a digest proves the key set already holds that content.
+The relay reads the file without a lock: a replacement writes a new file and renames it over the old one, so a reader sees the old or the new content in full. The relay watches the file's directory and reads the file 100 ms after the last change event; once a minute it also reads the file and compares its digest with the adopted one, adopting a difference and logging `relay: users file change found by the digest check` at Warn. When the watcher cannot be created, the directory cannot be added or the watcher reports an error, the relay logs `relay: users file watch failed; reading the file every 2 seconds`, records `users_watch` as `failed: <reason>` with `users_watch_failed_since`, reads the file every 2 seconds and retries the watch every minute; a restored watch logs `relay: users file watch restored` and returns to the minute comparison. `users_checked_at` is the last comparison, and `users_error` names the path and reason a read or validation failed until a content is adopted or the file on disk has the adopted digest. An invalid file is not adopted: the relay logs the error with the file's path and keeps the previous set. A revoked key and a key of a disabled user are no longer valid and are refused as an unknown key. On adopting a file, the relay builds the new key set, compares it with the old one, and closes at once every leg authenticated with a key that is no longer valid, because it was revoked, its user was removed or disabled: registration legs, pending dial and accept legs, and every relayed connection either of whose legs used such a key, each logged with `close_reason=key_invalid` (`REQ-relay-018`, `REQ-relay-019`, `REQ-relay-039`, `REQ-relay-101`). Later legs with such a key are refused `KEY_REJECTED`. The relay sends no message on a registration leg it closes this way; the Broker learns of the rejection when it registers again. The relay records the adopted file's digest, published as `users_digest`, after it has swapped the key set, so a record holding a digest proves the key set already holds that content.
 
-`peers relay` changes the file in place: it opens it with `O_NOFOLLOW` for reading and writing, which fails without write permission on the file itself, takes an exclusive `flock` for the whole read, change and write, rewrites the content through the YAML node tree so that comments and untouched entries keep their place, truncates, writes and syncs. Owner and mode are unchanged by the write.
+`peers relay` replaces the file atomically (`REQ-relay-102`): it opens it with `O_NOFOLLOW` for reading and writing, takes an exclusive `flock`, and checks with `lstat` that the path still names the locked file, reopening after at most three replacements by another writer. It changes the content through the YAML node tree so that comments and untouched entries keep their place, writes it to a temporary file in the same directory with the replaced file's owner, group and mode, syncs it, renames it over the file and syncs the directory. It removes temporary files older than an hour, refuses a symbolic link naming its target, and carries no ACL to the new file.
+
+In a `peers_testenv` build, `PEERS_TEST_RELAY_USERS_WATCH=silent` makes the watch report success and deliver no event, and `PEERS_TEST_RELAY_USERS_WATCH=fail` makes every attempt to set it up fail, so end-to-end tests exercise the digest comparison and the 2-second reading; a release build has no such variable.
 
 ### Reloading the Configuration and the Certificate
 
@@ -611,7 +641,7 @@ A restart of the relay service, including the one `peers update` performs, drops
 
 Each accepted connection runs on its own goroutine until it is refused, registered, joining or spliced; a registration leg keeps one reader goroutine and a writer protected by a per-leg mutex, since `Pong`, `JoinOffer` and `Superseded` come from different goroutines; a relayed connection has one goroutine per direction. The registration table, pending joins, relayed connections, per-user and per-source counters and the key set are under one mutex. It is held only to check and update counters and tables, never across a network read or write or a bandwidth wait; closing a leg is started after the mutex is released. A check and the count it guards are one critical section, so two concurrent requests cannot both take the last slot of a limit.
 
-Adopting a users and keys file swaps the key set and collects the legs to close in one critical section, then closes them outside it; a leg authenticating concurrently with an invalidated key either sees the old set and is closed by the sweep, or sees the new set and is refused. Adopting a configuration swaps one immutable configuration value; every check reads the value current at that moment. The certificate pair is swapped atomically and read by each TLS handshake.
+Adopting a users and keys file swaps the key set and collects the legs to close in one critical section, then closes them outside it; a leg authenticating concurrently with an invalidated key either sees the old set and is closed by the sweep, or sees the new set and is refused. A writer holds an exclusive `flock` on the file it replaces and checks that the path still names that file, so two writers cannot lose a change; readers take no lock and see the old or the new file in full. Adopting a configuration swaps one immutable configuration value; every check reads the value current at that moment. The certificate pair is swapped atomically and read by each TLS handshake.
 
 ## Implementation Status
 
@@ -624,7 +654,7 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Dialing, joining and splicing | Implemented | `internal/relay/dial.go`, `internal/relay/splice.go` |
 | Per-user, per-connection and relay-wide limits | Implemented | `internal/relay/limits.go` |
 | Configuration file and its reload | Implemented | `internal/relay/config.go` `LoadConfig`; `internal/relay/configwatch.go` `startConfigWatch`, `(*configWatcher).applyConfig` |
-| Users and keys file and its reload | Implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet`, `File.Digest`, `Digest`; `internal/relay/relayusers/edit.go` `Issued`, `IssueKey`; `internal/relay/userswatch.go` `startUsersWatch`, `(*usersWatcher).reload`; `internal/relay/keyset.go` `swapKeySet`; `internal/relay/server.go` `replaceKeySet`, `closeKeyInvalid` |
+| Users and keys file and its reload | Implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet`, `File.Digest`, `Digest`; `internal/relay/relayusers/edit.go` `Issued`, `IssueKey`; `internal/relay/relayusers/replace.go` `Replace`; `internal/relay/userswatch.go` `startUsersWatch`, `(*usersWatcher).compare`, `(*usersWatcher).reload`, `(*usersWatcher).retry`; `internal/relay/userswatch_testenv.go`, `internal/relay/userswatch_release.go`; `internal/relay/keyset.go` `swapKeySet`; `internal/relay/server.go` `replaceKeySet`, `closeKeyInvalid` |
 | Connection log | Implemented | `internal/relay/connlog.go`; `internal/relay/leg.go` `(*leg).handshakeFailureReason`; `internal/relay/server.go` `tlsConfig` |
 | Status record file and version check | Implemented | `internal/relay/status.go` `Status`, `Status.UsersDigest`, `ReadStatus`, `startStatus`; `internal/relay/versioncheck.go` `startVersionCheck` |
-| `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go`, `internal/relay/adoption.go` `WaitAdopted` |
+| `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go` `Replace`, `internal/relay/adoption.go` `WaitAdopted`, `ChangeKind` |

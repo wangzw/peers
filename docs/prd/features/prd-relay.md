@@ -296,25 +296,25 @@ When a dialer re-establishing a link with a peer through a relay reaches an endp
 
 The relay administrator MUST be able, through `peers relay` on the relay host, to list, disable, enable and remove relay users and to list and revoke relay API keys.
 
-- **Acceptance**: As the relay administrator: listing users shows every relay user created; disabling a user makes the relay refuse its keys, and enabling it again lets a Broker configured with one of its keys register; removing a user drops it from the user list and makes the relay refuse its keys; listing a user's keys shows each key with its note; revoking a key drops it from the key list and makes the relay refuse it.
+- **Acceptance**: As the relay administrator: listing users shows every relay user created; disabling a user makes the relay refuse its keys, and enabling it again lets a Broker configured with one of its keys register; removing a user drops it from the user list and makes the relay refuse its keys; listing a user's keys shows each key with its note and state; revoking a key shows it as revoked in the key list and makes the relay refuse it.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay038_AdministeringRunningRelay`
 
 ### REQ-relay-039
 
-A change to relay users or relay API keys MUST take effect without restarting the relay, whether it is made through `peers relay` or by editing the users and keys file. A relay API key issued through `peers relay` to an enabled relay user while the relay runs MUST be in effect when the issuing command returns successfully.
+A change to relay users or relay API keys MUST take effect without restarting the relay, whether it is made through `peers relay` or by editing the users and keys file. A `peers relay` command that issues or revokes a relay API key, or creates a relay user with a key, disables, enables or removes a relay user, MUST return successfully only after the running relay of the same level has adopted the change, and MUST fail, stating that the adoption was not confirmed, when it is not confirmed within 10 seconds. The same bound holds while the relay's watch of the users and keys file has failed.
 
-- **Acceptance**: While the relay runs, disable a relay user by editing the users and keys file: that user's relay registrations and relayed connections close and its keys are refused, and the relay's process id is unchanged. Issue a key to an enabled relay user through `peers relay` while the relay runs: as soon as the command returns, the relay accepts the key and a Broker configured with it registers, and the relay's process id is still unchanged.
+- **Acceptance**: While the relay runs, disable a relay user by editing the users and keys file: that user's relay registrations and relayed connections close and its keys are refused, and the relay's process id is unchanged. While the relay runs, run each of `key issue`, `user add` with the parameter that issues a key, `key revoke`, `user disable`, `user enable` and `user remove`: as soon as each returns successfully, its effect holds at the relay (an issued key is accepted, a revoked key and the keys of a disabled or removed user are refused, the keys of an enabled user are accepted), and the relay's process id is unchanged. Make the relay's file watch fail through the `peers_testenv` injection point and run `peers relay key revoke`: it returns successfully within 10 seconds, and the key is refused. Pause the relay process with a stop signal and run `peers relay key revoke`: the command exits 1 within 15 seconds, stating that the running relay has not confirmed the change, and the users and keys file holds the change. With no relay running, each command succeeds and states that no relay is running.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay039_UsersFileEditDisablesWithoutRestart`
+- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay039_UsersFileEditDisablesWithoutRestart`, `TestREQRelay039_ChangesWaitForAdoption`, `TestREQRelay039_AdoptionNotConfirmed`
 
 ### REQ-relay-040
 
-A relay API key's value MUST appear in the output of the `peers relay` command that issues it.
+A relay API key's value MUST appear in the output of the `peers relay` command that issues it, or, when that command is given a file to write the key to, in that file only, created with mode 0600.
 
-- **Acceptance**: Issue a key: the command's output shows its value, and a Broker configured with that value registers at the relay.
+- **Acceptance**: Issue a key: the command's output shows its value, and a Broker configured with that value registers at the relay. Issue a key with `--key-file <path>`: the output does not contain the value, the file holds it, is owned by the account that ran the command and has mode 0600, and a Broker configured with it registers. Issue a key with `--key-file` naming an existing file: the command fails, issues no key and leaves the file unchanged.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay040_IssuedKeyIsShownAndRegisters`
+- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay040_IssuedKeyIsShownAndRegisters`, `TestREQRelay040_KeyWrittenToFile`
 
 ### REQ-relay-041
 
@@ -524,9 +524,33 @@ When every attempt of a dialer's round to re-establish the link with a reconnect
 - **Status**: Not implemented
 - **E2E test**: None yet; the tests arrive with the unit that implements it. The relay client does not yet report that a relay says the target is not registered there.
 
+### REQ-relay-101
+
+Besides watching its users and keys file, a relay MUST compare that file's digest with the content it adopted at least once a minute and adopt a changed file. While watching the file fails, the relay MUST read the file often enough that a change is adopted within the bound of `REQ-relay-039`, and MUST show in its status that watching the file failed and why.
+
+- **Acceptance**: Through the `peers_testenv` injection point, make the relay's file watch deliver no notification without reporting a failure, then disable a relay user by editing the file: within 70 seconds that user's keys are refused. Make the watch fail: `peers service status` with the parameter that selects the relay service states that watching the users and keys file failed and the reason, and a relay user disabled by editing the file has its keys refused within 10 seconds.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay101_DigestCheckFindsSilentChange`, `TestREQRelay101_WatchFailureFallsBack`; `test/e2e/system/relay_service_control_test.go` `TestRelayServiceStatusUsersWatchFailed`
+
+### REQ-relay-102
+
+`peers relay` MUST replace the users and keys file atomically, so that the relay and every other reader see either the old or the new content in full, and MUST keep the file's owner, group and mode.
+
+- **Acceptance**: Run 200 `peers relay` changes in a loop while a Broker registers again and again with a key present throughout: the key is never refused, and the relay's log has no failure to read the file. After these changes the file keeps its owner, group and mode, at user level and at system level (`REQ-relay-062`).
+- **Status**: Not implemented
+- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay102_ReplacementUnderLoad` (user level); the system-level case is not implemented
+
+### REQ-relay-105
+
+`peers relay user add` MUST be able to issue a relay API key to the new relay user in the same step, under the rules of `peers relay key issue`.
+
+- **Acceptance**: `peers relay user add alice --issue-key --key-note laptop` creates relay user alice, prints one key, waits until the running relay has adopted it as `REQ-relay-039` specifies, and a Broker configured with the key registers. With `--issue-key --key-file <path>` the key is written to the file as `REQ-relay-040` specifies and not printed.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay105_UserAddIssuesKey`
+
 ## Data Requirements
 
-A relay keeps relay registrations in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. The certificate and its private key are stored in files the user supplies and the relay's configuration names (`REQ-relay-059`). Its log holds one line per connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
+A relay keeps relay registrations in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file keeps a revoked key's hash, marked revoked. The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. The certificate and its private key are stored in files the user supplies and the relay's configuration names (`REQ-relay-059`). Its log holds one line per connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
 
 ## External Interface Requirements
 

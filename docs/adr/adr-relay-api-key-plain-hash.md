@@ -30,7 +30,7 @@ Adopt a plain SHA-256 of the full key text as the stored value, written `sha256:
 
 ## Consequences
 
-Checking a key is one hash and one map lookup, so authentication costs the relay less than the TLS handshake before it. The users and keys file holds nothing that lets its reader use the relay. The `sha256:` prefix leaves room for another algorithm without changing the file's format.
+Checking a key is one hash and one map lookup, so authentication costs the relay less than the TLS handshake before it. The users and keys file holds nothing that lets its reader use the relay. The `sha256:` prefix leaves room for another algorithm without changing the file's format. Revoking a key keeps its hash in the file, marked revoked, so the relay can tell a revoked key from one it never issued; removing a relay user removes its keys' hashes, which are then unknown.
 
 **Costs accepted:**
 
