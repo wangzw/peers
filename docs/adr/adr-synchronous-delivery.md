@@ -34,7 +34,7 @@ The Broker stores no messages and has no inbox, outbound queue or failure notice
 
 **Costs accepted:**
 
-- A message sent while the peer is briefly offline fails and is not delivered automatically after the peer recovers.
+- A message sent while the peer is offline fails unless its link returns within the send's time limit, and is not delivered automatically after the peer recovers ([ADR-peer-reachability-grace](adr-peer-reachability-grace.md)).
 - The send call blocks until it gets a result, for at most one send's overall time limit.
 - When the delivery request has gone out and the reply is lost, the sender gets no definite result and learns only that the message may have been delivered; if the agent resends then, the target session may receive the message twice.
 - The retries within one call can make the receiving Broker receive the same message several times, and the receiver must deduplicate by message identifier; the deduplication record is in memory only, so the receiving Broker may write the message again if it restarts between retries.
