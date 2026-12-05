@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/wangzw/peers/relayproto"
 )
 
 // Deps are the engine's dependencies, supplied by the program.
@@ -84,6 +87,7 @@ type Server struct {
 	regsByID         map[string]*registration
 	regsByRendezvous map[string]*registration
 	dials            map[string]*dial
+	warningState     map[string]string
 }
 
 // nonceEntry is one issued nonce.
@@ -114,17 +118,18 @@ func New(cfg Config, d Deps) (*Server, error) {
 		return nil, fieldError("Deps.Rand", "could not be read")
 	}
 	s := &Server{
-		cfg:        cfg,
-		deps:       d,
-		clock:      clock,
-		rand:       reader,
-		macKey:     macKey,
+		cfg:              cfg,
+		deps:             d,
+		clock:            clock,
+		rand:             reader,
+		macKey:           macKey,
 		users:            d.Users,
 		nonces:           map[string]*nonceEntry{},
 		refusalWindows:   map[string]*refusalWindow{},
 		regsByID:         map[string]*registration{},
 		regsByRendezvous: map[string]*registration{},
 		dials:            map[string]*dial{},
+		warningState:     map[string]string{},
 	}
 	s.ledger = newLedger(clock)
 	s.ledger.setLimits(d.Limits)
@@ -170,6 +175,8 @@ func (s *Server) ensureStarted() {
 	s.started = true
 	s.stopCh = make(chan struct{})
 	go s.sweepLoop()
+	go s.minuteLoop()
+	go s.usageLoop()
 }
 
 // sweepLoop sweeps admission every sweep interval.
@@ -184,6 +191,55 @@ func (s *Server) sweepLoop() {
 		}
 		s.admission.sweep(s.clock.Now())
 	}
+}
+
+// minuteLoop runs the per-minute tasks.
+func (s *Server) minuteLoop() {
+	for {
+		timer := s.clock.NewTimer(time.Minute)
+		select {
+		case <-s.stopCh:
+			timer.Stop()
+			return
+		case <-timer.C():
+		}
+		s.runMinute()
+	}
+}
+
+// runMinute flushes the per-minute counts and saves usage.
+func (s *Server) runMinute() {
+	s.flushRefusalWindows()
+	s.emitSummaries()
+	s.syncWarnings()
+	s.meter.save()
+}
+
+// usageLoop reports the usage events at UsageLogInterval.
+func (s *Server) usageLoop() {
+	for {
+		timer := s.clock.NewTimer(s.config().UsageLogInterval)
+		select {
+		case <-s.stopCh:
+			timer.Stop()
+			return
+		case <-timer.C():
+		}
+		s.emitUsage()
+	}
+}
+
+// emitUsage reports the current usage lines.
+func (s *Server) emitUsage() {
+	s.ledger.mu.Lock()
+	counts := s.ledger.counts()
+	held := make(map[string]heldNow, len(counts.users))
+	for name, h := range counts.users {
+		held[name] = heldNow{registrations: h.registrations, relayedConnections: h.relayedConnections}
+	}
+	relayed := counts.relayedConnections
+	s.ledger.mu.Unlock()
+	s.meter.emitUsage(held, relayed)
 }
 
 // Serve serves the relay on l until Shutdown.
@@ -230,15 +286,25 @@ func (s *Server) Handler() http.Handler {
 
 // Reconfigure applies cfg to a running server.
 func (s *Server) Reconfigure(cfg Config) error {
-	if cfg.Address != s.cfg.Address {
+	current := s.config()
+	if cfg.Address != current.Address {
 		return fieldError("Config.Address", "cannot change while running")
 	}
-	if cfg.Mode != s.cfg.Mode {
+	if cfg.Mode != current.Mode {
 		return fieldError("Config.Mode", "cannot change while running")
 	}
 	if err := cfg.validateChanges(); err != nil {
 		return err
 	}
+	cfg.TLS = current.TLS
+	s.cfgMu.Lock()
+	s.cfg = cfg
+	s.cfgMu.Unlock()
+	s.admission.reconfigure(admissionConfigFrom(cfg))
+	s.ledger.mu.Lock()
+	s.ledger.setRelayLimits(cfg.MaxRelayedConnections, cfg.Bandwidth)
+	s.ledger.mu.Unlock()
+	s.syncWarnings()
 	return nil
 }
 
@@ -247,7 +313,10 @@ func (s *Server) SetUsers(users UserSource) (finish func()) {
 	s.usersMu.Lock()
 	s.users = users
 	s.usersMu.Unlock()
-	return func() {}
+	var once sync.Once
+	return func() {
+		once.Do(func() { s.finishUsers(users) })
+	}
 }
 
 // Snapshot returns a consistent copy of the engine's live state.
@@ -311,22 +380,30 @@ func (s *Server) Snapshot() Snapshot {
 func (s *Server) warnings(admissionState admissionState) []Warning {
 	cfg := s.config()
 	var out []Warning
-	if 2*cfg.MaxRelayedConnections+cfg.MaxUnauthenticated > cfg.MaxConnections {
-		out = append(out, Warning{
-			Code:    "connection_caps",
-			Message: "relay.max_relayed_connections and relay.max_unauthenticated may together exceed relay.max_connections: relayed connections may be refused relay_full with limit max_connections before relay.max_relayed_connections is reached",
-		})
+	if message := connectionCapsWarning(cfg); message != "" {
+		out = append(out, Warning{Code: "connection_caps", Message: message})
 	}
 	if admissionState.untrustedForwarding > 0 {
-		out = append(out, Warning{
-			Code:    "untrusted_forwarding",
-			Message: "requests carry a forwarding header but come from a peer outside relay.trusted_gateways; every client behind that gateway is counted as one source",
-		})
+		out = append(out, Warning{Code: "untrusted_forwarding", Message: untrustedForwardingWarning(admissionState)})
 	}
 	if code, message := s.meter.loadWarning(); code != "" {
 		out = append(out, Warning{Code: code, Message: message})
 	}
 	return out
+}
+
+// connectionCapsWarning returns the connection_caps message, or "" when the
+// caps are consistent.
+func connectionCapsWarning(cfg Config) string {
+	if 2*cfg.MaxRelayedConnections+cfg.MaxUnauthenticated > cfg.MaxConnections {
+		return "relay.max_relayed_connections and relay.max_unauthenticated may together exceed relay.max_connections: relayed connections may be refused relay_full with limit max_connections before relay.max_relayed_connections is reached"
+	}
+	return ""
+}
+
+// untrustedForwardingWarning describes the untrusted forwarding requests.
+func untrustedForwardingWarning(state admissionState) string {
+	return fmt.Sprintf("%d requests in the last 10 minutes carried a forwarding header from %s outside relay.trusted_gateways; every client behind that gateway is counted as one source", state.untrustedForwarding, state.lastUntrustedPeer)
 }
 
 // Shutdown stops the engine and waits for its connections to close.
@@ -350,6 +427,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	s.ledger.mu.Unlock()
 
+	s.flushRefusalWindows()
+	s.emitSummaries()
+	s.meter.save()
+	s.emitUsage()
+
 	s.serveMu.Lock()
 	httpSrv := s.httpSrv
 	s.serveMu.Unlock()
@@ -360,4 +442,193 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// invalidKey reports the code of a recorded key the source no longer accepts.
+func invalidKey(src UserSource, hash [32]byte) (relayproto.Code, bool) {
+	if hash == ([32]byte{}) {
+		return "", false
+	}
+	info, found := src.Lookup(hash)
+	if !found {
+		return relayproto.CodeKeyUnknown, true
+	}
+	switch info.State {
+	case KeyValid:
+		return "", false
+	case KeyRevoked:
+		return relayproto.CodeKeyRevoked, true
+	case UserDisabled:
+		return relayproto.CodeUserDisabled, true
+	}
+	return relayproto.CodeKeyUnknown, true
+}
+
+// finishUsers ends what depends on a key the adopted source no longer holds.
+func (s *Server) finishUsers(src UserSource) {
+	type regClose struct {
+		reg  *registration
+		code relayproto.Code
+	}
+	type dialWork struct {
+		d           *dial
+		waiting     bool
+		res         dialResult
+		acceptedEnd bool
+		cancel      context.CancelCauseFunc
+	}
+	var regs []regClose
+	var dials []dialWork
+	s.ledger.mu.Lock()
+	for _, reg := range s.regsByID {
+		if reg.stopped {
+			continue
+		}
+		if code, bad := invalidKey(src, reg.keyHash); bad {
+			regs = append(regs, regClose{reg: reg, code: code})
+		}
+	}
+	for _, d := range s.dials {
+		if d.ended {
+			continue
+		}
+		dialerCode, dialerBad := invalidKey(src, d.dialerKeyHash)
+		_, regBad := invalidKey(src, d.regKeyHash)
+		acceptBad := false
+		if d.accepted {
+			_, acceptBad = invalidKey(src, d.acceptingKeyHash)
+		}
+		switch {
+		case d.paired:
+			if dialerBad || regBad || acceptBad {
+				dials = append(dials, dialWork{d: d, cancel: d.cancel})
+			}
+		case d.accepted:
+			if dialerBad || regBad || acceptBad {
+				dials = append(dials, dialWork{d: d, acceptedEnd: true})
+			}
+		default:
+			if dialerBad {
+				dials = append(dials, dialWork{d: d, waiting: true, res: dialResult{outcome: dialKeyInvalidOutcome, keyCode: dialerCode}})
+			} else if regBad {
+				dials = append(dials, dialWork{d: d, waiting: true, res: dialResult{outcome: dialNoAnswerOutcome}})
+			}
+		}
+	}
+	s.ledger.mu.Unlock()
+
+	for _, rc := range regs {
+		s.closeRegistrationWithEvent(rc.reg, streamEvent{
+			name:   relayproto.EventKeyInvalid,
+			data:   relayproto.KeyInvalid{Code: rc.code},
+			closes: true,
+			reason: regKeyInvalid,
+		}, regKeyInvalid)
+	}
+	for _, work := range dials {
+		switch {
+		case work.waiting:
+			s.finishDial(work.d, work.res, true)
+		case work.acceptedEnd:
+			s.endAcceptedDial(work.d)
+		case work.cancel != nil:
+			work.cancel(causeKeyInvalid)
+		}
+	}
+	s.meter.retain(src.HasUser)
+}
+
+// closeRegistrationWithEvent queues a closing event, stopping the registration
+// outright when the queue is full.
+func (s *Server) closeRegistrationWithEvent(reg *registration, ev streamEvent, reason string) {
+	if !reg.send(ev) {
+		s.stopRegistration(reg, reason)
+	}
+}
+
+// endAcceptedDial ends an accepted dial whose data connections never paired.
+func (s *Server) endAcceptedDial(d *dial) {
+	s.ledger.mu.Lock()
+	if d.ended {
+		s.ledger.mu.Unlock()
+		return
+	}
+	d.ended = true
+	s.ledger.release(d.reservation)
+	delete(s.dials, d.id)
+	close(d.endCh)
+	s.ledger.mu.Unlock()
+	s.emitDialFailed(d, "key_invalid")
+}
+
+// syncWarnings raises and clears the warnings the engine derives from its own
+// state.
+func (s *Server) syncWarnings() {
+	cfg := s.config()
+	current := map[string]string{}
+	if message := connectionCapsWarning(cfg); message != "" {
+		current["connection_caps"] = message
+	}
+	state := s.admission.state()
+	if state.untrustedForwarding > 0 {
+		current["untrusted_forwarding"] = untrustedForwardingWarning(state)
+	}
+	s.ledger.mu.Lock()
+	var raised []Warning
+	var cleared []string
+	for code, message := range current {
+		if _, ok := s.warningState[code]; !ok {
+			raised = append(raised, Warning{Code: code, Message: message})
+		}
+		s.warningState[code] = message
+	}
+	for code := range s.warningState {
+		if _, ok := current[code]; !ok {
+			cleared = append(cleared, code)
+			delete(s.warningState, code)
+		}
+	}
+	s.ledger.mu.Unlock()
+	for _, warning := range raised {
+		s.emit(WarningRaised{Code: warning.Code, Message: warning.Message})
+	}
+	for _, code := range cleared {
+		s.emit(WarningCleared{Code: code})
+	}
+}
+
+// emitSummaries emits one UnauthenticatedSummary per source.
+func (s *Server) emitSummaries() {
+	for _, summary := range s.admission.summaries() {
+		event := UnauthenticatedSummary{
+			Sources:             summary.sources,
+			Count:               summary.count,
+			Evicted:             summary.reasons[reasonEvicted],
+			RefusedAtAccept:     summary.reasons[reasonRefusedAtAccept],
+			Deadline:            summary.reasons[reasonDeadline],
+			PeerClosed:          summary.reasons[reasonPeerClosed],
+			SourceLimit:         summary.reasons[reasonSourceLimit],
+			RelayFull:           summary.reasons[reasonRelayFull],
+			TLSAlert:            summary.reasons[reasonTLSAlert],
+			TLSRelayV1:          summary.reasons[reasonTLSRelayV1],
+			TLSFailed:           summary.reasons[reasonTLSFailed],
+			NotHTTP:             summary.reasons[reasonNotHTTP],
+			BadRequest:          summary.reasons[reasonBadRequest],
+			KeyMissing:          summary.reasons[reasonKeyMissing],
+			KeyUnknown:          summary.reasons[reasonKeyUnknown],
+			TokenInvalid:        summary.reasons[reasonTokenInvalid],
+			UntrustedForwarding: summary.untrustedForwarding,
+		}
+		if summary.source == sourceOther {
+			event.Source = netip.Addr{}
+		} else {
+			event.Sources = 0
+			if addr, err := netip.ParseAddr(summary.source); err == nil {
+				event.Source = normalizeAddr(addr)
+			} else if prefix, err := netip.ParsePrefix(summary.source); err == nil {
+				event.Source = prefix.Addr()
+			}
+		}
+		s.emit(event)
+	}
 }

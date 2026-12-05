@@ -366,6 +366,7 @@ type dial struct {
 	result        chan dialResult
 	pairCh        chan struct{}
 	pairSignal    chan struct{}
+	endCh         chan struct{}
 
 	// guarded by ledger.mu
 	done             bool
@@ -452,6 +453,7 @@ func (c *reqContext) handleDials() {
 		result:        make(chan dialResult, 1),
 		pairCh:        make(chan struct{}),
 		pairSignal:    make(chan struct{}),
+		endCh:         make(chan struct{}),
 	}
 	c.s.dials[id] = d
 	reg.dialsNotified++

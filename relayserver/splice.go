@@ -174,6 +174,8 @@ func (c *reqContext) waitPair(d *dial, conn *relayws.Conn, cfg Config) {
 	select {
 	case <-d.pairCh:
 		return
+	case <-d.endCh:
+		refuseConn(conn, relayproto.CodeTokenInvalid, relayproto.ErrorObject{Message: "a key of the dial is no longer valid"})
 	case <-timer.C():
 		c.abortPair(d, conn, relayproto.CodePairTimeout, "pair_timeout")
 	case <-c.r.Context().Done():
