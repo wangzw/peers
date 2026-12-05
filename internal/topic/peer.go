@@ -49,6 +49,7 @@ func (ps *peerState) recompute() (entered [][32]byte) {
 	for d := range ps.shared {
 		if _, ok := shared[d]; !ok {
 			delete(ps.rosters, d)
+			delete(ps.rostered, d)
 		}
 	}
 	for d := range shared {
@@ -58,7 +59,24 @@ func (ps *peerState) recompute() (entered [][32]byte) {
 	}
 	ps.shared = shared
 	sortByBytes(entered)
+	ps.checkRosterReady()
 	return entered
+}
+
+// checkRosterReady closes the link's roster-readiness channel once the peer's
+// TopicDigests has arrived and every topic in the intersection has a Roster
+// arrived or dropped on the link. Callers hold r.mu.Lock.
+func (ps *peerState) checkRosterReady() {
+	if ps.readyClosed || !ps.digestsArrived {
+		return
+	}
+	for d := range ps.shared {
+		if _, ok := ps.rostered[d]; !ok {
+			return
+		}
+	}
+	ps.readyClosed = true
+	close(ps.ready)
 }
 
 func (ps *peerState) sharedDigest(name string) ([32]byte, bool) {
@@ -70,6 +88,17 @@ func (ps *peerState) sharedDigest(name string) ([32]byte, bool) {
 		return [32]byte{}, false
 	}
 	return ps.send[name], true
+}
+
+// sharedTopic returns local topic name's recv digest when it is in the current
+// intersection.
+func (ps *peerState) sharedTopic(name string) ([32]byte, bool) {
+	d, ok := ps.recv[name]
+	if !ok {
+		return [32]byte{}, false
+	}
+	_, ok = ps.shared[d]
+	return d, ok
 }
 
 func entriesForRoster(ms []Member) map[string]Member {
@@ -142,6 +171,14 @@ func applyDeltaInPlace(cur map[string]Member, added []Member, removed []memberKe
 			cur[m.Ref] = m
 		}
 	}
+}
+
+func (ps *peerState) rosterTotal() int {
+	n := 0
+	for _, entries := range ps.rosters {
+		n += len(entries)
+	}
+	return n
 }
 
 func (ps *peerState) rosterTotalExcept(exclude [32]byte) int {

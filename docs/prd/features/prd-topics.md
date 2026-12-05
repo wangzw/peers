@@ -295,6 +295,14 @@ After a Broker restart, an agent held by an adapter other than the MCP adapter, 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-topics-034 broker restart`, `test/e2e/adapter_registration_test.go` `TestAdapterTopicsAfterBrokerRestart`
 
+### REQ-topics-035
+
+When the link with a reconnecting peer is established again, that peer's agents that left a shared topic or ended while the link was down MUST disappear from this Broker's lists, and its agents that joined a shared topic meanwhile MUST appear, without user action.
+
+- **Acceptance**: Set `link.reconnect_grace` to 60 seconds. a1 on A shares topic `t1` with b1 on B. Cut the path between A and B; while it is cut, b1 leaves `t1` and b2 on B joins `t1`. Restore the path within 30 seconds: a1's list no longer contains b1 and contains b2.
+- **Status**: Not implemented
+- **E2E test**: none yet; the tests arrive with the change that implements this requirement.
+
 ## Data Requirements
 
 A Broker keeps topic membership only in memory and does not write it to disk; a chat session stores its own default topic and topic membership with the session (`REQ-human-channel-023`). A project's topic declarations are kept in the project configuration file and managed with the repository.

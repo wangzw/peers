@@ -41,6 +41,19 @@ type peerState struct {
 	remote  map[[32]byte]struct{}          // peer's latest TopicDigests, recv direction
 	shared  map[[32]byte]struct{}          // current intersection, recv direction
 	rosters map[[32]byte]map[string]Member // peer's entries per recv digest, keyed by Ref
+
+	// digestsArrived reports the peer's TopicDigests arrived on this link.
+	digestsArrived bool
+	// rostered holds the recv digests whose Roster arrived or was dropped on
+	// this link.
+	rostered map[[32]byte]struct{}
+
+	// ready is the link's roster-readiness channel, returned by
+	// Registry.RosterReady and closed once the first roster exchange is
+	// complete.
+	ready chan struct{}
+	// readyClosed reports ready has been closed, so it is closed at most once.
+	readyClosed bool
 }
 
 func newPeerState(salt []byte, self, peer link.Fingerprint, localTopics []string) *peerState {
@@ -54,6 +67,8 @@ func newPeerState(salt []byte, self, peer link.Fingerprint, localTopics []string
 		remote:   map[[32]byte]struct{}{},
 		shared:   map[[32]byte]struct{}{},
 		rosters:  map[[32]byte]map[string]Member{},
+		rostered: map[[32]byte]struct{}{},
+		ready:    make(chan struct{}),
 	}
 	for _, n := range localTopics {
 		ps.indexLocal(n)
@@ -75,16 +90,19 @@ func (ps *peerState) sentDigest(recv [32]byte) ([32]byte, string) {
 	return ps.send[name], name
 }
 
-// Registry is the topic table. It holds the local agents and their topics and,
-// for every established link, that peer's salt, digest sets and roster. One
-// mutex guards both tables; queries take the read side and return copies.
+// Registry is the topic table. It holds the local agents and their topics, for
+// every established link that peer's salt, digest sets and roster, and for a
+// reconnecting peer the roster retained when its link went down. One mutex
+// guards the tables; queries take the read side and return copies.
 type Registry struct {
-	mu    sync.RWMutex
-	t     Transport
-	log   *slog.Logger
-	self  link.Fingerprint
-	local *localTable
-	peers map[link.Fingerprint]*peerState
+	mu           sync.RWMutex
+	t            Transport
+	log          *slog.Logger
+	self         link.Fingerprint
+	retainOnDown bool
+	local        *localTable
+	peers        map[link.Fingerprint]*peerState
+	retained     map[link.Fingerprint]retainedRoster
 }
 
 // Callers hold r.mu.Lock.
