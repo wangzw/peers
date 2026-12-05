@@ -30,6 +30,12 @@ const (
 	systemdUnitDir   = "/etc/systemd/system"
 	launchDaemonDir  = "/Library/LaunchDaemons"
 	systemLogDir     = "/var/log/peers"
+	// relayLogDir is the system-level relay's own log directory on macOS. The
+	// relay runs as the relay account, and launchd opens a daemon's standard
+	// output and error as the job's user before it starts the program, so the
+	// directory is the relay account's and /var/log/peers stays root:wheel 0750
+	// for the Broker's log.
+	relayLogDir = "/var/log/peers-relay"
 
 	// lsofPath is absolute so the occupant lookup does not depend on the
 	// caller's PATH.
@@ -1333,6 +1339,9 @@ func logFile(opts Options) string {
 		return ""
 	}
 	if opts.Level == LevelSystem {
+		if opts.Kind == KindRelay {
+			return filepath.Join(relayLogDir, runLogName(opts))
+		}
 		return filepath.Join(systemLogDir, runLogName(opts))
 	}
 	return filepath.Join(opts.Home, "Library", "Logs", "peers", runLogName(opts))
@@ -1472,9 +1481,9 @@ func renderUserUnit(kind Kind, exe string) (string, error) {
 	return SystemdUserUnit(exe)
 }
 
-func renderSystemUnit(kind Kind, exe string) (string, error) {
+func renderSystemUnit(kind Kind, exe, user, group string) (string, error) {
 	if kind == KindRelay {
-		return RelaySystemdSystemUnit(exe)
+		return relaySystemdSystemUnit(exe, user, group)
 	}
 	return SystemdSystemUnit(exe)
 }
@@ -1486,9 +1495,9 @@ func renderLaunchAgent(kind Kind, exe, logPath string) (string, error) {
 	return LaunchAgentPlist(exe, logPath)
 }
 
-func renderLaunchDaemon(kind Kind, exe string) (string, error) {
+func renderLaunchDaemon(kind Kind, exe, user, group string) (string, error) {
 	if kind == KindRelay {
-		return RelayLaunchDaemonPlist(exe)
+		return relayLaunchDaemonPlist(exe, user, group)
 	}
 	return LaunchDaemonPlist(exe)
 }

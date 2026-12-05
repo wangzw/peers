@@ -138,21 +138,25 @@ After=network-online.target
 
 [Service]
 Type=simple
+User=%s
+Group=%s
 ExecStart=%s service run --relay
 Restart=always
 RestartSec=5
 UMask=0077
 NoNewPrivileges=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 TasksMax=4096
 LimitNOFILE=65536
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
 ProtectSystem=strict
-ProtectHome=read-only
+ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-RuntimeDirectory=peers
+RuntimeDirectory=peers-relay
+RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-ReadWritePaths=/var/lib/peers/relay
+ReadWritePaths=/var/lib/peers-relay
 
 [Install]
 WantedBy=multi-user.target
@@ -211,7 +215,9 @@ const relayLaunchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 		<string>--relay</string>
 	</array>
 	<key>UserName</key>
-	<string>root</string>
+	<string>%s</string>
+	<key>GroupName</key>
+	<string>%s</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -229,9 +235,9 @@ const relayLaunchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 		<integer>65536</integer>
 	</dict>
 	<key>StandardOutPath</key>
-	<string>/var/log/peers/relay.log</string>
+	<string>/var/log/peers-relay/relay.log</string>
 	<key>StandardErrorPath</key>
-	<string>/var/log/peers/relay.log</string>
+	<string>/var/log/peers-relay/relay.log</string>
 </dict>
 </plist>
 `
@@ -289,14 +295,40 @@ func RelaySystemdUserUnit(exe string) (string, error) {
 	return fmt.Sprintf(relaySystemdUserTemplate, exec), nil
 }
 
+// The relay account names this package renders when the relay hook is absent,
+// as in the post-update step, which receives no relay hooks. The product names
+// live in internal/relay and reach the installation through RelayHooks.Account.
+const (
+	relayAccountNameLinux  = "peers-relay"
+	relayAccountNameDarwin = "_peers-relay"
+)
+
+// relayAccountNamesFor returns the relay account and group names to render for
+// opts: the relay hook's when it is set, otherwise the platform's names.
+func relayAccountNamesFor(opts Options) (user, group string) {
+	if opts.Relay.Account != nil {
+		return opts.Relay.Account()
+	}
+	if opts.GOOS == "darwin" {
+		return relayAccountNameDarwin, relayAccountNameDarwin
+	}
+	return relayAccountNameLinux, relayAccountNameLinux
+}
+
 // RelaySystemdSystemUnit returns the systemd system unit that starts the system
-// relay when the machine boots.
+// relay when the machine boots, as the relay account named by the platform.
 func RelaySystemdSystemUnit(exe string) (string, error) {
+	return relaySystemdSystemUnit(exe, relayAccountNameLinux, relayAccountNameLinux)
+}
+
+// relaySystemdSystemUnit renders the system unit that starts the relay as user
+// and group.
+func relaySystemdSystemUnit(exe, user, group string) (string, error) {
 	exec, err := systemdExecStart(exe)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(relaySystemdSystemTemplate, exec), nil
+	return fmt.Sprintf(relaySystemdSystemTemplate, user, group, exec), nil
 }
 
 // RelayLaunchAgentPlist returns the launchd agent that starts the relay when the
@@ -314,12 +346,18 @@ func RelayLaunchAgentPlist(exe, logPath string) (string, error) {
 }
 
 // RelayLaunchDaemonPlist returns the launchd daemon that starts the system relay
-// when the machine boots.
+// when the machine boots, as the relay account named by the platform.
 func RelayLaunchDaemonPlist(exe string) (string, error) {
+	return relayLaunchDaemonPlist(exe, relayAccountNameDarwin, relayAccountNameDarwin)
+}
+
+// relayLaunchDaemonPlist renders the daemon that starts the relay as user and
+// group.
+func relayLaunchDaemonPlist(exe, user, group string) (string, error) {
 	if err := validatePath("executable", exe); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(relayLaunchDaemonTemplate, escapeXML(exe)), nil
+	return fmt.Sprintf(relayLaunchDaemonTemplate, escapeXML(exe), escapeXML(user), escapeXML(group)), nil
 }
 
 func validatePath(kind, path string) error {

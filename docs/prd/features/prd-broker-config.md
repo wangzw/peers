@@ -797,11 +797,11 @@ The relay service MUST be installable and controllable at system level and at us
 
 ### REQ-broker-config-089
 
-A system-level relay service MUST run as root.
+A system-level relay MUST run as the relay account and never as root: the service manager MUST start it as that account, with no privilege beyond binding a port below 1024, and starting the system-level relay service MUST fail, stating that the relay account is missing and that installing the relay service creates it, when that account does not exist.
 
-- **Acceptance**: After a system-level relay service is installed and started, its process runs with user id 0.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`
+- **Acceptance**: After a system-level relay service is installed and started, its process runs with the relay account's user id, which is not 0, and the relay account's group, and it accepts relay registrations; on Linux its effective and permitted capability sets hold the capability to bind ports below 1024 and no other. Set `relay.listen` to `:443` and restart the service: the relay listens on port 443 and its process still runs as the relay account. Remove the relay account and run `sudo peers service start` with the parameter that selects the relay service: the command fails, stating that the relay account is missing and that installing the relay service creates it, and no relay process runs.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
 
 ### REQ-broker-config-090
 
