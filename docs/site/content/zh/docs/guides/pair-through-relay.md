@@ -74,7 +74,7 @@ peers key create
 peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
 ```
 
-提示词里就有这条命令，地址与密钥已经填好。地址是中继地址 `relay://<host:port>/<rendezvous id>`，或者按对方展示的原样，把这个地址放进 `hostname(...)` 里。与直接地址一样，这种写法里的主机名只供用户辨认，不用于连接。结果给出接受方 Broker 的别名和指纹。
+提示词里就有这条命令，地址与密钥已经填好。地址是中继地址 `relay://<host:port>/<rendezvous id>`，或者按对方展示的原样，把这个地址放进 `hostname(...)` 里。与直接地址一样，这种写法里的主机名只供用户辨认，不用于连接。结果给出接受方 Broker 的别名和指纹，以及链路的路径：`peers broker connect` 在第二行打印 `Link established through relay <host:port>.`，`connect_broker` 返回 `link_path` `relayed`，并把中继写进 `relay_address`。
 
 ## 检查链路
 

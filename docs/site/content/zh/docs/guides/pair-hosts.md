@@ -41,7 +41,14 @@ peers broker connect <address> --key <key>
 
 提示词里就有这条命令，地址与密钥已经填好，可以直接在另一台主机上运行，也可以把整段提示词粘贴进那里的会话。地址写成 `host:port`，或者按对方展示的原样写成 `hostname(host:port)`；后一种写法里的主机名只供用户辨认，不用于连接。手写 `hostname(host:port)` 放进 shell 命令时要加引号，提示词里的命令已经加好。
 
-两种做法都会给出接受方 Broker 的别名和指纹。
+两种做法都会给出接受方 Broker 的别名和指纹，以及链路是否已建立。链路建立起来或已经失败时调用即返回，否则配对完成 15 秒后返回；`peers broker connect` 随后打印，例如：
+
+```text
+Paired the user-level Broker with <alias> (<fingerprint>).
+Link established, direct.
+```
+
+链路失败时，第二行给出原因，例如 `Link failed: both Brokers consider themselves the dialer for this pair; pair again to fix the roles.`，命令以退出码 1 结束。链路还在建立时，这一行以 `Link not established yet` 开头，说明本 Broker 仍在尝试；按下一节检查链路。
 
 ## 检查链路
 
