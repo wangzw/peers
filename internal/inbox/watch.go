@@ -22,6 +22,7 @@ type watcher struct {
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	stopped  atomic.Bool
+	runDone  chan struct{}
 
 	// fsw.Errors in production; a test replaces it before the loop starts.
 	watchErrors <-chan error
@@ -114,6 +115,7 @@ func makeWatcher(configDir string, onChange func(int)) (*watcher, *callbackEntry
 		sessionsPath: sessionsDir(dir),
 		fsw:          fsw,
 		stopCh:       make(chan struct{}),
+		runDone:      make(chan struct{}),
 		watchErrors:  fsw.Errors,
 	}
 
@@ -213,8 +215,9 @@ func watchFailureSet(failures []string) string {
 //
 // Watchers are shared per configuration directory, and calling stop more than
 // once is safe. When stop returns, onChange is not called again and an
-// invocation that had already begun has finished; a callback may call its own
-// stop, which does not wait for the callback making it. A callback must not
+// invocation that had already begun has finished; the last stop returns after
+// the watcher's goroutine has exited, except when it is called from inside a
+// callback, which does not wait for the callback making it. A callback must not
 // stop a registration on a different configuration directory while a callback
 // of that other watcher can stop this one: each stop waits for the callbacks
 // already running on its own watcher, so the two wait on each other forever.
@@ -384,15 +387,23 @@ func currentGoroutineID() uint64 {
 	return 0
 }
 
+// shutdown stops the watcher and waits for run to return, so nothing of the
+// watcher runs after it returns. A callback calls it on the run goroutine, where
+// waiting would deadlock; run exits once the callback returns.
 func (w *watcher) shutdown() {
 	w.stopOnce.Do(func() {
 		w.stopped.Store(true)
 		close(w.stopCh)
 		_ = w.fsw.Close()
 	})
+	if w.inCallback() {
+		return
+	}
+	<-w.runDone
 }
 
 func (w *watcher) run(initial []int, testEvents <-chan fsnotify.Event) {
+	defer close(w.runDone)
 	for _, pid := range initial {
 		w.notify(pid)
 	}
