@@ -1,8 +1,40 @@
 package relay
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
 	"time"
+)
+
+const (
+	// usageFormat is the only format the usage file supports.
+	usageFormat = 1
+	// usageMaxSize is the largest usage file the loader reads.
+	usageMaxSize = 16 << 20
+	// usageName and usageBackupName are the usage file and its backup.
+	usageName       = "usage.json"
+	usageBackupName = "usage.json.bak"
+	// usageSetAsideLayout is the UTC time in a set-aside file's name.
+	usageSetAsideLayout = "20060102T150405Z"
+
+	reasonNotRegular     = "not a regular file"
+	reasonTooLarge       = "larger than 16 MiB"
+	reasonNotParsable    = "does not parse"
+	reasonBadFormat      = "has a format other than 1"
+	reasonNegativeCounts = "has a negative counter"
+)
+
+// The errors decodeUsage returns; their text is the reason loadUsage reports.
+var (
+	errUsageNotParsable    = errors.New(reasonNotParsable)
+	errUsageBadFormat      = errors.New(reasonBadFormat)
+	errUsageNegativeCounts = errors.New(reasonNegativeCounts)
 )
 
 // usageFile mirrors the JSON of the usage file.
@@ -59,19 +91,218 @@ type usageOrigin struct {
 	Unusable []usageUnusable
 }
 
+// usageFileJSON is the on-disk shape; times are RFC 3339 UTC to the second.
+type usageFileJSON struct {
+	Format  int                      `json:"format"`
+	SavedAt string                   `json:"saved_at"`
+	Relay   usageRelayJSON           `json:"relay"`
+	Users   map[string]usageUserJSON `json:"users"`
+}
+
+// usageRelayJSON is the relay-wide part of the on-disk shape.
+type usageRelayJSON struct {
+	Since                    string `json:"since"`
+	BytesForwarded           int64  `json:"bytes_forwarded"`
+	RelayedConnectionsOpened int64  `json:"relayed_connections_opened"`
+}
+
+// usageUserJSON is one user's part of the on-disk shape.
+type usageUserJSON struct {
+	Since                    string  `json:"since"`
+	BytesSent                int64   `json:"bytes_sent"`
+	RelayedConnectionsOpened int64   `json:"relayed_connections_opened"`
+	ThrottledMS              int64   `json:"throttled_ms"`
+	QuotaPeriodStart         *string `json:"quota_period_start,omitempty"`
+	QuotaUsed                int64   `json:"quota_used"`
+}
+
 // decodeUsage parses the usage file's bytes, refusing JSON that does not parse,
 // a format other than 1 and a negative counter without quoting the content.
 func decodeUsage(data []byte) (usageFile, error) {
-	return usageFile{}, errors.New("not implemented")
+	var u usageFile
+	if err := json.Unmarshal(data, &u); err != nil {
+		return usageFile{}, errUsageNotParsable
+	}
+	if u.Format != usageFormat {
+		return usageFile{}, errUsageBadFormat
+	}
+	if u.Relay.BytesForwarded < 0 || u.Relay.RelayedConnectionsOpened < 0 {
+		return usageFile{}, errUsageNegativeCounts
+	}
+	for _, user := range u.Users {
+		if user.BytesSent < 0 || user.RelayedConnectionsOpened < 0 || user.ThrottledMS < 0 || user.QuotaUsed < 0 {
+			return usageFile{}, errUsageNegativeCounts
+		}
+	}
+	return u, nil
 }
 
-// loadUsage reads <dir>/usage.json and only when it is unusable its backup.
-func loadUsage(dir string) (usageFile, usageOrigin, error) {
-	return usageFile{}, usageOrigin{}, errors.New("not implemented")
+// encodeUsage returns the on-disk form of u with format 1 and times in UTC to
+// the second.
+func encodeUsage(u usageFile) ([]byte, error) {
+	out := usageFileJSON{
+		Format:  usageFormat,
+		SavedAt: usageTimeText(u.SavedAt),
+		Relay: usageRelayJSON{
+			Since:                    usageTimeText(u.Relay.Since),
+			BytesForwarded:           u.Relay.BytesForwarded,
+			RelayedConnectionsOpened: u.Relay.RelayedConnectionsOpened,
+		},
+		Users: make(map[string]usageUserJSON, len(u.Users)),
+	}
+	for name, user := range u.Users {
+		entry := usageUserJSON{
+			Since:                    usageTimeText(user.Since),
+			BytesSent:                user.BytesSent,
+			RelayedConnectionsOpened: user.RelayedConnectionsOpened,
+			ThrottledMS:              user.ThrottledMS,
+			QuotaUsed:                user.QuotaUsed,
+		}
+		if !user.QuotaPeriodStart.IsZero() {
+			text := usageTimeText(user.QuotaPeriodStart)
+			entry.QuotaPeriodStart = &text
+		}
+		out.Users[name] = entry
+	}
+	return json.Marshal(out)
+}
+
+// usageTimeText returns t in UTC as RFC 3339 truncated to the second.
+func usageTimeText(t time.Time) string {
+	return t.UTC().Truncate(time.Second).Format(time.RFC3339)
 }
 
 // saveUsage writes u to <dir>/usage.json and keeps the previous complete save
 // as its backup.
 func saveUsage(dir string, u usageFile) error {
-	return errors.New("not implemented")
+	path := filepath.Join(dir, usageName)
+	data, err := encodeUsage(u)
+	if err != nil {
+		return fmt.Errorf("cannot encode %s: %w", path, err)
+	}
+	removeTempFiles(dir, usageName)
+	removeTempFiles(dir, usageBackupName)
+	tmp, err := writeTempFile(dir, usageName, data)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		if err := linkReplace(dir, usageBackupName, path); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("cannot check %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("cannot replace %s: %w", path, err)
+	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("cannot write %s: %w", path, err)
+	}
+	return nil
+}
+
+// usageRead is the outcome of reading one usage file.
+type usageRead struct {
+	path    string
+	file    usageFile
+	existed bool
+	reason  string
+}
+
+// usable reports whether the file was read and decoded.
+func (r usageRead) usable() bool {
+	return r.existed && r.reason == ""
+}
+
+// readUsageFile reads and decodes one usage file without following a symbolic
+// link.
+func readUsageFile(path string) usageRead {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		read := usageRead{path: path, existed: !errors.Is(err, fs.ErrNotExist)}
+		switch {
+		case errors.Is(err, syscall.ELOOP):
+			read.reason = reasonNotRegular
+		case read.existed:
+			read.reason = "cannot be read: " + err.Error()
+		}
+		return read
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return usageRead{path: path, existed: true, reason: "cannot be read: " + err.Error()}
+	}
+	if !info.Mode().IsRegular() {
+		return usageRead{path: path, existed: true, reason: reasonNotRegular}
+	}
+	if info.Size() > usageMaxSize {
+		return usageRead{path: path, existed: true, reason: reasonTooLarge}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, usageMaxSize+1))
+	if err != nil {
+		return usageRead{path: path, existed: true, reason: "cannot be read: " + err.Error()}
+	}
+	if len(data) > usageMaxSize {
+		return usageRead{path: path, existed: true, reason: reasonTooLarge}
+	}
+	u, err := decodeUsage(data)
+	if err != nil {
+		return usageRead{path: path, existed: true, reason: err.Error()}
+	}
+	return usageRead{path: path, file: u, existed: true}
+}
+
+// loadUsage reads <dir>/usage.json and only when it is unusable its backup.
+func loadUsage(dir string) (usageFile, usageOrigin, error) {
+	removeTempFiles(dir, usageName)
+	removeTempFiles(dir, usageBackupName)
+	currentPath := filepath.Join(dir, usageName)
+	backupPath := filepath.Join(dir, usageBackupName)
+	current := readUsageFile(currentPath)
+	if current.usable() {
+		return current.file, usageOrigin{Kind: usageCurrent}, nil
+	}
+	stamp := time.Now().UTC().Format(usageSetAsideLayout)
+	backup := readUsageFile(backupPath)
+	if backup.usable() {
+		origin := usageOrigin{Kind: usageRestored}
+		if current.existed {
+			unusable, err := setAsideUsage(current, stamp)
+			if err != nil {
+				return usageFile{}, usageOrigin{Kind: usageReset}, err
+			}
+			origin.Unusable = append(origin.Unusable, unusable)
+		}
+		return backup.file, origin, nil
+	}
+	if !current.existed && !backup.existed {
+		return usageFile{}, usageOrigin{Kind: usageFresh}, nil
+	}
+	origin := usageOrigin{Kind: usageReset}
+	for _, read := range []usageRead{current, backup} {
+		if !read.existed {
+			continue
+		}
+		unusable, err := setAsideUsage(read, stamp)
+		if err != nil {
+			return usageFile{}, usageOrigin{Kind: usageReset}, err
+		}
+		origin.Unusable = append(origin.Unusable, unusable)
+	}
+	return usageFile{}, origin, nil
+}
+
+// setAsideUsage renames read's unusable file aside under stamp and returns its
+// facts.
+func setAsideUsage(read usageRead, stamp string) (usageUnusable, error) {
+	target := read.path + ".unreadable-" + stamp
+	if err := os.Rename(read.path, target); err != nil {
+		return usageUnusable{}, fmt.Errorf("cannot set %s aside: %w", read.path, err)
+	}
+	return usageUnusable{Path: read.path, Reason: read.reason, SetAside: target}, nil
 }
