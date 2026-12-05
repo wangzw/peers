@@ -15,7 +15,7 @@ import (
 )
 
 func relayPathsForTest(int) RelayPaths {
-	return RelayPaths{StatusFile: "/run/peers/relay-status.json"}
+	return RelayPaths{StatusFile: "/run/peers-relay/relay-status.json"}
 }
 
 func relayRecordReader(record RelayStatus, err error) func(string) (RelayStatus, error) {
@@ -139,7 +139,7 @@ func TestRelayReady(t *testing.T) {
 			if state.Degraded != nil {
 				t.Errorf("Degraded = %+v, want nil for the relay", *state.Degraded)
 			}
-			if want := rooted(opts, "/run/peers/relay-status.json"); gotPath != want {
+			if want := rooted(opts, "/run/peers-relay/relay-status.json"); gotPath != want {
 				t.Errorf("ReadStatus path = %q, want %q", gotPath, want)
 			}
 		})

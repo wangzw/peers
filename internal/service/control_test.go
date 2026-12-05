@@ -10,7 +10,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/accountdb"
 )
+
+// withRelayAccountHooks makes opts carry the relay account Start and Restart
+// look up, so a test that starts the system-level relay needs no real account.
+func withRelayAccountHooks(opts Options) Options {
+	opts.Relay.Account = func() (string, string) { return "peers-relay", "peers-relay" }
+	opts.LookupAccount = func(string) (accountdb.User, error) {
+		return accountdb.User{Name: "peers-relay", UID: 997, GID: 997}, nil
+	}
+	return opts
+}
 
 func writeInstalledUnit(t *testing.T, opts Options) string {
 	t.Helper()
@@ -1140,6 +1152,7 @@ func darwinRelayOptions(t *testing.T) (Options, *darwinFake) {
 	t.Helper()
 	opts, fake := darwinControlOptions(t)
 	opts.Kind = KindRelay
+	opts = withRelayAccountHooks(opts)
 	fake.label = RelayLabel
 	opts.Ready = func(_ context.Context, mainPID int) (ReadyState, error) {
 		if fake.loaded && mainPID == fake.pid {
@@ -1202,6 +1215,7 @@ func TestStartLinuxRelay(t *testing.T) {
 func TestStartLinuxSystemRelay(t *testing.T) {
 	opts := linuxControlOptions(t)
 	opts.Kind = KindRelay
+	opts = withRelayAccountHooks(opts)
 	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.UID = 0
@@ -1317,6 +1331,7 @@ func TestStartLinuxRelayReadinessTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := linuxControlOptions(t)
 			opts.Kind = KindRelay
+			opts = withRelayAccountHooks(opts)
 			if tc.system {
 				opts.Level = LevelSystem
 				opts.EUID = 0
@@ -1560,6 +1575,169 @@ func TestStartupFailureReasonReadsTheKindsLog(t *testing.T) {
 	}
 }
 
+// TestStartAndRestartSystemRelayRefuseWithoutTheAccount checks that the
+// system-level start and restart refuse before any service-manager command when
+// the relay account is missing.
+func TestStartAndRestartSystemRelayRefuseWithoutTheAccount(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		run     func(Options) error
+	}{
+		{"start", "start", func(opts Options) error { _, err := Start(opts); return err }},
+		{"restart", "restart", func(opts Options) error { _, err := Restart(opts); return err }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := relayOptions(t, LevelSystem, "linux")
+			if _, err := writeUnit(opts); err != nil {
+				t.Fatalf("writing the version 2 unit: %v", err)
+			}
+			opts.LookupAccount = func(string) (accountdb.User, error) {
+				return accountdb.User{}, accountdb.ErrNotFound
+			}
+			opts.Run = func(string, ...string) ([]byte, error) {
+				t.Error("a service-manager command ran")
+				return nil, nil
+			}
+
+			err := tc.run(opts)
+			want := fmt.Sprintf("cannot %s the service: the relay account peers-relay does not exist; run sudo peers service install --relay to create it", tc.command)
+			if err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// TestStartAndRestartSystemRelayWithAVersionOneDefinition checks that a version
+// 1 definition, which runs the relay as root, starts and restarts as before
+// when the relay account is missing.
+func TestStartAndRestartSystemRelayWithAVersionOneDefinition(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(Options) ([]string, error)
+	}{
+		{"start", func(opts Options) ([]string, error) {
+			res, err := Start(opts)
+			return res.Commands, err
+		}},
+		{"restart", func(opts Options) ([]string, error) {
+			res, err := Restart(opts)
+			return res.Commands, err
+		}},
+		{"restart without waiting", func(opts Options) ([]string, error) {
+			res, err := RestartNoWait(opts)
+			return res.Commands, err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := linuxControlOptions(t)
+			opts.Kind = KindRelay
+			opts = withRelayAccountHooks(opts)
+			opts.Level = LevelSystem
+			opts.EUID = 0
+			opts.UID = 0
+			writeInstalledUnit(t, opts) // a version 1 definition names no user
+			opts.LookupAccount = func(string) (accountdb.User, error) {
+				return accountdb.User{}, accountdb.ErrNotFound
+			}
+			started := false
+			opts.Run = func(name string, args ...string) ([]byte, error) {
+				if slices.Contains(args, "start") || slices.Contains(args, "restart") {
+					started = true
+				}
+				if slices.Contains(args, "show") {
+					return []byte("4242\n"), nil
+				}
+				return nil, nil
+			}
+			opts.Ready = func(context.Context, int) (ReadyState, error) {
+				if started {
+					return ReadyState{Ready: true}, nil
+				}
+				return ReadyState{}, nil
+			}
+
+			commands, err := tc.run(opts)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if len(commands) == 0 {
+				t.Errorf("%s ran no service-manager command", tc.name)
+			}
+		})
+	}
+}
+
+// TestStartSystemRelayWithAVersionOneDefinitionIgnoresAnAccountLookupError
+// checks that a version 1 definition, which runs the relay as root, starts even
+// when looking the relay account up fails: the account is not consulted unless
+// the definition runs the relay as it.
+func TestStartSystemRelayWithAVersionOneDefinitionIgnoresAnAccountLookupError(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Kind = KindRelay
+	opts = withRelayAccountHooks(opts)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.UID = 0
+	writeInstalledUnit(t, opts) // a version 1 definition names no user
+	opts.LookupAccount = func(string) (accountdb.User, error) {
+		return accountdb.User{}, errors.New("account database unavailable")
+	}
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "start") {
+			started = true
+		}
+		if slices.Contains(args, "show") {
+			return []byte("4242\n"), nil
+		}
+		return nil, nil
+	}
+	opts.Ready = func(context.Context, int) (ReadyState, error) {
+		if started {
+			return ReadyState{Ready: true}, nil
+		}
+		return ReadyState{}, nil
+	}
+
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if len(res.Commands) == 0 {
+		t.Error("no service-manager command ran")
+	}
+}
+
+// TestStartDarwinSystemRelayRefusesWithoutTheAccount checks the plist's
+// UserName key selects the same refusal as the unit's User= line.
+func TestStartDarwinSystemRelayRefusesWithoutTheAccount(t *testing.T) {
+	opts, _ := darwinRelayOptions(t)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.UID = 0
+	opts.Relay.Account = func() (string, string) { return "_peers-relay", "_peers-relay" }
+	opts.LookupAccount = func(string) (accountdb.User, error) {
+		return accountdb.User{}, accountdb.ErrNotFound
+	}
+	if _, err := writeUnit(opts); err != nil {
+		t.Fatalf("writing the version 2 plist: %v", err)
+	}
+	opts.Run = func(string, ...string) ([]byte, error) {
+		t.Error("a service-manager command ran")
+		return nil, nil
+	}
+
+	_, err := Start(opts)
+	want := "cannot start the service: the relay account _peers-relay does not exist; run sudo peers service install --relay to create it"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
 // TestStopLinuxSystemRelay checks that a system-level relay stop acts on the
 // relay unit.
 func TestStopLinuxSystemRelay(t *testing.T) {
@@ -1588,6 +1766,7 @@ func TestStopLinuxSystemRelay(t *testing.T) {
 func TestRestartLinuxSystemRelay(t *testing.T) {
 	opts := linuxControlOptions(t)
 	opts.Kind = KindRelay
+	opts = withRelayAccountHooks(opts)
 	opts.Level = LevelSystem
 	opts.EUID = 0
 	opts.UID = 0

@@ -255,7 +255,7 @@ func TestReadRelayReportFindsAVersion1Record(t *testing.T) {
 		if err == nil {
 			t.Fatal("ReadRelayReport succeeded without a live process")
 		}
-		if !strings.Contains(err.Error(), "cannot read the relay status record /run/peers/relay-status.json") {
+		if !strings.Contains(err.Error(), "cannot read the relay status record /run/peers-relay/relay-status.json") {
 			t.Errorf("error = %q, want the level's path in it", err)
 		}
 	})

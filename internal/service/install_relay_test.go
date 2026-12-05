@@ -50,14 +50,18 @@ func assertRelayDefinition(t *testing.T, opts Options, res Result) {
 	}
 }
 
-func relayPathsAt(level Level, home string) RelayPaths {
+func relayPathsAt(level Level, home, goos string) RelayPaths {
 	if level == LevelSystem {
+		runtimeDir := "/run/peers-relay"
+		if goos == "darwin" {
+			runtimeDir = "/var/lib/peers-relay/run"
+		}
 		return RelayPaths{
 			ConfigFile: "/etc/peers/relay.yaml",
 			UsersFile:  "/etc/peers/relay-users.yaml",
-			DataDir:    "/var/lib/peers/relay",
-			LockFile:   "/run/peers/relay.lock",
-			StatusFile: "/run/peers/relay-status.json",
+			DataDir:    "/var/lib/peers-relay",
+			LockFile:   filepath.Join(runtimeDir, "relay.lock"),
+			StatusFile: filepath.Join(runtimeDir, "relay-status.json"),
 		}
 	}
 	return RelayPaths{
@@ -88,7 +92,7 @@ func relayOptions(t *testing.T, level Level, goos string) Options {
 		opts.EUID = 0
 		opts.UID = 0
 	}
-	paths := relayPathsAt(level, opts.Home)
+	paths := relayPathsAt(level, opts.Home, opts.GOOS)
 	opts.Relay = RelayHooks{
 		Paths: func(int) RelayPaths { return paths },
 		Account: func() (string, string) {
@@ -103,26 +107,30 @@ func relayOptions(t *testing.T, level Level, goos string) Options {
 		Listen:         func(string) (string, error) { return ":17444", nil },
 		ReadStatus:     func(string) (RelayStatus, error) { return RelayStatus{}, errors.New("not used") },
 	}
-	// A system installation reuses an existing relay account, so these tests
-	// run no account command.
+	// A system installation reuses an existing relay account whose primary
+	// group is the relay group (999), so these tests run no account command.
 	opts.LookupAccount = func(string) (accountdb.User, error) {
-		return accountdb.User{Name: "peers-relay", UID: 997, GID: 997}, nil
+		return accountdb.User{Name: "peers-relay", UID: 997, GID: 999}, nil
 	}
 	return opts
 }
 
 func assertRelayFiles(t *testing.T, opts Options, paths RelayPaths) {
 	t.Helper()
+	fileMode := fs.FileMode(0o600)
+	if opts.Level == LevelSystem {
+		fileMode = 0o640
+	}
 	configPath := rooted(opts, paths.ConfigFile)
 	if got := mustReadFile(t, configPath); got != relayConfigTemplate {
 		t.Errorf("relay configuration = %q, want the template %q", got, relayConfigTemplate)
 	}
-	assertMode(t, configPath, 0o600)
+	assertMode(t, configPath, fileMode)
 	usersPath := rooted(opts, paths.UsersFile)
 	if got := mustReadFile(t, usersPath); got != relayUsersTemplate {
 		t.Errorf("relay users file = %q, want the template %q", got, relayUsersTemplate)
 	}
-	assertMode(t, usersPath, 0o600)
+	assertMode(t, usersPath, fileMode)
 	dataDir := rooted(opts, paths.DataDir)
 	fi, err := os.Stat(dataDir)
 	if err != nil || !fi.IsDir() {
@@ -155,7 +163,7 @@ func TestInstallRelayLinux(t *testing.T) {
 				t.Fatalf("Install: %v", err)
 			}
 
-			paths := relayPathsAt(level, opts.Home)
+			paths := relayPathsAt(level, opts.Home, opts.GOOS)
 			assertRelayFiles(t, opts, paths)
 			assertOwner(t, rooted(opts, paths.ConfigFile), uint32(os.Geteuid()))
 
@@ -257,7 +265,7 @@ func TestInstallRelayDarwin(t *testing.T) {
 				t.Fatalf("Install: %v", err)
 			}
 
-			paths := relayPathsAt(level, opts.Home)
+			paths := relayPathsAt(level, opts.Home, opts.GOOS)
 			assertRelayFiles(t, opts, paths)
 
 			var plistPath, want string
@@ -299,11 +307,11 @@ func TestInstallRelayDarwin(t *testing.T) {
 	}
 }
 
-// TestInstallRelayKeepsExistingFiles checks that an existing relay file or data
-// directory is left byte for byte with its mode.
+// TestInstallRelayKeepsExistingFiles checks that an existing relay file and an
+// existing user-level data directory are left byte for byte with their modes.
 func TestInstallRelayKeepsExistingFiles(t *testing.T) {
 	opts := relayOptions(t, LevelUser, "linux")
-	paths := relayPathsAt(LevelUser, opts.Home)
+	paths := relayPathsAt(LevelUser, opts.Home, opts.GOOS)
 	if err := os.MkdirAll(rooted(opts, filepath.Dir(paths.ConfigFile)), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +341,7 @@ func TestInstallRelayKeepsExistingFiles(t *testing.T) {
 		t.Errorf("relay users file = %q, want the existing bytes", got)
 	}
 	assertMode(t, rooted(opts, paths.UsersFile), 0o644)
+	// A user-level installation leaves an existing data directory as it is.
 	assertMode(t, rooted(opts, paths.DataDir), 0o755)
 	if res.ConfigNew || res.UsersNew {
 		t.Errorf("ConfigNew = %v, UsersNew = %v, want both false", res.ConfigNew, res.UsersNew)
@@ -586,7 +595,7 @@ func TestInstallRelayAddressOrListenError(t *testing.T) {
 				if err == nil {
 					t.Fatal("Install succeeded although the relay hook failed")
 				}
-				paths := relayPathsAt(LevelUser, opts.Home)
+				paths := relayPathsAt(LevelUser, opts.Home, opts.GOOS)
 				for _, want := range []string{paths.ConfigFile, tc.want} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("error %q does not contain %q", err, want)
@@ -664,7 +673,7 @@ func TestInstallRelayRefusesOccupiedListenAddress(t *testing.T) {
 	if err == nil {
 		t.Fatal("Install succeeded while relay.listen was held by another process")
 	}
-	paths := relayPathsAt(LevelUser, opts.Home)
+	paths := relayPathsAt(LevelUser, opts.Home, opts.GOOS)
 	for _, want := range []string{addr, "already in use", paths.ConfigFile, "relay.listen"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
@@ -869,7 +878,7 @@ func TestInstallRelayReadinessTimeout(t *testing.T) {
 		if cmd := "systemctl --user disable --now peers-relay.service"; !slices.Contains(cmds, cmd) {
 			t.Errorf("commands = %q, want %q after the readiness failure", cmds, cmd)
 		}
-		paths := relayPathsAt(LevelUser, opts.Home)
+		paths := relayPathsAt(LevelUser, opts.Home, opts.GOOS)
 		if _, statErr := os.Stat(rooted(opts, paths.ConfigFile)); statErr != nil {
 			t.Errorf("relay configuration was not kept after the failure: %v", statErr)
 		}
@@ -936,10 +945,6 @@ func TestInstallRelayDoesNotUseAdminGroup(t *testing.T) {
 	}
 	opts.PrimaryGroupAccounts = func(int) ([]string, error) {
 		return nil, nil
-	}
-	opts.Chown = func(string, int, int) error {
-		t.Fatal("Chown called for the relay service")
-		return nil
 	}
 	var cmds []string
 	started := false
@@ -1017,12 +1022,217 @@ func TestInstallRelayDarwinRemovesTheNewPlistWhenDisablingFails(t *testing.T) {
 	}
 }
 
+// ownershipCall is one Chown seam call.
+type ownershipCall struct {
+	path string
+	uid  int
+	gid  int
+}
+
+// recordOwnership replaces the Chown and Chmod seams with recorders.
+func recordOwnership(t *testing.T, opts *Options) (*[]ownershipCall, map[string]fs.FileMode) {
+	t.Helper()
+	var chowns []ownershipCall
+	modes := map[string]fs.FileMode{}
+	opts.Chown = func(path string, uid, gid int) error {
+		chowns = append(chowns, ownershipCall{path: path, uid: uid, gid: gid})
+		return nil
+	}
+	opts.Chmod = func(path string, mode fs.FileMode) error {
+		modes[path] = mode
+		return nil
+	}
+	return &chowns, modes
+}
+
+func assertChown(t *testing.T, chowns []ownershipCall, path string, uid, gid int) {
+	t.Helper()
+	for _, call := range chowns {
+		if call.path == path {
+			if call.uid != uid || call.gid != gid {
+				t.Errorf("Chown(%s) = %d:%d, want %d:%d", path, call.uid, call.gid, uid, gid)
+			}
+			return
+		}
+	}
+	t.Errorf("no Chown for %s, want %d:%d", path, uid, gid)
+}
+
+func assertChmod(t *testing.T, modes map[string]fs.FileMode, path string, mode fs.FileMode) {
+	t.Helper()
+	got, ok := modes[path]
+	if !ok {
+		t.Errorf("no Chmod for %s, want %v", path, mode)
+		return
+	}
+	if got != mode {
+		t.Errorf("Chmod(%s) = %v, want %v", path, got, mode)
+	}
+}
+
+// TestInstallRelaySystemOwnersAndModes checks that a system-level installation
+// gives the relay's two files root and the relay group with mode 0640, and its
+// data and runtime directories to the relay account with mode 0700.
+func TestInstallRelaySystemOwnersAndModes(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "linux")
+	chowns, modes := recordOwnership(t, &opts)
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Ready = readyAfterStart(&started)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	paths := relayPathsAt(LevelSystem, opts.Home, opts.GOOS)
+	assertChown(t, *chowns, rooted(opts, paths.ConfigFile), 0, 999)
+	assertChmod(t, modes, rooted(opts, paths.ConfigFile), 0o640)
+	assertChown(t, *chowns, rooted(opts, paths.UsersFile), 0, 999)
+	assertChmod(t, modes, rooted(opts, paths.UsersFile), 0o640)
+	assertChown(t, *chowns, rooted(opts, paths.DataDir), 997, 999)
+	assertChmod(t, modes, rooted(opts, paths.DataDir), 0o700)
+	assertChown(t, *chowns, rooted(opts, "/run/peers-relay"), 997, 999)
+	assertChmod(t, modes, rooted(opts, "/run/peers-relay"), 0o700)
+}
+
+// TestInstallRelayAdoptsRootOwnedFilesOnly checks that an existing root-owned
+// 0600 relay file gets the relay group and mode 0640, and a file in any other
+// state is left to the relay's own check.
+func TestInstallRelayAdoptsRootOwnedFilesOnly(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "linux")
+	paths := relayPathsAt(LevelSystem, opts.Home, opts.GOOS)
+	if err := os.MkdirAll(rooted(opts, filepath.Dir(paths.ConfigFile)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []struct {
+		path    string
+		content string
+	}{
+		{paths.ConfigFile, relayConfigTemplate},
+		{paths.UsersFile, relayUsersTemplate},
+	} {
+		if err := os.WriteFile(rooted(opts, file.path), []byte(file.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts.Owner = fakeOwner(map[string]fakeOwnerEntry{
+		rooted(opts, paths.ConfigFile): {uid: 0, mode: 0o600},
+		rooted(opts, paths.UsersFile):  {uid: 0, mode: 0o644},
+	})
+	chowns, modes := recordOwnership(t, &opts)
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Ready = readyAfterStart(&started)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	assertChown(t, *chowns, rooted(opts, paths.ConfigFile), 0, 999)
+	assertChmod(t, modes, rooted(opts, paths.ConfigFile), 0o640)
+	for _, call := range *chowns {
+		if call.path == rooted(opts, paths.UsersFile) {
+			t.Errorf("the users file in another state was chowned to %d:%d", call.uid, call.gid)
+		}
+	}
+	if mode, ok := modes[rooted(opts, paths.UsersFile)]; ok {
+		t.Errorf("the users file in another state was chmodded to %v", mode)
+	}
+}
+
+// TestInstallRelayDarwinSystemDirectories checks the data, runtime and log
+// ownership of a system-level macOS relay installation.
+func TestInstallRelayDarwinSystemDirectories(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "darwin")
+	domain := "system"
+	target := domain + "/" + RelayLabel
+	var cmds []string
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+		switch {
+		case len(args) == 2 && args[0] == "print" && args[1] == domain:
+			return []byte("com.apple.launchd\n"), nil
+		case len(args) == 2 && args[0] == "print" && args[1] == target:
+			if started {
+				return []byte("state = running\n\tpid = 4242\n"), nil
+			}
+			return []byte("Could not find service"), exitError(t, 113)
+		case len(args) > 0 && args[0] == "bootout":
+			return nil, exitError(t, 3)
+		case len(args) > 0 && args[0] == "bootstrap":
+			started = true
+		}
+		return nil, nil
+	}
+	opts.Ready = readyAfterStart(&started)
+	chowns, modes := recordOwnership(t, &opts)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	paths := relayPathsAt(LevelSystem, opts.Home, opts.GOOS)
+	assertChown(t, *chowns, rooted(opts, paths.DataDir), 997, 999)
+	assertChmod(t, modes, rooted(opts, paths.DataDir), 0o700)
+	runtimeDir := rooted(opts, "/var/lib/peers-relay/run")
+	assertChown(t, *chowns, runtimeDir, 997, 999)
+	assertChmod(t, modes, runtimeDir, 0o700)
+	logDir := rooted(opts, "/var/log/peers-relay")
+	assertChown(t, *chowns, logDir, 997, 999)
+	assertChmod(t, modes, logDir, 0o700)
+	logFile := rooted(opts, "/var/log/peers-relay/relay.log")
+	assertChown(t, *chowns, logFile, 997, 999)
+	assertChmod(t, modes, logFile, 0o600)
+}
+
+// TestInstallRelayDarwinSystemLogDirectory checks that the system-level
+// installation creates /var/log/peers-relay as the relay account's directory
+// with mode 0700 and relay.log in it with mode 0600, and that it creates no
+// relay run log under /var/log/peers, which holds the Broker's log only.
+func TestInstallRelayDarwinSystemLogDirectory(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "darwin")
+	domain := "system"
+	target := domain + "/" + RelayLabel
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		switch {
+		case len(args) == 2 && args[0] == "print" && args[1] == domain:
+			return []byte("com.apple.launchd\n"), nil
+		case len(args) == 2 && args[0] == "print" && args[1] == target:
+			if started {
+				return []byte("state = running\n\tpid = 4242\n"), nil
+			}
+			return []byte("Could not find service"), exitError(t, 113)
+		case len(args) > 0 && args[0] == "bootout":
+			return nil, exitError(t, 3)
+		case len(args) > 0 && args[0] == "bootstrap":
+			started = true
+		}
+		return nil, nil
+	}
+	opts.Ready = readyAfterStart(&started)
+	chowns, modes := recordOwnership(t, &opts)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	logDir := rooted(opts, "/var/log/peers-relay")
+	assertChown(t, *chowns, logDir, 997, 999)
+	assertChmod(t, modes, logDir, 0o700)
+	logFile := rooted(opts, "/var/log/peers-relay/relay.log")
+	assertChown(t, *chowns, logFile, 997, 999)
+	assertChmod(t, modes, logFile, 0o600)
+	if mode, ok := modes[rooted(opts, "/var/log/peers/relay.log")]; ok {
+		t.Errorf("the installation set the mode of /var/log/peers/relay.log to %v; the relay run log is /var/log/peers-relay/relay.log", mode)
+	}
+}
+
 // TestRelayFileModesIgnoreTheUmask checks that the relay files and data
 // directory get exactly their modes even when the process umask would clear
 // them.
 func TestRelayFileModesIgnoreTheUmask(t *testing.T) {
 	opts := baseOptions(t)
-	paths := relayPathsAt(LevelUser, opts.Home)
+	paths := relayPathsAt(LevelUser, opts.Home, opts.GOOS)
 	if err := os.MkdirAll(rooted(opts, filepath.Dir(paths.ConfigFile)), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1035,13 +1245,143 @@ func TestRelayFileModesIgnoreTheUmask(t *testing.T) {
 	if _, err := createRelayFile(opts, paths.UsersFile, []byte("users\n")); err != nil {
 		t.Fatalf("createRelayFile(users): %v", err)
 	}
-	if err := createRelayDataDir(opts, paths.DataDir); err != nil {
+	if err := createRelayDataDir(opts, paths.DataDir, nil); err != nil {
 		t.Fatalf("createRelayDataDir: %v", err)
 	}
 
 	assertMode(t, rooted(opts, paths.ConfigFile), 0o600)
 	assertMode(t, rooted(opts, paths.UsersFile), 0o600)
 	assertMode(t, rooted(opts, paths.DataDir), 0o700)
+}
+
+// TestCreateRelayDataDirAdoptsAnExistingDirectory checks that a data directory
+// that already exists, for example one created before the relay account, still
+// gets the relay account's ownership and mode 0700.
+func TestCreateRelayDataDirAdoptsAnExistingDirectory(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "linux")
+	paths := relayPathsAt(LevelSystem, opts.Home, opts.GOOS)
+	if err := os.MkdirAll(rooted(opts, paths.DataDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chowns, modes := recordOwnership(t, &opts)
+	account := &RelayAccount{User: "peers-relay", Group: "peers-relay", UID: 997, GID: 999}
+
+	if err := createRelayDataDir(opts, paths.DataDir, account); err != nil {
+		t.Fatalf("createRelayDataDir: %v", err)
+	}
+	assertChown(t, *chowns, rooted(opts, paths.DataDir), 997, 999)
+	assertChmod(t, modes, rooted(opts, paths.DataDir), 0o700)
+}
+
+// TestCreateRelayRuntimeDirRefusesASymlink checks that a runtime directory that
+// is a symbolic link is refused rather than followed, and neither the link nor
+// its target is chowned or chmodded.
+func TestCreateRelayRuntimeDirRefusesASymlink(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "darwin")
+	path := relayRuntimeDirPath(opts)
+	fsPath := rooted(opts, path)
+	target := rooted(opts, "/var/lib/relay-run-target")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(fsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, fsPath); err != nil {
+		t.Fatal(err)
+	}
+	chowns, modes := recordOwnership(t, &opts)
+	account := &RelayAccount{User: "_peers-relay", Group: "_peers-relay", UID: 997, GID: 999}
+
+	if err := createRelayRuntimeDir(opts, account); err == nil {
+		t.Fatal("createRelayRuntimeDir accepted a symbolic link")
+	}
+	for _, call := range *chowns {
+		if call.path == fsPath || call.path == target {
+			t.Errorf("Chown named %s, want neither the link nor its target", call.path)
+		}
+	}
+	if mode, ok := modes[fsPath]; ok {
+		t.Errorf("Chmod named the link with %v", mode)
+	}
+	if mode, ok := modes[target]; ok {
+		t.Errorf("Chmod named the link target with %v", mode)
+	}
+}
+
+// TestCreateRelayDataDirRefusesASymlink checks that an existing data path that
+// is a symbolic link is refused instead of followed, so its target keeps its
+// owner and mode.
+func TestCreateRelayDataDirRefusesASymlink(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "linux")
+	paths := relayPathsAt(LevelSystem, opts.Home, opts.GOOS)
+	target := rooted(opts, "/var/lib/relay-target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rooted(opts, filepath.Dir(paths.DataDir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, rooted(opts, paths.DataDir)); err != nil {
+		t.Fatal(err)
+	}
+	account := &RelayAccount{User: "peers-relay", Group: "peers-relay", UID: 997, GID: 999}
+
+	if err := createRelayDataDir(opts, paths.DataDir, account); err == nil {
+		t.Fatal("createRelayDataDir accepted a symbolic link")
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o755 {
+		t.Errorf("the symlink target mode = %v, want 0755 unchanged", mode)
+	}
+}
+
+// TestCreateRelayRunLogRefusesASymlink checks that a relay run log that is a
+// symbolic link is refused instead of followed, so its target keeps its owner
+// and mode.
+func TestCreateRelayRunLogRefusesASymlink(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "darwin")
+	fsPath := rooted(opts, filepath.Join(relayLogDir, "relay.log"))
+	target := rooted(opts, "/var/log/relay-log-target")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rooted(opts, relayLogDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("root log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, fsPath); err != nil {
+		t.Fatal(err)
+	}
+	chowns, modes := recordOwnership(t, &opts)
+	account := &RelayAccount{User: "_peers-relay", Group: "_peers-relay", UID: 997, GID: 999}
+
+	if err := createRelayRunLog(opts, account); err == nil {
+		t.Fatal("createRelayRunLog accepted a symbolic link")
+	}
+	for _, call := range *chowns {
+		if call.path == fsPath || call.path == target {
+			t.Errorf("Chown named %s, want neither the link nor its target", call.path)
+		}
+	}
+	if mode, ok := modes[fsPath]; ok {
+		t.Errorf("Chmod named the link with %v", mode)
+	}
+	if mode, ok := modes[target]; ok {
+		t.Errorf("Chmod named the link target with %v", mode)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("the symlink target mode = %v, want 0600 unchanged", mode)
+	}
 }
 
 // TestInstallRelayRefusesTheAccountBeforeWriting checks that a system-level

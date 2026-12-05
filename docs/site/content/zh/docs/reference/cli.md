@@ -338,6 +338,8 @@ peers service restart [flags]
 
 在 Linux 上，`start` 先启用服务再启动它，所以被先前一次失败禁用的服务会重新在下次开机或登录时启动。`stop` 不禁用服务，下次登录或开机时仍会启动。该级别没有安装该类服务时，命令以退出码 1 结束，输出 `no Broker service is installed at the <level> level; install it with [sudo ]peers service install`；带 `--relay` 时输出 `no relay service is installed at the <level> level; install it with [sudo ]peers service install --relay`。只有系统级同类服务的账户则输出 `no <kind> service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>[ --relay]`。
 
+系统级带 `--relay` 时，如果中继账户不存在，且已安装的中继服务定义以该账户运行，`start` 与 `restart` 以退出码 1 结束，输出 `cannot start the service: the relay account peers-relay does not exist; run sudo peers service install --relay to create it`，或开头相同的 `cannot restart the service:`，并且不调用服务管理器。旧版本安装的中继服务定义以 root 运行中继，仍照旧启动与重启。
+
 `start` 与 `restart` 和安装一样等待 Broker 应答并检查是否处于降级运行。降级运行时在标准错误输出同一句话，并以退出码 3 结束；这只适用于 Broker，中继没有降级状态。原因与其他退出码见 [peers service install](#peers-service-install)。用法错误以退出码 2 结束。
 
 ## peers service status

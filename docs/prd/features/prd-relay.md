@@ -451,11 +451,11 @@ A relay whose configuration does not set `relay.address` MUST keep running while
 
 ### REQ-relay-062
 
-A system-level relay's configuration file and users and keys file MUST be owned by root and readable and writable by root only (mode 0600).
+A system-level relay's configuration file and users and keys file MUST be owned by root, with the relay account's group as their group, writable by root only and readable by that group and by no other account (mode 0640), and its data directory MUST be owned by the relay account and accessible by it only (mode 0700).
 
-- **Acceptance**: After `sudo peers service install` with the parameter that selects the relay service, both files are owned by root with mode 0600. On a host where the Broker's admin group exists, a member of that group who is not root can neither read nor write either file.
+- **Acceptance**: After `sudo peers service install` with the parameter that selects the relay service, both files are owned by root with the relay account's group and mode 0640, and the data directory is owned by the relay account with mode 0700. After `sudo peers relay user add` and `sudo peers relay key issue`, the users and keys file keeps that owner, group and mode. A process running as the relay account reads both files and can write neither. On a host where the Broker's admin group exists, a member of that group who is not root can neither read nor write either file.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`, `TestRelayServiceInstallWithoutCertificate`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel/REQ-relay-062`; `test/e2e/system/relay_file_permissions_test.go` `TestRelayUsersFileReplacedSystemLevel`
 
 ### REQ-relay-063
 
@@ -467,9 +467,9 @@ A user-level relay's configuration file and users and keys file MUST be owned by
 
 ### REQ-relay-064
 
-`peers relay` MUST act on the system-level relay's users and keys file when run as root and, run as any other account, on that account's user-level relay's users and keys file.
+`peers relay` MUST act on the system-level relay's users and keys file when run as root or as the relay account (`REQ-broker-config-089`) and, run as any other account, on that account's user-level relay's users and keys file.
 
-- **Acceptance**: On a host with a system-level relay and account A's user-level relay, root creates relay user U1 and A creates relay user U2 through `peers relay`. Listing users as root shows U1 and not U2; listing as A shows U2 and not U1. A key issued to U1 registers a Broker at the system-level relay and is refused at A's relay with "relay rejected the API key" (`REQ-relay-016`), and a key issued to U2 the other way round. An account in the Broker's admin group that is not root and has no user-level relay changes nothing at the system-level relay through `peers relay`.
+- **Acceptance**: On a host with a system-level relay and account A's user-level relay, root creates relay user U1 and A creates relay user U2 through `peers relay`. Listing users as root shows U1 and not U2; listing as A shows U2 and not U1. A key issued to U1 registers a Broker at the system-level relay and is refused at A's relay with "relay rejected the API key" (`REQ-relay-016`), and a key issued to U2 the other way round. An account in the Broker's admin group that is not root and has no user-level relay changes nothing at the system-level relay through `peers relay`. Run as the relay account, `peers relay` lists U1 and not U2, and a change through it fails on write permission (`REQ-relay-042`).
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_admin_test.go` `TestRelayAdminByLevel/REQ-relay-064`
 

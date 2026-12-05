@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -50,6 +51,9 @@ func (e *NotInstalledError) Is(target error) bool {
 func Start(opts Options) (Result, error) {
 	res, domain, err := serviceTarget(opts, true, "start")
 	if err != nil {
+		return res, err
+	}
+	if err := checkRelayAccountForControl(opts, "start"); err != nil {
 		return res, err
 	}
 	res.Domain = domain
@@ -163,6 +167,9 @@ func restartService(opts Options) (Result, string, time.Time, error) {
 	if err != nil {
 		return res, "", time.Time{}, err
 	}
+	if err := checkRelayAccountForControl(opts, "restart"); err != nil {
+		return res, "", time.Time{}, err
+	}
 	res.Domain = domain
 
 	started := time.Now()
@@ -227,6 +234,93 @@ func serviceTarget(opts Options, needsDomain bool, command string) (Result, stri
 		return res, "", nil
 	}
 	return res, "", fmt.Errorf("cannot start the service: launchd has no %s domain for uid %d; run this command from the user's graphical login session", domain, opts.UID)
+}
+
+// checkRelayAccountForControl refuses to start or restart the system-level
+// relay when the relay account does not exist and the installed definition
+// runs the relay as that account, before any service-manager command runs. A
+// version 1 definition runs the relay as root and starts and restarts as
+// before, because peers update restarts it through RestartNoWait.
+func checkRelayAccountForControl(opts Options, command string) error {
+	if opts.Kind != KindRelay || opts.Level != LevelSystem {
+		return nil
+	}
+	if opts.Relay.Account == nil {
+		return errors.New("the Account relay hook is not set")
+	}
+	user, _ := opts.Relay.Account()
+	// The definition is read first: a version 1 one runs the relay as root and
+	// starts and restarts as before even when the account lookup fails.
+	if !relayDefinitionRunsAsUser(opts, user) {
+		return nil
+	}
+	_, found, err := lookupRelayAccount(opts, user)
+	if err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	return fmt.Errorf("cannot %s the service: the relay account %s does not exist; run sudo peers service install --relay to create it", command, user)
+}
+
+// relayDefinitionRunsAsUser reports whether the installed definition starts
+// the relay as user. A missing or unreadable definition is treated as a
+// version 1 one.
+func relayDefinitionRunsAsUser(opts Options, user string) bool {
+	path, err := unitPath(opts)
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(rooted(opts, path))
+	if err != nil {
+		return false
+	}
+	switch opts.GOOS {
+	case "linux":
+		for _, line := range strings.Split(string(data), "\n") {
+			value, ok := strings.CutPrefix(strings.TrimSpace(line), "User=")
+			if !ok {
+				continue
+			}
+			return strings.TrimSpace(value) == user
+		}
+	case "darwin":
+		return plistUserName(string(data)) == user
+	}
+	return false
+}
+
+// plistUserName returns the value of a launchd plist's UserName key.
+func plistUserName(content string) string {
+	dec := xml.NewDecoder(strings.NewReader(content))
+	afterKey := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "key":
+				var text string
+				if err := dec.DecodeElement(&text, &t); err != nil {
+					return ""
+				}
+				afterKey = strings.TrimSpace(text) == "UserName"
+			case "string":
+				if !afterKey {
+					continue
+				}
+				var text string
+				if err := dec.DecodeElement(&text, &t); err != nil {
+					return ""
+				}
+				return text
+			}
+		}
+	}
 }
 
 func notInstalledError(opts Options, command string) error {
