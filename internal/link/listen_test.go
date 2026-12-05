@@ -386,7 +386,7 @@ func TestUnauthenticatedCapAppliesToListener(t *testing.T) {
 	linktest.Introduce(dialer.peers, acceptor.peers, "dialer", "acceptor")
 
 	// The registry is built in New, so replace it before the first Listen.
-	acceptor.l.unauth = newUnauthRegistry(2, 8, acceptor.l.firstFrameTimeout, acceptor.l.logger, acceptor.clock.AfterFunc)
+	acceptor.l.unauth = newUnauthRegistry(2, 8, maxUnauthenticatedPerRelay, acceptor.l.firstFrameTimeout, acceptor.l.logger, acceptor.clock.AfterFunc)
 	addr := listenNodeAddr(t, acceptor)
 
 	var raw []net.Conn

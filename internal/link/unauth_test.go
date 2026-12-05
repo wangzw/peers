@@ -150,7 +150,11 @@ func roundTrip(t *testing.T, tc *trackedConn, client net.Conn) {
 }
 
 func newTestRegistry(max, maxPerSource int, timers *manualTimers) *unauthRegistry {
-	return newUnauthRegistry(max, maxPerSource, 10*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), timers.afterFunc)
+	return newTestRegistryLogger(max, maxPerSource, timers, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func newTestRegistryLogger(max, maxPerSource int, timers *manualTimers, logger *slog.Logger) *unauthRegistry {
+	return newUnauthRegistry(max, maxPerSource, maxUnauthenticatedPerRelay, 10*time.Second, logger, timers.afterFunc)
 }
 
 // TestFirstFrameDeadlineClosesSilentConn checks that the deadline closes a
@@ -452,7 +456,7 @@ func TestKnownPeerPoolClosesOldestOfFingerprint(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	timers := &manualTimers{}
-	reg := newUnauthRegistry(64, 8, 10*time.Second, logger, timers.afterFunc)
+	reg := newUnauthRegistry(64, 8, maxUnauthenticatedPerRelay, 10*time.Second, logger, timers.afterFunc)
 	fp := Fingerprint{0xAB}
 
 	first := &fakeSourceConn{remote: "198.51.100.1:4000"}
@@ -567,7 +571,7 @@ func TestEvictionLogsSourceAndCause(t *testing.T) {
 			var buf bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			timers := &manualTimers{}
-			reg := newUnauthRegistry(tt.max, tt.maxPerSource, 10*time.Second, logger, timers.afterFunc)
+			reg := newUnauthRegistry(tt.max, tt.maxPerSource, maxUnauthenticatedPerRelay, 10*time.Second, logger, timers.afterFunc)
 
 			for _, remote := range tt.remote {
 				reg.track(&fakeSourceConn{remote: remote})
@@ -593,5 +597,348 @@ func TestEvictionLogsSourceAndCause(t *testing.T) {
 				t.Fatalf("log cause = %v, want %q", got, tt.wantCause)
 			}
 		})
+	}
+}
+
+// TestRelayLimitClosesOldestOfBusiestTag checks that one relay's connections,
+// whatever their dialer tag, are limited to the per-relay cap and that the
+// closed connection is the oldest of the busiest tag.
+func TestRelayLimitClosesOldestOfBusiestTag(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	var conns []*fakeSourceConn
+	for i := 0; i < 17; i++ {
+		c := &fakeSourceConn{remote: fmt.Sprintf("relay://r1.example:17444#tag%d", i)}
+		reg.track(c)
+		conns = append(conns, c)
+	}
+
+	if !conns[0].isClosed() {
+		t.Fatal("oldest connection of the busiest tag is open, want closed at the relay limit")
+	}
+	for i := 1; i < len(conns); i++ {
+		if conns[i].isClosed() {
+			t.Fatalf("connection %d closed, want open", i)
+		}
+	}
+	if got := reg.count(); got != 16 {
+		t.Fatalf("count at the relay limit = %d, want 16", got)
+	}
+}
+
+// TestRelayLimitClosesBusiestTag checks that over the per-relay cap the victim
+// belongs to the tag with the most connections, not to a smaller tag, even when
+// the smaller tag's connection is the relay's oldest.
+func TestRelayLimitClosesBusiestTag(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	byTag := make(map[string][]*fakeSourceConn)
+	// The busiest tag connects last, so the relay's earliest connection belongs
+	// to the smallest tag: evicting the relay's oldest connection keeps the
+	// busiest tag's oldest one open, which the assertions reject.
+	for _, tag := range []struct {
+		name string
+		n    int
+	}{{"d", 1}, {"a", 8}, {"b", 6}, {"c", 2}} {
+		for i := 0; i < tag.n; i++ {
+			c := &fakeSourceConn{remote: "relay://r1.example:17444#" + tag.name}
+			reg.track(c)
+			byTag[tag.name] = append(byTag[tag.name], c)
+		}
+	}
+
+	if !byTag["a"][0].isClosed() {
+		t.Fatal("oldest connection of the busiest tag is open, want closed")
+	}
+	if byTag["d"][0].isClosed() {
+		t.Fatal("only connection of the smallest tag closed, want open")
+	}
+	for _, tag := range []string{"a", "b", "c", "d"} {
+		for i, c := range byTag[tag] {
+			if tag == "a" && i == 0 {
+				continue
+			}
+			if c.isClosed() {
+				t.Fatalf("connection %d of tag %s closed, want open", i, tag)
+			}
+		}
+	}
+	if got := reg.count(); got != 16 {
+		t.Fatalf("count at the relay limit = %d, want 16", got)
+	}
+}
+
+// TestRelayLimitTieClosesTagWithOldestConnection checks that when two tags tie
+// for the most connections, the tag whose oldest connection is oldest loses its
+// oldest connection, even when a smaller tag holds the relay's oldest one.
+func TestRelayLimitTieClosesTagWithOldestConnection(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	// The connection under "c" comes first so the relay's earliest connection is
+	// in the smallest tag; "b" and "a" then alternate to 8 each, b first, making
+	// 17. "b" holds the oldest connection among the tied tags while "a" is the
+	// smaller source string, so a tie broken by name would close the wrong one.
+	cFirst := &fakeSourceConn{remote: "relay://r1.example:17444#c"}
+	reg.track(cFirst)
+	var aConns, bConns []*fakeSourceConn
+	for i := 0; i < 8; i++ {
+		b := &fakeSourceConn{remote: "relay://r1.example:17444#b"}
+		reg.track(b)
+		bConns = append(bConns, b)
+		a := &fakeSourceConn{remote: "relay://r1.example:17444#a"}
+		reg.track(a)
+		aConns = append(aConns, a)
+	}
+
+	if !bConns[0].isClosed() {
+		t.Fatal("oldest connection of the tied tag connected first is open, want closed")
+	}
+	if aConns[0].isClosed() {
+		t.Fatal("oldest connection of the tied tag connected later closed, want open")
+	}
+	if cFirst.isClosed() {
+		t.Fatal("relay's oldest connection in the smallest tag closed, want open")
+	}
+	if got := reg.count(); got != 16 {
+		t.Fatalf("count at the relay limit = %d, want 16", got)
+	}
+}
+
+// TestRelayLimitSparesOtherRelaysAndDirectSources checks that one relay over
+// its limit closes only its own connections.
+func TestRelayLimitSparesOtherRelaysAndDirectSources(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	other := &fakeSourceConn{remote: "relay://r2.example:17444#x"}
+	reg.track(other)
+	direct := &fakeSourceConn{remote: "198.51.100.7:4000"}
+	reg.track(direct)
+
+	var conns []*fakeSourceConn
+	for i := 0; i < 17; i++ {
+		c := &fakeSourceConn{remote: fmt.Sprintf("relay://r1.example:17444#tag%d", i)}
+		reg.track(c)
+		conns = append(conns, c)
+	}
+
+	if !conns[0].isClosed() {
+		t.Fatal("oldest connection of the flooding relay is open, want closed")
+	}
+	if other.isClosed() {
+		t.Fatal("connection through another relay closed, want open")
+	}
+	if direct.isClosed() {
+		t.Fatal("direct connection closed, want open")
+	}
+	if got := reg.count(); got != 18 {
+		t.Fatalf("count = %d, want 16 relayed plus one other relay and one direct", got)
+	}
+}
+
+// TestRelayPerTagLimitClosesOldestOfTag checks that the per-source cap of 8
+// still applies to one dialer tag at a relay.
+func TestRelayPerTagLimitClosesOldestOfTag(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	var same []*fakeSourceConn
+	for i := 0; i < 9; i++ {
+		c := &fakeSourceConn{remote: "relay://r1.example:17444#same"}
+		reg.track(c)
+		same = append(same, c)
+	}
+
+	if !same[0].isClosed() {
+		t.Fatal("oldest connection of the flooding tag is open, want closed")
+	}
+	for i := 1; i < len(same); i++ {
+		if same[i].isClosed() {
+			t.Fatalf("connection %d of the flooding tag closed, want open", i)
+		}
+	}
+	if got := reg.count(); got != 8 {
+		t.Fatalf("count = %d, want 8", got)
+	}
+}
+
+// TestRelayLimitsRunInOrderOnUpdatedCounts checks that the source and relay
+// checks run one after another on the counts left by the previous one, each
+// closing at most one connection.
+func TestRelayLimitsRunInOrderOnUpdatedCounts(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	// Tag "a" reaches its per-source cap of 8, and eight other tags hold one
+	// connection each: 16 in all, exactly the per-relay cap.
+	var aConns []*fakeSourceConn
+	for i := 0; i < 8; i++ {
+		c := &fakeSourceConn{remote: "relay://r1.example:17444#a"}
+		reg.track(c)
+		aConns = append(aConns, c)
+	}
+	var others []*fakeSourceConn
+	for i := 0; i < 8; i++ {
+		c := &fakeSourceConn{remote: fmt.Sprintf("relay://r1.example:17444#t%d", i)}
+		reg.track(c)
+		others = append(others, c)
+	}
+
+	// The 17th connection overflows both caps; the relay check must act on the
+	// count left after the source check closed one, not on the count before it.
+	a := &fakeSourceConn{remote: "relay://r1.example:17444#a"}
+	reg.track(a)
+
+	if !aConns[0].isClosed() {
+		t.Fatal("oldest connection of the flooding tag is open, want closed")
+	}
+	if a.isClosed() {
+		t.Fatal("new connection closed, want open")
+	}
+	for i := 1; i < len(aConns); i++ {
+		if aConns[i].isClosed() {
+			t.Fatalf("connection %d of the flooding tag closed, want open", i)
+		}
+	}
+	for i, c := range others {
+		if c.isClosed() {
+			t.Fatalf("connection %d of the other tags closed, want open", i)
+		}
+	}
+	if got := reg.count(); got != 16 {
+		t.Fatalf("count = %d, want 16", got)
+	}
+}
+
+// TestRelayGlobalLimitRunsOnUpdatedCounts checks that the global check after the
+// relay check sees the count the relay check left, not the count before it.
+func TestRelayGlobalLimitRunsOnUpdatedCounts(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(17, 8, timers)
+
+	direct := &fakeSourceConn{remote: "198.51.100.7:4000"}
+	reg.track(direct)
+
+	var conns []*fakeSourceConn
+	for i := 0; i < 17; i++ {
+		c := &fakeSourceConn{remote: fmt.Sprintf("relay://r1.example:17444#tag%d", i)}
+		reg.track(c)
+		conns = append(conns, c)
+	}
+
+	// The 17th relayed connection pushes the registry to 18, over both caps. The
+	// relay check closes one, leaving 17, exactly the global cap, so the global
+	// check must not close the direct connection that an unupdated count would
+	// make it evict.
+	if direct.isClosed() {
+		t.Fatal("direct connection closed, want open after the relay check freed the slot")
+	}
+	if !conns[0].isClosed() {
+		t.Fatal("oldest connection of the flooding relay is open, want closed at the relay limit")
+	}
+	if got := reg.count(); got != 17 {
+		t.Fatalf("count = %d, want 17", got)
+	}
+}
+
+// TestRelayLimitCountsTaglessAndTaggedSourcesTogether checks that connections
+// through one relay without a dialer tag and with one share the per-relay cap.
+func TestRelayLimitCountsTaglessAndTaggedSourcesTogether(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	var tagless []*fakeSourceConn
+	for i := 0; i < 8; i++ {
+		c := &fakeSourceConn{remote: "relay://r1.example:17444"}
+		reg.track(c)
+		tagless = append(tagless, c)
+	}
+	var tagged []*fakeSourceConn
+	for i := 0; i < 8; i++ {
+		c := &fakeSourceConn{remote: fmt.Sprintf("relay://r1.example:17444#t%d", i)}
+		reg.track(c)
+		tagged = append(tagged, c)
+	}
+
+	// The tagless group is the busiest source, so the relay's eviction takes the
+	// oldest connection of it.
+	extra := &fakeSourceConn{remote: "relay://r1.example:17444#new"}
+	reg.track(extra)
+
+	if !tagless[0].isClosed() {
+		t.Fatal("oldest tagless connection is open, want closed at the relay limit")
+	}
+	for i := 1; i < len(tagless); i++ {
+		if tagless[i].isClosed() {
+			t.Fatalf("tagless connection %d closed, want open", i)
+		}
+	}
+	for i, c := range tagged {
+		if c.isClosed() {
+			t.Fatalf("tagged connection %d closed, want open", i)
+		}
+	}
+	if extra.isClosed() {
+		t.Fatal("new tagged connection closed, want open")
+	}
+	if got := reg.count(); got != 16 {
+		t.Fatalf("count at the relay limit = %d, want 16", got)
+	}
+}
+
+// TestRelayLimitIgnoresKnownPeerPool checks that a known-peer connection does
+// not count toward the per-relay cap.
+func TestRelayLimitIgnoresKnownPeerPool(t *testing.T) {
+	timers := &manualTimers{}
+	reg := newTestRegistry(64, 8, timers)
+
+	known := &fakeSourceConn{remote: "relay://r1.example:17444#known"}
+	reg.track(known).promoteKnown(Fingerprint{0x5A})
+
+	var conns []*fakeSourceConn
+	for i := 0; i < 16; i++ {
+		c := &fakeSourceConn{remote: fmt.Sprintf("relay://r1.example:17444#tag%d", i)}
+		reg.track(c)
+		conns = append(conns, c)
+	}
+
+	if known.isClosed() {
+		t.Fatal("known-peer connection closed at the relay limit, want open")
+	}
+	for i, c := range conns {
+		if c.isClosed() {
+			t.Fatalf("connection %d closed at exactly the relay cap, want open", i)
+		}
+	}
+	if got := reg.count(); got != 16 {
+		t.Fatalf("count = %d, want 16", got)
+	}
+}
+
+// TestRelayLimitLogsSourceAndCause checks the Debug record for a per-relay
+// eviction: cause relay_limit and the closed connection's source with its tag.
+func TestRelayLimitLogsSourceAndCause(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	timers := &manualTimers{}
+	reg := newTestRegistryLogger(64, 8, timers, logger)
+
+	for i := 0; i < 17; i++ {
+		reg.track(&fakeSourceConn{remote: fmt.Sprintf("relay://r1.example:17444#tag%d", i)})
+	}
+
+	entry := findClosedLog(t, buf.String())
+	if entry == nil {
+		t.Fatalf("no \"link: closed an unauthenticated connection\" record in %q", buf.String())
+	}
+	wantSource := "relay://r1.example:17444#tag0"
+	if got := entry["source"]; got != wantSource {
+		t.Fatalf("log source = %v, want %q", got, wantSource)
+	}
+	if got := entry["cause"]; got != "relay_limit" {
+		t.Fatalf("log cause = %v, want %q", got, "relay_limit")
 	}
 }

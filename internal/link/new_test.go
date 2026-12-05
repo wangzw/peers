@@ -61,6 +61,9 @@ func TestNewDefaults(t *testing.T) {
 	if l.maxUnauthenticatedPerSource != 8 {
 		t.Errorf("maxUnauthenticatedPerSource = %d, want 8", l.maxUnauthenticatedPerSource)
 	}
+	if l.maxUnauthenticatedPerRelay != 16 {
+		t.Errorf("maxUnauthenticatedPerRelay = %d, want 16", l.maxUnauthenticatedPerRelay)
+	}
 	if l.enforcementMinTime != 5*time.Second {
 		t.Errorf("enforcementMinTime = %v, want 5s", l.enforcementMinTime)
 	}

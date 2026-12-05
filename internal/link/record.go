@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"encoding/binary"
+	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
@@ -475,10 +476,15 @@ func (l *Link) setLastRelayFailure(rec *record, failure RelayFailure) {
 }
 
 // connectionRelay returns the relay's canonical host:port for a relayed remote
-// address, or the empty string for a direct one.
+// address, without the dialer tag an accepted connection carries, or the empty
+// string for a direct one.
 func connectionRelay(remote string) string {
 	if !isRelayAddress(remote) {
 		return ""
 	}
-	return remote[len(relayaddr.Scheme):]
+	relay := remote[len(relayaddr.Scheme):]
+	if i := strings.IndexByte(relay, '#'); i >= 0 {
+		relay = relay[:i]
+	}
+	return relay
 }
