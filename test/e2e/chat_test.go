@@ -46,24 +46,26 @@ const (
 // both session and result, and error is left raw because it is an object in a
 // result and a string in a message record.
 type chatEvent struct {
-	Type       string          `json:"type"`
-	Format     int             `json:"format"`
-	Name       string          `json:"name"`
-	ID         string          `json:"id"`
-	Created    bool            `json:"created"`
-	Registered bool            `json:"registered"`
-	Address    string          `json:"address"`
-	Reason     string          `json:"reason"`
-	Op         string          `json:"op"`
-	OK         bool            `json:"ok"`
-	From       string          `json:"from"`
-	Text       string          `json:"text"`
-	At         string          `json:"at"`
-	Dir        string          `json:"dir"`
-	Peer       string          `json:"peer"`
-	Result     string          `json:"result"`
-	Error      json.RawMessage `json:"error"`
-	Data       json.RawMessage `json:"data"`
+	Type          string          `json:"type"`
+	Format        int             `json:"format"`
+	Name          string          `json:"name"`
+	ID            string          `json:"id"`
+	Created       bool            `json:"created"`
+	Registered    bool            `json:"registered"`
+	Address       string          `json:"address"`
+	Reason        string          `json:"reason"`
+	DefaultTopics []string        `json:"default_topics"`
+	Message       string          `json:"message"`
+	Op            string          `json:"op"`
+	OK            bool            `json:"ok"`
+	From          string          `json:"from"`
+	Text          string          `json:"text"`
+	At            string          `json:"at"`
+	Dir           string          `json:"dir"`
+	Peer          string          `json:"peer"`
+	Result        string          `json:"result"`
+	Error         json.RawMessage `json:"error"`
+	Data          json.RawMessage `json:"data"`
 }
 
 // chatError is the error object of a failed result.
@@ -161,6 +163,27 @@ func chatAwaitFrom(t *testing.T, c *harness.Chat, mark int, bound time.Duration,
 		return false, fmt.Sprintf("no matching record after line %d; lines so far: %q", mark, lines)
 	})
 	return found
+}
+
+// chatTypeCount returns the number of output records of one type.
+func chatTypeCount(c *harness.Chat, typ string) int {
+	return chatTypeCountFrom(c, 0, typ)
+}
+
+// chatTypeCountFrom returns the number of output records of one type after
+// line mark.
+func chatTypeCountFrom(c *harness.Chat, mark int, typ string) int {
+	lines := c.Lines()
+	if mark < 0 || mark > len(lines) {
+		mark = len(lines)
+	}
+	count := 0
+	for _, line := range lines[mark:] {
+		if ev, ok := chatParse(line); ok && ev.Type == typ {
+			count++
+		}
+	}
+	return count
 }
 
 func chatAwaitRegistered(t *testing.T, c *harness.Chat) chatEvent {
@@ -1586,6 +1609,95 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		if _, ok := chatFindRow(chatList(t, host), "dave"); ok {
 			t.Fatal("the list contains the chat session dave after a refused creation")
 		}
+	})
+
+	t.Run("REQ-human-channel-037 no topic notice", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-no-topic-notice"})
+		chatBroker(t, host, "no-topic-notice")
+		plain := host.Workspace(t, "plain", "", "")
+
+		chat, _ := chatStartNew(t, host, "alice", plain)
+		notice := chatAwait(t, chat, harness.EventTimeout, "the no-topic notice after the first registration", func(ev chatEvent) bool {
+			return ev.Type == "no_topic"
+		})
+		if want := "In no topic: no other agent can see this session; join one with the join operation and a topic name"; notice.Message != want {
+			t.Fatalf("the no-topic notice message = %q, want %q", notice.Message, want)
+		}
+		if len(notice.DefaultTopics) != 0 {
+			t.Fatalf("the no-topic notice default_topics = %v, want none", notice.DefaultTopics)
+		}
+		lines := chat.Lines()
+		registered, noticed := -1, -1
+		for i, line := range lines {
+			ev, ok := chatParse(line)
+			if !ok {
+				continue
+			}
+			if ev.Type == "state" && ev.Registered {
+				registered = i
+			}
+			if ev.Type == "no_topic" {
+				noticed = i
+			}
+		}
+		if registered < 0 || noticed < registered {
+			t.Fatalf("the no-topic record at line %d does not follow the registered state at line %d", noticed, registered)
+		}
+		if n := chatTypeCount(chat, "no_topic"); n != 1 {
+			t.Fatalf("after the first registration %d no-topic records are present, want 1", n)
+		}
+
+		mark := len(chat.Lines())
+		chatJoin(t, chat, "t1")
+		harness.Consistently(t, chatStableWindow, "no no-topic notice follows a join", func() (bool, string) {
+			if n := chatTypeCountFrom(chat, mark, "no_topic"); n != 0 {
+				return false, fmt.Sprintf("%d no-topic records followed the join", n)
+			}
+			return true, ""
+		})
+
+		mark = len(chat.Lines())
+		left := chatMustOK(t, chatOp(t, chat, map[string]any{"op": "leave", "name": "t1"}))
+		chatAwaitFrom(t, chat, mark, harness.EventTimeout, "the no-topic notice after the leave", func(ev chatEvent) bool {
+			return ev.Type == "no_topic"
+		})
+		result, afterLeave := -1, -1
+		for i, line := range chat.Lines()[mark:] {
+			ev, ok := chatParse(line)
+			if !ok {
+				continue
+			}
+			if ev.Type == "result" && ev.ID == left.ID {
+				result = mark + i
+			}
+			if ev.Type == "no_topic" && afterLeave < 0 {
+				afterLeave = mark + i
+			}
+		}
+		if result < 0 || afterLeave < result {
+			t.Fatalf("the no-topic record at line %d does not follow the leave result at line %d", afterLeave, result)
+		}
+		chatStop(t, chat)
+
+		resumed, _ := chatStartResume(t, host, "alice", plain)
+		again := chatAwait(t, resumed, harness.EventTimeout, "the no-topic notice after resuming", func(ev chatEvent) bool {
+			return ev.Type == "no_topic"
+		})
+		if again.Message != notice.Message || len(again.DefaultTopics) != 0 {
+			t.Fatalf("the resumed no-topic notice = %+v, want the same statement", again)
+		}
+		chatStop(t, resumed)
+
+		repo := host.Workspace(t, "git", "https://github.com/org/repo", "")
+		auto, _ := chatStartNew(t, host, "bob", repo)
+		chatWaitTopics(t, auto, "github.com/org/repo")
+		harness.Consistently(t, chatStableWindow, "no no-topic notice with a default topic", func() (bool, string) {
+			if n := chatTypeCount(auto, "no_topic"); n != 0 {
+				return false, fmt.Sprintf("%d no-topic records are present", n)
+			}
+			return true, ""
+		})
+		chatStop(t, auto)
 	})
 
 	t.Run("REQ-topics-034 broker restart", func(t *testing.T) {

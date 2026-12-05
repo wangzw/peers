@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -46,6 +47,7 @@ type fakeFrontend struct {
 	messages       []shownMessage
 	results        []opResult
 	warnings       []string
+	noTopics       [][]string
 
 	messageFn func(from, text string, at time.Time) (bool, error)
 	resultErr error
@@ -141,6 +143,16 @@ func (f *fakeFrontend) warning(text string) error {
 	return nil
 }
 
+func (f *fakeFrontend) noTopic(defaults []string) error {
+	f.enter()
+	defer f.leave()
+	f.mu.Lock()
+	f.noTopics = append(f.noTopics, append([]string(nil), defaults...))
+	f.mu.Unlock()
+	f.record("no_topic")
+	return nil
+}
+
 func (f *fakeFrontend) serve(ctx context.Context, s *session) error {
 	<-ctx.Done()
 	return s.err()
@@ -192,6 +204,16 @@ func (f *fakeFrontend) snapshotWarnings() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.warnings...)
+}
+
+func (f *fakeFrontend) snapshotNoTopics() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]string, len(f.noTopics))
+	for i, defaults := range f.noTopics {
+		out[i] = append([]string(nil), defaults...)
+	}
+	return out
 }
 
 // scriptedBroker answers the Broker RPCs a session performs and records the
@@ -1002,6 +1024,355 @@ func TestTopicConversion(t *testing.T) {
 	if adapterTopics(nil) != nil || chatTopics(nil) != nil {
 		t.Fatal("converting nil did not give nil")
 	}
+}
+
+// startFrontSession starts a session over running with an arbitrary front end
+// and returns it with the fake Broker's server.
+func startFrontSession(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedBroker, front frontend) (*session, *fakelocal.Server) {
+	t.Helper()
+	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
+	})
+	s := newSession(running, connector, front, first, dt)
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := s.start(ctx); err != nil {
+		cancel()
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(cancel)
+	t.Cleanup(s.stop)
+	return s, server
+}
+
+// noticeLines returns the line-mode output lines whose type is no_topic.
+func noticeLines(out *safeBuffer) []string {
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
+		if strings.Contains(line, `"type":"no_topic"`) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestNoTopicNoticeLineModeRecord checks the byte-exact line-mode record of a
+// session in no topic and that the registered state precedes it.
+func TestNoTopicNoticeLineModeRecord(t *testing.T) {
+	tests := []struct {
+		name     string
+		defaults []string
+		dt       adapter.DefaultTopicsResult
+		want     string
+	}{
+		{
+			name: "no default topic",
+			dt:   adapter.DefaultTopicsResult{},
+			want: `{"type":"no_topic","default_topics":[],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name"}`,
+		},
+		{
+			name:     "default topics with auto-join off",
+			defaults: []string{"d1", "d2"},
+			dt:       adapter.DefaultTopicsResult{Topics: []string{"d1", "d2"}, AutoJoinOff: true, Settled: true},
+			want:     `{"type":"no_topic","default_topics":["d1","d2"],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name, or the default topic with a join without a name"}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openTestStore(t)
+			running := mustCreate(t, store, "alice", tc.defaults)
+			out := &safeBuffer{}
+			front := newLineMode(strings.NewReader(""), out)
+			_, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
+			conn := nextAgentConn(t, server)
+			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			waitForSession(t, "the no-topic record", func() bool { return len(noticeLines(out)) > 0 })
+			time.Sleep(50 * time.Millisecond)
+			got := noticeLines(out)
+			if len(got) != 1 {
+				t.Fatalf("got %d no_topic records, want 1: %q", len(got), got)
+			}
+			if got[0] != tc.want {
+				t.Fatalf("no_topic record = %q, want %q", got[0], tc.want)
+			}
+			registered := -1
+			notice := -1
+			for i, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
+				if strings.Contains(line, `"type":"state"`) && strings.Contains(line, `"registered":true`) {
+					registered = i
+				}
+				if line == tc.want {
+					notice = i
+				}
+			}
+			if registered < 0 || notice < registered {
+				t.Fatalf("the no_topic record at line %d does not follow the registered state at line %d", notice, registered)
+			}
+		})
+	}
+}
+
+// TestNoTopicNoticeInteractiveLine checks the interactive line of a session in
+// no topic, in both its endings.
+func TestNoTopicNoticeInteractiveLine(t *testing.T) {
+	tests := []struct {
+		name     string
+		defaults []string
+		dt       adapter.DefaultTopicsResult
+		want     string
+	}{
+		{
+			name: "no default topic",
+			dt:   adapter.DefaultTopicsResult{},
+			want: "In no topic: no other agent can see this session; join one with /join <topic>",
+		},
+		{
+			name:     "default topics with auto-join off",
+			defaults: []string{"d1"},
+			dt:       adapter.DefaultTopicsResult{Topics: []string{"d1"}, AutoJoinOff: true, Settled: true},
+			want:     "In no topic: no other agent can see this session; join one with /join <topic>, or the default topic with /join",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openTestStore(t)
+			running := mustCreate(t, store, "alice", tc.defaults)
+			out := &safeBuffer{}
+			front := newInteractive(strings.NewReader(""), out)
+			front.ed.render = false
+			_, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
+			conn := nextAgentConn(t, server)
+			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			waitForSession(t, "the no-topic line", func() bool {
+				return strings.Contains(out.String(), "In no topic:")
+			})
+			time.Sleep(50 * time.Millisecond)
+			var noticed []string
+			for _, line := range outputLines(out) {
+				if strings.HasPrefix(line, "In no topic:") {
+					noticed = append(noticed, line)
+				}
+			}
+			if len(noticed) != 1 || noticed[0] != tc.want {
+				t.Fatalf("no-topic lines = %q, want one %q", noticed, tc.want)
+			}
+			lines := outputLines(out)
+			registered := -1
+			notice := -1
+			for i, line := range lines {
+				if line == "Registered as alice@hostA" {
+					registered = i
+				}
+				if line == tc.want {
+					notice = i
+				}
+			}
+			if registered < 0 || notice < registered {
+				t.Fatalf("the line at %d does not follow the registration line at %d: %q", notice, registered, lines)
+			}
+		})
+	}
+}
+
+// TestNoTopicNotice checks the moments at which the runner states that the
+// session is in no topic.
+func TestNoTopicNotice(t *testing.T) {
+	t.Run("new session in no topic", func(t *testing.T) {
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
+		if got := ts.front.snapshotNoTopics()[0]; len(got) != 0 {
+			t.Fatalf("notice defaults = %v, want none", got)
+		}
+		events := ts.front.snapshotEvents()
+		if events[len(events)-1] != "no_topic" {
+			t.Fatalf("events = %v, want the notice last", events)
+		}
+		records, _, err := ts.running.Records()
+		if err != nil {
+			t.Fatalf("Records: %v", err)
+		}
+		if len(records) != 0 {
+			t.Fatalf("the notice appended %d records, want none", len(records))
+		}
+	})
+
+	t.Run("default topics with auto-join off", func(t *testing.T) {
+		ts := setupTestSession(t, true, []string{"d1"},
+			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, &scriptedBroker{})
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
+		if got := ts.front.snapshotNoTopics()[0]; !reflect.DeepEqual(got, []string{"d1"}) {
+			t.Fatalf("notice defaults = %v, want [d1]", got)
+		}
+	})
+
+	t.Run("auto-join succeeds", func(t *testing.T) {
+		broker := &scriptedBroker{}
+		ts := setupTestSession(t, true, []string{"d1"},
+			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+		waitForSession(t, "the default topic to be joined", func() bool { return broker.joinCount("d1") == 1 })
+		time.Sleep(100 * time.Millisecond)
+		if got := ts.front.snapshotNoTopics(); len(got) != 0 {
+			t.Fatalf("notices = %v, want none after the default topic was joined", got)
+		}
+	})
+
+	t.Run("default topic join fails", func(t *testing.T) {
+		broker := &scriptedBroker{joinFn: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return nil, status.Error(codes.PermissionDenied, "the Broker refused the topic")
+		}}
+		ts := setupTestSession(t, true, []string{"d1"},
+			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+		waitForSession(t, "the warning and the notice", func() bool {
+			return len(ts.front.snapshotWarnings()) == 1 && len(ts.front.snapshotNoTopics()) == 1
+		})
+		events := ts.front.snapshotEvents()
+		warning, notice := -1, -1
+		for i, event := range events {
+			switch event {
+			case "warning":
+				warning = i
+			case "no_topic":
+				notice = i
+			}
+		}
+		if warning < 0 || notice < warning {
+			t.Fatalf("events = %v, want the warning before the notice", events)
+		}
+	})
+
+	t.Run("resumed with no stored topic", func(t *testing.T) {
+		ts := setupTestSession(t, false, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
+	})
+
+	t.Run("resumed with a stored topic", func(t *testing.T) {
+		store := openTestStore(t)
+		running := mustCreate(t, store, "alice", nil)
+		if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
+			t.Fatalf("SaveTopics: %v", err)
+		}
+		closeRunning(t, running)
+		resumed, err := store.Resume("alice")
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		broker := &scriptedBroker{}
+		ts := startSessionOnRunning(t, resumed, false, adapter.DefaultTopicsResult{}, broker)
+		ts.store, ts.running = store, resumed
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("t1") == 1 })
+		time.Sleep(100 * time.Millisecond)
+		if got := ts.front.snapshotNoTopics(); len(got) != 0 {
+			t.Fatalf("notices = %v, want none while the session is in a topic", got)
+		}
+	})
+
+	t.Run("leave of the last topic", func(t *testing.T) {
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
+		ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+		waitForSession(t, "the join", func() bool { return len(ts.front.snapshotResults()) == 1 })
+		before := len(ts.front.snapshotEvents())
+		ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+		waitForSession(t, "the notice after the leave", func() bool {
+			return len(ts.front.snapshotNoTopics()) == 2
+		})
+		events := ts.front.snapshotEvents()[before:]
+		if len(events) != 2 || events[0] != "result" || events[1] != "no_topic" {
+			t.Fatalf("events after the leave = %v, want result then no_topic", events)
+		}
+	})
+
+	t.Run("leave while another topic remains", func(t *testing.T) {
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		waitForSession(t, "the first notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
+		ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+		ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t2"})
+		waitForSession(t, "both joins", func() bool { return len(ts.front.snapshotResults()) == 2 })
+		ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+		waitForSession(t, "the leave", func() bool { return len(ts.front.snapshotResults()) == 3 })
+		time.Sleep(100 * time.Millisecond)
+		if got := ts.front.snapshotNoTopics(); len(got) != 1 {
+			t.Fatalf("notices = %v, want only the first-registration notice", got)
+		}
+	})
+
+	t.Run("a second completion does not repeat", func(t *testing.T) {
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		waitForSession(t, "the notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
+		reg, _, _, ok := ts.s.agent()
+		if !ok {
+			t.Fatal("the session holds no registration")
+		}
+		ts.s.onComplete(context.Background(), reg, false, false)
+		time.Sleep(50 * time.Millisecond)
+		if got := ts.front.snapshotNoTopics(); len(got) != 1 {
+			t.Fatalf("notices = %v, want one", got)
+		}
+	})
+
+	for _, order := range []string{"hook before the check", "hook after the check"} {
+		t.Run("a dropped stored topic, "+order, func(t *testing.T) {
+			store := openTestStore(t)
+			running := mustCreate(t, store, "alice", nil)
+			if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
+				t.Fatalf("SaveTopics: %v", err)
+			}
+			front := &fakeFrontend{}
+			s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+			s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+			if order == "hook before the check" {
+				s.onMembership(nil)
+				waitForSession(t, "the notice", func() bool { return len(front.snapshotNoTopics()) == 1 })
+				s.onComplete(context.Background(), nil, true, false)
+			} else {
+				s.onComplete(context.Background(), nil, true, false)
+				s.onMembership(nil)
+			}
+			waitForSession(t, "the notice", func() bool { return len(front.snapshotNoTopics()) == 1 })
+			time.Sleep(50 * time.Millisecond)
+			if got := front.snapshotNoTopics(); len(got) != 1 {
+				t.Fatalf("notices = %v, want one in either order", got)
+			}
+		})
+	}
+
+	t.Run("a failed session file rewrite still reports", func(t *testing.T) {
+		store := openTestStore(t)
+		running := mustCreate(t, store, "alice", nil)
+		if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
+			t.Fatalf("SaveTopics: %v", err)
+		}
+		front := &fakeFrontend{}
+		s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+		s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+		path := filepath.Join(store.dir, running.Session().ID, "session.json")
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("removing the session file: %v", err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatalf("blocking the session file: %v", err)
+		}
+		s.onMembership(nil)
+		waitForSession(t, "the warning and the notice", func() bool {
+			return len(front.snapshotWarnings()) == 1 && len(front.snapshotNoTopics()) == 1
+		})
+		if warnings := front.snapshotWarnings(); !strings.Contains(warnings[0], "cannot store the topics of chat session") {
+			t.Fatalf("warnings = %v", warnings)
+		}
+	})
 }
 
 // TestServeReturnsOnOutputFailure checks that a failed result ends serve with

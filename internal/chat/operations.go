@@ -107,7 +107,9 @@ func (s *session) join(ctx context.Context, op operation) (opResult, *Record) {
 	defer cancel()
 	var topics []string
 	for _, name := range names {
+		s.beginMembershipOp()
 		joined, err := reg.Join(cctx, name, op.Public, op.Description)
+		s.endMembershipOp()
 		if err != nil {
 			return s.operationFailed(op, err), nil
 		}
@@ -134,7 +136,9 @@ func (s *session) leave(ctx context.Context, op operation) (opResult, *Record) {
 	defer cancel()
 	topics := membershipNames(s.running.Session().Topics)
 	for _, name := range names {
+		s.beginMembershipOp()
 		left, err := reg.Leave(cctx, name)
+		s.endMembershipOp()
 		if err != nil {
 			return s.operationFailed(op, err), nil
 		}

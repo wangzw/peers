@@ -910,6 +910,28 @@ func TestInteractiveOutputLines(t *testing.T) {
 			t.Fatalf("lines = %q, want %q", got, want)
 		}
 	})
+
+	t.Run("no topic", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.noTopic(nil); err != nil {
+			t.Fatalf("noTopic: %v", err)
+		}
+		want := []string{"In no topic: no other agent can see this session; join one with /join <topic>"}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no topic with default topics", func(t *testing.T) {
+		i, out := newDirectInteractive()
+		if err := i.noTopic([]string{"d1"}); err != nil {
+			t.Fatalf("noTopic: %v", err)
+		}
+		want := []string{"In no topic: no other agent can see this session; join one with /join <topic>, or the default topic with /join"}
+		if got := outputLines(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestInteractiveErrorForms(t *testing.T) {
