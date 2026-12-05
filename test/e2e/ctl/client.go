@@ -572,6 +572,68 @@ func (c *Client) ChatWait(ctx context.Context, req ChatWaitRequest) (ChatWaitRes
 	return out, err
 }
 
+// GatewayStart starts a test gateway under an id and returns its listen
+// address.
+func (c *Client) GatewayStart(ctx context.Context, req GatewayStartRequest) (GatewayStartResult, error) {
+	var out GatewayStartResult
+	err := c.do(ctx, "/v1/gateway/start", req, &out)
+	return out, err
+}
+
+// GatewayStop stops a test gateway by id.
+func (c *Client) GatewayStop(ctx context.Context, req GatewayIDRequest) error {
+	return c.do(ctx, "/v1/gateway/stop", req, nil)
+}
+
+// GatewayRequests lists the request lines a test gateway read.
+func (c *Client) GatewayRequests(ctx context.Context, req GatewayIDRequest) (GatewayRequestsResult, error) {
+	var out GatewayRequestsResult
+	err := c.do(ctx, "/v1/gateway/requests", req, &out)
+	return out, err
+}
+
+// GatewayBuffer switches stream buffering on a test gateway.
+func (c *Client) GatewayBuffer(ctx context.Context, req GatewayBufferRequest) error {
+	return c.do(ctx, "/v1/gateway/buffer", req, nil)
+}
+
+// GatewayCut switches the idle cut on a test gateway.
+func (c *Client) GatewayCut(ctx context.Context, req GatewayCutRequest) error {
+	return c.do(ctx, "/v1/gateway/cut", req, nil)
+}
+
+// GatewayStall stalls the selected connections of a test gateway.
+func (c *Client) GatewayStall(ctx context.Context, req GatewayStallRequest) (GatewayStallResult, error) {
+	var out GatewayStallResult
+	err := c.do(ctx, "/v1/gateway/stall", req, &out)
+	return out, err
+}
+
+// GatewayUnstall releases a stall of a test gateway.
+func (c *Client) GatewayUnstall(ctx context.Context, req GatewayUnstallRequest) error {
+	return c.do(ctx, "/v1/gateway/unstall", req, nil)
+}
+
+// GatewayForge sets the forged forwarding header on a test gateway.
+func (c *Client) GatewayForge(ctx context.Context, req GatewayForgeRequest) error {
+	return c.do(ctx, "/v1/gateway/forge", req, nil)
+}
+
+// GatewayStrip switches forwarding-header stripping on a test gateway.
+func (c *Client) GatewayStrip(ctx context.Context, req GatewayStripRequest) error {
+	return c.do(ctx, "/v1/gateway/strip", req, nil)
+}
+
+// GatewayDelayUpgrade switches the upgrade-answer delay on a test gateway.
+func (c *Client) GatewayDelayUpgrade(ctx context.Context, req GatewayDelayUpgradeRequest) error {
+	return c.do(ctx, "/v1/gateway/delay_upgrade", req, nil)
+}
+
+// GatewayPool switches the upstream pool of a test gateway.
+func (c *Client) GatewayPool(ctx context.Context, req GatewayPoolRequest) error {
+	return c.do(ctx, "/v1/gateway/pool", req, nil)
+}
+
 // Shutdown asks the node agent to stop.
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, "/v1/shutdown", struct{}{}, nil)

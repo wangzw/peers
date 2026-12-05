@@ -1797,6 +1797,77 @@ func (a *Agent) forward(id string) *Forwarder {
 	return forward
 }
 
+// StartGateway starts a test gateway under id and returns its listen address.
+// Starting an id already in use fails.
+func (a *Agent) StartGateway(id string, cfg GatewayConfig) (string, error) {
+	_, _ = id, cfg
+	return "", errors.New("node: gateway: not implemented")
+}
+
+// StopGateway stops the test gateway named id. Naming an unknown id fails.
+func (a *Agent) StopGateway(id string) error {
+	_ = id
+	return errors.New("node: gateway: not implemented")
+}
+
+// GatewayRequests returns the request lines the test gateway named id read.
+func (a *Agent) GatewayRequests(id string) ([]string, error) {
+	_ = id
+	return nil, errors.New("node: gateway: not implemented")
+}
+
+// GatewayBuffer switches stream buffering on the test gateway named id.
+func (a *Agent) GatewayBuffer(id string, on bool) error {
+	_, _ = id, on
+	return errors.New("node: gateway: not implemented")
+}
+
+// GatewayCut switches the idle cut on the test gateway named id.
+func (a *Agent) GatewayCut(id string, idle time.Duration) error {
+	_, _ = id, idle
+	return errors.New("node: gateway: not implemented")
+}
+
+// GatewayStall stalls the connections of the test gateway named id that match
+// and returns the stall's id.
+func (a *Agent) GatewayStall(id string, match GatewayMatch) (string, error) {
+	_, _ = id, match
+	return "", errors.New("node: gateway: not implemented")
+}
+
+// GatewayUnstall releases a stall of the test gateway named id.
+func (a *Agent) GatewayUnstall(id, stall string) error {
+	_, _ = id, stall
+	return errors.New("node: gateway: not implemented")
+}
+
+// GatewayForge switches the forged forwarding header on the test gateway named
+// id.
+func (a *Agent) GatewayForge(id, value string) error {
+	_, _ = id, value
+	return errors.New("node: gateway: not implemented")
+}
+
+// GatewayStrip switches forwarding-header stripping on the test gateway named
+// id.
+func (a *Agent) GatewayStrip(id string, on bool) error {
+	_, _ = id, on
+	return errors.New("node: gateway: not implemented")
+}
+
+// GatewayDelayUpgrade switches the upgrade-answer delay on the test gateway
+// named id.
+func (a *Agent) GatewayDelayUpgrade(id string, delay time.Duration) error {
+	_, _ = id, delay
+	return errors.New("node: gateway: not implemented")
+}
+
+// GatewayPool switches the upstream pool of the test gateway named id.
+func (a *Agent) GatewayPool(id string, size int) error {
+	_, _ = id, size
+	return errors.New("node: gateway: not implemented")
+}
+
 // Exec runs a one-off command as the node account.
 func (a *Agent) Exec(argv []string, env map[string]string, timeout time.Duration) (AgentExecResult, error) {
 	var result AgentExecResult
