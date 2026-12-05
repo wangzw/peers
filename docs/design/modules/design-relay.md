@@ -184,6 +184,39 @@ func ConfigTemplate() []byte
 // ReadStatus reads the status record file.
 func ReadStatus(path string) (Status, error)
 
+// WaitAdopted waits until the relay of the request's level is known to have
+// adopted the content, polling its status record every 100 ms; Bound is
+// AdoptionBound in production.
+func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, error)
+
+const AdoptionBound = 10 * time.Second
+
+type AdoptionRequest struct {
+    StatusFile string        // the level's status record file
+    UsersFile  string        // the level's users and keys file
+    Digest     string        // Issued.Digest
+    KeyHash    string        // relayusers.HashKey(Issued.Key)
+    Bound      time.Duration // AdoptionBound in production
+}
+
+type AdoptionResult struct {
+    Adoption Adoption // Adopted or NotRunning
+    PID      int      // the relay's pid when Adopted
+}
+
+type Adoption int
+
+const (
+    Adopted Adoption = iota + 1 // the running relay reported adopting the content
+    NotRunning                  // no relay of the level runs; the next one to start reads the file
+)
+
+// NotAdoptedError reports that a running relay did not confirm the adoption.
+type NotAdoptedError struct {
+    PID    int    // 0 when no record was read
+    Reason string // the reason the wait ended without a confirmation
+}
+
 // relayusers:
 func Template() []byte // the users and keys file the installer writes when none exists
 ```
@@ -333,7 +366,7 @@ A command that finds nothing to change (`disable` of a disabled user, `enable` o
 | [relayaddr](design-relayaddr.md) | canonical `host:port` and rendezvous id derivation, to check a registration |
 | `internal/update` | the version check `Checker` the Broker also uses |
 | `internal/runlog` | the run log handler and level parsing the Broker also uses |
-| `internal/procsig` | `Alive` in `ReadStatus`'s caller rule |
+| `internal/procsig` | `Alive` in `ReadStatus`'s caller rule and in `WaitAdopted` |
 | fsnotify ([REF-fsnotify](../../references.md)) | watching the configuration file, the users and keys file and the certificate files |
 | the YAML library the Broker's configuration uses | parsing and rewriting the two files through the node tree |
 
@@ -573,4 +606,4 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Users and keys file and its reload | Implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet`, `File.Digest`, `Digest`; `internal/relay/relayusers/edit.go` `Issued`, `IssueKey`; `internal/relay/userswatch.go` `startUsersWatch`, `(*usersWatcher).reload`; `internal/relay/keyset.go` `swapKeySet`; `internal/relay/server.go` `replaceKeySet`, `closeKeyInvalid` |
 | Connection log | Implemented | `internal/relay/connlog.go` |
 | Status record file and version check | Implemented | `internal/relay/status.go` `Status`, `Status.UsersDigest`, `ReadStatus`, `startStatus`; `internal/relay/versioncheck.go` `startVersionCheck` |
-| `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go` |
+| `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go`, `internal/relay/adoption.go` `WaitAdopted` |
