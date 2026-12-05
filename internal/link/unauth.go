@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,12 +14,17 @@ const maxKnownPerPeer = 2
 
 const maxUnauthenticatedReadBytes = 64 << 10
 
+// maxUnauthenticatedPerRelay is the fixed cap on the unauthenticated connections
+// of one relay, its dialer tags counted together.
+const maxUnauthenticatedPerRelay = 16
+
 type unauthRegistry struct {
 	mu           sync.Mutex
 	conns        list.List // of *trackedConn from stranger sources, oldest first
 	known        list.List // of *trackedConn whose fingerprint is in the peer table, oldest first
 	max          int
 	maxPerSource int
+	maxPerRelay  int
 	firstFrame   time.Duration
 	logger       *slog.Logger
 	afterFunc    func(time.Duration, func()) func() bool
@@ -27,13 +33,14 @@ type unauthRegistry struct {
 	onRead func(total int64)
 }
 
-func newUnauthRegistry(max, maxPerSource int, firstFrame time.Duration, logger *slog.Logger, afterFunc func(time.Duration, func()) func() bool) *unauthRegistry {
+func newUnauthRegistry(max, maxPerSource, maxPerRelay int, firstFrame time.Duration, logger *slog.Logger, afterFunc func(time.Duration, func()) func() bool) *unauthRegistry {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &unauthRegistry{
 		max:          max,
 		maxPerSource: maxPerSource,
+		maxPerRelay:  maxPerRelay,
 		firstFrame:   firstFrame,
 		logger:       logger,
 		afterFunc:    afterFunc,
@@ -96,6 +103,11 @@ func (r *unauthRegistry) evict(t *trackedConn) {
 			victims = append(victims, victim{v.source, "source_limit", r.evictLocked(v), v.Conn})
 		}
 	}
+	if relay := relayOfSource(t.source); relay != "" && r.countRelayLocked(relay) > r.maxPerRelay {
+		if v := r.oldestOfBusiestTagLocked(relay); v != nil {
+			victims = append(victims, victim{v.source, "relay_limit", r.evictLocked(v), v.Conn})
+		}
+	}
 	if r.conns.Len() > r.max {
 		if v := r.oldestOfBusiestSourceLocked(); v != nil {
 			victims = append(victims, victim{v.source, "global_limit", r.evictLocked(v), v.Conn})
@@ -146,6 +158,55 @@ func (r *unauthRegistry) oldestOfBusiestSourceLocked() *trackedConn {
 	maxCount := 0
 	for e := r.conns.Front(); e != nil; e = e.Next() {
 		source := e.Value.(*trackedConn).source
+		counts[source]++
+		if counts[source] > maxCount {
+			maxCount = counts[source]
+		}
+	}
+	if maxCount == 0 {
+		return nil
+	}
+	for e := r.conns.Front(); e != nil; e = e.Next() {
+		if t := e.Value.(*trackedConn); counts[t.source] == maxCount {
+			return t
+		}
+	}
+	return nil
+}
+
+// relayOfSource returns the relay part of a source, before the first dialer tag,
+// or the empty string for a direct source. A relayed source without a tag is its
+// own relay.
+func relayOfSource(source string) string {
+	if !isRelayAddress(source) {
+		return ""
+	}
+	if i := strings.IndexByte(source, '#'); i >= 0 {
+		return source[:i]
+	}
+	return source
+}
+
+// Caller holds r.mu.
+func (r *unauthRegistry) countRelayLocked(relay string) int {
+	n := 0
+	for e := r.conns.Front(); e != nil; e = e.Next() {
+		if relayOfSource(e.Value.(*trackedConn).source) == relay {
+			n++
+		}
+	}
+	return n
+}
+
+// Caller holds r.mu; ties go to the tag whose earliest connection is oldest.
+func (r *unauthRegistry) oldestOfBusiestTagLocked(relay string) *trackedConn {
+	counts := make(map[string]int)
+	maxCount := 0
+	for e := r.conns.Front(); e != nil; e = e.Next() {
+		source := e.Value.(*trackedConn).source
+		if relayOfSource(source) != relay {
+			continue
+		}
 		counts[source]++
 		if counts[source] > maxCount {
 			maxCount = counts[source]

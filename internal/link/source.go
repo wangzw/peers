@@ -3,7 +3,8 @@ package link
 import "net/netip"
 
 func sourcePrefix(remote string) string {
-	// Each relay is one source, named by the whole relayed remote address.
+	// Each relay and dialer tag is one source, named by the whole relayed remote
+	// address; a relayed remote without a tag is a source of its own.
 	if isRelayAddress(remote) {
 		return remote
 	}
