@@ -158,7 +158,7 @@ func parseConfigFile(data []byte) (configDocument, error) {
 		}
 	}
 	if relaysNode, ok := findSection(root, "relays"); ok {
-		entries, err := parseRelaysSection(relaysNode)
+		entries, _, err := parseRelaysSection(relaysNode)
 		if err != nil {
 			doc.relaysInvalid = err
 		} else {

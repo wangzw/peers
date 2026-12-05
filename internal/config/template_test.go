@@ -80,7 +80,7 @@ func TestTemplateRelayExampleIsOneEntry(t *testing.T) {
 		if !ok {
 			t.Fatalf("the uncommented relays block has no relays section:\n%s", uncommented)
 		}
-		entries, err := parseRelaysSection(n)
+		entries, _, err := parseRelaysSection(n)
 		if err != nil {
 			t.Fatalf("the uncommented relays block is invalid: %v", err)
 		}

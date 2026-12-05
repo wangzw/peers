@@ -106,7 +106,7 @@ relays:
     api_key: key-backup
     register: false
 `
-	entries, err := parseRelaysSection(relaySectionNode(t, body))
+	entries, _, err := parseRelaysSection(relaySectionNode(t, body))
 	if err != nil {
 		t.Fatalf("parseRelaysSection error = %v, want nil", err)
 	}
@@ -130,7 +130,7 @@ relays:
 	if backup.Register {
 		t.Error("backup register = true, want the configured false")
 	}
-	if entries, err := parseRelaysSection(nil); err != nil || entries != nil {
+	if entries, _, err := parseRelaysSection(nil); err != nil || entries != nil {
 		t.Fatalf("parseRelaysSection(nil) = %v, %v; want nil, nil", entries, err)
 	}
 }
@@ -189,7 +189,7 @@ relays:
 		{name: "four registering one not", body: fourPlusOne},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entries, err := parseRelaysSection(relaySectionNode(t, tc.body))
+			entries, _, err := parseRelaysSection(relaySectionNode(t, tc.body))
 			if !tc.expectErr {
 				if err != nil {
 					t.Fatalf("parseRelaysSection error = %v, want nil", err)

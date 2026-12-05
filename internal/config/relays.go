@@ -100,36 +100,37 @@ func (e *unknownRelayError) Error() string {
 func (e *unknownRelayError) Unwrap() error { return ErrUnknownRelay }
 
 // parseRelaysSection reads the relays mapping into entries in file order,
-// applying every rule of one entry and of the entries together. A nil node
-// means the section is absent.
-func parseRelaysSection(n *yaml.Node) ([]RelayEntry, error) {
+// applying every rule of one entry and of the entries together, and returns the
+// relay entry keys that are no longer used in file order, which is empty while
+// every field is still in use. A nil node means the section is absent.
+func parseRelaysSection(n *yaml.Node) ([]RelayEntry, []string, error) {
 	if n == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	n = resolveAliasNode(n)
 	if n == nil || n.Kind != yaml.MappingNode {
-		return nil, wrapInvalid("relays", "must be a YAML mapping")
+		return nil, nil, wrapInvalid("relays", "must be a YAML mapping")
 	}
 	entries := make([]RelayEntry, 0, len(n.Content)/2)
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		nameNode := resolveAliasNode(n.Content[i])
 		if nameNode == nil || nameNode.Kind != yaml.ScalarNode {
-			return nil, wrapInvalid("relays", "entry names must be YAML scalars")
+			return nil, nil, wrapInvalid("relays", "entry names must be YAML scalars")
 		}
 		name := nameNode.Value
 		if !validRelayName(name) {
-			return nil, wrapInvalid("relays."+name, "the entry name must match [a-z0-9][a-z0-9-]{0,31}")
+			return nil, nil, wrapInvalid("relays."+name, "the entry name must match [a-z0-9][a-z0-9-]{0,31}")
 		}
 		entry, err := parseRelayEntry(name, resolveAliasNode(n.Content[i+1]))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		entries = append(entries, entry)
 	}
 	if err := checkRelayEntries(entries); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return entries, nil
+	return entries, nil, nil
 }
 
 func parseRelayEntry(name string, n *yaml.Node) (RelayEntry, error) {
