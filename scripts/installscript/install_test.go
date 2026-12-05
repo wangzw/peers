@@ -38,6 +38,8 @@ type fixture struct {
 	script  string
 	destdir string
 
+	systemdDir string
+
 	agentLog     string
 	pathAgentLog string
 	claudeLog    string
@@ -62,6 +64,7 @@ func newFixture(t *testing.T) *fixture {
 		fakes:        filepath.Join(base, "fakebin"),
 		archive:      filepath.Join(base, "archive"),
 		destdir:      filepath.Join(base, "destdir"),
+		systemdDir:   filepath.Join(base, "systemd"),
 		agentLog:     filepath.Join(base, "agent.log"),
 		pathAgentLog: filepath.Join(base, "path-agent.log"),
 		claudeLog:    filepath.Join(base, "claude.log"),
@@ -73,7 +76,7 @@ func newFixture(t *testing.T) *fixture {
 		sudoLog:      filepath.Join(base, "sudo.log"),
 		writeLog:     filepath.Join(base, "write.log"),
 	}
-	for _, dir := range []string{f.home, f.fakes, f.archive} {
+	for _, dir := range []string{f.home, f.fakes, f.archive, f.systemdDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("creating %s: %v", dir, err)
 		}
@@ -102,6 +105,7 @@ func newFixture(t *testing.T) *fixture {
 
 	writeExecutable(t, filepath.Join(f.fakes, "claude"), fakeClaude)
 	writeExecutable(t, filepath.Join(f.fakes, "peers"), fakePathPeers)
+	writeExecutable(t, filepath.Join(f.fakes, "systemctl"), fakeSystemctl)
 	writeExecutable(t, filepath.Join(f.fakes, "fish"), fakeFish)
 	writeExecutable(t, filepath.Join(f.fakes, "stat"), fakeStat)
 	writeExecutable(t, filepath.Join(f.fakes, "id"), strings.ReplaceAll(fakeID, "@REAL_ID@", shellQuote(realID)))
@@ -124,28 +128,29 @@ func newFixture(t *testing.T) *fixture {
 // add an environment variable; a nil map keeps the defaults.
 func (f *fixture) environ(overrides map[string]string) []string {
 	env := map[string]string{
-		"HOME":                    f.home,
-		"PATH":                    f.fakes + string(os.PathListSeparator) + systemPath,
-		"LC_ALL":                  "C",
-		"DESTDIR":                 f.destdir,
-		"FAKE_AGENT_LOG":          f.agentLog,
-		"FAKE_AGENT_VERSION":      "peers test-version",
-		"FAKE_AGENT_SERVICE_EXIT": "0",
-		"FAKE_PATH_AGENT_LOG":     f.pathAgentLog,
-		"FAKE_CLAUDE_LOG":         f.claudeLog,
-		"FAKE_CLAUDE_STATE":       f.claudeState,
-		"FAKE_STAT_OWNER":         "0",
-		"FAKE_STAT_MODE":          "755",
-		"FAKE_STAT_REJECT_GNU":    "0",
-		"FAKE_INSTALL_COPY":       "0",
-		"FAKE_INSTALL_LOG":        f.installLog,
-		"FAKE_XATTR_LOG":          f.xattrLog,
-		"FAKE_XATTR_EXIT":         "0",
-		"FAKE_ORDER_LOG":          f.orderLog,
-		"FAKE_GROUP_LOG":          f.groupLog,
-		"FAKE_GROUP_EXIT":         "0",
-		"FAKE_SUDO_LOG":           f.sudoLog,
-		"FAKE_WRITE_LOG":          f.writeLog,
+		"HOME":                      f.home,
+		"PATH":                      f.fakes + string(os.PathListSeparator) + systemPath,
+		"LC_ALL":                    "C",
+		"DESTDIR":                   f.destdir,
+		"PEERS_INSTALL_SYSTEMD_DIR": f.systemdDir,
+		"FAKE_AGENT_LOG":            f.agentLog,
+		"FAKE_AGENT_VERSION":        "peers test-version",
+		"FAKE_AGENT_SERVICE_EXIT":   "0",
+		"FAKE_PATH_AGENT_LOG":       f.pathAgentLog,
+		"FAKE_CLAUDE_LOG":           f.claudeLog,
+		"FAKE_CLAUDE_STATE":         f.claudeState,
+		"FAKE_STAT_OWNER":           "0",
+		"FAKE_STAT_MODE":            "755",
+		"FAKE_STAT_REJECT_GNU":      "0",
+		"FAKE_INSTALL_COPY":         "0",
+		"FAKE_INSTALL_LOG":          f.installLog,
+		"FAKE_XATTR_LOG":            f.xattrLog,
+		"FAKE_XATTR_EXIT":           "0",
+		"FAKE_ORDER_LOG":            f.orderLog,
+		"FAKE_GROUP_LOG":            f.groupLog,
+		"FAKE_GROUP_EXIT":           "0",
+		"FAKE_SUDO_LOG":             f.sudoLog,
+		"FAKE_WRITE_LOG":            f.writeLog,
 	}
 	for key, value := range overrides {
 		env[key] = value
@@ -1702,6 +1707,9 @@ func TestInstallScriptNoServiceNoMCP(t *testing.T) {
 	if got := countLines(agent, "service install"); got != 0 {
 		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
 	}
+	if got := countLines(agent, "internal write-config"); got != 1 {
+		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
+	}
 	if got := countLines(agent, "status"); got != 0 {
 		t.Errorf("status calls = %d, want 0; calls: %q", got, agent)
 	}
@@ -1710,7 +1718,187 @@ func TestInstallScriptNoServiceNoMCP(t *testing.T) {
 	}
 	mustContain(t, "stdout", stdout, "peers test-version installed (no service)")
 	mustContain(t, "stdout", stdout, "binary:     "+f.pathUnderHome(t, ".local", "bin", "peers"))
+	mustContain(t, "stdout", stdout, "config:     "+f.pathUnderHome(t, ".peers", "config.yaml")+" (generated)")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
 	mustContain(t, "stdout", stdout, "MCP:        skipped (--no-mcp)")
+}
+
+// TestInstallScriptWithoutRunningSystemd checks that a Linux host whose systemd
+// is not running gets no Broker service and the summary of an installation
+// without one.
+func TestInstallScriptWithoutRunningSystemd(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.run(map[string]string{
+		"FAKE_UNAME":                "Linux",
+		"PEERS_INSTALL_SYSTEMD_DIR": filepath.Join(f.base, "no-systemd"),
+	})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	agent := readLines(t, f.agentLog)
+	if got := countLines(agent, "service install"); got != 0 {
+		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
+	}
+	if got := countLines(agent, "internal write-config"); got != 1 {
+		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
+	}
+	mustContain(t, "stdout", stdout, "install.sh: no Broker service was registered: systemd is not running on this host.")
+	mustContain(t, "stdout", stdout, "peers test-version installed (no service)")
+	mustContain(t, "stdout", stdout, "binary:     "+f.pathUnderHome(t, ".local", "bin", "peers"))
+	mustContain(t, "stdout", stdout, "config:     "+f.pathUnderHome(t, ".peers", "config.yaml")+" (generated)")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
+	mustContain(t, "stdout", stdout, "MCP:        registered")
+	mustContain(t, "stdout", stdout, "No service starts the Broker; run the start command in a terminal and leave it running.")
+	if got := countLines(readLines(t, f.claudeLog), "mcp add --scope user peer --"); got != 1 {
+		t.Errorf("mcp add calls = %d, want 1; calls: %q", got, readLines(t, f.claudeLog))
+	}
+}
+
+// TestInstallScriptWithoutSystemctl checks the reason the summary gives when
+// systemctl is not found at all.
+func TestInstallScriptWithoutSystemctl(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.run(map[string]string{
+		"FAKE_UNAME":                "Linux",
+		"PATH":                      f.pathWithoutSystemctl(t),
+		"PEERS_INSTALL_SYSTEMD_DIR": filepath.Join(f.base, "no-systemd"),
+	}, "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	agent := readLines(t, f.agentLog)
+	if got := countLines(agent, "service install"); got != 0 {
+		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
+	}
+	mustContain(t, "stdout", stdout, "install.sh: no Broker service was registered: systemctl was not found.")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
+}
+
+// TestInstallScriptSystemWithoutServiceManager checks a system installation on
+// a host without a service manager: no service, no admin group change, and the
+// start command carries sudo only when the script runs under sudo.
+func TestInstallScriptSystemWithoutServiceManager(t *testing.T) {
+	cases := []struct {
+		name      string
+		sudoUser  string
+		wantStart string
+	}{
+		{name: "without an invoking account", sudoUser: "", wantStart: ""},
+		{name: "with an invoking account", sudoUser: "alice", wantStart: "sudo "},
+		{name: "with root as the invoking account", sudoUser: "root", wantStart: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			prefix := filepath.Join(f.base, "sysprefix")
+			configPath := filepath.Join(f.base, "etc", "peers", "config.yaml")
+			env := f.systemInstallEnv(tc.sudoUser)
+			env["FAKE_UNAME"] = "Linux"
+			env["PEERS_INSTALL_SYSTEMD_DIR"] = filepath.Join(f.base, "no-systemd")
+			env["FAKE_AGENT_CONFIG_PATH"] = configPath
+
+			stdout, stderr, code := f.run(env, systemInstallArgs(prefix)...)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+
+			agent := readLines(t, f.agentLog)
+			if got := countLines(agent, "service install"); got != 0 {
+				t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
+			}
+			if got := countLines(agent, "internal write-config"); got != 1 {
+				t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
+			}
+			if calls := readLines(t, f.groupLog); len(calls) != 0 {
+				t.Errorf("the admin group was changed: %q", calls)
+			}
+			if tc.sudoUser != "" {
+				mustNotContain(t, "stdout", stdout, "to add "+tc.sudoUser+" to the")
+			}
+			mustContain(t, "stdout", stdout, "install.sh: no Broker service was registered: systemd is not running on this host.")
+			mustContain(t, "stdout", stdout, "config:     "+configPath+" (generated)")
+			mustContain(t, "stdout", stdout, "start:      "+tc.wantStart+f.installedBinary(t, prefix)+" service run")
+		})
+	}
+}
+
+// TestInstallScriptNoServiceWritesConfig checks that --no-service on a host with
+// a service manager still generates the configuration file.
+func TestInstallScriptNoServiceWritesConfig(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.run(nil, "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	agent := readLines(t, f.agentLog)
+	if got := countLines(agent, "service install"); got != 0 {
+		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
+	}
+	if got := countLines(agent, "internal write-config"); got != 1 {
+		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
+	}
+	mustNotContain(t, "stdout", stdout, "no Broker service was registered")
+	mustContain(t, "stdout", stdout, "config:     "+f.pathUnderHome(t, ".peers", "config.yaml")+" (generated)")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
+}
+
+// TestInstallScriptSystemNoServiceWritesConfig checks the system level of the
+// same rule.
+func TestInstallScriptSystemNoServiceWritesConfig(t *testing.T) {
+	f := newFixture(t)
+	prefix := filepath.Join(f.base, "sysprefix")
+	configPath := filepath.Join(f.base, "etc", "peers", "config.yaml")
+	env := f.systemInstallEnv("")
+	env["FAKE_AGENT_CONFIG_PATH"] = configPath
+
+	stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	agent := readLines(t, f.agentLog)
+	if got := countLines(agent, "service install"); got != 0 {
+		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
+	}
+	if got := countLines(agent, "internal write-config"); got != 1 {
+		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
+	}
+	mustNotContain(t, "stdout", stdout, "no Broker service was registered")
+	mustContain(t, "stdout", stdout, "config:     "+configPath+" (generated)")
+	mustContain(t, "stdout", stdout, "start:      "+f.installedBinary(t, prefix)+" service run")
+}
+
+// TestInstallScriptReportsConfigWriteFailure checks that a failed configuration
+// write fails the installation.
+func TestInstallScriptReportsConfigWriteFailure(t *testing.T) {
+	f := newFixture(t)
+	_, stderr, code := f.run(map[string]string{"FAKE_AGENT_CONFIG_EXIT": "1"}, "--no-service", "--no-mcp")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+	}
+	mustContain(t, "stderr", stderr, "install.sh: cannot write the configuration file")
+}
+
+// TestInstallScriptDarwinIgnoresSystemdCheck checks that macOS keeps installing
+// its service when no systemd exists: launchd is always present.
+func TestInstallScriptDarwinIgnoresSystemdCheck(t *testing.T) {
+	f := newFixture(t)
+	prefix := filepath.Join(f.base, "darwinbin")
+	stdout, stderr, code := f.run(map[string]string{
+		"FAKE_UNAME":                "Darwin",
+		"PATH":                      f.pathWithoutSystemctl(t),
+		"PEERS_INSTALL_SYSTEMD_DIR": filepath.Join(f.base, "no-systemd"),
+	}, "--prefix", prefix, "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if got := countLines(readLines(t, f.agentLog), "service install"); got != 1 {
+		t.Errorf("service install calls = %d, want 1; calls: %q", got, readLines(t, f.agentLog))
+	}
+	mustNotContain(t, "stdout", stdout, "no Broker service was registered")
 }
 
 func TestInstallScriptRejectsUnexpectedVersion(t *testing.T) {
@@ -2251,6 +2439,44 @@ func (f *fixture) pathWithout(t *testing.T, name string) string {
 func (f *fixture) pathWithoutSudo(t *testing.T) string {
 	t.Helper()
 	return f.pathWithout(t, "sudo")
+}
+
+// pathWithoutSystemctl builds a search path with no systemctl at all: every
+// fake command except systemctl and the real tools the script runs, with none
+// of the system directories that could hold a real systemctl.
+func (f *fixture) pathWithoutSystemctl(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(f.base, "nosystemctlbin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", dir, err)
+	}
+	entries, err := os.ReadDir(f.fakes)
+	if err != nil {
+		t.Fatalf("reading %s: %v", f.fakes, err)
+	}
+	realTools := []string{"grep", "dirname", "mkdir", "cp", "mktemp", "chmod", "mv", "rm", "sed", "head", "cut", "cat", "tr"}
+	isReal := func(name string) bool {
+		for _, tool := range realTools {
+			if name == tool {
+				return true
+			}
+		}
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Name() == "systemctl" || isReal(entry.Name()) {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(f.fakes, entry.Name()), filepath.Join(dir, entry.Name())); err != nil {
+			t.Fatalf("linking %s: %v", entry.Name(), err)
+		}
+	}
+	for _, tool := range realTools {
+		if err := os.Symlink(mustLookPath(t, tool), filepath.Join(dir, tool)); err != nil {
+			t.Fatalf("linking the real %s: %v", tool, err)
+		}
+	}
+	return dir
 }
 
 // skipWithoutTTYForwarding skips the prompt tests on the platforms whose
@@ -3768,6 +3994,15 @@ service)
 		exit "$_exit"
 	fi
 	;;
+internal)
+	[ "$#" -eq 2 ] || exit 2
+	if [ "$2" = "write-config" ]; then
+		if [ "${FAKE_AGENT_CONFIG_EXIT:-0}" != "0" ]; then
+			exit "$FAKE_AGENT_CONFIG_EXIT"
+		fi
+		printf '%s (generated)\n' "${FAKE_AGENT_CONFIG_PATH:-$HOME/.peers/config.yaml}"
+	fi
+	;;
 esac
 exit 0
 `
@@ -3778,6 +4013,12 @@ exit 0
 `
 
 const fakeFish = `#!/bin/sh
+exit 0
+`
+
+// fakeSystemctl stands for systemctl on PATH in the fixture's default service
+// manager; the script only asks whether it exists.
+const fakeSystemctl = `#!/bin/sh
 exit 0
 `
 

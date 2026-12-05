@@ -24,7 +24,7 @@ Piping the script to a shell requires the same trust as downloading the archive 
 
 ### Install from the archive
 
-Extract the archive and run the install script from the extracted directory. The script installs the binary, installs the Broker as a service and starts it, registers the MCP server with Claude Code for your account, and installs shell completions; a system install also installs the man pages. If a completion or man page cannot be written, the script prints a warning and continues. The fish completion is installed only when fish is installed.
+Extract the archive and run the install script from the extracted directory. The script installs the binary, installs the Broker as a service and starts it, registers the MCP server with Claude Code for your account, and installs shell completions; a system install also installs the man pages. If a completion or man page cannot be written, the script prints a warning and continues. The fish completion is installed only when fish is installed. On a Linux host without a service manager, such as a container or a WSL system without systemd, the script installs no Broker service and starts nothing in the background: it still generates the configuration file, prints why and the command that starts the Broker, and you run that command and leave it running.
 
 Run it without a level option and it asks whether to install for every account on the host or for your account only. Pass `--system` or `--user` to skip the question. Run the system install from the account whose Claude Code sessions will use the Broker; the script reruns itself through sudo:
 
@@ -32,7 +32,7 @@ Run it without a level option and it asks whether to install for every account o
 sh ./install.sh
 ```
 
-`--prefix <dir>` installs the binary in another directory, `--no-service` skips the service, and `--no-mcp` skips the MCP registration. Running the script again is safe: it replaces the binary, restarts the service, and does not register the MCP server twice.
+`--prefix <dir>` installs the binary in another directory, `--no-service` skips the service but still generates the configuration file, and `--no-mcp` skips the MCP registration. Running the script again is safe: it replaces the binary, restarts the service, and does not register the MCP server twice.
 
 ## Get started
 
