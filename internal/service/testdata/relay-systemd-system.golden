@@ -6,21 +6,25 @@ After=network-online.target
 
 [Service]
 Type=simple
+User=peers-relay
+Group=peers-relay
 ExecStart=/usr/local/bin/peers service run --relay
 Restart=always
 RestartSec=5
 UMask=0077
 NoNewPrivileges=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 TasksMax=4096
 LimitNOFILE=65536
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
 ProtectSystem=strict
-ProtectHome=read-only
+ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-RuntimeDirectory=peers
+RuntimeDirectory=peers-relay
+RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-ReadWritePaths=/var/lib/peers/relay
+ReadWritePaths=/var/lib/peers-relay
 
 [Install]
 WantedBy=multi-user.target

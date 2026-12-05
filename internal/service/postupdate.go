@@ -485,6 +485,7 @@ func definitionContent(opts Options, path string) (string, error) {
 func renderDefinition(opts Options, kind Kind, path string) (string, error) {
 	renderOpts := opts
 	renderOpts.Kind = kind
+	accountUser, accountGroup := relayAccountNamesFor(opts)
 	var (
 		content string
 		err     error
@@ -493,12 +494,12 @@ func renderDefinition(opts Options, kind Kind, path string) (string, error) {
 	case opts.GOOS == "linux" && opts.Level != LevelSystem:
 		content, err = renderUserUnit(kind, opts.Exe)
 	case opts.GOOS == "linux" && opts.Level == LevelSystem:
-		content, err = renderSystemUnit(kind, opts.Exe)
+		content, err = renderSystemUnit(kind, opts.Exe, accountUser, accountGroup)
 	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
 		logPath := filepath.Join(opts.Home, "Library", "Logs", "peers", runLogName(renderOpts))
 		content, err = renderLaunchAgent(kind, opts.Exe, logPath)
 	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
-		content, err = renderLaunchDaemon(kind, opts.Exe)
+		content, err = renderLaunchDaemon(kind, opts.Exe, accountUser, accountGroup)
 	default:
 		return "", fmt.Errorf("cannot render the service definition on platform %q", opts.GOOS)
 	}
