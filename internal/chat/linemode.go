@@ -17,8 +17,9 @@ const lineReadBufferBytes = 64 << 10
 // lineMode is the line-mode front end: it reads one JSON object per line from
 // its input and writes one JSON object per line to its output.
 type lineMode struct {
-	in  *bufio.Reader
-	out io.Writer
+	in   *bufio.Reader
+	out  io.Writer
+	name string
 }
 
 // newLineMode returns a line-mode front end reading from in and writing to out.
@@ -35,6 +36,7 @@ type lineModeRunner interface {
 }
 
 func (l *lineMode) started(name, id string, created bool) error {
+	l.name = name
 	return l.write(lineSessionRecord{
 		Type:    "session",
 		Format:  1,
@@ -44,7 +46,13 @@ func (l *lineMode) started(name, id string, created bool) error {
 	})
 }
 
-func (l *lineMode) replay(recs []Record, _ bool) error {
+func (l *lineMode) replay(recs []Record, torn bool) error {
+	if torn {
+		if err := l.warning(fmt.Sprintf(
+			"the message record of chat session %q has an unreadable line that was skipped", l.name)); err != nil {
+			return err
+		}
+	}
 	for _, rec := range recs {
 		if err := l.writeRecord(rec); err != nil {
 			return err
@@ -91,8 +99,8 @@ func (l *lineMode) result(r opResult) error {
 	return l.write(out)
 }
 
-func (l *lineMode) warning(_ string) error {
-	return nil
+func (l *lineMode) warning(text string) error {
+	return l.write(lineWarningRecord{Type: "warning", Message: text})
 }
 
 // noTopic writes the record stating that the session is in no topic and how
@@ -458,6 +466,11 @@ type lineResultRecord struct {
 
 type lineResultError struct {
 	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type lineWarningRecord struct {
+	Type    string `json:"type"`
 	Message string `json:"message"`
 }
 

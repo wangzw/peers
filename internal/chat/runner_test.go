@@ -55,6 +55,7 @@ type fakeFrontend struct {
 	resultErr  error
 	stateErr   error
 	noTopicErr error
+	warnErr    error
 
 	active atomic.Int32
 	peak   atomic.Int32
@@ -145,9 +146,10 @@ func (f *fakeFrontend) warning(text string) error {
 	defer f.leave()
 	f.mu.Lock()
 	f.warnings = append(f.warnings, text)
+	err := f.warnErr
 	f.mu.Unlock()
 	f.record("warning")
-	return nil
+	return err
 }
 
 func (f *fakeFrontend) noTopic(defaults []string) error {
@@ -704,6 +706,167 @@ func TestDeliverAppendFailureStillAccepts(t *testing.T) {
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot append to the message record of chat session") {
 		t.Fatalf("warnings = %v", warnings)
 	}
+}
+
+// TestDeliverAppendWarningFailureEndsRun checks that a delivery whose record
+// append and warning write both fail is still accepted and ends the run with
+// the warning's error.
+func TestDeliverAppendWarningFailureEndsRun(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	registerSession(t, ts)
+	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
+	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
+		t.Fatalf("blocking the message record: %v", err)
+	}
+	warningFailure := errors.New("standard output failed")
+	ts.front.mu.Lock()
+	ts.front.warnErr = warningFailure
+	ts.front.mu.Unlock()
+
+	if got := ts.s.Deliver(context.Background(), adapter.Delivery{Sender: "w@h", Text: "hi"}); got != adapter.Accepted {
+		t.Fatalf("outcome = %v, want Accepted", got)
+	}
+	select {
+	case <-ts.s.done():
+	default:
+		t.Fatal("the failed warning write did not end the run")
+	}
+	if err := ts.s.err(); !errors.Is(err, warningFailure) {
+		t.Fatalf("run error = %v, want %v", err, warningFailure)
+	}
+}
+
+// TestSendAppendWarningFailureEndsRun checks the same for a send's record.
+func TestSendAppendWarningFailureEndsRun(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	registerSession(t, ts)
+	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
+	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
+		t.Fatalf("blocking the message record: %v", err)
+	}
+	warningFailure := errors.New("standard output failed")
+	ts.front.mu.Lock()
+	ts.front.warnErr = warningFailure
+	ts.front.mu.Unlock()
+
+	ts.s.do(context.Background(), operation{Kind: opSend, To: "w@hostB", Text: "hi"})
+	select {
+	case <-ts.s.done():
+	default:
+		t.Fatal("the failed warning write did not end the run")
+	}
+	if err := ts.s.err(); !errors.Is(err, warningFailure) {
+		t.Fatalf("run error = %v, want %v", err, warningFailure)
+	}
+}
+
+// expectWarningFailureEndedRun checks that a failed warning write ended the run
+// with want and that stop returns.
+func expectWarningFailureEndedRun(t *testing.T, ts *testSession, want error) {
+	t.Helper()
+	select {
+	case <-ts.s.done():
+	default:
+		t.Fatal("the failed warning write did not end the run")
+	}
+	if err := ts.s.err(); !errors.Is(err, want) {
+		t.Fatalf("run error = %v, want %v", err, want)
+	}
+	stopped := make(chan struct{})
+	go func() {
+		ts.s.stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("stop did not return after the failed warning write ended the run")
+	}
+}
+
+// TestWarnFailureEndsRunWhenMembershipCannotBeStored checks the warning a failed
+// session-file rewrite writes.
+func TestWarnFailureEndsRunWhenMembershipCannotBeStored(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	registerSession(t, ts)
+	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
+	path := filepath.Join(sessionDir, "session.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("removing the session file: %v", err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatalf("blocking the session file: %v", err)
+	}
+	warningFailure := errors.New("standard output failed")
+	ts.front.mu.Lock()
+	ts.front.warnErr = warningFailure
+	ts.front.mu.Unlock()
+
+	ts.s.onMembership([]adapter.Topic{{Name: "t1"}})
+
+	expectWarningFailureEndedRun(t, ts, warningFailure)
+}
+
+// TestWarnFailureEndsRunWhenDefaultTopicJoinFails checks the warning a refused
+// default-topic join writes on the first registration of a first run.
+func TestWarnFailureEndsRunWhenDefaultTopicJoinFails(t *testing.T) {
+	broker := &scriptedBroker{}
+	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
+		})
+	}
+	ts := setupTestSession(t, true, []string{"d1"},
+		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+	warningFailure := errors.New("standard output failed")
+	ts.front.mu.Lock()
+	ts.front.warnErr = warningFailure
+	ts.front.mu.Unlock()
+
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+	waitForSession(t, "the run to end", func() bool {
+		select {
+		case <-ts.s.done():
+			return true
+		default:
+			return false
+		}
+	})
+	expectWarningFailureEndedRun(t, ts, warningFailure)
+}
+
+// TestLineModeDefaultTopicJoinFailureWarns checks that a default-topic join the
+// Broker refuses on the first registration writes a warning record with the
+// failed join's text.
+func TestLineModeDefaultTopicJoinFailureWarns(t *testing.T) {
+	store := openTestStore(t)
+	running := mustCreate(t, store, "alice", []string{"d1"})
+	broker := &scriptedBroker{}
+	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
+		})
+	}
+	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	out := &safeBuffer{}
+	front := newLineMode(strings.NewReader(""), out)
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
+	})
+	s := newSession(running, connector, front, true,
+		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := s.start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(s.stop)
+	conn := nextAgentConn(t, server)
+	if err := conn.Complete("agent-1", "alice@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	want := `{"type":"warning","message":"Join failed: unknown topic (code: invalid_argument)"}`
+	waitForSession(t, "the warning record", func() bool { return strings.Contains(out.String(), want) })
 }
 
 // TestDeliveryTimeLimitReportsUncertain checks that a blocked message write
