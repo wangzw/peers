@@ -82,14 +82,16 @@ type Options struct {
     Kind  Kind
     Level Level
     Exe   string // the binary the definition will start, symbolic links resolved
+    LookupAccount func(name string) (accountdb.User, error) // nil uses accountdb.LookupName
     // Injected by cmd/peers; the module imports neither broker nor relay.
     Ready  func(ctx context.Context, mainPID int) (ReadyState, error) // ReadyState{Ready, Degraded}; Broker: local socket answers from mainPID, then Status; relay: status record names mainPID
-    Relay  RelayHooks                                                 // the relay module's paths, templates, address check and status readers
+    Relay  RelayHooks                                                 // the relay module's names, paths, templates, address check and status readers
     ...                                                               // command runner, filesystem root and clocks for tests
 }
 
 type RelayHooks struct {
     Paths          func(euid int) RelayPaths                // relay.PathsFor
+    Account        func() (user, group string)              // relay.Account
     ConfigTemplate func() []byte                            // relay.ConfigTemplate
     UsersTemplate  func() []byte                            // relayusers.Template
     AddressSet     func(configFile string) (bool, error)    // whether the file sets relay.address; an error only when the file cannot be read or does not parse
@@ -104,6 +106,20 @@ type V1StatusFile struct {
     Path string                                 // the record's path
     Read func(path string) (RelayStatus, error) // reads the record at path with that path's owner rule
 }
+}
+
+// RelayAccount describes the unprivileged account a system-level relay runs as
+// and the group of its own.
+type RelayAccount struct {
+    User, Group string
+    UID, GID    uint32
+    Created     bool // this call created the account
+}
+
+// EnsureRelayAccount creates the relay group and account when they do not
+// exist, reuses ones that satisfy the installation's rules, and records what
+// the installation created. It runs at the system level as root only.
+func EnsureRelayAccount(ctx context.Context, opts Options) (RelayAccount, error)
 
 // BrokerReady builds the Broker's readiness probe from its socket peer check and
 // its status reader.
@@ -270,7 +286,7 @@ Step 1 prints the relay summary, whose first line ends in `not started)`, and cl
 Common to both kinds, in order:
 
 1. Determine the level from the effective user id and the kind from `--relay`. Resolve the symbolic links of the running binary; refuse a binary under the temporary directory. Check no owner or write permission of the binary or its directories ([ADR-system-install-without-ownership-check](../../adr/adr-system-install-without-ownership-check.md)).
-2. Generate missing files, each created exclusively and left unchanged when it exists: the Broker writes its configuration from `config.Template` (system: root, the admin group, `0660`; user: the account, `0600`) (`REQ-broker-config-040`); the relay writes its configuration and its users and keys file from the relay module's templates (system: root, `0600`; user: the account, `0600`) and creates its data directory with `0700`.
+2. For the system-level relay, create or reuse the relay account and group before any file is written (`EnsureRelayAccount`, below). Then generate missing files, each created exclusively and left unchanged when it exists: the Broker writes its configuration from `config.Template` (system: root, the admin group, `0660`; user: the account, `0600`) (`REQ-broker-config-040`); the relay writes its configuration and its users and keys file from the relay module's templates (system: root, `0600`; user: the account, `0600`) and creates its data directory with `0700`.
 3. Precheck the kind's listen address, `broker.listen` or `relay.listen` (whose default follows `relay.tls`: `:17444` with `self_signed` and `127.0.0.1:17444` with `off`), by binding and releasing it; a relay whose configuration does not set `relay.address` is not prechecked, because it does not start. When the address is occupied, identify the occupant: only when the service manager's main process id for this slot equals the occupant's process id is it this service (a reinstall), which is stopped and waited for until the address is free, at most 20 seconds; any other occupant fails the installation with the address, `already in use`, the configuration file and the key, and registers nothing (`REQ-broker-config-103`).
 4. Write the definition and register it with the service manager (below per platform).
 5. Decide whether to start. The Broker service always starts. The relay service starts only when its configuration sets `relay.address`, which it asks through the `AddressSet` hook; otherwise the definition stays registered and disabled, a running relay service of the slot is stopped and disabled, and the summary closes with the two lines of the Worked Example (`REQ-broker-config-123`).
@@ -318,6 +334,8 @@ peers <version> relay service installed (<level> level, starts at <login|boot> |
 ```
 
 `sudo ` appears at the system level; `admin group:` only for the system-level Broker service. When a system installation keeps an existing Broker configuration file, the command that hands it to the admin group, `chgrp <group> <path> && chmod 0660 <path>`, follows the summary on its own line.
+
+The system-level relay installation runs the relay account step before any file is written (`REQ-broker-config-135`). The account and its group are named by `RelayHooks.Account`: `peers-relay` on Linux, `_peers-relay` on macOS. An existing account is reused only when its user id is not 0; an existing group only when no member other than the account belongs to it, counting its member list and every account whose primary group it is. A missing account is created with the relay group as its primary group: `groupadd --system peers-relay`, then `useradd --system --gid peers-relay --home-dir /var/lib/peers-relay --no-create-home --shell /usr/sbin/nologin --comment "peers relay" peers-relay`. On macOS the group and the account take the first id from 200 to 400 free as both user id and group id; an existing group keeps its id. The account's `UserShell` is `/usr/bin/false`, its `NFSHomeDirectory` `/var/lib/peers-relay`, its `RealName` `peers relay` and `IsHidden` 1. A missing `groupadd` or `useradd` fails the installation before anything is written. `/var/lib/peers/relay-account` records one line `account <name>` and one line `group <name>`, each only when this installation created it, written atomically as root with mode 0600; a later installation adds a line and never removes one, and a purge reads it before removing `/var/lib/peers` (`REQ-broker-config-124`).
 
 ### The Admin Group
 
@@ -439,6 +457,9 @@ A drop-in directory is removed only with data, because it may hold settings such
 | The Broker becomes ready but runs degraded | Exit 3 with the degraded sentence; the service stays installed and running |
 | A service manager command fails | Exit 1 naming the command and its error output |
 | No such service at the user level, one at the system level | Exit 1 with the `sudo` hint |
+| The existing relay account has user id 0 | Exit 1: `cannot use the existing account <account> as the relay account: its user id is 0`; nothing written |
+| The existing relay group has another member | Exit 1 naming the group and its sorted members and saying that a member reads the relay's configuration and key hashes; nothing written |
+| `groupadd` or `useradd` is missing while the relay account is created | Exit 1: `cannot create the relay account: groupadd and useradd were not found` with the group and account to create by hand and the install command to rerun; nothing written |
 | The post-update step fails | Exit 1 with one line on standard error; every rewritten definition restored |
 | An uninstallation step fails | Exit 1 naming the step, path and reason; completed steps stay done |
 

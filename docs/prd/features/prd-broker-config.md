@@ -459,6 +459,14 @@ A tool, and `peers config set`, MUST NOT be able to add or remove a relay entry 
 - **Status**: Not implemented
 - **E2E test**: `test/e2e/relayreg/entrycommands_test.go` `TestREQBrokerConfig134_RelayEntryCommands`, `test/e2e/system/relay_entry_commands_test.go` `TestREQBrokerConfig134_ChangeRefusedForNonOwner`; a key typed at the prompt, including the prompt's input not being echoed, an address that spells the relay otherwise than its canonical address, the cause of a rejected key, and the report that the relay accepted the key of an entry with registration off have no test yet, which keeps the status at Not implemented.
 
+### REQ-broker-config-135
+
+When run as root, `peers service install` with the parameter that selects the relay service MUST create the relay account if it does not exist: an operating-system account with a user id other than 0, no password and a login shell that refuses logins, whose primary group is a group of the same name created with it. Installation MUST use an account and a group of that name that already exist only when the account's user id is not 0 and the group has no member other than that account; otherwise it MUST fail before writing anything, naming the account or the group at fault and why. `peers uninstall --purge` run as root MUST remove the relay account and its group together with the relay's files only when peers created them; `peers uninstall` without `--purge` MUST leave them.
+
+- **Acceptance**: On a host without the relay account, run `sudo peers service install` with the parameter that selects the relay service: the account exists with a user id other than 0, has no usable password, has a login shell that refuses logins, and has as primary group the new group of the same name (`REQ-broker-config-124`); the relay runs as it (`REQ-broker-config-089`). Run `sudo peers uninstall` and answer the data prompt with a blank line: the account and its group still exist. Install again and run `sudo peers uninstall --purge`: neither exists. On a host where an account of that name, with its group, exists before the installation, install and run `sudo peers uninstall --purge`: the account and its group still exist. On a host where an account of that name has user id 0, the installation fails, names the account and changes nothing. On a host where the account and its group exist and another account is a member of that group, the installation fails, names the group and its other member, and changes nothing.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
+
 ### REQ-broker-config-049
 
 When installation, upgrade or uninstallation fails, the output MUST state the specific reason, and MUST NOT say only that it cannot connect or did not start.
@@ -1037,11 +1045,11 @@ When the relay's configuration does not set `relay.address`, `peers service inst
 
 ### REQ-broker-config-124
 
-Installing the system-level relay service MUST NOT create a group.
+Installing the system-level relay service MUST NOT create a group other than the relay account's own group.
 
-- **Acceptance**: On a host with no peers service installed and no group named `peers`, run `sudo peers service install` with the parameter that selects the relay service: the host's group list is the same as before the installation, and the relay's configuration file and users and keys file grant no group any permission (`REQ-relay-062`).
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel`, `TestRelayServiceInstallWithoutCertificate`
+- **Acceptance**: On a host with no peers service installed, no group named `peers` and no relay account, run `sudo peers service install` with the parameter that selects the relay service: the host's group list differs from the one before the installation only by the relay account's group, which is the relay account's primary group and has no other member, and the relay's configuration file and users and keys file grant that group read permission only and grant no other group any permission (`REQ-relay-062`).
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
 
 ### REQ-broker-config-125
 
