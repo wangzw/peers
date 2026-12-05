@@ -122,6 +122,9 @@ type frontend interface {
 	result(r opResult) error
 	// warning emits a warning line that is not a result.
 	warning(text string) error
+	// noTopic states that the session is in no topic and how to join one,
+	// with the stored default topics.
+	noTopic(defaults []string) error
 	// serve reads input and calls do until the run ends. The front end returns
 	// nil at quit or end of input, and the run's error on an output failure.
 	serve(ctx context.Context, s *session) error
@@ -151,9 +154,26 @@ type session struct {
 	completeMu    sync.Mutex
 	anyCompletion bool
 
+	// mem is the topic memory as the membership hook last delivered it,
+	// starting from the stored topics. noTopicShown reports that the no-topic
+	// notice was written for the current empty memory; noticePending reports a
+	// notice a join or leave deferred until its result is written.
+	// membershipOps counts the join and leave operations whose result has not
+	// been written yet, so no notice precedes it.
+	memMu         sync.Mutex
+	mem           []Topic
+	noTopicShown  bool
+	noticePending bool
+	membershipOps int
+
 	regMu   sync.Mutex
 	reg     *adapter.Registration
 	stopped bool
+
+	// registeredCh is closed when the run's first registered state has been
+	// shown, so the no-topic notice follows that line.
+	registeredCh   chan struct{}
+	registeredOnce sync.Once
 
 	refusedCh chan struct{}
 
@@ -170,15 +190,18 @@ var _ adapter.Handler = (*session)(nil)
 // reports that this run created the session; defaults is the creation-time
 // default-topic lookup, unused on resumption.
 func newSession(r *Running, connector *localclient.Connector, f frontend, first bool, defaults adapter.DefaultTopicsResult) *session {
+	stored := r.Session()
 	return &session{
-		running:   r,
-		stored:    r.Session(),
-		client:    adapter.NewClient(connector, slog.New(slog.DiscardHandler)),
-		frontend:  f,
-		first:     first,
-		defaults:  defaults,
-		refusedCh: make(chan struct{}, 1),
-		doneCh:    make(chan struct{}),
+		running:      r,
+		stored:       stored,
+		mem:          stored.Topics,
+		client:       adapter.NewClient(connector, slog.New(slog.DiscardHandler)),
+		frontend:     f,
+		first:        first,
+		defaults:     defaults,
+		registeredCh: make(chan struct{}),
+		refusedCh:    make(chan struct{}, 1),
+		doneCh:       make(chan struct{}),
 	}
 }
 
@@ -241,12 +264,17 @@ func (s *session) err() error {
 }
 
 // do runs op, emits its result and appends a send's record under the output
-// lock.
+// lock. A join or leave holds a membership operation open until its result is
+// written, so a no-topic notice the change defers follows the result.
 func (s *session) do(ctx context.Context, op operation) {
 	select {
 	case <-s.doneCh:
 		return
 	default:
+	}
+	membership := op.Kind == opJoin || op.Kind == opLeave
+	if membership {
+		s.beginMembershipOp()
 	}
 	result, record := s.runOperation(ctx, op)
 	s.outputMu.Lock()
@@ -254,6 +282,12 @@ func (s *session) do(ctx context.Context, op operation) {
 	if record != nil {
 		if appendErr := s.running.Append(*record); appendErr != nil {
 			_ = s.frontend.warning(appendErr.Error())
+		}
+	}
+	if membership {
+		s.endMembershipOp()
+		if noticeErr := s.flushNoTopicLocked(); noticeErr != nil && err == nil {
+			err = noticeErr
 		}
 	}
 	s.outputMu.Unlock()
@@ -313,6 +347,10 @@ func (s *session) State(st adapter.State) {
 	s.outputMu.Unlock()
 	if err != nil {
 		s.fail(err)
+	}
+
+	if st.Phase == adapter.Registered {
+		s.registeredOnce.Do(func() { close(s.registeredCh) })
 	}
 
 	if st.Phase == adapter.Refused {
@@ -398,35 +436,37 @@ func (s *session) reopen() {
 		return
 	default:
 	}
-	s.openRegistration(s.running.Session().Topics)
+	s.openRegistration(s.memoryTopics())
 }
 
 // onComplete joins the stored default topics on the first completion of a
-// first run when both auto-join switches allow it.
+// first run when both auto-join switches allow it, then checks for the no-topic
+// notice.
 func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first bool, autoJoin bool) {
 	s.completeMu.Lock()
 	runFirst := first && !s.anyCompletion
 	s.anyCompletion = true
 	s.completeMu.Unlock()
 
-	if !s.first || !runFirst {
-		return
-	}
-	joined := make(map[string]bool)
-	for _, t := range s.running.Session().Topics {
-		joined[t.Name] = true
-	}
-	for _, name := range s.defaults.Automatic(autoJoin) {
-		if joined[name] {
-			continue
+	if s.first && runFirst {
+		joined := make(map[string]bool)
+		for _, t := range s.memoryTopics() {
+			joined[t.Name] = true
 		}
-		if _, err := r.Join(ctx, name, false, ""); err != nil {
-			s.warn(renderError(leadingPhrase(opJoin), errorExplanation(err), errorCodeNameOf(err)))
+		for _, name := range s.defaults.Automatic(autoJoin) {
+			if joined[name] {
+				continue
+			}
+			if _, err := r.Join(ctx, name, false, ""); err != nil {
+				s.warn(renderError(leadingPhrase(opJoin), errorExplanation(err), errorCodeNameOf(err)))
+			}
 		}
 	}
+	s.checkFirstRegistrationNoTopic()
 }
 
-// onMembership stores every topic-memory change in the session file.
+// onMembership stores every topic-memory change in the session file and
+// follows the memory for the no-topic notice.
 func (s *session) onMembership(topics []adapter.Topic) {
 	select {
 	case <-s.doneCh:
@@ -436,6 +476,153 @@ func (s *session) onMembership(topics []adapter.Topic) {
 	if err := s.running.SaveTopics(chatTopics(topics)); err != nil {
 		s.warn(err.Error())
 	}
+	s.membershipChanged(chatTopics(topics))
+}
+
+// membershipChanged updates the memory mirror and writes the no-topic notice
+// when the change left it empty after it held a topic. A change made during a
+// join or leave is deferred: that operation writes the notice after its
+// result, so it never precedes the result.
+func (s *session) membershipChanged(topics []Topic) {
+	s.memMu.Lock()
+	wasEmpty := len(s.mem) == 0
+	s.mem = topics
+	if len(topics) > 0 {
+		s.noTopicShown = false
+		s.noticePending = false
+		s.memMu.Unlock()
+		return
+	}
+	if wasEmpty || s.noTopicShown || s.noticePending {
+		s.memMu.Unlock()
+		return
+	}
+	if s.membershipOps > 0 {
+		s.noticePending = true
+		s.memMu.Unlock()
+		return
+	}
+	s.memMu.Unlock()
+	s.writeNoTopic()
+}
+
+// checkFirstRegistrationNoTopic writes the no-topic notice when a completion
+// finds the memory empty and no notice was written for the current empty state.
+// It is not gated on the adapter's first argument, so a first completion whose
+// callback never ran does not lose the notice, and a later completion finds the
+// flag set.
+func (s *session) checkFirstRegistrationNoTopic() {
+	if !s.waitRegistered() {
+		return
+	}
+	s.outputMu.Lock()
+	if s.ended() {
+		s.outputMu.Unlock()
+		return
+	}
+	s.memMu.Lock()
+	write := len(s.mem) == 0 && !s.noTopicShown
+	if write && s.membershipOps > 0 {
+		s.noticePending = true
+		write = false
+	}
+	if write {
+		s.noTopicShown = true
+	}
+	s.memMu.Unlock()
+	var err error
+	if write {
+		err = s.frontend.noTopic(s.stored.DefaultTopics)
+	}
+	s.outputMu.Unlock()
+	if err != nil {
+		s.fail(err)
+	}
+}
+
+// flushNoTopicLocked writes a notice a membership change deferred to the
+// operation whose result was just written. The caller holds the output lock and
+// has ended the membership operation.
+func (s *session) flushNoTopicLocked() error {
+	s.memMu.Lock()
+	write := s.noticePending && len(s.mem) == 0 && !s.noTopicShown
+	s.noticePending = false
+	if write {
+		s.noTopicShown = true
+	}
+	s.memMu.Unlock()
+	if !write {
+		return nil
+	}
+	return s.frontend.noTopic(s.stored.DefaultTopics)
+}
+
+// writeNoTopic writes the no-topic notice for a membership change under the
+// output lock, after the run's registered state has been shown.
+func (s *session) writeNoTopic() {
+	if !s.waitRegistered() {
+		return
+	}
+	s.outputMu.Lock()
+	if s.ended() {
+		s.outputMu.Unlock()
+		return
+	}
+	s.memMu.Lock()
+	write := len(s.mem) == 0 && !s.noTopicShown
+	if write {
+		s.noTopicShown = true
+	}
+	s.memMu.Unlock()
+	var err error
+	if write {
+		err = s.frontend.noTopic(s.stored.DefaultTopics)
+	}
+	s.outputMu.Unlock()
+	if err != nil {
+		s.fail(err)
+	}
+}
+
+// waitRegistered waits until the run's registered state has been shown or the
+// run has ended, and reports whether the run is still active.
+func (s *session) waitRegistered() bool {
+	select {
+	case <-s.registeredCh:
+		return !s.ended()
+	case <-s.doneCh:
+		return false
+	}
+}
+
+// ended reports whether the run has ended.
+func (s *session) ended() bool {
+	select {
+	case <-s.doneCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// memoryTopics returns the topic memory as the membership hook last delivered
+// it.
+func (s *session) memoryTopics() []Topic {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	return append([]Topic(nil), s.mem...)
+}
+
+func (s *session) beginMembershipOp() {
+	s.memMu.Lock()
+	s.membershipOps++
+	s.memMu.Unlock()
+}
+
+func (s *session) endMembershipOp() {
+	s.memMu.Lock()
+	s.membershipOps--
+	s.memMu.Unlock()
 }
 
 func (s *session) warn(text string) {

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -38,6 +40,9 @@ type Options struct {
 	Dir string
 	// WorkDir is the directory New reads the default topic from; Resume ignores it.
 	WorkDir string
+	// Topics are the topics New stores as the session's first membership;
+	// Resume ignores it.
+	Topics []string
 	// JSON selects line mode even on a terminal.
 	JSON bool
 	// Stdin, Stdout and Stderr are the program's standard streams.
@@ -54,6 +59,10 @@ func New(ctx context.Context, name string, o Options) error {
 	if err := envelope.CheckName(name); err != nil {
 		return err
 	}
+	topics, err := topicNames(name, o.Topics)
+	if err != nil {
+		return err
+	}
 	store, err := Open(o.Dir)
 	if err != nil {
 		return err
@@ -62,11 +71,49 @@ func New(ctx context.Context, name string, o Options) error {
 	if !defaults.Settled {
 		return fmt.Errorf("cannot create chat session %q: git did not report the repository's origin in time; nothing was created, try again", name)
 	}
-	running, err := store.Create(name, defaults.Topics)
+	running, err := store.Create(name, defaults.Topics, topics)
 	if err != nil {
 		return err
 	}
 	return run(ctx, running, o, true, defaults)
+}
+
+// topicNames checks the topics named with --topic against the topic name rule
+// and returns them without repetitions, in the order first given.
+func topicNames(sessionName string, values []string) ([]string, error) {
+	seen := make(map[string]bool, len(values))
+	names := make([]string, 0, len(values))
+	for _, value := range values {
+		if !validTopicName(value) {
+			return nil, fmt.Errorf("cannot create chat session %q: topic name %q must be 1 to 256 bytes of UTF-8 without control characters; nothing was created", sessionName, value)
+		}
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		names = append(names, value)
+	}
+	return names, nil
+}
+
+// maxTopicNameLen is the largest accepted topic name in bytes. It duplicates
+// topic.ValidateName, which this package cannot import; the two rules must be
+// kept in sync by hand.
+const maxTopicNameLen = 256
+
+func validTopicName(name string) bool {
+	if len(name) == 0 || len(name) > maxTopicNameLen {
+		return false
+	}
+	if !utf8.ValidString(name) {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // Resume runs the chat session named or identified by nameOrID until the

@@ -123,9 +123,12 @@ type relayKeyRow struct {
 
 // chatIO carries the chat commands' inputs to the wired functions. WorkDir is
 // the directory new reads the default topic from and is empty for resume.
+// Topics are the topics new stores as the session's first membership; resume
+// has none.
 type chatIO struct {
 	WorkDir string
 	JSON    bool
+	Topics  []string
 	Stdin   io.Reader
 	Stdout  io.Writer
 	Stderr  io.Writer

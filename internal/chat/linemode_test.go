@@ -273,6 +273,38 @@ func TestLineModeWarningWritesNothing(t *testing.T) {
 	}
 }
 
+// TestLineModeNoTopic checks the no_topic record, its empty-array default
+// topics and both of its message endings, byte for byte.
+func TestLineModeNoTopic(t *testing.T) {
+	cases := []struct {
+		name     string
+		defaults []string
+		want     string
+	}{
+		{
+			name: "no default topic",
+			want: `{"type":"no_topic","default_topics":[],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name"}`,
+		},
+		{
+			name:     "default topics",
+			defaults: []string{"d1", "d2"},
+			want:     `{"type":"no_topic","default_topics":["d1","d2"],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name, or the default topic with a join without a name"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			l := newLineMode(strings.NewReader(""), &out)
+			if err := l.noTopic(tc.defaults); err != nil {
+				t.Fatalf("noTopic: %v", err)
+			}
+			if got := out.String(); got != tc.want+"\n" {
+				t.Fatalf("noTopic = %q, want %q", got, tc.want+"\n")
+			}
+		})
+	}
+}
+
 // TestLineModeCloseDoesNothing checks that closing the front end writes nothing.
 func TestLineModeCloseDoesNothing(t *testing.T) {
 	var out bytes.Buffer
@@ -431,6 +463,7 @@ func TestLineModeReturnsOutputFailures(t *testing.T) {
 		"replay":  func() error { return l.replay([]Record{{At: at, Dir: DirIn, Peer: "a@b", Text: "x"}}, false) },
 		"state":   func() error { return l.state(runState{Registered: true, Address: "a@b"}) },
 		"result":  func() error { return l.result(opResult{Kind: opSend, OK: true, To: "a@b"}) },
+		"noTopic": func() error { return l.noTopic(nil) },
 	}
 	for name, call := range failures {
 		if err := call(); err == nil {

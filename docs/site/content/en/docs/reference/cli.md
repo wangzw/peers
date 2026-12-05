@@ -426,6 +426,8 @@ Runs a chat session as an agent on this account's Broker. A chat session is stor
 
 A chat session's name and identifier are not secret, and `resume`, `rename` and `delete` accept either. The identifier is the name of the session's directory.
 
+A session whose agent is in no topic says so after the first registration of each run and after a change that leaves it in no topic: the interactive interface shows `In no topic: no other agent can see this session; join one with /join <topic>`, ending in `join one with /join <topic>, or the default topic with /join` when the session has default topics, and line mode writes a `no_topic` record with `default_topics` and `message`.
+
 Exit codes: 0 when `new` or `resume` ends at `/quit`, the `quit` operation, end of input, Ctrl-C, Ctrl-D, `SIGINT` or `SIGTERM`, and when `list`, `rename` or `delete` succeeds; 1 for a failure, written as `<command path>: <text>`; 2 for a usage error, such as a missing or extra argument or an unknown option.
 
 After line mode has written its first record, a failure to write to standard output ends the run with code 1 and prints nothing more; the incomplete record on standard output marks where the run ended.
@@ -433,6 +435,7 @@ After line mode has written its first record, a failure to write to standard out
 The failure texts are:
 
 - A non-compliant name: `the name <rule>`, the compliance check's first broken rule, without echoing the name.
+- A `new` with a `--topic` value that is not a legal topic name: `cannot create chat session "<x>": topic name <t> must be 1 to 256 bytes of UTF-8 without control characters; nothing was created`, where `<t>` is the first such value quoted as Go's `%q` quotes it.
 - A name another session already has: `this account already has a chat session named "<x>"`.
 - An argument that matches no session: `this account has no chat session named or identified "<x>"`.
 - A session another process runs: `chat session "<name>" (<id>) is running in another process`.
@@ -454,6 +457,7 @@ peers chat new <name> [flags]
 Creates a chat session named `<name>` in the current working directory and runs it in this process. The default topic is taken from the working directory at creation and never changes, even when the session is resumed elsewhere.
 
 - `--json` uses line mode on a terminal. Without it, line mode is used whenever standard input is not a terminal, and the interactive interface is used otherwise.
+- `--topic <name>` joins the topic `<name>` on the session's first registration, whether or not automatic joining is on, and stores it with the session like a topic joined with `/join`, so a resumed session returns to it. It may be given more than once; a name given twice counts once, and a comma is part of the name. A topic named with `--topic` is not a default topic: `/join` and `/leave` without a topic still act only on the default topics taken from the working directory. A value that is not 1 to 256 bytes of UTF-8 without control characters fails with `cannot create chat session "<name>": topic name "<topic>" must be 1 to 256 bytes of UTF-8 without control characters; nothing was created`.
 
 A missing or extra argument is a usage error. A name another session has fails with `this account already has a chat session named "<name>"`, and a non-compliant name fails with `the name <rule>`; a refused creation creates no session.
 

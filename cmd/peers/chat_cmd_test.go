@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -72,14 +73,16 @@ func newChatDispatchApp(t *testing.T) (*app, *bytes.Buffer, *bytes.Buffer, *chat
 }
 
 // TestChatNewPassesItsArguments checks that chat new passes the name, the
-// working directory, the flag and the app's streams to the wired function.
+// working directory, the flags and the app's streams to the wired function.
 func TestChatNewPassesItsArguments(t *testing.T) {
 	for _, tc := range []struct {
-		args []string
-		json bool
+		args   []string
+		json   bool
+		topics []string
 	}{
 		{args: []string{"new", "alice"}},
 		{args: []string{"new", "alice", "--json"}, json: true},
+		{args: []string{"new", "alice", "--topic", "t1", "--topic", "a,b", "--topic", "t1"}, topics: []string{"t1", "a,b", "t1"}},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			a, stdout, stderr, stub := newChatDispatchApp(t)
@@ -104,6 +107,9 @@ func TestChatNewPassesItsArguments(t *testing.T) {
 			if call.io.JSON != tc.json {
 				t.Errorf("JSON = %v, want %v", call.io.JSON, tc.json)
 			}
+			if !reflect.DeepEqual(call.io.Topics, tc.topics) {
+				t.Errorf("Topics = %v, want %v", call.io.Topics, tc.topics)
+			}
 			if call.io.Stdin != a.stdin || call.io.Stdout != a.stdout || call.io.Stderr != a.stderr {
 				t.Error("the streams passed are not the app's stdin, stdout and stderr")
 			}
@@ -111,6 +117,17 @@ func TestChatNewPassesItsArguments(t *testing.T) {
 				t.Errorf("output = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+// TestChatNewAcceptsTopicFlags checks that chat new accepts the repeatable
+// --topic flag.
+func TestChatNewAcceptsTopicFlags(t *testing.T) {
+	a, _, stderr, _ := newChatDispatchApp(t)
+
+	args := []string{"chat", "new", "alice", "--topic", "t1"}
+	if got := a.run(context.Background(), args); got != exitOK {
+		t.Fatalf("run(%v) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 	}
 }
 
@@ -197,6 +214,7 @@ func TestChatUsageErrorsExitTwo(t *testing.T) {
 		{"chat", "rename", "a", "b", "c"},
 		{"chat", "delete"},
 		{"chat", "new", "a", "--bogus"},
+		{"chat", "resume", "a", "--topic", "t1"},
 		{"chat", "list", "--json"},
 	}
 	for _, args := range cases {

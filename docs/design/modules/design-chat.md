@@ -15,10 +15,11 @@ The run lock makes the two halves line up: one session has at most one running p
 ## Responsibilities
 
 - Provide `peers chat` with the subcommands `new`, `resume`, `list`, `rename` and `delete` (`REQ-human-channel-001`, `REQ-human-channel-034`).
-- Create a chat session under a name that passes the compliance check and that no other chat session of the account has, generate its identifier, determine its default topic from the working directory at that moment and store all three (`REQ-human-channel-013`, `REQ-human-channel-030`, `REQ-topics-032`).
+- Create a chat session under a name that passes the compliance check and that no other chat session of the account has, generate its identifier, determine its default topic from the working directory at that moment, and store all three together with the topics named at creation as its first membership (`REQ-human-channel-013`, `REQ-human-channel-030`, `REQ-topics-032`, `REQ-human-channel-036`).
 - Resolve a name or identifier to one of the caller's own chat sessions, and fail with the reason when none matches (`REQ-human-channel-015`, `REQ-human-channel-029`, `REQ-human-channel-035`).
 - Run one chat session per process: take the session's run lock or fail stating that the session is running, show the message record on resumption, and register the session as one agent under its name and identifier for as long as the program runs (`REQ-human-channel-002`, `REQ-human-channel-020`, `REQ-human-channel-021`).
 - Join the stored default topic on the creating run's first registration when both auto-join switches allow it, restore the stored membership after every later registration, and store the membership after every change (`REQ-topics-032`, `REQ-human-channel-023`, `REQ-topics-034`).
+- State that the session is in no topic, and how to join one, after the first registration of a run that finds it in no topic and after every membership change that leaves it in no topic (`REQ-human-channel-037`).
 - Act on the stored default topic for a join or leave without a name, and return the "no default topic" error when the session was created without one (`REQ-human-channel-027`, `REQ-human-channel-028`).
 - Perform a person's operations through the Broker: send to an agent address, join and leave topics, list agents and topics, with the same results any agent gets (`REQ-human-channel-003` to `REQ-human-channel-005`).
 - Show each message that arrives for the session's agent with the sender's agent address, append it to the message record, and report to the Broker whether it was accepted (`REQ-human-channel-006`, `REQ-agent-messaging-066`).
@@ -46,13 +47,15 @@ The commands appear in the `Messaging:` help group. `peers chat` without a subco
 
 | Command | Flags | Effect |
 |---|---|---|
-| `peers chat new <name>` | `--json` | Creates a chat session named `<name>` in the current working directory and runs it in this process. |
+| `peers chat new <name>` | `--json`, `--topic <name>` (repeatable) | Creates a chat session named `<name>` in the current working directory, with the topics named by `--topic` as its first membership, and runs it in this process. |
 | `peers chat resume <name-or-id>` | `--json` | Runs an existing chat session. The argument is compared with the identifiers of the account's sessions first and with their names second. |
 | `peers chat list` | | Prints a table with the columns `NAME`, `ID`, `RUNNING` (`yes` or `no`) and `CREATED` (UTC, RFC 3339), one row per session, ordered by name. Needs no Broker. |
 | `peers chat rename <old> <new>` | | Renames a session that is not running. `<old>` is a name or identifier, resolved as `resume` resolves it. Needs no Broker. |
 | `peers chat delete <name-or-id>` | | Deletes a session that is not running, with its message record, without asking. Needs no Broker. |
 
 `--json` selects line mode on a terminal; line mode is selected without it whenever standard input is not a terminal. Otherwise `new` and `resume` run the interactive interface. A chat session's name and identifier are not secret, and the identifier may be given on the command line (`REQ-human-channel-015`).
+
+`--topic` may be given more than once, and a name given twice counts once; a comma is part of the name. The topics it names are not default topics: they are stored in `topics` at creation and joined on the first registration whatever the auto-join switches say, while a join or leave without a name still acts only on `default_topics`.
 
 Exit codes:
 
@@ -67,6 +70,7 @@ Failure texts (`<x>` is the argument as given, `<name>` the session's current na
 | Situation | Text |
 |---|---|
 | `new` or `rename` to a name that is not compliant | The compliance check's error of [envelope](design-envelope.md) as is: `the name ` followed by the first rule the name breaks, without echoing the name |
+| `new` with a `--topic` value that is not a legal topic name | `cannot create chat session "<x>": topic name <t> must be 1 to 256 bytes of UTF-8 without control characters; nothing was created`, where `<t>` is the first such value quoted as Go's `%q` quotes it |
 | `new` or `rename` to a name another session of the account has | `this account already has a chat session named "<x>"` |
 | `resume`, `rename` or `delete` with an argument that matches no session of the account | `this account has no chat session named or identified "<x>"` |
 | `resume` of a session another process runs; `rename` or `delete` of a running session | `chat session "<name>" (<id>) is running in another process` |
@@ -107,6 +111,7 @@ Output lines:
 - A join or leave: `Topics: <topic>, <topic>, ...` after the change.
 - A listing of agents: the caller's own address first, then one line per agent with its address, status and shared topics.
 - A change of registration state: `Registered as <address>`, or `Not registered: <reason>; retrying`, where `<reason>` is the last connection text of `localclient`, the Broker's refusal message, or, for a Broker running with diagnostics only, the detail of its `not_registered` event or `the Broker runs with diagnostics only` when it carries none. The first state of a run carries no reason yet and is not shown. After a refusal, the reopen's generic connecting state is not shown again; the refusal line stands until the reopen reaches another state or the registration succeeds.
+- The session in no topic: `In no topic: no other agent can see this session; join one with /join <topic>`, ending instead in `join one with /join <topic>, or the default topic with /join` when `default_topics` is not empty, at the moments "Saying That the Session Is in No Topic" sets out.
 - On resumption, before anything else: every record line in order, each as `[YYYY-MM-DD HH:MM:SS] <peer>: <text>` for a received message and `[YYYY-MM-DD HH:MM:SS] to <peer>: <text> (<result>)` for a send, then `-- resumed chat session <name> (<id>) --`.
 
 `/to` and `/msg` accept the sender field as shown.
@@ -141,8 +146,9 @@ Output records, each an object with `type`:
 | `state` | `registered` (bool); `address` when registered; `reason` when not | At start and at every change of registration state. `reason` is the text the interactive interface shows for the same state; the first state of a run, which has no reason yet, carries `connecting to the Broker` |
 | `result` | `id` (when given), `op`, `ok` (bool), and `data` when `ok` is true or `error` (`code`, `message`) when false | Once per input line, in input order |
 | `message` | `from`, `text`, `at` (UTC, RFC 3339) | Per arriving message |
+| `no_topic` | `default_topics` (the stored default topics, an empty array when there are none), `message` | When the session is in no topic, at the moments "Saying That the Session Is in No Topic" sets out. `message` is `In no topic: no other agent can see this session; join one with the join operation and a topic name`, ending instead in `join one with the join operation and a topic name, or the default topic with a join without a name` when `default_topics` is not empty |
 
-`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration, or `broker_degraded` while the Broker runs with diagnostics only; `error.message` is the text the interactive interface would show. Within one `format` value, fields are only added, never removed or renamed.
+`data` per operation: `send` gives `to`; `join` and `leave` give `topics`, the joined topics after the change; `list_agents` gives `self_address`, `self_unique_address` and `agents`, each with `address`, `unique_address`, `shared_topics`, `status`, `account` and `previous_name`; `list_topics` gives `joined_topics` and `public_topics`, each with `name` and `description`. These are the field names of the MCP adapter's structured content for the same operations. `error.code` is the Broker's error code name, or `invalid_argument` for a malformed line, or `not_registered` while the session holds no registration, or `broker_degraded` while the Broker runs with diagnostics only; `error.message` is the text the interactive interface would show. Within one `format` value, record types and fields are only added, never removed or renamed, and a reader skips a record whose `type` it does not know.
 
 ## Dependencies
 
@@ -198,7 +204,7 @@ sequenceDiagram
     participant R as Adapter runtime
     participant B as Broker
     P->>C: peers chat new alice
-    C->>S: under index.lock, check name, store session with default topics
+    C->>S: under index.lock, check name, store session with default topics and the --topic topics
     C->>S: take run.lock, release index.lock
     C->>R: open registration (name alice, stable id = session id)
     R->>B: RegisterAgent registration
@@ -264,7 +270,7 @@ Before reading or writing, `chat` checks the chat directory and the session dire
 | `name` | The session's name, compliant; the agent's name on every registration |
 | `created_at` | UTC, RFC 3339 |
 | `default_topics` | The default topic list determined at creation, empty when the directory had none; never changes |
-| `topics` | The membership to restore: each entry `name`, `public`, `description`, as the adapter runtime's topic memory holds them |
+| `topics` | The membership to restore: each entry `name`, `public`, `description`, as the adapter runtime's topic memory holds them; at creation, the topics named with `--topic` in the order first given, each with `public` false and an empty `description` |
 
 ### Message Record
 
@@ -312,10 +318,10 @@ Between step 7 and step 8 the agent does not exist: a send to `alice@hostA` fail
 
 ### Creating a Session
 
-1. Check the name with the compliance check; a failure ends the command.
+1. Check the name with the compliance check, then each topic named with `--topic` against the topic name rule the Broker applies (1 to 256 bytes of valid UTF-8 without control characters); the first failure ends the command before anything is stored.
 2. Determine the default topic of the working directory through the adapter runtime: the topic list by the project configuration file, then `origin`, whatever the auto-join switches say, and whether the project configuration file allows auto-join. The `git` call runs here, once, and never again for this session. When the lookup does not settle, because the `git` call timed out, `peers chat new` fails before storing anything with `cannot create chat session "<name>": git did not report the repository's origin in time; nothing was created, try again`.
 3. Lock `index.lock`. Remove any leftover `.creating-*` or `.deleting-*` directory. Read the name of every session; when one equals the new name, unlock and fail.
-4. Generate the identifier, create `.creating-<id>/` with `session.json` (`topics` empty) and `run.lock`, `fsync` the files and the directory, take `run.lock`, and rename the directory to `<id>/` while holding it.
+4. Generate the identifier, create `.creating-<id>/` with `session.json` (`topics` holding the topics named with `--topic`, empty when none) and `run.lock`, `fsync` the files and the directory, take `run.lock`, and rename the directory to `<id>/` while holding it.
 5. Sync the chat directory, unlock `index.lock`, and run the session as below with "first run" set.
 
 A crash before step 4's rename leaves only a `.creating-` directory, which is never listed; a crash after it leaves a complete session that has never run.
@@ -330,7 +336,7 @@ Under `index.lock`: when the argument equals the identifier of a session directo
 
 1. Read `session.json`. On resumption, show the whole message record (interactive) or write one `record` per line (line mode).
 2. Load the stored `topics` into the adapter runtime's topic memory and open one registration through `localclient`, stating the session's name as the name, the identifier as the stable identifier string, no inbox socket and no status, so the agent is listed as idle (`REQ-agent-messaging-073`). The Broker is the one that serves the account: the account's running user Broker, otherwise the system Broker.
-3. On every `registration_complete`, the adapter runtime rejoins the topics in its memory with their public declaration and description. On the first one of a first run, and only then, the program also joins each topic of `default_topics` that is not already joined, without a public declaration, when the Broker's `auto_join` and the project configuration file's `auto_join` both allow it. A resumed session determines and auto-joins nothing.
+3. On every `registration_complete`, the adapter runtime rejoins the topics in its memory with their public declaration and description. On the first one of a first run, and only then, the program also joins each topic of `default_topics` that is not already joined, without a public declaration, when the Broker's `auto_join` and the project configuration file's `auto_join` both allow it. A resumed session determines and auto-joins nothing. The topics named with `--topic` are in the topic memory from the start, so the first registration joins them through this rejoining whatever the auto-join switches say, and a default topic that is also among them is joined once.
 4. Every change of the topic memory, whether by the person's join or leave or by the runtime dropping a topic the Broker definitely refused, rewrites `topics` in `session.json` through the membership hook.
 5. Read input and execute operations one at a time, in input order, while deliveries are shown as they arrive.
 6. On quit, end of input, Ctrl-C or Ctrl-D, SIGINT or SIGTERM: stop reading input, cancel the operation in progress, close the registration (the Broker removes the agent), wait for the record write in progress, release `run.lock` by closing it, restore the terminal mode, and exit with 0.
@@ -342,6 +348,10 @@ A registration the Broker refuses with `quota_exceeded`, for example when the ac
 ### Join and Leave Without a Name
 
 A join or leave without a name expands, in the program, into one call per topic of `default_topics`: a join joins each of them with the given public declaration and description, a leave leaves each joined one and skips the rest. When `default_topics` is empty, the operation fails with the Broker's "no default topic" error text, `this agent has no default topic; pass a topic name`, and code `invalid_argument`, without calling the Broker (`REQ-topics-026`). The working directory of the resumed program plays no part.
+
+### Saying That the Session Is in No Topic
+
+The program follows the topic memory as the membership hook last reported it, starting from the stored `topics`. It writes the no-topic line (interactive) or a `no_topic` record (line mode) once per run, after the first `registration_complete` of the run and after the default-topic joins of a first run have returned, when the memory is empty; and whenever a membership change leaves the memory empty after it held a topic: right after the result of the leave that emptied it, or, when the adapter runtime dropped the last topic on a definite refusal during restoration, when the hook reports that. While a join or leave is in flight, a notice waits for that operation's result and is written right after it, and only when the session is still in no topic then. It is not written on later registrations of the same run, nor twice for one emptying, and it is not appended to the message record. The agent is visible to no other agent until it shares a topic with it, on this Broker or on a connected one (`REQ-topics-005`); pairing does not change that (`REQ-human-channel-037`).
 
 ### Receiving a Message
 
@@ -408,7 +418,8 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | `index.lock` and `run.lock` | Implemented | `internal/chat/lock.go` (`lockIndex`, `tryLockRun`) |
 | Creating, resolving, renaming, deleting and listing sessions | Implemented | `internal/chat/store.go` (`Store`), `internal/chat/manage.go` (`List`, `Rename`, `Delete`), `internal/chat/entry.go` (`New`, `Resume`) |
 | Running a session as one agent through the adapter runtime | Implemented | `internal/chat/runner.go` (`session.start`, `session.State`, `session.Deliver`, `session.onComplete`, `session.onMembership`, `session.reopen`) and `internal/chat/operations.go` (`session.runOperation`) |
-| Default topic at creation, membership storage and restoration | Implemented | `internal/chat/entry.go` (`New`), `internal/chat/runner.go` (`session.onComplete`, `session.onMembership`), `internal/chat/running.go` (`Running.SaveTopics`) |
+| Default topic at creation, membership storage and restoration | Implemented | `internal/chat/entry.go` (`New`), `internal/chat/store.go` (`Store.Create`), `cmd/peers/chat_cmd.go` (`newChatNewCommand`), `internal/chat/runner.go` (`session.onComplete`, `session.onMembership`), `internal/chat/running.go` (`Running.SaveTopics`) |
+| No-topic notice | Implemented | `internal/chat/runner.go` (`session.membershipChanged`, `session.checkFirstRegistrationNoTopic`, `session.flushNoTopicLocked`, `session.writeNoTopic`), `internal/chat/interactive.go` (`interactive.noTopic`), `internal/chat/linemode.go` (`lineMode.noTopic`) |
 | Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
 | Interactive interface | Implemented | `internal/chat/interactive.go` (`interactive`, `editor`), `internal/chat/escape.go` (`escapeText`) |
 | Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.serve`) |

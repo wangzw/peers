@@ -95,6 +95,20 @@ func (l *lineMode) warning(_ string) error {
 	return nil
 }
 
+// noTopic writes the record stating that the session is in no topic and how
+// to join one, with the stored default topics.
+func (l *lineMode) noTopic(defaults []string) error {
+	message := "In no topic: no other agent can see this session; join one with the join operation and a topic name"
+	if len(defaults) > 0 {
+		message = "In no topic: no other agent can see this session; join one with the join operation and a topic name, or the default topic with a join without a name"
+	}
+	return l.write(lineNoTopicRecord{
+		Type:          "no_topic",
+		DefaultTopics: nonNilStrings(defaults),
+		Message:       message,
+	})
+}
+
 func (l *lineMode) serve(ctx context.Context, s *session) error {
 	return l.readLoop(ctx, s)
 }
@@ -425,6 +439,12 @@ type lineMessageRecord struct {
 	From string `json:"from"`
 	Text string `json:"text"`
 	At   string `json:"at"`
+}
+
+type lineNoTopicRecord struct {
+	Type          string   `json:"type"`
+	DefaultTopics []string `json:"default_topics"`
+	Message       string   `json:"message"`
 }
 
 type lineResultRecord struct {

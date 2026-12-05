@@ -297,6 +297,16 @@ func (i *interactive) warning(text string) error {
 	return i.writeLine(warningLine(text))
 }
 
+// noTopic states that the session is in no topic and how to join one, naming
+// the default topic when there is one.
+func (i *interactive) noTopic(defaults []string) error {
+	line := "In no topic: no other agent can see this session; join one with /join <topic>"
+	if len(defaults) > 0 {
+		line = "In no topic: no other agent can see this session; join one with /join <topic>, or the default topic with /join"
+	}
+	return i.writeLine(line)
+}
+
 // serve puts the terminal in raw mode and reads input until quit, end of
 // input, ctx's end or a read or output failure, performing each operation
 // through s.

@@ -137,6 +137,7 @@ func realDeps(version string) deps {
 			return chatCommandError(chat.New(ctx, name, chat.Options{
 				Dir:     dir,
 				WorkDir: o.WorkDir,
+				Topics:  o.Topics,
 				JSON:    o.JSON,
 				Stdin:   o.Stdin,
 				Stdout:  o.Stdout,
