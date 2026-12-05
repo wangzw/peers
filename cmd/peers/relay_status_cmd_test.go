@@ -168,6 +168,57 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 	}
 }
 
+// TestRelayStatusPrintsUsersWatchWarning checks the Warnings block of a failed
+// users watch and its absence for a working or absent value.
+func TestRelayStatusPrintsUsersWatchWarning(t *testing.T) {
+	block := "Relay service, user level\n" +
+		"  state:        running (pid 4242)\n" +
+		"  version:      peers 0.8.0\n" +
+		"  listen:       :17444\n" +
+		"  certificate:  SHA256:abc (expires 2027-03-03T00:00:00Z)\n" +
+		"  started:      2026-12-03T10:00:00Z\n" +
+		"  users:        2 (3 API keys)\n" +
+		"  registrations: 4\n" +
+		"  relayed connections: 5 (6 held to a bandwidth limit)\n"
+	failedSince := time.Date(2026, 12, 3, 10, 4, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		watch string
+		want  string
+	}{
+		{
+			name:  "failed",
+			watch: "failed: injected by the test",
+			want: block + "\n" +
+				"Warnings:\n" +
+				"  watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected by the test; the relay reads the file every 2 seconds\n",
+		},
+		{name: "ok", watch: "ok", want: block},
+		{name: "absent", watch: "", want: block},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			record := relayStatusRecord()
+			record.UsersWatch = tc.watch
+			record.UsersWatchFailedSince = failedSince
+			setServiceSeams(t,
+				func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
+				nil, nil)
+			setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) {
+				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}, nil
+			})
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			stub.euid = func() int { return 1000 }
+			if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitOK {
+				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+			}
+			if stdout.String() != tc.want {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
+			}
+		})
+	}
+}
+
 // TestRelayStatusPrintsStartingAndNotRunning checks the two states that are not
 // described by a status record, and their exit codes.
 func TestRelayStatusPrintsStartingAndNotRunning(t *testing.T) {

@@ -235,7 +235,7 @@ Readiness is a property of `running`, checked by the injected probe: the Broker 
 
 ### The Relay Status Record Fields Read Here
 
-[relay](design-relay.md) defines `relay-status.json` in the runtime directory of the relay's level. This module reads these fields and ignores the rest: `pid`, `version`, `available_version`, `started_at`, `updated_at`, `listen`, `certificate_fingerprint`, `certificate_not_after`, `users`, `keys`, `registrations`, `relayed_connections`, `throttled_connections`. A record counts as describing the running relay service only when `pid` equals the main process id the service manager reports and that process is alive (`procsig.Alive`); a record that fails this test is ignored.
+[relay](design-relay.md) defines `relay-status.json` in the runtime directory of the relay's level. This module reads these fields and ignores the rest: `pid`, `version`, `available_version`, `started_at`, `updated_at`, `listen`, `certificate_fingerprint`, `certificate_not_after`, `users`, `keys`, `users_watch`, `users_watch_failed_since`, `registrations`, `relayed_connections`, `throttled_connections`. A record counts as describing the running relay service only when `pid` equals the main process id the service manager reports and that process is alive (`procsig.Alive`); a record that fails this test is ignored.
 
 ## Core Algorithms and Flows
 
@@ -369,8 +369,13 @@ Relay service, <level> level
   registrations: <n>
   relayed connections: <n> (<m> held to a bandwidth limit)
 
+Warnings:
+  watching the users and keys file has failed since <RFC 3339 UTC>: <reason>; the relay reads the file every 2 seconds
+
 Update: <available> available (running <version>); run [sudo ]peers update
 ```
+
+The `Warnings:` block is printed only while `users_watch` reports a failure; `<reason>` is `users_watch` without its `failed: ` prefix.
 
 `state` is `running (pid N)` when the record describes the running service; `starting` when the service manager runs it and no record does yet; `not running; start it with [sudo ]peers service start --relay` when the slot is stopped or disabled, followed by nothing else. When the record's `updated_at` is more than 30 seconds old, `  note:         the relay has not updated its status since <time>` follows `state`. The update line appears when `available_version` is not empty. The output has no Agents table and no Relays table and names no relay user or key (`REQ-broker-config-114`). With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. Exit codes: 0 running or starting, 1 otherwise.
 
