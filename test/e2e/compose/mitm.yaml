@@ -6,7 +6,7 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTA_NAME:-hostA}
     init: true
-    cap_add: [NET_ADMIN, NET_RAW]
+    cap_drop: [NET_RAW]
     volumes: ["${CTL_HOSTA}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
@@ -17,7 +17,7 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${ROUTER_NAME:-router}
     init: true
-    cap_add: [NET_ADMIN, NET_RAW]
+    cap_drop: [NET_RAW]
     volumes: ["${CTL_ROUTER}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"
@@ -29,7 +29,7 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTB_NAME:-hostB}
     init: true
-    cap_add: [NET_ADMIN, NET_RAW]
+    cap_drop: [NET_RAW]
     volumes: ["${CTL_HOSTB}:/ctl"]
     environment:
       E2E_DIAL_PROXY: "${E2E_DIAL_PROXY:-}"

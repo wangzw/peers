@@ -3,8 +3,7 @@ services:
     image: ${E2E_IMAGE}
     hostname: ${HOSTA_NAME:-hostA}
     init: true
-    cap_add:
-      - NET_ADMIN
+    cap_drop:
       - NET_RAW
     volumes:
       - "${CTL_HOSTA}:/ctl"

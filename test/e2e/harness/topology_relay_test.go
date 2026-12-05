@@ -22,6 +22,7 @@ type relayComposeService struct {
 	Hostname string   `yaml:"hostname"`
 	Init     bool     `yaml:"init"`
 	CapAdd   []string `yaml:"cap_add"`
+	CapDrop  []string `yaml:"cap_drop"`
 	Volumes  []string `yaml:"volumes"`
 	Networks []string `yaml:"networks"`
 	Profiles []string `yaml:"profiles"`
@@ -89,7 +90,8 @@ func anyProfileActive(active map[string]bool, profiles []string) bool {
 }
 
 // TestRelayComposeNodesShareTheFlatNetwork checks that every relay.yaml service
-// runs the e2e image, mounts its control directory and sits on the internal net.
+// runs the e2e image, mounts its control directory, sits on the internal net,
+// adds no network capability and drops NET_RAW.
 func TestRelayComposeNodesShareTheFlatNetwork(t *testing.T) {
 	doc := readRelayCompose(t)
 	network, ok := doc.Networks["net"]
@@ -111,9 +113,12 @@ func TestRelayComposeNodesShareTheFlatNetwork(t *testing.T) {
 			t.Errorf("service %s: init is not true", name)
 		}
 		for _, capability := range []string{"NET_ADMIN", "NET_RAW"} {
-			if !slices.Contains(service.CapAdd, capability) {
-				t.Errorf("service %s: cap_add lacks %s", name, capability)
+			if slices.Contains(service.CapAdd, capability) {
+				t.Errorf("service %s: cap_add names %s", name, capability)
 			}
+		}
+		if !slices.Contains(service.CapDrop, "NET_RAW") {
+			t.Errorf("service %s: cap_drop lacks NET_RAW", name)
 		}
 		wantVolume := fmt.Sprintf("${CTL_%s}:/ctl", upper)
 		if !slices.Contains(service.Volumes, wantVolume) {

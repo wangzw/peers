@@ -6,7 +6,7 @@ services:
     init: true
     labels:
       peers.e2e.owner: ${PEERS_E2E_OWNER:?}
-    cap_add: [NET_ADMIN, NET_RAW]
+    cap_drop: [NET_RAW]
     entrypoint: []
     command: ["sleep", "infinity"]
     environment:
@@ -53,6 +53,7 @@ services:
     user: peer
     labels:
       peers.e2e.owner: ${PEERS_E2E_OWNER:?}
+    cap_drop: [NET_RAW]
     environment:
       PEERS_E2E_IN_CONTAINER: "1"
       PEERS_E2E_ROLE: remote-install-release
