@@ -125,7 +125,8 @@ func (c closeCause) String() string {
 func (c closeCause) Error() string { return c.String() }
 
 // sideInfo describes the two sides of a relayed connection. A zero duration
-// takes the fixed rule; a nil idleTimeout takes the default idle timeout.
+// takes the fixed rule; a nil idleTimeout takes the default idle timeout; a nil
+// clock takes the process clock.
 type sideInfo struct {
 	dialerUser   string
 	targetUser   string
@@ -133,6 +134,20 @@ type sideInfo struct {
 	pingInterval time.Duration
 	frameTimeout time.Duration
 	writeTimeout time.Duration
+	clock        timerClock
+}
+
+// timerClock schedules a timer's expiry and reads the time the pausable timers
+// measure against. The product uses realClock; a test injects a fake clock so
+// that a timer expires only when the test advances it.
+type timerClock interface {
+	now() time.Time
+	afterFunc(d time.Duration, fn func()) timerStopper
+}
+
+// timerStopper is the part of a scheduled timer the pausable timers use.
+type timerStopper interface {
+	Stop() bool
 }
 
 func (s sideInfo) pingEvery() time.Duration {
@@ -183,6 +198,11 @@ type direction struct {
 	fromUser string
 	ping     *pausableTimer
 	frame    *pausableTimer
+
+	ctrlMu           sync.Mutex
+	controlFrames    []time.Time
+	lastPong         time.Time
+	outstandingPings int
 }
 
 type forwarding struct {
@@ -247,13 +267,14 @@ func forward(ctx context.Context, dialer, target dataConn, sides sideInfo, bw ba
 		toIs:     true,
 		fromUser: sides.targetUser,
 	}
-	f.idle = newPausableTimer(sides.idleLimit, false, func() {
+	clock := sides.clock
+	f.idle = newPausableTimer(clock, sides.idleLimit, false, func() {
 		f.terminate(causeIdleTimeout, causeIdleTimeout, causeIdleTimeout)
 	})
-	dialerDir.ping = newPausableTimer(sides.pingEvery, true, func() { f.ping(dialerDir) })
-	dialerDir.frame = newPausableTimer(sides.frameLimit, false, func() { f.endSide(true, causePingTimeout) })
-	targetDir.ping = newPausableTimer(sides.pingEvery, true, func() { f.ping(targetDir) })
-	targetDir.frame = newPausableTimer(sides.frameLimit, false, func() { f.endSide(false, causePingTimeout) })
+	dialerDir.ping = newPausableTimer(clock, sides.pingEvery, true, func() { f.ping(dialerDir) })
+	dialerDir.frame = newPausableTimer(clock, sides.frameLimit, false, func() { f.endSide(true, causePingTimeout) })
+	targetDir.ping = newPausableTimer(clock, sides.pingEvery, true, func() { f.ping(targetDir) })
+	targetDir.frame = newPausableTimer(clock, sides.frameLimit, false, func() { f.endSide(false, causePingTimeout) })
 	f.dialerDir = dialerDir
 	f.targetDir = targetDir
 
@@ -311,12 +332,17 @@ func (f *forwarding) run(d *direction) {
 			return
 		}
 		if err != nil {
-			if f.handleReadError(d, err) {
+			d.frame.reset()
+			if f.handleFrame(d, n, err) {
 				return
 			}
 			continue
 		}
 		d.frame.reset()
+		if n == 0 {
+			f.endSide(d.fromIs, causeProtocolError)
+			return
+		}
 		if !f.forwardMessage(d, n) {
 			return
 		}
@@ -327,12 +353,98 @@ func (f *forwarding) stopped() bool {
 	return f.isTerminated() || f.connCtx.Err() != nil
 }
 
-func (f *forwarding) handleReadError(d *direction, err error) bool {
-	if f.isTerminated() {
+func (f *forwarding) handleFrame(d *direction, n int, err error) bool {
+	switch {
+	case errors.Is(err, errFramePing):
+		if !d.countControl() {
+			f.endSide(d.fromIs, causeProtocolError)
+			return true
+		}
+		if !d.takePongAllowance() {
+			return false
+		}
+		if err := f.writeWithTimeout(d.fromIs, func() error { return d.from.Pong(d.buf[:n]) }); err != nil {
+			f.cancelOnParentCause()
+			if !f.isTerminated() {
+				f.endSide(d.fromIs, causeSelfClosed)
+			}
+			return true
+		}
+		return false
+	case errors.Is(err, errFramePong):
+		if d.notePong() {
+			f.endSide(d.fromIs, causeProtocolError)
+			return true
+		}
+		return false
+	case errors.Is(err, errFrameClose):
+		if !d.countControl() {
+			f.endSide(d.fromIs, causeProtocolError)
+		} else {
+			f.endSide(d.fromIs, causeSelfClosed)
+		}
+		return true
+	case errors.Is(err, errFrameText):
+		f.endSide(d.fromIs, causeTextMessage)
+		return true
+	case errors.Is(err, errFrameTooBig):
+		f.endSide(d.fromIs, causeMessageTooBig)
+		return true
+	case errors.Is(err, errFrameFragmented), errors.Is(err, errFrameProtocol):
+		f.endSide(d.fromIs, causeProtocolError)
+		return true
+	default:
+		if f.isTerminated() {
+			return true
+		}
+		f.endSide(d.fromIs, causeSelfClosed)
 		return true
 	}
-	f.endSide(d.fromIs, causeSelfClosed)
+}
+
+func (d *direction) countControl() bool {
+	now := time.Now()
+	d.ctrlMu.Lock()
+	defer d.ctrlMu.Unlock()
+	cutoff := now.Add(-controlFrameWindow)
+	kept := d.controlFrames[:0]
+	for _, at := range d.controlFrames {
+		if at.After(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	d.controlFrames = append(kept, now)
+	return len(d.controlFrames) <= maxControlFramesPerWindow
+}
+
+func (d *direction) takePongAllowance() bool {
+	now := time.Now()
+	d.ctrlMu.Lock()
+	defer d.ctrlMu.Unlock()
+	if !d.lastPong.IsZero() && now.Sub(d.lastPong) < controlFrameWindow {
+		return false
+	}
+	d.lastPong = now
 	return true
+}
+
+func (d *direction) notePingSent() {
+	d.ctrlMu.Lock()
+	defer d.ctrlMu.Unlock()
+	if d.outstandingPings < 1 {
+		d.outstandingPings = 1
+	}
+}
+
+func (d *direction) notePong() (over bool) {
+	d.ctrlMu.Lock()
+	if d.outstandingPings > 0 {
+		d.outstandingPings--
+		d.ctrlMu.Unlock()
+		return false
+	}
+	d.ctrlMu.Unlock()
+	return !d.countControl()
 }
 
 func (f *forwarding) forwardMessage(d *direction, n int) bool {
@@ -391,6 +503,7 @@ func (f *forwarding) ping(d *direction) {
 	if f.isTerminated() || d.ping.isPaused() {
 		return
 	}
+	d.notePingSent()
 	err := f.writeWithTimeout(d.fromIs, func() error { return d.from.Ping() })
 	if err == nil {
 		return
@@ -524,15 +637,25 @@ func cancellationCause(ctx context.Context) closeCause {
 	return causeRelayStopping
 }
 
+// realClock is the timerClock of the product: the process clock.
+type realClock struct{}
+
+func (realClock) now() time.Time { return time.Now() }
+
+func (realClock) afterFunc(d time.Duration, fn func()) timerStopper {
+	return time.AfterFunc(d, fn)
+}
+
 // pausableTimer is a one-shot or periodic timer that pause and resume can stop
 // and restart with the time it had left. All state is guarded by one mutex.
 type pausableTimer struct {
 	mu       sync.Mutex
+	clock    timerClock
 	period   func() time.Duration
 	periodic bool
 	fn       func()
 
-	timer     *time.Timer
+	timer     timerStopper
 	deadline  time.Time
 	remaining time.Duration
 	pausers   int
@@ -542,8 +665,11 @@ type pausableTimer struct {
 	callbacks sync.WaitGroup
 }
 
-func newPausableTimer(period func() time.Duration, periodic bool, fn func()) *pausableTimer {
-	return &pausableTimer{period: period, periodic: periodic, fn: fn}
+func newPausableTimer(clock timerClock, period func() time.Duration, periodic bool, fn func()) *pausableTimer {
+	if clock == nil {
+		clock = realClock{}
+	}
+	return &pausableTimer{clock: clock, period: period, periodic: periodic, fn: fn}
 }
 
 func (t *pausableTimer) start() {
@@ -559,10 +685,10 @@ func (t *pausableTimer) armLocked(d time.Duration) {
 	if d < 0 {
 		d = 0
 	}
-	t.deadline = time.Now().Add(d)
+	t.deadline = t.clock.now().Add(d)
 	t.gen++
 	gen := t.gen
-	t.timer = time.AfterFunc(d, func() { t.fire(gen) })
+	t.timer = t.clock.afterFunc(d, func() { t.fire(gen) })
 }
 
 func (t *pausableTimer) fire(gen uint64) {
@@ -612,7 +738,7 @@ func (t *pausableTimer) pause() {
 	if t.pausers > 1 {
 		return
 	}
-	t.remaining = time.Until(t.deadline)
+	t.remaining = t.deadline.Sub(t.clock.now())
 	if t.remaining < 0 {
 		t.remaining = 0
 	}
