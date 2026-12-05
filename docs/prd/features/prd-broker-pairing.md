@@ -474,6 +474,14 @@ The result of a successful pairing initiated through `connect_broker` or `peers 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/journey_pair_test.go` `TestJourneyPairBrokers`; `test/e2e/relay_journey_test.go` `TestJourneyPairThroughRelay`; `test/e2e/pairing_keys_test.go` `TestPairingKeys/REQ-broker-pairing-038 connect prompt`; the failed and not-established results are covered by `TestConnectBrokerReportsLink` in `internal/mcpserver/handlers_brokers_test.go` and `TestWritePairingResultLink` in `internal/mcpserver/termcmd/format_test.go`
 
+### REQ-broker-pairing-065
+
+When a Broker that listens has no directly reachable direct address, the result of generating a one-time pairing key and its connection prompt (`REQ-broker-pairing-038`) MUST list its relay addresses before its direct addresses, and the terminal command of the prompt MUST give the first relay address. A direct address is directly reachable when its host is a globally routable IP address, or a domain name that is not local: not `localhost`, not a single label, and not under `.localhost`, `.local` or `.home.arpa`.
+
+- **Acceptance**: A Broker listens with an advertised direct address in `10.0.0.0/8` and is registered at relay R: the result and `connect_prompt` list its relay address at R first, and the `peers broker connect` command gives it. Set `broker.advertise` to `host1.local`: the relay address is still listed first. Set `broker.advertise` to `host1.example.test`: the direct address is listed first, and the command gives it.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_pairing_test.go` `TestRelayAddressFirstInPrompt`; the order for each kind of direct address, and the unchanged order when a direct address is directly reachable, when no relay address is shown and when the Broker does not listen, are covered by `TestREQBrokerPairing065_RelayAddressesFirstWithoutReachableDirect` in `internal/pairing/pairkey_relay_test.go`
+
 ## Data Requirements
 
 The Broker's identity key, peers' fingerprints and aliases, this side's role in each peer pair, and the advertised addresses of peers this side paired with are stored on the local disk and readable only by the account running the Broker. One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
