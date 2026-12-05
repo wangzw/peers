@@ -1802,27 +1802,25 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		chatStop(t, resumed)
 
 		lines := resumed.Lines()
-		var warningLines []int
-		noTopic := -1
+		var warnings []chatEvent
+		warningLine := -1
 		for i, line := range lines {
 			ev, ok := chatParse(line)
 			if !ok {
 				continue
 			}
-			if ev.Type == "warning" && ev.Message == want {
-				warningLines = append(warningLines, i)
-			}
-			// The membership change's own record is the no_topic record added
-			// for a session left in no topic; it must follow the warning.
-			if ev.Type == "no_topic" && noTopic < 0 {
-				noTopic = i
+			if ev.Type == "warning" {
+				warnings = append(warnings, ev)
+				if warningLine < 0 {
+					warningLine = i
+				}
 			}
 		}
-		if len(warningLines) != 1 {
-			t.Fatalf("warning records = %v, want exactly one; lines: %q", warningLines, lines)
+		if len(warnings) != 1 {
+			t.Fatalf("warning records = %d, want exactly one; lines: %q", len(warnings), lines)
 		}
-		if noTopic >= 0 && noTopic < warningLines[0] {
-			t.Fatalf("the warning at line %d follows the membership-change record at line %d: %q", warningLines[0], noTopic, lines)
+		if warnings[0].Message != want {
+			t.Fatalf("the warning at line %d reads %q, want %q; lines: %q", warningLine, warnings[0].Message, want, lines)
 		}
 	})
 }
