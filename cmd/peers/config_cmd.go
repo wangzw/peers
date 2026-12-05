@@ -50,7 +50,7 @@ func (a *app) newConfigSetCommand() *cobra.Command {
 		Use:               "set <key> <value>",
 		Short:             "Change one configuration item",
 		Args:              cobra.ExactArgs(2),
-		ValidArgsFunction: completeConfigKey,
+		ValidArgsFunction: completeConfigSetKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.deps.runConfigSet(cmd.Context(), args[0], args[1], a.stdout)
 		},
@@ -58,11 +58,23 @@ func (a *app) newConfigSetCommand() *cobra.Command {
 }
 
 func completeConfigKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return completeConfigCandidates(args, toComplete, true)
+}
+
+// completeConfigSetKey offers only the fixed keys, since peers config set refuses
+// every key that begins with relays.
+func completeConfigSetKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return completeConfigCandidates(args, toComplete, false)
+}
+
+func completeConfigCandidates(args []string, toComplete string, relayPatterns bool) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	candidates := broker.ConfigKeys()
-	candidates = append(candidates, broker.ConfigKeyPatterns()...)
+	candidates := append([]string(nil), broker.ConfigKeys()...)
+	if relayPatterns {
+		candidates = append(candidates, broker.ConfigKeyPatterns()...)
+	}
 	matches := make([]string, 0, len(candidates))
 	for _, name := range candidates {
 		if strings.HasPrefix(name, toComplete) {
