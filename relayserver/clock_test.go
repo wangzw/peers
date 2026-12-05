@@ -12,10 +12,11 @@ type fakeClock struct {
 	now    time.Time
 	timers []*fakeTimer
 	armed  chan struct{}
+	arms   chan time.Duration
 }
 
 func newFakeClock(now time.Time) *fakeClock {
-	return &fakeClock{now: now, armed: make(chan struct{}, 1)}
+	return &fakeClock{now: now, armed: make(chan struct{}, 1), arms: make(chan time.Duration, 64)}
 }
 
 func (c *fakeClock) Now() time.Time {
@@ -31,6 +32,10 @@ func (c *fakeClock) NewTimer(d time.Duration) Timer {
 	c.mu.Unlock()
 	select {
 	case c.armed <- struct{}{}:
+	default:
+	}
+	select {
+	case c.arms <- d:
 	default:
 	}
 	return t
@@ -66,6 +71,24 @@ func (c *fakeClock) WaitArmed(t *testing.T) {
 	case <-c.armed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("no timer was armed within 2 seconds")
+	}
+}
+
+// WaitArmedFor blocks until a timer of duration d has been created since the
+// last call. It fails the test when no such timer appears within a bounded real
+// time.
+func (c *fakeClock) WaitArmedFor(t *testing.T, d time.Duration) {
+	t.Helper()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case got := <-c.arms:
+			if got == d {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("no timer of %v was armed within 2 seconds", d)
+		}
 	}
 }
 
