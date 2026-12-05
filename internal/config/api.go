@@ -237,6 +237,8 @@ var (
 	// ErrUnknownRelay reports a relay key whose entry does not exist; the
 	// message names the configuration file and peers config relay add.
 	ErrUnknownRelay = errors.New("unknown relay entry")
+	// ErrRelayEntryExists reports Add of a name an entry already has.
+	ErrRelayEntryExists = errors.New("relay entry already exists")
 	// ErrRelayEntryReadOnly reports a Set of a relay entry key that cannot be
 	// changed through Set.
 	ErrRelayEntryReadOnly = errors.New("a relay entry key cannot be changed through set_config or peers config set")
