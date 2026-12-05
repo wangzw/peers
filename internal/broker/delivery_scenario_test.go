@@ -59,11 +59,9 @@ func newScenarioNetwork(t *testing.T) *scenarioNetwork {
 func defaultScenarioSettings() sendSettings {
 	return sendSettings{
 		RequestTimeout: 2 * time.Second,
-		LinkBackoff:    5 * time.Millisecond,
 		InboxBackoff:   2 * time.Millisecond,
 		InboxTimeout:   time.Second,
 		DedupeWindow:   time.Minute,
-		LinkRetries:    3,
 		InboxRetries:   2,
 	}
 }
@@ -234,6 +232,21 @@ func requireScenarioNotSent(t *testing.T, label string, err error, want localpb.
 		t.Fatalf("%s: Message = %q, want it to start with %q", label, e.Message, "Not sent: ")
 	}
 	return e
+}
+
+// restoreWhenDown brings the link back up the next time it goes down, so a send
+// that waits for the link can resend once the fake network drops it.
+func restoreWhenDown(t *testing.T, n *fakeNet, a, b peerID) {
+	t.Helper()
+	up, down := n.linkState(a, b)
+	if !up {
+		n.setUp(a, b, true)
+		return
+	}
+	go func() {
+		<-down
+		n.setUp(a, b, true)
+	}()
 }
 
 func scenarioRequestsWithID(t *testing.T, frames []link.Frame, id string) int {
@@ -512,7 +525,7 @@ func TestScenarioUnknownNotUnreachable(t *testing.T) {
 	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 100)
-	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
+	restoreWhenDown(t, n.net, a.fp, b.fp)
 
 	e := requireScenarioError(t, a.send(sender, "frontend@hostB", "hello"))
 	if e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
@@ -710,7 +723,6 @@ func TestScenarioConcurrentSendsSameSession(t *testing.T) {
 	_, second := b.addHandAgent("second", "t1")
 	settings := defaultScenarioSettings()
 	settings.RequestTimeout = 3 * time.Second
-	settings.LinkRetries = 5
 	a.settings.SetSettings(settings)
 
 	const perTarget = 10
@@ -754,7 +766,7 @@ func TestSendPeerResendSameIDAfterDrop(t *testing.T) {
 	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 1)
-	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
+	restoreWhenDown(t, n.net, a.fp, b.fp)
 
 	if err := a.send(sender, "frontend@hostB", "hello"); err != nil {
 		t.Fatalf("Send = %v, want nil", err)
@@ -792,7 +804,7 @@ func TestSendPeerUnknownWhenRepliesKeepFailing(t *testing.T) {
 	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 100)
-	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
+	restoreWhenDown(t, n.net, a.fp, b.fp)
 
 	e := requireScenarioError(t, a.send(sender, "frontend@hostB", "hello"))
 	if e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {
@@ -818,7 +830,7 @@ func TestSendPeerNothingAfterReturn(t *testing.T) {
 	_, frontend := b.addHandAgent("frontend", "t1")
 
 	n.net.dropReplies(a.fp, b.fp, 100)
-	n.net.onKick(a.fp, b.fp, func() { n.net.setUp(a.fp, b.fp, true) })
+	restoreWhenDown(t, n.net, a.fp, b.fp)
 
 	e := requireScenarioError(t, a.send(sender, "frontend@hostB", "first"))
 	if e.Code != localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN {

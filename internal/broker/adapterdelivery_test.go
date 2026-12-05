@@ -22,11 +22,9 @@ const adapterTestMsgID = "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"
 func adapterSettings() *fakeSettings {
 	return newFakeSettings(sendSettings{
 		RequestTimeout: 30 * time.Second,
-		LinkBackoff:    10 * time.Millisecond,
 		InboxBackoff:   10 * time.Millisecond,
 		InboxTimeout:   5 * time.Second,
 		DedupeWindow:   time.Minute,
-		LinkRetries:    3,
 		InboxRetries:   2,
 	}, "hostA")
 }

@@ -104,23 +104,32 @@ func TestConfigSettingsReadsLive(t *testing.T) {
 // documented defaults and is logged.
 func TestConfigSettingsFallsBackOnError(t *testing.T) {
 	c := newWireConfig(t)
-	c.fail("send.link_retries", errors.New("read failed"))
 	c.fail("send.request_timeout", errors.New("read failed"))
 	var buf bytes.Buffer
 	level := new(slog.LevelVar)
 	s := configSettings{cfg: c, log: runlog.NewLogger(&buf, level)}
 
 	settings := s.Send()
-	if got := settings.LinkRetries; got != 5 {
-		t.Fatalf("LinkRetries after a failed read = %d, want the default 5", got)
-	}
 	if got := settings.RequestTimeout; got != 20*time.Second {
 		t.Fatalf("RequestTimeout after a failed read = %s, want the default 20s", got)
 	}
 	logged := buf.String()
-	for _, key := range []string{"send.link_retries", "send.request_timeout"} {
-		if !strings.Contains(logged, evConfigRead) || !strings.Contains(logged, key) {
-			t.Fatalf("log %q does not record the failed read of %s", logged, key)
+	if !strings.Contains(logged, evConfigRead) || !strings.Contains(logged, "send.request_timeout") {
+		t.Fatalf("log %q does not record the failed read of send.request_timeout", logged)
+	}
+}
+
+// TestConfigSettingsDoesNotReadLinkRetryKeys checks that the two deprecated link
+// keys no longer affect a send.
+func TestConfigSettingsDoesNotReadLinkRetryKeys(t *testing.T) {
+	c := newWireConfig(t)
+	s := configSettings{cfg: c}
+
+	_ = s.Send()
+
+	for _, key := range []string{"send.link_retries", "send.link_backoff"} {
+		if got := c.getCount(key); got != 0 {
+			t.Fatalf("%s was read %d times, want 0", key, got)
 		}
 	}
 }

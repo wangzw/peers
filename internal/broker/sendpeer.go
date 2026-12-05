@@ -11,10 +11,10 @@ import (
 	"github.com/wangzw/peers/internal/pairing"
 )
 
-const maxLinkBackoff = 8 * time.Second
-
+// sendToPeer delivers one message under the send's budget, following the peer's
+// reachability record.
 func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
-	ctx, cancel := context.WithDeadline(ctx, r.Deadline)
+	ctx, cancel := context.WithDeadline(ctx, r.Budget.Deadline)
 	defer cancel()
 
 	role := d.deps.Peers.Role(r.Peer)
@@ -24,39 +24,56 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 
 	alias, ok := d.deps.Peers.Alias(r.Peer)
 	if !ok {
-		// An unpaired peer has no alias to show; keep today's empty-alias
-		// handling.
+		// An unpaired peer has no alias to show.
 		alias = ""
 	}
-	cfg := d.deps.Settings.Send()
-	retriesLeft := cfg.LinkRetries
-	backoff := cfg.LinkBackoff
-	everSent := false
-	start := time.Now()
 
 	// Send the caller's name and ref verbatim, never the roster's canonical ref:
 	// only the receiving Broker can decide whether a short ref selects the
 	// owner's Agent.
 	var target *remoteMember
+	everSent := false
 
-	for ctx.Err() == nil {
-		// The generation is taken at the start of every attempt so an up event
-		// landing between the check and the wait still satisfies it.
+	for {
+		if d.deps.Peers.Role(r.Peer) == pairing.RoleUnknown {
+			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no Broker is known as %q", r.Addr.Alias)
+		}
+
+		// Take the notification before reading the record, so a transition
+		// between the two cannot be missed.
+		unreachable := d.unreachableCh(r.Peer)
+		reach, hasReach := d.reachability(r.Peer)
+		if hasReach && reach.State == ReachUnreachable {
+			d.promptRedial(r.Peer, reach, role)
+			if everSent {
+				return d.unknownNoReply(alias, r.Budget)
+			}
+			return d.unreachableError(alias, reach, role)
+		}
+
+		// The generations are taken before the check so an event landing between
+		// the check and the wait still satisfies it.
 		gen := d.waiter.generation(r.Peer)
-
+		downGen := d.waiter.downGeneration(r.Peer)
 		if !d.deps.Link.Established(r.Peer) {
-			if role == pairing.RoleDialer {
-				if retriesLeft == 0 {
-					break
+			if ctx.Err() != nil {
+				if everSent {
+					return d.unknownNoReply(alias, r.Budget)
 				}
-				retriesLeft--
-				d.deps.Link.Kick(r.Peer)
+				return d.budgetNotWritten(alias, reach, hasReach, r.Budget)
 			}
-			d.waiter.wait(ctx, r.Peer, waitForLink(role == pairing.RoleDialer, backoff, r.Deadline), gen)
-			if role == pairing.RoleDialer {
-				backoff = min(2*backoff, maxLinkBackoff)
-			}
+			d.waiter.waitUp(ctx, r.Peer, time.Until(r.Budget.Deadline), unreachable, gen)
 			continue
+		}
+
+		if d.deps.Roster != nil {
+			if ready := d.deps.Roster.RosterReady(r.Peer); ready != nil && !channelClosed(ready) {
+				if !d.waiter.waitRoster(ctx, r.Peer, time.Until(r.Budget.Deadline), ready, unreachable, downGen) && ctx.Err() == nil {
+					continue
+				}
+				// The budget ended with the roster still missing: resolve
+				// against what has arrived.
+			}
 		}
 
 		if target == nil {
@@ -82,71 +99,149 @@ func (d *delivery) sendToPeer(ctx context.Context, r peerSend) error {
 			SenderRef:  r.Caller.Ref,
 			TargetName: target.Name,
 			TargetRef:  target.Ref,
-			Remaining:  time.Until(r.Deadline),
+			Remaining:  time.Until(r.Budget.Deadline),
 			Text:       r.Text,
 		})
 		if err != nil {
 			return notSent(localpb.ErrorCode_ERROR_CODE_INTERNAL, "cannot encode the delivery request: %v", err)
 		}
 
-		reply, sent, reqErr := d.deps.Link.Request(ctx, r.Peer, f)
+		reply, sent, reqErr := d.request(ctx, r.Peer, f, unreachable)
 
 		var unsupported *link.UnsupportedError
-		if errors.As(reqErr, &unsupported) {
+		switch {
+		case errors.As(reqErr, &unsupported):
 			return &Error{
 				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 				Message: fmt.Sprintf("Not sent: Broker %s does not support message delivery", alias),
 				Origin:  peerFingerprintBytes(r.Peer),
 			}
-		}
-		if reqErr == nil {
+		case reqErr == nil:
 			detail, decodeErr := decodeDeliverResult(reply)
 			if decodeErr != nil {
-				// An unreadable reply cannot prove the message was not written,
-				// so the result is unknown.
+				// A reply that arrived and cannot be decoded.
 				return unknownResult("unreadable reply from %s", alias)
 			}
 			if detail == nil {
 				return nil
 			}
 			return d.peerError(r.Peer, alias, detail)
-		}
-		if sent {
-			if !errors.Is(reqErr, link.ErrLinkDown) {
-				return unknownResult("unreadable reply from %s", alias)
-			}
+		case sent && errors.Is(reqErr, link.ErrLinkDown):
 			everSent = true
 			continue
-		}
-
-		// Nothing left the transport; wait by the same rule as an unestablished
-		// link so a just-dropped link does not spin the loop.
-		if role == pairing.RoleDialer {
-			if retriesLeft == 0 {
-				break
+		case sent:
+			if errors.Is(reqErr, context.Canceled) || errors.Is(reqErr, context.DeadlineExceeded) {
+				if reach, ok := d.reachability(r.Peer); ok && reach.State == ReachUnreachable {
+					d.promptRedial(r.Peer, reach, role)
+				}
+				return d.unknownNoReply(alias, r.Budget)
 			}
-			retriesLeft--
-			d.deps.Link.Kick(r.Peer)
+			// A reply that arrived and cannot be decoded.
+			return unknownResult("unreadable reply from %s", alias)
 		}
-		d.waiter.wait(ctx, r.Peer, waitForLink(role == pairing.RoleDialer, backoff, r.Deadline), gen)
-		if role == pairing.RoleDialer {
-			backoff = min(2*backoff, maxLinkBackoff)
-		}
-	}
 
-	if everSent {
-		return unknownResult("no reply from %s within %s; the message may have been delivered",
-			alias, time.Since(start).Round(time.Millisecond))
+		// Nothing left the transport.
+		if ctx.Err() != nil {
+			if everSent {
+				return d.unknownNoReply(alias, r.Budget)
+			}
+			return d.budgetNotWritten(alias, reach, hasReach, r.Budget)
+		}
+		// Wait for the link before retrying, so a stale Established does not spin
+		// the loop.
+		gen = d.waiter.generation(r.Peer)
+		d.waiter.waitUp(ctx, r.Peer, time.Until(r.Budget.Deadline), unreachable, gen)
 	}
-	return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "Broker %s is unreachable", alias)
 }
 
-func waitForLink(dialer bool, backoff time.Duration, deadline time.Time) time.Duration {
-	remaining := time.Until(deadline)
-	if dialer {
-		return min(backoff, remaining)
+// request sends the delivery request and cancels it when the peer's record
+// becomes unreachable, so a written request does not wait out the budget.
+func (d *delivery) request(ctx context.Context, peer peerID, f link.Frame, unreachable <-chan struct{}) (link.Frame, bool, error) {
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	wake := make(chan struct{})
+	go func() {
+		defer close(wake)
+		if unreachable == nil {
+			<-reqCtx.Done()
+			return
+		}
+		select {
+		case <-unreachable:
+			cancel()
+		case <-reqCtx.Done():
+		}
+	}()
+	reply, sent, err := d.deps.Link.Request(reqCtx, peer, f)
+	cancel()
+	<-wake
+	return reply, sent, err
+}
+
+func (d *delivery) reachability(peer peerID) (Reachability, bool) {
+	if d.deps.Reachability == nil {
+		return Reachability{}, false
 	}
-	return remaining
+	return d.deps.Reachability.Reachability(peer)
+}
+
+func (d *delivery) unreachableCh(peer peerID) <-chan struct{} {
+	if d.deps.Reachability == nil {
+		return nil
+	}
+	return d.deps.Reachability.Unreachable(peer)
+}
+
+// promptRedial asks the tracker to start a redial when this side is the dialer
+// and the record is not a refusal.
+func (d *delivery) promptRedial(peer peerID, reach Reachability, role pairing.Role) {
+	if reach.Refused || role != pairing.RoleDialer || d.deps.Reachability == nil {
+		return
+	}
+	d.deps.Reachability.PromptRedial(peer)
+}
+
+// unreachableError is the not-sent result for a send to an unreachable peer.
+func (d *delivery) unreachableError(alias string, reach Reachability, role pairing.Role) *Error {
+	message := fmt.Sprintf("Broker %s has been unreachable since %s; latest reason: %s",
+		alias, reach.Since.UTC().Format(time.RFC3339), reach.Reason)
+	if !reach.Refused {
+		switch role {
+		case pairing.RoleDialer:
+			message += "; this Broker keeps trying to reconnect"
+		case pairing.RoleAcceptor:
+			message += "; this Broker is waiting for it to connect"
+		}
+	}
+	return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE, "%s", message)
+}
+
+// budgetNotWritten is the not-sent result for a budget that ended before the
+// delivery request was written.
+func (d *delivery) budgetNotWritten(alias string, reach Reachability, hasReach bool, budget sendBudget) *Error {
+	limit := budget.Deadline.Sub(budget.Start).Round(time.Millisecond)
+	if hasReach && reach.State == ReachReconnecting {
+		return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+			"the link to Broker %s is reconnecting and was not restored within %s; retry shortly", alias, limit)
+	}
+	return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+		"the link to Broker %s did not carry the request within %s; retry shortly", alias, limit)
+}
+
+// unknownNoReply is the unknown result for a request that was written and never
+// got a definite answer.
+func (d *delivery) unknownNoReply(alias string, budget sendBudget) *Error {
+	return unknownResult("no reply from %s within %s; the message may have been delivered",
+		alias, time.Since(budget.Start).Round(time.Millisecond))
+}
+
+func channelClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // peerFingerprintBytes returns a copy of p so a later change to p cannot alter an error already returned.

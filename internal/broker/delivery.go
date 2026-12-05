@@ -109,8 +109,15 @@ type rosterSource interface {
 }
 
 type sendSettings struct {
-	RequestTimeout, LinkBackoff, InboxBackoff, InboxTimeout, DedupeWindow time.Duration
-	LinkRetries, InboxRetries                                             int
+	RequestTimeout, InboxBackoff, InboxTimeout, DedupeWindow time.Duration
+	InboxRetries                                             int
+}
+
+// sendBudget is one send's hard time limit, counted from when Broker.Send is
+// entered. A send never runs past Deadline.
+type sendBudget struct {
+	Start    time.Time
+	Deadline time.Time
 }
 
 type settingsSource interface {
@@ -142,7 +149,7 @@ type peerSend struct {
 	Addr      parsedAddress
 	MessageID string
 	Text      string
-	Deadline  time.Time
+	Budget    sendBudget
 }
 
 // delivery implements sending and receiving messages; one instance is shared by

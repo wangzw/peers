@@ -29,11 +29,9 @@ type loopbackFixture struct {
 func loopbackSettings(alias string) *fakeSettings {
 	return newFakeSettings(sendSettings{
 		RequestTimeout: 3 * time.Second,
-		LinkBackoff:    5 * time.Millisecond,
 		InboxBackoff:   5 * time.Millisecond,
 		InboxTimeout:   2 * time.Second,
 		DedupeWindow:   time.Minute,
-		LinkRetries:    3,
 		InboxRetries:   2,
 	}, alias)
 }
@@ -188,7 +186,9 @@ func TestLoopbackResendAfterStreamClose(t *testing.T) {
 			first := calls == 1
 			mu.Unlock()
 			if first {
+				// The link redials on its own; the send only waits for it.
 				f.link.closeStream()
+				f.link.reopen()
 			}
 			return reply
 		})
