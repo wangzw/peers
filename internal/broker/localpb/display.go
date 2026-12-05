@@ -57,3 +57,19 @@ func LinkPathName(path LinkPath) string {
 		return ""
 	}
 }
+
+// ConnectLinkOutcomeName returns the name tool results and terminal output
+// carry for outcome: "established", "failed", "not_established", or the empty
+// string for an unset or unknown value.
+func ConnectLinkOutcomeName(outcome ConnectLinkOutcome) string {
+	switch outcome {
+	case ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED:
+		return "established"
+	case ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED:
+		return "failed"
+	case ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
+		return "not_established"
+	default:
+		return ""
+	}
+}

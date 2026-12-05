@@ -64,3 +64,23 @@ func TestLinkPathNames(t *testing.T) {
 		}
 	}
 }
+
+// TestConnectLinkOutcomeNames checks the name of each connect link outcome,
+// including unset and unknown values.
+func TestConnectLinkOutcomeNames(t *testing.T) {
+	cases := []struct {
+		outcome ConnectLinkOutcome
+		name    string
+	}{
+		{ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED, "established"},
+		{ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED, "failed"},
+		{ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED, "not_established"},
+		{ConnectLinkOutcome_CONNECT_LINK_OUTCOME_UNSPECIFIED, ""},
+		{ConnectLinkOutcome(99), ""},
+	}
+	for _, tc := range cases {
+		if got := ConnectLinkOutcomeName(tc.outcome); got != tc.name {
+			t.Errorf("ConnectLinkOutcomeName(%v) = %q, want %q", tc.outcome, got, tc.name)
+		}
+	}
+}

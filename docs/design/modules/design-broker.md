@@ -101,7 +101,7 @@ The status and listing messages carry the following; field numbers continue the 
 | `ListAgentsResponse` | `self_address = 1` (the caller's display address), `agents = 2`, `self_unique_address = 3` |
 | `AgentEntry` | the existing fields 1 to 5, `address = 1` being the display address, plus `unique_address = 6` |
 | `ConnectRequest` | `address = 1`, `key = 2`, `agent_id = 4`; number 3 and the name `local_alias` reserved |
-| `ConnectResponse` | `alias = 1`, `fingerprint = 2`, `shown_host = 3`; number 4 and the name `warnings` reserved |
+| `ConnectResponse` | `alias = 1`, `fingerprint = 2`, `shown_host = 3`; number 4 and the name `warnings` reserved; `ConnectLinkOutcome link_outcome = 5` (`CONNECT_LINK_OUTCOME_UNSPECIFIED = 0`, answered by a Broker of an earlier release, `ESTABLISHED = 1`, `FAILED = 2`, `NOT_ESTABLISHED = 3`), `LinkPath link_path = 6` and `string relay_address = 7`, set as in `BrokerInfo`, and `string status_detail = 8` |
 | `AuditEventKind` | adds `ADDRESS_LIST_REFUSED = 15` and `CARD_INVALID = 16` (event names `address_list_refused` and `card_invalid`, written by `pairing` and `directory`); `UPDATE_APPLIED = 13`, `UPDATE_FAILED = 14` and `LOCAL_ALIAS_ASSIGNED = 11` stay readable from existing audit files and nothing writes them |
 | `ErrorCode` | numbers 10, 16 and 17 and the name `ERROR_CODE_NEEDS_LOCAL_ALIAS` reserved; `ERROR_CODE_RELAY_FAILED = 20` added |
 
