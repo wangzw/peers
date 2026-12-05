@@ -64,6 +64,14 @@ func mapLinkFailure(r link.FailReason) LinkFailure {
 		return FailureVersionIncompatible
 	case link.FailInboundLimit:
 		return FailureInboundLimit
+	case link.FailUnreachable:
+		return FailureUnreachable
+	case link.FailConnectionLost:
+		return FailureConnectionLost
+	case link.FailQueueFull:
+		return FailureQueueFull
+	case link.FailProtocol:
+		return FailureProtocol
 	default:
 		return FailureNone
 	}

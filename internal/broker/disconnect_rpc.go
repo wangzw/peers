@@ -67,6 +67,9 @@ func (b *Broker) Disconnect(ctx context.Context, req *localpb.DisconnectRequest)
 	if err := b.deps.Pairing.Unpair(fingerprint); err != nil {
 		return nil, toStatus(unpairError(err))
 	}
+	if b.deps.Reachability != nil {
+		b.deps.Reachability.PairingUnpaired(fingerprint)
+	}
 	// Unpairing is the only event that forgets a peer's inbound buckets; a
 	// dropped link keeps them so a reconnect cannot refresh the quota.
 	if b.deps.Delivery != nil {

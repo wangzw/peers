@@ -165,12 +165,13 @@ type Deps struct {
 	// LatestRelease looks up the latest formal release; nil: update.Latest.
 	LatestRelease func(ctx context.Context, c *http.Client, api string) (update.Release, error)
 
-	Pairing        PairingOps    // nil: peer management RPCs return internal; ListBrokers lists only the catalog's non-peers
-	PeerLinks      PeerLinks     // nil: peer management RPCs return internal; ListBrokers lists only the catalog's non-peers
-	Catalog        BrokerCatalog // nil: no directory
-	Relays         RelayStates   // nil: no relay client; relays empty
-	ListenOverride string        // --listen value of this run, set by Run after Load; empty: not given
-	CardIssuer     CardIssuer    // nil: the card is not re-signed; filled by the directory assembler
+	Pairing        PairingOps      // nil: peer management RPCs return internal; ListBrokers lists only the catalog's non-peers
+	PeerLinks      PeerLinks       // nil: peer management RPCs return internal; ListBrokers lists only the catalog's non-peers
+	Reachability   reachabilityOps // nil: no reachability record is kept
+	Catalog        BrokerCatalog   // nil: no directory
+	Relays         RelayStates     // nil: no relay client; relays empty
+	ListenOverride string          // --listen value of this run, set by Run after Load; empty: not given
+	CardIssuer     CardIssuer      // nil: the card is not re-signed; filled by the directory assembler
 
 	Delivery *delivery // nil: Send returns internal
 

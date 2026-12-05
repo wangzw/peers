@@ -1077,6 +1077,40 @@ func TestConnectCancellationReachesPairing(t *testing.T) {
 	}
 }
 
+// TestConnectRecordsReachability checks that a successful Connect commits the
+// peer to the reachability tracker.
+func TestConnectRecordsReachability(t *testing.T) {
+	p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "hostA", nil)}
+	r := newFakeReachabilityOps()
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Reachability = r })
+
+	if _, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: "hostA(192.0.2.10:17443)", Key: "K"}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	commits := r.Commits()
+	if len(commits) != 1 {
+		t.Fatalf("commits = %v, want one", commits)
+	}
+	if commits[0].Fingerprint != fp(7) || commits[0].Alias != "hostA" {
+		t.Fatalf("committed peer = %+v, want %v alias hostA", commits[0], fp(7))
+	}
+}
+
+// TestConnectFailureDoesNotRecordReachability checks that a failed Connect
+// commits nothing.
+func TestConnectFailureDoesNotRecordReachability(t *testing.T) {
+	p := &fakePairing{connectFn: connectFunc(pairing.Peer{}, "", pairing.ErrPeerUnreachable)}
+	r := newFakeReachabilityOps()
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Reachability = r })
+
+	if _, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: "198.51.100.4:17443", Key: "K"}); err == nil {
+		t.Fatal("Connect succeeded, want an error")
+	}
+	if commits := r.Commits(); len(commits) != 0 {
+		t.Fatalf("commits = %v, want none", commits)
+	}
+}
+
 // TestConnectWithoutPairing checks that Connect returns internal when no pairing
 // is wired in.
 func TestConnectWithoutPairing(t *testing.T) {

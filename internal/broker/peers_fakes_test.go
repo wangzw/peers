@@ -222,3 +222,138 @@ func fp(b byte) pairing.Fingerprint {
 	}
 	return f
 }
+
+// fakeLinkEvents is the tracker's link seam: it records the callbacks the
+// tracker registers and the peers it kicks, and delivers events on request.
+type fakeLinkEvents struct {
+	mu        sync.Mutex
+	status    map[peerID]PeerLinkStatus
+	onUp      func(peerID, []byte)
+	onDown    func(peerID)
+	onFailure func(peerID, PeerFailureReport)
+	kicks     []peerID
+}
+
+func newFakeLinkEvents() *fakeLinkEvents {
+	return &fakeLinkEvents{status: make(map[peerID]PeerLinkStatus)}
+}
+
+func (f *fakeLinkEvents) Subscribe(onUp func(peerID, []byte), onDown func(peerID)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onUp, f.onDown = onUp, onDown
+}
+
+func (f *fakeLinkEvents) OnFailure(fn func(peerID, PeerFailureReport)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onFailure = fn
+}
+
+func (f *fakeLinkEvents) Status(peer peerID) PeerLinkStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status[peer]
+}
+
+func (f *fakeLinkEvents) Kick(peer peerID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kicks = append(f.kicks, peer)
+}
+
+// SetStatus sets the status Status returns for peer.
+func (f *fakeLinkEvents) SetStatus(peer peerID, st PeerLinkStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status[peer] = st
+}
+
+// Up delivers an up event. It does nothing when the tracker never subscribed.
+func (f *fakeLinkEvents) Up(peer peerID) {
+	f.mu.Lock()
+	fn := f.onUp
+	f.mu.Unlock()
+	if fn != nil {
+		fn(peer, nil)
+	}
+}
+
+// Down delivers a down event. It does nothing when the tracker never subscribed.
+func (f *fakeLinkEvents) Down(peer peerID) {
+	f.mu.Lock()
+	fn := f.onDown
+	f.mu.Unlock()
+	if fn != nil {
+		fn(peer)
+	}
+}
+
+// Report delivers a failure report. It does nothing when the tracker never
+// subscribed.
+func (f *fakeLinkEvents) Report(peer peerID, r PeerFailureReport) {
+	f.mu.Lock()
+	fn := f.onFailure
+	f.mu.Unlock()
+	if fn != nil {
+		fn(peer, r)
+	}
+}
+
+// Kicks returns the peers Kick received.
+func (f *fakeLinkEvents) Kicks() []peerID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]peerID(nil), f.kicks...)
+}
+
+// fakeReachabilityOps records the hooks the Broker's peer management calls and
+// serves reads.
+type fakeReachabilityOps struct {
+	mu       sync.Mutex
+	records  map[peerID]Reachability
+	commits  []pairing.Peer
+	unpaired []peerID
+}
+
+func newFakeReachabilityOps() *fakeReachabilityOps {
+	return &fakeReachabilityOps{records: make(map[peerID]Reachability)}
+}
+
+func (f *fakeReachabilityOps) Reachability(peer peerID) (Reachability, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.records[peer]
+	return r, ok
+}
+
+func (f *fakeReachabilityOps) PairingCommitted(peer pairing.Peer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commits = append(f.commits, peer)
+}
+
+func (f *fakeReachabilityOps) PairingUnpaired(peer peerID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unpaired = append(f.unpaired, peer)
+}
+
+// Commits returns the peers PairingCommitted received.
+func (f *fakeReachabilityOps) Commits() []pairing.Peer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pairing.Peer(nil), f.commits...)
+}
+
+// Unpaired returns the peers PairingUnpaired received.
+func (f *fakeReachabilityOps) Unpaired() []peerID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]peerID(nil), f.unpaired...)
+}
+
+var (
+	_ reachabilityOps  = (*fakeReachabilityOps)(nil)
+	_ reachabilityLink = (*fakeLinkEvents)(nil)
+)

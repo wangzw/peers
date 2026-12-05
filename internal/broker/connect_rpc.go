@@ -133,6 +133,9 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 		return nil, toStatus(err)
 	}
 
+	if b.deps.Reachability != nil {
+		b.deps.Reachability.PairingCommitted(peer)
+	}
 	// Kick forces an immediate redial if the handshake connection dropped; it
 	// does nothing on an established link or on the acceptor.
 	b.deps.PeerLinks.Kick(peer.Fingerprint)
