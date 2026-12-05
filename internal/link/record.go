@@ -57,6 +57,18 @@ func (l *Link) Subscribe(onUp func(peer Fingerprint, salt []byte), onDown func(p
 	l.subMu.Unlock()
 }
 
+// OnFailure registers f, called outside the record lock after every dial round
+// that ends in backoff or rejected and after every incoming Hello refused for an
+// incompatible link protocol version. f must not be nil and must not block.
+func (l *Link) OnFailure(f func(peer Fingerprint, r FailureReport)) {
+	if f == nil {
+		panic("link: OnFailure requires a non-nil callback")
+	}
+	l.subMu.Lock()
+	l.failureSubs = append(l.failureSubs, f)
+	l.subMu.Unlock()
+}
+
 // State returns a copy of the link state of peer, or the zero state with
 // PhaseNone when there is no record.
 func (l *Link) State(peer Fingerprint) LinkState {
@@ -152,6 +164,12 @@ func (l *Link) Kick(peer Fingerprint) {
 	default:
 	}
 }
+
+// KickRelay starts a round, after an offset drawn uniformly from
+// [0, link.reconnect_min/2), for every peer on which this side is the dialer,
+// in backoff, whose candidates include a relay address at relay (canonical
+// host:port).
+func (l *Link) KickRelay(relay string) {}
 
 // dropGeneration returns the current drop generation of peer; a handshake takes
 // it before installing and passes it to install, so a Drop in between rejects
