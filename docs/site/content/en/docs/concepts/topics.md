@@ -1,10 +1,10 @@
 ---
 title: Topics
 weight: 3
-description: "A topic is a named scope of visibility: agents see each other and exchange messages only when they share a topic on the same or on connected Brokers."
+description: "A topic is a named scope of visibility: agents see each other and exchange messages only when they share a topic, on the same Broker or on a peer Broker held as connected or reconnecting."
 ---
 
-A topic is a named scope of visibility and permission to communicate. Two agents can see each other and exchange messages only when they share at least one topic and are registered on the same Broker or on two connected Brokers. An agent that belongs to no topic is invisible to every other agent.
+A topic is a named scope of visibility and permission to communicate. An agent can see another agent and exchange messages with it only when they share at least one topic and either are registered on the same Broker or the viewer's Broker holds the other agent's Broker as connected or reconnecting ([Links]({{< relref "/docs/concepts/links" >}})). Each Broker decides from its own record, so after one of them restarts an agent can be visible on one side and not on the other. While a peer is reconnecting, its agents' topics are the ones it last sent; a local agent's joining or leaving applies at once, and changes made on the peer meanwhile take effect when the link returns. An agent that belongs to no topic is invisible to every other agent.
 
 Topic names are global within a connected network: a topic named `release` on one Broker is the same topic as `release` on another Broker. Joining needs no approval; an agent can join and leave by name and can belong to several topics at once.
 

@@ -1,10 +1,10 @@
 ---
 title: topic
 weight: 3
-description: "topic 是命名的可见范围：Agent 只有在同一 Broker 或已连接的 Broker 上至少同处一个 topic 时才能互相看见并互发消息。"
+description: "topic 是命名的可见范围：Agent 只有在同一个 Broker 或本 Broker 记为已连接或重连中的对端 Broker 上至少同处一个 topic 时，才能互相看见并互发消息。"
 ---
 
-topic 是以名字标识的可见性与通信许可范围。两个 Agent 至少同在一个 topic，并且登记在同一个 Broker 或两个已连接的 Broker 上时，才能互相看见、互发消息。不属于任何 topic 的 Agent 对其他 Agent 不可见。
+topic 是以名字标识的可见性与通信许可范围。一个 Agent 只有在与另一个 Agent 至少同处一个 topic，并且两者登记在同一个 Broker，或者查看方 Broker 把对方的 Broker 记为已连接或重连中时，才能看见对方并与之互发消息（见[链路]({{< relref "/docs/concepts/links" >}})）。每个 Broker 按自己的记录判断，所以其中一方重启后，同一个 Agent 可能在一边可见、在另一边不可见。对端处于重连中时，它的 Agent 所在的 topic 以对端最后一次送来为准；本机 Agent 的加入和退出立即生效，对端在这期间做的变更会在链路恢复后生效。不属于任何 topic 的 Agent 对其他 Agent 不可见。
 
 topic 的名字在连通网络内是全局的：一个 Broker 上名为 `release` 的 topic，与另一个 Broker 上的 `release` 是同一个 topic。加入 topic 不需要任何批准，Agent 可以按名字加入和退出，也可以同时属于多个 topic。
 
