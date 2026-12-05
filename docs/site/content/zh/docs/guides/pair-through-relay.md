@@ -82,7 +82,7 @@ peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
 
 ## 回到直接连接
 
-链路经中继期间，拨号方按 `link.direct_probe_interval` 做直连探测（direct probe）：默认每 5 分钟一次，设为 `0` 则关闭。某次尝试成功时，链路无需用户操作就转到直接连接（direct connection），两位用户会看到 PATH 从 `relay <host:port>` 变为 `direct`。直连探测找不到可达的直接地址时不改变任何状态，链路保持经中继。中继链路（relayed link）断开时，拨号方会自行重拨：每一轮都先试对端的直接地址，再试中继。
+链路经中继期间，拨号方按 `link.direct_probe_interval` 做直连探测（direct probe）：默认每 5 分钟一次，设为 `0` 则关闭。某次尝试成功时，链路无需用户操作就转到直接连接（direct connection），两位用户会看到 PATH 从 `relay <host:port>` 变为 `direct`。直连探测找不到可达的直接地址时不改变任何状态，链路保持经中继。中继链路（relayed link）断开时，拨号方会自行重拨：在 `link.reconnect_grace`（默认 2 分钟）内，大约每隔 `link.reconnect_min` 重拨一次，并先试链路经过的那个中继，再试对端的直接地址；此后每一轮都先试对端的直接地址，再试中继，两轮之间的等待逐渐变长。
 
 ## 配对失败时
 
