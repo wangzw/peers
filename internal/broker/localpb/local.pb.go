@@ -3774,7 +3774,10 @@ type StatusResponse struct {
 	// direct and relay items.
 	AdvertisedAddresses []*AdvertisedAddress `protobuf:"bytes,9,rep,name=advertised_addresses,json=advertisedAddresses,proto3" json:"advertised_addresses,omitempty"`
 	// relays lists every configured relay in configuration order.
-	Relays        []*RelayInfo `protobuf:"bytes,10,rep,name=relays,proto3" json:"relays,omitempty"`
+	Relays []*RelayInfo `protobuf:"bytes,10,rep,name=relays,proto3" json:"relays,omitempty"`
+	// obsolete_keys lists the relay entry keys that are no longer used and are
+	// ignored, such as relays.<name>.fingerprint, in configuration order.
+	ObsoleteKeys  []string `protobuf:"bytes,11,rep,name=obsolete_keys,json=obsoleteKeys,proto3" json:"obsolete_keys,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3868,6 +3871,13 @@ func (x *StatusResponse) GetAdvertisedAddresses() []*AdvertisedAddress {
 func (x *StatusResponse) GetRelays() []*RelayInfo {
 	if x != nil {
 		return x.Relays
+	}
+	return nil
+}
+
+func (x *StatusResponse) GetObsoleteKeys() []string {
+	if x != nil {
+		return x.ObsoleteKeys
 	}
 	return nil
 }
@@ -4664,7 +4674,7 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x11SetConfigResponse\x12A\n" +
 	"\told_value\x18\x01 \x01(\v2$.internal.broker.localpb.ConfigValueR\boldValue\x12A\n" +
 	"\tnew_value\x18\x02 \x01(\v2$.internal.broker.localpb.ConfigValueR\bnewValue\"\x0f\n" +
-	"\rStatusRequest\"\xe7\x03\n" +
+	"\rStatusRequest\"\x8c\x04\n" +
 	"\x0eStatusResponse\x12A\n" +
 	"\x06agents\x18\x01 \x03(\v2).internal.broker.localpb.AgentStatusEntryR\x06agents\x12+\n" +
 	"\x11available_version\x18\x03 \x01(\tR\x10availableVersion\x12'\n" +
@@ -4675,7 +4685,8 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\vfingerprint\x18\b \x01(\fR\vfingerprint\x12]\n" +
 	"\x14advertised_addresses\x18\t \x03(\v2*.internal.broker.localpb.AdvertisedAddressR\x13advertisedAddresses\x12:\n" +
 	"\x06relays\x18\n" +
-	" \x03(\v2\".internal.broker.localpb.RelayInfoR\x06relaysJ\x04\b\x02\x10\x03R\x05peers\"\x8b\x01\n" +
+	" \x03(\v2\".internal.broker.localpb.RelayInfoR\x06relays\x12#\n" +
+	"\robsolete_keys\x18\v \x03(\tR\fobsoleteKeysJ\x04\b\x02\x10\x03R\x05peers\"\x8b\x01\n" +
 	"\rDegradedState\x12<\n" +
 	"\x05level\x18\x01 \x01(\x0e2&.internal.broker.localpb.DegradedLevelR\x05level\x12\x12\n" +
 	"\x04step\x18\x02 \x01(\tR\x04step\x12\x16\n" +
