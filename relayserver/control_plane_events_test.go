@@ -33,6 +33,59 @@ func writeChunkedRequest(t *testing.T, conn net.Conn, path, key string, payload 
 	}
 }
 
+// TestSupersessionCrossUserReleasesOldCount checks that a takeover by another
+// relay user releases the old user's registration count and counts the new.
+func TestSupersessionCrossUserReleasesOldCount(t *testing.T) {
+	srv, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	f := newRegFixture(t, cfg.Address, 40)
+
+	respA, readerA := openTargetRegistration(t, srv, ts, routingKey, f)
+	defer func() { _ = respA.Body.Close() }()
+	readSSEEvent(t, readerA, relayproto.EventRegistered)
+
+	respB, readerB := openTargetRegistration(t, srv, ts, bobKey, f)
+	defer func() { _ = respB.Body.Close() }()
+	readSSEEvent(t, readerB, relayproto.EventRegistered)
+	readSSEEvent(t, readerA, relayproto.EventSuperseded)
+
+	srv.ledger.mu.Lock()
+	alice := srv.ledger.held("alice").registrations
+	bob := srv.ledger.held("bob").registrations
+	srv.ledger.mu.Unlock()
+	if alice != 0 {
+		t.Fatalf("alice registrations = %d after being superseded, want 0", alice)
+	}
+	if bob != 1 {
+		t.Fatalf("bob registrations = %d, want 1", bob)
+	}
+}
+
+// TestSupersessionSameUserKeepsCount checks that a takeover by the same relay
+// user leaves that user's single count in place.
+func TestSupersessionSameUserKeepsCount(t *testing.T) {
+	srv, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	f := newRegFixture(t, cfg.Address, 41)
+
+	respA, readerA := openTargetRegistration(t, srv, ts, routingKey, f)
+	defer func() { _ = respA.Body.Close() }()
+	readSSEEvent(t, readerA, relayproto.EventRegistered)
+	respB, readerB := openTargetRegistration(t, srv, ts, routingKey, f)
+	defer func() { _ = respB.Body.Close() }()
+	readSSEEvent(t, readerB, relayproto.EventRegistered)
+	readSSEEvent(t, readerA, relayproto.EventSuperseded)
+
+	srv.ledger.mu.Lock()
+	alice := srv.ledger.held("alice").registrations
+	srv.ledger.mu.Unlock()
+	if alice != 1 {
+		t.Fatalf("alice registrations = %d after a same-user takeover, want 1", alice)
+	}
+}
+
 
 
 // requestRefusedWith reports whether the sink recorded a RequestRefused.

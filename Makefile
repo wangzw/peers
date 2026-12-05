@@ -22,10 +22,11 @@ COVER_DIR ?=
 # Root packages are the packages at the repository root outside cmd, internal,
 # scripts, test and third_party, found by the rule the gates use. The unit round
 # names them in -coverpkg beside internal/... and cmd/...; the testenv round
-# names only internal/... and cmd/..., because a root package holds no
-# peers_testenv code and go test warns about a pattern no tested package
-# depends on. The list is computed once per make run and only when coverage is
-# on, so a plain make test runs no go list for it.
+# names only internal/... and cmd/..., so the peers_testenv code of a root
+# package, such as relayserver's test hooks and its registration and finish
+# tests, is not instrumented in that round and the branches only those tests
+# reach are not counted. The list is computed once per make run and only when
+# coverage is on, so a plain make test runs no go list for it.
 COVER_COMMA := ,
 COVER_ROOT_PKGS := $(if $(COVER_DIR),$(shell go list -f '{{.ImportPath}}' ./... | grep -E '^github\.com/wangzw/peers/[^/]+' | grep -Ev '^github\.com/wangzw/peers/(cmd|internal|scripts|test|third_party)(/|$$)' | sort | paste -sd, -))
 COVER_PKGS = $(if $(COVER_DIR),github.com/wangzw/peers/internal/...$(COVER_COMMA)github.com/wangzw/peers/cmd/...$(if $(COVER_ROOT_PKGS),$(COVER_COMMA))$(COVER_ROOT_PKGS))
