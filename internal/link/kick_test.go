@@ -147,6 +147,8 @@ func teardownWaitAfterHeldRound(t *testing.T, kick bool) time.Duration {
 	dialer.peers.Add(acceptorFP, pairing.RoleDialer, "acceptor", proxy.Addr())
 	acceptor.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
 
+	// Both runs must draw the same offset to compare the teardown waits.
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
 	held, release := holdFirstDial(dialer.l, (&net.Dialer{}).DialContext)
 	dialer.start()
 	waitHeldDial(t, dialer, held, acceptorFP)
@@ -181,6 +183,8 @@ func TestTwoKicksDuringOneRoundSkipOneWait(t *testing.T) {
 	dialer := newDialHarness(t)
 	fp := linktest.NewIdentity(t).Fingerprint
 	dialer.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+	// A zero offset keeps the wait after the second round exact.
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 	held, release := holdFirstDial(dialer.l, dialRefused)
 	dialer.start()
 

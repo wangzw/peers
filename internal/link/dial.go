@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayaddr"
@@ -132,27 +133,21 @@ const (
 )
 
 func (l *Link) dialLoop(ctx context.Context, rec *record, startWithBackoff bool) {
-	failures := 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 
-		if startWithBackoff {
-			startWithBackoff = false
-		} else {
-			switch l.dialRound(ctx, rec) {
-			case roundRejected:
+		if !startWithBackoff {
+			if l.dialRound(ctx, rec) == roundRejected {
 				return
-			case roundEstablished:
-				failures = 0
 			}
 		}
+		startWithBackoff = false
 
-		if !l.waitBackoff(ctx, rec, failures) {
+		if !l.waitBackoff(ctx, rec) {
 			return
 		}
-		failures++
 	}
 }
 
@@ -319,10 +314,16 @@ func relayAttemptFailure(relay string, err error) RelayFailure {
 }
 
 // It reports false when the loop must exit.
-func (l *Link) waitBackoff(ctx context.Context, rec *record, failures int) bool {
-	// The interval bounds are read for every round, so a configuration change
+func (l *Link) waitBackoff(ctx context.Context, rec *record) bool {
+	// The interval bounds are read for every wait, so a configuration change
 	// applies to the next one.
-	delay := backoffDelay(failures, l.settings.ReconnectMin(), l.settings.ReconnectMax())
+	min := l.settings.ReconnectMin()
+	max := l.settings.ReconnectMax()
+	// The offset is drawn before the lock: the random source may block.
+	var raw uint64
+	if l.offset == nil {
+		raw = l.randomUint64()
+	}
 
 	l.mu.Lock()
 	// A probe replacing the connection decided the outcome of this loop: on
@@ -349,6 +350,32 @@ func (l *Link) waitBackoff(ctx context.Context, rec *record, failures int) bool 
 		return false
 	}
 
+	now := l.clock.Now()
+	var interval time.Duration
+	switch {
+	case rec.interrupted:
+		// The first wait after an interruption is only an offset.
+		rec.interrupted = false
+	case !rec.graceUntil.IsZero() && now.Before(rec.graceUntil):
+		interval = min
+	default:
+		interval = backoffDelay(rec.backoffStep, min, max)
+		rec.backoffStep++
+	}
+	bound := interval / 2
+	if interval == 0 {
+		bound = min / 2
+	}
+	var offset time.Duration
+	if bound > 0 {
+		if l.offset != nil {
+			offset = l.offset(bound)
+		} else {
+			offset = time.Duration(raw % uint64(bound))
+		}
+	}
+	delay := interval + offset
+
 	// Arm the timer before publishing the backoff: an observer that sees
 	// PhaseBackoff may advance the clock to NextDial at once, and a timer armed
 	// after the unlock would wait for an advance that never comes.
@@ -358,7 +385,7 @@ func (l *Link) waitBackoff(ctx context.Context, rec *record, failures int) bool 
 		once.Do(func() { close(signal) })
 	})
 	rec.phase = PhaseBackoff
-	rec.nextDial = l.clock.Now().Add(delay)
+	rec.nextDial = now.Add(delay)
 	l.mu.Unlock()
 
 	select {

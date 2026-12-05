@@ -17,6 +17,16 @@ type record struct {
 	lastFailure FailReason
 	peerVersion uint32
 	nextDial    time.Time
+	// graceUntil is the end of the reconnect grace period stamped when an
+	// interruption sent this dialer record into backoff; zero before the first
+	// interruption and once a link is established.
+	graceUntil time.Time
+	// interrupted reports that the first wait after the interruption has not
+	// been computed yet; that wait is only an offset.
+	interrupted bool
+	// backoffStep counts the waits of the current doubling sequence outside a
+	// grace period.
+	backoffStep int
 
 	conn *conn
 	salt []byte
@@ -244,12 +254,26 @@ func (l *Link) randomOffset(d time.Duration) time.Duration {
 	if l.offset != nil {
 		return l.offset(d)
 	}
+	return l.randomSourceOffset(d)
+}
+
+// randomSourceOffset draws from the Link's random source, ignoring the test
+// knob.
+func (l *Link) randomSourceOffset(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return time.Duration(l.randomUint64() % uint64(d))
+}
+
+// randomUint64 returns the next random 64 bits, or zero when the source fails.
+func (l *Link) randomUint64() uint64 {
 	var b [8]byte
 	n, err := l.randRead(b[:])
 	if err != nil || n != len(b) {
 		return 0
 	}
-	return time.Duration(binary.LittleEndian.Uint64(b[:]) % uint64(d))
+	return binary.LittleEndian.Uint64(b[:])
 }
 
 // dropGeneration returns the current drop generation of peer; a handshake takes
@@ -341,6 +365,9 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.replacedFailure = FailNone
 		rec.lastRelayFailure = RelayFailure{}
 		rec.peerVersion = 0
+		rec.graceUntil = time.Time{}
+		rec.interrupted = false
+		rec.backoffStep = 0
 		// A next dial left over from an earlier backoff would outlive the timer
 		// that was armed for it. Only waitBackoff publishes a non-zero NextDial,
 		// and it does so together with the timer.
@@ -362,9 +389,21 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 	}
 }
 
+// startReconnectGraceLocked stamps the grace period that starts at an
+// interruption of a dialer link; the caller must hold Link.mu.
+func (r *record) startReconnectGraceLocked(now time.Time, grace time.Duration) {
+	r.graceUntil = now.Add(grace)
+	r.interrupted = true
+	r.backoffStep = 0
+}
+
 // teardown records that c finished; the caller must have closed c.done() and
 // c.stateDone, and a connection since replaced or dropped is ignored.
 func (l *Link) teardown(c *conn) {
+	// Settings is read outside Link.mu: an interruption applies the grace value
+	// in force when it happens.
+	now := l.clock.Now()
+	grace := l.settings.ReconnectGrace()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rec := l.records[c.id.fp]
@@ -384,6 +423,9 @@ func (l *Link) teardown(c *conn) {
 		rec.salt = nil
 		rec.replacedFailure = c.reason()
 		rec.replacedEnded = true
+		if rec.role == pairing.RoleDialer {
+			rec.startReconnectGraceLocked(now, grace)
+		}
 		return
 	}
 	rec.conn = nil
@@ -392,6 +434,7 @@ func (l *Link) teardown(c *conn) {
 	rec.lastFailure = c.reason()
 	if rec.role == pairing.RoleDialer {
 		rec.phase = PhaseBackoff
+		rec.startReconnectGraceLocked(now, grace)
 	} else {
 		rec.phase = PhaseWaiting
 	}

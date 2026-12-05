@@ -105,8 +105,8 @@ func TestRelayedLinkEstablishes(t *testing.T) {
 }
 
 // TestRelayedLinkReEstablishes checks that the dialer re-establishes a relayed
-// link after it goes down, with only the clock advancing, and that the acceptor
-// audits link_up and link_down.
+// link after it goes down, with no user action, and that the acceptor audits
+// link_up and link_down.
 func TestRelayedLinkReEstablishes(t *testing.T) {
 	p := newRelayedLinkPair(t)
 	if ev := p.acceptor.settings.WaitEvent(t, config.EventLinkUp); ev.Peer == nil || ev.Peer.Fingerprint != p.fpDialer {
@@ -117,9 +117,8 @@ func TestRelayedLinkReEstablishes(t *testing.T) {
 	if ev := p.acceptor.settings.WaitEvent(t, config.EventLinkDown); ev.Peer == nil || ev.Peer.Fingerprint != p.fpDialer {
 		t.Fatalf("link_down peer = %+v, want the dialer", ev.Peer)
 	}
-	waitBackoff(t, p.dialer.Link, p.fpAcceptor, p.dialer.clock, time.Second)
-
-	p.dialer.clock.Advance(time.Second)
+	// The first wait after the interruption is only the offset, zero in this
+	// harness, so the dialer redials at once.
 	p.waitEstablished(t)
 	p.requireVia(t)
 

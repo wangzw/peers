@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
@@ -458,6 +459,7 @@ func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing
 // published NextDial.
 func TestAllCandidatesFailBackoff(t *testing.T) {
 	dialer := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 	fp := linktest.NewIdentity(t).Fingerprint
 	addr := unreachableAddr
 	dialer.peers.Add(fp, pairing.RoleDialer, "peer", addr)
@@ -513,6 +515,7 @@ func TestBackoffTimerIsRegisteredWhenPhaseIsVisible(t *testing.T) {
 	dialer := newDialHarnessWithClock(t, func(c *linktest.FakeClock) Clock {
 		return delayedAfterFuncClock{Clock: c, delay: 250 * time.Millisecond}
 	})
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 	fp := linktest.NewIdentity(t).Fingerprint
 	dialer.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
 	dialer.start()
@@ -593,6 +596,7 @@ func TestREQBrokerPairing035_RejectedStopsRedialing(t *testing.T) {
 // backoff and it dials again after the interval.
 func TestRoleMismatchBacksOff(t *testing.T) {
 	dialer := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 	acceptor := newDialHarness(t)
 	addr := serveAcceptor(t, acceptor)
 
@@ -647,12 +651,12 @@ func TestREQBrokerPairing018_ReconnectAfterOutage(t *testing.T) {
 	if st.LastFailure != FailConnectionLost {
 		t.Fatalf("last failure = %v, want connection_lost", st.LastFailure)
 	}
-	if want := dialer.clock.Now().Add(time.Second); !st.NextDial.Equal(want) {
-		t.Fatalf("next dial = %v, want %v", st.NextDial, want)
+	offset := st.NextDial.Sub(dialer.clock.Now())
+	if offset < 0 || offset >= time.Second/2 {
+		t.Fatalf("first wait after the outage = %v, want an offset below %v", offset, time.Second/2)
 	}
 
-	dialer.clock.WaitPending(t, 1)
-	dialer.clock.Advance(time.Second)
+	dialer.clock.Advance(offset)
 	waitFor(t, func() bool { return dialer.upCount(acceptorFP) >= 2 })
 	if st := dialer.state(acceptorFP); st.Phase != PhaseEstablished {
 		t.Fatalf("phase after reconnect = %v, want established", st.Phase)
@@ -670,11 +674,11 @@ func TestBackoffCappedOverManyFailures(t *testing.T) {
 	const max = 60 * time.Second
 	for i := 0; i < 10; i++ {
 		st := dialer.waitState(t, fp, "backoff", func(st LinkState) bool {
-			return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
+			return st.Phase == PhaseBackoff && st.NextDial.After(dialer.clock.Now())
 		})
 		d := st.NextDial.Sub(dialer.clock.Now())
-		if d <= 0 || d > max {
-			t.Fatalf("round %d backoff = %v, want within (0, %v]", i+1, d, max)
+		if d <= 0 || d >= max+max/2 {
+			t.Fatalf("round %d backoff = %v, want within (0, %v)", i+1, d, max+max/2)
 		}
 		dialer.clock.Advance(d)
 		dialer.waitDialCount(t, i+2)
@@ -685,6 +689,7 @@ func TestBackoffCappedOverManyFailures(t *testing.T) {
 // a backoff applies to the next round.
 func TestBackoffReadsSettingsEachTime(t *testing.T) {
 	dialer := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 	fp := linktest.NewIdentity(t).Fingerprint
 	dialer.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
 	dialer.start()
@@ -710,6 +715,7 @@ func TestBackoffReadsSettingsEachTime(t *testing.T) {
 // backoff to the configured minimum.
 func TestSuccessResetsBackoff(t *testing.T) {
 	dialer := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
 	acceptor := newDialHarness(t)
 	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
 
@@ -738,13 +744,445 @@ func TestSuccessResetsBackoff(t *testing.T) {
 	dialer.waitUp(t, acceptorFP)
 	acceptor.waitUp(t, dialerFP)
 
-	proxy.CloseConns()
+	before := dialer.dialCount()
+	proxy.Close()
 	waitFor(t, func() bool { return dialer.downCount(acceptorFP) >= 1 })
-	st := dialer.waitState(t, acceptorFP, "backoff after outage", func(st LinkState) bool {
+
+	// The first wait after the interruption is only the offset, zero here, so
+	// the dialer redials at once; the wait after that round is
+	// link.reconnect_min again, not the interval of the failed rounds before the
+	// link came up.
+	dialer.waitDialCount(t, before+1)
+	if d := nextBackoff(t, dialer, acceptorFP); d != time.Second {
+		t.Fatalf("next dial after success = %v, want %v (backoff not reset)", d, time.Second)
+	}
+}
+
+// TestSuccessResetsBackoffOutsideTheGracePeriod checks that establishing a link
+// drops the waits reached before it, which the waits inside the grace period
+// cannot show: fail two rounds first, link, then cut with a short grace and
+// check the first wait after the grace period is link.reconnect_min again.
+func TestSuccessResetsBackoffOutsideTheGracePeriod(t *testing.T) {
+	dialer := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
+	acceptor := newDialHarness(t)
+	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+
+	fp := acceptor.peers.Fingerprint()
+	dialer.peers.Add(fp, pairing.RoleDialer, "acceptor", unreachableAddr)
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
+	dialer.start()
+
+	// Two failed rounds take the doubling sequence to 2s, so the record's
+	// backoff step is past zero before the link comes up.
+	for i, want := range []time.Duration{time.Second, 2 * time.Second} {
+		st := dialer.waitState(t, fp, "backoff before the link", func(st LinkState) bool {
+			return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
+		})
+		if d := st.NextDial.Sub(dialer.clock.Now()); d != want {
+			t.Fatalf("wait %d before the link = %v, want %v", i+1, d, want)
+		}
+		before := dialer.dialCount()
+		dialer.clock.Advance(want)
+		dialer.waitDialCount(t, before+1)
+	}
+
+	st := dialer.waitState(t, fp, "third backoff", func(st LinkState) bool {
 		return st.Phase == PhaseBackoff && st.NextDial.After(dialer.clock.Now())
 	})
-	if want := dialer.clock.Now().Add(time.Second); !st.NextDial.Equal(want) {
-		t.Fatalf("next dial after success = %v, want %v (backoff not reset)", st.NextDial, want)
+	if d := st.NextDial.Sub(dialer.clock.Now()); d != 4*time.Second {
+		t.Fatalf("third wait before the link = %v, want 4s", d)
+	}
+	dialer.peers.SetCandidates(fp, []string{proxy.Addr()}, "")
+	dialer.clock.Advance(4 * time.Second)
+	dialer.waitUp(t, fp)
+
+	// A grace of 500ms lets the offset-only wait and one link.reconnect_min wait
+	// pass inside it; the wait that starts after it must be link.reconnect_min,
+	// not the 4s a sequence left at the second step would reach.
+	dialer.settings.SetReconnectGrace(500 * time.Millisecond)
+	proxy.Close()
+	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
+
+	// The offset-only wait is zero here; consume the wait inside the 500ms grace,
+	// then the wait after it starts after the grace and must be link.reconnect_min.
+	advanceBackoff(t, dialer, fp)
+	if d := advanceBackoff(t, dialer, fp); d != time.Second {
+		t.Fatalf("first wait after the grace = %v, want %v (backoff not reset on success)", d, time.Second)
+	}
+}
+
+// establishThenCut links h to acceptor through a fresh proxy and closes the
+// proxy, so every redial is refused; it returns the peer's fingerprint.
+func establishThenCut(t *testing.T, h, acceptor *dialHarness) Fingerprint {
+	t.Helper()
+	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+	fp := acceptor.peers.Fingerprint()
+	h.peers.Add(fp, pairing.RoleDialer, "acceptor", proxy.Addr())
+	acceptor.peers.Add(h.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
+	h.start()
+	h.waitUp(t, fp)
+	proxy.Close()
+	waitFor(t, func() bool { return h.downCount(fp) >= 1 })
+	return fp
+}
+
+// nextBackoff waits for the next armed backoff and returns its wait.
+func nextBackoff(t *testing.T, h *dialHarness, fp Fingerprint) time.Duration {
+	t.Helper()
+	st := h.waitState(t, fp, "backoff", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(h.clock.Now())
+	})
+	return st.NextDial.Sub(h.clock.Now())
+}
+
+// advanceBackoff advances the clock to the next dial of the armed backoff, waits
+// for the wait after that round to be armed, and returns the wait it passed.
+func advanceBackoff(t *testing.T, h *dialHarness, fp Fingerprint) time.Duration {
+	t.Helper()
+	st := h.waitState(t, fp, "backoff", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(h.clock.Now())
+	})
+	d := st.NextDial.Sub(h.clock.Now())
+	h.clock.Advance(d)
+	waitFor(t, func() bool {
+		next := h.state(fp)
+		return next.Phase == PhaseBackoff && next.NextDial.After(st.NextDial)
+	})
+	return d
+}
+
+// TestRedialFirstWaitIsOnlyAnOffset checks that after an established link ends,
+// the first wait is only a random offset below half of link.reconnect_min.
+func TestRedialFirstWaitIsOnlyAnOffset(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	fp := establishThenCut(t, dialer, acceptor)
+
+	st := dialer.waitState(t, fp, "first backoff after the interruption", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
+	})
+	if d := st.NextDial.Sub(dialer.clock.Now()); d < 0 || d >= time.Second/2 {
+		t.Fatalf("first wait after the interruption = %v, want less than %v", d, time.Second/2)
+	}
+}
+
+// TestRedialWaitsReconnectMinWithinGrace checks that every wait after the first
+// one, inside the default grace period, is link.reconnect_min plus an offset.
+func TestRedialWaitsReconnectMinWithinGrace(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	fp := establishThenCut(t, dialer, acceptor)
+
+	first := nextBackoff(t, dialer, fp)
+	before := dialer.dialCount()
+	dialer.clock.Advance(first)
+	dialer.waitDialCount(t, before+1)
+
+	for i := 0; i < 2; i++ {
+		d := nextBackoff(t, dialer, fp)
+		if d < time.Second || d >= 3*time.Second/2 {
+			t.Fatalf("wait %d inside the grace period = %v, want within [1s, 1.5s)", i+1, d)
+		}
+		before := dialer.dialCount()
+		dialer.clock.Advance(d)
+		dialer.waitDialCount(t, before+1)
+	}
+}
+
+// TestRedialBackoffRestartsAfterGrace checks that once the default grace period
+// has passed, the waits start at link.reconnect_min again and double up to
+// link.reconnect_max.
+func TestRedialBackoffRestartsAfterGrace(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	dialer.settings.SetReconnect(10*time.Second, 40*time.Second)
+	fp := establishThenCut(t, dialer, acceptor)
+	graceEnd := dialer.clock.Now().Add(2 * time.Minute)
+
+	for dialer.clock.Now().Before(graceEnd) {
+		d := nextBackoff(t, dialer, fp)
+		before := dialer.dialCount()
+		dialer.clock.Advance(d)
+		dialer.waitDialCount(t, before+1)
+	}
+
+	for i, interval := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 40 * time.Second} {
+		d := nextBackoff(t, dialer, fp)
+		if d < interval || d >= interval*3/2 {
+			t.Fatalf("wait %d after the grace period = %v, want within [%v, %v)", i+1, d, interval, interval*3/2)
+		}
+		before := dialer.dialCount()
+		dialer.clock.Advance(d)
+		dialer.waitDialCount(t, before+1)
+	}
+}
+
+// TestRedialBackoffDoublesBeforeFirstLink checks that before the first link
+// since Start the waits double from link.reconnect_min.
+func TestRedialBackoffDoublesBeforeFirstLink(t *testing.T) {
+	dialer := newDialHarness(t)
+	fp := linktest.NewIdentity(t).Fingerprint
+	dialer.settings.SetReconnect(time.Second, 8*time.Second)
+	dialer.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+	dialer.start()
+
+	for i, interval := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second} {
+		d := nextBackoff(t, dialer, fp)
+		if d < interval || d >= interval*3/2 {
+			t.Fatalf("wait %d before the first link = %v, want within [%v, %v)", i+1, d, interval, interval*3/2)
+		}
+		before := dialer.dialCount()
+		dialer.clock.Advance(d)
+		dialer.waitDialCount(t, before+1)
+	}
+}
+
+// halfOffset draws half of the bound the wait passes to the source.
+func halfOffset(bound time.Duration) time.Duration { return bound / 2 }
+
+// zeroOffset keeps the waits of a test deterministic.
+func zeroOffset(time.Duration) time.Duration { return 0 }
+
+// TestRedialOffsetsComeFromTheRandomSource checks that a wait is its interval
+// plus the offset the replaceable random source returns.
+func TestRedialOffsetsComeFromTheRandomSource(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
+	dialer.settings.SetReconnect(4*time.Second, 64*time.Second)
+	fp := establishThenCut(t, dialer, acceptor)
+
+	if d := nextBackoff(t, dialer, fp); d != time.Second {
+		t.Fatalf("first wait = %v, want the offset %v only", d, time.Second)
+	}
+	before := dialer.dialCount()
+	dialer.clock.Advance(time.Second)
+	dialer.waitDialCount(t, before+1)
+
+	if d := nextBackoff(t, dialer, fp); d != 5*time.Second {
+		t.Fatalf("second wait = %v, want interval %v plus offset %v", d, 4*time.Second, time.Second)
+	}
+}
+
+// TestReconnectGraceSetThroughFakeSettings checks that a short grace period set
+// on the fake ends the link.reconnect_min waits and restarts the doubling.
+func TestReconnectGraceSetThroughFakeSettings(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
+	dialer.settings.SetReconnect(time.Second, 8*time.Second)
+	dialer.settings.SetReconnectGrace(2 * time.Second)
+	fp := establishThenCut(t, dialer, acceptor)
+
+	want := []time.Duration{
+		250 * time.Millisecond,  // the interrupted wait: half of link.reconnect_min/2
+		1250 * time.Millisecond, // inside the grace: link.reconnect_min plus half its half
+		1250 * time.Millisecond, // the last wait that starts inside the 2s grace
+		1250 * time.Millisecond, // outside it, the doubling starts again at link.reconnect_min
+		2500 * time.Millisecond, // the second step of the doubling: 2s plus half its half
+	}
+	for i, w := range want {
+		d := nextBackoff(t, dialer, fp)
+		if d != w {
+			t.Fatalf("wait %d = %v, want %v", i+1, d, w)
+		}
+		before := dialer.dialCount()
+		dialer.clock.Advance(d)
+		dialer.waitDialCount(t, before+1)
+	}
+}
+
+// TestReconnectGraceChangeAppliesToTheNextInterruption checks that setting the
+// grace period between two interruptions changes only the waits after the
+// second one.
+func TestReconnectGraceChangeAppliesToTheNextInterruption(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
+	dialer.settings.SetReconnect(time.Second, 8*time.Second)
+	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+	fp := acceptor.peers.Fingerprint()
+	dialer.peers.Add(fp, pairing.RoleDialer, "acceptor", proxy.Addr())
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
+	dialer.start()
+	dialer.waitUp(t, fp)
+
+	proxy.Close()
+	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
+
+	// The default grace of 2 minutes keeps three later waits at
+	// link.reconnect_min.
+	advance := func() time.Duration {
+		d := nextBackoff(t, dialer, fp)
+		before := dialer.dialCount()
+		dialer.clock.Advance(d)
+		dialer.waitDialCount(t, before+1)
+		return d
+	}
+	advance()
+	for i := 0; i < 3; i++ {
+		if d := advance(); d != 1250*time.Millisecond {
+			t.Fatalf("wait %d of the first interruption = %v, want %v", i+1, d, 1250*time.Millisecond)
+		}
+	}
+
+	proxy2 := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+	dialer.peers.SetCandidates(fp, []string{proxy2.Addr()}, "")
+	advance()
+	waitFor(t, func() bool { return dialer.upCount(fp) >= 2 })
+
+	dialer.settings.SetReconnectGrace(time.Second)
+	proxy2.Close()
+	waitFor(t, func() bool { return dialer.downCount(fp) >= 2 })
+
+	advance()
+	var doubled bool
+	for i := 0; i < 4; i++ {
+		if d := advance(); d >= 2500*time.Millisecond {
+			doubled = true
+		}
+	}
+	if !doubled {
+		t.Fatal("no wait doubled after the second interruption, want the 1s grace to apply")
+	}
+}
+
+// TestReconnectGraceIsReadAtTheInterruption checks that the grace period is
+// stamped when the link goes down: shortening it while it runs leaves the
+// waits at link.reconnect_min until the original end.
+func TestReconnectGraceIsReadAtTheInterruption(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
+	dialer.settings.SetReconnect(time.Second, 8*time.Second)
+	dialer.settings.SetReconnectGrace(10 * time.Second)
+	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+
+	fp := acceptor.peers.Fingerprint()
+	dialer.peers.Add(fp, pairing.RoleDialer, "acceptor", proxy.Addr())
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
+	dialer.start()
+	dialer.waitUp(t, fp)
+
+	cutAt := dialer.clock.Now()
+	proxy.Close()
+	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
+
+	// One wait inside the grace period is consumed before the grace is
+	// shortened; the offset-only first wait is zero here.
+	advanceBackoff(t, dialer, fp)
+
+	dialer.settings.SetReconnectGrace(time.Second)
+
+	// The original end is ten seconds after the interruption, so every wait
+	// that starts before it stays link.reconnect_min.
+	for dialer.clock.Now().Before(cutAt.Add(10 * time.Second)) {
+		d := advanceBackoff(t, dialer, fp)
+		if d != time.Second {
+			t.Fatalf("wait %v after the interruption = %v, want %v", dialer.clock.Now().Sub(cutAt), d, time.Second)
+		}
+	}
+	if d := nextBackoff(t, dialer, fp); d != time.Second {
+		t.Fatalf("first wait after the original grace = %v, want %v", d, time.Second)
+	}
+}
+
+// randomSourceBytes returns a randRead stand-in that hands out values in turn,
+// so a test can predict every draw the production path makes.
+func randomSourceBytes(values ...uint64) func([]byte) (int, error) {
+	var mu sync.Mutex
+	i := 0
+	return func(b []byte) (int, error) {
+		mu.Lock()
+		v := values[i%len(values)]
+		i++
+		mu.Unlock()
+		clear(b)
+		binary.LittleEndian.PutUint64(b, v)
+		return len(b), nil
+	}
+}
+
+// TestRedialOffsetsComeFromTheRandomSourceThroughAWait checks that the waits the
+// dialer arms draw their offsets from the random source over the whole range,
+// through the code a wait runs rather than a test-only helper.
+func TestRedialOffsetsComeFromTheRandomSourceThroughAWait(t *testing.T) {
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	dialer.settings.SetReconnect(time.Second, 8*time.Second)
+	const bound = time.Second / 2
+	dialer.l.randRead = randomSourceBytes(0, uint64(bound)/4, uint64(bound)/2, 3*uint64(bound)/4)
+
+	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+	fp := acceptor.peers.Fingerprint()
+	dialer.peers.Add(fp, pairing.RoleDialer, "acceptor", proxy.Addr())
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
+	dialer.start()
+	dialer.waitUp(t, fp)
+	proxy.Close()
+	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
+
+	// Consume the first wait after the interruption; the waits measured below
+	// all start inside the grace period. Teardown publishes PhaseBackoff before
+	// waitBackoff publishes the time it ends, so skip that transient.
+	st := dialer.waitState(t, fp, "first backoff", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
+	})
+	dialer.clock.Advance(st.NextDial.Sub(dialer.clock.Now()))
+	waitFor(t, func() bool {
+		next := dialer.state(fp)
+		return next.Phase == PhaseBackoff && next.NextDial.After(st.NextDial)
+	})
+
+	// Every later wait inside the grace period is link.reconnect_min plus the
+	// offset drawn above.
+	var low, high bool
+	for i := 0; i < 8; i++ {
+		d := advanceBackoff(t, dialer, fp)
+		offset := d - time.Second
+		if offset < 0 || offset >= bound {
+			t.Fatalf("wait %d = %v, want link.reconnect_min plus an offset in [0, %v)", i+1, d, bound)
+		}
+		if offset < bound/4 {
+			low = true
+		}
+		if offset >= 3*bound/4 {
+			high = true
+		}
+	}
+	if !low || !high {
+		t.Fatalf("offsets cover low=%v high=%v, want both over [0, %v)", low, high, bound)
+	}
+}
+
+// TestRandomOffsetSpread checks that the replaceable source stays inside its
+// bound and covers the range on both sides.
+func TestRandomOffsetSpread(t *testing.T) {
+	dialer := newDialHarness(t)
+	const bound = 500 * time.Millisecond
+	var low, high bool
+	for i := 0; i < 1000; i++ {
+		d := dialer.l.randomOffset(bound)
+		if d < 0 || d >= bound {
+			t.Fatalf("offset %v outside [0, %v)", d, bound)
+		}
+		if d < bound/4 {
+			low = true
+		}
+		if d >= 3*bound/4 {
+			high = true
+		}
+	}
+	if !low || !high {
+		t.Fatalf("offsets cover low=%v high=%v, want both", low, high)
+	}
+	if got := dialer.l.randomOffset(0); got != 0 {
+		t.Fatalf("offset with zero bound = %v, want 0", got)
+	}
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
+	if got := dialer.l.randomOffset(8 * time.Second); got != 4*time.Second {
+		t.Fatalf("offset from the replaced source = %v, want 4s", got)
 	}
 }
 
@@ -868,6 +1306,3 @@ func TestDropStopsDialLoop(t *testing.T) {
 		t.Fatalf("dialed %d more times after Drop, want none", got-before)
 	}
 }
-
-// halfOffset draws half of the bound the wait passes to the source.
-func halfOffset(bound time.Duration) time.Duration { return bound / 2 }

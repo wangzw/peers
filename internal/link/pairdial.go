@@ -114,6 +114,10 @@ func (l *Link) PairDial(ctx context.Context, address string, expect []pairing.Fi
 			// An established link already covers this peer; do not replace its
 			// state with the result of this extra pairing connection.
 			if rec.conn == nil {
+				// A pairing dial's failed Hello starts the waits again at
+				// link.reconnect_min.
+				rec.interrupted = false
+				rec.backoffStep = 0
 				if failure == FailNotAPeer {
 					l.setPhase(rec, PhaseRejected, FailNotAPeer)
 				} else {

@@ -47,6 +47,8 @@ func newAcceptTestLink(t *testing.T, alias string, relays RelayDialer) *acceptTe
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// The waits are asserted exactly; draw no offset unless a test replaces it.
+	SetTestKnobs(l, TestKnobs{Offset: zeroOffset})
 	t.Cleanup(l.Close)
 	return &acceptTestLink{Link: l, peers: peers, settings: settings, clock: clock}
 }
