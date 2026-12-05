@@ -57,6 +57,13 @@ func TestJourneyPairThroughRelay(t *testing.T) {
 		if connected.Fingerprint != rsIdentityFingerprint(t, hostA) {
 			t.Fatalf("connect_broker fingerprint = %q, want A's identity", connected.Fingerprint)
 		}
+		if connected.LinkOutcome != "established" || connected.LinkPath != "relayed" {
+			t.Fatalf("connect_broker link_outcome = %q, link_path = %q, want established and relayed",
+				connected.LinkOutcome, connected.LinkPath)
+		}
+		if connected.RelayAddress != relay.Address() {
+			t.Fatalf("connect_broker relay_address = %q, want %q", connected.RelayAddress, relay.Address())
+		}
 		rjWaitRelayed(t, alice, "hostB.peer", relay.Address())
 		rjWaitRelayed(t, bob, "hostA.peer", relay.Address())
 

@@ -109,6 +109,26 @@ func TestJourneyPairBrokers(t *testing.T) {
 	if connected.Fingerprint != aIdentity {
 		t.Fatalf("connect_broker fingerprint = %q, want A's identity %q", connected.Fingerprint, aIdentity)
 	}
+	if connected.LinkOutcome != "established" || connected.LinkPath != "direct" {
+		t.Fatalf("connect_broker link_outcome = %q, link_path = %q, want established and direct",
+			connected.LinkOutcome, connected.LinkPath)
+	}
+	if connected.RelayAddress != "" {
+		t.Fatalf("connect_broker relay_address = %q, want it left out for a direct link", connected.RelayAddress)
+	}
+	// REQ-broker-pairing-060: the call returns with the link up, so the first
+	// list_brokers right after it sees the peer connected.
+	bobOut, state := pairListBrokers(t, bob)
+	if state != "" {
+		t.Fatalf("list_brokers right after connect_broker: %s", state)
+	}
+	linkedPeer, ok := pairBrokerByAlias(bobOut, "hostA.peer")
+	if !ok {
+		t.Fatal("bob does not list hostA.peer right after connect_broker")
+	}
+	if linkedPeer.Status != "connected" {
+		t.Fatalf("bob sees status %q right after connect_broker, want connected", linkedPeer.Status)
+	}
 
 	var bobView mcpserver.BrokerOut
 	harness.EventuallyPoll(t, harness.EventTimeout, "both Brokers report the established link", func(deadline time.Time) (bool, string) {

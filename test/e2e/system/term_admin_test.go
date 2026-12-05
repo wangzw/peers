@@ -352,7 +352,11 @@ func termAdminConnectOutput(t *testing.T, stdout string) (alias, fingerprint str
 	t.Helper()
 
 	const prefix = "Paired the user-level Broker with "
-	line := strings.TrimSpace(stdout)
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 2 || strings.TrimSpace(lines[1]) != "Link established, direct." {
+		t.Fatalf("broker connect printed %q, want two lines ending %q", stdout, "Link established, direct.")
+	}
+	line := strings.TrimSpace(lines[0])
 	if !strings.HasPrefix(line, prefix) {
 		t.Fatalf("broker connect printed %q, want %q<alias> (<fingerprint>).", line, prefix)
 	}
