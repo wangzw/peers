@@ -48,6 +48,7 @@ type registration struct {
 	// guarded by ledger.mu
 	stopped       bool
 	superseded    bool
+	countHeld     bool
 	closeReason   string
 	lastKeepalive time.Time
 	dialsNotified int
@@ -114,6 +115,7 @@ func (c *reqContext) handleRegistrations() {
 
 	nonceBytes, ok := decodeNonce(req.Nonce)
 	if !ok {
+		c.noteRefusal(relayproto.CodeNonceInvalid, "", "", "")
 		c.refuse(relayproto.CodeNonceInvalid, relayproto.ErrorObject{Message: "the nonce is of the wrong form"})
 		return
 	}
@@ -126,6 +128,7 @@ func (c *reqContext) handleRegistrations() {
 	}
 	c.s.ledger.mu.Unlock()
 	if !valid {
+		c.noteRefusal(relayproto.CodeNonceInvalid, "", "", "")
 		c.refuse(relayproto.CodeNonceInvalid, relayproto.ErrorObject{Message: "the nonce is unknown, expired or used"})
 		return
 	}
@@ -165,11 +168,25 @@ func (c *reqContext) handleRegistrations() {
 	timeout := c.s.clock.NewTimer(reg.timeout)
 	c.s.ledger.mu.Lock()
 	existing := c.s.regsByRendezvous[req.RendezvousID]
-	takesOver := existing != nil && !existing.stopped
-	limit := c.s.ledger.addRegistration(c.user, takesOver)
+	live := existing != nil && !existing.stopped
+	// Only a registration of the same user passes its count on. Another user's
+	// registration has its own count released and the new one adds its own.
+	sameUser := live && existing.user == c.user
+	limit := c.s.ledger.addRegistration(c.user, sameUser)
 	if limit.ok() {
 		c.s.regsByID[reg.id] = reg
 		c.s.regsByRendezvous[req.RendezvousID] = reg
+		reg.countHeld = true
+		if live {
+			// Mark the old registration superseded in the same critical section,
+			// so an end of its stream in the takeover window cannot release a
+			// count the new registration now holds.
+			existing.superseded = true
+			existing.countHeld = false
+			if !sameUser {
+				c.s.ledger.endRegistration(existing.user)
+			}
+		}
 	}
 	c.s.ledger.mu.Unlock()
 	if !limit.ok() {
@@ -180,7 +197,7 @@ func (c *reqContext) handleRegistrations() {
 	}
 
 	if err := c.s.writeRegistered(c, reg, cfg.StreamWriteTimeout); err != nil {
-		c.s.dropRegistration(reg, existing, takesOver)
+		c.s.dropRegistration(reg, existing, sameUser)
 		heartbeat.Stop()
 		timeout.Stop()
 		return
@@ -199,11 +216,13 @@ func (c *reqContext) handleRegistrations() {
 }
 
 // dropRegistration removes a registration whose registered event could not be
-// written, restores the one it replaced and releases the count it took. When a
-// third registration has already taken over, the one this registration
-// replaced cannot be restored, so it is superseded now rather than left as an
-// orphan.
-func (s *Server) dropRegistration(reg, old *registration, tookOver bool) {
+// written, restores the one it replaced and releases the count it took. Dials
+// that found the dropped registration are answered no_answer at once instead of
+// waiting for their accept deadline. When a third registration has already
+// taken over, the one this registration replaced cannot be restored, so it is
+// superseded now rather than left as an orphan.
+func (s *Server) dropRegistration(reg, old *registration, sameUser bool) {
+	var finished []*dial
 	var orphan *registration
 	s.ledger.mu.Lock()
 	if s.regsByID[reg.id] == reg {
@@ -221,12 +240,81 @@ func (s *Server) dropRegistration(reg, old *registration, tookOver bool) {
 	if !restore && old != nil && !old.stopped && current != nil && current != reg {
 		orphan = old
 	}
-	if !tookOver {
-		s.ledger.endRegistration(reg.user)
+	if reg.countHeld {
+		if restore {
+			old.superseded = false
+			old.countHeld = true
+			if !sameUser {
+				// The new registration added its own count and the old one's
+				// was released: undo both.
+				s.ledger.endRegistration(reg.user)
+				s.ledger.addRegistrationCount(old.user)
+			}
+			// For the same user the single count never left the old
+			// registration, so it is now the old registration's again.
+		} else {
+			s.ledger.endRegistration(reg.user)
+		}
+		reg.countHeld = false
 	}
+	if restore && !old.countHeld {
+		// The replacement's count was taken by a later registration that has
+		// since ended and released it, so the restored registration must take a
+		// count again.
+		old.superseded = false
+		old.countHeld = true
+		s.ledger.addRegistrationCount(old.user)
+	}
+	finished = s.takeWaitingDialsLocked(reg)
 	s.ledger.mu.Unlock()
+	s.finishDials(finished, dialNoAnswerOutcome, "no_answer")
 	if orphan != nil {
 		s.supersede(orphan)
+	}
+}
+
+// takeWaitingDialsLocked ends every dial still waiting on reg whose event the
+// stream never wrote, and returns them. A dial whose event reached the stream
+// is left for its accept deadline, because the target may still accept it. The
+// caller holds ledger.mu.
+func (s *Server) takeWaitingDialsLocked(reg *registration) []*dial {
+	var out []*dial
+	for _, d := range s.dials {
+		if d.reg != reg || d.done || d.accepted || d.notified {
+			continue
+		}
+		d.done = true
+		s.ledger.release(d.reservation)
+		delete(s.dials, d.id)
+		// The dial never reached the stream, so it is not a notified dial.
+		s.releaseDialCountLocked(reg, d)
+		out = append(out, d)
+	}
+	return out
+}
+
+// releaseDialCountLocked drops d's place in reg's notified count, once. A dial
+// whose event was queued and then skipped by the stream or ended before the
+// stream wrote it must not be reported as notified. The caller holds ledger.mu.
+func (s *Server) releaseDialCountLocked(reg *registration, d *dial) {
+	if reg == nil || !d.counted {
+		return
+	}
+	d.counted = false
+	if reg.dialsNotified > 0 {
+		reg.dialsNotified--
+	}
+}
+
+// finishDials answers dials that never reached forwarding with outcome and
+// reports each once with reason.
+func (s *Server) finishDials(dials []*dial, outcome dialOutcome, reason string) {
+	for _, d := range dials {
+		select {
+		case d.result <- dialResult{outcome: outcome}:
+		default:
+		}
+		s.emitDialFailed(d, reason)
 	}
 }
 
@@ -258,6 +346,7 @@ func (c *reqContext) handleKeepalive(id string) {
 	}
 	c.s.ledger.mu.Unlock()
 	if !live {
+		c.noteRefusal(relayproto.CodeRegistrationNotFound, "", "", "")
 		c.refuse(relayproto.CodeRegistrationNotFound, relayproto.ErrorObject{Message: "no such registration"})
 		return
 	}
@@ -326,13 +415,20 @@ func (s *Server) stopRegistration(reg *registration, reason string) {
 	if s.regsByRendezvous[reg.rendezvousID] == reg {
 		delete(s.regsByRendezvous, reg.rendezvousID)
 	}
-	if !reg.superseded {
+	if reg.countHeld {
+		reg.countHeld = false
 		s.ledger.endRegistration(reg.user)
 	}
+	waiting := s.takeWaitingDialsLocked(reg)
 	duration := s.clock.Now().Sub(reg.created)
 	dials := reg.dialsNotified
 	close(reg.done)
 	s.ledger.mu.Unlock()
+	if reason == regRelayStopping {
+		s.finishDials(waiting, dialRelayStoppingOutcome, string(relayproto.ReasonRelayStopping))
+	} else {
+		s.finishDials(waiting, dialNoAnswerOutcome, "no_answer")
+	}
 	s.emit(RegistrationClosed{
 		RegistrationID: reg.id,
 		User:           reg.user,
@@ -412,11 +508,13 @@ type dial struct {
 	result        chan dialResult
 	pairCh        chan struct{}
 	pairSignal    chan struct{}
+	endCh         chan struct{}
 
 	// guarded by ledger.mu
 	done             bool
 	accepted         bool
 	notified         bool
+	counted          bool
 	acceptingKeyID   string
 	acceptingKeyHash [32]byte
 	dialerConn       *relayws.Conn
@@ -450,7 +548,11 @@ func (s *Server) randomID() (string, error) {
 // handleDials answers POST /v2/dials.
 func (c *reqContext) handleDials() {
 	body, tooLarge, err := readLimitedBody(c.r, requestBodyLimit)
-	if err != nil || tooLarge {
+	if tooLarge {
+		c.refuse(relayproto.CodeRequestTooLarge, relayproto.ErrorObject{Message: "the request body is over 4 KiB"})
+		return
+	}
+	if err != nil {
 		c.refuse(relayproto.CodeBadRendezvousID, relayproto.ErrorObject{Message: "the body could not be read"})
 		return
 	}
@@ -499,10 +601,14 @@ func (c *reqContext) handleDials() {
 		result:        make(chan dialResult, 1),
 		pairCh:        make(chan struct{}),
 		pairSignal:    make(chan struct{}),
+		endCh:         make(chan struct{}),
 	}
 	c.s.dials[id] = d
 	reg.dialsNotified++
+	d.counted = true
 	c.s.ledger.mu.Unlock()
+
+	afterDialsUnlockTestHook()
 
 	endpoints := c.s.endpoints()
 	ev := streamEvent{name: relayproto.EventDial, data: relayproto.Dial{
@@ -512,12 +618,31 @@ func (c *reqContext) handleDials() {
 		Endpoints:   endpoints,
 	}, dial: d}
 	if !reg.send(ev) {
+		var ended bool
 		c.s.ledger.mu.Lock()
-		delete(c.s.dials, d.id)
-		c.s.ledger.release(d.reservation)
+		if !d.done {
+			d.done = true
+			c.s.ledger.release(d.reservation)
+			delete(c.s.dials, d.id)
+			// The dial event never reached the stream, so it is not notified.
+			c.s.releaseDialCountLocked(reg, d)
+			ended = true
+		}
 		c.s.ledger.mu.Unlock()
-		c.noteDialOutcome(d, dialNoAnswerOutcome)
-		c.answerDial(d, dialResult{outcome: dialNoAnswerOutcome})
+		// Only the path that ended the dial reports it, so a dial another path
+		// already answered does not get a second DialFailed.
+		if ended {
+			c.s.emitDialFailed(d, "queue_full")
+		}
+		res := dialResult{outcome: dialNoAnswerOutcome}
+		if !ended {
+			// Another path ended the dial and put its outcome in d.result;
+			// answer with it so the dialer sees the same reason as the log.
+			// Every path that marks the dial done writes exactly once, and the
+			// channel holds one value, so this read cannot block.
+			res = <-d.result
+		}
+		c.answerDial(d, res)
 		return
 	}
 	c.waitDial(d, cfg)
@@ -525,18 +650,33 @@ func (c *reqContext) handleDials() {
 
 // waitDial holds the dialer's request open until the dial ends.
 func (c *reqContext) waitDial(d *dial, cfg Config) {
+	session, running := c.s.sessions.enter(func() {
+		_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now())
+	})
+	if !running {
+		if c.s.finishDial(d, dialResult{outcome: dialRelayStoppingOutcome}, true) {
+			c.s.emitDialFailed(d, string(relayproto.ReasonRelayStopping))
+		}
+		c.answerDial(d, dialResult{outcome: dialRelayStoppingOutcome})
+		return
+	}
+	defer c.s.sessions.leave(session)
 	timeout := c.s.clock.NewTimer(cfg.AcceptTimeout)
 	defer timeout.Stop()
 	select {
 	case res := <-d.result:
 		c.answerDial(d, res)
 	case <-timeout.C():
-		c.s.finishDial(d, dialResult{outcome: dialNoAnswerOutcome}, true)
+		if c.s.finishDial(d, dialResult{outcome: dialNoAnswerOutcome}, true) {
+			c.s.emitDialFailed(d, string(relayproto.CauseNoAnswer))
+		}
 		c.answerDial(d, <-d.result)
 	case <-c.r.Context().Done():
 		c.s.abandonDial(d)
 	case <-c.s.stopCh:
-		c.s.finishDial(d, dialResult{outcome: dialRelayStoppingOutcome}, true)
+		if c.s.finishDial(d, dialResult{outcome: dialRelayStoppingOutcome}, true) {
+			c.s.emitDialFailed(d, string(relayproto.ReasonRelayStopping))
+		}
 		c.answerDial(d, <-d.result)
 	}
 }
@@ -551,6 +691,12 @@ func (s *Server) finishDial(d *dial, res dialResult, release bool) bool {
 	}
 	d.done = true
 	if release {
+		// A dial that ends before the stream writes it never reaches the
+		// target, so its count returns even when the registration ends before
+		// the stream dequeues it.
+		if !d.notified {
+			s.releaseDialCountLocked(d.reg, d)
+		}
 		s.ledger.release(d.reservation)
 		delete(s.dials, d.id)
 	}
@@ -564,14 +710,21 @@ func (s *Server) finishDial(d *dial, res dialResult, release bool) bool {
 
 // abandonDial drops a dial whose dialer abandoned the request.
 func (s *Server) abandonDial(d *dial) {
-	if s.finishDial(d, dialResult{outcome: dialAbandonedOutcome}, true) {
-		if d.reg != nil {
-			d.reg.send(streamEvent{name: relayproto.EventDialCancelled, data: relayproto.DialCancelled{
-				DialID: d.id,
-				Reason: relayproto.ReasonDialerGone,
-			}})
-		}
+	if !s.finishDial(d, dialResult{outcome: dialAbandonedOutcome}, true) {
+		return
 	}
+	s.ledger.mu.Lock()
+	notified := d.notified
+	s.ledger.mu.Unlock()
+	if notified && d.reg != nil {
+		// The target never saw an unnotified dial, so it is not told the dial
+		// was cancelled; the stream drops its queued event and the count.
+		d.reg.send(streamEvent{name: relayproto.EventDialCancelled, data: relayproto.DialCancelled{
+			DialID: d.id,
+			Reason: relayproto.ReasonDialerGone,
+		}})
+	}
+	s.emitDialFailed(d, relayproto.ReasonDialerGone)
 }
 
 // answerDial writes the dialer's answer.
@@ -638,11 +791,15 @@ func (c *reqContext) refuseAcceptDecline() {
 		c.refuseLedger(ref, "")
 		return
 	}
+	c.noteRefusal(relayproto.CodeDialNotFound, "", "", "")
 	c.refuse(relayproto.CodeDialNotFound, relayproto.ErrorObject{Message: "no such dial for this relay user"})
 }
 
 // handleAccept answers POST /v2/dials/{dial_id}/accept.
 func (c *reqContext) handleAccept(id string) {
+	if _, ok := c.readRequestBody(); !ok {
+		return
+	}
 	cfg := c.s.config()
 	now := c.s.clock.Now()
 	c.s.ledger.mu.Lock()
@@ -678,8 +835,23 @@ func (c *reqContext) handleAccept(id string) {
 	})
 }
 
-// handleDecline answers POST /v2/dials/{dial_id}/decline.
+// handleDecline answers POST /v2/dials/{dial_id}/decline. The body's reason is
+// busy or unsupported_protocol; a missing or other reason reads as busy. The
+// dialer is answered declined whatever the reason; the reason itself reaches
+// only the relay's log, as the decline reason of the dial failed line.
 func (c *reqContext) handleDecline(id string) {
+	body, ok := c.readRequestBody()
+	if !ok {
+		return
+	}
+	var req relayproto.DeclineRequest
+	if len(body) > 0 {
+		_ = json.Unmarshal(body, &req)
+	}
+	reason := req.Reason
+	if reason != relayproto.DeclineUnsupportedProtocol {
+		reason = relayproto.DeclineBusy
+	}
 	now := c.s.clock.Now()
 	c.s.ledger.mu.Lock()
 	d := c.s.dials[id]
@@ -697,6 +869,9 @@ func (c *reqContext) handleDecline(id string) {
 	case d.result <- dialResult{outcome: dialDeclinedOutcome}:
 	default:
 	}
+	event := c.s.dialFailedEvent(d, string(relayproto.CauseDeclined))
+	event.DeclineReason = string(reason)
+	c.s.emit(event)
 	c.w.Header().Set("Cache-Control", "no-store")
 	c.w.WriteHeader(http.StatusNoContent)
 }
