@@ -208,7 +208,7 @@ var keyTable = map[string]*keySpec{
 	},
 	"pairing.max_attempts_per_minute": {
 		Name: "pairing.max_attempts_per_minute", Kind: keyInt, Default: intValue(10), Validate: positiveInt(),
-		Doc: "Unmatched pairing requests allowed per source per minute; all sources together are limited to 10 times this, and static-key matches do not count.",
+		Doc: "Unmatched pairing requests allowed per source per minute; each relay is limited to 4 times this and all sources together to 10 times this, and static-key matches count only through a relay.",
 	},
 	"topics.auto_join": {
 		Name: "topics.auto_join", Kind: keyBool, Default: boolValue(true),

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,12 +49,18 @@ type keyMatch struct {
 
 const attemptGlobalFactor = 10
 
-// attemptWindow counts unmatched pairing requests per source and in total for
-// one minute and is replaced when the minute changes.
+// attemptPerRelayFactor scales the per-source limit into the cap on all
+// attempts through one relay, its dialer tags counted together.
+const attemptPerRelayFactor = 4
+
+// attemptWindow counts unmatched pairing requests per source, per relay for
+// relayed sources, and in total for one minute and is replaced when the minute
+// changes.
 type attemptWindow struct {
 	minute   time.Time
 	total    int
 	bySource map[string]int
+	byRelay  map[string]int
 }
 
 // keyTable protects the key, expired-key and attempt state with one mutex, so
@@ -132,10 +139,11 @@ func (k *keyTable) expireLocked(now time.Time) {
 
 // lookupAtRequest selects the key for an incoming PairRequest, checking
 // one-time keys, expired-key records, the per-minute attempt limits and then
-// the pre-provisioned static key. staticKey is called only after both limits pass and
-// never with k.mu held, because it reads config. An unmatched request is
-// counted before the static key is read and the count undone when it matches. A
-// hit on an expired record answers KEY_EXPIRED and touches no counter.
+// the pre-provisioned static key. staticKey is called only after every limit
+// passes and never with k.mu held, because it reads config. An unmatched request
+// is counted before the static key is read; a match from a direct source undoes
+// the count, while a match from a relayed source keeps it. A hit on an expired
+// record answers KEY_EXPIRED and touches no counter.
 func (k *keyTable) lookupAtRequest(ni, hint []byte, initiator Fingerprint, now time.Time, source string, maxAttempts int, staticKey func() string) (keyMatch, bool, error) {
 	k.mu.Lock()
 
@@ -162,17 +170,27 @@ func (k *keyTable) lookupAtRequest(ni, hint []byte, initiator Fingerprint, now t
 		k.attempts = attemptWindow{minute: minute}
 	}
 
-	if k.attempts.bySource[source] >= maxAttempts || k.attempts.total >= maxAttempts*attemptGlobalFactor {
+	relay := relayOfSource(source)
+	if k.attempts.bySource[source] >= maxAttempts ||
+		(relay != "" && k.attempts.byRelay[relay] >= maxAttempts*attemptPerRelayFactor) ||
+		k.attempts.total >= maxAttempts*attemptGlobalFactor {
 		k.mu.Unlock()
 		return keyMatch{}, false, &PairingError{Reason: ReasonTryLater, Detail: rejectDetail(ReasonTryLater)}
 	}
 
 	// Record the attempt before releasing the lock so two concurrent requests
-	// cannot both pass the limit check; a static-key match below undoes it.
+	// cannot both pass the limit check; a static-key match from a direct source
+	// below undoes it.
 	if k.attempts.bySource == nil {
 		k.attempts.bySource = make(map[string]int)
 	}
 	k.attempts.bySource[source]++
+	if relay != "" {
+		if k.attempts.byRelay == nil {
+			k.attempts.byRelay = make(map[string]int)
+		}
+		k.attempts.byRelay[relay]++
+	}
 	k.attempts.total++
 	k.mu.Unlock()
 
@@ -180,11 +198,26 @@ func (k *keyTable) lookupAtRequest(ni, hint []byte, initiator Fingerprint, now t
 	// before config's lock inverts the config-then-pairing order.
 	key := staticKey()
 	if key != "" && hmac.Equal(computeHint([]byte(key), ni, initiator), hint) {
-		k.undoAttempt(source, minute)
+		if relay == "" {
+			k.undoAttempt(source, minute)
+		}
 		return keyMatch{key: key}, true, nil
 	}
 
 	return keyMatch{}, false, &PairingError{Reason: ReasonKeyInvalid, Detail: rejectDetail(ReasonKeyInvalid)}
+}
+
+// relayOfSource returns the relay part of a source, before the first dialer tag,
+// or the empty string for a direct source. A relayed source without a tag is its
+// own relay.
+func relayOfSource(source string) string {
+	if !strings.HasPrefix(source, "relay://") {
+		return ""
+	}
+	if i := strings.IndexByte(source, '#'); i >= 0 {
+		return source[:i]
+	}
+	return source
 }
 
 // undoAttempt removes a tentative attempt count; when the window has rolled to
