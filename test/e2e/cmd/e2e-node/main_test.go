@@ -160,7 +160,7 @@ func TestServeNetDirReachesChildren(t *testing.T) {
 	if cfg.netDir != dir {
 		t.Fatalf("net-dir = %q, want the environment default %q", cfg.netDir, dir)
 	}
-	if got := serveExtras("", cfg.netDir)[node.NetDirEnv]; got != dir {
+	if got := serveExtras("", cfg.netDir, "")[node.NetDirEnv]; got != dir {
 		t.Fatalf("%s in the child environment = %q, want %q", node.NetDirEnv, got, dir)
 	}
 
@@ -168,7 +168,7 @@ func TestServeNetDirReachesChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseServeFlags with --net-dir: %v", err)
 	}
-	if got := serveExtras("", cfg.netDir)[node.NetDirEnv]; got != "/other/net" {
+	if got := serveExtras("", cfg.netDir, "")[node.NetDirEnv]; got != "/other/net" {
 		t.Fatalf("--net-dir = %q, want /other/net", got)
 	}
 
@@ -180,7 +180,7 @@ func TestServeNetDirReachesChildren(t *testing.T) {
 	if cfg.netDir != "" {
 		t.Fatalf("net-dir = %q, want empty", cfg.netDir)
 	}
-	if _, ok := serveExtras("", cfg.netDir)[node.NetDirEnv]; ok {
+	if _, ok := serveExtras("", cfg.netDir, "")[node.NetDirEnv]; ok {
 		t.Fatalf("an empty net-dir added %s to the child environment", node.NetDirEnv)
 	}
 }
@@ -188,14 +188,14 @@ func TestServeNetDirReachesChildren(t *testing.T) {
 // TestServeExtras checks that serve passes the runtime root and drops empty
 // values.
 func TestServeExtras(t *testing.T) {
-	extra := serveExtras("/tmp/root", "/ctl/net")
+	extra := serveExtras("/tmp/root", "/ctl/net", "")
 	if got := extra["PEERS_TEST_RUNTIME_ROOT"]; got != "/tmp/root" {
 		t.Fatalf("PEERS_TEST_RUNTIME_ROOT = %q, want /tmp/root", got)
 	}
 	if got := extra[node.NetDirEnv]; got != "/ctl/net" {
 		t.Fatalf("%s = %q, want /ctl/net", node.NetDirEnv, got)
 	}
-	if got := serveExtras("", ""); len(got) != 0 {
+	if got := serveExtras("", "", ""); len(got) != 0 {
 		t.Fatalf("serveExtras with empty values = %v, want none", got)
 	}
 }
@@ -379,7 +379,7 @@ func TestServeExtra(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			values := envValues(node.BaseEnv{Home: "/home/peer", Path: "/usr/bin", Extra: serveExtra(tc.runtimeRoot, tc.dialProxy)}.Build(nil))
+			values := envValues(node.BaseEnv{Home: "/home/peer", Path: "/usr/bin", Extra: serveExtras(tc.runtimeRoot, "", tc.dialProxy)}.Build(nil))
 			if got := values[node.DialProxyEnv]; got != tc.dialProxy {
 				t.Fatalf("PEERS_TEST_DIAL_PROXY = %q, want %q", got, tc.dialProxy)
 			}
