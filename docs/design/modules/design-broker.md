@@ -92,7 +92,7 @@ The status and listing messages carry the following; field numbers continue the 
 |---|---|
 | `HelloResponse` | `protocol_version = 1`, `ServiceLevel level = 2` |
 | `ServiceLevel` | `SERVICE_LEVEL_UNSPECIFIED = 0` (answered by a Broker of an earlier release), `SERVICE_LEVEL_USER = 1`, `SERVICE_LEVEL_SYSTEM = 2` |
-| `StatusResponse` | `agents = 1`; number 2 and the name `peers` reserved; `available_version = 3`, `current_version = 4`, `offline = 5`, `degraded = 6`; `alias = 7` (this Broker's alias); `bytes fingerprint = 8`; `repeated AdvertisedAddress advertised_addresses = 9` (this Broker's advertised address list in order, direct and relay items); `repeated RelayInfo relays = 10`; `repeated string obsolete_keys = 11` (the relay entry keys that are no longer used and are ignored, as `relays.<name>.fingerprint`) |
+| `StatusResponse` | `agents = 1`; number 2 and the name `peers` reserved; `available_version = 3`, `current_version = 4`, `offline = 5`, `degraded = 6`; `alias = 7` (this Broker's alias); `bytes fingerprint = 8`; `repeated AdvertisedAddress advertised_addresses = 9` (this Broker's advertised address list in order, direct and relay items); `repeated RelayInfo relays = 10`; `repeated string obsolete_keys = 11` (the relay entry keys that are no longer used and are ignored, as `relays.<name>.fingerprint`); `string config_digest = 12` (`sha256:` and 64 lowercase hexadecimal digits of the configuration this Broker last adopted, given only to a caller with read permission on the configuration file, empty otherwise and in diagnostics only) |
 | `ListBrokersResponse` | `brokers = 1`, `local = 2`, `repeated RelayInfo relays = 3` |
 | `BrokerInfo` | the existing fields 1 to 8, plus `LinkPath link_path = 9` (`LINK_PATH_UNSPECIFIED`, `LINK_PATH_DIRECT`, `LINK_PATH_RELAYED`) and `string relay_address = 10` (the relay's `host:port`), both set only for an established link |
 | `RelayInfo` | `name = 1` (the entry name), `address = 2` (the relay's `host:port`), `RelayState state = 3`, `detail = 4`; never the relay API key |
@@ -673,7 +673,7 @@ The list-agents result consists of the local visible agents and the visible remo
 
 Terminal output cleans strings coming from the Broker: tab, newline, carriage return, the line separator U+2028 and the paragraph separator U+2029 are shown as spaces, other control characters (C0, DEL, C1) and Unicode format characters (category Cf, including bidirectional overrides) are shown as `\xNN` (code point below 0x100), `\uNNNN` (up to 0xFFFF) or `\UNNNNNNNN` (above 0xFFFF), and an invalid UTF-8 byte is shown as `\xNN`. A value already quoted with `strconv.Quote` is not processed again.
 
-`Status` lists all local agents and their membership, never another Broker. When the caller's account lacks read permission on the configuration file, it omits only other accounts' agents; the alias, fingerprint, advertised addresses, versions, offline and degraded state, the relays and the obsolete relay keys are given in full to every account that can use the Broker (`REQ-broker-config-010`, `REQ-broker-discovery-034`).
+`Status` lists all local agents and their membership, never another Broker. When the caller's account lacks read permission on the configuration file, it omits other accounts' agents and `config_digest`; the alias, fingerprint, advertised addresses, versions, offline and degraded state, the relays and the obsolete relay keys are given in full to every account that can use the Broker (`REQ-broker-config-010`, `REQ-broker-discovery-034`).
 
 `service status` writes, in order:
 

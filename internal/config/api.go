@@ -473,7 +473,16 @@ func Relays() []RelayEntry {
 // subscriber notification of the same adoption has been delivered. It is empty
 // before Load and after Close.
 func ConfigDigest() string {
-	return ""
+	c := currentCore()
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return ""
+	}
+	return c.digest
 }
 
 // ObsoleteKeys returns the relay entry keys that are no longer used and are

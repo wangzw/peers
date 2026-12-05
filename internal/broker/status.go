@@ -9,10 +9,11 @@ import (
 
 // Status returns the local part of the process status: every local agent with
 // its membership and this Broker's own header, never another Broker. A caller
-// without read permission on the configuration file gets only its own agents;
-// the header stays complete for every caller. In diagnostics-only degradation
-// it returns the version, the fault and the effective alias only. Status needs
-// no agent identity and does not reread session records.
+// without read permission on the configuration file gets only its own agents
+// and no config_digest; the rest of the header stays complete for every caller.
+// In diagnostics-only degradation it returns the version, the fault and the
+// effective alias only. Status needs no agent identity and does not reread
+// session records.
 func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 	current := b.deps.Version
 	if degraded := b.degradedState(); degraded != nil &&
@@ -43,7 +44,8 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 
 	sort.Slice(agents, func(i, j int) bool { return agents[i].Address < agents[j].Address })
 
-	if !readAccessGranted(ctx) {
+	granted := readAccessGranted(ctx)
+	if !granted {
 		caller, ok := CallerFrom(ctx)
 		kept := agents[:0]
 		if ok {
@@ -63,7 +65,7 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 	if !isReleaseVersion(current) {
 		available = ""
 	}
-	return &localpb.StatusResponse{
+	resp := &localpb.StatusResponse{
 		Agents:              agents,
 		Alias:               b.effectiveAlias(),
 		Fingerprint:         b.ownFingerprint(),
@@ -74,7 +76,13 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 		CurrentVersion:      current,
 		Degraded:            b.degradedState(),
 		Offline:             b.offline(),
-	}, nil
+	}
+	// The digest follows the adoption of the configuration file, which only a
+	// caller with read permission on the file can see.
+	if granted {
+		resp.ConfigDigest = b.deps.Config.ConfigDigest()
+	}
+	return resp, nil
 }
 
 // obsoleteKeys returns the configuration's obsolete relay keys, or nil when the
