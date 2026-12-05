@@ -131,7 +131,11 @@ func TestREQRelay039_UsersFileEditDisablesWithoutRestart(t *testing.T) {
 	}
 
 	rn.AddUser(t, "bob")
-	bobKey, _ := rn.IssueKey(t, "bob")
+	bobKey, _, issueOut := issueKeyNoWait(t, rn, "bob")
+	if !strings.Contains(issueOut, "has adopted the key; it is in effect now.") {
+		t.Errorf("peers relay key issue did not report the adoption:\n%s", issueOut)
+	}
+	probeKeyAcceptedAtOnce(t, rc, rn, bobKey)
 	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", bobKey, true, false))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 
@@ -142,6 +146,36 @@ func TestREQRelay039_UsersFileEditDisablesWithoutRestart(t *testing.T) {
 	if final.PID != before.PID {
 		t.Errorf("the relay pid changed from %d to %d after issuing a key", before.PID, final.PID)
 	}
+}
+
+// probeKeyAcceptedAtOnce checks that a key-only probe is accepted as soon as
+// peers relay key issue has returned, retrying only answers that prove neither
+// acceptance nor rejection.
+func probeKeyAcceptedAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key string) {
+	t.Helper()
+	accepted := relaypb.RefuseReason_REFUSE_REASON_BAD_REQUEST.String()
+	rejected := relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String()
+	harness.Eventually(t, harness.EventTimeout, "the key the command reported in effect to be accepted", func() (bool, string) {
+		res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
+			Addr:        rn.Address(),
+			Fingerprint: rn.Fingerprint(),
+			KeyOnly:     true,
+			APIKey:      key,
+			Timeout:     harness.EventTimeout,
+		})
+		if res.HandshakeErr != "" {
+			return false, res.HandshakeErr
+		}
+		switch res.Answer {
+		case accepted:
+			return true, ""
+		case rejected:
+			t.Fatalf("the relay rejected a key the command reported in effect: %s", res.Answer)
+			return false, res.Answer
+		default:
+			return false, "the relay did not authenticate or reject the key: " + res.Answer
+		}
+	})
 }
 
 // probeRefused checks that a dial with key is refused as a rejected key.

@@ -271,15 +271,10 @@ func relayPaths(t *testing.T, nodeName string, node *harness.Node, env map[strin
 	return relay.PathsFor(uid, node.AccountHome(), runtimeDir)
 }
 
-// issueKeyWithNote issues a key to user with a note and returns the key and its
-// id, read from the command's output.
-func issueKeyWithNote(t *testing.T, rn *harness.RelayNode, user, note string) (key, id string) {
+// parseIssueKeyOutput reads the key and id from peers relay key issue output.
+func parseIssueKeyOutput(t *testing.T, node, user, stdout string) (key, id string) {
 	t.Helper()
-	res := rn.Command(t, "key", "issue", user, "--note", note)
-	if res.ExitCode != 0 {
-		t.Fatalf("node %s: peers relay key issue %s --note: exit code %d: %s%s", rn.Node(), user, res.ExitCode, res.Stdout, res.Stderr)
-	}
-	for _, line := range strings.Split(res.Stdout, "\n") {
+	for _, line := range strings.Split(stdout, "\n") {
 		line = strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(line, "Issued relay API key "); ok {
 			id, _, _ = strings.Cut(rest, " ")
@@ -290,9 +285,34 @@ func issueKeyWithNote(t *testing.T, rn *harness.RelayNode, user, note string) (k
 		}
 	}
 	if key == "" || id == "" {
-		t.Fatalf("node %s: peers relay key issue %s --note printed no key and id: %q", rn.Node(), user, res.Stdout)
+		t.Fatalf("node %s: peers relay key issue %s printed no key and id: %q", node, user, stdout)
 	}
 	return key, id
+}
+
+// issueKeyWithNote issues a key to user with a note and returns the key and its
+// id, read from the command's output.
+func issueKeyWithNote(t *testing.T, rn *harness.RelayNode, user, note string) (key, id string) {
+	t.Helper()
+	res := rn.Command(t, "key", "issue", user, "--note", note)
+	if res.ExitCode != 0 {
+		t.Fatalf("node %s: peers relay key issue %s --note: exit code %d: %s%s", rn.Node(), user, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	return parseIssueKeyOutput(t, rn.Node(), user, res.Stdout)
+}
+
+// issueKeyNoWait issues a key to user and returns the key, its id and the
+// command's output, without probing the relay: the command itself waits for the
+// adoption, so a test can check that the relay accepts the key as soon as the
+// command returns.
+func issueKeyNoWait(t *testing.T, rn *harness.RelayNode, user string) (key, id, stdout string) {
+	t.Helper()
+	res := rn.Command(t, "key", "issue", user)
+	if res.ExitCode != 0 {
+		t.Fatalf("node %s: peers relay key issue %s: exit code %d: %s%s", rn.Node(), user, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	key, id = parseIssueKeyOutput(t, rn.Node(), user, res.Stdout)
+	return key, id, res.Stdout
 }
 
 // setRelayEntry rewrites the Broker's configuration file with entries while
