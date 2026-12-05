@@ -39,9 +39,9 @@ func TestRelayGraceLastAddressFirst(t *testing.T) {
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	rstStartBroker(t, hostA, harness.ConfigYAML(harness.RelayEntriesYAML(
-		relay.Entry(rgRelayName, aKey, true, false))))
+		relay.Entry(rgRelayName, aKey, true))))
 	rstStartBroker(t, hostB, harness.ConfigYAML(harness.RelayEntriesYAML(
-		relay.Entry(rgRelayName, bKey, false, false))))
+		relay.Entry(rgRelayName, bKey, false))))
 	rsWaitRegistered(t, relay, 1)
 
 	opA, opB := rstOperator(t, hostA), rstOperator(t, hostB)

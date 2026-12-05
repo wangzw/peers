@@ -70,7 +70,7 @@ func TestRelayStatesShown(t *testing.T) {
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: key, Register: true},
 		harness.RelayEntry{Name: "r2", Address: unreachable, APIKey: key, Register: true},
 		harness.RelayEntry{Name: "r3", Address: relay2.Address(), APIKey: rsUnissuedKey("a"), Register: true},
-		harness.RelayEntry{Name: "r4", Address: faulty.Addr(), APIKey: "faulty-key", Register: true},
+		harness.RelayEntry{Name: "r4", Address: faulty.Addr(), APIKey: relayKeyOf("faulty"), Register: true},
 		harness.RelayEntry{Name: "r5", Address: off, APIKey: key, Register: false},
 	))
 	rsStartBroker(t, hostA, config)

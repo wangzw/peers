@@ -44,7 +44,7 @@ func TestREQRelay023_KeyIsNotStoredOnDisk(t *testing.T) {
 		t.Fatalf("the relay run log holds the key value")
 	}
 
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 }
 

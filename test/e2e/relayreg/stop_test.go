@@ -63,7 +63,7 @@ func TestREQRelay034_SupersededStopsConnections(t *testing.T) {
 	addr := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
 	hostA := c.Node("hostA")
 	config := harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
-		Name: "home", Address: addr, APIKey: "prk_relayreg_superseded", Fingerprint: leaf.Fingerprint, Register: true,
+		Name: "home", Address: addr, APIKey: unissuedKey, Register: true,
 	}))
 	mustStartBroker(t, hostA, config)
 	waitRelayState(t, hostA, "home", "registered", "")

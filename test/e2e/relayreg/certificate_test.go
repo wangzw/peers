@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/wangzw/peers/relayaddr"
@@ -14,43 +13,11 @@ import (
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
-// TestREQRelay006_UntrustedCertificateKeepsRegistering checks that a Broker
-// without a pin verifies the relay against its system roots: a leaf from an
-// untrusted authority leaves it registering and sends no key, while a leaf of
-// the trusted authority lets it register.
-func TestREQRelay006_UntrustedCertificateKeepsRegistering(t *testing.T) {
-	rc := startRelayCluster(t, relayClusterSpec{
-		Brokers: 2,
-		Relays:  2,
-		Users:   map[string][]string{"relay1": {"alice"}},
-		UserEntries: map[string][]relayUserEntry{
-			"hostA": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
-		},
-	})
-	rn := rc.relay(t, "relay1")
-	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
-
-	untrusted, err := node.NewTestCA()
-	if err != nil {
-		t.Fatalf("creating the untrusted certificate authority: %v", err)
-	}
-	leaf, err := untrusted.Issue(node.LeafOptions{Hosts: []string{rc.c.Addr("relay2", "net"), "relay2"}})
-	if err != nil {
-		t.Fatalf("issuing the untrusted leaf: %v", err)
-	}
-	faulty := rc.c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
-		Listen:  ":17445",
-		CertPEM: leaf.CertPEM,
-		KeyPEM:  leaf.KeyPEM,
-	})
-	faultyAddr := net.JoinHostPort(rc.c.Addr("relay2", "net"), "17445")
-
-	setRelayEntry(t, rc.broker(t, "hostA"), harness.RelayEntry{
-		Name: "home", Address: faultyAddr, APIKey: rc.key(t, "relay1", "alice"), Register: true,
-	})
-	waitRelayState(t, rc.broker(t, "hostA"), "home", "registering", "certificate")
-
-	harness.Eventually(t, harness.EventTimeout, "the untrusted relay to accept the Broker's connection", func() (bool, string) {
+// waitNoKeyOnFaultyRelay waits until the faulty relay has accepted a connection
+// that carried no ClientHello and therefore no key.
+func waitNoKeyOnFaultyRelay(t *testing.T, faulty *harness.FaultyRelay) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the relay to accept the Broker's connection without a key", func() (bool, string) {
 		legs := faulty.Legs(t)
 		if len(legs) == 0 {
 			return false, "no leg yet"
@@ -65,66 +32,152 @@ func TestREQRelay006_UntrustedCertificateKeepsRegistering(t *testing.T) {
 		}
 		return true, ""
 	})
-
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", rc.key(t, "relay1", "alice"), true, false))
-	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 }
 
-// TestREQRelay007_PinMismatchKeepsRegistering checks that a pinned fingerprint
-// admits only the matching certificate: a trusted leaf with another pin leaves
-// the Broker registering, and the matching pin lets it register.
-func TestREQRelay007_PinMismatchKeepsRegistering(t *testing.T) {
-	t.Parallel()
-	c := harness.Up(t, harness.TopoRelay(2, 2))
-	c.TrustCA(t, "hostA", c.CA(t).CertPEM())
+// TestREQRelay006_UntrustedCertificateKeepsRegistering checks that a Broker
+// verifies the relay's certificate against the public authorities for the
+// entry's host: an untrusted authority's leaf, and a trusted authority's leaf
+// for another host name, each leave it registering with no key sent, while a
+// trusted leaf for the entry's host lets it register.
+func TestREQRelay006_UntrustedCertificateKeepsRegistering(t *testing.T) {
+	rc := startRelayCluster(t, relayClusterSpec{
+		Brokers: 2,
+		Relays:  2,
+		Users:   map[string][]string{"relay1": {"alice"}},
+		UserEntries: map[string][]relayUserEntry{
+			"hostA": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
+		},
+	})
+	rn := rc.relay(t, "relay1")
+	hostA := rc.broker(t, "hostA")
+	key := rc.key(t, "relay1", "alice")
+	hosts := []string{rc.c.Addr("relay2", "net"), "relay2"}
+	waitRelayState(t, hostA, "home", "registered", "")
 
-	leaf, err := c.CA(t).Issue(node.LeafOptions{Hosts: []string{c.Addr("relay2", "net"), "relay2"}})
+	untrusted, err := node.NewTestCA()
 	if err != nil {
-		t.Fatalf("issuing the relay leaf: %v", err)
+		t.Fatalf("creating the untrusted certificate authority: %v", err)
 	}
-	faulty := c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
-		Listen:  ":17444",
+	untrustedLeaf, err := untrusted.Issue(node.LeafOptions{Hosts: hosts})
+	if err != nil {
+		t.Fatalf("issuing the untrusted leaf: %v", err)
+	}
+	faulty := rc.c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
+		Listen:  ":17445",
+		CertPEM: untrustedLeaf.CertPEM,
+		KeyPEM:  untrustedLeaf.KeyPEM,
+	})
+	faultyAddr := net.JoinHostPort(rc.c.Addr("relay2", "net"), "17445")
+
+	setRelayEntry(t, hostA, harness.RelayEntry{Name: "home", Address: faultyAddr, APIKey: key, Register: true})
+	waitRelayState(t, hostA, "home", "registering", "the certificate is signed by an untrusted authority")
+	waitNoKeyOnFaultyRelay(t, faulty)
+
+	// A certificate from a trusted authority for the entry's host lets the
+	// Broker register.
+	setRelayEntry(t, hostA, rn.Entry("home", key, true))
+	waitRelayState(t, hostA, "home", "registered", "")
+
+	// A trusted authority's certificate for another host name fails the same
+	// way, because the entry's host is what the chain is checked for.
+	faulty.Stop(t)
+	wrongHostLeaf, err := rc.c.CA(t).Issue(node.LeafOptions{Hosts: []string{"elsewhere.test"}})
+	if err != nil {
+		t.Fatalf("issuing the trusted leaf for another host: %v", err)
+	}
+	faulty = rc.c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
+		Listen:  ":17445",
+		CertPEM: wrongHostLeaf.CertPEM,
+		KeyPEM:  wrongHostLeaf.KeyPEM,
+	})
+	hostB := rc.broker(t, "hostB")
+	setRelayEntry(t, hostB, harness.RelayEntry{Name: "home", Address: faultyAddr, APIKey: key, Register: true})
+	waitRelayState(t, hostB, "home", "registering", "the certificate does not name this host")
+	waitNoKeyOnFaultyRelay(t, faulty)
+}
+
+// TestREQRelay078_SelfSignedTrustControl checks that a self-signed relay is
+// refused until the entry's control is on, that the control accepts a renewed
+// certificate without a configuration change, and that a self-signed
+// certificate naming another host is refused with the control on.
+func TestREQRelay078_SelfSignedTrustControl(t *testing.T) {
+	rc := startRelayCluster(t, relayClusterSpec{
+		Brokers: 2,
+		Relays:  2,
+		Users:   map[string][]string{"relay1": {"alice"}},
+	})
+	hostA := rc.broker(t, "hostA")
+	key := rc.key(t, "relay1", "alice")
+	hosts := []string{rc.c.Addr("relay2", "net"), "relay2"}
+	const listen = ":17445"
+	addr := net.JoinHostPort(rc.c.Addr("relay2", "net"), "17445")
+
+	leaf, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: hosts})
+	if err != nil {
+		t.Fatalf("creating the self-signed leaf: %v", err)
+	}
+	faulty := rc.c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
+		Listen:  listen,
 		CertPEM: leaf.CertPEM,
 		KeyPEM:  leaf.KeyPEM,
 	})
-	addr := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
-	const apiKey = "prk_relayreg_pin_mismatch"
 
-	hostA := c.Node("hostA")
-	mustStartBroker(t, hostA, harness.RelayEntriesYAML(harness.RelayEntry{
-		Name: "home", Address: addr, APIKey: apiKey, Fingerprint: strings.Repeat("0", 64), Register: true,
-	}))
-	waitRelayState(t, hostA, "home", "registering", "certificate")
-	harness.Eventually(t, harness.EventTimeout, "the relay to accept the Broker's connection without a valid pin", func() (bool, string) {
-		legs := faulty.Legs(t)
-		if len(legs) == 0 {
-			return false, "no leg yet"
-		}
-		for _, leg := range legs {
-			if leg.Kind != "none" {
-				return false, fmt.Sprintf("leg kind is %q", leg.Kind)
-			}
-		}
-		return true, ""
-	})
+	// The control is off: the Broker refuses the self-signed certificate and
+	// names the remedy, and the relay receives no key.
+	setRelayEntry(t, hostA, harness.RelayEntry{Name: "home", Address: addr, APIKey: key, Register: true})
+	waitRelayState(t, hostA, "home", "registering",
+		"the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change home --trust-self-signed, or set relays.home.trust_self_signed: true in the configuration file")
+	waitNoKeyOnFaultyRelay(t, faulty)
 
-	setRelayEntry(t, hostA, harness.RelayEntry{
-		Name: "home", Address: addr, APIKey: apiKey, Fingerprint: leaf.Fingerprint, Register: true,
-	})
+	// The control turned on in the file: the Broker registers.
+	setRelayEntry(t, hostA, harness.RelayEntry{Name: "home", Address: addr, APIKey: key, Register: true, TrustSelfSigned: true})
 	waitRelayState(t, hostA, "home", "registered", "")
 
+	// The relay restarts with a new self-signed certificate; the Broker
+	// registers again with no configuration change.
+	faulty.Stop(t)
+	renewed, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: hosts})
+	if err != nil {
+		t.Fatalf("creating the renewed self-signed leaf: %v", err)
+	}
+	if renewed.Fingerprint == leaf.Fingerprint {
+		t.Fatal("the renewed self-signed leaf has the original fingerprint")
+	}
+	faulty = rc.c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
+		Listen:  listen,
+		CertPEM: renewed.CertPEM,
+		KeyPEM:  renewed.KeyPEM,
+	})
 	id, err := relayaddr.ID(addr, brokerFingerprint(t, hostA))
 	if err != nil {
 		t.Fatalf("deriving the rendezvous id: %v", err)
 	}
-	if !faulty.Registered(t, id) {
-		t.Errorf("the relay holds no registration under the Broker's rendezvous id %s", id)
+	harness.Eventually(t, harness.EventTimeout, "the Broker to register under the renewed certificate", func() (bool, string) {
+		if !faulty.Registered(t, id) {
+			return false, "the renewed relay holds no registration"
+		}
+		return true, ""
+	})
+	waitRelayState(t, hostA, "home", "registered", "")
+
+	// A self-signed certificate naming another host is refused with the control
+	// on.
+	faulty.Stop(t)
+	wrongHost, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: []string{"elsewhere.test"}})
+	if err != nil {
+		t.Fatalf("creating the self-signed leaf for another host: %v", err)
 	}
+	faulty = rc.c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
+		Listen:  listen,
+		CertPEM: wrongHost.CertPEM,
+		KeyPEM:  wrongHost.KeyPEM,
+	})
+	waitRelayState(t, hostA, "home", "registering", "the relay's self-signed certificate does not name this host")
 }
 
 // TestREQRelay059_ProbeReportsCertificateFingerprint checks that a probe
-// reports the configured certificate's fingerprint and that a Broker pinning it
-// registers.
+// reports the configured certificate's fingerprint and that a Broker trusting
+// the cluster authority registers.
 func TestREQRelay059_ProbeReportsCertificateFingerprint(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -141,14 +194,14 @@ func TestREQRelay059_ProbeReportsCertificateFingerprint(t *testing.T) {
 		t.Errorf("the probe reported fingerprint %q, want %q", res.Fingerprint, rn.Fingerprint())
 	}
 
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", rc.key(t, "relay1", "alice"), true, true))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", rc.key(t, "relay1", "alice"), true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 }
 
 // TestREQRelay061_CertificateReplacedWhileRunning checks that replacing the
 // certificate and key files while the relay runs publishes the new
-// fingerprint, that a Broker pinning it registers, and that the relay's pid is
-// unchanged.
+// fingerprint, that a Broker trusting the cluster authority registers, and that
+// the relay's pid is unchanged.
 func TestREQRelay061_CertificateReplacedWhileRunning(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -185,8 +238,6 @@ func TestREQRelay061_CertificateReplacedWhileRunning(t *testing.T) {
 		t.Errorf("the relay pid changed from %d to %d", before.PID, after.PID)
 	}
 
-	setRelayEntry(t, rc.broker(t, "hostB"), harness.RelayEntry{
-		Name: "home", Address: rn.Address(), APIKey: rc.key(t, "relay1", "alice"), Fingerprint: leaf.Fingerprint, Register: true,
-	})
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", rc.key(t, "relay1", "alice"), true))
 	waitRelayState(t, rc.broker(t, "hostB"), "home", "registered", "")
 }

@@ -70,10 +70,10 @@ func TestREQRelay019_DisablingUserClosesBothKeys(t *testing.T) {
 	rn.AddUser(t, "bob")
 	bobKey, _ := rn.IssueKey(t, "bob")
 
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", aliceFirst, true, false))
-	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", aliceSecond, true, false))
-	setRelayEntry(t, rc.broker(t, "hostC"), rn.Entry("home", bobKey, true, false))
-	setRelayEntry(t, rc.broker(t, "hostD"), rn.Entry("home", bobKey, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", aliceFirst, true))
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", aliceSecond, true))
+	setRelayEntry(t, rc.broker(t, "hostC"), rn.Entry("home", bobKey, true))
+	setRelayEntry(t, rc.broker(t, "hostD"), rn.Entry("home", bobKey, true))
 	for _, node := range []string{"hostA", "hostB", "hostC", "hostD"} {
 		waitRelayState(t, rc.broker(t, node), "home", "registered", "")
 	}

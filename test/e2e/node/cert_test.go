@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -211,6 +212,57 @@ func TestSPKIFingerprint(t *testing.T) {
 	}
 	if first.Fingerprint == second.Fingerprint {
 		t.Fatalf("two leaves with different keys share fingerprint %q", first.Fingerprint)
+	}
+}
+
+// TestSelfSignedLeaf checks that SelfSignedLeaf issues a leaf signed by its own
+// key, naming its hosts within the stated validity, with its fingerprint.
+func TestSelfSignedLeaf(t *testing.T) {
+	notBefore := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	notAfter := notBefore.Add(30 * time.Minute)
+	leaf, err := SelfSignedLeaf(LeafOptions{
+		Hosts:     []string{"192.0.2.10", "relay1.peers.test"},
+		NotBefore: notBefore,
+		NotAfter:  notAfter,
+	})
+	if err != nil {
+		t.Fatalf("SelfSignedLeaf: %v", err)
+	}
+	pair, err := tls.X509KeyPair(leaf.CertPEM, leaf.KeyPEM)
+	if err != nil {
+		t.Fatalf("tls.X509KeyPair: %v", err)
+	}
+	cert := parseDerCert(t, pair.Certificate[0])
+	if !bytes.Equal(cert.RawSubject, cert.RawIssuer) {
+		t.Fatal("the leaf is not self-issued")
+	}
+	if err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); err != nil {
+		t.Fatalf("the leaf's signature does not verify with its own key: %v", err)
+	}
+	for _, name := range []string{"192.0.2.10", "relay1.peers.test"} {
+		if err := cert.VerifyHostname(name); err != nil {
+			t.Errorf("the leaf does not name %q: %v", name, err)
+		}
+	}
+	if !cert.NotBefore.Equal(notBefore) || !cert.NotAfter.Equal(notAfter) {
+		t.Errorf("validity = %v to %v, want %v to %v", cert.NotBefore, cert.NotAfter, notBefore, notAfter)
+	}
+	if got := SPKIFingerprint(cert); leaf.Fingerprint != got {
+		t.Errorf("Leaf.Fingerprint = %q, want %q", leaf.Fingerprint, got)
+	}
+
+	current, err := SelfSignedLeaf(LeafOptions{Hosts: []string{"relay1.peers.test"}})
+	if err != nil {
+		t.Fatalf("SelfSignedLeaf with the default validity: %v", err)
+	}
+	ca, err := NewTestCA()
+	if err != nil {
+		t.Fatalf("NewTestCA: %v", err)
+	}
+	_, err = parseCertPEM(t, current.CertPEM).Verify(x509.VerifyOptions{Roots: poolOf(t, ca.CertPEM()), DNSName: "relay1.peers.test"})
+	var unknownAuth x509.UnknownAuthorityError
+	if !errors.As(err, &unknownAuth) {
+		t.Fatalf("verification against an authority returned %v, want an unknown authority error", err)
 	}
 }
 

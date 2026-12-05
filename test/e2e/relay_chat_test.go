@@ -43,9 +43,9 @@ func TestRelayChatClientStaysLocal(t *testing.T) {
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	rcjStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry("r", keyA, true, false))))
+		relay.Entry("r", keyA, true))))
 	brokerB := rcjStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry("r", keyB, false, false))))
+		relay.Entry("r", keyB, false))))
 	rcjWaitRegistered(t, relay)
 
 	opA := rcjOperator(t, hostA)

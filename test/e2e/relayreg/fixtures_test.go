@@ -48,11 +48,15 @@ type relayClusterSpec struct {
 	NoTrust bool
 }
 
+// unissuedKey is a relay API key of the valid form that no relay issues, for a
+// configuration that the load must accept and a relay must refuse.
+const unissuedKey = "prk_0123456789abcdefghjkmnpqrstvwxyz0123456789abcdefghjk"
+
 // relayUserEntry is a relay entry that names the relay, the user and the entry
 // name; the cluster fills in the user's issued key once the relay has it.
 type relayUserEntry struct {
-	Relay, User, Name string
-	Register, Pin     bool
+	Relay, User, Name         string
+	Register, TrustSelfSigned bool
 }
 
 // relayCluster is a started relay topology: the cluster, the product relays,
@@ -115,7 +119,9 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 		rc.brokers[name] = node
 		entries := append([]harness.RelayEntry(nil), spec.Entries[name]...)
 		for _, ref := range spec.UserEntries[name] {
-			entries = append(entries, rc.relay(t, ref.Relay).Entry(ref.Name, rc.key(t, ref.Relay, ref.User), ref.Register, ref.Pin))
+			entry := rc.relay(t, ref.Relay).Entry(ref.Name, rc.key(t, ref.Relay, ref.User), ref.Register)
+			entry.TrustSelfSigned = ref.TrustSelfSigned
+			entries = append(entries, entry)
 		}
 		config := harness.ConfigYAML(spec.BrokerConfig[name], harness.RelayEntriesYAML(entries...))
 		start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})

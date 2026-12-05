@@ -30,7 +30,7 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 
 	rn.AddUser(t, "alice")
 	key, id := rn.IssueKey(t, "alice")
-	setRelayEntry(t, hostA, rn.Entry("home", key, true, false))
+	setRelayEntry(t, hostA, rn.Entry("home", key, true))
 	waitRelayState(t, hostA, "home", "registered", "")
 
 	users := rn.Command(t, "user", "list")
@@ -65,7 +65,7 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 	probeRefused(t, rc, rn, key)
 
 	newKey, _ := rn.IssueKey(t, "alice")
-	setRelayEntry(t, hostA, rn.Entry("home", newKey, true, false))
+	setRelayEntry(t, hostA, rn.Entry("home", newKey, true))
 	waitRelayState(t, hostA, "home", "registered", "")
 
 	mustCommand(t, rn.Command(t, "user", "remove", "alice"), "user remove alice")
@@ -137,7 +137,7 @@ func TestREQRelay039_UsersFileEditDisablesWithoutRestart(t *testing.T) {
 		t.Errorf("peers relay key issue did not report the adoption:\n%s", issueOut)
 	}
 	probeKeyAcceptedAtOnce(t, rc, rn, bobKey)
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", bobKey, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", bobKey, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 
 	final, ok := rn.Status(t)
@@ -273,7 +273,7 @@ func TestREQRelay101_DigestCheckFindsSilentChange(t *testing.T) {
 	if start := rn.Start(t); !start.Running {
 		t.Fatalf("the relay did not start again: exit code %d: %s", start.ExitCode, start.StderrLast)
 	}
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 
 	editUsersFile(t, rc, "relay1", func(data []byte) []byte {

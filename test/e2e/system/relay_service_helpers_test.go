@@ -76,19 +76,15 @@ func relayFilesFor(t *testing.T, account string) relayFiles {
 	}
 }
 
-// writeRelayCertificate issues a relay leaf for 127.0.0.1 and localhost,
-// writes it and its key under dir owned by account with mode 0600, and returns
-// the two paths and the SPKI fingerprint a Broker pins.
+// writeRelayCertificate creates a self-signed relay leaf for 127.0.0.1 and
+// localhost, writes it and its key under dir owned by account with mode 0600,
+// and returns the two paths and the certificate's SPKI fingerprint.
 func writeRelayCertificate(t *testing.T, account, dir string) (certFile, keyFile, fingerprint string) {
 	t.Helper()
 
-	ca, err := node.NewTestCA()
+	leaf, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: []string{"127.0.0.1", "localhost"}})
 	if err != nil {
-		t.Fatalf("creating the test certificate authority: %v", err)
-	}
-	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{"127.0.0.1", "localhost"}})
-	if err != nil {
-		t.Fatalf("issuing the relay certificate: %v", err)
+		t.Fatalf("creating the relay certificate: %v", err)
 	}
 
 	uid, gid := accountIDs(t, account)
@@ -339,10 +335,10 @@ func issueRelayKey(t *testing.T, account, name string) string {
 
 // relayEntry is one relays.<name> entry in the Broker's configuration.
 type relayEntry struct {
-	Name        string
-	Address     string
-	APIKey      string
-	Fingerprint string
+	Name            string
+	Address         string
+	APIKey          string
+	TrustSelfSigned bool
 }
 
 // startRegisteringBroker writes entries into account's Broker configuration
@@ -362,13 +358,13 @@ func startRegisteringBroker(t *testing.T, account, listen string, entries ...rel
 func setBrokerRelayEntries(t *testing.T, account string, entries ...relayEntry) {
 	t.Helper()
 
-	keys := make(map[string]string, 3*len(entries))
+	keys := make(map[string]any, 4*len(entries))
 	for _, entry := range entries {
 		keys["relays."+entry.Name+".address"] = entry.Address
 		keys["relays."+entry.Name+".api_key"] = entry.APIKey
-		keys["relays."+entry.Name+".fingerprint"] = entry.Fingerprint
+		keys["relays."+entry.Name+".trust_self_signed"] = entry.TrustSelfSigned
 	}
-	setConfigKeys(t, account, brokerConfigFile(t, account), keys)
+	setConfigValues(t, account, brokerConfigFile(t, account), keys)
 }
 
 // waitRelayState polls peers service status as account until the Relays row of
@@ -442,6 +438,17 @@ func brokerConfigFile(t *testing.T, account string) string {
 // 0600.
 func setConfigKeys(t *testing.T, account, path string, keys map[string]string) {
 	t.Helper()
+	values := make(map[string]any, len(keys))
+	for key, value := range keys {
+		values[key] = value
+	}
+	setConfigValues(t, account, path, values)
+}
+
+// setConfigValues is setConfigKeys for values that are not strings, such as a
+// boolean relay entry key.
+func setConfigValues(t *testing.T, account, path string, keys map[string]any) {
+	t.Helper()
 
 	uid, gid := accountIDs(t, account)
 	mode := os.FileMode(0o600)
@@ -479,7 +486,7 @@ func setConfigKeys(t *testing.T, account, path string, keys map[string]string) {
 	writeOwnedFile(t, path, out, uid, gid, mode)
 }
 
-func setDotted(t *testing.T, doc map[string]any, key, value string) {
+func setDotted(t *testing.T, doc map[string]any, key string, value any) {
 	t.Helper()
 
 	parts := strings.Split(key, ".")

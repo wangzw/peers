@@ -631,8 +631,8 @@ func relayUpdateFake(t *testing.T, archive, checksums string) *harness.FakeGitHu
 }
 
 // relayUpdateInstallSystem installs the old release as the system installation
-// with the Broker and relay services running, and returns the pinned relay
-// fingerprint.
+// with the Broker and relay services running, and returns the relay
+// certificate's fingerprint.
 func relayUpdateInstallSystem(t *testing.T, fake *harness.FakeGitHub) string {
 	t.Helper()
 

@@ -173,6 +173,54 @@ func (ca *TestCA) Issue(opts LeafOptions) (Leaf, error) {
 	}, nil
 }
 
+// SelfSignedLeaf returns an ECDSA P-256 leaf signed by its own key, naming
+// opts.Hosts with the validity rules of LeafOptions, and its fingerprint. A
+// Broker accepts it only through the self-signed trust control.
+func SelfSignedLeaf(opts LeafOptions) (Leaf, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return Leaf{}, fmt.Errorf("node: generate self-signed leaf key: %w", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return Leaf{}, fmt.Errorf("node: generate self-signed leaf serial: %w", err)
+	}
+	notBefore, notAfter := leafValidity(opts)
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "peers-e2e-self-signed-leaf"},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	for _, host := range opts.Hosts {
+		if ip := net.ParseIP(host); ip != nil {
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			template.DNSNames = append(template.DNSNames, host)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return Leaf{}, fmt.Errorf("node: create self-signed leaf certificate: %w", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return Leaf{}, fmt.Errorf("node: parse self-signed leaf certificate: %w", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return Leaf{}, fmt.Errorf("node: encode self-signed leaf key: %w", err)
+	}
+	return Leaf{
+		CertPEM:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		KeyPEM:      pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		Fingerprint: SPKIFingerprint(cert),
+	}, nil
+}
+
 // leafValidity applies the defaults of LeafOptions.
 func leafValidity(opts LeafOptions) (notBefore, notAfter time.Time) {
 	now := time.Now()

@@ -151,10 +151,10 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 
 		key := issueRelayKey(t, account, "relayuser")
 		startRegisteringBroker(t, account, relayInstallBrokerListen, relayEntry{
-			Name:        "relay",
-			Address:     relayInstallDefaultAddress,
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "relay",
+			Address:         relayInstallDefaultAddress,
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		waitRelayState(t, account, "relay", "registered", "")
 		relayInstallWaitRegistration(t, account)
@@ -211,7 +211,7 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 	// The system relay's unit confines the file system and reads home
 	// directories read-only, so its certificate lies outside its private
 	// temporary directory.
-	certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
+	certFile, keyFile, _ := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
 	setRelayConfig(t, "root", map[string]string{
 		"relay.tls_cert_file": certFile,
 		"relay.tls_key_file":  keyFile,
@@ -229,10 +229,10 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 
 		key := issueRelayKey(t, "root", "relayadmin")
 		startRegisteringBroker(t, "peer", relayInstallBrokerListen, relayEntry{
-			Name:        "relay",
-			Address:     relayInstallDefaultAddress,
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "relay",
+			Address:         relayInstallDefaultAddress,
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		waitRelayState(t, "peer", "relay", "registered", "")
 		relayInstallWaitRegistration(t, "root")
@@ -363,7 +363,7 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 		relayInstallAssertInstalledNotStarted(t, account, files, installed.Stdout)
 		relayInstallAssertGeneratedFileOwnerAndMode(t, account, files)
 
-		certFile, keyFile, fingerprint := writeRelayCertificate(t, account, relayInstallUserCertDir(t))
+		certFile, keyFile, _ := writeRelayCertificate(t, account, relayInstallUserCertDir(t))
 		setRelayConfig(t, account, map[string]string{
 			"relay.tls_cert_file": certFile,
 			"relay.tls_key_file":  keyFile,
@@ -382,10 +382,10 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 
 		key := issueRelayKey(t, account, "relayuser")
 		startRegisteringBroker(t, account, relayInstallBrokerListen, relayEntry{
-			Name:        "relay",
-			Address:     relayInstallAltAddress,
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "relay",
+			Address:         relayInstallAltAddress,
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		waitRelayState(t, account, "relay", "registered", "")
 		relayInstallWaitRegistration(t, account)
@@ -403,7 +403,7 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 		relayInstallAssertInstalledNotStarted(t, "root", files, installed.Stdout)
 		relayInstallAssertGeneratedFileOwnerAndMode(t, "root", files)
 
-		certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
+		certFile, keyFile, _ := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
 		setRelayConfig(t, "root", map[string]string{
 			"relay.tls_cert_file": certFile,
 			"relay.tls_key_file":  keyFile,
@@ -421,10 +421,10 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 
 		key := issueRelayKey(t, "root", "relayadmin")
 		startRegisteringBroker(t, "peer", relayInstallBrokerListen, relayEntry{
-			Name:        "relay",
-			Address:     relayInstallDefaultAddress,
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "relay",
+			Address:         relayInstallDefaultAddress,
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		waitRelayState(t, "peer", "relay", "registered", "")
 		relayInstallWaitRegistration(t, "root")
@@ -442,7 +442,7 @@ func TestRelayServiceListenPortSystemLevel(t *testing.T) {
 	}
 
 	version := relayInstallVersion(t, "root", nil)
-	certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
+	certFile, keyFile, _ := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
 	setRelayConfig(t, "root", map[string]string{
 		"relay.tls_cert_file": certFile,
 		"relay.tls_key_file":  keyFile,
@@ -484,10 +484,10 @@ func TestRelayServiceListenPortSystemLevel(t *testing.T) {
 
 		key := issueRelayKey(t, "root", "relayadmin")
 		startRegisteringBroker(t, "peer", relayInstallBrokerListen, relayEntry{
-			Name:        "relay",
-			Address:     relayInstallMovedAddress,
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "relay",
+			Address:         relayInstallMovedAddress,
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		waitRelayState(t, "peer", "relay", "registered", "")
 		relayInstallWaitRegistration(t, "root")

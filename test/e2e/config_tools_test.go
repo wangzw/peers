@@ -45,8 +45,8 @@ const (
 // ctRelayKeyOne and ctRelayKeyTwo are relay API key values. No tool result,
 // terminal output, runtime log or audit record may contain either.
 const (
-	ctRelayKeyOne = "relay-api-key-00001"
-	ctRelayKeyTwo = "relay-api-key-00002"
+	ctRelayKeyOne = "prk_" + "0123456789abcdefghjkmnpqrstvwxyz" + "0123456789abcdefghjk"
+	ctRelayKeyTwo = "prk_" + "0123456789abcdefghjkmnpqrstvwxyz" + "0123456789abcdefghjm"
 )
 
 // TestConfigToolAnnotations checks that readOnlyHint is set on exactly the MCP
@@ -683,12 +683,11 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		addrAlpha := host.FreeAddr(t)
 		addrBeta := host.FreeAddr(t)
-		fingerprint := strings.Repeat("ab", 32)
 		ctStartBroker(t, host, harness.BrokerSpec{
 			ConfigYAML: ctConfig(
 				"broker:\n  listen: "+listen+"\n",
 				ctRelaysYAML([]ctRelaySpec{
-					{name: "alpha", address: addrAlpha, apiKey: ctRelayKeyOne, fingerprint: fingerprint},
+					{name: "alpha", address: addrAlpha, apiKey: ctRelayKeyOne, trustSelfSigned: true},
 					{name: "beta", address: addrBeta, apiKey: ctRelayKeyTwo, register: ctBool(false)},
 				}),
 			),
@@ -697,14 +696,14 @@ func TestConfigTools(t *testing.T) {
 		defer op.End(t)
 
 		want := map[string]string{
-			"relays.alpha.address":     addrAlpha,
-			"relays.alpha.api_key":     "(set)",
-			"relays.alpha.fingerprint": fingerprint,
-			"relays.alpha.register":    "true",
-			"relays.beta.address":      addrBeta,
-			"relays.beta.api_key":      "(set)",
-			"relays.beta.fingerprint":  "",
-			"relays.beta.register":     "false",
+			"relays.alpha.address":           addrAlpha,
+			"relays.alpha.api_key":           "(set)",
+			"relays.alpha.trust_self_signed": "true",
+			"relays.alpha.register":          "true",
+			"relays.beta.address":            addrBeta,
+			"relays.beta.api_key":            "(set)",
+			"relays.beta.trust_self_signed":  "false",
+			"relays.beta.register":           "false",
 		}
 
 		for key, value := range want {
@@ -1028,13 +1027,43 @@ func TestConfigTools(t *testing.T) {
 			t.Fatalf("peers config get relays.alpha.address = %q, want %q", got, newAddr)
 		}
 
-		fingerprint := strings.Repeat("cd", 32)
-		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.fingerprint", fingerprint}, nil)
-		if res.ExitCode != 0 {
-			t.Fatalf("peers config set relays.alpha.fingerprint exited %d: %s", res.ExitCode, res.Stderr)
+		beforeTrust := ctConfigHash(t, host)
+		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.trust_self_signed", "true"}, nil)
+		if res.ExitCode == 0 {
+			t.Fatal("peers config set accepted the self-signed trust control")
 		}
-		if got := ctConfigGetValue(t, host, "relays.alpha.fingerprint"); got != fingerprint {
-			t.Fatalf("peers config get relays.alpha.fingerprint = %q, want the new fingerprint", got)
+		configPath := host.AccountHome() + "/.peers/config.yaml"
+		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", configPath} {
+			if !strings.Contains(res.Stdout+res.Stderr, want) {
+				t.Fatalf("peers config set relays.alpha.trust_self_signed does not state %q: %s%s", want, res.Stdout, res.Stderr)
+			}
+		}
+		if got := ctConfigGetValue(t, host, "relays.alpha.trust_self_signed"); got != "false" {
+			t.Fatalf("peers config get relays.alpha.trust_self_signed = %q after the refusal, want false", got)
+		}
+		if after := ctConfigHash(t, host); after != beforeTrust {
+			t.Fatal("the refused trust control change rewrote the configuration file")
+		}
+
+		op := ctOperator(t, host)
+		defer op.End(t)
+		r := ctSetConfig(t, op, "relays.alpha.trust_self_signed", "true")
+		r.MustCode(t, "invalid_argument")
+		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", configPath} {
+			if !strings.Contains(r.Text, want) {
+				t.Fatalf("the set_config refusal does not state %q: %s", want, r.Text)
+			}
+		}
+		if got := ctConfigGetValue(t, host, "relays.alpha.trust_self_signed"); got != "false" {
+			t.Fatalf("relays.alpha.trust_self_signed = %q after the set_config refusal, want false", got)
+		}
+
+		res = host.Exec(t, []string{bin, "config", "get", "relays.alpha.fingerprint"}, nil)
+		if res.ExitCode == 0 {
+			t.Fatal("peers config get accepted relays.alpha.fingerprint")
+		}
+		if !strings.Contains(res.Stdout+res.Stderr, "unknown configuration key") {
+			t.Fatalf("peers config get relays.alpha.fingerprint does not say the key is unknown: %s%s", res.Stdout, res.Stderr)
 		}
 
 		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.register", "false"}, nil)
@@ -1077,11 +1106,11 @@ func ctConfig(parts ...string) string {
 // writes. A nil register leaves the field out, so the entry registers by
 // default.
 type ctRelaySpec struct {
-	name        string
-	address     string
-	apiKey      string
-	fingerprint string
-	register    *bool
+	name            string
+	address         string
+	apiKey          string
+	trustSelfSigned bool
+	register        *bool
 }
 
 // ctRelaysYAML renders a relays section. harness.ConfigYAML re-encodes the
@@ -1092,8 +1121,8 @@ func ctRelaysYAML(entries []ctRelaySpec) string {
 	b.WriteString("relays:\n")
 	for _, entry := range entries {
 		fmt.Fprintf(&b, "  %s:\n    address: %s\n    api_key: %s\n", entry.name, entry.address, entry.apiKey)
-		if entry.fingerprint != "" {
-			fmt.Fprintf(&b, "    fingerprint: %s\n", entry.fingerprint)
+		if entry.trustSelfSigned {
+			b.WriteString("    trust_self_signed: true\n")
 		}
 		if entry.register != nil {
 			fmt.Fprintf(&b, "    register: %t\n", *entry.register)

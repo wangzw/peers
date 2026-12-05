@@ -165,13 +165,10 @@ func (r *RelayNode) Address() string { return r.address }
 // the relay presents.
 func (r *RelayNode) Fingerprint() string { return r.fingerprint }
 
-// Entry returns a Broker relay entry pointing at this relay.
-func (r *RelayNode) Entry(name, apiKey string, register, pin bool) RelayEntry {
-	entry := RelayEntry{Name: name, Address: r.address, APIKey: apiKey, Register: register}
-	if pin {
-		entry.Fingerprint = r.fingerprint
-	}
-	return entry
+// Entry returns a Broker relay entry pointing at this relay. The caller sets
+// TrustSelfSigned when the relay presents a self-signed certificate.
+func (r *RelayNode) Entry(name, apiKey string, register bool) RelayEntry {
+	return RelayEntry{Name: name, Address: r.address, APIKey: apiKey, Register: register}
 }
 
 // AddUser creates a relay user with peers relay user add.
