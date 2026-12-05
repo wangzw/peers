@@ -1747,6 +1747,94 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		})
 		chatWaitTopics(t, chat, "t1", "t2")
 	})
+
+	t.Run("REQ-human-channel-023 a dropped topic is shown with the Broker's text", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-dropped-topic"})
+		chatBroker(t, host, "dropped-topic")
+		ws := host.Workspace(t, "plain", "", "")
+
+		chat, session := chatStartNew(t, host, "alice", ws)
+		chatJoin(t, chat, "t1")
+		chatStop(t, chat)
+
+		// readSessionFile does not validate topic names, and the Broker answers a
+		// join of a name with a control character with invalid_argument.
+		badName := "bad\x01name"
+		sessionPath := filepath.Join(host.AccountHome(), ".peers", "chat", session.ID, "session.json")
+		var stored map[string]any
+		if err := json.Unmarshal(host.ReadFile(t, sessionPath), &stored); err != nil {
+			t.Fatalf("decoding the session file: %v", err)
+		}
+		stored["topics"] = []map[string]any{{"name": badName, "public": false, "description": ""}}
+		data, err := json.Marshal(stored)
+		if err != nil {
+			t.Fatalf("encoding the session file: %v", err)
+		}
+		if err := os.WriteFile(sessionPath, data, 0o600); err != nil {
+			t.Fatalf("rewriting the session file: %v", err)
+		}
+
+		resumed := host.StartChat(t, harness.ChatSpec{Args: []string{"resume", "alice"}, Workdir: ws})
+		chatAwait(t, resumed, harness.EventTimeout, "the session record", func(ev chatEvent) bool {
+			return ev.Type == "session"
+		})
+		want := fmt.Sprintf(`chat session "alice" left topic %q because the Broker refused to rejoin it: topic name must be 1 to 256 bytes of UTF-8 without control characters (code: invalid_argument)`, badName)
+		chatAwait(t, resumed, harness.EventTimeout, "the dropped-topic warning", func(ev chatEvent) bool {
+			return ev.Type == "warning" && ev.Message == want
+		})
+
+		harness.Eventually(t, harness.EventTimeout, "session.json no longer lists the refused topic", func() (bool, string) {
+			var after struct {
+				Topics []struct {
+					Name string `json:"name"`
+				} `json:"topics"`
+			}
+			if err := json.Unmarshal(host.ReadFile(t, sessionPath), &after); err != nil {
+				return false, fmt.Sprintf("the session file does not parse: %v", err)
+			}
+			for _, topic := range after.Topics {
+				if topic.Name == badName {
+					return false, fmt.Sprintf("session.json still lists %q", badName)
+				}
+			}
+			return true, ""
+		})
+		chatStop(t, resumed)
+
+		lines := resumed.Lines()
+		var warnings []chatEvent
+		warningLine := -1
+		noTopicLine := -1
+		for i, line := range lines {
+			ev, ok := chatParse(line)
+			if !ok {
+				continue
+			}
+			switch ev.Type {
+			case "warning":
+				warnings = append(warnings, ev)
+				if warningLine < 0 {
+					warningLine = i
+				}
+			case "no_topic":
+				if noTopicLine < 0 {
+					noTopicLine = i
+				}
+			}
+		}
+		if len(warnings) != 1 {
+			t.Fatalf("warning records = %d, want exactly one; lines: %q", len(warnings), lines)
+		}
+		if warnings[0].Message != want {
+			t.Fatalf("the warning at line %d reads %q, want %q; lines: %q", warningLine, warnings[0].Message, want, lines)
+		}
+		if noTopicLine < 0 {
+			t.Fatalf("no no_topic record after the dropped-topic warning; lines: %q", lines)
+		}
+		if noTopicLine < warningLine {
+			t.Fatalf("the no_topic record at line %d precedes the warning at line %d; lines: %q", noTopicLine, warningLine, lines)
+		}
+	})
 }
 
 func TestChatTwoHosts(t *testing.T) {

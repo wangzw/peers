@@ -869,6 +869,182 @@ func TestLineModeDefaultTopicJoinFailureWarns(t *testing.T) {
 	waitForSession(t, "the warning record", func() bool { return strings.Contains(out.String(), want) })
 }
 
+// resumeWithTopics creates a session storing topics, closes it and resumes it.
+func resumeWithTopics(t *testing.T, topics []Topic) (*Store, *Running) {
+	t.Helper()
+	store := openTestStore(t)
+	created := mustCreate(t, store, "alice", nil)
+	if err := created.SaveTopics(topics); err != nil {
+		t.Fatalf("SaveTopics: %v", err)
+	}
+	closeRunning(t, created)
+	resumed, err := store.Resume("alice")
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	return store, resumed
+}
+
+// droppedTopicBroker answers a join by refusing the named topic definitely and
+// accepting every other topic.
+func droppedTopicBroker(t *testing.T, drop, message string) *scriptedBroker {
+	t.Helper()
+	broker := &scriptedBroker{}
+	broker.joinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		if req.GetName() == drop {
+			return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+				Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: message,
+			})
+		}
+		return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+	}
+	return broker
+}
+
+// TestDroppedTopicWarningShowsBrokerText checks that a stored topic the Broker
+// definitely refuses to rejoin is shown once with the Broker's text, and that
+// the stored membership keeps only the topics still held.
+func TestDroppedTopicWarningShowsBrokerText(t *testing.T) {
+	store, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}, {Name: "t2"}})
+	broker := droppedTopicBroker(t, "t1", "unknown topic")
+	ts := startSessionOnRunning(t, resumed, false, adapter.DefaultTopicsResult{}, broker)
+	ts.store, ts.running = store, resumed
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+
+	want := `chat session "alice" left topic "t1" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)`
+	waitForSession(t, "the membership without t1", func() bool {
+		topics := resumed.Session().Topics
+		return len(topics) == 1 && topics[0].Name == "t2"
+	})
+	if got := ts.front.snapshotWarnings(); len(got) != 1 || got[0] != want {
+		t.Fatalf("warnings = %q, want exactly %q", got, want)
+	}
+}
+
+// TestDroppedTopicWarningUsesSecondRefusal checks that a stored public topic
+// refused with its declaration and then without it is shown with the second
+// refusal's text.
+func TestDroppedTopicWarningUsesSecondRefusal(t *testing.T) {
+	store, resumed := resumeWithTopics(t, []Topic{{Name: "t1", Public: true, Description: "d"}})
+	broker := &scriptedBroker{}
+	broker.joinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		message := "unknown topic"
+		if req.GetIsPublic() {
+			message = "the topic is no longer public"
+		}
+		return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: message,
+		})
+	}
+	ts := startSessionOnRunning(t, resumed, false, adapter.DefaultTopicsResult{}, broker)
+	ts.store, ts.running = store, resumed
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+
+	want := `chat session "alice" left topic "t1" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)`
+	waitForSession(t, "the retry and the removal", func() bool {
+		return broker.joinCount("t1") == 2 && len(resumed.Session().Topics) == 0
+	})
+	if got := ts.front.snapshotWarnings(); len(got) != 1 || got[0] != want {
+		t.Fatalf("warnings = %q, want exactly %q", got, want)
+	}
+}
+
+// TestOnDroppedAfterRunEndedWritesNothing checks that the dropped-topic hook
+// writes no warning once the run has ended.
+func TestOnDroppedAfterRunEndedWritesNothing(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	registerSession(t, ts)
+	ts.s.fail(errors.New("the run ended"))
+	ts.s.onDropped("t1", fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
+	}))
+	if got := ts.front.snapshotWarnings(); len(got) != 0 {
+		t.Fatalf("warnings = %q, want none after the run ended", got)
+	}
+}
+
+// TestOnDroppedWarningFailureEndsRun checks that a dropped-topic warning whose
+// write fails ends the run with the warning's error.
+func TestOnDroppedWarningFailureEndsRun(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	registerSession(t, ts)
+	warningFailure := errors.New("standard output failed")
+	ts.front.mu.Lock()
+	ts.front.warnErr = warningFailure
+	ts.front.mu.Unlock()
+
+	ts.s.onDropped("t1", fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
+	}))
+
+	expectWarningFailureEndedRun(t, ts, warningFailure)
+}
+
+// TestDroppedTopicNoWarningWhenTopicKept checks that a refusal that keeps the
+// topic in the memory, a quota deferral or not_registered, shows no warning.
+func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		minJoins int
+	}{
+		{"quota", fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "too many topics",
+		}), 2},
+		{"not_registered", fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED, Message: "registration gone",
+		}), 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
+			broker := &scriptedBroker{}
+			broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				return nil, tc.err
+			}
+			ts := startSessionOnRunning(t, resumed, false, adapter.DefaultTopicsResult{}, broker)
+			ts.store, ts.running = store, resumed
+			completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+
+			waitForSession(t, "the restoration to reach the Broker", func() bool {
+				return broker.joinCount("t1") >= tc.minJoins
+			})
+			if got := ts.front.snapshotWarnings(); len(got) != 0 {
+				t.Fatalf("warnings = %q, want none", got)
+			}
+			if topics := resumed.Session().Topics; len(topics) != 1 || topics[0].Name != "t1" {
+				t.Fatalf("stored topics = %+v, want t1 kept", topics)
+			}
+		})
+	}
+}
+
+// TestLineModeDroppedTopicWarning checks that a dropped topic becomes one
+// warning record with the Broker's text.
+func TestLineModeDroppedTopicWarning(t *testing.T) {
+	_, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
+	broker := droppedTopicBroker(t, "t1", "unknown topic")
+	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	out := &safeBuffer{}
+	front := newLineMode(strings.NewReader(""), out)
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
+	})
+	s := newSession(resumed, connector, front, false, adapter.DefaultTopicsResult{})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := s.start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(s.stop)
+	conn := nextAgentConn(t, server)
+	if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	want := `{"type":"warning","message":"chat session \"alice\" left topic \"t1\" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)"}`
+	waitForSession(t, "the warning record", func() bool { return strings.Contains(out.String(), want) })
+}
+
 // TestDeliveryTimeLimitReportsUncertain checks that a blocked message write
 // makes the runtime report the delivery uncertain.
 func TestDeliveryTimeLimitReportsUncertain(t *testing.T) {

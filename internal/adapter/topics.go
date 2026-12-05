@@ -38,6 +38,7 @@ type topicMemory struct {
 	opsOnce sync.Once
 
 	onMembership func([]Topic)
+	onDropped    func(string, error)
 	log          *slog.Logger
 
 	// rpcTimeout bounds each JoinTopic call of one restoring attempt; zero
@@ -47,10 +48,11 @@ type topicMemory struct {
 	wait func(ctx context.Context, d time.Duration) error
 }
 
-func newTopicMemory(initial []Topic, onMembership func([]Topic), log *slog.Logger) *topicMemory {
+func newTopicMemory(initial []Topic, onMembership func([]Topic), onDropped func(string, error), log *slog.Logger) *topicMemory {
 	return &topicMemory{
 		topics:       topicCopy(initial),
 		onMembership: onMembership,
+		onDropped:    onDropped,
 		log:          log,
 	}
 }
@@ -135,6 +137,14 @@ func (m *topicMemory) forget(name string) {
 func (m *topicMemory) notify(topics []Topic) {
 	if m.onMembership != nil {
 		m.onMembership(topics)
+	}
+}
+
+// dropped reports a topic restoration removed on a definite refusal, before the
+// memory forgets it and so before notify reports the removal.
+func (m *topicMemory) dropped(name string, err error) {
+	if m.onDropped != nil {
+		m.onDropped(name, err)
 	}
 }
 
@@ -277,6 +287,7 @@ func (m *topicMemory) attempt(ctx context.Context, c localpb.LocalClient, agentI
 		return topicRestoreStop, err
 	}
 	if !t.Public {
+		m.dropped(t.Name, err)
 		m.forget(t.Name)
 		m.warnDropped(t.Name, err)
 		return topicRestoreFinished, err
@@ -298,6 +309,7 @@ func (m *topicMemory) attempt(ctx context.Context, c localpb.LocalClient, agentI
 	if topicRegistrationGone(d) {
 		return topicRestoreStop, err
 	}
+	m.dropped(t.Name, err)
 	m.forget(t.Name)
 	m.warnDropped(t.Name, err)
 	return topicRestoreFinished, err

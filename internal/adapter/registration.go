@@ -54,6 +54,11 @@ type Options struct {
 	OnComplete func(ctx context.Context, r *Registration, first bool, autoJoin bool)
 	// OnMembership receives a copy of the topic memory after each change.
 	OnMembership func(topics []Topic)
+	// OnDropped receives the name of a topic restoration removed on a definite
+	// refusal, with the Broker's error, before OnMembership reports the removal.
+	// Like OnMembership it runs under the topic-operation lock, so it must not
+	// call Join, JoinIf or Leave on the same handle.
+	OnDropped func(name string, err error)
 }
 
 // Registration is one agent's registration handle. It keeps the agent
@@ -113,7 +118,7 @@ func (c *Client) Open(st Statement, h Handler, opts Options) *Registration {
 		h:          h,
 		opts:       opts,
 		log:        c.log,
-		memory:     newTopicMemory(opts.Topics, opts.OnMembership, c.log),
+		memory:     newTopicMemory(opts.Topics, opts.OnMembership, opts.OnDropped, c.log),
 		stop:       stop,
 		stopCancel: cancel,
 		stateCh:    make(chan State),
