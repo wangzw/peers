@@ -59,7 +59,24 @@ func (ps *peerState) recompute() (entered [][32]byte) {
 	}
 	ps.shared = shared
 	sortByBytes(entered)
+	ps.checkRosterReady()
 	return entered
+}
+
+// checkRosterReady closes the link's roster-readiness channel once the peer's
+// TopicDigests has arrived and every topic in the intersection has a Roster
+// arrived or dropped on the link. Callers hold r.mu.Lock.
+func (ps *peerState) checkRosterReady() {
+	if ps.readyClosed || !ps.digestsArrived {
+		return
+	}
+	for d := range ps.shared {
+		if _, ok := ps.rostered[d]; !ok {
+			return
+		}
+	}
+	ps.readyClosed = true
+	close(ps.ready)
 }
 
 func (ps *peerState) sharedDigest(name string) ([32]byte, bool) {

@@ -47,6 +47,13 @@ type peerState struct {
 	// rostered holds the recv digests whose Roster arrived or was dropped on
 	// this link.
 	rostered map[[32]byte]struct{}
+
+	// ready is the link's roster-readiness channel, returned by
+	// Registry.RosterReady and closed once the first roster exchange is
+	// complete.
+	ready chan struct{}
+	// readyClosed reports ready has been closed, so it is closed at most once.
+	readyClosed bool
 }
 
 func newPeerState(salt []byte, self, peer link.Fingerprint, localTopics []string) *peerState {
@@ -61,6 +68,7 @@ func newPeerState(salt []byte, self, peer link.Fingerprint, localTopics []string
 		shared:   map[[32]byte]struct{}{},
 		rosters:  map[[32]byte]map[string]Member{},
 		rostered: map[[32]byte]struct{}{},
+		ready:    make(chan struct{}),
 	}
 	for _, n := range localTopics {
 		ps.indexLocal(n)
