@@ -1,0 +1,606 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/wangzw/peers/relayproto"
+)
+
+const editorBody = `# top comment
+broker:
+  listen: 127.0.0.1:7777
+  alias: box  # alias comment
+relays:
+  home:
+    address: Relay.Example.Net.:17444 # the relay host
+    api_key: ` + relayTestSecret + `
+    fingerprint: abc
+  backup:
+    address: backup.example.net:17446
+    api_key: ` + relayTestSecret + `
+    register: false
+extra:
+  keep: value
+`
+
+func ptrString(s string) *string { return &s }
+
+func ptrBool(b bool) *bool { return &b }
+
+func writeEditorConfig(t *testing.T, body string, mode os.FileMode) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod config file: %v", err)
+	}
+	return path
+}
+
+func editorEntries(t *testing.T, path string) map[string]RelayEntry {
+	t.Helper()
+	r, err := ReadRelayEntries(path)
+	if err != nil {
+		t.Fatalf("ReadRelayEntries: %v", err)
+	}
+	out := make(map[string]RelayEntry)
+	for _, e := range r.Entries() {
+		out[e.Name] = e
+	}
+	return out
+}
+
+func fileStat(t *testing.T, path string) (uid, gid uint32, mode os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("stat has no owner information")
+	}
+	return st.Uid, st.Gid, info.Mode().Perm()
+}
+
+// requireNoTemporaryFile checks that the configuration file's directory holds
+// no file besides it.
+func requireNoTemporaryFile(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("read config directory: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != filepath.Base(path) {
+			t.Errorf("a temporary file was left behind: %s", entry.Name())
+		}
+	}
+}
+
+func requireContains(t *testing.T, path string, wants ...string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config file: %v", err)
+	}
+	for _, want := range wants {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the file lost %q:\n%s", want, data)
+		}
+	}
+}
+
+// TestEditRelayEntriesAddKeepsFile checks that Add appends an entry with its
+// four fields and keeps every comment, other key, owner, group and mode.
+func TestEditRelayEntriesAddKeepsFile(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o640)
+	beforeUID, beforeGID, _ := fileStat(t, path)
+
+	digest, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "Office.Example.NET.:17447", APIKey: relayTestSecret, Register: true, TrustSelfSigned: true})
+	})
+	if err != nil {
+		t.Fatalf("EditRelayEntries(Add): %v", err)
+	}
+	if want := digestOf(readConfigBytes(t, path)); digest != want {
+		t.Errorf("digest = %q, want the file's %q", digest, want)
+	}
+	requireContains(t, path, "# top comment", "# alias comment", "# the relay host", "keep: value", "address: office.example.net:17447", "register: true", "trust_self_signed: true")
+
+	entries := editorEntries(t, path)
+	office, ok := entries["office"]
+	if !ok {
+		t.Fatalf("no office entry: %v", entries)
+	}
+	if office.Address != "office.example.net:17447" || office.APIKey != relayTestSecret || !office.Register || !office.TrustSelfSigned {
+		t.Errorf("office = %+v, want the added entry", office)
+	}
+	if got := entries["home"]; got.Address != "relay.example.net:17444" {
+		t.Errorf("home changed: %+v", got)
+	}
+	uid, gid, mode := fileStat(t, path)
+	if uid != beforeUID || gid != beforeGID {
+		t.Errorf("owner:group = %d:%d, want %d:%d", uid, gid, beforeUID, beforeGID)
+	}
+	if mode != 0o640 {
+		t.Errorf("mode = %04o, want 0640", mode)
+	}
+}
+
+// TestEditRelayEntriesChangeKeepsComments checks that Change replaces the named
+// fields in place, keeps their comments and removes an obsolete fingerprint.
+func TestEditRelayEntriesChangeKeepsComments(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+
+	_, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Change("home", RelayChange{
+			Address:         ptrString("New.Example.NET.:17448"),
+			APIKey:          ptrString("prk_" + strings.Repeat("z", 52)),
+			Register:        ptrBool(false),
+			TrustSelfSigned: ptrBool(true),
+		})
+	})
+	if err != nil {
+		t.Fatalf("EditRelayEntries(Change): %v", err)
+	}
+	data := readConfigBytes(t, path)
+	if strings.Contains(string(data), "fingerprint") {
+		t.Errorf("the fingerprint field was kept:\n%s", data)
+	}
+	requireContains(t, path, "# top comment", "# alias comment", "# the relay host", "keep: value", "address: new.example.net:17448", "trust_self_signed: true")
+
+	home := editorEntries(t, path)["home"]
+	if home.Address != "new.example.net:17448" || home.Register || !home.TrustSelfSigned {
+		t.Errorf("home = %+v, want the changed entry", home)
+	}
+	if backup := editorEntries(t, path)["backup"]; backup.Address != "backup.example.net:17446" || backup.Register {
+		t.Errorf("backup changed: %+v", backup)
+	}
+}
+
+// TestEditRelayEntriesRemoveKeepsFile checks that Remove drops only the named
+// entry and keeps the rest of the file.
+func TestEditRelayEntriesRemoveKeepsFile(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+
+	if _, err := EditRelayEntries(path, func(r *RelayEntries) error { return r.Remove("home") }); err != nil {
+		t.Fatalf("EditRelayEntries(Remove): %v", err)
+	}
+	requireContains(t, path, "# top comment", "# alias comment", "keep: value", "backup.example.net:17446")
+	entries := editorEntries(t, path)
+	if _, ok := entries["home"]; ok {
+		t.Errorf("home is still present: %v", entries)
+	}
+	if _, ok := entries["backup"]; !ok {
+		t.Errorf("backup disappeared: %v", entries)
+	}
+}
+
+// TestRelayEntriesAddExisting checks the text and sentinel of a duplicate Add.
+func TestRelayEntriesAddExisting(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+	before := readConfigBytes(t, path)
+
+	_, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "home", Address: "other.example.net:17449", APIKey: relayTestSecret})
+	})
+	if !errors.Is(err, ErrRelayEntryExists) {
+		t.Fatalf("Add(existing) error = %v, want ErrRelayEntryExists", err)
+	}
+	want := `relay entry "home" already exists in ` + path + `; change it with peers config relay change home`
+	if err.Error() != want {
+		t.Errorf("Add(existing) text = %q, want %q", err.Error(), want)
+	}
+	if got := readConfigBytes(t, path); string(got) != string(before) {
+		t.Error("the file changed after a refused Add")
+	}
+}
+
+// TestRelayEntriesChangeRemoveMissing checks the unknown-entry text of Change
+// and Remove.
+func TestRelayEntriesChangeRemoveMissing(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+	before := readConfigBytes(t, path)
+	want := `relay entry "missing" does not exist in ` + path + `; add it with peers config relay add missing`
+
+	for _, tc := range []struct {
+		name string
+		edit func(*RelayEntries) error
+	}{
+		{"change", func(r *RelayEntries) error { return r.Change("missing", RelayChange{Register: ptrBool(true)}) }},
+		{"remove", func(r *RelayEntries) error { return r.Remove("missing") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := EditRelayEntries(path, tc.edit)
+			if !errors.Is(err, ErrUnknownRelay) {
+				t.Fatalf("%s(missing) error = %v, want ErrUnknownRelay", tc.name, err)
+			}
+			if err.Error() != want {
+				t.Errorf("%s(missing) text = %q, want %q", tc.name, err.Error(), want)
+			}
+			if got := readConfigBytes(t, path); string(got) != string(before) {
+				t.Errorf("the file changed after a refused %s", tc.name)
+			}
+		})
+	}
+}
+
+// TestReadRelayEntriesMissingFile checks that a missing file reads as no
+// entries and that EditRelayEntries creates it with its directory.
+func TestReadRelayEntriesMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "config.yaml")
+
+	r, err := ReadRelayEntries(path)
+	if err != nil {
+		t.Fatalf("ReadRelayEntries(missing): %v", err)
+	}
+	if got := r.Entries(); len(got) != 0 {
+		t.Fatalf("entries of a missing file = %v, want none", got)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ReadRelayEntries created the file: %v", err)
+	}
+
+	digest, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "home", Address: "relay.example.net:17444", APIKey: relayTestSecret})
+	})
+	if err != nil {
+		t.Fatalf("EditRelayEntries(missing): %v", err)
+	}
+	if want := digestOf(readConfigBytes(t, path)); digest != want {
+		t.Errorf("digest = %q, want the file's %q", digest, want)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat created file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("created file mode = %04o, want 0600", info.Mode().Perm())
+	}
+	if entry := editorEntries(t, path)["home"]; entry.Address != "relay.example.net:17444" {
+		t.Errorf("created entry = %+v", entry)
+	}
+}
+
+// TestRelayEditorRefusesSymlink checks that both functions refuse a symbolic
+// link and leave its target alone.
+func TestRelayEditorRefusesSymlink(t *testing.T) {
+	target := writeEditorConfig(t, editorBody, 0o600)
+	link := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	want := link + " is a symbolic link; peers config relay changes only a regular file"
+
+	if _, err := ReadRelayEntries(link); err == nil || err.Error() != want {
+		t.Errorf("ReadRelayEntries(symlink) error = %v, want %q", err, want)
+	}
+	before := readConfigBytes(t, target)
+	if _, err := EditRelayEntries(link, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret})
+	}); err == nil || err.Error() != want {
+		t.Errorf("EditRelayEntries(symlink) error = %v, want %q", err, want)
+	}
+	if got := readConfigBytes(t, target); string(got) != string(before) {
+		t.Error("the symlink's target changed")
+	}
+}
+
+// TestEditRelayEntriesLoadRuleFailures checks that a relay rule failure writes
+// nothing, names the key and never carries the API key.
+func TestEditRelayEntriesLoadRuleFailures(t *testing.T) {
+	const badKey = "relay-key-value-do-not-print-42"
+	cases := []struct {
+		name   string
+		body   string
+		edit   func(*RelayEntries) error
+		naming string
+	}{
+		{
+			name: "invalid name", body: editorBody,
+			edit: func(r *RelayEntries) error {
+				return r.Add(RelayEntry{Name: "Bad", Address: "bad.example.net:17444", APIKey: relayTestSecret})
+			},
+			naming: "relays.Bad",
+		},
+		{
+			name: "invalid address", body: editorBody,
+			edit: func(r *RelayEntries) error {
+				return r.Add(RelayEntry{Name: "office", Address: "bad!host:17444", APIKey: relayTestSecret})
+			},
+			naming: "relays.office.address",
+		},
+		{
+			name: "duplicate address", body: editorBody,
+			edit: func(r *RelayEntries) error {
+				return r.Add(RelayEntry{Name: "office", Address: "Backup.Example.NET.:17446", APIKey: relayTestSecret})
+			},
+			naming: "relays",
+		},
+		{
+			name: "invalid API key", body: editorBody,
+			edit: func(r *RelayEntries) error {
+				return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: badKey})
+			},
+			naming: "relays.office.api_key",
+		},
+		{
+			name: "changed API key invalid", body: editorBody,
+			edit:   func(r *RelayEntries) error { return r.Change("home", RelayChange{APIKey: ptrString(badKey)}) },
+			naming: "relays.home.api_key",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeEditorConfig(t, tc.body, 0o600)
+			before := readConfigBytes(t, path)
+
+			_, err := EditRelayEntries(path, tc.edit)
+			if err == nil {
+				t.Fatal("EditRelayEntries accepted a load rule failure")
+			}
+			if !strings.Contains(err.Error(), tc.naming) {
+				t.Errorf("error does not name %q: %v", tc.naming, err)
+			}
+			if strings.Contains(err.Error(), badKey) {
+				t.Errorf("error carries the API key: %v", err)
+			}
+			if got := readConfigBytes(t, path); string(got) != string(before) {
+				t.Error("the file changed after a load rule failure")
+			}
+			requireNoTemporaryFile(t, path)
+		})
+	}
+}
+
+// TestEditRelayEntriesNotOwner checks that a caller who is neither root nor the
+// file's owner gets *KeepOwnerError and changes nothing.
+func TestEditRelayEntriesNotOwner(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root is allowed to keep any owner")
+	}
+	path := writeEditorConfig(t, editorBody, 0o600)
+	before := readConfigBytes(t, path)
+	uid, _, _ := fileStat(t, path)
+
+	oldEUID := editorEUID
+	editorEUID = func() int { return int(uid) + 1 }
+	t.Cleanup(func() { editorEUID = oldEUID })
+
+	_, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret})
+	})
+	var keep *KeepOwnerError
+	if !errors.As(err, &keep) {
+		t.Fatalf("EditRelayEntries(not owner) error = %v, want *KeepOwnerError", err)
+	}
+	if keep.Path != path || keep.Mode.Perm() != 0o600 {
+		t.Errorf("KeepOwnerError = %+v, want the path and mode", keep)
+	}
+	if keep.Owner == "" || keep.Group == "" {
+		t.Errorf("KeepOwnerError owner:group = %q:%q, want names", keep.Owner, keep.Group)
+	}
+	if got := readConfigBytes(t, path); string(got) != string(before) {
+		t.Error("the file changed for a caller that is not its owner")
+	}
+	requireNoTemporaryFile(t, path)
+}
+
+// TestEditRelayEntriesCannotKeepOwner checks that a failure to give the
+// replacement file the original owner is reported before anything replaces the
+// file, and leaves no temporary file.
+func TestEditRelayEntriesCannotKeepOwner(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o640)
+	before := readConfigBytes(t, path)
+
+	oldChown := editorChown
+	editorChown = func(*os.File, int, int) error { return errors.New("chown denied") }
+	t.Cleanup(func() { editorChown = oldChown })
+
+	_, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret})
+	})
+	var keep *KeepOwnerError
+	if !errors.As(err, &keep) {
+		t.Fatalf("EditRelayEntries(chown failure) error = %v, want *KeepOwnerError", err)
+	}
+	if got := readConfigBytes(t, path); string(got) != string(before) {
+		t.Error("the file changed after a failed chown")
+	}
+	requireNoTemporaryFile(t, path)
+}
+
+// TestEditRelayEntriesConcurrentChange checks that a file changed between the
+// read and the rename is reported and nothing is written.
+func TestEditRelayEntriesConcurrentChange(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+	concurrent := []byte("# written by another program\nbroker:\n  alias: other\n")
+
+	oldBefore := editorBeforeRename
+	editorBeforeRename = func() {
+		if err := os.WriteFile(path, concurrent, 0o600); err != nil {
+			t.Errorf("write the concurrent change: %v", err)
+		}
+	}
+	t.Cleanup(func() { editorBeforeRename = oldBefore })
+
+	_, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret})
+	})
+	if err == nil || !strings.Contains(err.Error(), "changed while it was being edited; run the command again") {
+		t.Fatalf("EditRelayEntries(concurrent change) error = %v, want the changed-during-edit error", err)
+	}
+	if got := readConfigBytes(t, path); string(got) != string(concurrent) {
+		t.Error("the editor replaced the concurrently written file")
+	}
+	requireNoTemporaryFile(t, path)
+}
+
+// TestEditRelayEntriesRefusesFifthRegistration checks the limit on entries set
+// to register against the edit's result: a valid file with four registering
+// entries and a fifth not registering is refused when the edit turns the fifth
+// on, the file keeps its bytes and no temporary file is left behind.
+func TestEditRelayEntriesRefusesFifthRegistration(t *testing.T) {
+	const body = `relays:
+  r1:
+    address: r1.example.net:17444
+    api_key: ` + relayTestSecret + `
+    register: true
+  r2:
+    address: r2.example.net:17445
+    api_key: ` + relayTestSecret + `
+    register: true
+  r3:
+    address: r3.example.net:17446
+    api_key: ` + relayTestSecret + `
+    register: true
+  r4:
+    address: r4.example.net:17447
+    api_key: ` + relayTestSecret + `
+    register: true
+  r5:
+    address: r5.example.net:17448
+    api_key: ` + relayTestSecret + `
+    register: false
+`
+	path := writeEditorConfig(t, body, 0o600)
+	before := readConfigBytes(t, path)
+
+	_, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Change("r5", RelayChange{Register: ptrBool(true)})
+	})
+	if err == nil {
+		t.Fatal("EditRelayEntries accepted a fifth registering entry")
+	}
+	for _, want := range []string{"relays", "at most 4"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not state %q: %v", want, err)
+		}
+	}
+	if got := readConfigBytes(t, path); string(got) != string(before) {
+		t.Error("the file changed after the refused edit")
+	}
+	requireNoTemporaryFile(t, path)
+}
+
+// TestEditRelayEntriesConcurrentCreate checks that creating a missing file
+// fails when another writer creates it first, keeps that writer's bytes and
+// leaves no temporary file.
+func TestEditRelayEntriesConcurrentCreate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	concurrent := []byte("# written by another program\nbroker:\n  alias: other\n")
+
+	oldBefore := editorBeforeCreate
+	editorBeforeCreate = func() {
+		if err := os.WriteFile(path, concurrent, 0o600); err != nil {
+			t.Errorf("create the file concurrently: %v", err)
+		}
+	}
+	t.Cleanup(func() { editorBeforeCreate = oldBefore })
+
+	_, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret})
+	})
+	want := path + " changed while it was being edited; run the command again"
+	if err == nil || err.Error() != want {
+		t.Fatalf("EditRelayEntries(concurrent create) error = %v, want %q", err, want)
+	}
+	if got := readConfigBytes(t, path); string(got) != string(concurrent) {
+		t.Error("the editor replaced the concurrently created file")
+	}
+	requireNoTemporaryFile(t, path)
+}
+
+// TestEditRelayEntriesDigestAfterDirectorySyncFailure checks that a failure to
+// sync the directory after the rename still returns the digest of the bytes now
+// in the file.
+func TestEditRelayEntriesDigestAfterDirectorySyncFailure(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+
+	oldSync := editorSyncDir
+	editorSyncDir = func(string) error { return errors.New("directory sync failed") }
+	t.Cleanup(func() { editorSyncDir = oldSync })
+
+	digest, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret})
+	})
+	if err == nil || !strings.Contains(err.Error(), "directory sync failed") {
+		t.Fatalf("EditRelayEntries(directory sync failure) error = %v, want the sync error", err)
+	}
+	data := readConfigBytes(t, path)
+	if !strings.Contains(string(data), "office.example.net:17447") {
+		t.Error("the edit was not written before the sync failure")
+	}
+	if want := digestOf(data); digest != want {
+		t.Errorf("digest = %q, want the written bytes' %q", digest, want)
+	}
+}
+
+// TestEditRelayEntriesNoChange checks that an edit that changes nothing writes
+// nothing and returns the file's digest.
+func TestEditRelayEntriesNoChange(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+	before := readConfigBytes(t, path)
+
+	digest, err := EditRelayEntries(path, func(*RelayEntries) error { return nil })
+	if err != nil {
+		t.Fatalf("EditRelayEntries(no change): %v", err)
+	}
+	if want := digestOf(before); digest != want {
+		t.Errorf("digest = %q, want %q", digest, want)
+	}
+	if got := readConfigBytes(t, path); string(got) != string(before) {
+		t.Error("the file changed although the edit changed nothing")
+	}
+}
+
+// TestValidRelayAPIKey checks that the exported form check is the load rule.
+func TestValidRelayAPIKey(t *testing.T) {
+	valid := relayTestSecret
+	for _, key := range []string{
+		valid,
+		"",
+		"prk_short",
+		"prk_" + strings.Repeat("A", 52),
+		"prk_" + strings.Repeat("z", 51) + "!",
+	} {
+		if got, want := ValidRelayAPIKey(key), relayproto.ValidAPIKey(key); got != want {
+			t.Errorf("ValidRelayAPIKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
+// TestFilePath checks the configuration file each mode uses.
+func TestFilePath(t *testing.T) {
+	home := t.TempDir()
+	oldHome := homeDirSource
+	homeDirSource = func() (string, error) { return home, nil }
+	t.Cleanup(func() { homeDirSource = oldHome })
+
+	got, err := FilePath(ModeUser)
+	if err != nil {
+		t.Fatalf("FilePath(ModeUser): %v", err)
+	}
+	if want := filepath.Join(home, ".peers", "config.yaml"); got != want {
+		t.Errorf("FilePath(ModeUser) = %q, want %q", got, want)
+	}
+
+	system, err := FilePath(ModeSystem)
+	if err != nil {
+		t.Fatalf("FilePath(ModeSystem): %v", err)
+	}
+	if system != "/etc/peers/config.yaml" {
+		t.Errorf("FilePath(ModeSystem) = %q, want /etc/peers/config.yaml", system)
+	}
+}
