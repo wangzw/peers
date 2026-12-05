@@ -2,7 +2,7 @@
 
 ## Context
 
-Claude Code's built-in cross-session send tool reaches the sessions its list shows: this account's sessions on this host and, over Remote Control, the same user's sessions on other machines ([REF-claude-code-cross-session-messaging](../references.md)). A session registered with this system is still a Claude Code session, so an [agent](../glossary.md) can be reachable both through the built-in tool and through this system's `send_message`.
+Claude Code's built-in cross-session send tool reaches the sessions its list shows: this account's sessions on this host and, over Remote Control, the same user's sessions on other machines ([REF-claude-code-cross-session-messaging](../references.md)). A session holds a built-in message for its user's approval when the two sessions run in different permission modes and may refuse it or let it expire, while a message this system writes into a session is delivered without that approval when no inbound policy applies (the security page's "Messages enter a session from its own MCP adapter"). A session registered with this system is still a Claude Code session, so an [agent](../glossary.md) can be reachable both through the built-in tool and through this system's `send_message`.
 
 A system [Broker](../glossary.md) serves several accounts on one host, and the sessions of the other accounts are not in this account's list ([ADR-broker-deployment-modes](adr-broker-deployment-modes.md)). Messages this system writes share one sender budget at the receiver and fall outside Claude Code's loop detection ([ADR-no-broker-rate-limiting](adr-no-broker-rate-limiting.md)). A received message names its sender only by its [sender field](../glossary.md), the display address, `#` and the sending Broker's fingerprint prefix, with no `from` reply address ([ADR-inbox-write-is-success](adr-inbox-write-is-success.md), [ADR-two-agent-addresses](adr-two-agent-addresses.md)). On a system Broker, another account's agent can carry the name of a session of this account ([ADR-name-ownership-by-account](adr-name-ownership-by-account.md)). The model picks the send tool from the MCP server's instructions.
 
@@ -40,11 +40,11 @@ A reply to a message from an agent address is sent with the built-in tool when a
 
 ## Decision
 
-Adopt Claude Code's built-in session list as the criterion for the send tool. The model starts a conversation with an agent whose session appears in that list through Claude Code's built-in session tools, even when the agent is also registered with this system. `send_message` starts the conversation instead when the user names the agent by its agent address, when the user explicitly asks to send with peers, as for broadcasts, or when the agent's session is not in that list. A reply to a message whose sender is an agent address goes through `send_message` to the whole sender field verbatim, even when a session with the same name appears in the list.
+Adopt Claude Code's built-in session list as the criterion for the send tool. The model starts a conversation with an agent whose session appears in that list through Claude Code's built-in session tools, even when the agent is also registered with this system. `send_message` starts the conversation instead when the user names the agent by its agent address, when the user explicitly asks to send with peers, as for broadcasts, or when the agent's session is not in that list. A reply to a message whose sender is an agent address goes through `send_message` to the whole sender field verbatim, even when a session with the same name appears in the list. A built-in send that was held, denied or expired is not rerouted through `send_message` by the model; the user decides.
 
 ## Consequences
 
-Choose the send tool by whether Claude Code's built-in session list shows the other session, not by whether it is on this host. A session the list does not show is still reached through `send_message`.
+Choose the send tool by whether Claude Code's built-in session list shows the other session, not by whether it is on this host. A session the list does not show is still reached through `send_message`. A user whose sessions run in different permission modes either approves each built-in message or asks for peers.
 
 **Costs accepted:**
 
