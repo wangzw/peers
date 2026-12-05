@@ -142,7 +142,7 @@ func rweStartBroker(t *testing.T, host *harness.Node, name, relayAddr string, re
 	t.Helper()
 	parts := append([]string{harness.FastTimers}, extra...)
 	parts = append(parts, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: rweRelayName, Address: relayAddr, APIKey: "rwe-" + name, Register: register},
+		harness.RelayEntry{Name: rweRelayName, Address: relayAddr, APIKey: relayKeyOf(name), Register: register},
 	))
 	config := harness.ConfigYAML(parts...)
 	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})

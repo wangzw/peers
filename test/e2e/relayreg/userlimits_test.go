@@ -34,15 +34,15 @@ func TestREQRelay024_RegistrationLimit(t *testing.T) {
 	rn.AddUser(t, "bob")
 	bobKey, _ := rn.IssueKey(t, "bob")
 
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", first, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", first, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
-	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", second, true, false))
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", second, true))
 	waitRelayState(t, rc.broker(t, "hostB"), "home", "registering", "limit exceeded")
 
 	// V is unaffected: two Brokers holding its keys register, and a dial
 	// between them is joined.
 	for _, node := range []string{"hostC", "hostD"} {
-		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", bobKey, true, false))
+		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", bobKey, true))
 		waitRelayState(t, rc.broker(t, node), "home", "registered", "")
 	}
 	dialB := rc.peer(t, "hostC", "limit24c")
@@ -75,11 +75,11 @@ func TestREQRelay024_RelayedConnectionLimit(t *testing.T) {
 	openScriptedDial(t, rc.c, "hostA", rn, aliceKey, dialID)
 
 	for _, node := range []string{"hostA", "hostB"} {
-		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", aliceKey, true, false))
+		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", aliceKey, true))
 		waitRelayState(t, rc.broker(t, node), "home", "registered", "")
 	}
 	for _, node := range []string{"hostC", "hostD"} {
-		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", bobKey, true, false))
+		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", bobKey, true))
 		waitRelayState(t, rc.broker(t, node), "home", "registered", "")
 	}
 
@@ -123,13 +123,13 @@ func TestREQRelay024_AttemptsPerMinute(t *testing.T) {
 	bobKey, _ := rn.IssueKey(t, "bob")
 
 	for _, node := range []string{"hostA", "hostB"} {
-		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", aliceKey, true, false))
+		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", aliceKey, true))
 		waitRelayState(t, rc.broker(t, node), "home", "registered", "")
 	}
 	// Another user and all four sessions are prepared before alice's quota is
 	// consumed.
 	for _, node := range []string{"hostC", "hostD"} {
-		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", bobKey, true, false))
+		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", bobKey, true))
 		waitRelayState(t, rc.broker(t, node), "home", "registered", "")
 	}
 	dialA := rc.peer(t, "hostA", "attempts24a")
@@ -204,9 +204,9 @@ user_limits:
 		vSecond, _ := rn.IssueKey(t, "vreg")
 		waitRelayAdopted(t, rn, 2, 4)
 
-		setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", uFirst, true, false))
+		setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", uFirst, true))
 		waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
-		setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", uSecond, true, false))
+		setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", uSecond, true))
 		waitRelayState(t, rc.broker(t, "hostB"), "home", "registering", "limit exceeded")
 
 		if leg := openScriptedRegistration(t, rc.c, "hostA", rn, "vregone", vFirst); leg.Answer.Kind != "registered" {

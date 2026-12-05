@@ -21,7 +21,7 @@ func TestREQRelay017_AdministratorCreatesUserAndKey(t *testing.T) {
 
 	rn.AddUser(t, "alice")
 	key, _ := rn.IssueKey(t, "alice")
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
 
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 	harness.Eventually(t, harness.EventTimeout, "the relay to count the registration", func() (bool, string) {
@@ -54,7 +54,7 @@ func TestREQRelay040_IssuedKeyIsShownAndRegisters(t *testing.T) {
 	if key == "" {
 		t.Fatalf("the issuing command printed no key value: %q", res.Stdout)
 	}
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 }
 
@@ -89,7 +89,7 @@ func TestREQRelay040_KeyWrittenToFile(t *testing.T) {
 	if want := accountUID(t, rc.c.Node(rn.Node())); uid != want {
 		t.Errorf("the key file owner is uid %s, want %s", uid, want)
 	}
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 
 	before := string(rc.c.Node(rn.Node()).ReadFile(t, keyFile))
@@ -122,7 +122,7 @@ func TestREQRelay105_UserAddIssuesKey(t *testing.T) {
 	if line := rowWithField(rn.Command(t, "key", "list", "alice").Stdout, id); !strings.Contains(line, "laptop") {
 		t.Errorf("the key's row does not show its note: %q", line)
 	}
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 
 	home := rc.c.Node(rn.Node()).AccountHome()
@@ -138,7 +138,7 @@ func TestREQRelay105_UserAddIssuesKey(t *testing.T) {
 	if !strings.HasPrefix(bobKey, "prk_") {
 		t.Fatalf("the key file holds %q, want one relay API key", bobKey)
 	}
-	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", bobKey, true, false))
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", bobKey, true))
 	waitRelayState(t, rc.broker(t, "hostB"), "home", "registered", "")
 }
 
@@ -185,8 +185,8 @@ func TestREQRelay041_TwoKeysForOneUser(t *testing.T) {
 	firstKey, firstID := issueKeyWithNote(t, rn, "alice", "laptop")
 	secondKey, secondID := rn.IssueKey(t, "alice")
 
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", firstKey, true, false))
-	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", secondKey, true, false))
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", firstKey, true))
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", secondKey, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 	waitRelayState(t, rc.broker(t, "hostB"), "home", "registered", "")
 	// Neither key's registration ended when the other registered.

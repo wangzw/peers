@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -55,7 +56,7 @@ relays:
   live:
     address: %q
     api_key: %q
-    fingerprint: %q
+    trust_self_signed: true
     register: true
   unreachable:
     address: %q
@@ -63,7 +64,7 @@ relays:
     register: true
 update:
   check: false
-`, listen, r.addr, r.key, r.fingerprint, dead, r.key)
+`, listen, r.addr, r.key, dead, r.key)
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", config)
 	syscontainer.StartUserBroker(t, "peer")
 
@@ -89,10 +90,11 @@ update:
 	}
 	for _, want := range []struct{ key, value string }{
 		{"relays.live.address", r.addr},
-		{"relays.live.fingerprint", r.fingerprint},
+		{"relays.live.trust_self_signed", "true"},
 		{"relays.live.register", "true"},
 		{"relays.live.api_key", "(set)"},
 		{"relays.unreachable.address", dead},
+		{"relays.unreachable.trust_self_signed", "false"},
 		{"relays.unreachable.register", "true"},
 		{"relays.unreachable.api_key", "(set)"},
 	} {
@@ -102,6 +104,92 @@ update:
 	}
 	if strings.Contains(text, r.key) {
 		t.Errorf("get_config returned the relay API key")
+	}
+
+	// A configuration whose relay entry names an ill-formed API key makes the
+	// Broker refuse to start, and the error names the key without its value.
+	const badKey = "not-a-relay-api-key"
+	const otherConfigPath = "/home/other/.peers/config.yaml"
+	badConfig := fmt.Sprintf(`broker:
+  listen: "127.0.0.1:%s"
+relays:
+  badkey:
+    address: %q
+    api_key: %q
+update:
+  check: false
+`, relayStatusFreePort(t), dead, badKey)
+	writeAccountFile(t, "other", otherConfigPath, badConfig)
+	badRun := relayStatusRunBounded(t, "other", 30*time.Second, "service", "run")
+	if badRun.ExitCode == 0 {
+		t.Fatalf("service run accepted an ill-formed relay API key: %s%s", badRun.Stdout, badRun.Stderr)
+	}
+	if output := badRun.Stdout + badRun.Stderr; !strings.Contains(output, "relays.badkey.api_key") || strings.Contains(output, badKey) {
+		t.Errorf("the refusal = %q, want it to name relays.badkey.api_key and not the key", output)
+	}
+
+	// A configuration that still sets fingerprint starts, logs the warning and
+	// lists the ignored key in the status output.
+	fingerprintConfig := fmt.Sprintf(`broker:
+  listen: "127.0.0.1:%s"
+relays:
+  live:
+    address: %q
+    api_key: %q
+    trust_self_signed: true
+    fingerprint: "abc"
+    register: true
+update:
+  check: false
+`, relayStatusFreePort(t), r.addr, r.key)
+	writeAccountFile(t, "other", otherConfigPath, fingerprintConfig)
+	other := syscontainer.StartUserBroker(t, "other")
+	otherSession := syscontainer.NewSession(t, "other", "relay-status-072-fingerprint")
+	relayStatusWaitRelayStates(t, otherSession, map[string]string{"live": "registered"})
+	status := syscontainer.RunAs(t, "other", nil, "service", "status")
+	wantIgnored := "ignored: relays.live.fingerprint is no longer used; remove it with peers config relay change live"
+	if !strings.Contains(status.Stdout, wantIgnored) {
+		t.Errorf("the status output does not carry %q:\n%s", wantIgnored, status.Stdout)
+	}
+	// The process writes to the buffer from its own goroutine; stop it before
+	// reading the log.
+	other.Stop(t)
+	if !strings.Contains(other.Stderr.String(), "relays.live.fingerprint is no longer used and is ignored") {
+		t.Errorf("the run log does not carry the ignored key warning:\n%s", other.Stderr.String())
+	}
+}
+
+// relayStatusRunBounded runs the release binary as account and fails the test
+// when the process does not exit within bound, so a Broker that starts instead
+// of refusing its configuration cannot hang the test.
+func relayStatusRunBounded(t *testing.T, account string, bound time.Duration, args ...string) syscontainer.Result {
+	t.Helper()
+	cmd := syscontainer.Command(account, nil, syscontainer.PeersBinary(), args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting peers %s as %s: %v", strings.Join(args, " "), account, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		result := syscontainer.Result{Stdout: stdout.String(), Stderr: stderr.String()}
+		if err == nil {
+			return result
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("running peers %s as %s: %v", strings.Join(args, " "), account, err)
+		}
+		result.ExitCode = exitErr.ExitCode()
+		return result
+	case <-time.After(bound):
+		_ = cmd.Process.Kill()
+		waitErr := <-done
+		t.Fatalf("peers %s as %s did not exit within %s: %v", strings.Join(args, " "), account, bound, waitErr)
+		return syscontainer.Result{}
 	}
 }
 
@@ -123,22 +211,22 @@ relays:
   home:
     address: %q
     api_key: %q
-    fingerprint: %q
+    trust_self_signed: true
     register: true
 update:
   check: false
-`, r.addr, r.key, r.fingerprint)
+`, r.addr, r.key)
 	otherConfig := fmt.Sprintf(`broker:
   listen: ""
 relays:
   home:
     address: %q
     api_key: %q
-    fingerprint: %q
+    trust_self_signed: true
     register: true
 update:
   check: false
-`, r.addr, otherKey, r.fingerprint)
+`, r.addr, otherKey)
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", peerConfig)
 	writeAccountFile(t, "other", "/home/other/.peers/config.yaml", otherConfig)
 	syscontainer.StartUserBroker(t, "peer")
@@ -217,7 +305,7 @@ relays:
   r1:
     address: %q
     api_key: %q
-    fingerprint: %q
+    trust_self_signed: true
     register: true
   r2:
     address: %q
@@ -225,7 +313,7 @@ relays:
     register: true
 update:
   check: false
-`, r.addr, r.key, r.fingerprint, dead, secondKey)
+`, r.addr, r.key, dead, secondKey)
 	syscontainer.StartSystemBroker(t, config)
 
 	// other cannot read the root-owned configuration file; root can.
@@ -292,13 +380,9 @@ func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig
 	}
 	relayStatusChown(t, "peer", runtimeDir)
 
-	ca, err := node.NewTestCA()
+	leaf, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: []string{"127.0.0.1"}})
 	if err != nil {
-		t.Fatalf("creating the test certificate authority: %v", err)
-	}
-	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{"127.0.0.1"}})
-	if err != nil {
-		t.Fatalf("issuing the relay certificate: %v", err)
+		t.Fatalf("creating the relay certificate: %v", err)
 	}
 	certPath := filepath.Join(home, ".peers", "relay.crt")
 	keyPath := filepath.Join(home, ".peers", "relay.key")

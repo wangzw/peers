@@ -39,7 +39,7 @@ func TestREQBrokerConfig073_RegisterUnlessOff(t *testing.T) {
 		return status.Registrations == 1, fmt.Sprintf("registrations = %d", status.Registrations)
 	})
 
-	setRelayEntry(t, hostA, rn.Entry("home", key, false, false))
+	setRelayEntry(t, hostA, rn.Entry("home", key, false))
 	waitRelayState(t, hostA, "home", "registration off", "")
 	harness.Eventually(t, harness.EventTimeout, "the relay to drop the registration", func() (bool, string) {
 		status, ok := rn.Status(t)
@@ -123,7 +123,7 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 	second, _ := rn.IssueKey(t, "alice")
 	firstID := rc.keyID(t, "relay1", "alice")
 
-	setRelayEntry(t, hostA, rn.Entry("home", first, true, false))
+	setRelayEntry(t, hostA, rn.Entry("home", first, true))
 	waitRelayState(t, hostA, "home", "registered", "")
 	op := rc.peer(t, "hostA", "cfg76op")
 
@@ -132,7 +132,7 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 
 	// Replacing the key in the file makes the Broker register with the new one;
 	// the old registration's connection log line names the first key.
-	setRelayEntry(t, hostA, rn.Entry("home", second, true, false))
+	setRelayEntry(t, hostA, rn.Entry("home", second, true))
 	harness.Eventually(t, harness.EventTimeout, "the registration under the first key to close", func() (bool, string) {
 		records, _ := rn.ConnLog(t)
 		for _, record := range records {
@@ -195,7 +195,7 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 	c := harness.Up(t, harness.TopoRelay(2, 2))
 	hostA := c.Node("hostA")
-	key := "prk_relayreg_079_key"
+	key := unissuedKey
 
 	entries := []harness.RelayEntry{
 		{Name: "r1", Address: relayAddrOn(c, "relay1", "17444"), APIKey: key, Register: true},

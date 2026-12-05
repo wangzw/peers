@@ -32,7 +32,7 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 	waitRelayState(t, hostA, "home", "registered", "")
 
 	setRelayEntry(t, hostB, harness.RelayEntry{
-		Name: "home", Address: rn.Address(), APIKey: "prk_invalid_key_85", Register: true,
+		Name: "home", Address: rn.Address(), APIKey: unissuedKey, Register: true,
 	})
 	waitRelayState(t, hostB, "home", "registration failed", "relay rejected the API key")
 

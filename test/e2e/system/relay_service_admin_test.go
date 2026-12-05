@@ -43,8 +43,8 @@ func TestRelayAdminByLevel(t *testing.T) {
 	}
 
 	relayAdminStartUserManager(t)
-	systemAddress, systemFingerprint := relayAdminPrepareLevel(t, "root", relayAdminSystemListen)
-	userAddress, userFingerprint := relayAdminPrepareLevel(t, relayAdminAccount, relayAdminUserListen)
+	systemAddress, _ := relayAdminPrepareLevel(t, "root", relayAdminSystemListen)
+	userAddress, _ := relayAdminPrepareLevel(t, relayAdminAccount, relayAdminUserListen)
 	relayAdminStartRelay(t, "root")
 	relayAdminStartRelay(t, relayAdminAccount)
 
@@ -72,15 +72,15 @@ func TestRelayAdminByLevel(t *testing.T) {
 		}
 
 		key1Broker := startRegisteringBroker(t, relayAdminAccount, "127.0.0.1:17501",
-			relayEntry{Name: "system", Address: systemAddress, APIKey: key1, Fingerprint: systemFingerprint},
-			relayEntry{Name: "user", Address: userAddress, APIKey: key1, Fingerprint: userFingerprint})
+			relayEntry{Name: "system", Address: systemAddress, APIKey: key1, TrustSelfSigned: true},
+			relayEntry{Name: "user", Address: userAddress, APIKey: key1, TrustSelfSigned: true})
 		waitRelayState(t, relayAdminAccount, "system", "registered", "")
 		waitRelayState(t, relayAdminAccount, "user", "registration failed", "relay rejected the API key")
 		key1Broker.Stop(t)
 
 		key2Broker := startRegisteringBroker(t, relayAdminOtherAccount, "127.0.0.1:17502",
-			relayEntry{Name: "system", Address: systemAddress, APIKey: key2, Fingerprint: systemFingerprint},
-			relayEntry{Name: "user", Address: userAddress, APIKey: key2, Fingerprint: userFingerprint})
+			relayEntry{Name: "system", Address: systemAddress, APIKey: key2, TrustSelfSigned: true},
+			relayEntry{Name: "user", Address: userAddress, APIKey: key2, TrustSelfSigned: true})
 		waitRelayState(t, relayAdminOtherAccount, "system", "registration failed", "relay rejected the API key")
 		waitRelayState(t, relayAdminOtherAccount, "user", "registered", "")
 		key2Broker.Stop(t)
@@ -167,8 +167,8 @@ func TestRelayServiceRunByAccount(t *testing.T) {
 	}
 
 	relayAdminStartUserManager(t)
-	systemAddress, systemFingerprint := relayAdminPrepareLevel(t, "root", relayAdminSystemListen)
-	userAddress, userFingerprint := relayAdminPrepareLevel(t, relayAdminAccount, relayAdminUserListen)
+	systemAddress, _ := relayAdminPrepareLevel(t, "root", relayAdminSystemListen)
+	userAddress, _ := relayAdminPrepareLevel(t, relayAdminAccount, relayAdminUserListen)
 	key1 := issueRelayKey(t, "root", "system-key")
 	key2 := issueRelayKey(t, relayAdminAccount, "user-key")
 
@@ -177,12 +177,12 @@ func TestRelayServiceRunByAccount(t *testing.T) {
 		relayAdminWaitForeground(t, "root", systemRelay, "system", relayAdminSystemListen)
 
 		key1Broker := startRegisteringBroker(t, relayAdminAccount, "127.0.0.1:17511",
-			relayEntry{Name: "system", Address: systemAddress, APIKey: key1, Fingerprint: systemFingerprint})
+			relayEntry{Name: "system", Address: systemAddress, APIKey: key1, TrustSelfSigned: true})
 		waitRelayState(t, relayAdminAccount, "system", "registered", "")
 		key1Broker.Stop(t)
 
 		key2Broker := startRegisteringBroker(t, relayAdminOtherAccount, "127.0.0.1:17512",
-			relayEntry{Name: "system", Address: systemAddress, APIKey: key2, Fingerprint: systemFingerprint})
+			relayEntry{Name: "system", Address: systemAddress, APIKey: key2, TrustSelfSigned: true})
 		waitRelayState(t, relayAdminOtherAccount, "system", "registration failed", "relay rejected the API key")
 		key2Broker.Stop(t)
 
@@ -192,12 +192,12 @@ func TestRelayServiceRunByAccount(t *testing.T) {
 		relayAdminWaitForeground(t, relayAdminAccount, userRelay, "user", relayAdminUserListen)
 
 		key2Broker = startRegisteringBroker(t, relayAdminAccount, "127.0.0.1:17511",
-			relayEntry{Name: "user", Address: userAddress, APIKey: key2, Fingerprint: userFingerprint})
+			relayEntry{Name: "user", Address: userAddress, APIKey: key2, TrustSelfSigned: true})
 		waitRelayState(t, relayAdminAccount, "user", "registered", "")
 		key2Broker.Stop(t)
 
 		key1Broker = startRegisteringBroker(t, relayAdminOtherAccount, "127.0.0.1:17512",
-			relayEntry{Name: "user", Address: userAddress, APIKey: key1, Fingerprint: userFingerprint})
+			relayEntry{Name: "user", Address: userAddress, APIKey: key1, TrustSelfSigned: true})
 		waitRelayState(t, relayAdminOtherAccount, "user", "registration failed", "relay rejected the API key")
 		key1Broker.Stop(t)
 
@@ -295,8 +295,8 @@ func relayAdminStartUserManager(t *testing.T) {
 }
 
 // relayAdminPrepareLevel installs the relay service of account's level,
-// configures its certificate and listen address, and returns the address and
-// fingerprint a Broker pins.
+// configures its self-signed certificate and listen address, and returns the
+// address and the certificate's SPKI fingerprint.
 func relayAdminPrepareLevel(t *testing.T, account, listen string) (address, fingerprint string) {
 	t.Helper()
 

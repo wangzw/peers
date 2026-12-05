@@ -33,9 +33,10 @@ func mergedRelays(t *testing.T, configYAML string) map[string]map[string]any {
 	return out
 }
 
-// TestRelayEntriesYAMLWithoutFingerprint checks that an unpinned entry omits the
-// fingerprint key and writes register false as false.
-func TestRelayEntriesYAMLWithoutFingerprint(t *testing.T) {
+// TestRelayEntriesYAMLWithoutTrustSelfSigned checks that an entry that does not
+// accept a self-signed certificate omits the key and writes register false as
+// false.
+func TestRelayEntriesYAMLWithoutTrustSelfSigned(t *testing.T) {
 	entry := RelayEntry{
 		Name:     "home",
 		Address:  "10.0.0.2:17444",
@@ -48,7 +49,7 @@ func TestRelayEntriesYAMLWithoutFingerprint(t *testing.T) {
 		t.Fatalf("the entry home is missing: %v", relays)
 	}
 	if len(fields) != 3 {
-		t.Fatalf("the unpinned entry holds %d keys, want 3: %v", len(fields), fields)
+		t.Fatalf("the entry holds %d keys, want 3: %v", len(fields), fields)
 	}
 	if got := fields["address"]; got != entry.Address {
 		t.Errorf("address = %v, want %q", got, entry.Address)
@@ -56,8 +57,8 @@ func TestRelayEntriesYAMLWithoutFingerprint(t *testing.T) {
 	if got := fields["api_key"]; got != entry.APIKey {
 		t.Errorf("api_key = %v, want %q", got, entry.APIKey)
 	}
-	if _, ok := fields["fingerprint"]; ok {
-		t.Errorf("fingerprint is present for an unpinned entry: %v", fields)
+	if _, ok := fields["trust_self_signed"]; ok {
+		t.Errorf("trust_self_signed is present for an entry that does not set it: %v", fields)
 	}
 	register, ok := fields["register"].(bool)
 	if !ok || register {
@@ -65,15 +66,15 @@ func TestRelayEntriesYAMLWithoutFingerprint(t *testing.T) {
 	}
 }
 
-// TestRelayEntriesYAMLWithFingerprint checks that a pinned entry writes its
-// fingerprint and register true.
-func TestRelayEntriesYAMLWithFingerprint(t *testing.T) {
+// TestRelayEntriesYAMLWithTrustSelfSigned checks that an entry writes
+// trust_self_signed true and register true.
+func TestRelayEntriesYAMLWithTrustSelfSigned(t *testing.T) {
 	entry := RelayEntry{
-		Name:        "remote",
-		Address:     "relay.example.net:17444",
-		APIKey:      "prk_example",
-		Fingerprint: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Register:    true,
+		Name:            "remote",
+		Address:         "relay.example.net:17444",
+		APIKey:          "prk_example",
+		TrustSelfSigned: true,
+		Register:        true,
 	}
 	relays := mergedRelays(t, ConfigYAML(FastTimers, RelayEntriesYAML(entry)))
 	fields, ok := relays["remote"]
@@ -81,10 +82,10 @@ func TestRelayEntriesYAMLWithFingerprint(t *testing.T) {
 		t.Fatalf("the entry remote is missing: %v", relays)
 	}
 	if len(fields) != 4 {
-		t.Fatalf("the pinned entry holds %d keys, want 4: %v", len(fields), fields)
+		t.Fatalf("the entry holds %d keys, want 4: %v", len(fields), fields)
 	}
-	if got := fields["fingerprint"]; got != entry.Fingerprint {
-		t.Errorf("fingerprint = %v, want %q", got, entry.Fingerprint)
+	if got := fields["trust_self_signed"]; got != true {
+		t.Errorf("trust_self_signed = %v, want true", got)
 	}
 	register, ok := fields["register"].(bool)
 	if !ok || !register {
@@ -103,11 +104,11 @@ func TestRelayEntriesYAMLWithFingerprint(t *testing.T) {
 func TestRelayEntriesYAMLTwoEntries(t *testing.T) {
 	first := RelayEntry{Name: "one", Address: "10.0.0.2:17444", APIKey: "prk_first", Register: true}
 	second := RelayEntry{
-		Name:        "two",
-		Address:     "10.0.0.3:17444",
-		APIKey:      "prk_second",
-		Fingerprint: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-		Register:    false,
+		Name:            "two",
+		Address:         "10.0.0.3:17444",
+		APIKey:          "prk_second",
+		TrustSelfSigned: true,
+		Register:        false,
 	}
 	configYAML := ConfigYAML(FastTimers, RelayEntriesYAML(first, second))
 	relays := mergedRelays(t, configYAML)
@@ -120,8 +121,8 @@ func TestRelayEntriesYAMLTwoEntries(t *testing.T) {
 	if got := relays["two"]["api_key"]; got != second.APIKey {
 		t.Errorf("two.api_key = %v, want %q", got, second.APIKey)
 	}
-	if got := relays["two"]["fingerprint"]; got != second.Fingerprint {
-		t.Errorf("two.fingerprint = %v, want %q", got, second.Fingerprint)
+	if got := relays["two"]["trust_self_signed"]; got != true {
+		t.Errorf("two.trust_self_signed = %v, want true", got)
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte(configYAML), &doc); err != nil {

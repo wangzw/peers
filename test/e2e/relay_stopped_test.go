@@ -40,7 +40,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		rsWaitKeys(t, relay, 1)
 
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true)))
 		bad := harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: rsUnissuedKey("a"), Register: true}))
 		rstStartBroker(t, hostB, bad)
@@ -93,8 +93,8 @@ func TestRelayStoppedPairing(t *testing.T) {
 		rsWaitKeys(t, relay, 2)
 
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, aKey, true, false)))
-		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry(rstRelayName, bKey, true, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, aKey, true)))
+		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry(rstRelayName, bKey, true)))
 		rsWaitRegistered(t, relay, 2)
 
 		opA := rstOperator(t, hostA)
@@ -127,7 +127,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		if code := hostB.StopBroker(t, syscall.SIGTERM); code != 0 {
 			t.Fatalf("stopping the Broker exited %d", code)
 		}
-		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry(rstRelayName, bKey, true, false)))
+		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry(rstRelayName, bKey, true)))
 		opB = rstOperator(t, hostB)
 		defer opB.End(t)
 		rsWaitState(t, opB, rstRelayName, rsRegistered)
@@ -156,8 +156,8 @@ func TestRelayStoppedPairing(t *testing.T) {
 		}
 
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: "a", Register: true}))
-		rstStartBroker(t, hostB, rstEntryConfig(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: "b", Register: true}))
+		rstStartBroker(t, hostA, rstEntryConfig(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true}))
+		rstStartBroker(t, hostB, rstEntryConfig(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: true}))
 
 		idB := rsRendezvousID(t, faulty.Addr(), rsIdentityFingerprint(t, hostB))
 		idA := rsRendezvousID(t, faulty.Addr(), rsIdentityFingerprint(t, hostA))
@@ -188,7 +188,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		if code := hostB.StopBroker(t, syscall.SIGTERM); code != 0 {
 			t.Fatalf("stopping the Broker exited %d", code)
 		}
-		rstStartBroker(t, hostB, rstEntryConfig(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: "b", Register: true}))
+		rstStartBroker(t, hostB, rstEntryConfig(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: true}))
 		rweWaitRegistered(t, faulty, idB)
 		opB = rstOperator(t, hostB)
 		defer opB.End(t)
@@ -215,8 +215,8 @@ func TestRelayStoppedPairing(t *testing.T) {
 		hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 		// A and C register at the relay; B holds a key the relay never issued and
 		// does not register.
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true, false)))
-		rstStartBroker(t, hostC, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true)))
+		rstStartBroker(t, hostC, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true)))
 		bad := harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: rsUnissuedKey("c"), Register: false}))
 		startB := rstStartBroker(t, hostB, bad)
@@ -300,7 +300,7 @@ func TestRelayDialDetails(t *testing.T) {
 		rsWaitKeys(t, relay, 1)
 
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, key, true, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, key, true)))
 		cfg := harness.ConfigYAML(harness.FastTimers, rstSlowReconnect, harness.RelayEntriesYAML(
 			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: key, Register: false}))
 		rstStartBroker(t, hostB, cfg)
@@ -338,8 +338,10 @@ func TestRelayDialDetails(t *testing.T) {
 
 		// Changing the entry clears the detail while registration stays off and R
 		// is still unreachable, so a successful dial cannot be what clears it.
+		newKey, _ := relay.IssueKey(t, "alice")
+		rsWaitKeys(t, relay, 2)
 		hostB.WriteConfig(t, harness.ConfigYAML(harness.FastTimers, rstSlowReconnect, harness.RelayEntriesYAML(
-			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: key, Register: false, Fingerprint: relay.Fingerprint()})))
+			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: newKey, Register: false})))
 		rstWaitDetailEmpty(t, opB, rstRelayName)
 		rstWaitStatusDetailEmpty(t, hostB, rstRelayName)
 		undo()
@@ -361,7 +363,7 @@ func TestRelayDialDetails(t *testing.T) {
 		rsWaitKeys(t, relay, 1)
 
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true)))
 		rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, rstSlowReconnect, harness.RelayEntriesYAML(
 			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: rsUnissuedKey("d"), Register: false})))
 		rsWaitRegistered(t, relay, 1)

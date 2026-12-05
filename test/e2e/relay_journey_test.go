@@ -33,8 +33,8 @@ func TestJourneyPairThroughRelay(t *testing.T) {
 		rsWaitKeys(t, relay, 2)
 
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true, false)))
-		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry("r", keyB, false, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true)))
+		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry("r", keyB, false)))
 		rsWaitRegistered(t, relay, 1)
 		c.BlockPair(t, "hostA", "hostB")
 
@@ -96,7 +96,7 @@ func TestJourneyPairThroughRelay(t *testing.T) {
 		keyA, _ := relay.IssueKey(t, "alice")
 		rsWaitKeys(t, relay, 1)
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true)))
 		rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers))
 		rsWaitRegistered(t, relay, 1)
 		opA := rstOperator(t, hostA)
@@ -127,8 +127,8 @@ func TestJourneyPairThroughRelay(t *testing.T) {
 			c.TrustCA(t, name, ca.CertPEM())
 		}
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: "a", Register: true}))
-		rstStartBroker(t, hostB, rstEntryConfig(harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: "b", Register: false}))
+		rstStartBroker(t, hostA, rstEntryConfig(harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true}))
+		rstStartBroker(t, hostB, rstEntryConfig(harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false}))
 		idA := rsRendezvousID(t, faulty.Addr(), rsIdentityFingerprint(t, hostA))
 		rweWaitRegistered(t, faulty, idA)
 
@@ -195,8 +195,8 @@ func TestJourneyPairThroughRelay(t *testing.T) {
 		keyB, _ := relay.IssueKey(t, "bob")
 		rsWaitKeys(t, relay, 2)
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true, false)))
-		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry("r", keyB, false, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true)))
+		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry("r", keyB, false)))
 		rsWaitRegistered(t, relay, 1)
 		opA := rstOperator(t, hostA)
 		defer opA.End(t)
@@ -230,7 +230,7 @@ func TestJourneyPairThroughRelay(t *testing.T) {
 		keyA, _ := relay.IssueKey(t, "alice")
 		rsWaitKeys(t, relay, 1)
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true, false)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry("r", keyA, true)))
 		rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 			harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyA, Register: false})))
 		rsWaitRegistered(t, relay, 1)

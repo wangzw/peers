@@ -193,16 +193,16 @@ func TestRelayServiceAlone(t *testing.T) {
 		return
 	}
 
-	fingerprint := relayControlInstallRelay(t, "root", "", releaseBinary)
+	relayControlInstallRelay(t, "root", "", releaseBinary)
 	version := relayControlPeersVersion(t, releaseBinary)
 	waitRelayRunning(t, "root", version)
 
 	key := issueRelayKey(t, "root", "alone-broker")
 	startRegisteringBroker(t, relayControlUserAccount, relayControlUserListen, relayEntry{
-		Name:        "alone",
-		Address:     "127.0.0.1:17444",
-		APIKey:      key,
-		Fingerprint: fingerprint,
+		Name:            "alone",
+		Address:         "127.0.0.1:17444",
+		APIKey:          key,
+		TrustSelfSigned: true,
 	})
 	waitRelayState(t, relayControlUserAccount, "alone", "registered", "")
 
@@ -400,7 +400,7 @@ func TestRelayServiceStatus(t *testing.T) {
 	}
 	relayControlStartUserManager(t)
 
-	systemFingerprint := relayControlInstallRelay(t, "root", "", releaseBinary)
+	relayControlInstallRelay(t, "root", "", releaseBinary)
 	version := relayControlPeersVersion(t, releaseBinary)
 	waitRelayRunning(t, "root", version)
 	relayControlInstallRelay(t, relayControlUserAccount, relayControlUserRelayListen, releaseBinary)
@@ -410,10 +410,10 @@ func TestRelayServiceStatus(t *testing.T) {
 	writeAccountFile(t, relayControlUserAccount, brokerConfigFile(t, relayControlUserAccount),
 		fmt.Sprintf("broker:\n  listen: %q\n", relayControlUserListen))
 	setBrokerRelayEntries(t, relayControlUserAccount, relayEntry{
-		Name:        "office",
-		Address:     "127.0.0.1:17444",
-		APIKey:      key,
-		Fingerprint: systemFingerprint,
+		Name:            "office",
+		Address:         "127.0.0.1:17444",
+		APIKey:          key,
+		TrustSelfSigned: true,
 	})
 	mustRun(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
 		releaseBinary, "service", "install")
@@ -602,7 +602,7 @@ func TestRelayServiceConfigurationApart(t *testing.T) {
 	}
 	relayControlStartUserManager(t)
 
-	fingerprint := relayControlInstallRelay(t, relayControlUserAccount, "", releaseBinary)
+	relayControlInstallRelay(t, relayControlUserAccount, "", releaseBinary)
 	version := relayControlPeersVersion(t, releaseBinary)
 	waitRelayRunning(t, relayControlUserAccount, version)
 	key := issueRelayKey(t, relayControlUserAccount, "apart-broker")
@@ -610,10 +610,10 @@ func TestRelayServiceConfigurationApart(t *testing.T) {
 	writeAccountFile(t, relayControlUserAccount, brokerConfigFile(t, relayControlUserAccount),
 		fmt.Sprintf("broker:\n  listen: %q\n", relayControlUserListen))
 	setBrokerRelayEntries(t, relayControlUserAccount, relayEntry{
-		Name:        "home",
-		Address:     "127.0.0.1:17444",
-		APIKey:      key,
-		Fingerprint: fingerprint,
+		Name:            "home",
+		Address:         "127.0.0.1:17444",
+		APIKey:          key,
+		TrustSelfSigned: true,
 	})
 	mustRun(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
 		releaseBinary, "service", "install")
@@ -657,10 +657,10 @@ func TestRelayServiceConfigurationApart(t *testing.T) {
 		// A Broker registering after the alias change still reaches
 		// registered, so the relay kept accepting registrations.
 		startRegisteringBroker(t, "other", "127.0.0.1:17450", relayEntry{
-			Name:        "apart-new",
-			Address:     "127.0.0.1:17444",
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "apart-new",
+			Address:         "127.0.0.1:17444",
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		waitRelayState(t, "other", "apart-new", "registered", "")
 		waitRelayState(t, relayControlUserAccount, "home", "registered", "")

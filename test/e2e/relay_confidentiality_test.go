@@ -204,13 +204,13 @@ func TestRelayCannotAlter(t *testing.T) {
 
 	hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: "relay-key-a", Register: true},
+		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: relayKeyOf("a"), Register: true},
 	)))
 	rdcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: "relay-key-b", Register: false},
+		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: relayKeyOf("b"), Register: false},
 	)))
 	rdcStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: "relay-key-c", Register: false},
+		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: relayKeyOf("c"), Register: false},
 	)))
 	aFingerprint := rdcIdentityFingerprint(t, hostA)
 	var fp [32]byte

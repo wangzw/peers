@@ -100,7 +100,7 @@ func TestREQRelay030_WaitGrowsToReconnectMax(t *testing.T) {
 	rn.AddUser(t, "alice")
 	key, _ := rn.IssueKey(t, "alice")
 	hostA := c.Node("hostA")
-	entryYAML := harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(rn.Entry("home", key, true, false)))
+	entryYAML := harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(rn.Entry("home", key, true)))
 
 	// Replace the relay with a recorder that accepts each registration attempt,
 	// records its arrival and closes it before the TLS handshake. The Broker
@@ -275,7 +275,7 @@ func TestREQRelay032_RefusalRetryAfterBoundsWaits(t *testing.T) {
 	addr := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
 	hostA := c.Node("hostA")
 	mustStartBroker(t, hostA, harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
-		Name: "home", Address: addr, APIKey: "prk_relayreg_retry_after", Fingerprint: leaf.Fingerprint, Register: true,
+		Name: "home", Address: addr, APIKey: unissuedKey, Register: true,
 	})))
 
 	legs := waitLegs(t, faulty, 2)
@@ -305,9 +305,9 @@ func TestREQRelay033_UserRegistrationLimitWaits(t *testing.T) {
 	rn.AddUser(t, "alice")
 	first, _ := rn.IssueKey(t, "alice")
 	second, _ := rn.IssueKey(t, "alice")
-	setRelayEntry(t, hostA, rn.Entry("home", first, true, false))
+	setRelayEntry(t, hostA, rn.Entry("home", first, true))
 	waitRelayState(t, hostA, "home", "registered", "")
-	setRelayEntry(t, hostB, rn.Entry("home", second, true, false))
+	setRelayEntry(t, hostB, rn.Entry("home", second, true))
 
 	source := rc.c.Addr("hostB", "net") + ":"
 	waits := refusedWaits(t, rn, source, 3)
@@ -322,20 +322,16 @@ func TestREQRelay033_CertificateFailureWaits(t *testing.T) {
 	t.Parallel()
 	c := harness.Up(t, harness.TopoRelay(2, 2))
 	c.TrustCA(t, "hostA", c.CA(t).CertPEM())
-	untrusted, err := node.NewTestCA()
+	leaf, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: []string{c.Addr("relay2", "net"), "relay2"}})
 	if err != nil {
-		t.Fatalf("creating the untrusted authority: %v", err)
-	}
-	leaf, err := untrusted.Issue(node.LeafOptions{Hosts: []string{c.Addr("relay2", "net"), "relay2"}})
-	if err != nil {
-		t.Fatalf("issuing the untrusted leaf: %v", err)
+		t.Fatalf("creating the self-signed leaf: %v", err)
 	}
 	faulty := c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
 		Listen: ":17444", CertPEM: leaf.CertPEM, KeyPEM: leaf.KeyPEM,
 	})
 	addr := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
 	mustStartBroker(t, c.Node("hostA"), harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
-		Name: "home", Address: addr, APIKey: "prk_relayreg_cert_wait", Register: true,
+		Name: "home", Address: addr, APIKey: unissuedKey, Register: true,
 	})))
 
 	legs := waitLegs(t, faulty, 4)

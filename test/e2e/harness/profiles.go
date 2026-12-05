@@ -89,7 +89,7 @@ func mergeConfig(dst, src map[string]any) {
 }
 
 // RelayEntry is one relay entry a Broker's configuration registers and dials
-// through. Fingerprint empty means the relay is not pinned.
+// through.
 type RelayEntry struct {
 	// Name is the entry's name in the relays section.
 	Name string
@@ -97,18 +97,18 @@ type RelayEntry struct {
 	Address string
 	// APIKey is the relay API key the Broker presents.
 	APIKey string
-	// Fingerprint pins the relay certificate fingerprint; empty means not
-	// pinned.
-	Fingerprint string
+	// TrustSelfSigned accepts the relay's self-signed certificate naming its
+	// host and within its validity period.
+	TrustSelfSigned bool
 	// Register reports whether the Broker registers at the relay.
 	Register bool
 }
 
 type relayEntryYAML struct {
-	Address     string `yaml:"address"`
-	APIKey      string `yaml:"api_key"`
-	Fingerprint string `yaml:"fingerprint,omitempty"`
-	Register    bool   `yaml:"register"`
+	Address         string `yaml:"address"`
+	APIKey          string `yaml:"api_key"`
+	TrustSelfSigned bool   `yaml:"trust_self_signed,omitempty"`
+	Register        bool   `yaml:"register"`
 }
 
 // RelayEntriesYAML returns a relays fragment for ConfigYAML holding one entry
@@ -120,10 +120,10 @@ func RelayEntriesYAML(entries ...RelayEntry) string {
 	relays := make(map[string]relayEntryYAML, len(entries))
 	for _, entry := range entries {
 		relays[entry.Name] = relayEntryYAML{
-			Address:     entry.Address,
-			APIKey:      entry.APIKey,
-			Fingerprint: entry.Fingerprint,
-			Register:    entry.Register,
+			Address:         entry.Address,
+			APIKey:          entry.APIKey,
+			TrustSelfSigned: entry.TrustSelfSigned,
+			Register:        entry.Register,
 		}
 	}
 	data, err := yaml.Marshal(map[string]any{"relays": relays})

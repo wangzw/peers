@@ -50,7 +50,7 @@ func TestRelayLinkPaths(t *testing.T) {
 		harness.RelayEntriesYAML(harness.RelayEntry{Name: rpkRelayName, Address: relay.Address(), APIKey: aKey, Register: false})))
 	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers))
 	rstStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry(rpkRelayName, cKey, true, false))))
+		relay.Entry(rpkRelayName, cKey, true))))
 	rsWaitRegistered(t, relay, 1)
 
 	opA := rstOperator(t, hostA)
@@ -118,7 +118,7 @@ func TestRelayDirectProbeOff(t *testing.T) {
 		"link:\n  direct_probe_interval: 0\n",
 		harness.RelayEntriesYAML(harness.RelayEntry{Name: rpkRelayName, Address: relay.Address(), APIKey: aKey, Register: false})))
 	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry(rpkRelayName, bKey, true, false))))
+		relay.Entry(rpkRelayName, bKey, true))))
 	rsWaitRegistered(t, relay, 1)
 
 	opA := rstOperator(t, hostA)

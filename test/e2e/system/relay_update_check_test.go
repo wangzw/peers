@@ -134,11 +134,11 @@ relays:
   home:
     address: %q
     api_key: %q
-    fingerprint: %q
+    trust_self_signed: true
     register: true
 update:
   check: false
-`, r.addr, broker.key, r.fingerprint)
+`, r.addr, broker.key)
 		writeAccountFile(t, broker.account, "/home/"+broker.account+"/.peers/config.yaml", config)
 	}
 	syscontainer.StartUserBroker(t, "peer")

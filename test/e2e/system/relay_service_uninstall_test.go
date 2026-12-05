@@ -180,12 +180,12 @@ func TestUninstallREQBrokerConfig093RelayPurge(t *testing.T) {
 		}
 
 		installRelayUninstallBinary(t, "peer")
-		fingerprint := installRunningRelayForUninstall(t, "peer", env, userRelay)
+		installRunningRelayForUninstall(t, "peer", env, userRelay)
 		broker := startRegisteringBroker(t, "peer", ":17443", relayEntry{
-			Name:        "home",
-			Address:     "127.0.0.1:17445",
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "home",
+			Address:         "127.0.0.1:17445",
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		waitRelayState(t, "peer", "home", "registration failed", "relay rejected the API key")
 		broker.Stop(t)
@@ -211,12 +211,12 @@ func TestUninstallREQBrokerConfig093RelayPurge(t *testing.T) {
 		}
 
 		installRelayUninstallBinary(t, "root")
-		fingerprint := installRunningRelayForUninstall(t, "root", nil, nil)
+		installRunningRelayForUninstall(t, "root", nil, nil)
 		setBrokerRelayEntries(t, "root", relayEntry{
-			Name:        "home",
-			Address:     "127.0.0.1:17444",
-			APIKey:      key,
-			Fingerprint: fingerprint,
+			Name:            "home",
+			Address:         "127.0.0.1:17444",
+			APIKey:          key,
+			TrustSelfSigned: true,
 		})
 		installUninstallSystemService(t, relayUninstallBinaryFor("root"))
 		waitRelayState(t, "root", "home", "registration failed", "relay rejected the API key")

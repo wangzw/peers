@@ -55,8 +55,8 @@ func TestRelaySupersededKeepsLinks(t *testing.T) {
 
 	hostA := c.Node("hostA")
 	hostB := c.Node("hostB")
-	entryA := relay.Entry(relaySupersededRelayName, keyA, true, false)
-	entryB := relay.Entry(relaySupersededRelayName, keyB, false, false)
+	entryA := relay.Entry(relaySupersededRelayName, keyA, true)
+	entryB := relay.Entry(relaySupersededRelayName, keyB, false)
 	relaySupersededStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, relaySupersededTimers, harness.RelayEntriesYAML(entryA)))
 	relaySupersededStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(entryB)))
 
