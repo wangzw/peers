@@ -278,9 +278,9 @@ The table below is the complete set of configuration keys; `<name>` stands for a
 | `directory.max_records` | integer | `1000` | The cap on total directory records (`REQ-broker-discovery-011`) |
 | `directory.max_records_per_link` | integer | `250` | The cap on records accepted over one link (`REQ-broker-discovery-015`) |
 | `directory.max_topics_per_publisher` | integer | `16` | The combined cap on one publisher's public topic declarations and unknown-kind records (cards and revocations not counted) |
-| `send.link_retries` | integer | `5` | The retry count when the link is not established (`REQ-agent-messaging-017`) |
-| `send.link_backoff` | duration | `500ms` | The wait before the first retry, doubling after each, at most 8 seconds per wait |
-| `send.request_timeout` | duration | `20s` | The budget of one send, that is the total time limit of the send call (`REQ-agent-messaging-017`, `REQ-agent-messaging-018`); a `send_message` issued from a Claude Code session is also bound by the tool's own fixed 30-second cap, and when this value is above 30 seconds the excess does not apply to calls issued from a session, see "Tool Call Timeouts" in [mcpserver](design-mcpserver.md) |
+| `send.link_retries` | integer | `5` | Deprecated; no longer used. Kept so that existing configuration files stay valid. |
+| `send.link_backoff` | duration | `500ms` | Deprecated; no longer used. Kept so that existing configuration files stay valid. |
+| `send.request_timeout` | duration | `20s` | The budget of one send, that is the total time limit of the send call (`REQ-agent-messaging-018`, `REQ-agent-messaging-104`); a `send_message` issued from a Claude Code session is also bound by the tool's own fixed 30-second cap, and when this value is above 30 seconds, a call issued from a session ends one second before the tool's cap with the Broker's own result, see "Tool Call Timeouts" in [mcpserver](design-mcpserver.md) |
 | `send.inbox_retries` | integer | `2` | The retry count when the agent's adapter definitely did not take the message (`REQ-agent-messaging-018`) |
 | `send.inbox_backoff` | duration | `200ms` | The wait between those retries |
 | `send.inbox_timeout` | duration | `5s` | The time allowed for one hand-off of a message to the agent's adapter, its report included |

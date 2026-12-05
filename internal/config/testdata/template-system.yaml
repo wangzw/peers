@@ -74,11 +74,11 @@ send:
   inbox_retries: 2
   # Time limit for a single inbox write.
   inbox_timeout: 5s
-  # Wait before the first retry; it doubles each time, capped at 8 seconds.
+  # Deprecated; no longer used. Kept so that existing configuration files stay valid.
   link_backoff: 500ms
-  # Retries while the link is not up.
+  # Deprecated; no longer used. Kept so that existing configuration files stay valid.
   link_retries: 5
-  # Budget for one send call, i.e. the total time limit. A call made from a Claude Code session is also bounded by the fixed limit of the tool that makes it, 30 seconds for send_message, so any part of this value above that limit does not apply to calls made from a session.
+  # Budget for one send call, i.e. the total time limit, counted from when the Broker receives the call. A call made from a Claude Code session is also bounded by the fixed limit of the tool that makes it, 30 seconds for send_message; when this value is above that limit, the Broker ends the send one second before the tool's limit and returns its own result.
   request_timeout: 20s
 
 link:
