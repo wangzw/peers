@@ -577,7 +577,7 @@ Link state transitions are protected by a lock on the link record. While holding
 |---|---|---|
 | Binding the listen address and handling inbound connections | Implemented | `internal/link/listen.go`, `internal/link/handshake.go`, `internal/link/unauth.go`, `internal/link/source.go` (`Listen`, `acceptStream`, `serveInbound`, `unauthRegistry`, `sourcePrefix`) |
 | Dialing direct candidate addresses, backoff and re-establishing | Implemented | `internal/link/dial.go`, `internal/link/order.go`, `internal/link/transport.go` (`startDialLoop`, `orderCandidates`, `backoffDelay`, `dialTLS`) |
-| Reporting failed rounds and restarting dials by relay | Implemented | `internal/link/notify.go`, `internal/link/dial.go`, `internal/link/record.go` (`OnFailure`, `KickRelay`) |
+| Reporting failed rounds and restarting dials by relay | Implemented | `internal/link/notify.go`, `internal/link/dial.go`, `internal/link/record.go`, `internal/link/handshake.go`, `internal/link/pairdial.go` (`OnFailure`, `KickRelay`) |
 | Checking the expected identity inside the TLS handshake | Implemented | `internal/link/expect.go`, `internal/link/transport.go` (`identityCheck`, `clientHandshake`, `dialTLS`), `internal/link/dial.go` (`dialRound`) |
 | Dialing relay candidate addresses and recording the outcome of the latest attempt through a relay | Implemented | `internal/link/dial.go`, `internal/link/order.go`, `internal/link/relaydial.go` (`dialRound`, `orderCandidates`, `dialRelayTLS`) |
 | Pairing dial with an expectation and through a relay | Implemented | `internal/link/pairdial.go` (`PairDial`) |

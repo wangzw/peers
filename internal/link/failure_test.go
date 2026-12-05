@@ -54,6 +54,36 @@ func (r *failureRecorder) none(t *testing.T, d time.Duration) {
 	}
 }
 
+// waitLinkWorkers waits until every goroutine the Link started has exited. A
+// dial round posts its report before its loop exits, and the notifier delivers
+// in posting order, so a sentinel posted after this returns follows any report
+// of that round.
+func waitLinkWorkers(t *testing.T, l *Link) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		l.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatalf("the Link's goroutines did not exit within %v", eventTimeout)
+	}
+}
+
+// assertNoFailureReported checks that no report has been posted. The sentinel
+// it posts is queued behind anything posted earlier, and reports are delivered
+// in posting order; real reports never set NotRegisteredOnly.
+func assertNoFailureReported(t *testing.T, l *Link, r *failureRecorder, peer Fingerprint) {
+	t.Helper()
+	l.postFailure(peer, FailureReport{LastFailure: FailVersionIncompatible, NotRegisteredOnly: true})
+	got := r.next(t)
+	if got.peer != peer || !got.report.NotRegisteredOnly {
+		t.Fatalf("unexpected failure report: peer %s, %+v", got.peer, got.report)
+	}
+}
+
 func TestOnFailureReportsUnreachableRound(t *testing.T) {
 	fp := linktest.NewFakePeers(t).Fingerprint()
 	dialer := newAcceptTestLink(t, "b", nil)
@@ -189,6 +219,62 @@ func TestOnFailureCarriesRelayFailure(t *testing.T) {
 	}
 }
 
+// TestOnFailureIncomingVersionFailureNeedsNoConnection checks that an incoming
+// Hello refused for an incompatible version is reported only when the peer has
+// no installed connection: with one installed it describes no failed attempt to
+// establish a link.
+func TestOnFailureIncomingVersionFailureNeedsNoConnection(t *testing.T) {
+	h := newHandshakeHarness(t)
+	peer := Fingerprint{0xE2}
+	hsAddAcceptor(h.peers, peer, "peer")
+	h.l.mu.Lock()
+	h.l.ensureRecord(peer, pairing.RoleAcceptor, PhaseWaiting)
+	h.l.mu.Unlock()
+
+	rec := newFailureRecorder()
+	h.l.OnFailure(rec.onFailure)
+
+	refuse := func() {
+		c, _, p := h.newConn(t, peer)
+		res := h.serve(c, nil)
+		hsSend(t, p, encodeHello(linkpb.ProtocolVersion+1, "peer", hsNonce(0x31), nil))
+		reason, err := decodeReject(hsRecv(t, p))
+		if err != nil {
+			t.Fatalf("decode reject: %v", err)
+		}
+		if reason != linkpb.RejectReason_REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE {
+			t.Fatalf("reject reason = %v, want version incompatible", reason)
+		}
+		if r := waitHSResult(t, res); r.ok {
+			t.Fatal("version mismatch was installed")
+		}
+		h.clock.Advance(h.l.rejectLinger)
+	}
+
+	// No connection installed: the refused Hello is a failed attempt to
+	// establish a link, so it is reported.
+	refuse()
+	got := rec.next(t)
+	if got.peer != peer {
+		t.Fatalf("report peer = %s, want %s", got.peer, peer)
+	}
+	if got.report.LastFailure != FailVersionIncompatible {
+		t.Fatalf("LastFailure = %v, want version incompatible", got.report.LastFailure)
+	}
+
+	// A connection is installed: the refused Hello is not reported.
+	installed, _, _ := h.newConn(t, peer)
+	gen := h.l.dropGeneration(peer)
+	delivered, ok := h.l.install(peer, pairing.RoleAcceptor, installed, []byte{0x01}, gen)
+	if !ok {
+		t.Fatal("installing the connection failed")
+	}
+	<-delivered
+
+	refuse()
+	assertNoFailureReported(t, h.l, rec, peer)
+}
+
 func TestOnFailurePostsNoneOnDroppedRecord(t *testing.T) {
 	fp := linktest.NewFakePeers(t).Fingerprint()
 	dialer := newAcceptTestLink(t, "b", nil)
@@ -215,7 +301,8 @@ func TestOnFailurePostsNoneOnDroppedRecord(t *testing.T) {
 	}
 	dialer.Drop(fp)
 	close(release)
-	rec.none(t, 300*time.Millisecond)
+	waitLinkWorkers(t, dialer.Link)
+	assertNoFailureReported(t, dialer.Link, rec, fp)
 }
 
 func TestOnFailurePostsNoneOnClosedLink(t *testing.T) {
@@ -275,7 +362,8 @@ func TestOnFailurePostsNoneOnCanceledLoop(t *testing.T) {
 	}
 	dialer.mu.Unlock()
 	close(release)
-	rec.none(t, 300*time.Millisecond)
+	waitLinkWorkers(t, dialer.Link)
+	assertNoFailureReported(t, dialer.Link, rec, fp)
 }
 
 func TestOnFailurePostsNoneOnFailedDirectProbe(t *testing.T) {

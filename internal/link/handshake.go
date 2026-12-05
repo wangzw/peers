@@ -156,11 +156,13 @@ func (l *Link) logVersionMismatch(fp Fingerprint, peerVersion uint32) {
 func (l *Link) noteVersionFailure(fp Fingerprint, peerVersion uint32) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if rec := l.records[fp]; rec != nil {
-		rec.lastFailure = FailVersionIncompatible
-		rec.peerVersion = peerVersion
-		l.postFailure(fp, failureReportLocked(rec))
+	rec := l.records[fp]
+	if rec == nil || rec.conn != nil {
+		return
 	}
+	rec.lastFailure = FailVersionIncompatible
+	rec.peerVersion = peerVersion
+	l.postFailure(fp, failureReportLocked(rec))
 }
 
 func joinSalt(dialerNonce, acceptorNonce []byte) []byte {
