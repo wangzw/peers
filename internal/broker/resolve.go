@@ -9,8 +9,6 @@ import (
 	"github.com/wangzw/peers/internal/envelope"
 )
 
-// sharedTopicHint explains a name that finds no agent: agents are visible only
-// to agents that share a topic with them.
 const sharedTopicHint = "agents are visible only to agents they share a topic with"
 
 type parsedAddress struct {
