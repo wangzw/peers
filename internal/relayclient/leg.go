@@ -43,22 +43,24 @@ var (
 )
 
 type legSpec struct {
-	name        string
-	address     string
-	apiKey      string
-	rootCAs     *x509.CertPool
-	dialTimeout time.Duration
-	afterFunc   func(d time.Duration, f func()) (stop func() bool)
+	name            string
+	address         string
+	apiKey          string
+	trustSelfSigned bool
+	rootCAs         *x509.CertPool
+	dialTimeout     time.Duration
+	afterFunc       func(d time.Duration, f func()) (stop func() bool)
 }
 
 func newLegSpec(e config.RelayEntry, rootCAs *x509.CertPool, dialTimeout time.Duration, afterFunc func(d time.Duration, f func()) (stop func() bool)) legSpec {
 	return legSpec{
-		name:        e.Name,
-		address:     e.Address,
-		apiKey:      e.APIKey,
-		rootCAs:     rootCAs,
-		dialTimeout: dialTimeout,
-		afterFunc:   afterFunc,
+		name:            e.Name,
+		address:         e.Address,
+		apiKey:          e.APIKey,
+		trustSelfSigned: e.TrustSelfSigned,
+		rootCAs:         rootCAs,
+		dialTimeout:     dialTimeout,
+		afterFunc:       afterFunc,
 	}
 }
 
@@ -88,7 +90,7 @@ func dialLeg(ctx context.Context, s legSpec) (*leg, error) {
 	}
 	var verifyErr error
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
-		err := verifyRelay(cs, s.rootCAs, host)
+		err := verifyRelayCertificate(cs.PeerCertificates, s.name, host, s.trustSelfSigned, s.rootCAs)
 		if err != nil {
 			verifyErr = err
 		}
@@ -135,23 +137,6 @@ func dialLegCause(dctx context.Context, err error) error {
 	if errors.Is(context.Cause(dctx), context.DeadlineExceeded) {
 		return context.DeadlineExceeded
 	}
-	return err
-}
-
-func verifyRelay(cs tls.ConnectionState, roots *x509.CertPool, host string) error {
-	if len(cs.PeerCertificates) == 0 {
-		return errors.New("the relay presented no certificate")
-	}
-	leaf := cs.PeerCertificates[0]
-	opts := x509.VerifyOptions{
-		Roots:         roots,
-		DNSName:       host,
-		Intermediates: x509.NewCertPool(),
-	}
-	for _, cert := range cs.PeerCertificates[1:] {
-		opts.Intermediates.AddCert(cert)
-	}
-	_, err := leaf.Verify(opts)
 	return err
 }
 
