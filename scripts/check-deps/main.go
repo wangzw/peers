@@ -1,11 +1,15 @@
 // Command check-deps enforces the module dependency direction recorded in the
 // module dependency graph of docs/design/architecture.md.
 //
-// It asks the Go toolchain for the imports of every package under ./internal
-// and ./cmd and fails when a package imports another project package that the
-// graph does not allow. Standard-library, third-party and third_party/ imports
-// are ignored, and so are imports of tooling outside the module graph (scripts,
-// test).
+// It asks the Go toolchain for the imports of every package of the module and
+// fails when a package imports another project package that the graph does not
+// allow. Standard-library, third-party and third_party/ imports are ignored,
+// and so are imports of tooling outside the module graph (scripts, test).
+//
+// A root package, one at the repository root outside cmd, internal, scripts,
+// test and third_party, is a node named after its first directory and may
+// import no package under internal/, its test files and internal/testkit
+// included.
 //
 // A package under internal/<module>/<pb> counts as part of <module>, because
 // the generated protobuf packages live in such subdirectories. The exceptions
@@ -56,6 +60,9 @@ var allowed = map[string][]string{
 	"localpb":     nil,
 	"envelope":    nil,
 	"relayaddr":   nil,
+	"relayproto":  {"relayaddr"},
+	"relayws":     nil,
+	"relayserver": {"relayproto", "relayaddr", "relayws"},
 	"relaypb":     nil,
 	"relay":       {"relaypb", "relayaddr", "update", "runlog", "procsig"},
 	"relayclient": {"relaypb", "config", "relayaddr", "netdial"},
@@ -70,34 +77,33 @@ type packageInfo struct {
 }
 
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "check-deps: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func run() error {
 	// The flags configure the go list subprocess, not this binary: the checker
 	// itself always runs on the host, and cross-configuration is applied to the
 	// package loading it asks the Go toolchain for.
 	goos := flag.String("goos", "", "GOOS for the go list subprocess; empty keeps the host GOOS")
 	tags := flag.String("tags", "", "build tags for the go list subprocess; empty means none")
 	flag.Parse()
-
-	args := []string{"list", "-e"}
-	if *tags != "" {
-		args = append(args, "-tags", *tags)
+	if err := run(*goos, *tags); err != nil {
+		fmt.Fprintf(os.Stderr, "check-deps: %v\n", err)
+		os.Exit(1)
 	}
-	// -e keeps go list quiet when ./internal/... or ./cmd/... matches no
-	// packages yet; an empty result is a pass, not a failure.
+}
+
+func run(goos, tags string) error {
+	args := []string{"list", "-e"}
+	if tags != "" {
+		args = append(args, "-tags", tags)
+	}
+	// -e keeps go list quiet when ./... matches no packages yet; an empty
+	// result is a pass, not a failure.
 	args = append(args,
 		"-f", `{{.ImportPath}}|{{join .Imports " "}}|{{join .TestImports " "}}|{{join .XTestImports " "}}`,
-		"./internal/...", "./cmd/...")
+		"./...")
 
 	cmd := exec.Command("go", args...)
 	cmd.Stderr = os.Stderr
-	if *goos != "" {
-		cmd.Env = envWith("GOOS", *goos)
+	if goos != "" {
+		cmd.Env = envWith("GOOS", goos)
 	}
 	out, err := cmd.Output()
 	if err != nil {
@@ -109,19 +115,10 @@ func run() error {
 		return fmt.Errorf("reading go list output: %w", err)
 	}
 
-	checked := 0
-	var violations []string
-	for _, pkg := range packages {
-		if _, ok := nodeOf(pkg.ImportPath); !ok {
-			// A package outside the module graph (tooling or tests).
-			continue
-		}
-		checked++
-		violations = append(violations, checkPackage(pkg)...)
-	}
+	violations, checked := checkPackages(packages)
 
 	if checked == 0 {
-		fmt.Println("check-deps: no packages under internal/ or cmd/ yet; nothing to check")
+		fmt.Println("check-deps: no packages in the module graph yet; nothing to check")
 		return nil
 	}
 	if len(violations) > 0 {
@@ -183,29 +180,70 @@ func parsePackages(out []byte) ([]packageInfo, error) {
 	return packages, nil
 }
 
+// checkPackages returns the violations among packages and the number of
+// packages that belong to the module graph. A root package whose node name a
+// package under internal/ or cmd/ also uses is a violation.
+func checkPackages(packages []packageInfo) ([]string, int) {
+	type nodeOwner struct {
+		path string
+		root bool
+	}
+	owners := make(map[string]nodeOwner)
+	checked := 0
+	var violations []string
+	for _, pkg := range packages {
+		node, ok := nodeOf(pkg.ImportPath)
+		if !ok {
+			// A package outside the module graph (tooling or tests).
+			continue
+		}
+		checked++
+		root := isRootPackage(pkg.ImportPath)
+		if prev, seen := owners[node]; seen && prev.root != root {
+			rootPath, otherPath := prev.path, pkg.ImportPath
+			if !prev.root {
+				rootPath, otherPath = pkg.ImportPath, prev.path
+			}
+			violations = append(violations, fmt.Sprintf(
+				"%s: root package node %q is also a node under internal/ or cmd/ (%s)",
+				rootPath, node, otherPath))
+		} else if !seen {
+			owners[node] = nodeOwner{path: pkg.ImportPath, root: root}
+		}
+		violations = append(violations, checkPackage(pkg)...)
+	}
+	return violations, checked
+}
+
 // checkPackage returns the violations among one package's normal and test
 // imports. The same edge rules apply to both; test imports only relax the ban
-// on importing testkit.
+// on importing testkit, and a root package has no such exception.
 func checkPackage(pkg packageInfo) []string {
 	from, ok := nodeOf(pkg.ImportPath)
 	if !ok {
 		return nil
 	}
+	root := isRootPackage(pkg.ImportPath)
 	var violations []string
 	for _, imported := range pkg.Imports {
-		violations = append(violations, checkImport(pkg.ImportPath, from, imported, false)...)
+		violations = append(violations, checkImport(pkg.ImportPath, from, root, imported, false)...)
 	}
 	for _, imported := range pkg.TestImports {
-		violations = append(violations, checkImport(pkg.ImportPath, from, imported, true)...)
+		violations = append(violations, checkImport(pkg.ImportPath, from, root, imported, true)...)
 	}
 	for _, imported := range pkg.XTestImports {
-		violations = append(violations, checkImport(pkg.ImportPath, from, imported, true)...)
+		violations = append(violations, checkImport(pkg.ImportPath, from, root, imported, true)...)
 	}
 	return violations
 }
 
 // checkImport applies checkEdge to one import and renders a violation message.
-func checkImport(importer, from, imported string, isTest bool) []string {
+func checkImport(importer, from string, root bool, imported string, isTest bool) []string {
+	if root && underInternal(imported) {
+		return []string{fmt.Sprintf(
+			"%s imports %s (root package): a root package may import nothing under internal/",
+			importer, imported)}
+	}
 	to, ok := nodeOf(imported)
 	if !ok {
 		return nil
@@ -240,8 +278,9 @@ func checkEdge(from, to string, isTest bool) error {
 	return fmt.Errorf("not an edge in the module dependency graph of docs/design/architecture.md")
 }
 
-// nodeOf returns the module-graph node that owns a project package. Packages
-// outside the graph (tooling, docs, third_party) report ok == false.
+// nodeOf returns the module-graph node that owns a project package. A root
+// package takes the name of its first directory. Packages outside the graph
+// (tooling, docs, third_party) report ok == false.
 func nodeOf(importPath string) (string, bool) {
 	rel, ok := strings.CutPrefix(importPath, modulePath+"/")
 	if !ok {
@@ -267,9 +306,38 @@ func nodeOf(importPath string) (string, bool) {
 		return parts[1], true
 	case "cmd":
 		return "cmd", true
-	default:
-		return "", false
 	}
+	if isRootDir(parts[0]) {
+		return parts[0], true
+	}
+	return "", false
+}
+
+// isRootPackage reports whether importPath belongs to a root package.
+func isRootPackage(importPath string) bool {
+	rel, ok := strings.CutPrefix(importPath, modulePath+"/")
+	if !ok {
+		return false
+	}
+	return isRootDir(strings.SplitN(rel, "/", 2)[0])
+}
+
+// isRootDir reports whether name is the first directory of a root package, a
+// directory of the module at the repository root outside cmd, internal,
+// scripts, test and third_party. go list skips dot directories, underscore
+// directories, testdata and nested modules.
+func isRootDir(name string) bool {
+	switch name {
+	case "cmd", "internal", "scripts", "test", "third_party", "testdata":
+		return false
+	}
+	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+}
+
+// underInternal reports whether importPath is a package under internal/.
+func underInternal(importPath string) bool {
+	rest, ok := strings.CutPrefix(importPath, modulePath+"/internal")
+	return ok && (rest == "" || strings.HasPrefix(rest, "/"))
 }
 
 func isAllowed(from, to string) bool {

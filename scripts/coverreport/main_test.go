@@ -225,6 +225,7 @@ func TestReportFixture(t *testing.T) {
 		"example.com/fx/internal/nearonly",
 		"example.com/fx/internal/pbonly",
 		"example.com/fx/internal/tagged",
+		"example.com/fx/rootpkg",
 	}
 	gotPaths := rowPaths(rows)
 	sort.Strings(gotPaths)
@@ -259,6 +260,13 @@ func TestReportFixture(t *testing.T) {
 	peersRow := findRow(t, rows, "example.com/fx/cmd/peers")
 	if got, want := peersRow.statements, controlStatements(t, copyModule(t), "cmd/peers"); got != want {
 		t.Errorf("cmd/peers statements = %d, control = %d", got, want)
+	}
+	rootRow := findRow(t, rows, "example.com/fx/rootpkg")
+	if got, want := rootRow.statements, controlStatements(t, copyModule(t), "rootpkg"); got != want {
+		t.Errorf("rootpkg statements = %d, control = %d", got, want)
+	}
+	if rootRow.covered >= rootRow.statements {
+		t.Errorf("rootpkg should have uncovered statements, got %d/%d", rootRow.covered, rootRow.statements)
 	}
 
 	// A generated file in an otherwise counted package is excluded.
@@ -315,6 +323,7 @@ func TestReportFixture(t *testing.T) {
 	for _, want := range []string{
 		"example.com/fx/internal/pbonly/api.pb.go",
 		"example.com/fx/internal/nearonly/near.go",
+		"example.com/fx/rootpkg/root.go",
 	} {
 		if !found[want] {
 			t.Errorf("block for %s missing from merged profile", want)
@@ -847,6 +856,54 @@ func TestAbsentPackageFailsClosed(t *testing.T) {
 	}
 }
 
+// TestRootPackageBelowFloor checks that a root package with uncovered
+// statements is a row below the package floor.
+func TestRootPackageBelowFloor(t *testing.T) {
+	fx := buildFixture(t)
+	code, out, stderr := runTool(t, fx.args("-package", "80")...)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1, stderr:\n%s", code, stderr)
+	}
+	rows, _ := parseTextReport(t, out)
+	row := findRow(t, rows, "example.com/fx/rootpkg")
+	if row.status != "FAIL" {
+		t.Fatalf("rootpkg status = %q, want FAIL", row.status)
+	}
+}
+
+// TestAbsentRootPackageFailsClosed checks that a root package with statements
+// and no coverage data fails closed like an internal package.
+func TestAbsentRootPackageFailsClosed(t *testing.T) {
+	fx := buildFixture(t)
+	dir := filepath.Join(fx.root, "newroot")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "package newroot\n\nfunc Value() int {\n\tx := 1\n\treturn x\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "newroot.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	control := controlStatements(t, fx.root, "newroot")
+	if control == 0 {
+		t.Fatal("fixture bug: newroot package has no control statements")
+	}
+
+	code, out, stderr := runTool(t, fx.args()...)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if out != "" {
+		t.Errorf("printed a table on a missing-data error:\n%s", out)
+	}
+	if !strings.Contains(stderr, "example.com/fx/newroot") {
+		t.Errorf("stderr does not name the package: %q", stderr)
+	}
+	if want := fmt.Sprintf("%d statements", control); !strings.Contains(stderr, want) {
+		t.Errorf("stderr %q does not carry the counted total %q", stderr, want)
+	}
+}
+
 func TestBrokenSourceFailsClosed(t *testing.T) {
 	fx := buildFixture(t)
 	dir := filepath.Join(fx.root, "internal", "broken")
@@ -882,6 +939,17 @@ func TestMissingProfileFileFailsClosed(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "extra.go") || !strings.Contains(stderr, "not found on disk") {
 		t.Errorf("stderr does not name the missing file: %q", stderr)
+	}
+}
+
+// TestCountedRelPathRejectsAnotherModule checks that a profile file outside this
+// module is not counted.
+func TestCountedRelPathRejectsAnotherModule(t *testing.T) {
+	if rel, ok := countedRelPath("/root", "example.com/fx", "internal/other/pkg/file.go"); ok {
+		t.Fatalf("countedRelPath(external) = %q, true, want false", rel)
+	}
+	if rel, ok := countedRelPath("/root", "example.com/fx", "example.com/fx/internal/core/core.go"); !ok || rel != "internal/core/core.go" {
+		t.Fatalf("countedRelPath(module) = (%q, %v), want (internal/core/core.go, true)", rel, ok)
 	}
 }
 

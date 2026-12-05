@@ -1,5 +1,6 @@
 // Command coverreport merges Go coverage data and reports statement coverage
-// per package under internal/ and cmd/peers.
+// per package under internal/, cmd/peers and every root package, a package at
+// the repository root outside cmd, internal, scripts, test and third_party.
 package main
 
 import (
@@ -368,9 +369,9 @@ type listedPackage struct {
 }
 
 func listUniverse(root, modPath string) ([]listedPackage, error) {
-	out, err := goCommand(root, "list", "-e", "-json", "./internal/...", "./cmd/peers")
+	out, err := goCommand(root, "list", "-e", "-json", "./...")
 	if err != nil {
-		return nil, fmt.Errorf("go list ./internal/... ./cmd/peers in %s: %v", root, err)
+		return nil, fmt.Errorf("go list ./... in %s: %v", root, err)
 	}
 	var pkgs []listedPackage
 	dec := json.NewDecoder(bytes.NewReader(out))
@@ -384,17 +385,13 @@ func listUniverse(root, modPath string) ([]listedPackage, error) {
 		if p.ImportPath == "" || p.Dir == "" || strings.HasPrefix(p.ImportPath, "./") {
 			continue
 		}
-		if isTestkitPath(p.ImportPath, modPath) {
+		rel, ok := strings.CutPrefix(p.ImportPath, modPath+"/")
+		if !ok || !countedImportPath(rel) {
 			continue
 		}
 		pkgs = append(pkgs, p)
 	}
 	return pkgs, nil
-}
-
-func isTestkitPath(importPath, modPath string) bool {
-	testkit := modPath + "/internal/testkit"
-	return importPath == testkit || strings.HasPrefix(importPath, testkit+"/")
 }
 
 func goCommand(dir string, args ...string) ([]byte, error) {
@@ -539,7 +536,8 @@ func countedRelPath(root, modPath, file string) (string, bool) {
 	} else if strings.HasPrefix(file, modPath+"/") {
 		rel = filepath.FromSlash(strings.TrimPrefix(file, modPath+"/"))
 	} else {
-		rel = filepath.FromSlash(file)
+		// A file outside the module belongs to another module.
+		return "", false
 	}
 	rel = filepath.Clean(rel)
 	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -552,14 +550,39 @@ func countedRelPath(root, modPath, file string) (string, bool) {
 	return rel, true
 }
 
+// countedPath reports whether a profile file path belongs to the denominator.
 func countedPath(rel string) bool {
-	if strings.HasPrefix(rel, "internal/testkit/") {
+	dir := path.Dir(rel)
+	if dir == "." {
+		return false
+	}
+	return countedImportPath(dir)
+}
+
+// countedImportPath reports whether a package path relative to the module root
+// belongs to the denominator: a package under internal/ other than testkit, one
+// under cmd/peers/ or a root package.
+func countedImportPath(rel string) bool {
+	if rel == "internal/testkit" || strings.HasPrefix(rel, "internal/testkit/") {
 		return false
 	}
 	if strings.HasPrefix(rel, "internal/") {
 		return true
 	}
-	return strings.HasPrefix(rel, "cmd/peers/")
+	if rel == "cmd/peers" || strings.HasPrefix(rel, "cmd/peers/") {
+		return true
+	}
+	first, _, _ := strings.Cut(rel, "/")
+	return isRootDir(first)
+}
+
+// isRootDir reports whether name is the first directory of a root package.
+func isRootDir(name string) bool {
+	switch name {
+	case "cmd", "internal", "scripts", "test", "third_party", "testdata":
+		return false
+	}
+	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
 }
 
 func mergeBlocks(in []block) ([]block, error) {

@@ -4,18 +4,23 @@
 // dial to a user-space proxy; a dial that bypasses it cannot be reached by the
 // end-to-end tests.
 //
-// The scan covers the Go files under internal/ and cmd/peers that are not test
-// files, excluding internal/netdial and internal/testkit. It flags net.Dial,
-// net.DialTimeout and net.DialTCP; Dial and DialContext on a net.Dialer value,
-// whether written as a composite literal, held in a variable, parameter or
-// struct field declared in the package, or promoted from an embedded dialer,
-// directly or through a chain of embedded structs; tls.Dial and
-// tls.DialWithDialer; and Dial and DialContext on a tls.Dialer value. A dial
-// function used as a value, such as `var dial = net.Dial`, a dot-imported
-// `Dial`, or a method expression such as `(*net.Dialer).DialContext`, is
-// flagged too. A grpc.NewClient, grpc.Dial or grpc.DialContext call is flagged
-// unless it passes grpc.WithContextDialer or names a target beginning with
-// unix:.
+// The scan covers the Go files under internal/ and cmd/peers and of every root
+// package that are not test files, excluding internal/netdial and
+// internal/testkit. A root package is a package at the repository root outside
+// cmd, internal, scripts, test and third_party. It cannot import
+// internal/netdial, so any TCP dial or HTTP form in it is flagged unless a
+// marker exempts it: a root package takes the connections it needs from its
+// caller. The walk skips dot and underscore directories, testdata and
+// directories with their own go.mod. The scan flags net.Dial, net.DialTimeout
+// and net.DialTCP; Dial and DialContext on a net.Dialer value, whether written
+// as a composite literal, held in a variable, parameter or struct field
+// declared in the package, or promoted from an embedded dialer, directly or
+// through a chain of embedded structs; tls.Dial and tls.DialWithDialer; and
+// Dial and DialContext on a tls.Dialer value. A dial function used as a value,
+// such as `var dial = net.Dial`, a dot-imported `Dial`, or a method expression
+// such as `(*net.Dialer).DialContext`, is flagged too. A grpc.NewClient,
+// grpc.Dial or grpc.DialContext call is flagged unless it passes
+// grpc.WithContextDialer or names a target beginning with unix:.
 //
 // A call whose network argument is the literal "unix" is exempt: it dials a
 // local socket, not a TCP connection. Any other direct dial that is genuinely
@@ -140,7 +145,14 @@ func scan(root string) ([]string, error) {
 			if p == root {
 				return nil
 			}
-			if skipDirs[d.Name()] || rel == excludedNetdial || rel == excludedTestkit {
+			name := d.Name()
+			if skipDirs[name] || rel == excludedNetdial || rel == excludedTestkit {
+				return filepath.SkipDir
+			}
+			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata" {
+				return filepath.SkipDir
+			}
+			if rel == "scripts" || rel == "test" || hasGoMod(p) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -182,7 +194,27 @@ func inScope(rel string) bool {
 	if rel == "cmd/peers" || strings.HasPrefix(rel, "cmd/peers/") {
 		return true
 	}
-	return strings.HasPrefix(rel, "internal/")
+	if strings.HasPrefix(rel, "internal/") {
+		return true
+	}
+	first, _, ok := strings.Cut(rel, "/")
+	return ok && isRootDir(first)
+}
+
+// isRootDir reports whether name is the first directory of a root package.
+func isRootDir(name string) bool {
+	switch name {
+	case "cmd", "internal", "scripts", "test", "third_party", "testdata":
+		return false
+	}
+	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+}
+
+// hasGoMod reports whether dir holds a go.mod file, so its packages belong to
+// another module.
+func hasGoMod(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil
 }
 
 // checkFile returns one message for every direct TCP dial in file. A dial is a

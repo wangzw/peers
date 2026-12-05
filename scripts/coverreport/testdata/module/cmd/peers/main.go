@@ -6,6 +6,7 @@ import (
 	"example.com/fx/internal/nearonly"
 	"example.com/fx/internal/pbonly"
 	"example.com/fx/internal/testkit"
+	"example.com/fx/rootpkg"
 	"example.com/fx/scripts/support"
 	testutil "example.com/fx/test"
 )
@@ -21,6 +22,7 @@ func main() {
 	_ = nearonly.Value()
 	_ = pbonly.Value()
 	_ = testkit.Fixture()
+	_ = rootpkg.Called()
 	_ = support.Value()
 	_ = testutil.Value()
 }
