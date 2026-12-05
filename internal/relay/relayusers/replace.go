@@ -24,10 +24,11 @@ var replaceMu sync.Mutex
 // The seams a test replaces to drive the replacement's failures and timing;
 // production code never replaces them.
 var (
-	replaceFchown    = unix.Fchown
-	replaceFchmod    = unix.Fchmod
-	replaceNow       = time.Now
-	replaceAfterLock func()
+	replaceFchown        = unix.Fchown
+	replaceFchmod        = unix.Fchmod
+	replaceSyncDirectory = syncDirectory
+	replaceNow           = time.Now
+	replaceAfterLock     func()
 )
 
 // replaceTempSuffix names the files Replace writes before renaming them; the
@@ -151,7 +152,7 @@ func Replace(path string, edit func(*File) error) (digest string, err error) {
 		return "", err
 	}
 	removeTemp = false
-	if err := syncDirectory(dir); err != nil {
+	if err := replaceSyncDirectory(dir); err != nil {
 		return Digest(out), &directorySyncError{path: path, dir: dir, cause: err}
 	}
 	return Digest(out), nil
@@ -318,8 +319,8 @@ func (e *otherWriterError) Error() string {
 	return fmt.Sprintf("cannot change %s: another writer kept replacing it; try again", e.path)
 }
 
-// directorySyncError is a replacement whose rename succeeded but whose
-// directory could not be synced.
+// directorySyncError is a replacement whose new content was renamed into place
+// but whose directory could not be synced.
 type directorySyncError struct {
 	path  string
 	dir   string

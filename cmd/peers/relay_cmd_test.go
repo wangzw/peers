@@ -76,9 +76,9 @@ func TestRelayUserAdd(t *testing.T) {
 					targetEUID = euid
 					return tc.lvl, path, nil
 				}
-				d.relayAddUser = func(p, name, note string) error {
+				d.relayAddUser = func(p, name, note string, _ *relayusers.IssueRequest) (*relayusers.Issued, error) {
 					gotPath, gotName, gotNote = p, name, note
-					return nil
+					return nil, nil
 				}
 			})
 
@@ -134,12 +134,12 @@ func TestRelayUserDisableAndEnable(t *testing.T) {
 			var gotDisabled bool
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
-				d.relaySetDisabled = func(p, name string, disabled bool) (bool, error) {
+				d.relaySetDisabled = func(p, name string, disabled bool) (bool, string, error) {
 					if p != path || name != "alice" {
 						t.Errorf("relaySetDisabled received (%q, %q), want (%q, %q)", p, name, path, "alice")
 					}
 					gotDisabled = disabled
-					return tc.changed, nil
+					return tc.changed, "", nil
 				}
 			})
 
@@ -193,7 +193,7 @@ func TestRelayUserRemove(t *testing.T) {
 			path := relayPathFor(tc.lvl)
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
-				d.relayRemoveUser = func(string, string) (int, error) { return tc.keys, nil }
+				d.relayRemoveUser = func(string, string) (int, string, error) { return tc.keys, "", nil }
 			})
 
 			if code := a.run(context.Background(), []string{"relay", "user", "remove", "alice"}); code != exitOK {
@@ -277,7 +277,7 @@ func TestRelayKeyIssue(t *testing.T) {
 			var gotNote string
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
-				d.relayIssueKey = func(p, user, note string) (relayusers.Issued, error) {
+				d.relayIssueKey = func(p, user, note, _ string) (relayusers.Issued, error) {
 					if p != path || user != "alice" {
 						t.Errorf("relayIssueKey received (%q, %q), want (%q, %q)", p, user, path, "alice")
 					}
@@ -338,7 +338,7 @@ func TestRelayKeyIssueAdoptionLines(t *testing.T) {
 			path := relayPathFor(tc.lvl)
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
-				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+				d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
 					return relayusers.Issued{ID: id, Key: key, UserDisabled: tc.disabled}, nil
 				}
 				d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {
@@ -390,7 +390,7 @@ func TestRelayKeyIssueNotAdoptedFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
-				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+				d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
 					return relayusers.Issued{ID: id, Key: key}, nil
 				}
 				d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {
@@ -424,7 +424,7 @@ func TestRelayKeyIssueWaitReceivesContext(t *testing.T) {
 	var gotErr error
 	a, _, stderr := newRelayTestApp(1000, func(d *deps) {
 		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, path, nil }
-		d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+		d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
 			cancel()
 			return relayusers.Issued{ID: "7k2m9x4q", Key: "prk_x"}, nil
 		}
@@ -674,7 +674,9 @@ func TestRelayOpenErrors(t *testing.T) {
 				if tc.listing {
 					d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, tc.err }
 				} else {
-					d.relayAddUser = func(string, string, string) error { return tc.err }
+					d.relayAddUser = func(string, string, string, *relayusers.IssueRequest) (*relayusers.Issued, error) {
+						return nil, tc.err
+					}
 				}
 			})
 
@@ -851,10 +853,12 @@ func TestRelayCommandsRefuseAKeyValueAsUserName(t *testing.T) {
 					return relay.LevelUser, userUsersFile, nil
 				}
 				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, nil }
-				d.relayAddUser = func(string, string, string) error { return nil }
-				d.relaySetDisabled = func(string, string, bool) (bool, error) { return true, nil }
-				d.relayRemoveUser = func(string, string) (int, error) { return 0, nil }
-				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+				d.relayAddUser = func(string, string, string, *relayusers.IssueRequest) (*relayusers.Issued, error) {
+					return nil, nil
+				}
+				d.relaySetDisabled = func(string, string, bool) (bool, string, error) { return true, "", nil }
+				d.relayRemoveUser = func(string, string) (int, string, error) { return 0, "", nil }
+				d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
 					return relayusers.Issued{ID: "7k2m9x4q", Key: "prk_x"}, nil
 				}
 			})
@@ -900,10 +904,12 @@ func TestRelayCommandsUseTheEffectiveUID(t *testing.T) {
 					return relay.LevelUser, userUsersFile, nil
 				}
 				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, nil }
-				d.relayAddUser = func(string, string, string) error { return nil }
-				d.relaySetDisabled = func(string, string, bool) (bool, error) { return true, nil }
-				d.relayRemoveUser = func(string, string) (int, error) { return 0, nil }
-				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+				d.relayAddUser = func(string, string, string, *relayusers.IssueRequest) (*relayusers.Issued, error) {
+					return nil, nil
+				}
+				d.relaySetDisabled = func(string, string, bool) (bool, string, error) { return true, "", nil }
+				d.relayRemoveUser = func(string, string) (int, string, error) { return 0, "", nil }
+				d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
 					return relayusers.Issued{ID: "7k2m9x4q", Key: "prk_x"}, nil
 				}
 				d.relayWaitAdopted = func(_ context.Context, gotEUID int, _ string, _ relayusers.Issued) (relay.AdoptionResult, error) {
@@ -931,7 +937,7 @@ func TestRelayKeyReachesNoListing(t *testing.T) {
 	const key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
 	a, stdout, _ := newRelayTestApp(0, func(d *deps) {
 		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
-		d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+		d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
 			return relayusers.Issued{ID: "7k2m9x4q", Key: key}, nil
 		}
 		d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {

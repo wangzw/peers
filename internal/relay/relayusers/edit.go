@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -25,15 +27,41 @@ var (
 	ErrInvalidNote = errors.New("invalid note")
 )
 
-// AddUser appends an enabled user with no keys to the file.
-func AddUser(path, name, note string) error {
+// IssueRequest asks AddUser to issue the new user a key.
+type IssueRequest struct {
+	Note    string // the key's note
+	KeyFile string // when set, the key is written to this file instead of returned
+}
+
+// AddUser appends an enabled user to the file. With k it also issues the user
+// one key in the same replacement and returns it; without k it returns nil. When
+// the rename succeeded but the directory could not be synced, the user and key
+// are in the file and both the issued key and the error are returned.
+func AddUser(path, name, note string, k *IssueRequest) (*Issued, error) {
 	if err := checkName(path, name); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkNote(path, note); err != nil {
-		return err
+		return nil, err
 	}
-	_, _, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
+	var key string
+	if k != nil {
+		if err := checkNote(path, k.Note); err != nil {
+			return nil, err
+		}
+		generated, err := newKey()
+		if err != nil {
+			return nil, err
+		}
+		key = generated
+		if k.KeyFile != "" {
+			if err := writeKeyFile(k.KeyFile, key); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var issued *Issued
+	_, digest, err := editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
 		users := usersNode(doc)
 		if findPair(users, name) >= 0 {
 			return false, fmt.Errorf("%w %s already exists in %s", ErrUserExists, name, path)
@@ -50,19 +78,86 @@ func AddUser(path, name, note string) error {
 			user.Content = append(user.Content, scalar("note"), scalar(note))
 		}
 		users.Content = append(users.Content, scalar(name), user)
+		if k != nil {
+			id, err := appendKeyEntry(user, file, k.Note, key)
+			if err != nil {
+				return false, err
+			}
+			issued = &Issued{ID: id, Hash: HashKey(key), KeyFile: k.KeyFile}
+			if k.KeyFile == "" {
+				issued.Key = key
+			}
+		}
 		return true, nil
 	})
-	return err
+	if err != nil {
+		if digest != "" && issued != nil {
+			// The rename succeeded and only the directory sync failed: the user
+			// and its key are in the file, so the key is kept and reported.
+			issued.Digest = digest
+			return issued, err
+		}
+		if k != nil && k.KeyFile != "" {
+			_ = os.Remove(k.KeyFile)
+		}
+		return nil, err
+	}
+	if issued != nil {
+		issued.Digest = digest
+	}
+	return issued, nil
+}
+
+// appendKeyEntry appends a key entry to a user's mapping and returns its id.
+func appendKeyEntry(parent *yaml.Node, file *File, note, key string) (string, error) {
+	taken := make(map[string]bool)
+	for _, u := range file.Users {
+		for _, k := range u.Keys {
+			taken[k.ID] = true
+		}
+	}
+	var id string
+	for {
+		generated, err := newKeyID()
+		if err != nil {
+			return "", err
+		}
+		if !taken[generated] {
+			id = generated
+			break
+		}
+	}
+	hash := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: HashKey(key), Style: yaml.DoubleQuotedStyle}
+	entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	entry.Content = append(entry.Content,
+		scalar("id"), scalar(id),
+		scalar("hash"), hash)
+	if note != "" {
+		entry.Content = append(entry.Content, scalar("note"), scalar(note))
+	}
+	created := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+	entry.Content = append(entry.Content, scalar("created"), scalar(created))
+	if at := findPair(parent, "keys"); at >= 0 {
+		keys := parent.Content[at+1]
+		if keys.Style == yaml.FlowStyle && len(keys.Content) == 0 {
+			keys.Style = 0
+		}
+		keys.Content = append(keys.Content, entry)
+	} else {
+		parent.Content = append(parent.Content, scalar("keys"),
+			&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{entry}})
+	}
+	return id, nil
 }
 
 // SetDisabled sets a user's disabled state, adding the field when absent. It
-// reports whether the file changed; a user already in that state is not
-// written.
-func SetDisabled(path, name string, disabled bool) (bool, error) {
+// reports whether the file changed and the digest of the content on disk; a
+// user already in that state is not written.
+func SetDisabled(path, name string, disabled bool) (bool, string, error) {
 	if err := checkName(path, name); err != nil {
-		return false, err
+		return false, "", err
 	}
-	changed, _, err := editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
+	changed, digest, err := editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
 		users := usersNode(doc)
 		idx := findPair(users, name)
 		if idx < 0 {
@@ -88,17 +183,17 @@ func SetDisabled(path, name string, disabled bool) (bool, error) {
 		}
 		return true, nil
 	})
-	return changed, err
+	return changed, digest, err
 }
 
 // RemoveUser deletes a user and its keys and reports how many keys went with
-// it.
-func RemoveUser(path, name string) (int, error) {
+// it and the digest of the content on disk.
+func RemoveUser(path, name string) (int, string, error) {
 	if err := checkName(path, name); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	removed := 0
-	_, _, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
+	_, digest, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
 		users := usersNode(doc)
 		idx := findPair(users, name)
 		if idx < 0 {
@@ -113,24 +208,41 @@ func RemoveUser(path, name string) (int, error) {
 		}
 		return true, nil
 	})
-	return removed, err
+	if err != nil {
+		return 0, "", err
+	}
+	return removed, digest, nil
 }
 
 // Issued describes the key IssueKey stored.
 type Issued struct {
 	ID, Key      string
+	Hash         string // the stored "sha256:" form of the key
 	Digest       string // Digest of the file content IssueKey wrote
+	KeyFile      string // the file the key was written to, empty when it was returned
 	UserDisabled bool   // the key's user is disabled, so the key is not in effect until it is enabled
 }
 
-// IssueKey creates a key for a user, stores its hash and returns the key text
-// once, the digest of the file it wrote, and whether the user is disabled.
-func IssueKey(path, user, note string) (Issued, error) {
+// IssueKey creates a key for a user and stores its hash. It returns the key
+// text once, or the file the key was written to when keyFile is set, together
+// with the digest of the file it wrote and whether the user is disabled. When
+// the rename succeeded but the directory could not be synced, the file holds the
+// key's hash and both the issued key and the error are returned.
+func IssueKey(path, user, note, keyFile string) (Issued, error) {
 	if err := checkName(path, user); err != nil {
 		return Issued{}, err
 	}
 	if err := checkNote(path, note); err != nil {
 		return Issued{}, err
+	}
+	key, err := newKey()
+	if err != nil {
+		return Issued{}, err
+	}
+	if keyFile != "" {
+		if err := writeKeyFile(keyFile, key); err != nil {
+			return Issued{}, err
+		}
 	}
 	var issued Issued
 	_, digest, err := editFile(path, func(doc *yaml.Node, file *File) (bool, error) {
@@ -145,55 +257,70 @@ func IssueKey(path, user, note string) (Issued, error) {
 				break
 			}
 		}
-		taken := make(map[string]bool)
-		for _, u := range file.Users {
-			for _, k := range u.Keys {
-				taken[k.ID] = true
-			}
-		}
-		for {
-			id, err := newKeyID()
-			if err != nil {
-				return false, err
-			}
-			if !taken[id] {
-				issued.ID = id
-				break
-			}
-		}
-		key, err := newKey()
+		id, err := appendKeyEntry(users.Content[idx+1], file, note, key)
 		if err != nil {
 			return false, err
 		}
-		issued.Key = key
-		hash := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: HashKey(key), Style: yaml.DoubleQuotedStyle}
-		entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		entry.Content = append(entry.Content,
-			scalar("id"), scalar(issued.ID),
-			scalar("hash"), hash)
-		if note != "" {
-			entry.Content = append(entry.Content, scalar("note"), scalar(note))
-		}
-		created := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
-		entry.Content = append(entry.Content, scalar("created"), scalar(created))
-		parent := users.Content[idx+1]
-		if at := findPair(parent, "keys"); at >= 0 {
-			keys := parent.Content[at+1]
-			if keys.Style == yaml.FlowStyle && len(keys.Content) == 0 {
-				keys.Style = 0
-			}
-			keys.Content = append(keys.Content, entry)
-		} else {
-			parent.Content = append(parent.Content, scalar("keys"),
-				&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{entry}})
-		}
+		issued.ID = id
 		return true, nil
 	})
 	if err != nil {
+		if digest != "" {
+			// The rename succeeded and only the directory sync failed: the file
+			// holds the new key's hash, so the key is kept and reported.
+			issued.Hash = HashKey(key)
+			issued.Digest = digest
+			if keyFile != "" {
+				issued.KeyFile = keyFile
+			} else {
+				issued.Key = key
+			}
+			return issued, err
+		}
+		if keyFile != "" {
+			_ = os.Remove(keyFile)
+		}
 		return Issued{}, err
 	}
+	issued.Hash = HashKey(key)
 	issued.Digest = digest
+	if keyFile != "" {
+		issued.KeyFile = keyFile
+	} else {
+		issued.Key = key
+	}
 	return issued, nil
+}
+
+// writeKeyFile creates path with mode 0600 and writes the key and a newline to
+// it. An existing path fails without issuing a key.
+func writeKeyFile(path, key string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("cannot write the relay API key to %s: the file exists; no key was issued", path)
+		}
+		return fmt.Errorf("cannot write the relay API key to %s: %v; no key was issued", path, err)
+	}
+	fail := func(cause error) error {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("cannot write the relay API key to %s: %v; no key was issued", path, cause)
+	}
+	if err := unix.Fchmod(int(f.Fd()), 0o600); err != nil {
+		return fail(err)
+	}
+	if _, err := f.WriteString(key + "\n"); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("cannot write the relay API key to %s: %v; no key was issued", path, err)
+	}
+	return nil
 }
 
 // looksLikeKey reports whether s has the shape of a relay API key, whose value
@@ -254,7 +381,9 @@ func RevokeKey(path, id string) (Revoked, error) {
 }
 
 // editFile applies change through Replace and reports whether the content on
-// disk changed and the digest it now has.
+// disk changed and the digest it now has. When Replace renamed the new content
+// into place and only the directory sync failed, the digest is returned with
+// the error, so a caller can keep the key it wrote.
 func editFile(path string, change func(doc *yaml.Node, file *File) (bool, error)) (changed bool, digest string, err error) {
 	var before string
 	digest, err = Replace(path, func(file *File) error {
@@ -262,10 +391,10 @@ func editFile(path string, change func(doc *yaml.Node, file *File) (bool, error)
 		_, err := change(file.doc, file)
 		return err
 	})
-	if err != nil {
-		return false, "", err
+	if digest != "" {
+		changed = digest != before
 	}
-	return digest != before, digest, nil
+	return changed, digest, err
 }
 
 func encodeDocument(doc *yaml.Node) ([]byte, error) {

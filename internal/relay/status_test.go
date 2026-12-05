@@ -213,7 +213,7 @@ func TestStatusRecordUsersDigest(t *testing.T) {
 		t.Fatal("the first record has no users_digest")
 	}
 
-	issued, err := relayusers.IssueKey(usersPath, "alice", "")
+	issued, err := relayusers.IssueKey(usersPath, "alice", "", "")
 	if err != nil {
 		t.Fatalf("IssueKey: %v", err)
 	}

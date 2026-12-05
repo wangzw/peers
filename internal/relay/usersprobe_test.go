@@ -61,12 +61,12 @@ func TestUsersFileReloadNeverAdoptsPartialWrite(t *testing.T) {
 	}()
 
 	for i := 0; i < rounds; i++ {
-		if err := relayusers.AddUser(path, name, note); err != nil {
+		if _, err := relayusers.AddUser(path, name, note, nil); err != nil {
 			close(done)
 			wg.Wait()
 			t.Fatalf("round %d: AddUser: %v", i, err)
 		}
-		if _, err := relayusers.RemoveUser(path, name); err != nil {
+		if _, _, err := relayusers.RemoveUser(path, name); err != nil {
 			close(done)
 			wg.Wait()
 			t.Fatalf("round %d: RemoveUser: %v", i, err)

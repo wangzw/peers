@@ -326,7 +326,7 @@ func TestWaitAdoptedRealRelay(t *testing.T) {
 	paths := testPaths(dir, configPath, usersPath)
 
 	run := startTestRun(t, Options{Paths: paths})
-	issued, err := relayusers.IssueKey(usersPath, "alice", "")
+	issued, err := relayusers.IssueKey(usersPath, "alice", "", "")
 	if err != nil {
 		t.Fatalf("IssueKey: %v", err)
 	}
