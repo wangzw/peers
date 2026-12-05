@@ -206,7 +206,11 @@ func levelOutConnect(t *testing.T, account, address, key, level string) (alias s
 	t.Helper()
 	res := levelOutPeers(t, account, "broker", "connect", address, "--key", key)
 	prefix := "Paired the " + level + "-level Broker with "
-	line := strings.TrimSpace(res.Stdout)
+	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
+	if len(lines) != 2 || strings.TrimSpace(lines[1]) != "Link established, direct." {
+		t.Fatalf("broker connect as %s printed %q, want two lines ending %q", account, res.Stdout, "Link established, direct.")
+	}
+	line := strings.TrimSpace(lines[0])
 	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, ").") {
 		t.Fatalf("broker connect as %s printed %q, want %q<alias> (<fingerprint>).", account, line, prefix)
 	}
