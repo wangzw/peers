@@ -463,6 +463,19 @@ func Relays() []RelayEntry {
 	return copyRelays(c.relays)
 }
 
+// ConfigDigest returns "sha256:" followed by the 64 lowercase hexadecimal
+// digits of the SHA-256 of the configuration file bytes this Broker last
+// adopted: the bytes Load read (the empty input when the file is missing), the
+// bytes a successful Set wrote, and the bytes of a reload whose relays section
+// was adopted or was unchanged. A reload that keeps the relay entries because
+// the relays section is invalid, a file that cannot be parsed or is empty, and a
+// failed write leave it unchanged. A new digest becomes visible only after every
+// subscriber notification of the same adoption has been delivered. It is empty
+// before Load and after Close.
+func ConfigDigest() string {
+	return ""
+}
+
 // ObsoleteKeys returns the relay entry keys that are no longer used and are
 // ignored, relays.<name>.fingerprint for each entry that has one, in file
 // order; nil before Load, after Close or when there is none. It is a

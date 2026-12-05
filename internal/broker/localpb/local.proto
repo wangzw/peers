@@ -470,6 +470,11 @@ message StatusResponse {
   // obsolete_keys lists the relay entry keys that are no longer used and are
   // ignored, such as relays.<name>.fingerprint, in configuration order.
   repeated string obsolete_keys = 11;
+  // config_digest is "sha256:" followed by 64 lowercase hexadecimal digits of
+  // the configuration file bytes this Broker last adopted. It is given only to
+  // a caller with read permission on the configuration file; it is empty
+  // otherwise and in diagnostics only.
+  string config_digest = 12;
 }
 
 // DegradedState describes why a Broker started with --allow-degraded is not
