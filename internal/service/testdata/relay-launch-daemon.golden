@@ -12,7 +12,9 @@
 		<string>--relay</string>
 	</array>
 	<key>UserName</key>
-	<string>root</string>
+	<string>_peers-relay</string>
+	<key>GroupName</key>
+	<string>_peers-relay</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -30,8 +32,8 @@
 		<integer>65536</integer>
 	</dict>
 	<key>StandardOutPath</key>
-	<string>/var/log/peers/relay.log</string>
+	<string>/var/log/peers-relay/relay.log</string>
 	<key>StandardErrorPath</key>
-	<string>/var/log/peers/relay.log</string>
+	<string>/var/log/peers-relay/relay.log</string>
 </dict>
 </plist>

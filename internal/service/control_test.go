@@ -1521,7 +1521,7 @@ func TestRelayRunLogHint(t *testing.T) {
 		{"linux user", Options{Kind: KindRelay, GOOS: "linux", Level: LevelUser}, "journalctl --user -u peers-relay.service"},
 		{"linux system", Options{Kind: KindRelay, GOOS: "linux", Level: LevelSystem}, "journalctl -u peers-relay.service"},
 		{"darwin user", Options{Kind: KindRelay, GOOS: "darwin", Level: LevelUser, Home: "/Users/alice"}, "/Users/alice/Library/Logs/peers/relay.log"},
-		{"darwin system", Options{Kind: KindRelay, GOOS: "darwin", Level: LevelSystem}, "/var/log/peers/relay.log"},
+		{"darwin system", Options{Kind: KindRelay, GOOS: "darwin", Level: LevelSystem}, "/var/log/peers-relay/relay.log"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
