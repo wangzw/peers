@@ -63,7 +63,7 @@ peers broker list [flags]
 peers broker connect <address> [flags]
 ```
 
-把本 Broker 与另一个 Broker 配对，并打印一行 `Paired the <level>-level Broker with <alias> (<fingerprint>).`。
+把本 Broker 与另一个 Broker 配对，等新对端的链路建立起来，并打印两行：`Paired the <level>-level Broker with <alias> (<fingerprint>).`，然后是链路状态：`Link established, direct.`、`Link established through relay <host:port>.`、链路因只有用户才能消除的原因失败时的 `Link failed: <reason>.`，或本 Broker 仍在尝试时的 `Link not established yet: <reason>; this Broker keeps trying, and peers broker list shows when it is up.`；Broker 没有给出原因时省略 `: <reason>`。原因是 `peers broker list` 的 `DETAIL` 列里的文字。命令在配对完成后最多等待 15 秒。较早版本的 Broker 不报告链路状态，这时命令只打印第一行。
 
 - `address` 写成 `host:port`、中继地址 `relay://<host:port>/<rendezvous id>`，或把其中任一写法放进 `hostname(...)`。它可以写在选项之前或之后。
 - `--key <key>` 是对方 Broker 上生成的一次性配对密钥，或对方配置的预置静态密钥。必须给出，且只接受双横线写法。
@@ -72,7 +72,7 @@ peers broker connect <address> [flags]
 
 经中继的配对在中继处失败时，以 `relay_failed` 失败，打印为 `peers broker connect: relay_failed: <reason>`，其中 `<reason>` 以其中一种原因为开头：`relay unreachable`、`relay certificate could not be verified`、`relay rejected the API key`、`no API key for the relay named in the address`、`target not registered at the relay`、`the endpoint reached through relay <host:port> is not the Broker the address names`、`relay refused: this relay user exceeded a limit` 或 `relay cannot join the connection at this time`。本 Broker 已停用该中继时，这次配对不会连接它；该行会点出该中继，说明是它拒绝了 API 密钥，还是本 Broker 的登记被同一身份下的另一次登记取代，并说明改动配置文件中该中继的条目或重启 Broker 即可恢复使用。
 
-需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+需要 Broker 配置文件的写权限。链路已建立时命令以退出码 0 结束；链路失败或尚未建立时以退出码 1 结束，标准错误不输出任何内容；这两种情况配对都已完成。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers broker disconnect
 
@@ -117,7 +117,7 @@ Or run this on the other host:
 
 本账户无权连接系统级 Broker 的 socket 时，命令在标准错误输出 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；这条信息不说 Broker 是否在运行。
 
-改变 Broker 状态的命令，即 `config set`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在输出行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。
+改变 Broker 状态的命令，即 `config set`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。
 
 Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含配置文件的路径，命令以退出码 1 结束。
 

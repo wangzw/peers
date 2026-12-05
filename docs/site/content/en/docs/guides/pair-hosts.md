@@ -41,7 +41,14 @@ peers broker connect <address> --key <key>
 
 The prompt includes this command with the address and key filled in: you can run it on the other host directly, or paste the whole prompt into a session there. The address is written `host:port`, or `hostname(host:port)` exactly as the other side showed it; the host name in that form is for the user and is not used for the connection. An address written `hostname(host:port)` needs shell quoting when you type it into a command by hand; the command in the prompt is already quoted.
 
-Either way the result gives the accepting Broker's alias and fingerprint.
+Either way the result gives the accepting Broker's alias and fingerprint and whether the link is up. The call returns once the link is established or has failed, or 15 seconds after the pairing; `peers broker connect` then prints, for example:
+
+```text
+Paired the user-level Broker with <alias> (<fingerprint>).
+Link established, direct.
+```
+
+When the link failed, the second line gives the reason, for example `Link failed: both Brokers consider themselves the dialer for this pair; pair again to fix the roles.`, and the command exits with code 1. When the link is still coming up, the line begins `Link not established yet` and says that this Broker keeps trying; check the link as the next section describes.
 
 ## Check the link
 

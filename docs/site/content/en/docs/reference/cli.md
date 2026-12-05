@@ -63,7 +63,7 @@ The command takes no options apart from `-h`/`--help`. It requires no permission
 peers broker connect <address> [flags]
 ```
 
-Pairs this Broker with another Broker and prints one line, `Paired the <level>-level Broker with <alias> (<fingerprint>).`
+Pairs this Broker with another Broker, waits for the link to the new peer and prints two lines: `Paired the <level>-level Broker with <alias> (<fingerprint>).`, then the state of the link: `Link established, direct.`, `Link established through relay <host:port>.`, `Link failed: <reason>.` when the link failed for a reason that only a user can remove, or `Link not established yet: <reason>; this Broker keeps trying, and peers broker list shows when it is up.` while this Broker is still trying, with `: <reason>` left out when the Broker gives none. The reasons are the texts of the `DETAIL` column of `peers broker list`. The command waits at most 15 seconds after the pairing completes. A Broker of an earlier release reports no link state, and the command prints only the first line.
 
 - `address` is written `host:port`, a relay address `relay://<host:port>/<rendezvous id>`, or either inside `hostname(...)`. It may come before or after the options.
 - `--key <key>` is a one-time pairing key created on the other Broker, or its pre-provisioned static key. The value is required, and only the double-dash form is accepted.
@@ -72,7 +72,7 @@ When this Broker holds a broker card for a host name or globally routable IP add
 
 A pairing through a relay that fails at the relay fails with `relay_failed`, printed as `peers broker connect: relay_failed: <reason>`, where `<reason>` begins with one of `relay unreachable`, `relay certificate could not be verified`, `relay rejected the API key`, `no API key for the relay named in the address`, `target not registered at the relay`, `the endpoint reached through relay <host:port> is not the Broker the address names`, `relay refused: this relay user exceeded a limit` or `relay cannot join the connection at this time`. When this Broker has stopped using the relay, the pairing fails without contacting it, and the line names the relay, says whether the relay rejected the API key or the Broker's registration was superseded by another registration under the same identity, and says that changing that relay's entry in the configuration file or restarting the Broker resumes it.
 
-Requires write permission on the Broker's configuration file. A usage error exits with code 2; any other failure exits with code 1.
+Requires write permission on the Broker's configuration file. The command exits with code 0 when the link is established, and with code 1, writing nothing to standard error, when the link failed or is not established yet; the pairing has completed in both cases. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers broker disconnect
 
@@ -117,7 +117,7 @@ The `config` and `broker` commands and `key create` connect to a running Broker,
 
 An account that may not connect to the system Broker's socket gets `cannot reach the system Broker at <path>: permission denied` on standard error and exits with code 1; the message never says whether the Broker runs.
 
-The commands that change the Broker's state, namely `config set`, `key create`, `broker connect` and `broker disconnect`, and also `service online` and `service offline`, name the level of the Broker they acted on, `user` or `system`, in the line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes.
+The commands that change the Broker's state, namely `config set`, `key create`, `broker connect` and `broker disconnect`, and also `service online` and `service offline`, name the level of the Broker they acted on, `user` or `system`, in the first line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes.
 
 The Broker decides the permission of each command from the account that runs it, using the same rules as the matching tool. In the audit records left by the write commands, `account` is the account that ran the command and `actor` is empty. When an administrator runs a command with `sudo`, a system Broker authorizes it against root's permissions. A member of the system Broker's admin group can manage it without `sudo` when the account runs no user Broker of its own; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group. These commands do not pass through Claude Code's approval. When the Broker denies a command, its error message, which contains the path of the configuration file, is written to standard error and the command exits with code 1.
 

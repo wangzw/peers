@@ -74,7 +74,7 @@ On the other host, paste the connect prompt into a session there and approve the
 peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
 ```
 
-The prompt includes this command with the address and key filled in. The address is a relay address `relay://<host:port>/<rendezvous id>`, or the same address inside `hostname(...)` exactly as the other side showed it. As with a direct address, the host name in that form is for the user and is not used for the connection. The result gives the accepting Broker's alias and fingerprint.
+The prompt includes this command with the address and key filled in. The address is a relay address `relay://<host:port>/<rendezvous id>`, or the same address inside `hostname(...)` exactly as the other side showed it. As with a direct address, the host name in that form is for the user and is not used for the connection. The result gives the accepting Broker's alias and fingerprint and the link's path: `peers broker connect` prints `Link established through relay <host:port>.` on its second line, and `connect_broker` returns `link_path` `relayed` with the relay in `relay_address`.
 
 ## Check the link
 
