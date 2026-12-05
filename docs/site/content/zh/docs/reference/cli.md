@@ -524,6 +524,9 @@ peers relay user add <user> [flags]
 创建启用的中继用户，不带任何中继 API 密钥，并输出 `Created relay user <user> in the <level>-level relay's users file <path>.`
 
 - `--note <text>` 为用户记录一条备注，由 `peers relay user list` 显示。
+- `--issue-key` 在同一步中为新用户签发一个中继 API 密钥。
+- `--key-note <text>` 为签发的密钥记录一条备注；仅与 `--issue-key` 一起使用。
+- `--key-file <path>` 把签发的密钥写入一个新文件而不是显示它；仅与 `--issue-key` 一起使用。
 
 用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -594,6 +597,7 @@ The running <level>-level relay (pid <pid>) has adopted the key; it is in effect
 密钥单独占第二行，这是 `peers relay` 唯一会输出密钥的地方。给已禁用的用户签发密钥是允许的。
 
 - `--note <text>` 为密钥记录一条备注，由 `peers relay key list` 显示。
+- `--key-file <path>` 把密钥写入一个模式为 0600 的新文件而不是显示它。
 
 用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 

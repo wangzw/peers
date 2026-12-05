@@ -524,6 +524,9 @@ peers relay user add <user> [flags]
 Creates an enabled relay user with no relay API keys and prints `Created relay user <user> in the <level>-level relay's users file <path>.`
 
 - `--note <text>` records a note with the user, shown by `peers relay user list`.
+- `--issue-key` issues the new user a relay API key in the same step.
+- `--key-note <text>` records a note with the issued key; it applies only with `--issue-key`.
+- `--key-file <path>` writes the issued key to a new file instead of showing it; it applies only with `--issue-key`.
 
 A usage error exits with code 2; any other failure exits with code 1.
 
@@ -594,6 +597,7 @@ The wait ends when the relay's status record reports the adopted file, and is bo
 The key appears on the second line alone, and this is the only `peers relay` output that contains a key. Issuing a key to a disabled user is allowed.
 
 - `--note <text>` records a note with the key, shown by `peers relay key list`.
+- `--key-file <path>` writes the key to a new file with mode 0600 instead of showing it.
 
 A usage error exits with code 2; any other failure exits with code 1.
 

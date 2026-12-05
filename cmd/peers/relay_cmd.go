@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
 )
 
 func (a *app) newRelayCommand() *cobra.Command {
@@ -45,28 +47,78 @@ func (a *app) newRelayUserCommand() *cobra.Command {
 }
 
 func (a *app) newRelayUserAddCommand() *cobra.Command {
-	var note string
+	var note, keyNote, keyFile string
+	var issueKey bool
 	cmd := &cobra.Command{
 		Use:   "add <user>",
 		Short: "Add a relay user",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := refuseRelayKeyAsUser(args[0]); err != nil {
 				return err
 			}
-			lvl, path, err := a.deps.relayUsersFile(a.deps.euid())
+			if !issueKey && cmd.Flags().Changed("key-note") {
+				return usageErrorf("--key-note applies only with --issue-key")
+			}
+			if !issueKey && cmd.Flags().Changed("key-file") {
+				return usageErrorf("--key-file applies only with --issue-key")
+			}
+			euid := a.deps.euid()
+			lvl, path, err := a.deps.relayUsersFile(euid)
 			if err != nil {
 				return err
 			}
-			if _, err := a.deps.relayAddUser(path, args[0], note, nil); err != nil {
+			var request *relayusers.IssueRequest
+			if issueKey {
+				request = &relayusers.IssueRequest{Note: keyNote, KeyFile: keyFile}
+			}
+			issued, err := a.deps.relayAddUser(path, args[0], note, request)
+			if err != nil {
+				if issued != nil {
+					// The user and its key are in the file, because only the
+					// directory sync after the rename failed; report both before
+					// the failure.
+					if _, werr := fmt.Fprintf(a.stdout, "Created relay user %s in the %s-level relay's users file %s.\n",
+						args[0], relayLevelName(lvl), path); werr != nil {
+						return werr
+					}
+					if werr := writeRelayIssued(a.stdout, lvl, path, args[0], *issued); werr != nil {
+						return werr
+					}
+				}
 				return relayChangeError(lvl, path, err)
 			}
-			_, err = fmt.Fprintf(a.stdout, "Created relay user %s in the %s-level relay's users file %s.\n",
-				args[0], relayLevelName(lvl), path)
+			if _, err := fmt.Fprintf(a.stdout, "Created relay user %s in the %s-level relay's users file %s.\n",
+				args[0], relayLevelName(lvl), path); err != nil {
+				return err
+			}
+			if issued == nil {
+				return nil
+			}
+			if err := writeRelayIssued(a.stdout, lvl, path, args[0], *issued); err != nil {
+				return err
+			}
+			result, err := a.relayWaitAdopted(cmd.Context(), euid, path, relay.ChangeUserAddedWithKey, issued.Digest,
+				relayFileHasKeyAndUser(args[0], issued.Hash))
+			if err != nil {
+				var notAdopted *relay.NotAdoptedError
+				if errors.As(err, &notAdopted) {
+					return relayAdoptionError(lvl, notAdopted.PID, issued.ID, notAdopted.Reason)
+				}
+				return err
+			}
+			line, err := relayAdoptionLine(lvl, args[0], issued.UserDisabled, result)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(a.stdout, line)
 			return err
 		},
 	}
 	cmd.Flags().StringVar(&note, "note", "", "note to record with the user")
+	cmd.Flags().BoolVar(&issueKey, "issue-key", false, "issue the new user a relay API key")
+	cmd.Flags().StringVar(&keyNote, "key-note", "", "note to record with the issued key")
+	cmd.Flags().StringVar(&keyFile, "key-file", "", "write the issued key to a new file instead of showing it")
 	return cmd
 }
 
@@ -111,23 +163,26 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 func (a *app) newRelayUserDisableCommand(disable bool) *cobra.Command {
 	verb, state, action := "disable", "disabled", "Disabled"
 	short := "Disable a relay user"
+	kind, holds := relay.ChangeUserDisabled, relayFileUserDisabled
 	if !disable {
 		verb, state, action = "enable", "enabled", "Enabled"
 		short = "Enable a relay user"
+		kind, holds = relay.ChangeUserEnabled, relayFileUserEnabled
 	}
 	return &cobra.Command{
 		Use:   verb + " <user>",
 		Short: short,
 		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := refuseRelayKeyAsUser(args[0]); err != nil {
 				return err
 			}
-			lvl, path, err := a.deps.relayUsersFile(a.deps.euid())
+			euid := a.deps.euid()
+			lvl, path, err := a.deps.relayUsersFile(euid)
 			if err != nil {
 				return err
 			}
-			changed, _, err := a.deps.relaySetDisabled(path, args[0], disable)
+			changed, digest, err := a.deps.relaySetDisabled(path, args[0], disable)
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}
@@ -136,8 +191,19 @@ func (a *app) newRelayUserDisableCommand(disable bool) *cobra.Command {
 					args[0], state, relayLevelName(lvl), path)
 				return err
 			}
-			_, err = fmt.Fprintf(a.stdout, "%s relay user %s in the %s-level relay's users file %s.\n",
-				action, args[0], relayLevelName(lvl), path)
+			if _, err := fmt.Fprintf(a.stdout, "%s relay user %s in the %s-level relay's users file %s.\n",
+				action, args[0], relayLevelName(lvl), path); err != nil {
+				return err
+			}
+			result, err := a.relayWaitAdopted(cmd.Context(), euid, path, kind, digest, holds(args[0]))
+			if err != nil {
+				var notAdopted *relay.NotAdoptedError
+				if errors.As(err, &notAdopted) {
+					return relayChangeAdoptionError(kind, lvl, args[0], "", notAdopted.PID, notAdopted.Reason)
+				}
+				return err
+			}
+			_, err = io.WriteString(a.stdout, relayChangeAdoptionLine(kind, lvl, args[0], result))
 			return err
 		},
 	}
@@ -148,29 +214,44 @@ func (a *app) newRelayUserRemoveCommand() *cobra.Command {
 		Use:   "remove <user>",
 		Short: "Remove a relay user and its relay API keys",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := refuseRelayKeyAsUser(args[0]); err != nil {
 				return err
 			}
-			lvl, path, err := a.deps.relayUsersFile(a.deps.euid())
+			euid := a.deps.euid()
+			lvl, path, err := a.deps.relayUsersFile(euid)
 			if err != nil {
 				return err
 			}
-			keys, _, err := a.deps.relayRemoveUser(path, args[0])
+			keys, digest, err := a.deps.relayRemoveUser(path, args[0])
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}
+			var line string
 			switch keys {
 			case 0:
-				_, err = fmt.Fprintf(a.stdout, "Removed relay user %s from the %s-level relay's users file %s.\n",
+				line = fmt.Sprintf("Removed relay user %s from the %s-level relay's users file %s.\n",
 					args[0], relayLevelName(lvl), path)
 			case 1:
-				_, err = fmt.Fprintf(a.stdout, "Removed relay user %s and its relay API key from the %s-level relay's users file %s.\n",
+				line = fmt.Sprintf("Removed relay user %s and its relay API key from the %s-level relay's users file %s.\n",
 					args[0], relayLevelName(lvl), path)
 			default:
-				_, err = fmt.Fprintf(a.stdout, "Removed relay user %s and its %d relay API keys from the %s-level relay's users file %s.\n",
+				line = fmt.Sprintf("Removed relay user %s and its %d relay API keys from the %s-level relay's users file %s.\n",
 					args[0], keys, relayLevelName(lvl), path)
 			}
+			if _, err := io.WriteString(a.stdout, line); err != nil {
+				return err
+			}
+			result, err := a.relayWaitAdopted(cmd.Context(), euid, path, relay.ChangeUserRemoved, digest,
+				relayFileUserAbsent(args[0]))
+			if err != nil {
+				var notAdopted *relay.NotAdoptedError
+				if errors.As(err, &notAdopted) {
+					return relayChangeAdoptionError(relay.ChangeUserRemoved, lvl, args[0], "", notAdopted.PID, notAdopted.Reason)
+				}
+				return err
+			}
+			_, err = io.WriteString(a.stdout, relayChangeAdoptionLine(relay.ChangeUserRemoved, lvl, args[0], result))
 			return err
 		},
 	}
@@ -190,7 +271,7 @@ func (a *app) newRelayKeyCommand() *cobra.Command {
 }
 
 func (a *app) newRelayKeyIssueCommand() *cobra.Command {
-	var note string
+	var note, keyFile string
 	cmd := &cobra.Command{
 		Use:   "issue <user>",
 		Short: "Issue a relay API key to a relay user",
@@ -204,17 +285,24 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			issued, err := a.deps.relayIssueKey(path, args[0], note, "")
+			issued, err := a.deps.relayIssueKey(path, args[0], note, keyFile)
 			if err != nil {
+				if issued.ID != "" {
+					// The file holds the new key's hash, because only the
+					// directory sync after the rename failed; print the key as
+					// usual before the failure.
+					if werr := writeRelayIssued(a.stdout, lvl, path, args[0], issued); werr != nil {
+						return werr
+					}
+				}
 				return relayChangeError(lvl, path, err)
 			}
 			// Print the key before the wait, so no wait outcome can lose it.
-			if _, err := fmt.Fprintf(a.stdout, "Issued relay API key %s to relay user %s in the %s-level relay's users file %s.\n%s\n"+
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
-				issued.ID, args[0], relayLevelName(lvl), path, issued.Key); err != nil {
+			if err := writeRelayIssued(a.stdout, lvl, path, args[0], issued); err != nil {
 				return err
 			}
-			result, err := a.deps.relayWaitAdopted(cmd.Context(), euid, path, issued)
+			result, err := a.relayWaitAdopted(cmd.Context(), euid, path, relay.ChangeKeyIssued, issued.Digest,
+				relayFileHasValidKey(issued.Hash))
 			if err != nil {
 				var notAdopted *relay.NotAdoptedError
 				if errors.As(err, &notAdopted) {
@@ -231,6 +319,7 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&note, "note", "", "note to record with the key")
+	cmd.Flags().StringVar(&keyFile, "key-file", "", "write the key to a new file instead of showing it")
 	return cmd
 }
 
@@ -253,6 +342,165 @@ func relayAdoptionLine(lvl relay.Level, user string, disabled bool, result relay
 			relayLevelName(lvl)), nil
 	}
 	return "", fmt.Errorf("cannot confirm the relay's adoption: unexpected result %d", result.Adoption)
+}
+
+// writeRelayIssued prints the lines of an issued key: the key itself, or the
+// file it was written to.
+func writeRelayIssued(w io.Writer, lvl relay.Level, path, user string, issued relayusers.Issued) error {
+	first := fmt.Sprintf("Issued relay API key %s to relay user %s in the %s-level relay's users file %s.\n",
+		issued.ID, user, relayLevelName(lvl), path)
+	if issued.KeyFile != "" {
+		_, err := fmt.Fprintf(w, "%sWrote relay API key %s to %s.\n", first, issued.ID, issued.KeyFile)
+		return err
+	}
+	_, err := fmt.Fprintf(w, "%s%s\nThis key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
+		first, issued.Key)
+	return err
+}
+
+// relayWaitAdopted builds the adoption request for a change and waits for the
+// running relay of the level.
+func (a *app) relayWaitAdopted(ctx context.Context, euid int, usersFile string, kind relay.ChangeKind, digest string, holds func(relayusers.File) bool) (relay.AdoptionResult, error) {
+	statusFile, err := a.deps.relayStatusFile(euid)
+	if err != nil {
+		return relay.AdoptionResult{}, err
+	}
+	return a.deps.relayWaitAdopted(ctx, relay.AdoptionRequest{
+		StatusFile: statusFile,
+		UsersFile:  usersFile,
+		Kind:       kind,
+		Digest:     digest,
+		Holds:      holds,
+		Bound:      relay.AdoptionBound,
+	})
+}
+
+// relayFileHasValidKey reports whether the file holds the key hash and the key
+// is not revoked.
+func relayFileHasValidKey(hash string) func(relayusers.File) bool {
+	return func(f relayusers.File) bool {
+		for _, u := range f.Users {
+			for _, k := range u.Keys {
+				if k.Hash == hash && k.Revoked.IsZero() {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
+// relayFileHasKeyAndUser reports whether the file holds the user and the key
+// hash.
+func relayFileHasKeyAndUser(user, hash string) func(relayusers.File) bool {
+	return func(f relayusers.File) bool {
+		for _, u := range f.Users {
+			if u.Name != user {
+				continue
+			}
+			for _, k := range u.Keys {
+				if k.Hash == hash {
+					return true
+				}
+			}
+			return false
+		}
+		return false
+	}
+}
+
+// relayFileKeyRevokedOrAbsent reports whether the key id is marked revoked or
+// is absent.
+func relayFileKeyRevokedOrAbsent(id string) func(relayusers.File) bool {
+	return func(f relayusers.File) bool {
+		for _, u := range f.Users {
+			for _, k := range u.Keys {
+				if k.ID == id {
+					return !k.Revoked.IsZero()
+				}
+			}
+		}
+		return true
+	}
+}
+
+// relayFileUserDisabled reports whether the user is present and disabled.
+func relayFileUserDisabled(name string) func(relayusers.File) bool {
+	return func(f relayusers.File) bool {
+		for _, u := range f.Users {
+			if u.Name == name {
+				return u.Disabled
+			}
+		}
+		return false
+	}
+}
+
+// relayFileUserEnabled reports whether the user is present and enabled.
+func relayFileUserEnabled(name string) func(relayusers.File) bool {
+	return func(f relayusers.File) bool {
+		for _, u := range f.Users {
+			if u.Name == name {
+				return !u.Disabled
+			}
+		}
+		return false
+	}
+}
+
+// relayFileUserAbsent reports whether the user is absent.
+func relayFileUserAbsent(name string) func(relayusers.File) bool {
+	return func(f relayusers.File) bool {
+		for _, u := range f.Users {
+			if u.Name == name {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// relayChangeAdoptionLine renders the adoption line of a change that is not a
+// key issue.
+func relayChangeAdoptionLine(kind relay.ChangeKind, lvl relay.Level, user string, result relay.AdoptionResult) string {
+	switch result.Adoption {
+	case relay.Adopted:
+		relayText := fmt.Sprintf("The running %s-level relay (pid %d)", relayLevelName(lvl), result.PID)
+		switch kind {
+		case relay.ChangeKeyRevoked:
+			return relayText + " has adopted the revocation; the key is refused now.\n"
+		case relay.ChangeUserEnabled:
+			return relayText + " has adopted the change; the active keys of relay user " + user + " are accepted now.\n"
+		default:
+			return relayText + " has adopted the change; the keys of relay user " + user + " are refused now.\n"
+		}
+	case relay.NotRunning:
+		return fmt.Sprintf("No %s-level relay is running; the change takes effect when the relay starts.\n", relayLevelName(lvl))
+	}
+	return ""
+}
+
+// relayChangeAdoptionError renders the failure of a change's wait.
+func relayChangeAdoptionError(kind relay.ChangeKind, lvl relay.Level, user, id string, pid int, reason string) error {
+	relayText := fmt.Sprintf("the running %s-level relay", relayLevelName(lvl))
+	if pid > 0 {
+		relayText = fmt.Sprintf("the running %s-level relay (pid %d)", relayLevelName(lvl), pid)
+	}
+	switch kind {
+	case relay.ChangeKeyRevoked:
+		return fmt.Errorf("cannot confirm that %s adopted the revocation of relay API key %s: %s; "+
+			"Brokers using the key may keep working until the relay adopts the file", relayText, id, reason)
+	case relay.ChangeUserDisabled:
+		return fmt.Errorf("cannot confirm that %s adopted the disabling of relay user %s: %s; "+
+			"Brokers using the user's keys may keep working until the relay adopts the file", relayText, user, reason)
+	case relay.ChangeUserEnabled:
+		return fmt.Errorf("cannot confirm that %s adopted the enabling of relay user %s: %s; "+
+			"the user's keys stay refused until the relay adopts the file", relayText, user, reason)
+	case relay.ChangeUserRemoved:
+		return fmt.Errorf("cannot confirm that %s adopted the removal of relay user %s: %s; "+
+			"Brokers using the user's keys may keep working until the relay adopts the file", relayText, user, reason)
+	}
+	return fmt.Errorf("cannot confirm that %s adopted the change: %s", relayText, reason)
 }
 
 // relayAdoptionError renders the failure of a wait that was not confirmed.
@@ -342,12 +590,13 @@ func (a *app) newRelayKeyRevokeCommand() *cobra.Command {
 		Use:   "revoke <key id>",
 		Short: "Revoke a relay API key",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.ToLower(args[0])
 			if looksLikeRelayKey(id) {
 				return errors.New("a relay API key is not a key id; pass the key's id")
 			}
-			lvl, path, err := a.deps.relayUsersFile(a.deps.euid())
+			euid := a.deps.euid()
+			lvl, path, err := a.deps.relayUsersFile(euid)
 			if err != nil {
 				return err
 			}
@@ -360,8 +609,20 @@ func (a *app) newRelayKeyRevokeCommand() *cobra.Command {
 					id, revoked.User, relayLevelName(lvl), path)
 				return err
 			}
-			_, err = fmt.Fprintf(a.stdout, "Revoked relay API key %s of relay user %s in the %s-level relay's users file %s.\n",
-				id, revoked.User, relayLevelName(lvl), path)
+			if _, err := fmt.Fprintf(a.stdout, "Revoked relay API key %s of relay user %s in the %s-level relay's users file %s.\n",
+				id, revoked.User, relayLevelName(lvl), path); err != nil {
+				return err
+			}
+			result, err := a.relayWaitAdopted(cmd.Context(), euid, path, relay.ChangeKeyRevoked, revoked.Digest,
+				relayFileKeyRevokedOrAbsent(id))
+			if err != nil {
+				var notAdopted *relay.NotAdoptedError
+				if errors.As(err, &notAdopted) {
+					return relayChangeAdoptionError(relay.ChangeKeyRevoked, lvl, revoked.User, id, notAdopted.PID, notAdopted.Reason)
+				}
+				return err
+			}
+			_, err = io.WriteString(a.stdout, relayChangeAdoptionLine(relay.ChangeKeyRevoked, lvl, revoked.User, result))
 			return err
 		},
 	}

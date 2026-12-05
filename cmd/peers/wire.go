@@ -185,20 +185,15 @@ func realDeps(version string) deps {
 		relaySetDisabled: relayusers.SetDisabled,
 		relayRemoveUser:  relayusers.RemoveUser,
 		relayIssueKey:    relayusers.IssueKey,
-		relayWaitAdopted: func(ctx context.Context, euid int, usersFile string, issued relayusers.Issued) (relay.AdoptionResult, error) {
+		relayStatusFile: func(euid int) (string, error) {
 			paths, err := relayRunPaths(euid)
 			if err != nil {
-				return relay.AdoptionResult{}, err
+				return "", err
 			}
-			return relay.WaitAdopted(ctx, relay.AdoptionRequest{
-				StatusFile: paths.StatusFile,
-				UsersFile:  usersFile,
-				Digest:     issued.Digest,
-				KeyHash:    relayusers.HashKey(issued.Key),
-				Bound:      relay.AdoptionBound,
-			})
+			return paths.StatusFile, nil
 		},
-		relayRevokeKey: relayusers.RevokeKey,
+		relayWaitAdopted: relay.WaitAdopted,
+		relayRevokeKey:   relayusers.RevokeKey,
 	}
 	return d
 }
