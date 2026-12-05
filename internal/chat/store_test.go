@@ -28,7 +28,7 @@ func openTestStore(t *testing.T) *Store {
 
 func mustCreate(t *testing.T, s *Store, name string, defaultTopics []string) *Running {
 	t.Helper()
-	r, err := s.Create(name, defaultTopics)
+	r, err := s.Create(name, defaultTopics, nil)
 	if err != nil {
 		t.Fatalf("Create(%q): %v", name, err)
 	}
@@ -169,12 +169,35 @@ func TestCreateNilTopics(t *testing.T) {
 	closeRunning(t, r)
 }
 
+// TestCreateStoresTopics checks that Create stores the given first-membership
+// topics privately, without a description, and leaves the default topics alone.
+func TestCreateStoresTopics(t *testing.T) {
+	s := openTestStore(t)
+	r, err := s.Create("alice", []string{"d1"}, []string{"t1", "t2"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	defer closeRunning(t, r)
+
+	want := []Topic{{Name: "t1"}, {Name: "t2"}}
+	stored, err := readSessionFile(filepath.Join(s.dir, r.Session().ID))
+	if err != nil {
+		t.Fatalf("readSessionFile: %v", err)
+	}
+	if !reflect.DeepEqual(stored.Topics, want) {
+		t.Fatalf("Topics = %#v, want %#v", stored.Topics, want)
+	}
+	if !reflect.DeepEqual(stored.DefaultTopics, []string{"d1"}) {
+		t.Fatalf("DefaultTopics = %v, want [d1]", stored.DefaultTopics)
+	}
+}
+
 // TestCreateRejectsInvalidName checks that a non-compliant name returns the
 // *envelope.NameError and creates nothing.
 func TestCreateRejectsInvalidName(t *testing.T) {
 	s := openTestStore(t)
 	for _, name := range []string{"Alice", "a@b"} {
-		_, err := s.Create(name, nil)
+		_, err := s.Create(name, nil, nil)
 		var nameErr *envelope.NameError
 		if !errors.As(err, &nameErr) {
 			t.Fatalf("Create(%q) = %v, want *envelope.NameError", name, err)
@@ -195,7 +218,7 @@ func TestCreateRejectsTakenName(t *testing.T) {
 	r := mustCreate(t, s, "alice", nil)
 	closeRunning(t, r)
 
-	_, err := s.Create("alice", nil)
+	_, err := s.Create("alice", nil, nil)
 	want := `this account already has a chat session named "alice"`
 	if err == nil || err.Error() != want {
 		t.Fatalf("Create = %v, want %q", err, want)
@@ -220,7 +243,7 @@ func TestCreateConcurrentSameName(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, err := s.Create("alice", nil)
+			r, err := s.Create("alice", nil, nil)
 			results <- result{r: r, err: err}
 		}()
 	}
@@ -551,7 +574,7 @@ func TestCreateCleanupAfterRename(t *testing.T) {
 	}
 	t.Cleanup(func() { removeSessionDir = origRemove })
 
-	_, err := s.Create("alice", nil)
+	_, err := s.Create("alice", nil, nil)
 	want := `cannot create chat session "alice": `
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("Create = %v, want a prefix %q", err, want)
@@ -668,7 +691,7 @@ func TestCreateConcurrentList(t *testing.T) {
 	const rounds = 2000
 	for i := 0; i < rounds; i++ {
 		name := fmt.Sprintf("s%d", i)
-		r, err := s.Create(name, nil)
+		r, err := s.Create(name, nil, nil)
 		if err != nil {
 			close(stop)
 			listWG.Wait()

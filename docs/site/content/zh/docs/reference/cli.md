@@ -433,6 +433,7 @@ peers chat [command]
 失败文本如下：
 
 - 名称不合规：`the name <rule>`，即合规检查最先不满足的那条规则，不回显名称。
+- 一次 `new` 的 `--topic` 值不是合法话题名：`cannot create chat session "<x>": topic name <t> must be 1 to 256 bytes of UTF-8 without control characters; nothing was created`，其中 `<t>` 是第一个这样的值，按 Go 的 `%q` 加引号。
 - 名称已被别的会话占用：`this account already has a chat session named "<x>"`。
 - 参数匹配不到任何会话：`this account has no chat session named or identified "<x>"`。
 - 会话正由另一个进程运行：`chat session "<name>" (<id>) is running in another process`。
@@ -454,6 +455,7 @@ peers chat new <name> [flags]
 在当前工作目录创建名为 `<name>` 的聊天会话，并在本进程里运行它。默认话题取自创建时的工作目录，之后不再改变，即使以后在别的目录恢复该会话也一样。
 
 - `--json` 在终端上使用行模式。不给时，只要标准输入不是终端就用行模式，否则使用交互界面。
+- `--topic <name>` 在会话首次登记时加入话题 `<name>`，无论自动加入是否开启，并像用 `/join` 加入的话题那样与会话一起保存，因此恢复的会话会回到该话题。可以给多次；同一名称给两次只算一次，逗号是名称的一部分。用 `--topic` 指定的话题不是默认话题：不带话题的 `/join` 与 `/leave` 仍只作用于取自工作目录的默认话题。不是 1 到 256 字节的合法 UTF-8 或含控制字符的值会失败，文本为 `cannot create chat session "<name>": topic name "<topic>" must be 1 to 256 bytes of UTF-8 without control characters; nothing was created`。
 
 缺少或多给参数属于用法错误。名称已被别的会话占用时失败，文本为 `this account already has a chat session named "<name>"`；名称不合规时失败，文本为 `the name <rule>`。创建被拒绝时不留下任何会话。
 

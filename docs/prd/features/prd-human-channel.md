@@ -276,6 +276,14 @@ The command-line client MUST NOT connect to a relay.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/chat_test.go` `TestChatSessionManagement/REQ-human-channel-035 unknown session`
 
+### REQ-human-channel-036
+
+`peers chat new` MUST accept one or more topic names, and the new chat session's agent MUST be in each named topic after its first registration, whether or not auto-join is turned off.
+
+- **Acceptance**: In a directory with no project configuration file and no git repository, create the chat session `alice` with the topics `t1` and `t2` named on the command line, and the chat session `bob` there with `t1` named. Without any join operation, listing the topics `alice` is in gives exactly `t1` and `t2`, and the agent list of each session contains the other. End `alice` and resume it: it is in exactly `t1` and `t2`. In a directory whose project configuration file declares the topic `t3` and turns auto-join off, create `carol` with `t1` named: it is in exactly `t1`, and joining without a name joins `t3` (`REQ-human-channel-027`). Creating a chat session with an empty topic name fails with the reason stated, and the list of chat sessions does not contain it.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-human-channel-036 topics at creation`
+
 ## Data Requirements
 
 - A chat session's name, identifier, default topic, topic membership and message record are stored under `~/.peers/chat/` in the creating account's home directory on the user's host and are readable only by that account (`REQ-human-channel-022`). The message record is kept until the session is deleted (`REQ-human-channel-018`) or uninstallation removes that account's chat sessions (`REQ-broker-config-125`, `REQ-broker-config-127`); a system-level uninstallation leaves it in place (`REQ-broker-config-128`).
