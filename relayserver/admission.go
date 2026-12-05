@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -97,6 +98,7 @@ const (
 // closes.
 type tracked struct {
 	conn       net.Conn
+	id         string
 	peer       netip.Addr
 	accepted   time.Time
 	base       time.Duration
@@ -145,6 +147,7 @@ type admission struct {
 	levels    [levelHeaders + 1][]*tracked
 	perSource map[string]int
 	evictions int
+	nextID    uint64
 
 	untrustedMinutes  []untrustedMinute
 	lastUntrustedPeer netip.Addr
@@ -182,6 +185,8 @@ func (a *admission) accept(c net.Conn) (*tracked, bool) {
 	t.source = sourceOf(t.peer)
 
 	a.mu.Lock()
+	a.nextID++
+	t.id = strconv.FormatUint(a.nextID, 10)
 	t.base = a.cfg.handshakeTimeout
 
 	if len(a.open)-a.fullOpen >= a.cfg.maxConnections {
