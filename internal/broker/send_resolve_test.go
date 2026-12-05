@@ -207,12 +207,12 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 	member := func(ref string) []deliveryRemoteEntry {
 		return []deliveryRemoteEntry{{Member: remoteMember{Name: "frontend", Ref: ref}, Topics: []string{"t1"}}}
 	}
-	// wantSkipped is the parent's description for a miss where a visible
-	// candidate was matched and skipped: no shared-topic hint.
-	wantSkipped := func(name string) string {
-		return `Not sent: no agent named "` + name + `" on the Brokers known as "hostB": hostB (` +
-			first.String() + `), hostB (` + second.String() + `)`
-	}
+	// wantOwner, wantByRef and wantPrevName are the descriptions the single-Broker
+	// path gives for a visible candidate it skipped, with the shared alias's where.
+	wantOwner := `Not sent: no agent named "worker" on the Brokers known as "hostB": the name belongs to another account; an agent of a different account is reached only by its full address with a disambiguator`
+	wantByRef := `Not sent: worker does not name the agent with ref abcdef123456 on the Brokers known as "hostB"`
+	wantPrevName := `Not sent: worker is now worker3 [abcdef123456]@` + FingerprintPrefix([32]byte(first)) +
+		` on the Brokers known as "hostB"`
 
 	t.Run("one agent matches", func(t *testing.T) {
 		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{first: member("111111")})
@@ -267,6 +267,40 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		}
 	})
 
+	t.Run("a visible agent of another account", func(t *testing.T) {
+		// This Broker and one peer share the alias hostB. The name belongs to
+		// account 1001, but the visible worker is account 1002's.
+		f, calls := newResolveFixture(t)
+		f.peers.selfAlias = "hostB"
+		f.peers.effective[first] = "hostB"
+		f.peers.roles[first] = pairing.RoleDialer
+		caller := f.caller("api-worker")
+		f.share(caller.ID, "t1")
+		worker := handTestAgent("worker", "target-worker-other", 1002, nil)
+		worker.NameOwned = true
+		worker.NameOwnerUID = 1001
+		f.agents.put(worker)
+		f.share(worker.ID, "t1")
+
+		err := f.delivery.Send(context.Background(), caller, "worker@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		if e.Message != wantOwner {
+			t.Fatalf("message = %q, want %q", e.Message, wantOwner)
+		}
+		if !strings.Contains(f.log.String(), EvDeliveryRefusedOwner) {
+			t.Fatalf("log = %q, want a %s record", f.log.String(), EvDeliveryRefusedOwner)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
+
 	t.Run("a visible match that requires a ref", func(t *testing.T) {
 		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{
 			first: {{Member: remoteMember{Name: "worker", Ref: "abcdef123456", RefRequired: true}, Topics: []string{"t1"}}},
@@ -279,8 +313,8 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
 			t.Fatalf("code = %v, want not_found", e.Code)
 		}
-		if want := wantSkipped("worker"); e.Message != want {
-			t.Fatalf("message = %q, want %q", e.Message, want)
+		if e.Message != wantOwner {
+			t.Fatalf("message = %q, want %q", e.Message, wantOwner)
 		}
 		if len(*calls) != 0 {
 			t.Fatalf("dispatches = %d, want 0", len(*calls))
@@ -299,8 +333,8 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
 			t.Fatalf("code = %v, want not_found", e.Code)
 		}
-		if want := wantSkipped("worker"); e.Message != want {
-			t.Fatalf("message = %q, want %q", e.Message, want)
+		if e.Message != wantByRef {
+			t.Fatalf("message = %q, want %q", e.Message, wantByRef)
 		}
 		if len(*calls) != 0 {
 			t.Fatalf("dispatches = %d, want 0", len(*calls))
@@ -319,7 +353,31 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
 			t.Fatalf("code = %v, want not_found", e.Code)
 		}
-		if want := wantSkipped("worker"); e.Message != want {
+		if e.Message != wantPrevName {
+			t.Fatalf("message = %q, want %q", e.Message, wantPrevName)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
+
+	t.Run("a visible candidate that requires a ref whose previous name is the name sent to", func(t *testing.T) {
+		// The single-Broker path skips a ref-required candidate when it collects
+		// previous-name matches, so the shared alias must give the plain text too.
+		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{
+			first: {{Member: remoteMember{Name: "worker3", Ref: "abcdef123456", PrevName: "worker", RefRequired: true}, Topics: []string{"t1"}}},
+		})
+		err := f.delivery.Send(context.Background(), caller, "worker@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		want := `Not sent: no agent named "worker" on the Brokers known as "hostB": hostB (` +
+			first.String() + `), hostB (` + second.String() + `); agents are visible only to agents they share a topic with`
+		if e.Message != want {
 			t.Fatalf("message = %q, want %q", e.Message, want)
 		}
 		if len(*calls) != 0 {

@@ -104,7 +104,10 @@ type selectedTarget struct {
 func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr parsedAddress, given string, matches []brokerMatch, text, msgID string, deadline time.Time) error {
 	var sel []selectedTarget
 	invisible := false
-	skippedVisible := false
+	ownerSkip := false
+	refSkip := false
+	var prevAddrs []string
+	var refusal nameOwnerRefusal
 	selfFP := d.deps.Brokers.Self()
 	for _, m := range matches {
 		var cands []candidate
@@ -122,10 +125,15 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 				uniqueAddressFunc(m.Fingerprint))
 			refMatch = remoteRefMatch
 		}
-		idx, inv, skipped := selectAgents(addr, cands, refMatch)
-		invisible = invisible || inv
-		skippedVisible = skippedVisible || skipped
-		for _, i := range idx {
+		r := selectAgents(addr, cands, refMatch)
+		invisible = invisible || r.invisible
+		ownerSkip = ownerSkip || r.ownerSkip
+		refSkip = refSkip || r.refSkip
+		prevAddrs = append(prevAddrs, r.prevNameAddrs...)
+		if r.refusal.OwnerKnown {
+			refusal = r.refusal
+		}
+		for _, i := range r.selected {
 			sel = append(sel, selectedTarget{cand: cands[i], fp: m.Fingerprint, self: m.Self, alias: m.Alias})
 		}
 	}
@@ -136,10 +144,24 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
 				"%s is not visible on the Brokers known as %q", addr.Name, addr.Broker.Text)
 		}
-		if skippedVisible {
+		if ownerSkip {
+			if refusal.OwnerKnown {
+				d.logDeliveryRefusedOwner(refusal.Name, refusal.OwnerUID, refusal.MatchedUIDs, caller.Ref)
+			}
 			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
-				"no agent named %q on the Brokers known as %q: %s",
-				addr.Name, addr.Broker.Text, brokerLabels(matches))
+				"no agent named %q on the Brokers known as %q: the name belongs to another account; an agent of a different account is reached only by its full address with a disambiguator",
+				addr.Name, addr.Broker.Text)
+		}
+		if refSkip {
+			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+				"%s does not name the agent with ref %s on the Brokers known as %q",
+				addr.Name, addr.Ref, addr.Broker.Text)
+		}
+		if len(prevAddrs) > 0 {
+			sort.Strings(prevAddrs)
+			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+				"%s is now %s on the Brokers known as %q",
+				addr.Name, strings.Join(prevAddrs, ", "), addr.Broker.Text)
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 			"no agent named %q on the Brokers known as %q: %s; %s",
