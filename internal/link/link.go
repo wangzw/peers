@@ -28,6 +28,7 @@ type Link struct {
 	rejectLinger                time.Duration
 	maxUnauthenticated          int
 	maxUnauthenticatedPerSource int
+	maxUnauthenticatedPerRelay  int
 	maxStateFrames              int
 	maxStateBytes               int
 	enforcementMinTime          time.Duration

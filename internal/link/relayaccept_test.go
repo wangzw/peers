@@ -190,6 +190,30 @@ func TestAcceptRelayedEstablishesKnownPeer(t *testing.T) {
 	}
 }
 
+// TestAcceptRelayedViaDropsDialerTag checks that an accepted connection whose
+// remote carries a dialer tag establishes a link whose Via is the relay's
+// host:port without the tag.
+func TestAcceptRelayedViaDropsDialerTag(t *testing.T) {
+	acceptor := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
+	dialer := newAcceptTestLink(t, "b", nil)
+
+	addr := relayAcceptListener(t, testRelayOne+"#tagged", acceptor.AcceptRelayed)
+	linktest.Introduce(dialer.peers, acceptor.peers, "b", "a", addr)
+	acceptor.Start()
+	dialer.Start()
+
+	fpAcceptor := acceptor.peers.Fingerprint()
+	fpDialer := dialer.peers.Fingerprint()
+	waitFor(t, func() bool {
+		return acceptor.State(fpDialer).Phase == PhaseEstablished &&
+			dialer.State(fpAcceptor).Phase == PhaseEstablished
+	})
+
+	if got := acceptor.State(fpDialer).Via; got != testRelayOne {
+		t.Fatalf("acceptor Via = %q, want %q without the dialer tag", got, testRelayOne)
+	}
+}
+
 // TestAcceptRelayedRejectsUnknownPeer checks REQ-relay-005: an unknown
 // fingerprint arriving through a relay is rejected and audited with the relay
 // source, and no link record is created.
@@ -352,7 +376,7 @@ func TestRelayListenerPushAndAcceptAfterClose(t *testing.T) {
 // earliest connection of the busiest source.
 func TestAcceptRelayedSharesGlobalConnectionLimit(t *testing.T) {
 	l := newAcceptTestLink(t, "a", relaylinktest.NewFakeRelays())
-	l.unauth = newUnauthRegistry(4, 2, l.firstFrameTimeout, l.logger, l.clock.AfterFunc)
+	l.unauth = newUnauthRegistry(4, 2, maxUnauthenticatedPerRelay, l.firstFrameTimeout, l.logger, l.clock.AfterFunc)
 
 	var r1 []net.Conn
 	for i := 0; i < 2; i++ {

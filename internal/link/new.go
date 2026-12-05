@@ -51,6 +51,7 @@ func New(opts Options) (*Link, error) {
 		rejectLinger:                time.Second,
 		maxUnauthenticated:          64,
 		maxUnauthenticatedPerSource: 8,
+		maxUnauthenticatedPerRelay:  maxUnauthenticatedPerRelay,
 		maxStateFrames:              defaultMaxStateFrames,
 		maxStateBytes:               defaultMaxStateBytes,
 		enforcementMinTime:          5 * time.Second,
@@ -69,7 +70,7 @@ func New(opts Options) (*Link, error) {
 	l.notifier = newNotifier(l)
 
 	// TLS dialing, server credentials and gRPC streams
-	l.unauth = newUnauthRegistry(l.maxUnauthenticated, l.maxUnauthenticatedPerSource, l.firstFrameTimeout, l.logger, l.clock.AfterFunc)
+	l.unauth = newUnauthRegistry(l.maxUnauthenticated, l.maxUnauthenticatedPerSource, l.maxUnauthenticatedPerRelay, l.firstFrameTimeout, l.logger, l.clock.AfterFunc)
 
 	// frame dispatch and send API
 	l.stateHandlers = make(map[FrameKind]func(peer Fingerprint, f Frame))
