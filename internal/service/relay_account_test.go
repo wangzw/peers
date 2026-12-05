@@ -142,7 +142,7 @@ func relayAccountOptions(t *testing.T, goos string) (Options, *fakeSystemAccount
 	return opts, fake
 }
 
-func readRelayAccountRecord(t *testing.T, opts Options) string {
+func relayAccountRecordContents(t *testing.T, opts Options) string {
 	t.Helper()
 	data, err := os.ReadFile(rooted(opts, relayAccountRecordPath))
 	if err != nil {
@@ -169,8 +169,8 @@ func TestEnsureRelayAccountLinuxCreatesGroupThenAccount(t *testing.T) {
 	if !reflect.DeepEqual(fake.commands, wantCommands) {
 		t.Errorf("commands = %v, want %v", fake.commands, wantCommands)
 	}
-	if want := "group peers-relay\naccount peers-relay\n"; readRelayAccountRecord(t, opts) != want {
-		t.Errorf("record = %q, want %q", readRelayAccountRecord(t, opts), want)
+	if want := "group peers-relay\naccount peers-relay\n"; relayAccountRecordContents(t, opts) != want {
+		t.Errorf("record = %q, want %q", relayAccountRecordContents(t, opts), want)
 	}
 }
 
@@ -192,8 +192,8 @@ func TestEnsureRelayAccountLinuxReusesAnExistingGroup(t *testing.T) {
 	if !reflect.DeepEqual(fake.commands, wantCommands) {
 		t.Errorf("commands = %v, want %v", fake.commands, wantCommands)
 	}
-	if want := "account peers-relay\n"; readRelayAccountRecord(t, opts) != want {
-		t.Errorf("record = %q, want %q", readRelayAccountRecord(t, opts), want)
+	if want := "account peers-relay\n"; relayAccountRecordContents(t, opts) != want {
+		t.Errorf("record = %q, want %q", relayAccountRecordContents(t, opts), want)
 	}
 }
 
@@ -330,7 +330,7 @@ func TestEnsureRelayAccountIsIdempotent(t *testing.T) {
 		t.Error("first call did not report creating the account")
 	}
 	commands := len(fake.commands)
-	record := readRelayAccountRecord(t, opts)
+	record := relayAccountRecordContents(t, opts)
 
 	second, err := EnsureRelayAccount(context.Background(), opts)
 	if err != nil {
@@ -344,7 +344,7 @@ func TestEnsureRelayAccountIsIdempotent(t *testing.T) {
 	if len(fake.commands) != commands {
 		t.Errorf("second call ran %d commands, want none", len(fake.commands)-commands)
 	}
-	if got := readRelayAccountRecord(t, opts); got != record {
+	if got := relayAccountRecordContents(t, opts); got != record {
 		t.Errorf("record changed to %q, want %q", got, record)
 	}
 }
@@ -380,8 +380,8 @@ func TestEnsureRelayAccountDarwinCreatesWithTheFirstFreeID(t *testing.T) {
 	if !reflect.DeepEqual(fake.commands, wantCommands) {
 		t.Errorf("commands = %v, want %v", fake.commands, wantCommands)
 	}
-	if want := "group _peers-relay\naccount _peers-relay\n"; readRelayAccountRecord(t, opts) != want {
-		t.Errorf("record = %q, want %q", readRelayAccountRecord(t, opts), want)
+	if want := "group _peers-relay\naccount _peers-relay\n"; relayAccountRecordContents(t, opts) != want {
+		t.Errorf("record = %q, want %q", relayAccountRecordContents(t, opts), want)
 	}
 }
 

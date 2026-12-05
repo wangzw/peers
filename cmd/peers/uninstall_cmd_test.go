@@ -467,6 +467,48 @@ func TestUninstallRootPurgeSkipsDataQuestion(t *testing.T) {
 	}
 }
 
+// TestUninstallPurgePrintsTheRelayAccountAndGroup checks that the entries a
+// system-level purge reports for the relay account and group are printed as
+// removed entries.
+func TestUninstallPurgePrintsTheRelayAccountAndGroup(t *testing.T) {
+	root := t.TempDir()
+	withUninstallSeams(t, uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
+		serviceBinary: func(service.Options) (string, bool, error) {
+			return "/usr/local/bin/peers", true, nil
+		},
+		uninstallSvc: func(service.Options) (service.Result, error) {
+			return service.Result{UnitPath: "/etc/systemd/system/peers-relay.service", Removed: true}, nil
+		},
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData: func(service.Options) ([]string, error) {
+			return []string{"/etc/peers", "account peers-relay", "group peers-relay"}, nil
+		},
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+		fileOwner:     func(string) (uint32, error) { return 0, nil },
+		removeFile:    func(string) error { return nil },
+		executable:    func() (string, error) { return "/usr/local/bin/peers", nil },
+		evalSymlinks:  func(path string) (string, error) { return path, nil },
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %s)", got, exitOK, stderr)
+	}
+	for _, want := range []string{"removed account peers-relay\n", "removed group peers-relay\n"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("stdout = %q, want it to contain %q", stdout.String(), want)
+		}
+	}
+}
+
 // TestUninstallRootPurgeWithTerminalSkipsDataQuestion checks that --purge does
 // not become the data question when a terminal is present.
 func TestUninstallRootPurgeWithTerminalSkipsDataQuestion(t *testing.T) {

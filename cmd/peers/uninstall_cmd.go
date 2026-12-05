@@ -84,7 +84,7 @@ func newUninstallCommand(a *app) *cobra.Command {
 		GroupID: groupInstall,
 		Args:    noPositionalArgs,
 	}
-	purge := cmd.Flags().Bool("purge", false, "also remove configuration, identity, audit and service logs, and an account's chat sessions")
+	purge := cmd.Flags().Bool("purge", false, "also remove configuration, identity, audit and service logs, an account's chat sessions, and the relay account and group the installation created")
 	yes := addYesFlag(cmd)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		return a.uninstallCmd(cmd.Context(), *purge, *yes)
@@ -673,6 +673,9 @@ func serviceBinaryIdentity(opts service.Options, binary string) string {
 // purgeLevel removes the data PurgeData lists for opts' level and, after the
 // call returns, prints each result before reporting a purge failure.
 func (a *app) purgeLevel(opts service.Options) error {
+	// The relay account and group are named by the relay hook, so a purge can
+	// remove only what the installation recorded creating.
+	opts.Relay = bindRelayHooks(opts.Relay, opts.Home)
 	removed, err := uninstallPurgeDataFn(opts)
 	for _, entry := range removed {
 		switch {
