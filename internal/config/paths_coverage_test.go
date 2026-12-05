@@ -278,6 +278,58 @@ func TestEnsureRuntimeDirRootMode(t *testing.T) {
 	assertDirMode(t, preferred, 0o755)
 }
 
+// TestEnsureRuntimeDirRootModeUnderTightUmask checks that root's runtime
+// directory gets mode 0755 under a umask of 027.
+func TestEnsureRuntimeDirRootModeUnderTightUmask(t *testing.T) {
+	old := syscall.Umask(0o027)
+	t.Cleanup(func() { syscall.Umask(old) })
+	withDirOwner(t, 0)
+	base := t.TempDir()
+	preferred := filepath.Join(base, "runtime")
+
+	oldRoot := runtimeRoot
+	runtimeRoot = func(int) string { return preferred }
+	t.Cleanup(func() { runtimeRoot = oldRoot })
+
+	got, err := ensureRuntimeDir(0)
+	if err != nil {
+		t.Fatalf("ensureRuntimeDir(0): %v", err)
+	}
+	if got != preferred {
+		t.Fatalf("ensureRuntimeDir(0) = %q, want %q", got, preferred)
+	}
+	assertDirMode(t, preferred, 0o755)
+}
+
+// TestEnsureDirDoesNotFollowASwappedSymlink checks that a symbolic link another
+// account puts at the path after the creation and before the mode is set is
+// neither followed nor changed: ensureDir refuses it and its target keeps its
+// mode.
+func TestEnsureDirDoesNotFollowASwappedSymlink(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "created")
+	target := filepath.Join(base, "target")
+	mkdir(t, target, 0o750)
+
+	old := afterDirCreate
+	afterDirCreate = func(string) {
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("remove the created directory: %v", err)
+		}
+		symlink(t, target, path)
+	}
+	t.Cleanup(func() { afterDirCreate = old })
+
+	err := ensureDir(path, 0o755, os.Geteuid(), permShared)
+	if err == nil {
+		t.Fatal("ensureDir accepted a symbolic link placed at the path")
+	}
+	if !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("error = %v, want it to name the symbolic link", err)
+	}
+	assertDirMode(t, target, 0o750)
+}
+
 // TestPrepareDataDirsModesUnderUmask checks that a directory prepareDataDirs
 // creates gets its required mode whatever the process umask: the system
 // /etc/peers and /var/log/peers with 0755, the system data directory with 0700,
@@ -384,8 +436,8 @@ func TestPrepareDataDirsSystemPaths(t *testing.T) {
 		if err == nil {
 			t.Fatal("prepareDataDirs accepted a configuration directory that is a regular file")
 		}
-		if !strings.Contains(err.Error(), "cannot create") {
-			t.Fatalf("error = %v, want it to name the failed creation", err)
+		if !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("error = %v, want it to refuse the regular file at the directory's path", err)
 		}
 		if _, statErr := os.Lstat(paths.DataDir); statErr == nil {
 			t.Error("the data directory was created after the configuration directory failed")
