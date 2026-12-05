@@ -188,6 +188,7 @@ type fakeConfig struct {
 
 	subscribedKeys []string
 	configFile     string
+	digest         string
 
 	loads        []fakeLoadCall
 	loadErr      error
@@ -481,6 +482,12 @@ func (f *fakeConfig) Audit(e config.Event) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.audits = append(f.audits, e)
+}
+
+func (f *fakeConfig) ConfigDigest() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.digest
 }
 
 func (f *fakeConfig) ReadAudit(since time.Time) ([]config.Event, error) {

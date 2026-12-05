@@ -62,6 +62,9 @@ type ConfigSource interface {
 	Audit(e config.Event)
 	// ReadAudit returns the events recorded since the given time.
 	ReadAudit(since time.Time) ([]config.Event, error)
+	// ConfigDigest returns the digest of the configuration bytes this Broker
+	// last adopted, in config.ConfigDigest's form.
+	ConfigDigest() string
 }
 
 type packageConfig struct{}
@@ -130,3 +133,5 @@ func (packageConfig) Audit(e config.Event) { config.Audit(e) }
 func (packageConfig) ReadAudit(since time.Time) ([]config.Event, error) {
 	return config.ReadAudit(since)
 }
+
+func (packageConfig) ConfigDigest() string { return config.ConfigDigest() }
