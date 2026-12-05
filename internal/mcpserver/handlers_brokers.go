@@ -163,9 +163,15 @@ func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (Conne
 	}
 
 	out := ConnectBrokerOut{
-		Alias:       resp.GetAlias(),
-		Fingerprint: hex.EncodeToString(resp.GetFingerprint()),
-		Host:        resp.GetShownHost(),
+		Alias:        resp.GetAlias(),
+		Fingerprint:  hex.EncodeToString(resp.GetFingerprint()),
+		Host:         resp.GetShownHost(),
+		LinkOutcome:  localpb.ConnectLinkOutcomeName(resp.GetLinkOutcome()),
+		LinkPath:     localpb.LinkPathName(resp.GetLinkPath()),
+		StatusDetail: resp.GetStatusDetail(),
+	}
+	if resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
+		out.RelayAddress = resp.GetRelayAddress()
 	}
 	return out, nil
 }
