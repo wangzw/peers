@@ -284,6 +284,11 @@ var keyTable = map[string]*keySpec{
 		Doc:     "Maximum backoff for re-establishing a link.",
 		Default: durationValue(time.Minute), Validate: positiveDuration(),
 	},
+	"link.reconnect_grace": {
+		Name: "link.reconnect_grace", Kind: keyDuration,
+		Doc:     "How long after a link goes down the dialer redials every link.reconnect_min, trying the address of the last link first; after it the backoff grows up to link.reconnect_max.",
+		Default: durationValue(2 * time.Minute), Validate: positiveDuration(),
+	},
 	"link.keepalive_interval": {
 		Name: "link.keepalive_interval", Kind: keyDuration,
 		Doc:     "Keepalive probe interval; the gRPC client probes at least every 10 seconds.",

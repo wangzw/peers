@@ -90,6 +90,8 @@ link:
   keepalive_interval: 15s
   # Response time limit for a keepalive probe.
   keepalive_timeout: 10s
+  # How long after a link goes down the dialer redials every link.reconnect_min, trying the address of the last link first; after it the backoff grows up to link.reconnect_max.
+  reconnect_grace: 2m
   # Maximum backoff for re-establishing a link.
   reconnect_max: 1m
   # Initial backoff for re-establishing a link.
