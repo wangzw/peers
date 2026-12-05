@@ -16,6 +16,7 @@ A definition names the binary it starts, and the binary's format decides what a 
 
 - Determine the level of a service-management command from the effective user id of the process that runs it: 0 is the system level, any other is that account's user level (`REQ-broker-config-096`, `REQ-broker-config-088`, `REQ-broker-config-115`, `REQ-broker-config-118`, `REQ-broker-config-119`).
 - Install the Broker service or, with `--relay`, the relay service at that level: generate the kind's configuration file and, for the relay, its users and keys file when absent, create the kind's data directory, check the kind's listen address, write and register the definition, start the service and wait until it is ready; install the relay service without starting it when its configuration names no certificate file or no key file, and state what to set and how to start it (`REQ-broker-config-040`, `REQ-broker-config-050`, `REQ-broker-config-063`, `REQ-broker-config-064`, `REQ-broker-config-080`, `REQ-broker-config-090`, `REQ-broker-config-103`, `REQ-broker-config-123`).
+- Generate the Broker configuration file of the level without installing a service, for an installation by the install script that registers none: created exclusively from `config.Template`, owned by the account that runs the command, mode `0600` at both levels, in a directory created with `0700` (user) or `0755` (system); an existing file is left unchanged (`REQ-broker-config-131`).
 - At the system level, provide the admin group when installing the Broker service and make it the group of a newly generated Broker configuration file; installing the relay service creates no group and grants none on the relay's files ([ADR-admin-group](../../adr/adr-admin-group.md), `REQ-broker-config-043`, `REQ-broker-config-124`, `REQ-relay-062`, `REQ-relay-063`).
 - Start, stop and restart one service of the level, and remove it, reporting the kind and level acted on; fail with a `sudo` hint when the caller's user level has no such service and the system level has one (`REQ-broker-config-055`, `REQ-broker-config-081`, `REQ-broker-config-082`, `REQ-broker-config-100`, `REQ-broker-config-101`, `REQ-broker-config-102`, `REQ-broker-config-104`, `REQ-broker-config-105`, `REQ-broker-config-107`, `REQ-broker-config-116`, `REQ-broker-config-117`).
 - Answer whether a service of a kind is installed at a level, which binary its definition starts, and whether the service manager runs it with which main process id; these answers feed the update procedure and `peers uninstall`.
@@ -46,6 +47,7 @@ A definition names the binary it starts, and the binary's format decides what a 
 | `peers service run [--relay] [--listen <address>] [--allow-degraded]` | Level of the caller | Run the Broker or, with `--relay`, the relay in the foreground; `--listen` and `--allow-degraded` apply to the Broker only and are a usage error with `--relay` |
 | `peers uninstall [--purge] [--yes]` | Level of the caller | Remove both services of the level, the installation files, and on request the data of both kinds |
 | `peers internal post-update` (hidden) | Level of the caller | The post-update step, a cross-version contract (below) |
+| `peers internal write-config` (hidden) | Level of the caller | Generate the Broker configuration file of the level when it is absent and print `<path> (generated)` or `<path> (kept)`; the install script runs it when it registers no service |
 
 `peers service status` without `--relay`, `audit`, `online` and `offline` talk to the Broker the account selector chooses and are specified in [broker](design-broker.md). No `peers service` subcommand defines `--system` or `--user`; given one, cobra reports an unknown flag and the command exits 2 with nothing changed (`REQ-broker-config-097`).
 
@@ -63,6 +65,8 @@ Output of the control commands, written to standard output; `<kind>` is `Broker`
 When `start`, `stop`, `restart` or `remove` run by an account other than root find no service of the kind at that account's user level and one at the system level, the command exits 1 with `no <kind> service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>[ --relay]` and changes nothing (`REQ-broker-config-101`). Otherwise `start`, `stop` and `restart` with nothing installed at the level exit 1 with `no <kind> service is installed at the <level> level; install it with [sudo ]peers service install[ --relay]` (`REQ-broker-config-100`, `REQ-broker-config-116`).
 
 Exit codes of these commands: 0 success; 1 failure, the reason on standard error; 2 usage error; 3 the Broker service is installed and running but the Broker runs degraded (`REQ-broker-config-064`, `REQ-broker-config-102`).
+
+`peers internal write-config` takes no argument: any argument, `--system` and `--user` included, writes `peers internal write-config: unexpected argument "<argument>"` to standard error and exits 2 with nothing written (`REQ-broker-config-097`); a failure writes `peers internal write-config: <reason>` and exits 1. Unlike `peers internal post-update` it is no cross-version contract: only the install script of the same release archive runs it.
 
 ### Go interface
 
@@ -110,6 +114,7 @@ type RelayReport struct {
 func ReadRelayReport(Options) (RelayReport, error)
 
 func Install(Options) (Result, error)
+func CreateConfig(Options) (Result, error) // the Broker configuration file alone, no service; sets Result.ConfigPath and Result.ConfigNew
 func Start(Options) (Result, error)
 func Stop(Options) (Result, error)
 func Restart(Options) (Result, error)
@@ -424,6 +429,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 | `peers service status --relay` | Implemented | `internal/service/relay.go` `DescribeRelay`, `cmd/peers/relay_status_cmd.go` |
 | Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Implemented | `internal/service` `NotInstalledError`, `cmd/peers/service_cmd.go`, `cmd/peers/uninstall_cmd.go` |
 | Post-update step without arguments, rewriting every installed definition of the level | Implemented | `internal/service/postupdate.go` `RewriteDefinitions` |
+| Broker configuration file without a service, `peers internal write-config` | Implemented | `internal/service/install.go` `CreateConfig`; `cmd/peers/internal_cmd.go` |
 | Saving and restoring the definitions of a level, loaded check | Implemented | `internal/service/postupdate.go` `SaveDefinitions`, `Saved.Restore`, `DefinitionsLoaded` |
 | Install script: level choice, `sudo` re-execution, binary directory, completions and man pages | Implemented | `scripts/install.sh` `service_binary_directory`, `ensure_install_dir`, `install_completion` |
 | Install script calling `peers service install` without a level flag, and registering the MCP adapter with `--agent-type` only when none exists | Implemented | `scripts/install.sh`; `cmd/peers/service_cmd.go` `newServiceCommand` |

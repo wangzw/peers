@@ -309,6 +309,7 @@ func TestLevelFromAccount(t *testing.T) {
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 1, "internal", "post-update", flag)
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", flag)
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", "access-check", flag)
+				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "internal", "write-config", flag)
 				levelTestHiddenCommand(t, account, env, userEnv, hiddenState, 2, "help", flag)
 			}
 		}
