@@ -55,10 +55,10 @@ pairing:
 | `pairing.static_key` | 字符串（密钥） | 空 | 预置静态密钥，16 至 128 个字符。有值即生效。可用 `openssl rand -hex 32` 生成，输出 64 个十六进制字符。 | 不可以，只能改文件 |
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
 | `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数，来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。全部来源合计的上限是它的 10 倍，倍数固定。匹配上预置静态密钥的请求不计入。 | 可以 |
-| `relays.<name>.address` | 字符串 | 必填 | 中继的 `host:port`，端口必填。规范化后地址相同的两个条目不合法。 | 可以 |
-| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，只能改文件 |
-| `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 可以 |
-| `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，只能改文件 |
+| `relays.<name>.address` | 字符串 | 必填 | 中继的 `host:port`，端口必填。规范化后地址相同的两个条目不合法。 | 不可以，用 `peers config relay` |
+| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers config relay` |
+| `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers config relay` |
+| `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，用 `peers config relay` |
 | `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。 | 可以 |
 | `directory.reconcile_interval` | 时长 | `10m` | 对端之间对账名录的间隔。 | 可以 |
 | `directory.max_records` | 整数 | `1000` | 名录记录总数的上限。 | 可以 |
@@ -115,6 +115,6 @@ pairing:
 
 ## 修改配置
 
-`set_config` 以文本接收新值，返回旧值与新值。`peers config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
+`set_config` 以文本接收新值，返回旧值与新值。`peers config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。`set_config` 与 `peers config set` 都不能修改 relay 条目：条目要用 [`peers config relay add`、`change` 与 `remove`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) 增删改，或直接编辑文件。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
 
 文件位置与权限见[文件与路径]({{< relref "docs/reference/files" >}})。会话默认加入哪些 topic 见[项目配置文件]({{< relref "docs/reference/project-config" >}})。
