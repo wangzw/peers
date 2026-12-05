@@ -520,3 +520,35 @@ func TestClientErrorsCarryNoValues(t *testing.T) {
 	}
 	assertStillOpen(t, nc)
 }
+
+func TestClientSuccessClearsDeadline(t *testing.T) {
+	late := []byte{0x82, 0x04, 'l', 'a', 't', 'e'}
+	s := newScripted(t, func(req string, c net.Conn) {
+		key := headerValue(req, "Sec-WebSocket-Key")
+		_, _ = c.Write([]byte(response101(key, "")))
+		time.Sleep(150 * time.Millisecond)
+		_, _ = c.Write(late)
+	})
+	nc := dialRaw(t, s.addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	conn, _, err := Client(ctx, nc, ClientRequest{
+		URL:         mustURL(t, "ws://"+s.addr+"/v2/connect"),
+		Subprotocol: testSubprotocol,
+	})
+	if err != nil {
+		t.Fatalf("Client: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if err := conn.WriteBinary([]byte("after")); err != nil {
+		t.Fatalf("WriteBinary after the handshake deadline: %v", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	frame, err := conn.NextFrame(buf)
+	if err != nil || frame.Kind != FrameBinary || string(buf[:frame.N]) != "late" {
+		t.Fatalf("frame after the handshake deadline = (%+v, %v), payload %q", frame, err, buf[:frame.N])
+	}
+}

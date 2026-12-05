@@ -57,9 +57,6 @@ var (
 	ErrState = errors.New("relayws: invalid connection state")
 )
 
-// errNotImplemented is returned by a declared method before its work item lands.
-var errNotImplemented = errors.New("relayws: not implemented")
-
 type connState int
 
 const (
@@ -97,6 +94,10 @@ type Conn struct {
 	acceptKey   string
 	subprotocol string
 	wbuf        []byte
+	header      [14]byte
+	writeKey    [4]byte
+	readKey     [4]byte
+	ext         [8]byte
 }
 
 // newConn wraps nc in a Conn. A client Conn gets the masking write buffer it
