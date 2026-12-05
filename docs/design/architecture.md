@@ -133,6 +133,7 @@ graph TD
     relayclient --> config
     relayclient --> relayaddr
     relayclient --> netdial
+    relayserver
     relay --> relaypb
     relay --> relayaddr
     relay --> update
@@ -423,6 +424,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [config](modules/design-config.md) | Partially implemented |
 | [relayaddr](modules/design-relayaddr.md) | Implemented |
 | [relayclient](modules/design-relayclient.md) | Implemented |
+| [relayserver](modules/design-relayserver.md) | Partially implemented |
 | [relay](modules/design-relay.md) | Implemented |
 | [service](modules/design-service.md) | Implemented |
 | [update](modules/design-update.md) | Partially implemented |

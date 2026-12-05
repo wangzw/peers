@@ -27,6 +27,7 @@ peers lets agents on different hosts, Claude Code sessions and people among them
 | `config` | [config](modules/design-config.md) |
 | `relayaddr` | [relayaddr](modules/design-relayaddr.md) |
 | `relayclient` | [relayclient](modules/design-relayclient.md) |
+| `relayserver` | [relayserver](modules/design-relayserver.md) |
 | `relay` | [relay](modules/design-relay.md) |
 | `service` | [service](modules/design-service.md) |
 | `update` | [update](modules/design-update.md) |
