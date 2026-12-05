@@ -122,6 +122,7 @@ func (r *Registry) handleRoster(peer link.Fingerprint, f link.Frame) {
 	if len(msg.Members) > maxInboundMembers {
 		r.frameDropped(peer, f, "too_many_members", &d)
 		r.rosterDroppedLocked(peer, ps, d)
+		ps.checkRosterReady()
 		return
 	}
 	members, dropped := membersFromWire(msg.Members)
@@ -134,6 +135,7 @@ func (r *Registry) handleRoster(peer link.Fingerprint, f link.Frame) {
 	if ps.rosterTotalExcept(d)+len(entries) > maxPeerMembers {
 		r.frameDropped(peer, f, "peer_roster_full", &d)
 		r.rosterDroppedLocked(peer, ps, d)
+		ps.checkRosterReady()
 		return
 	}
 	ps.rosters[d] = entries
@@ -142,6 +144,7 @@ func (r *Registry) handleRoster(peer link.Fingerprint, f link.Frame) {
 	if len(r.retained[peer]) > 0 {
 		r.enforceRetainedCapLocked(peer, ps.rosterTotal())
 	}
+	ps.checkRosterReady()
 }
 
 func (r *Registry) handleDelta(peer link.Fingerprint, f link.Frame) {
@@ -292,5 +295,11 @@ func (r *Registry) DiscardRetained(peer link.Fingerprint) {
 // peer's TopicDigests has arrived and a Roster has arrived or been dropped for
 // every topic in the resulting intersection; nil when no link is established.
 func (r *Registry) RosterReady(peer link.Fingerprint) <-chan struct{} {
-	return nil
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ps, ok := r.peers[peer]
+	if !ok {
+		return nil
+	}
+	return ps.ready
 }

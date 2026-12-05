@@ -288,6 +288,66 @@ func TestRetentionConcurrentWithOperations(t *testing.T) {
 	concAssertConverged(t, rb, ra, la.self)
 }
 
+// TestRosterReadyConcurrentWithOperations checks that RosterReady is safe to
+// call while links come up and down and frames are handled, and that no channel
+// is closed twice.
+func TestRosterReadyConcurrentWithOperations(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			la := newFakeLink(t, fakeLinkFingerprint(1))
+			lb := newFakeLink(t, fakeLinkFingerprint(2))
+			ra := newReadyRegistry(t, la, retain)
+			rb := newReadyRegistry(t, lb, retain)
+
+			concSeedSide(t, ra, "a")
+			concSeedSide(t, rb, "b")
+			connect(la, lb, []byte("salt-0"))
+			flushAll(t, la, lb)
+
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 20; i++ {
+					disconnect(la, lb)
+					connect(la, lb, []byte(fmt.Sprintf("salt-%d", i+1)))
+				}
+			}()
+
+			for q := 0; q < 2; q++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := 0; i < 2000; i++ {
+						if ch := ra.RosterReady(lb.self); ch != nil {
+							select {
+							case <-ch:
+							default:
+							}
+						}
+					}
+				}()
+			}
+
+			done := make(chan struct{})
+			go func() {
+				wg.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(eventTimeout):
+				buf := make([]byte, 1<<20)
+				n := runtime.Stack(buf, true)
+				t.Fatalf("concurrent operations did not finish within %s:\n%s", eventTimeout, buf[:n])
+			}
+
+			flushAll(t, la, lb)
+			mustReadyClosed(t, ra.RosterReady(lb.self), "the last link's channel after its exchange")
+		})
+	}
+}
+
 type concAgent struct {
 	id   AgentID
 	ref  string
