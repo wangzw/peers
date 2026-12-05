@@ -294,6 +294,12 @@ message BrokerInfo {
   // relay_address is the relay's host:port, set only when link_path is
   // LINK_PATH_RELAYED.
   string relay_address = 10;
+  // reachability is the state this Broker holds for the peer; unspecified for
+  // a non-peer and from a Broker of an earlier release.
+  PeerReachability reachability = 11;
+  // reachability_since is the time the reconnecting or unreachable state
+  // began; unset for connected.
+  google.protobuf.Timestamp reachability_since = 12;
 }
 
 // RelayInfo is one configured relay's state, as the relay client reports it.
@@ -320,6 +326,14 @@ enum LinkPath {
   LINK_PATH_UNSPECIFIED = 0;
   LINK_PATH_DIRECT = 1;
   LINK_PATH_RELAYED = 2;
+}
+
+// PeerReachability is the state this Broker holds for a peer's link.
+enum PeerReachability {
+  PEER_REACHABILITY_UNSPECIFIED = 0;
+  PEER_REACHABILITY_CONNECTED = 1;
+  PEER_REACHABILITY_RECONNECTING = 2;
+  PEER_REACHABILITY_UNREACHABLE = 3;
 }
 
 enum BrokerStatus {

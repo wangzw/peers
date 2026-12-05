@@ -73,3 +73,19 @@ func ConnectLinkOutcomeName(outcome ConnectLinkOutcome) string {
 		return ""
 	}
 }
+
+// PeerReachabilityName returns the name tool results and terminal output carry
+// for state: "connected", "reconnecting", "unreachable", or the empty string
+// for an unset or unknown value.
+func PeerReachabilityName(state PeerReachability) string {
+	switch state {
+	case PeerReachability_PEER_REACHABILITY_CONNECTED:
+		return "connected"
+	case PeerReachability_PEER_REACHABILITY_RECONNECTING:
+		return "reconnecting"
+	case PeerReachability_PEER_REACHABILITY_UNREACHABLE:
+		return "unreachable"
+	default:
+		return ""
+	}
+}
