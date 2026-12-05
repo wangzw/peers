@@ -33,7 +33,7 @@ An entry in `user_limits` for a user the users and keys file does not hold has n
 
 ## Certificate fingerprint
 
-The certificate's fingerprint, which a Broker pins in its relay entry, is computed the way a Broker's fingerprint is: the SHA-256 of the leaf certificate's SubjectPublicKeyInfo, written as 64 lowercase hexadecimal digits. A certificate renewed with the same key keeps its fingerprint. The fingerprint is not the value `openssl x509 -fingerprint -sha256` prints, which hashes the whole certificate. The “Check the relay from outside” section of [Run a relay]({{< relref "/docs/guides/run-relay" >}}) gives a command that computes the fingerprint from outside.
+The certificate's fingerprint is computed the way a Broker's fingerprint is: the SHA-256 of the leaf certificate's SubjectPublicKeyInfo, written as 64 lowercase hexadecimal digits. A certificate renewed with the same key keeps its fingerprint. The fingerprint is not the value `openssl x509 -fingerprint -sha256` prints, which hashes the whole certificate. The “Check the relay from outside” section of [Run a relay]({{< relref "/docs/guides/run-relay" >}}) gives a command that computes the fingerprint from outside. A Broker does not pin the fingerprint: it verifies the relay's certificate against the public certificate authorities, or, when `relays.<name>.trust_self_signed` is true, accepts a self-signed certificate that names the relay's host.
 
 ## The generated file
 

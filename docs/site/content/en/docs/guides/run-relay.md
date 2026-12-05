@@ -12,7 +12,7 @@ A host can run a relay service, a Broker service or both, at user level for one 
 ## Before you start
 
 - A host that the Brokers using the relay can reach on its port over raw TCP, as [Reach the relay by raw TCP](#reach-the-relay-by-raw-tcp) describes.
-- A TLS certificate and its private key, in PEM files that you supply: a certificate from a public certificate authority for the relay's host name, or a self-signed one whose fingerprint you give to the Broker users. A Broker checks the relay's certificate against the public authorities or against the fingerprint pinned for that relay before it sends its relay API key. The relay generates no certificate and obtains none from a certificate authority.
+- A TLS certificate and its private key, in PEM files that you supply: a certificate from a public certificate authority for the relay's host name, or a self-signed one naming that host, which a Broker accepts only when its relay entry sets `relays.<name>.trust_self_signed: true`. A Broker checks the relay's certificate against the public authorities, or under that setting accepts a self-signed certificate that names the relay's host and is within its validity period, before it sends its relay API key. The relay generates no certificate and obtains none from a certificate authority.
 
 ## Install the relay service
 
@@ -93,7 +93,7 @@ Relay service, <level> level
   relayed connections: <n> (<m> held to a bandwidth limit)
 ```
 
-The `certificate:` line gives the fingerprint to hand to Broker users who pin it instead of using a public certificate authority. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
+The `certificate:` line gives the fingerprint of the certificate the relay presents. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
 
 The relay writes one `relay: connection closed` line for each authenticated connection or relayed connection when it closes, giving the kind, the relay user and key id, the rendezvous id, the byte counts, the duration and the close reason. The log never holds a relay API key or anything a relayed connection carries. For sources that present no valid key, the relay writes one `relay: unauthenticated connections` line per source once a minute with `source` and `count`, and when some of those connections failed the TLS handshake, the line also counts them by reason, each field written only when it is not zero.
 
@@ -121,7 +121,7 @@ From another host, confirm that the relay is reachable by raw TCP and read its f
 openssl s_client -connect <host>:<port> -alpn peers-relay/1 </dev/null | openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
 ```
 
-Here `<host>:<port>` is the address Brokers use. The command prints the fingerprint as 64 hexadecimal digits followed by `-`, the same value as the `certificate:` line of `peers service status --relay`, and the value to give Broker users who pin the certificate. `openssl x509 -fingerprint -sha256` prints another value, because it hashes the whole certificate, and a Broker does not accept that value as the fingerprint.
+Here `<host>:<port>` is the address Brokers use. The command prints the fingerprint as 64 hexadecimal digits followed by `-`, the same value as the `certificate:` line of `peers service status --relay`. `openssl x509 -fingerprint -sha256` prints another value, because it hashes the whole certificate.
 
 The value `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`, the SHA-256 of empty input, means no certificate arrived: nothing answered, or something in front of the relay ended the connection, as a TLS-terminating shared address does. A probe must offer ALPN `peers-relay/1`, as `-alpn` does: a client that offers no ALPN, or another one, fails the TLS handshake, and the client sees an `internal error` alert.
 

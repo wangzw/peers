@@ -33,7 +33,7 @@ description: "中继读取一个 YAML 配置文件，每个键都可省略，每
 
 ## 证书指纹
 
-证书的指纹由 Broker 固定在其中继条目中，算法与 Broker 的指纹相同：取叶证书 SubjectPublicKeyInfo 的 SHA-256，写成 64 个小写十六进制数字。使用同一密钥续期的证书保持其指纹。指纹不是 `openssl x509 -fingerprint -sha256` 打印的值，该命令对整份证书求哈希。[运行中继]({{< relref "/docs/guides/run-relay" >}})的“从外部检查中继”一节给出一个从外部计算指纹的命令。
+证书的指纹算法与 Broker 的指纹相同：取叶证书 SubjectPublicKeyInfo 的 SHA-256，写成 64 个小写十六进制数字。使用同一密钥续期的证书保持其指纹。指纹不是 `openssl x509 -fingerprint -sha256` 打印的值，该命令对整份证书求哈希。[运行中继]({{< relref "/docs/guides/run-relay" >}})的“从外部检查中继”一节给出一个从外部计算指纹的命令。Broker 不固定这个指纹：它按公共证书颁发机构核对中继的证书，或者在 `relays.<name>.trust_self_signed` 为 `true` 时接受写明中继主机的自签名证书。
 
 ## 生成的配置文件
 
