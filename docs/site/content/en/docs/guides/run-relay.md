@@ -94,7 +94,23 @@ Relay service, <level> level
 
 The `certificate:` line gives the fingerprint to hand to Broker users who pin it instead of using a public certificate authority. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
 
-The relay writes one `relay: connection closed` line for each authenticated connection or relayed connection when it closes, giving the kind, the relay user and key id, the rendezvous id, the byte counts, the duration and the close reason. The log never holds a relay API key or anything a relayed connection carries. For sources that present no valid key, the relay writes one `relay: unauthenticated connections` line per source once a minute.
+The relay writes one `relay: connection closed` line for each authenticated connection or relayed connection when it closes, giving the kind, the relay user and key id, the rendezvous id, the byte counts, the duration and the close reason. The log never holds a relay API key or anything a relayed connection carries. For sources that present no valid key, the relay writes one `relay: unauthenticated connections` line per source once a minute with `source` and `count`, and when some of those connections failed the TLS handshake, the line also counts them by reason, each field written only when it is not zero.
+
+| Field | A TLS handshake that failed because |
+|---|---|
+| `tls_no_alpn` | the client offered no ALPN, or none that is `peers-relay/1` |
+| `tls_unsupported_version` | the client offered `peers-relay/1` but not TLS 1.3 |
+| `tls_not_tls` | the first bytes were not a TLS record, such as plain HTTP or a PROXY protocol header |
+| `tls_alert` | the client aborted with a TLS alert, as a Broker does when the relay's certificate fails its check |
+| `tls_timeout` | `relay.handshake_timeout` passed first, including a client that connected and sent nothing |
+| `tls_peer_closed` | the client closed or reset the connection, including one that sent nothing, as a port scan or a TCP health check does |
+| `tls_other` | any other TLS error, such as a ClientHello that does not decode or no cipher suite or key exchange group in common |
+
+```json
+{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: unauthenticated connections","source":"203.0.113.9/32","count":5,"tls_no_alpn":3,"tls_timeout":1}
+```
+
+A connection through something in front of the relay that does not pass the bytes through unchanged shows as `tls_not_tls` or `tls_no_alpn`, a Broker that rejects the relay's certificate as `tls_alert`, and port scans and TCP health checks as `tls_peer_closed` or `tls_timeout`. The relay writes no line per failed connection, so a scan grows the log by at most one line per source per minute.
 
 ## Check the relay from outside
 

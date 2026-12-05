@@ -94,7 +94,23 @@ Relay service, <level> level
 
 `certificate:` 一行给出中继证书的指纹，可以把它交给不用公共证书颁发机构、改用固定指纹的 Broker 用户。`state` 在服务管理器报告的进程与状态记录一致时为 `running (pid <pid>)`，状态记录尚未出现时为 `starting`，该级别的服务已停止或未启用时为 `not running; start it with ... peers service start --relay`。这个级别没有中继服务时，命令会直接说明。
 
-中继为每条认证过的连接或中继连接写一行 `relay: connection closed`，写明类型、中继用户与密钥 id、会合标识（rendezvous id）、字节数、持续时间和关闭原因。日志里不会出现中继 API 密钥，也不会出现中继连接承载的任何内容。对于没有出示有效密钥的来源，中继每分钟为每个来源写一行 `relay: unauthenticated connections`。
+中继为每条认证过的连接或中继连接写一行 `relay: connection closed`，写明类型、中继用户与密钥 id、会合标识（rendezvous id）、字节数、持续时间和关闭原因。日志里不会出现中继 API 密钥，也不会出现中继连接承载的任何内容。对于没有出示有效密钥的来源，中继每分钟为每个来源写一行 `relay: unauthenticated connections`，写明 `source` 和 `count`；当其中一些连接的 TLS 握手失败时，这一行还按原因分别计数，每个字段只在计数不为零时写出。
+
+| 字段 | TLS 握手失败的原因 |
+|---|---|
+| `tls_no_alpn` | 客户端没有提供 ALPN，或者提供的 ALPN 不是 `peers-relay/1` |
+| `tls_unsupported_version` | 客户端提供了 `peers-relay/1`，但不是 TLS 1.3 |
+| `tls_not_tls` | 开头的字节不是 TLS 记录，例如明文 HTTP 或 PROXY 协议头 |
+| `tls_alert` | 客户端以 TLS 告警中止连接，例如 Broker 在中继证书校验失败时会这样 |
+| `tls_timeout` | 先到了 `relay.handshake_timeout`，包括连上之后一个字节也没发的客户端 |
+| `tls_peer_closed` | 客户端关闭或重置了连接，包括一个字节也没发的，例如端口扫描或 TCP 健康检查 |
+| `tls_other` | 其他任何 TLS 错误，例如 ClientHello 无法解码，或者没有共同的加密套件或密钥交换组 |
+
+```json
+{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: unauthenticated connections","source":"203.0.113.9/32","count":5,"tls_no_alpn":3,"tls_timeout":1}
+```
+
+经由中继前面某个不原样转发字节的东西建立的连接，记为 `tls_not_tls` 或 `tls_no_alpn`；拒绝中继证书的 Broker 记为 `tls_alert`；端口扫描和 TCP 健康检查记为 `tls_peer_closed` 或 `tls_timeout`。中继不为失败的连接逐条写日志，所以一次扫描最多让每个来源每分钟多出一行日志。
 
 ## 从外部检查中继
 
