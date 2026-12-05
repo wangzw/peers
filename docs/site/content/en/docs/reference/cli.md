@@ -426,6 +426,8 @@ Runs a chat session as an agent on this account's Broker. A chat session is stor
 
 A chat session's name and identifier are not secret, and `resume`, `rename` and `delete` accept either. The identifier is the name of the session's directory.
 
+A session whose agent is in no topic says so after the first registration of each run and after a change that leaves it in no topic: the interactive interface shows `In no topic: no other agent can see this session; join one with /join <topic>`, ending in `join one with /join <topic>, or the default topic with /join` when the session has default topics, and line mode writes a `no_topic` record with `default_topics` and `message`.
+
 Exit codes: 0 when `new` or `resume` ends at `/quit`, the `quit` operation, end of input, Ctrl-C, Ctrl-D, `SIGINT` or `SIGTERM`, and when `list`, `rename` or `delete` succeeds; 1 for a failure, written as `<command path>: <text>`; 2 for a usage error, such as a missing or extra argument or an unknown option.
 
 After line mode has written its first record, a failure to write to standard output ends the run with code 1 and prints nothing more; the incomplete record on standard output marks where the run ended.
