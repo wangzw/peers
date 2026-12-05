@@ -12,7 +12,7 @@ import (
 // TestKeyTableCompleteAndDefaults checks that every key's type and default
 // match the table and that no entry is missing.
 func TestKeyTableCompleteAndDefaults(t *testing.T) {
-	if got, want := len(keyTable), 34; got != want {
+	if got, want := len(keyTable), 35; got != want {
 		t.Fatalf("key table has %d keys, want %d", got, want)
 	}
 	type expectation struct {
@@ -49,6 +49,7 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 		"link.direct_probe_interval":         {keyDuration, durationValue(5 * time.Minute)},
 		"link.reconnect_min":                 {keyDuration, durationValue(time.Second)},
 		"link.reconnect_max":                 {keyDuration, durationValue(time.Minute)},
+		"link.reconnect_grace":               {keyDuration, durationValue(2 * time.Minute)},
 		"link.keepalive_interval":            {keyDuration, durationValue(15 * time.Second)},
 		"link.keepalive_timeout":             {keyDuration, durationValue(10 * time.Second)},
 		"log.level":                          {keyString, stringValue("info")},
@@ -181,6 +182,9 @@ func TestValidateValueBoundaries(t *testing.T) {
 		{"link.direct_probe_interval", durationValue(-time.Second), false},
 		{"link.direct_probe_interval", durationValue(0), true},
 		{"link.direct_probe_interval", durationValue(time.Minute), true},
+		{"link.reconnect_grace", durationValue(0), false},
+		{"link.reconnect_grace", durationValue(-time.Second), false},
+		{"link.reconnect_grace", durationValue(2 * time.Minute), true},
 	}
 	for _, tc := range cases {
 		spec, ok := lookupKey(tc.key)
