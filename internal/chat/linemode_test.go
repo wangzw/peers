@@ -86,11 +86,15 @@ func TestLineModeStarted(t *testing.T) {
 }
 
 // TestLineModeReplay checks that every stored record becomes one record line
-// carrying the message record's fields exactly, and that a torn line writes
-// nothing.
+// carrying the message record's fields exactly, and that a torn line writes one
+// warning record before them.
 func TestLineModeReplay(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
+	if err := l.started("alice", "7f0a", false); err != nil {
+		t.Fatalf("started: %v", err)
+	}
+	out.Reset()
 	recs := []Record{
 		{At: time.Date(2026, 12, 3, 12, 0, 0, 123_456_789, time.FixedZone("UTC+2", 2*60*60)), Dir: DirIn, Peer: "worker@hostB", Text: "line one\nline two\x00"},
 		{At: time.Date(2026, 12, 3, 12, 0, 1, 0, time.UTC), Dir: DirOut, Peer: "worker@hostB", Text: "hello", Result: ResultSent},
@@ -99,16 +103,20 @@ func TestLineModeReplay(t *testing.T) {
 		t.Fatalf("replay: %v", err)
 	}
 	objects := decodeOutputLines(t, out.String())
-	if len(objects) != 2 {
-		t.Fatalf("got %d record lines, want 2", len(objects))
+	if len(objects) != 3 {
+		t.Fatalf("got %d output lines, want one warning and two records", len(objects))
+	}
+	wantWarning := wantJSONObject(t, `{"type":"warning","message":"the message record of chat session \"alice\" has an unreadable line that was skipped"}`)
+	if !reflect.DeepEqual(objects[0], wantWarning) {
+		t.Fatalf("warning record = %v, want %v", objects[0], wantWarning)
 	}
 	wantFirst := wantJSONObject(t, `{"type":"record","at":"2026-12-03T10:00:00.123Z","dir":"in","peer":"worker@hostB","text":"line one\nline two\u0000"}`)
-	if !reflect.DeepEqual(objects[0], wantFirst) {
-		t.Fatalf("first record = %v, want %v", objects[0], wantFirst)
+	if !reflect.DeepEqual(objects[1], wantFirst) {
+		t.Fatalf("first record = %v, want %v", objects[1], wantFirst)
 	}
 	wantSecond := wantJSONObject(t, `{"type":"record","at":"2026-12-03T12:00:01.000Z","dir":"out","peer":"worker@hostB","text":"hello","result":"sent"}`)
-	if !reflect.DeepEqual(objects[1], wantSecond) {
-		t.Fatalf("second record = %v, want %v", objects[1], wantSecond)
+	if !reflect.DeepEqual(objects[2], wantSecond) {
+		t.Fatalf("second record = %v, want %v", objects[2], wantSecond)
 	}
 }
 
@@ -261,15 +269,81 @@ func TestLineModeResult(t *testing.T) {
 	}
 }
 
-// TestLineModeWarningWritesNothing checks that a warning is dropped.
-func TestLineModeWarningWritesNothing(t *testing.T) {
+// TestLineModeWarningRecord checks that a warning becomes one warning record
+// carrying the text unchanged.
+func TestLineModeWarningRecord(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
-	if err := l.warning("cannot append to the message record"); err != nil {
+	if err := l.warning(`cannot append to the message record of chat session "alice": boom`); err != nil {
 		t.Fatalf("warning: %v", err)
 	}
-	if out.Len() != 0 {
-		t.Fatalf("warning wrote %q", out.String())
+	want := `{"type":"warning","message":"cannot append to the message record of chat session \"alice\": boom"}` + "\n"
+	if got := out.String(); got != want {
+		t.Fatalf("warning = %q, want %q", got, want)
+	}
+}
+
+// TestLineModeWarningStaysOneLine checks that a warning text with a control
+// character and a newline stays one JSON line and round-trips.
+func TestLineModeWarningStaysOneLine(t *testing.T) {
+	var out bytes.Buffer
+	l := newLineMode(strings.NewReader(""), &out)
+	text := "line one\nline two\x00"
+	if err := l.warning(text); err != nil {
+		t.Fatalf("warning: %v", err)
+	}
+	objects := decodeOutputLines(t, out.String())
+	if len(objects) != 1 {
+		t.Fatalf("got %d output lines, want 1: %q", len(objects), out.String())
+	}
+	want := map[string]any{"type": "warning", "message": text}
+	if !reflect.DeepEqual(objects[0], want) {
+		t.Fatalf("warning = %v, want %v", objects[0], want)
+	}
+}
+
+// TestLineModeReplayTornWarning checks that a torn message record writes one
+// warning record with the exact text before the record lines, and that a whole
+// record writes none.
+func TestLineModeReplayTornWarning(t *testing.T) {
+	recs := []Record{{At: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Dir: DirIn, Peer: "a@b", Text: "hi"}}
+	cases := []struct {
+		name        string
+		torn        bool
+		wantWarning bool
+	}{
+		{name: "torn", torn: true, wantWarning: true},
+		{name: "whole", torn: false, wantWarning: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			l := newLineMode(strings.NewReader(""), &out)
+			if err := l.started("alice", "7f0a", false); err != nil {
+				t.Fatalf("started: %v", err)
+			}
+			out.Reset()
+			if err := l.replay(recs, tc.torn); err != nil {
+				t.Fatalf("replay: %v", err)
+			}
+			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			if !tc.wantWarning {
+				if len(lines) != 1 || !strings.Contains(lines[0], `"type":"record"`) {
+					t.Fatalf("replay wrote %q, want one record line", out.String())
+				}
+				return
+			}
+			if len(lines) != 2 {
+				t.Fatalf("got %d lines, want 2: %q", len(lines), out.String())
+			}
+			wantWarning := `{"type":"warning","message":"the message record of chat session \"alice\" has an unreadable line that was skipped"}`
+			if lines[0] != wantWarning {
+				t.Fatalf("first line = %q, want %q", lines[0], wantWarning)
+			}
+			if !strings.Contains(lines[1], `"type":"record"`) {
+				t.Fatalf("second line = %q, want a record", lines[1])
+			}
+		})
 	}
 }
 
@@ -431,6 +505,7 @@ func TestLineModeReturnsOutputFailures(t *testing.T) {
 		"replay":  func() error { return l.replay([]Record{{At: at, Dir: DirIn, Peer: "a@b", Text: "x"}}, false) },
 		"state":   func() error { return l.state(runState{Registered: true, Address: "a@b"}) },
 		"result":  func() error { return l.result(opResult{Kind: opSend, OK: true, To: "a@b"}) },
+		"warning": func() error { return l.warning("boom") },
 	}
 	for name, call := range failures {
 		if err := call(); err == nil {

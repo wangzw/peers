@@ -251,14 +251,19 @@ func (s *session) do(ctx context.Context, op operation) {
 	result, record := s.runOperation(ctx, op)
 	s.outputMu.Lock()
 	err := s.frontend.result(result)
+	var warnErr error
 	if record != nil {
 		if appendErr := s.running.Append(*record); appendErr != nil {
-			_ = s.frontend.warning(appendErr.Error())
+			warnErr = s.frontend.warning(appendErr.Error())
 		}
 	}
 	s.outputMu.Unlock()
 	if err != nil {
 		s.fail(err)
+		return
+	}
+	if warnErr != nil {
+		s.fail(warnErr)
 	}
 }
 
@@ -337,7 +342,11 @@ func (s *session) Deliver(_ context.Context, d adapter.Delivery) adapter.Outcome
 		return adapter.NotAccepted
 	}
 	if appendErr := s.running.Append(Record{At: at, Dir: DirIn, Peer: d.Sender, Text: d.Text}); appendErr != nil {
-		_ = s.frontend.warning(appendErr.Error())
+		if warnErr := s.frontend.warning(appendErr.Error()); warnErr != nil {
+			s.outputMu.Unlock()
+			s.fail(warnErr)
+			return adapter.Accepted
+		}
 	}
 	s.outputMu.Unlock()
 	return adapter.Accepted
@@ -440,8 +449,11 @@ func (s *session) onMembership(topics []adapter.Topic) {
 
 func (s *session) warn(text string) {
 	s.outputMu.Lock()
-	defer s.outputMu.Unlock()
-	_ = s.frontend.warning(text)
+	err := s.frontend.warning(text)
+	s.outputMu.Unlock()
+	if err != nil {
+		s.fail(err)
+	}
 }
 
 func runStateFor(st adapter.State) runState {
