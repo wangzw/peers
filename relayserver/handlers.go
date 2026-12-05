@@ -129,6 +129,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c.peer = peerOf(r)
 	if t := trackedFromContext(r.Context()); t != nil {
 		c.tracked = t
+		defer func() {
+			if c.authenticated {
+				s.admission.closed(c.tracked, reasonNone)
+			} else {
+				s.admission.closed(c.tracked, c.reason)
+			}
+		}()
+		if c.tracked.full() {
+			c.reason = reasonRelayFull
+			c.refuse(relayproto.CodeRelayFull, relayproto.ErrorObject{
+				Message: "the relay is at its connection limit",
+				Limit:   relayproto.LimitMaxConnections,
+			})
+			return
+		}
 	}
 	c.cl, _ = c.s.admission.clientAddress(c.peer, r.Header)
 	if c.tracked != nil {
@@ -138,13 +153,6 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.serve()
-	if c.tracked != nil {
-		if c.authenticated {
-			s.admission.closed(c.tracked, reasonNone)
-		} else {
-			s.admission.closed(c.tracked, c.reason)
-		}
-	}
 }
 
 // serve runs one request through the checks in order.

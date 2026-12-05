@@ -3,6 +3,7 @@ package relayserver
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -64,6 +65,9 @@ type Server struct {
 
 	handlerOnce sync.Once
 	handler     http.Handler
+
+	tlsOnce   sync.Once
+	tlsConfig *tls.Config
 
 	lifeMu  sync.Mutex
 	started bool
@@ -165,11 +169,53 @@ func (s *Server) ensureStarted() {
 	}
 	s.started = true
 	s.stopCh = make(chan struct{})
+	go s.sweepLoop()
+}
+
+// sweepLoop sweeps admission every sweep interval.
+func (s *Server) sweepLoop() {
+	for {
+		timer := s.clock.NewTimer(sweepInterval)
+		select {
+		case <-s.stopCh:
+			timer.Stop()
+			return
+		case <-timer.C():
+		}
+		s.admission.sweep(s.clock.Now())
+	}
 }
 
 // Serve serves the relay on l until Shutdown.
 func (s *Server) Serve(l net.Listener) error {
-	return errors.New("relayserver: Serve is not implemented")
+	s.lifeMu.Lock()
+	if s.stopped || s.serveCalled {
+		s.lifeMu.Unlock()
+		return http.ErrServerClosed
+	}
+	s.serveCalled = true
+	s.lifeMu.Unlock()
+	handler := s.Handler()
+	httpSrv := &http.Server{
+		Handler:        handler,
+		MaxHeaderBytes: 8 << 10,
+		IdleTimeout:    60 * time.Second,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if ac, ok := c.(*admissionConn); ok {
+				return context.WithValue(ctx, trackedKey{}, ac.tracked)
+			}
+			return ctx
+		},
+		ConnState: s.serverConnState,
+	}
+	s.serveMu.Lock()
+	s.httpSrv = httpSrv
+	s.serveMu.Unlock()
+	err := httpSrv.Serve(&admissionListener{Listener: l, server: s})
+	if errors.Is(err, http.ErrServerClosed) {
+		return http.ErrServerClosed
+	}
+	return err
 }
 
 // Handler returns the engine's HTTP handler. It returns the same handler every
@@ -285,5 +331,33 @@ func (s *Server) warnings(admissionState admissionState) []Warning {
 
 // Shutdown stops the engine and waits for its connections to close.
 func (s *Server) Shutdown(ctx context.Context) error {
-	return errors.New("relayserver: Shutdown is not implemented")
+	s.lifeMu.Lock()
+	if s.stopped {
+		s.lifeMu.Unlock()
+		return nil
+	}
+	s.stopped = true
+	if s.stopCh != nil {
+		close(s.stopCh)
+	}
+	s.lifeMu.Unlock()
+
+	s.ledger.mu.Lock()
+	for _, d := range s.dials {
+		if d.cancel != nil {
+			d.cancel(causeRelayStopping)
+		}
+	}
+	s.ledger.mu.Unlock()
+
+	s.serveMu.Lock()
+	httpSrv := s.httpSrv
+	s.serveMu.Unlock()
+	if httpSrv != nil {
+		if err := httpSrv.Shutdown(ctx); err != nil {
+			_ = httpSrv.Close()
+			return err
+		}
+	}
+	return nil
 }
