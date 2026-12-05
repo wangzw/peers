@@ -798,10 +798,10 @@ func TestWriteBrokerList(t *testing.T) {
 		t.Fatalf("WriteBrokerList: %v", err)
 	}
 
-	want := "  ALIAS  FINGERPRINT" + strings.Repeat(" ", 55) + "PEER  STATUS" + strings.Repeat(" ", 18) + "DIRECTION  LINK" + strings.Repeat(" ", 9) + "PATH" + strings.Repeat(" ", 4) + "ADDRESSES" + strings.Repeat(" ", 19) + "DETAIL\n" +
-		"  hostB  " + strings.Repeat("cd", 32) + "  yes   connectable" + strings.Repeat(" ", 13) + "acceptor" + strings.Repeat(" ", 3) + "established" + strings.Repeat(" ", 2) + "direct" + strings.Repeat(" ", 2) + "direct hostb.example:17443" + strings.Repeat(" ", 2) + "link reset\n" +
-		"  hostC  " + strings.Repeat("01", 32) + "  no    not_directly_reachable" + strings.Repeat(" ", 2) + "-" + strings.Repeat(" ", 10) + "-" + strings.Repeat(" ", 12) + "-" + strings.Repeat(" ", 7) + "-" + strings.Repeat(" ", 27) + "-\n" +
-		"  hostA  " + strings.Repeat("ab", 32) + "  yes   connected" + strings.Repeat(" ", 15) + "dialer" + strings.Repeat(" ", 5) + "backoff" + strings.Repeat(" ", 6) + "-" + strings.Repeat(" ", 7) + "direct hosta.example:17443" + strings.Repeat(" ", 2) + "-\n"
+	want := "  ALIAS  FINGERPRINT" + strings.Repeat(" ", 55) + "PEER  STATUS" + strings.Repeat(" ", 18) + "REACHABILITY  SINCE  DIRECTION  LINK" + strings.Repeat(" ", 9) + "PATH" + strings.Repeat(" ", 4) + "ADDRESSES" + strings.Repeat(" ", 19) + "DETAIL\n" +
+		"  hostB  " + strings.Repeat("cd", 32) + "  yes   connectable" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 6) + "acceptor" + strings.Repeat(" ", 3) + "established" + strings.Repeat(" ", 2) + "direct" + strings.Repeat(" ", 2) + "direct hostb.example:17443" + strings.Repeat(" ", 2) + "link reset\n" +
+		"  hostC  " + strings.Repeat("01", 32) + "  no    not_directly_reachable" + strings.Repeat(" ", 2) + "-" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 6) + "-" + strings.Repeat(" ", 10) + "-" + strings.Repeat(" ", 12) + "-" + strings.Repeat(" ", 7) + "-" + strings.Repeat(" ", 27) + "-\n" +
+		"  hostA  " + strings.Repeat("ab", 32) + "  yes   connected" + strings.Repeat(" ", 15) + "-" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 6) + "dialer" + strings.Repeat(" ", 5) + "backoff" + strings.Repeat(" ", 6) + "-" + strings.Repeat(" ", 7) + "direct hosta.example:17443" + strings.Repeat(" ", 2) + "-\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WriteBrokerList output =\n%q\nwant\n%q", got, want)
 	}
@@ -874,6 +874,37 @@ func TestWriteBrokerListPathColumn(t *testing.T) {
 	cells := tableCells(lines[1])
 	if got, want := cells[len(cells)-1], brokers[0].GetStatusDetail(); got != want {
 		t.Errorf("relayed peer DETAIL = %q, want the relay text %q", got, want)
+	}
+}
+
+// TestWriteBrokerListReachability checks the REACHABILITY and SINCE columns:
+// the state name and the time in UTC to the second, "-" for a connected peer's
+// time, a non-peer and an unspecified value, and a control character cleaned in
+// an alias.
+func TestWriteBrokerListReachability(t *testing.T) {
+	since := timestamppb.New(time.Date(2026, 12, 5, 10, 30, 15, 987000000, time.FixedZone("UTC+8", 8*60*60)))
+	brokers := []*localpb.BrokerInfo{
+		{Alias: "connected", IsPeer: true, Reachability: localpb.PeerReachability_PEER_REACHABILITY_CONNECTED},
+		{Alias: "reconnecting", IsPeer: true, Reachability: localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING, ReachabilitySince: since},
+		{Alias: "unreachable", IsPeer: true, Reachability: localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE, ReachabilitySince: since},
+		{Alias: "far", IsPeer: false, Reachability: localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE, ReachabilitySince: since},
+		{Alias: "unspecified", IsPeer: true, Reachability: localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED, ReachabilitySince: since},
+		{Alias: "bad\x01alias", IsPeer: true, Reachability: localpb.PeerReachability_PEER_REACHABILITY_CONNECTED},
+	}
+
+	var buf bytes.Buffer
+	if err := WriteBrokerList(&buf, brokers); err != nil {
+		t.Fatalf("WriteBrokerList: %v", err)
+	}
+	want := "  ALIAS         FINGERPRINT  PEER  STATUS  REACHABILITY  SINCE                 DIRECTION  LINK  PATH  ADDRESSES  DETAIL\n" +
+		"  connected     -            yes   -       connected     -                     -          -     -     -          -\n" +
+		"  reconnecting  -            yes   -       reconnecting  2026-12-05T02:30:15Z  -          -     -     -          -\n" +
+		"  unreachable   -            yes   -       unreachable   2026-12-05T02:30:15Z  -          -     -     -          -\n" +
+		"  far           -            no    -       -             -                     -          -     -     -          -\n" +
+		"  unspecified   -            yes   -       -             -                     -          -     -     -          -\n" +
+		"  bad\\x01alias  -            yes   -       connected     -                     -          -     -     -          -\n"
+	if got := buf.String(); got != want {
+		t.Errorf("WriteBrokerList output =\n%q\nwant\n%q", got, want)
 	}
 }
 
