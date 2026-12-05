@@ -135,8 +135,8 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 				"%s is not visible on the Brokers known as %q", addr.Name, addr.Broker.Text)
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
-			"no agent named %q on the Brokers known as %q: %s",
-			addr.Name, addr.Broker.Text, brokerLabels(matches))
+			"no agent named %q on the Brokers known as %q: %s; %s",
+			addr.Name, addr.Broker.Text, brokerLabels(matches), sharedTopicHint)
 	case 1:
 		s := sel[0]
 		if s.self {

@@ -240,4 +240,24 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 			t.Fatalf("dispatches = %d, want 0", len(*calls))
 		}
 	})
+
+	t.Run("no agent matches", func(t *testing.T) {
+		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{})
+		err := f.delivery.Send(context.Background(), caller, "backend@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		want := `Not sent: no agent named "backend" on the Brokers known as "hostB": hostB (` +
+			first.String() + `), hostB (` + second.String() + `); agents are visible only to agents they share a topic with`
+		if e.Message != want {
+			t.Fatalf("message = %q, want %q", e.Message, want)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
 }

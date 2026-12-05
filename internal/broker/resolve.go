@@ -9,6 +9,10 @@ import (
 	"github.com/wangzw/peers/internal/envelope"
 )
 
+// sharedTopicHint explains a name that finds no agent: agents are visible only
+// to agents that share a topic with them.
+const sharedTopicHint = "agents are visible only to agents they share a topic with"
+
 type parsedAddress struct {
 	Name   string
 	Ref    string
@@ -306,7 +310,7 @@ func pickTargetByName(addr parsedAddress, cands []candidate, where string, refus
 			sort.Strings(addrs)
 			return -1, notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "%s is now %s %s", addr.Name, strings.Join(addrs, ", "), where)
 		}
-		return -1, notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no agent named %q %s", addr.Name, where)
+		return -1, notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no agent named %q %s; %s", addr.Name, where, sharedTopicHint)
 	default:
 		return -1, ambiguousTarget(addr.Name, matched, cands, where)
 	}

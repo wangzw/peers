@@ -324,7 +324,8 @@ func TestRemoteRefMatchMutualPrefix(t *testing.T) {
 	}
 }
 
-// TestPickNotFound checks the ordinary miss, with the location in the message.
+// TestPickNotFound checks the ordinary miss, with the location and the
+// shared-topic hint in the message.
 func TestPickNotFound(t *testing.T) {
 	agents := []resolveAgent{{name: "api-worker", ref: "1a2b3c", visible: true}}
 	resolveBothKinds(t, agents, func(t *testing.T, cands []candidate, refMatch func(candidate, string) bool, where string) {
@@ -333,7 +334,10 @@ func TestPickNotFound(t *testing.T) {
 			t.Fatal("pickTarget selected a target, want not_found")
 		}
 		resolveWantCode(t, err, localpb.ErrorCode_ERROR_CODE_NOT_FOUND)
-		resolveWantContains(t, err.Message, where)
+		want := `Not sent: no agent named "nobody" ` + where + `; agents are visible only to agents they share a topic with`
+		if err.Message != want {
+			t.Fatalf("Message = %q, want %q", err.Message, want)
+		}
 	})
 }
 
