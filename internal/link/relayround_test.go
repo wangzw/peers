@@ -1,9 +1,11 @@
 package link
 
 import (
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -568,5 +570,211 @@ func TestDialRoundTriesEveryRelayCandidate(t *testing.T) {
 	}
 	if got := relays.DialCount(roundRelayFour); got != 1 {
 		t.Fatalf("%s dialed %d times, want 1", roundRelayFour, got)
+	}
+}
+
+// dialOrder records the order in which a dialer tries addresses: direct ones
+// from the OnDial knob and relay ones from recordingRelays.
+type dialOrder struct {
+	mu    sync.Mutex
+	addrs []string
+}
+
+func (o *dialOrder) add(addr string) {
+	o.mu.Lock()
+	o.addrs = append(o.addrs, addr)
+	o.mu.Unlock()
+}
+
+func (o *dialOrder) count() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.addrs)
+}
+
+func (o *dialOrder) from(n int) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.addrs[n:]...)
+}
+
+// recordingRelays records every relay dial in a dialOrder before delegating to
+// the fake relay.
+type recordingRelays struct {
+	*relaylinktest.FakeRelays
+	order *dialOrder
+}
+
+func (r *recordingRelays) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
+	r.order.add(relayaddr.Format(relay, id))
+	return r.FakeRelays.Dial(ctx, relay, id)
+}
+
+// relayCut registers a relay endpoint that joins dials to a TCP listener and
+// keeps the relay-side connections so a test can end an established relayed
+// link.
+type relayCut struct {
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (c *relayCut) register(relays *relaylinktest.FakeRelays, relay, id, target string) {
+	relays.Register(relay, id, func(conn net.Conn) {
+		c.mu.Lock()
+		c.conns = append(c.conns, conn)
+		c.mu.Unlock()
+		upstream, err := net.Dial("tcp", target)
+		if err != nil {
+			_ = conn.Close()
+			return
+		}
+		go func() {
+			_, _ = io.Copy(upstream, conn)
+			_ = upstream.Close()
+		}()
+		_, _ = io.Copy(conn, upstream)
+		_ = conn.Close()
+	})
+}
+
+func (c *relayCut) cut() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, conn := range c.conns {
+		_ = conn.Close()
+	}
+	c.conns = nil
+}
+
+// relayDialFixture establishes a relayed link between a dialer and an acceptor,
+// records every address the dialer tries, and keeps what a test needs to end
+// the link and observe the next round.
+type relayDialFixture struct {
+	dialer   *acceptTestLink
+	acceptor *acceptTestLink
+	fp       Fingerprint
+	direct   string
+	relay    string
+	relays   *relaylinktest.FakeRelays
+	order    *dialOrder
+	cut      relayCut
+}
+
+func newRelayDialFixture(t *testing.T) *relayDialFixture {
+	t.Helper()
+	relays := relaylinktest.NewFakeRelays()
+	order := &dialOrder{}
+	dialer := newAcceptTestLink(t, "b", &recordingRelays{FakeRelays: relays, order: order})
+	SetTestKnobs(dialer.Link, TestKnobs{OnDial: order.add})
+	acceptor, addr := newListeningAcceptor(t, "a")
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "b")
+
+	f := &relayDialFixture{
+		dialer:   dialer,
+		acceptor: acceptor,
+		fp:       acceptor.peers.Fingerprint(),
+		direct:   failingDirectAddr(t),
+		relays:   relays,
+		order:    order,
+	}
+	f.relay = relayCandidateFor(t, roundRelayOne, f.fp)
+	f.cut.register(relays, roundRelayOne, relayIDFor(t, roundRelayOne, f.fp), addr)
+	dialer.peers.Add(f.fp, pairing.RoleDialer, "a", f.direct, f.relay)
+	dialer.Start()
+	waitEstablished(t, dialer.Link, f.fp)
+	return f
+}
+
+// endLink makes every relay dial fail and closes the established relayed
+// connection, so the next round fails at every candidate; it returns the
+// position in the dial order where that round begins.
+func (f *relayDialFixture) endLink() int {
+	start := f.order.count()
+	f.relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne})
+	f.cut.cut()
+	return start
+}
+
+func (f *relayDialFixture) waitDials(t *testing.T, from, n int) []string {
+	t.Helper()
+	waitFor(t, func() bool { return f.order.count() >= from+n })
+	return f.order.from(from)
+}
+
+// TestDialRoundLastLinkAddressFirstWithinGrace checks REQ-relay-014: a round
+// that starts inside link.reconnect_grace tries the address of the last link
+// first, even when it is a relay address, and tries it only once.
+func TestDialRoundLastLinkAddressFirstWithinGrace(t *testing.T) {
+	f := newRelayDialFixture(t)
+	start := f.endLink()
+
+	got := f.waitDials(t, start, 2)
+	want := []string{f.relay, f.direct}
+	if !slices.Equal(got, want) {
+		t.Fatalf("dial order after the link ended = %v, want %v", got, want)
+	}
+}
+
+// TestDialRoundGraceLastNotACandidateKeepsTodayOrder checks that a last
+// connected relay address no longer among the candidates is not moved to the
+// front of the round: the grace special case needs it to be a candidate, so the
+// round keeps today's order, which still tries it first among the relay
+// addresses.
+func TestDialRoundGraceLastNotACandidateKeepsTodayOrder(t *testing.T) {
+	f := newRelayDialFixture(t)
+	start := f.order.count()
+	otherDirect := failingDirectAddr(t)
+	otherRelay := relayCandidateFor(t, roundRelayTwo, f.fp)
+	f.dialer.peers.SetCandidates(f.fp, []string{otherDirect, otherRelay}, f.relay)
+	f.relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne})
+	f.relays.SetDialError(roundRelayTwo, &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayTwo})
+	f.cut.cut()
+
+	got := f.waitDials(t, start, 3)
+	want := []string{otherDirect, f.relay, otherRelay}
+	if !slices.Equal(got, want) {
+		t.Fatalf("dial order = %v, want %v", got, want)
+	}
+}
+
+// TestDialRoundGraceUnusableRelayKeepsOrder checks that a relay address the
+// relay dialer reports unusable is not moved to the front of the round and is
+// not dialed.
+func TestDialRoundGraceUnusableRelayKeepsOrder(t *testing.T) {
+	f := newRelayDialFixture(t)
+	start := f.order.count()
+	relayDials := f.relays.DialCount(roundRelayOne)
+	f.relays.SetUsable(roundRelayOne, false)
+	f.relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne})
+	f.cut.cut()
+
+	got := f.waitDials(t, start, 1)
+	if !slices.Equal(got, []string{f.direct}) {
+		t.Fatalf("dial order = %v, want only the direct candidate", got)
+	}
+	if n := f.relays.DialCount(roundRelayOne); n != relayDials {
+		t.Fatalf("relay dialed %d more times, want none while unusable", n-relayDials)
+	}
+}
+
+// TestDialRoundOutsideGraceKeepsOrder checks that a round that starts after
+// link.reconnect_grace has passed tries the direct candidates first.
+func TestDialRoundOutsideGraceKeepsOrder(t *testing.T) {
+	f := newRelayDialFixture(t)
+	f.dialer.settings.SetReconnectGrace(500 * time.Millisecond)
+	start := f.endLink()
+
+	first := f.waitDials(t, start, 2)
+	if !slices.Equal(first, []string{f.relay, f.direct}) {
+		t.Fatalf("dial order inside the grace period = %v, want the relay first", first)
+	}
+	waitBackoff(t, f.dialer.Link, f.fp, f.dialer.clock, time.Second)
+
+	next := f.order.count()
+	f.dialer.clock.Advance(time.Second)
+	second := f.waitDials(t, next, 2)
+	want := []string{f.direct, f.relay}
+	if !slices.Equal(second, want) {
+		t.Fatalf("dial order outside the grace period = %v, want %v", second, want)
 	}
 }
