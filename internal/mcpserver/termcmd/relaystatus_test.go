@@ -1,0 +1,87 @@
+package termcmd
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
+)
+
+func failingSelector(err error) Selector {
+	return func(context.Context) (string, Dialer, error) { return "", nil, err }
+}
+
+// TestReadRelayStatusMapsAndCleans checks the level, digest and cleaned relay
+// entries the command sees.
+func TestReadRelayStatusMapsAndCleans(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: helloWithLevel(localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM),
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{
+				ConfigDigest: "sha256:abc",
+				Relays: []*localpb.RelayInfo{
+					{Name: "home\n", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED, Detail: "tab\there"},
+					{Name: "backup", Address: "backup.example.net:17446", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: ""},
+				},
+			}, nil
+		},
+	})
+
+	st, err := ReadRelayStatus(t.Context(), fixedSelector(path))
+	if err != nil {
+		t.Fatalf("ReadRelayStatus: %v", err)
+	}
+	if st.Level != "system" || st.ConfigDigest != "sha256:abc" {
+		t.Errorf("status header = %+v, want level system and the digest", st)
+	}
+	if len(st.Relays) != 2 {
+		t.Fatalf("relays = %+v, want two", st.Relays)
+	}
+	first := st.Relays[0]
+	if first.Name != "home " || first.Address != "relay.example.net:17444" || first.State != "registered" || first.Detail != "tab here" {
+		t.Errorf("first relay = %+v, want cleaned values", first)
+	}
+	if second := st.Relays[1]; second.State != "registration failed" || second.Detail != "" {
+		t.Errorf("second relay = %+v", second)
+	}
+}
+
+// TestReadRelayStatusSelectorErrors checks that the selection errors keep their
+// identity.
+func TestReadRelayStatusSelectorErrors(t *testing.T) {
+	t.Run("no Broker", func(t *testing.T) {
+		_, err := ReadRelayStatus(t.Context(), failingSelector(localclient.ErrNoBroker))
+		if !errors.Is(err, localclient.ErrNoBroker) {
+			t.Fatalf("error = %v, want ErrNoBroker", err)
+		}
+	})
+
+	t.Run("permission denied", func(t *testing.T) {
+		denied := &localclient.NoPermissionError{Path: "/run/peers/broker.sock", Kind: localclient.KindSystem}
+		_, err := ReadRelayStatus(t.Context(), failingSelector(denied))
+		var got *localclient.NoPermissionError
+		if !errors.As(err, &got) {
+			t.Fatalf("error = %v, want *NoPermissionError", err)
+		}
+		if err.Error() != denied.Error() {
+			t.Errorf("error = %q, want %q", err.Error(), denied.Error())
+		}
+	})
+}
+
+// TestReadRelayStatusStatusError checks a failed Status call.
+func TestReadRelayStatusStatusError(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return nil, errors.New("status failed")
+		},
+	})
+	if _, err := ReadRelayStatus(t.Context(), fixedSelector(path)); err == nil {
+		t.Fatal("ReadRelayStatus accepted a failing Status")
+	}
+}

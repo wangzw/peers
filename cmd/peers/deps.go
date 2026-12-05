@@ -88,7 +88,7 @@ type deps struct {
 	// The relay entry commands' seams: the running Broker's relay status, the
 	// configuration file's reader and editor, the file each mode uses, the clock
 	// the adoption and outcome waits use, and the key input's terminal check and
-	// no-echo read.
+	// line read.
 	relayStatus         func(ctx context.Context) (termcmd.RelayStatus, error)
 	relayRead           func(path string) (*config.RelayEntries, error)
 	relayEdit           func(path string, edit func(*config.RelayEntries) error) (string, error)
@@ -96,7 +96,7 @@ type deps struct {
 	now                 func() time.Time
 	sleep               func(time.Duration)
 	terminalInput       func(io.Reader) bool
-	readNoEcho          func(io.Reader) (string, error)
+	readTerminalLine    func(io.Reader) (string, error)
 	runPairingKeyCreate func(ctx context.Context, stdout io.Writer) error
 	runPeerList         func(ctx context.Context, stdout io.Writer) error
 	runPeerConnect      func(ctx context.Context, address, key string, stdout io.Writer) error

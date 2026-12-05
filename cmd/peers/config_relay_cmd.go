@@ -1,0 +1,469 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+)
+
+const earlierReleaseRelayText = "the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again"
+
+// relayTarget is the Broker and configuration file a relay entry command acts
+// on.
+type relayTarget struct {
+	status  termcmd.RelayStatus
+	running bool
+	level   string
+	mode    config.Mode
+	path    string
+}
+
+func (a *app) newConfigRelayCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "relay",
+		Short: "Add, change, remove and list relay entries",
+	}
+	cmd.AddCommand(
+		a.newConfigRelayAddCommand(),
+		a.newConfigRelayChangeCommand(),
+		a.newConfigRelayRemoveCommand(),
+		a.newConfigRelayListCommand(),
+	)
+	return cmd
+}
+
+func (a *app) newConfigRelayAddCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "add <name>",
+		Short: "Add a relay entry",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("address") || !cmd.Flags().Changed("key-file") {
+				return usageErrorf("peers config relay add needs --address and --key-file")
+			}
+			address, _ := cmd.Flags().GetString("address")
+			keyFile, _ := cmd.Flags().GetString("key-file")
+			register, _ := cmd.Flags().GetBool("register")
+			trust, _ := cmd.Flags().GetBool("trust-self-signed")
+			return a.runConfigRelayAdd(cmd.Context(), args[0], address, keyFile, register, trust)
+		},
+	}
+	cmd.Flags().String("address", "", "the relay's host:port")
+	cmd.Flags().String("key-file", "", "a file holding the relay API key, or - for standard input")
+	cmd.Flags().Bool("register", true, "advertise the relay")
+	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
+	return cmd
+}
+
+func (a *app) newConfigRelayChangeCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "change <name>",
+		Short: "Change a relay entry",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			address, _ := cmd.Flags().GetString("address")
+			keyFile, _ := cmd.Flags().GetString("key-file")
+			register, _ := cmd.Flags().GetBool("register")
+			trust, _ := cmd.Flags().GetBool("trust-self-signed")
+			return a.runConfigRelayChange(cmd.Context(), args[0],
+				address, cmd.Flags().Changed("address"),
+				keyFile, cmd.Flags().Changed("key-file"),
+				register, cmd.Flags().Changed("register"),
+				trust, cmd.Flags().Changed("trust-self-signed"))
+		},
+	}
+	cmd.Flags().String("address", "", "the relay's host:port")
+	cmd.Flags().String("key-file", "", "a file holding the new relay API key, or - for standard input")
+	cmd.Flags().Bool("register", false, "advertise the relay")
+	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
+	return cmd
+}
+
+func (a *app) newConfigRelayRemoveCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "remove <name>",
+		Short: "Remove a relay entry",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return a.runConfigRelayRemove(cmd.Context(), args[0])
+		},
+	}
+}
+
+func (a *app) newConfigRelayListCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List the relay entries and their state",
+		Args:  noPositionalArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return a.runConfigRelayList(cmd.Context())
+		},
+	}
+}
+
+// relayTarget resolves the Broker and the configuration file. requireLevel makes
+// a Broker that reports no level a refusal, which the changing commands need
+// before they write; list falls back to the account's own file.
+func (a *app) relayTarget(ctx context.Context, requireLevel bool) (relayTarget, error) {
+	status, err := a.deps.relayStatus(ctx)
+	if err == nil {
+		if status.Level == "" && requireLevel {
+			return relayTarget{}, errors.New(earlierReleaseRelayText)
+		}
+		return a.relayTargetAt(status, true)
+	}
+	var denied *localclient.NoPermissionError
+	if errors.As(err, &denied) {
+		return relayTarget{}, denied
+	}
+	if !errors.Is(err, localclient.ErrNoBroker) {
+		return relayTarget{}, err
+	}
+	return a.relayTargetAt(termcmd.RelayStatus{}, false)
+}
+
+func (a *app) relayTargetAt(status termcmd.RelayStatus, running bool) (relayTarget, error) {
+	mode := config.ModeUser
+	switch {
+	case status.Level == "system", status.Level == "" && a.deps.euid() == 0:
+		mode = config.ModeSystem
+	}
+	path, err := a.deps.configFilePath(mode)
+	if err != nil {
+		return relayTarget{}, err
+	}
+	level := "user"
+	if mode == config.ModeSystem {
+		level = "system"
+	}
+	return relayTarget{status: status, running: running, level: level, mode: mode, path: path}, nil
+}
+
+func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile string, register, trust bool) error {
+	target, err := a.relayTarget(ctx, true)
+	if err != nil {
+		return err
+	}
+	key, err := a.readRelayKey(ctx, keyFile)
+	if err != nil {
+		return err
+	}
+	var entry config.RelayEntry
+	digest, err := a.editRelay(target.path, "add", func(r *config.RelayEntries) error {
+		if err := r.Add(config.RelayEntry{Name: name, Address: address, APIKey: key, Register: register, TrustSelfSigned: trust}); err != nil {
+			return err
+		}
+		found := relayEntryNamed(r, name)
+		if found == nil {
+			return fmt.Errorf("relay entry %q is missing from %s after the change", name, target.path)
+		}
+		entry = *found
+		return nil
+	})
+	if digest != "" {
+		if err := a.reportRelayWrite("add", name, entry.Address, target); err != nil {
+			return err
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return a.finishRelayChange(ctx, target, digest, name, entry.Address, entry.Register, "add")
+}
+
+func (a *app) runConfigRelayChange(ctx context.Context, name, address string, addressSet bool, keyFile string, keyFileSet bool, register bool, registerSet, trust bool, trustSet bool) error {
+	target, err := a.relayTarget(ctx, true)
+	if err != nil {
+		return err
+	}
+	if !addressSet && !keyFileSet && !registerSet && !trustSet {
+		entries, err := a.deps.relayRead(target.path)
+		if err != nil {
+			return err
+		}
+		if len(entries.ObsoleteFields(name)) == 0 {
+			return usageErrorf("peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed")
+		}
+	}
+	var key string
+	if keyFileSet {
+		key, err = a.readRelayKey(ctx, keyFile)
+		if err != nil {
+			return err
+		}
+	}
+	change := config.RelayChange{}
+	if addressSet {
+		change.Address = &address
+	}
+	if keyFileSet {
+		change.APIKey = &key
+	}
+	if registerSet {
+		change.Register = &register
+	}
+	if trustSet {
+		change.TrustSelfSigned = &trust
+	}
+	var entry config.RelayEntry
+	digest, err := a.editRelay(target.path, "change", func(r *config.RelayEntries) error {
+		if err := r.Change(name, change); err != nil {
+			return err
+		}
+		found := relayEntryNamed(r, name)
+		if found == nil {
+			return fmt.Errorf("relay entry %q is missing from %s after the change", name, target.path)
+		}
+		entry = *found
+		return nil
+	})
+	if digest != "" {
+		if err := a.reportRelayWrite("change", name, entry.Address, target); err != nil {
+			return err
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return a.finishRelayChange(ctx, target, digest, name, entry.Address, entry.Register, "change")
+}
+
+func (a *app) runConfigRelayRemove(ctx context.Context, name string) error {
+	target, err := a.relayTarget(ctx, true)
+	if err != nil {
+		return err
+	}
+	address := ""
+	digest, err := a.editRelay(target.path, "remove", func(r *config.RelayEntries) error {
+		if entry := relayEntryNamed(r, name); entry != nil {
+			address = entry.Address
+		}
+		return r.Remove(name)
+	})
+	if digest != "" {
+		if err := a.reportRelayWrite("remove", name, address, target); err != nil {
+			return err
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return a.finishRelayChange(ctx, target, digest, name, address, false, "remove")
+}
+
+func (a *app) runConfigRelayList(ctx context.Context) error {
+	target, err := a.relayTarget(ctx, false)
+	if err != nil {
+		return err
+	}
+	entries, err := a.deps.relayRead(target.path)
+	if err != nil {
+		return err
+	}
+	list := entries.Entries()
+	if len(list) == 0 {
+		_, err := fmt.Fprintf(a.stdout, "No relay entry in %s.\n", target.path)
+		return err
+	}
+	if err := writeRelayEntryTable(a.stdout, list, target); err != nil {
+		return err
+	}
+	for _, entry := range list {
+		for _, key := range entries.ObsoleteFields(entry.Name) {
+			if _, err := fmt.Fprintf(a.stdout, "ignored: %s is no longer used; remove it with peers config relay change %s\n", key, entry.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func relayEntryNamed(entries *config.RelayEntries, name string) *config.RelayEntry {
+	if entries == nil {
+		return nil
+	}
+	for _, entry := range entries.Entries() {
+		if entry.Name == name {
+			entry := entry
+			return &entry
+		}
+	}
+	return nil
+}
+
+// editRelay applies edit and turns config's owner error into the terminal text
+// naming the subcommand. The digest the editor returns beside an error means
+// the file holds the edit, so the caller reports the write it did make.
+func (a *app) editRelay(path, verb string, edit func(*config.RelayEntries) error) (string, error) {
+	digest, err := a.deps.relayEdit(path, edit)
+	if err == nil {
+		return digest, nil
+	}
+	var keep *config.KeepOwnerError
+	if errors.As(err, &keep) {
+		return "", fmt.Errorf("%s is owned by %s:%s with mode %04o, which peers config relay %s cannot keep when it replaces the file; run the command as %s or as root",
+			keep.Path, keep.Owner, keep.Group, keep.Mode.Perm(), verb, keep.Owner)
+	}
+	return digest, err
+}
+
+func (a *app) reportRelayWrite(verb, name, address string, target relayTarget) error {
+	var line string
+	switch verb {
+	case "add":
+		line = fmt.Sprintf("Added relay entry %s (%s) to the %s-level Broker's configuration file %s.", name, address, target.level, target.path)
+	case "change":
+		line = fmt.Sprintf("Changed relay entry %s (%s) in the %s-level Broker's configuration file %s.", name, address, target.level, target.path)
+	default:
+		line = fmt.Sprintf("Removed relay entry %s (%s) from the %s-level Broker's configuration file %s.", name, address, target.level, target.path)
+	}
+	_, err := fmt.Fprintln(a.stdout, line)
+	return err
+}
+
+func (a *app) finishRelayChange(ctx context.Context, target relayTarget, digest, name, address string, register bool, verb string) error {
+	if !target.running {
+		_, err := fmt.Fprintln(a.stdout, "No Broker is running; the change applies when the Broker starts.")
+		return err
+	}
+	if err := a.waitRelayAdoption(ctx, digest); err != nil {
+		if ctx.Err() == nil {
+			_, _ = fmt.Fprintln(a.stdout, err.Error())
+		}
+		return &exitError{code: exitFailure}
+	}
+	if verb == "remove" {
+		_, err := fmt.Fprintln(a.stdout, "The Broker adopted it.")
+		return err
+	}
+	if !register {
+		_, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registration off.\n", name)
+		return err
+	}
+	return a.waitRelayOutcome(ctx, name, address)
+}
+
+func (a *app) waitRelayAdoption(ctx context.Context, digest string) error {
+	now, sleep := a.relayClock()
+	deadline := now().Add(10 * time.Second)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !now().Before(deadline) {
+			return errors.New("the running Broker has not adopted the change within 10 seconds; its run log gives the reason")
+		}
+		if status, err := a.relayStatusBefore(ctx, deadline); err == nil && status.ConfigDigest == digest {
+			return nil
+		}
+		sleep(time.Second)
+	}
+}
+
+func (a *app) waitRelayOutcome(ctx context.Context, name, address string) error {
+	now, sleep := a.relayClock()
+	deadline := now().Add(30 * time.Second)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !now().Before(deadline) {
+			if _, err := fmt.Fprintf(a.stdout, "relay %s is still registering; peers service status shows the outcome\n", name); err != nil {
+				return err
+			}
+			return &exitError{code: exitFailure}
+		}
+		if status, err := a.relayStatusBefore(ctx, deadline); err == nil {
+			if entry := relayStatusNamed(status.Relays, name, address); entry != nil {
+				if entry.State == "registered" {
+					_, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registered.\n", name)
+					return err
+				}
+				if entry.State == "registration failed" || entry.Detail != "" {
+					detail := entry.Detail
+					if detail == "" {
+						detail = "-"
+					}
+					if _, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is %s: %s.\n", name, entry.State, detail); err != nil {
+						return err
+					}
+					return &exitError{code: exitFailure}
+				}
+			}
+		}
+		sleep(time.Second)
+	}
+}
+
+// relayStatusBefore asks the Broker for its status with the wait's own deadline
+// on the call, so one call cannot outlast the wait.
+func (a *app) relayStatusBefore(ctx context.Context, deadline time.Time) (termcmd.RelayStatus, error) {
+	callCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	return a.deps.relayStatus(callCtx)
+}
+
+func (a *app) relayClock() (func() time.Time, func(time.Duration)) {
+	now, sleep := a.deps.now, a.deps.sleep
+	if now == nil {
+		now = time.Now
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	return now, sleep
+}
+
+func relayStatusNamed(relays []termcmd.RelayEntryStatus, name, address string) *termcmd.RelayEntryStatus {
+	for i := range relays {
+		if relays[i].Name == name && relays[i].Address == address {
+			return &relays[i]
+		}
+	}
+	return nil
+}
+
+func writeRelayEntryTable(w io.Writer, entries []config.RelayEntry, target relayTarget) error {
+	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
+	header := []string{"NAME", "ADDRESS", "REGISTER", "TRUST-SELF-SIGNED", "API-KEY", "STATE", "DETAIL"}
+	if _, err := fmt.Fprintf(tw, "  %s\n", strings.Join(header, "\t")); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		state, detail := "-", "-"
+		if target.running {
+			if status := relayStatusNamed(target.status.Relays, entry.Name, entry.Address); status != nil {
+				if status.State != "" {
+					state = status.State
+				}
+				if status.Detail != "" {
+					detail = status.Detail
+				}
+			}
+		}
+		row := []string{
+			entry.Name,
+			entry.Address,
+			strconv.FormatBool(entry.Register),
+			strconv.FormatBool(entry.TrustSelfSigned),
+			"set",
+			state,
+			detail,
+		}
+		if _, err := fmt.Fprintf(tw, "  %s\n", strings.Join(row, "\t")); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
+}

@@ -2,7 +2,8 @@ package termcmd
 
 import (
 	"context"
-	"errors"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
 )
 
 // RelayEntryStatus is one relay entry and its Broker state, as ReadRelayStatus
@@ -29,5 +30,30 @@ type RelayStatus struct {
 // errors.Is(err, localclient.ErrNoBroker) and errors.As for
 // *localclient.NoPermissionError hold.
 func ReadRelayStatus(ctx context.Context, sel Selector) (RelayStatus, error) {
-	return RelayStatus{}, errors.New("termcmd: ReadRelayStatus is not implemented")
+	client, level, closeConn, err := dial(ctx, sel)
+	if err != nil {
+		return RelayStatus{}, err
+	}
+	defer closeConn()
+
+	callCtx, cancel := context.WithTimeout(ctx, UnaryTimeout)
+	defer cancel()
+
+	resp, err := client.Status(callCtx, &localpb.StatusRequest{})
+	if err != nil {
+		return RelayStatus{}, describedError(err)
+	}
+	out := RelayStatus{
+		Level:        levelName(level),
+		ConfigDigest: sanitizeText(resp.GetConfigDigest()),
+	}
+	for _, r := range resp.GetRelays() {
+		out.Relays = append(out.Relays, RelayEntryStatus{
+			Name:    sanitizeText(r.GetName()),
+			Address: sanitizeText(r.GetAddress()),
+			State:   localpb.RelayStateName(r.GetState()),
+			Detail:  sanitizeText(r.GetDetail()),
+		})
+	}
+	return out, nil
 }
