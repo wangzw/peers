@@ -446,7 +446,7 @@ When every attempt in a round fails, or after the link is interrupted, it enters
 
 ### Test Hooks
 
-`dialTLS` dials through `internal/netdial`. A binary built with the `peers_testenv` build tag and `PEERS_TEST_DIAL_PROXY` set sends every dial to the proxy at that unix socket, and a dial whose proxy cannot be reached fails instead of connecting directly. A release build does not contain the hook ([ADR-e2e-faults-through-dial-proxy](../../adr/adr-e2e-faults-through-dial-proxy.md)).
+`dialTLS` dials through `internal/netdial`. A binary built with the `peers_testenv` build tag and `PEERS_TEST_DIAL_PROXY` set sends every dial to the proxy at that unix socket, and a dial whose proxy cannot be reached fails instead of connecting directly. A release build does not contain the hook ([ADR-e2e-faults-through-dial-proxy](../../adr/adr-e2e-faults-through-dial-proxy.md)). A caller can mark a dial with its purpose by passing a context from `netdial.WithPurpose`, naming `relay-request`, `relay-stream` or `relay-data`; a test build sends the purpose to the proxy with the network and the address, so that a proxy rule can apply to one kind of relay connection and leave the others to the same address alone, and a release build ignores it. `dialTLS` marks no purpose.
 
 ### Pairing Dial
 
