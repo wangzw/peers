@@ -426,6 +426,8 @@ peers chat [command]
 
 聊天会话的名称与标识符都不是秘密，`resume`、`rename` 与 `delete` 都接受两者之一。标识符就是会话目录的名字。
 
+agent 不在任何话题里的会话，会在每次运行第一次登记之后、以及在某次变动让它离开所有话题之后说明这一点：交互界面显示 `In no topic: no other agent can see this session; join one with /join <topic>`，会话有默认话题时以 `join one with /join <topic>, or the default topic with /join` 结尾；行模式写一条 `no_topic` 记录，含 `default_topics` 和 `message`。
+
 退出码：`new` 或 `resume` 因 `/quit`、`quit` 操作、输入结束、Ctrl-C、Ctrl-D、`SIGINT` 或 `SIGTERM` 结束时为 0，`list`、`rename` 或 `delete` 成功时也为 0；失败为 1，并写成 `<command path>: <text>`；用法错误为 2，例如缺少或多给参数、未知选项。
 
 行模式已经写出第一条记录之后，写标准输出失败会以退出码 1 结束运行，不再打印任何内容；标准输出上那条不完整的记录标出运行在哪里结束。

@@ -23,7 +23,9 @@ peers chat new alice
 
 新会话第一次登记时，只要 Broker 和项目配置文件都允许自动加入，程序就会加入存下的每个默认 topic。之后恢复的会话不会自动加入这些 topic。
 
-两个 Agent 只有在至少同在一个 topic，并且登记在同一个 Broker 或两个已连接的 Broker 上时，才能互相看见（见 [topic]({{< relref "/docs/concepts/topics" >}})）。如果创建会话的目录既没有列出 topic 的项目配置文件，也不是带 `origin` 的 git 仓库，这个会话就没有默认 topic，不会自行加入任何 topic。在它加入 topic 之前，其他 Agent 看不到它，`/agents` 列不出任何 Agent，按名字发送会报 `Not sent: no agent named "bob" on Broker hostB; agents are visible only to agents they share a topic with (code: not_found)`。与对方商定一个 topic 名，双方都运行 `/join <topic>`（行模式见下文）。会话会记住这条成员关系，并在之后每次登记时重新加入（见“会话记住什么”一节）。在这样的会话里，不带 topic 的 `/join` 会报 `Join failed: this agent has no default topic; pass a topic name (code: invalid_argument)`。
+要从一开始就加入 topic，就在创建会话时点名：`peers chat new alice --topic t1 --topic t2`。第一次登记时，无论是否开启自动加入，都会加入它们；会话像对待用 `/join` 加入的 topic 一样把它们存下来，所以恢复的会话会回到这些 topic。它们不是默认 topic：不带 topic 的 `/join` 和 `/leave` 仍然只作用于默认 topic。
+
+两个 Agent 只有在至少同在一个 topic，并且登记在同一个 Broker 或两个已连接的 Broker 上时，才能互相看见（见 [topic]({{< relref "/docs/concepts/topics" >}})）。如果创建会话的目录既没有列出 topic 的项目配置文件，也不是带 `origin` 的 git 仓库，这个会话就没有默认 topic，不会自行加入任何 topic。在它加入 topic 之前，其他 Agent 看不到它，`/agents` 列不出任何 Agent，按名字发送会报 `Not sent: no agent named "bob" on Broker hostB; agents are visible only to agents they share a topic with (code: not_found)`。与对方商定一个 topic 名，双方或者用 `--topic <topic>` 创建会话，或者运行 `/join <topic>`（行模式见下文）。会话会记住这条成员关系，并在之后每次登记时重新加入（见“会话记住什么”一节）。在这样的会话里，不带 topic 的 `/join` 会报 `Join failed: this agent has no default topic; pass a topic name (code: invalid_argument)`。会话不在任何 topic 里时，程序会在第一次登记之后说明这一点，并在它离开最后一个 topic 时再次说明：`In no topic: no other agent can see this session; join one with /join <topic>`；会话有默认 topic 时，这句话改为以 `join one with /join <topic>, or the default topic with /join` 结尾。配对两个 Broker 不改变这一点：配对 Broker 上的 Agent 同样只能通过共享的 topic 互相看见。
 
 ## 使用交互界面
 
@@ -83,6 +85,8 @@ peers chat resume alice
 
 没有默认 topic 的会话用 `{"op":"join","name":"<topic>"}` 加入一个 topic；此时不带 `name` 的 `join` 会以 `invalid_argument` 失败。在会话与另一个 Agent 同在一个 topic 之前，`list_agents` 不返回任何 Agent，按名字 `send` 会以 `not_found` 失败，其 `message` 说明 Agent 之间只有同在一个 topic 才能互相看见。
 
+会话不在任何 topic 里时，行模式会在第一次登记之后、以及在让它离开 topic 的那次变动之后写一条 `no_topic` 记录，例如 `{"type":"no_topic","default_topics":[],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name"}`。`default_topics` 列出存下的默认 topic，不带 `name` 的 `join` 加入的正是它们。
+
 每条输入可以带一个 `id`，结果会原样带回。一次交互可以是这样：
 
 ```json
@@ -91,7 +95,7 @@ peers chat resume alice
 {"type":"message","from":"worker@hostB#6e604bee53a1","text":"hi","at":"2026-12-03T15:04:05Z"}
 ```
 
-第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，`from` 是发送方字段，即显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，另有 `text` 和 UTC 的 `at`。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address`、`self_unique_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`；`agents` 里每个 Agent 有 `address` 和 `unique_address`，还有 `shared_topics`，以及有值时的 `status`、`account` 和 `previous_name`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
+第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，`from` 是发送方字段，即显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，另有 `text` 和 UTC 的 `at`。在 `format` 1 之内，记录类型和字段只会增加；遇到不认识的 `type` 就跳过。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address`、`self_unique_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`；`agents` 里每个 Agent 有 `address` 和 `unique_address`，还有 `shared_topics`，以及有值时的 `status`、`account` 和 `previous_name`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
 
 ## 列出、改名和删除会话
 
