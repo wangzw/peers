@@ -56,9 +56,9 @@ pairing:
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
 | `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数，来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。全部来源合计的上限是它的 10 倍，倍数固定。匹配上预置静态密钥的请求不计入。 | 可以 |
 | `relays.<name>.address` | 字符串 | 必填 | 中继的 `host:port`，端口必填。规范化后地址相同的两个条目不合法。 | 可以 |
-| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥。缺少这个键的条目不合法。 | 不可以，只能改文件 |
-| `relays.<name>.fingerprint` | 字符串 | 空 | 固定中继 TLS 证书的指纹：空，或中继证书公钥信息的 SHA-256 的 64 个十六进制数字。为空时按公共证书颁发机构验证证书。 | 可以 |
+| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，只能改文件 |
 | `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 可以 |
+| `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，只能改文件 |
 | `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。 | 可以 |
 | `directory.reconcile_interval` | 时长 | `10m` | 对端之间对账名录的间隔。 | 可以 |
 | `directory.max_records` | 整数 | `1000` | 名录记录总数的上限。 | 可以 |

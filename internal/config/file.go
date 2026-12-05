@@ -28,11 +28,13 @@ type configDocument struct {
 	// current values.
 	empty       bool
 	headComment string
-	// relays holds the parsed relay entries in file order; relaysInvalid holds
-	// the reason an invalid relays section was rejected, which Load refuses and
-	// reload does not adopt.
-	relays        []RelayEntry
-	relaysInvalid error
+	// relays holds the parsed relay entries in file order; relaysObsolete holds
+	// the full keys of the relay fields no longer used, in file order; and
+	// relaysInvalid holds the reason an invalid relays section was rejected,
+	// which Load refuses and reload does not adopt.
+	relays         []RelayEntry
+	relaysObsolete []string
+	relaysInvalid  error
 	// raw holds the exact bytes the document was parsed from; bytes returns them
 	// verbatim when raw is set, so every path that edits a node must clear it
 	// first or the edit is never written.
@@ -158,11 +160,12 @@ func parseConfigFile(data []byte) (configDocument, error) {
 		}
 	}
 	if relaysNode, ok := findSection(root, "relays"); ok {
-		entries, _, err := parseRelaysSection(relaysNode)
+		entries, obsolete, err := parseRelaysSection(relaysNode)
 		if err != nil {
 			doc.relaysInvalid = err
 		} else {
 			doc.relays = entries
+			doc.relaysObsolete = obsolete
 		}
 	}
 	doc.document = &parsed
@@ -428,6 +431,7 @@ func (d *configDocument) setKey(key string, v Value) error {
 						d.invalid = parsed.invalid
 						d.empty = parsed.empty
 						d.relays = parsed.relays
+						d.relaysObsolete = parsed.relaysObsolete
 						d.relaysInvalid = parsed.relaysInvalid
 						d.raw = replaced
 						d.values[key] = copyValue(v)

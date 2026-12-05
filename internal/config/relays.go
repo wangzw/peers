@@ -1,18 +1,27 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
 )
 
 // relayFields are a relay entry's fields, in the order KeyPatterns reports
 // them.
-var relayFields = []string{"address", "api_key", "fingerprint", "register"}
+var relayFields = []string{"address", "api_key", "register", "trust_self_signed"}
+
+// obsoleteRelayField is the relay field that is no longer used; an entry that
+// has it loads and the field is kept in the file, and its full key is reported
+// by ObsoleteKeys.
+const obsoleteRelayField = "fingerprint"
+
+// relayAPIKeyForm is the error text of a relay API key of another form. It is
+// the only place the package states the form; relayproto.ValidAPIKey defines it.
+const relayAPIKeyForm = "must be prk_ followed by 52 characters of 0123456789abcdefghjkmnpqrstvwxyz"
 
 // parseRelayKey splits a key of the relay grammar relays.<name>.<field>; ok is
 // false for any other key.
@@ -61,11 +70,11 @@ func validRelayName(name string) bool {
 // relayFieldKind is the ValueKind of a relay field.
 func relayFieldKind(field string) ValueKind {
 	switch field {
-	case "address", "fingerprint":
+	case "address":
 		return KindString
 	case "api_key":
 		return KindSecret
-	case "register":
+	case "register", "trust_self_signed":
 		return KindBool
 	}
 	return KindUnset
@@ -99,10 +108,35 @@ func (e *unknownRelayError) Error() string {
 
 func (e *unknownRelayError) Unwrap() error { return ErrUnknownRelay }
 
+// relayEntryReadOnlyError refuses a Set of a relay entry key. add chooses the
+// text for a name with no entry; its text names the commands a terminal offers
+// and the configuration file, and matches ErrRelayEntryReadOnly.
+type relayEntryReadOnlyError struct {
+	name string
+	path string
+	add  bool
+}
+
+func (e *relayEntryReadOnlyError) Error() string {
+	if e.add {
+		return fmt.Sprintf("relay entries cannot be added through set_config or peers config set; add one with peers config relay add %s at a terminal, or in the configuration file %s", e.name, e.path)
+	}
+	return fmt.Sprintf("relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change %s or remove it with peers config relay remove %s at a terminal, or edit the configuration file %s", e.name, e.name, e.path)
+}
+
+func (e *relayEntryReadOnlyError) Unwrap() error { return ErrRelayEntryReadOnly }
+
+// obsoleteKeyWarning returns the one Warn line for a relay entry key that is no
+// longer used, naming the key and the trust control in its own entry.
+func obsoleteKeyWarning(key string) string {
+	name := strings.TrimSuffix(strings.TrimPrefix(key, "relays."), "."+obsoleteRelayField)
+	return key + " is no longer used and is ignored; the relay's certificate is verified against public certificate authorities, or, for a self-signed relay, accepted when relays." + name + ".trust_self_signed is true"
+}
+
 // parseRelaysSection reads the relays mapping into entries in file order,
 // applying every rule of one entry and of the entries together, and returns the
-// relay entry keys that are no longer used in file order, which is empty while
-// every field is still in use. A nil node means the section is absent.
+// keys of the fields the entries no longer use in file order. A nil node means
+// the section is absent.
 func parseRelaysSection(n *yaml.Node) ([]RelayEntry, []string, error) {
 	if n == nil {
 		return nil, nil, nil
@@ -112,6 +146,7 @@ func parseRelaysSection(n *yaml.Node) ([]RelayEntry, []string, error) {
 		return nil, nil, wrapInvalid("relays", "must be a YAML mapping")
 	}
 	entries := make([]RelayEntry, 0, len(n.Content)/2)
+	var obsolete []string
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		nameNode := resolveAliasNode(n.Content[i])
 		if nameNode == nil || nameNode.Kind != yaml.ScalarNode {
@@ -121,77 +156,85 @@ func parseRelaysSection(n *yaml.Node) ([]RelayEntry, []string, error) {
 		if !validRelayName(name) {
 			return nil, nil, wrapInvalid("relays."+name, "the entry name must match [a-z0-9][a-z0-9-]{0,31}")
 		}
-		entry, err := parseRelayEntry(name, resolveAliasNode(n.Content[i+1]))
+		entry, hasObsolete, err := parseRelayEntry(name, resolveAliasNode(n.Content[i+1]))
 		if err != nil {
 			return nil, nil, err
 		}
 		entries = append(entries, entry)
+		if hasObsolete {
+			obsolete = append(obsolete, "relays."+name+"."+obsoleteRelayField)
+		}
 	}
 	if err := checkRelayEntries(entries); err != nil {
 		return nil, nil, err
 	}
-	return entries, nil, nil
+	return entries, obsolete, nil
 }
 
-func parseRelayEntry(name string, n *yaml.Node) (RelayEntry, error) {
+// parseRelayEntry reads one entry and reports whether it carries the obsolete
+// relay field, whose value is ignored and never validated.
+func parseRelayEntry(name string, n *yaml.Node) (RelayEntry, bool, error) {
 	if n == nil || n.Kind != yaml.MappingNode {
-		return RelayEntry{}, wrapInvalid("relays."+name, "the entry must be a YAML mapping")
+		return RelayEntry{}, false, wrapInvalid("relays."+name, "the entry must be a YAML mapping")
 	}
 	entry := RelayEntry{Name: name, Register: true}
-	var haveAddress, haveKey bool
+	var haveAddress, haveKey, hasObsolete bool
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		fieldNode := resolveAliasNode(n.Content[i])
 		if fieldNode == nil || fieldNode.Kind != yaml.ScalarNode {
-			return RelayEntry{}, wrapInvalid("relays."+name, "field names must be YAML scalars")
+			return RelayEntry{}, false, wrapInvalid("relays."+name, "field names must be YAML scalars")
 		}
 		field := fieldNode.Value
+		if field == obsoleteRelayField {
+			hasObsolete = true
+			continue
+		}
 		if !isRelayField(field) {
 			continue
 		}
 		key := "relays." + name + "." + field
 		v, err := parseNode(relaySpec(key, field), resolveAliasNode(n.Content[i+1]), false)
 		if err != nil {
-			return RelayEntry{}, err
+			return RelayEntry{}, false, err
 		}
 		switch field {
 		case "address":
 			if v.String == "" {
-				return RelayEntry{}, wrapInvalid(key, "missing value")
+				return RelayEntry{}, false, wrapInvalid(key, "missing value")
 			}
 			normalized, err := normalizeRelayField(name, field, v)
 			if err != nil {
-				return RelayEntry{}, err
+				return RelayEntry{}, false, err
 			}
 			entry.Address = normalized.String
 			haveAddress = true
 		case "api_key":
 			if v.String == "" {
-				return RelayEntry{}, wrapInvalid(key, "must not be empty")
+				return RelayEntry{}, false, wrapInvalid(key, "must not be empty")
+			}
+			if !relayproto.ValidAPIKey(v.String) {
+				return RelayEntry{}, false, wrapInvalid(key, relayAPIKeyForm)
 			}
 			entry.APIKey = v.String
 			haveKey = true
-		case "fingerprint":
-			normalized, err := normalizeRelayField(name, field, v)
-			if err != nil {
-				return RelayEntry{}, err
-			}
-			entry.Fingerprint = normalized.String
 		case "register":
 			entry.Register = v.Bool
+		case "trust_self_signed":
+			entry.TrustSelfSigned = v.Bool
 		}
 	}
 	if !haveAddress {
-		return RelayEntry{}, wrapInvalid("relays."+name+".address", "missing value")
+		return RelayEntry{}, false, wrapInvalid("relays."+name+".address", "missing value")
 	}
 	if !haveKey {
-		return RelayEntry{}, wrapInvalid("relays."+name+".api_key", "missing value")
+		return RelayEntry{}, false, wrapInvalid("relays."+name+".api_key", "missing value")
 	}
-	return entry, nil
+	return entry, hasObsolete, nil
 }
 
 // normalizeRelayField checks one field value against its own rule and returns
-// the stored form: a canonical address and a lowercase fingerprint. The API key
-// is never normalized and is refused.
+// the stored form. The API key is never normalized and is refused, and the
+// trust control is refused before this point.
 func normalizeRelayField(name, field string, v Value) (Value, error) {
 	key := "relays." + name + "." + field
 	switch field {
@@ -204,15 +247,6 @@ func normalizeRelayField(name, field string, v Value) (Value, error) {
 			return Value{}, wrapInvalid(key, err.Error())
 		}
 		return stringValue(canonical), nil
-	case "fingerprint":
-		if v.Kind != KindString {
-			return Value{}, wrapInvalid(key, "must be a YAML string")
-		}
-		fingerprint, err := normalizeFingerprint(v.String)
-		if err != nil {
-			return Value{}, wrapInvalid(key, err.Error())
-		}
-		return stringValue(fingerprint), nil
 	case "register":
 		if v.Kind != KindBool {
 			return Value{}, wrapInvalid(key, "must be a YAML boolean")
@@ -222,26 +256,6 @@ func normalizeRelayField(name, field string, v Value) (Value, error) {
 		return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
 	}
 	return Value{}, wrapInvalid(key, "unknown relay field")
-}
-
-// normalizeFingerprint returns s in lowercase, or an error when s is neither
-// empty nor 64 hexadecimal digits.
-func normalizeFingerprint(s string) (string, error) {
-	if s == "" {
-		return "", nil
-	}
-	if len(s) != 64 {
-		return "", errors.New("must be empty or 64 hexadecimal digits")
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
-		default:
-			return "", errors.New("must be empty or 64 hexadecimal digits")
-		}
-	}
-	return strings.ToLower(s), nil
 }
 
 // checkRelayEntries applies the rules that span entries: distinct canonical

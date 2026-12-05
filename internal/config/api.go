@@ -97,8 +97,7 @@ const (
 	MaxRelayAdvertised = 4
 )
 
-// RelayEntry is one configured relay; Address is canonical and Fingerprint is
-// lowercase or empty.
+// RelayEntry is one configured relay; Address is canonical.
 type RelayEntry struct {
 	// Name is the entry's name in the configuration file.
 	Name string
@@ -106,12 +105,12 @@ type RelayEntry struct {
 	Address string
 	// APIKey is the relay API key.
 	APIKey string
-	// Fingerprint is the relay's certificate fingerprint, empty when unset.
-	Fingerprint string
 	// Register reports whether this Broker advertises the relay.
 	Register bool
 	// TrustSelfSigned reports whether this Broker accepts the relay's
-	// self-signed certificate.
+	// self-signed certificate that names its host and is within its validity
+	// period, when the certificate does not verify against the public
+	// certificate authorities.
 	TrustSelfSigned bool
 }
 
@@ -240,7 +239,7 @@ var (
 	// ErrRelayEntryReadOnly reports a Set of a relay entry key that cannot be
 	// changed through Set.
 	ErrRelayEntryReadOnly = errors.New("a relay entry key cannot be changed through set_config or peers config set")
-	ErrFileWrite    = errors.New("cannot write the configuration file")
+	ErrFileWrite          = errors.New("cannot write the configuration file")
 	// ErrLowPortDenied reports that a system Broker refused a listen port
 	// below 1024 because the caller is not root or another account can write
 	// the configuration file.
@@ -365,10 +364,10 @@ func KeyNames() []string {
 }
 
 // KeyPatterns returns the key names with a variable part in the order address,
-// api_key, fingerprint, register, written with <name> for the relay entry's
-// name: relays.<name>.address, relays.<name>.api_key,
-// relays.<name>.fingerprint, relays.<name>.register. It does not depend on Load
-// or on a Broker.
+// api_key, register, trust_self_signed, written with <name> for the relay
+// entry's name: relays.<name>.address, relays.<name>.api_key,
+// relays.<name>.register, relays.<name>.trust_self_signed. It does not depend
+// on Load or on a Broker.
 func KeyPatterns() []string {
 	patterns := make([]string, 0, len(relayFields))
 	for _, field := range relayFields {
@@ -467,7 +466,16 @@ func Relays() []RelayEntry {
 // order; nil before Load, after Close or when there is none. It is a
 // package-level function like Relays, since the package has no State type.
 func ObsoleteKeys() []string {
-	return nil
+	c := currentCore()
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	return copyStrings(c.relaysObsolete)
 }
 
 // SubscribeRelays registers a callback for changes of the relay entries; each

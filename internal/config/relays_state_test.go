@@ -49,8 +49,6 @@ func newRelayCore(t *testing.T, body string) (*core, string) {
 	return c, path
 }
 
-const relayHomeFingerprint = "AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899"
-
 func relayHomeConfig(apiKey string) string {
 	return `
 broker:
@@ -59,7 +57,7 @@ relays:
   home:
     address: Relay.Example.Net.:17444
     api_key: ` + apiKey + `
-    fingerprint: ` + relayHomeFingerprint + `
+    trust_self_signed: true
 `
 }
 
@@ -84,10 +82,10 @@ relays:
   home:
     address: Relay.Example.Net.:17444
     api_key: ` + relayTestSecret + `
-    fingerprint: ` + relayHomeFingerprint + `
+    trust_self_signed: true
   backup:
     address: 192.0.2.10:17445
-    api_key: key-backup
+    api_key: ` + relayTestSecret + `
     register: false
 `
 	c, _ := newRelayCore(t, body)
@@ -101,8 +99,8 @@ relays:
 	if home.Name != "home" || home.Address != "relay.example.net:17444" || home.APIKey != relayTestSecret {
 		t.Fatalf("first entry = %+v, want home with the canonical address", home)
 	}
-	if home.Fingerprint != strings.ToLower(relayHomeFingerprint) {
-		t.Fatalf("home fingerprint = %q, want the lowercase form", home.Fingerprint)
+	if !home.TrustSelfSigned {
+		t.Fatal("home trust_self_signed = false, want true")
 	}
 	if !home.Register {
 		t.Fatal("home register = false, want the default true")
@@ -118,7 +116,6 @@ relays:
 		want string
 	}{
 		{"relays.home.address", KindString, "relay.example.net:17444"},
-		{"relays.home.fingerprint", KindString, strings.ToLower(relayHomeFingerprint)},
 	} {
 		v, err := Get(tc.key)
 		if err != nil || v.Kind != tc.kind || v.String != tc.want {
@@ -132,6 +129,9 @@ relays:
 	register, err := Get("relays.home.register")
 	if err != nil || register.Kind != KindBool || !register.Bool {
 		t.Fatalf("Get(home.register) = %+v, %v; want true", register, err)
+	}
+	if v, err := Get("relays.home.trust_self_signed"); err != nil || v.Kind != KindBool || !v.Bool {
+		t.Fatalf("Get(home.trust_self_signed) = %+v, %v; want true", v, err)
 	}
 	if v, err := Get("relays.backup.register"); err != nil || v.Bool {
 		t.Fatalf("Get(backup.register) = %+v, %v; want false", v, err)
@@ -148,7 +148,7 @@ relays:
 			t.Fatalf("All is not sorted: %q before %q", all[i-1].Key, e.Key)
 		}
 	}
-	for _, key := range []string{"relays.home.address", "relays.home.api_key", "relays.home.fingerprint", "relays.home.register", "relays.backup.address"} {
+	for _, key := range []string{"relays.home.address", "relays.home.api_key", "relays.home.register", "relays.home.trust_self_signed", "relays.backup.address"} {
 		if _, ok := byKey[key]; !ok {
 			t.Errorf("All does not hold %s", key)
 		}
@@ -331,8 +331,8 @@ func relayChangedEvents(t *testing.T, c *core) map[string]Event {
 // record with only its key and that neither value reaches the audit log, the run
 // log or an error.
 func TestRelaysReloadApiKeyAuditNoLeak(t *testing.T) {
-	const oldKey = "old-relay-key-111"
-	const newKey = "new-relay-key-222"
+	oldKey := testRelayKey("old")
+	newKey := testRelayKey("new")
 	c, path := newRelayCore(t, relayHomeConfig(oldKey))
 	installCoreForTest(t, c)
 	var logs bytes.Buffer
@@ -396,7 +396,7 @@ relays:
 		c.rescanOnce()
 
 		records := relayChangedEvents(t, c)
-		for _, field := range []string{"address", "fingerprint", "register"} {
+		for _, field := range []string{"address", "register", "trust_self_signed"} {
 			record, ok := records["relays.office."+field]
 			if !ok {
 				t.Fatalf("no record for relays.office.%s: %v", field, records)
@@ -423,7 +423,7 @@ relays:
 		c.rescanOnce()
 
 		records := relayChangedEvents(t, c)
-		for _, field := range []string{"address", "fingerprint", "register"} {
+		for _, field := range []string{"address", "register", "trust_self_signed"} {
 			record, ok := records["relays.office."+field]
 			if !ok {
 				t.Fatalf("no record for relays.office.%s: %v", field, records)
@@ -460,6 +460,28 @@ relays:
 		}
 		if got := relaysWithLock(c); len(got) != 1 || got[0].Register {
 			t.Errorf("entries after the reload = %+v, want register false", got)
+		}
+	})
+
+	t.Run("changed trust_self_signed", func(t *testing.T) {
+		c, path := newRelayCore(t, homeOnly)
+		on := strings.Replace(homeOnly, "    api_key: "+relayTestSecret+"\n", "    api_key: "+relayTestSecret+"\n    trust_self_signed: true\n", 1)
+		ncWriteConfig(t, path, on)
+		c.rescanOnce()
+
+		records := relayChangedEvents(t, c)
+		if len(records) != 1 {
+			t.Fatalf("%d records, want 1: %v", len(records), records)
+		}
+		record, ok := records["relays.home.trust_self_signed"]
+		if !ok {
+			t.Fatalf("no record for relays.home.trust_self_signed: %v", records)
+		}
+		if record.Old == nil || record.New == nil || record.Old.Bool || !record.New.Bool {
+			t.Errorf("trust_self_signed record = %+v, want old false and new true", record)
+		}
+		if got := relaysWithLock(c); len(got) != 1 || !got[0].TrustSelfSigned {
+			t.Errorf("entries after the reload = %+v, want trust_self_signed true", got)
 		}
 	})
 }

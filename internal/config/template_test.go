@@ -72,6 +72,9 @@ func TestTemplateRelayExampleIsOneEntry(t *testing.T) {
 			t.Fatalf("%s mode template does not contain the relays block:\n%s", modeName(mode), body)
 		}
 		uncommented := uncommentRelayBlock(relaysTemplateBlock)
+		// The placeholder is not of the valid key form, so substituting a real
+		// key is what makes the uncommented example a loadable configuration.
+		uncommented = strings.Replace(uncommented, "api_key: REPLACE-WITH-RELAY-API-KEY", "api_key: "+testRelayKey("example"), 1)
 		doc, err = parseConfigFile([]byte(uncommented))
 		if err != nil {
 			t.Fatalf("the uncommented relays block does not parse: %v", err)
@@ -94,11 +97,11 @@ func TestTemplateRelayExampleIsOneEntry(t *testing.T) {
 		if got.Address != "relay.example.net:7443" {
 			t.Errorf("entry address = %q, want %q", got.Address, "relay.example.net:7443")
 		}
-		if got.APIKey != "REPLACE-WITH-RELAY-API-KEY" {
-			t.Errorf("the example API key is not the template placeholder")
+		if got.APIKey != testRelayKey("example") {
+			t.Errorf("the example API key is not the substituted key")
 		}
-		if got.Fingerprint != "" {
-			t.Errorf("entry fingerprint = %q, want empty", got.Fingerprint)
+		if got.TrustSelfSigned {
+			t.Errorf("entry trust_self_signed is true, want false")
 		}
 		if !got.Register {
 			t.Errorf("entry register is false, want true")

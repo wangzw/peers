@@ -63,26 +63,26 @@ func main() {
 }
 
 type options struct {
-	relay       string
-	fingerprint string
-	apikey      string
-	keysFile    string
-	count       int
-	duration    time.Duration
-	interval    time.Duration
-	poll        time.Duration
-	timeout     time.Duration
-	relayPID    int
-	storm       bool
-	restartCmd  string
-	eventsPath  string
-	raiseNofile bool
+	relay           string
+	trustSelfSigned bool
+	apikey          string
+	keysFile        string
+	count           int
+	duration        time.Duration
+	interval        time.Duration
+	poll            time.Duration
+	timeout         time.Duration
+	relayPID        int
+	storm           bool
+	restartCmd      string
+	eventsPath      string
+	raiseNofile     bool
 }
 
 func parseOptions() (options, error) {
 	var o options
 	flag.StringVar(&o.relay, "relay", "", "relay address host:port (required)")
-	flag.StringVar(&o.fingerprint, "fingerprint", "", "pinned relay certificate fingerprint, hex (required)")
+	flag.BoolVar(&o.trustSelfSigned, "trust-self-signed", false, "accept the relay's self-signed certificate; without it the certificate must verify against the system roots")
 	flag.StringVar(&o.apikey, "apikey", "", "one relay API key for every client")
 	flag.StringVar(&o.keysFile, "keys-file", "", "file with one relay API key per line, assigned round-robin")
 	flag.IntVar(&o.count, "count", 10000, "number of clients")
@@ -100,8 +100,6 @@ func parseOptions() (options, error) {
 	switch {
 	case o.relay == "":
 		return o, errors.New("-relay is required")
-	case o.fingerprint == "":
-		return o, errors.New("-fingerprint is required")
 	case (o.apikey == "") == (o.keysFile == ""):
 		return o, errors.New("give exactly one of -apikey and -keys-file")
 	case o.count < 1:
@@ -128,7 +126,6 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("relay address: %w", err)
 	}
-	pin := strings.ToLower(strings.TrimSpace(o.fingerprint))
 	keys, err := loadKeys(o)
 	if err != nil {
 		return err
@@ -142,11 +139,11 @@ func run() error {
 	clients := make([]*loadClient, o.count)
 	for i := range clients {
 		entry := config.RelayEntry{
-			Name:        "load",
-			Address:     address,
-			APIKey:      keys[i%len(keys)],
-			Fingerprint: pin,
-			Register:    true,
+			Name:            "load",
+			Address:         address,
+			APIKey:          keys[i%len(keys)],
+			Register:        true,
+			TrustSelfSigned: o.trustSelfSigned,
 		}
 		c, err := newLoadClient(i, entry)
 		if err != nil {

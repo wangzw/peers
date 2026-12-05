@@ -56,9 +56,9 @@ pairing:
 | `pairing.max_failures` | integer | `5` | Failed verifications allowed before a one-time pairing key is discarded. | Yes |
 | `pairing.max_attempts_per_minute` | integer | `10` | Unmatched pairing requests allowed per source per minute, where a source is one IPv4 address or one IPv6 /64. All sources together are limited to 10 times this, a fixed factor. Requests matched by the static key do not count. | Yes |
 | `relays.<name>.address` | string | required | The relay's `host:port`; the port is required. Two entries whose canonical addresses are equal are invalid. | Yes |
-| `relays.<name>.api_key` | secret string | required | The relay API key this Broker presents to the relay on every connection. An entry without it is invalid. | No, file only |
-| `relays.<name>.fingerprint` | string | empty | The pinned fingerprint of the relay's TLS certificate: empty, or the 64 hexadecimal digits of the SHA-256 of the relay certificate's public key information. Empty verifies the certificate against public certificate authorities. | Yes |
+| `relays.<name>.api_key` | secret string | required | The relay API key this Broker presents to the relay on every connection: `prk_` followed by 52 characters. An entry without it, or with a key of another form, is invalid. | No, file only |
 | `relays.<name>.register` | boolean | `true` | Whether this Broker keeps a relay registration at the relay and advertises its relay address there; at most 4 entries may be `true`. Dialing through the relay does not depend on it. | Yes |
+| `relays.<name>.trust_self_signed` | boolean | `false` | Whether this Broker accepts the relay's self-signed certificate when it names the relay's host and is within its validity period. With `false`, a relay whose certificate does not verify against the public certificate authorities is refused. A leftover `relays.<name>.fingerprint` is no longer used and is ignored, with a warning. | No, file only |
 | `topics.auto_join` | boolean | `true` | Whether sessions join their default topics automatically. | Yes |
 | `directory.reconcile_interval` | duration | `10m` | How often paired Brokers reconcile their directories. | Yes |
 | `directory.max_records` | integer | `1000` | Maximum number of records in the directory. | Yes |

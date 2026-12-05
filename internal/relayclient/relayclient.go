@@ -169,9 +169,6 @@ func certificateUnverifiedText(text string, cause error) string {
 
 // certificateProblem returns a fixed sentence for a failed certificate check.
 func certificateProblem(cause error) string {
-	if errors.Is(cause, errFingerprintMismatch) {
-		return "the certificate does not match the configured fingerprint"
-	}
 	var hostname x509.HostnameError
 	var hostnamePtr *x509.HostnameError
 	if errors.As(cause, &hostname) || errors.As(cause, &hostnamePtr) {

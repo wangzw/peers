@@ -737,10 +737,7 @@ func TestDialCertificateAndAbsentListener(t *testing.T) {
 	t.Run("certificate", func(t *testing.T) {
 		relay := dialRelay(t)
 		entry := dialEntryFor(relay, false)
-		entry.Fingerprint = strings.Repeat("00", 32)
-		c, _, _ := newTestClient(t, newFakeSettings(entry), func(o *Options) {
-			o.RootCAs = relay.RootCAs()
-		})
+		c, _, _ := newTestClient(t, newFakeSettings(entry), nil)
 		conn, err := c.Dial(context.Background(), relay.Addr(), "target-id")
 		if conn != nil {
 			t.Error("Dial returned a connection with an unverifiable certificate")

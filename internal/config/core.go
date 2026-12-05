@@ -44,6 +44,9 @@ type core struct {
 	routesValid bool
 
 	relays []RelayEntry
+	// relaysObsolete holds the full keys of the relay entry fields no longer
+	// used, in file order.
+	relaysObsolete []string
 	// relayFP is this Broker's fingerprint once SetLocalFingerprint gives it;
 	// relayFPSet decides whether the relay items join the advertised list.
 	relayFP    [32]byte

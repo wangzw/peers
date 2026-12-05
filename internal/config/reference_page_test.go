@@ -251,10 +251,10 @@ func checkConfigurationPage(src []byte, lang string) []referenceProblem {
 // show on the configuration page.
 func relayPatternDefaults(words refpage.Vocabulary) map[string]defaultExpectation {
 	return map[string]defaultExpectation{
-		"relays.<name>.address":     {word: words.Required, label: "required"},
-		"relays.<name>.api_key":     {word: words.Required, label: "required"},
-		"relays.<name>.fingerprint": {word: words.Empty, label: "empty"},
-		"relays.<name>.register":    {text: "true"},
+		"relays.<name>.address":           {word: words.Required, label: "required"},
+		"relays.<name>.api_key":           {word: words.Required, label: "required"},
+		"relays.<name>.register":          {text: "true"},
+		"relays.<name>.trust_self_signed": {text: "false"},
 	}
 }
 

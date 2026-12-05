@@ -114,6 +114,10 @@ func (c *core) adoptValues(doc *configDocument, listenOverride string) error {
 		return doc.relaysInvalid
 	}
 	c.relays = copyRelays(doc.relays)
+	c.relaysObsolete = copyStrings(doc.relaysObsolete)
+	for _, key := range c.relaysObsolete {
+		c.logger.Warn(obsoleteKeyWarning(key))
+	}
 
 	if override {
 		addr, err := parseListen(listenOverride)

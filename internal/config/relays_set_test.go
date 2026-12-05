@@ -19,8 +19,8 @@ relays:
     api_key: ` + relayTestSecret + `
   backup:
     address: backup.example.net:17446
-    api_key: key-backup
-    fingerprint: ""
+    api_key: ` + relayTestSecret + `
+    trust_self_signed: false
     register: false
 extra:
   keep: value
@@ -100,7 +100,7 @@ func TestRelaySetPersistsStoredForm(t *testing.T) {
 		if got := byName["home"].Address; got != "other.example.net:17446" {
 			t.Fatalf("file address = %q, want the canonical form", got)
 		}
-		if got := byName["backup"]; got.Address != "backup.example.net:17446" || got.Register || got.Fingerprint != "" {
+		if got := byName["backup"]; got.Address != "backup.example.net:17446" || got.Register || got.TrustSelfSigned {
 			t.Fatalf("the other entry changed: %+v", got)
 		}
 		data := readConfigBytes(t, path)
@@ -126,26 +126,6 @@ func TestRelaySetPersistsStoredForm(t *testing.T) {
 		}
 	})
 
-	t.Run("fingerprint is appended lowercase", func(t *testing.T) {
-		c, path := newRelayCore(t, relaySetBody)
-		installCoreForTest(t, c)
-
-		if _, err := Set(Actor{}, "relays.home.fingerprint", stringValue(relayHomeFingerprint)); err != nil {
-			t.Fatalf("Set(fingerprint) error = %v", err)
-		}
-		want := strings.ToLower(relayHomeFingerprint)
-		if v, err := Get("relays.home.fingerprint"); err != nil || v.String != want {
-			t.Fatalf("Get(fingerprint) = %+v, %v; want the lowercase form", v, err)
-		}
-		doc := readConfigDoc(t, path)
-		if got := relayEntriesByName(doc.relays)["home"].Fingerprint; got != want {
-			t.Fatalf("file fingerprint = %q, want the lowercase form", got)
-		}
-		if !strings.Contains(string(readConfigBytes(t, path)), "fingerprint: "+want) {
-			t.Errorf("the fingerprint was not appended to the entry")
-		}
-	})
-
 	t.Run("register is appended", func(t *testing.T) {
 		c, path := newRelayCore(t, relaySetBody)
 		installCoreForTest(t, c)
@@ -157,7 +137,7 @@ func TestRelaySetPersistsStoredForm(t *testing.T) {
 		if old.Kind != KindBool || old.Bool {
 			t.Fatalf("Set(register) returned %+v, want false", old)
 		}
-		requireRelayEntry(t, "backup", RelayEntry{Name: "backup", Address: "backup.example.net:17446", APIKey: "key-backup", Register: true})
+		requireRelayEntry(t, "backup", RelayEntry{Name: "backup", Address: "backup.example.net:17446", APIKey: relayTestSecret, Register: true})
 		doc := readConfigDoc(t, path)
 		if got := relayEntriesByName(doc.relays)["backup"]; !got.Register {
 			t.Fatalf("file register = false, want true")
@@ -241,7 +221,7 @@ func TestRelaySetUnknownEntry(t *testing.T) {
 	t.Run("entry removed from the file during the debounce", func(t *testing.T) {
 		c, path := newRelayCore(t, relaySetBody)
 		installCoreForTest(t, c)
-		ncWriteConfig(t, path, strings.Replace(relaySetBody, "  backup:\n    address: backup.example.net:17446\n    api_key: key-backup\n    fingerprint: \"\"\n    register: false\n", "", 1))
+		ncWriteConfig(t, path, strings.Replace(relaySetBody, "  backup:\n    address: backup.example.net:17446\n    api_key: "+relayTestSecret+"\n    trust_self_signed: false\n    register: false\n", "", 1))
 
 		_, err := Set(Actor{}, "relays.backup.register", boolValue(true))
 		if !errors.Is(err, ErrUnknownRelay) {
@@ -257,13 +237,13 @@ func TestRelaySetUnknownEntry(t *testing.T) {
 	t.Run("entry added to the file during the debounce", func(t *testing.T) {
 		c, path := newRelayCore(t, relaySetBody)
 		installCoreForTest(t, c)
-		added := strings.Replace(relaySetBody, "extra:\n", "  office:\n    address: office.example.net:17447\n    api_key: key-office\n    register: false\nextra:\n", 1)
+		added := strings.Replace(relaySetBody, "extra:\n", "  office:\n    address: office.example.net:17447\n    api_key: "+relayTestSecret+"\n    register: false\nextra:\n", 1)
 		ncWriteConfig(t, path, added)
 
 		if _, err := Set(Actor{}, "relays.office.register", boolValue(true)); err != nil {
 			t.Fatalf("Set(added entry) error = %v", err)
 		}
-		requireRelayEntry(t, "office", RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: "key-office", Register: true})
+		requireRelayEntry(t, "office", RelayEntry{Name: "office", Address: "office.example.net:17447", APIKey: relayTestSecret, Register: true})
 		if got := relayEntriesByName(readConfigDoc(t, path).relays)["office"]; !got.Register {
 			t.Fatal("the file does not hold the added entry's new value")
 		}
@@ -293,9 +273,9 @@ func TestRelaySetCrossEntryRules(t *testing.T) {
 	t.Run("fifth registering entry", func(t *testing.T) {
 		body := "relays:\n"
 		for _, name := range []string{"one", "two", "three", "four"} {
-			body += "  " + name + ":\n    address: " + name + ".example.net:17441\n    api_key: key-" + name + "\n"
+			body += "  " + name + ":\n    address: " + name + ".example.net:17441\n    api_key: " + relayTestSecret + "\n"
 		}
-		body += "  five:\n    address: five.example.net:17445\n    api_key: key-five\n    register: false\n"
+		body += "  five:\n    address: five.example.net:17445\n    api_key: " + relayTestSecret + "\n    register: false\n"
 		c, path := newRelayCore(t, body)
 		installCoreForTest(t, c)
 		before := readConfigBytes(t, path)
@@ -310,12 +290,12 @@ func TestRelaySetCrossEntryRules(t *testing.T) {
 		if got := readConfigBytes(t, path); string(got) != string(before) {
 			t.Error("the file changed after the refused Set")
 		}
-		requireRelayEntry(t, "five", RelayEntry{Name: "five", Address: "five.example.net:17445", APIKey: "key-five", Register: false})
+		requireRelayEntry(t, "five", RelayEntry{Name: "five", Address: "five.example.net:17445", APIKey: relayTestSecret, Register: false})
 	})
 }
 
-// TestRelaySetInvalidValues checks that an invalid kind, fingerprint or address
-// is refused naming the key and changes nothing.
+// TestRelaySetInvalidValues checks that an invalid kind or address is refused
+// naming the key and changes nothing.
 func TestRelaySetInvalidValues(t *testing.T) {
 	c, path := newRelayCore(t, relaySetBody)
 	installCoreForTest(t, c)
@@ -326,7 +306,6 @@ func TestRelaySetInvalidValues(t *testing.T) {
 		v    Value
 		name string
 	}{
-		{"relays.home.fingerprint", stringValue("abc"), "relays.home.fingerprint"},
 		{"relays.home.address", stringValue("bad!host:17444"), "relays.home.address"},
 		{"relays.home.register", stringValue("true"), "relays.home.register"},
 	} {
@@ -357,7 +336,7 @@ func TestRelaySetInvalidValues(t *testing.T) {
 func TestRelaySetInvalidRelaysSection(t *testing.T) {
 	four := "relays:\n"
 	for _, name := range []string{"one", "two", "three", "four"} {
-		four += "  " + name + ":\n    address: " + name + ".example.net:17444\n    api_key: key-" + name + "\n"
+		four += "  " + name + ":\n    address: " + name + ".example.net:17444\n    api_key: " + relayTestSecret + "\n"
 	}
 	for _, tc := range []struct {
 		name   string
@@ -367,13 +346,13 @@ func TestRelaySetInvalidRelaysSection(t *testing.T) {
 	}{
 		{
 			name:   "a fifth registering entry",
-			body:   four + "  five:\n    address: five.example.net:17444\n    api_key: key-five\n",
+			body:   four + "  five:\n    address: five.example.net:17444\n    api_key: " + relayTestSecret + "\n",
 			want:   ErrTooManyRelayAddresses,
 			naming: "relays",
 		},
 		{
 			name:   "an entry losing its key",
-			body:   strings.Replace(four, "    api_key: key-two\n", "", 1),
+			body:   strings.Replace(four, "  two:\n    address: two.example.net:17444\n    api_key: "+relayTestSecret+"\n", "  two:\n    address: two.example.net:17444\n", 1),
 			want:   ErrInvalidValue,
 			naming: "relays.two.api_key",
 		},
@@ -462,10 +441,10 @@ func TestRelaySetNotifies(t *testing.T) {
 	default:
 	}
 
-	// A fingerprint change of a non-registering entry notifies the relay
+	// An address change of a non-registering entry notifies the relay
 	// subscribers but not the advertised ones.
-	if _, err := Set(Actor{}, "relays.home.fingerprint", stringValue(relayHomeFingerprint)); err != nil {
-		t.Fatalf("Set(fingerprint) error = %v", err)
+	if _, err := Set(Actor{}, "relays.home.address", stringValue("other.example.net:17448")); err != nil {
+		t.Fatalf("Set(address) error = %v", err)
 	}
 	if event := ncWaitRelayOrder(t, events); event.kind != "relay" {
 		t.Fatalf("notification = %q, want the relay notification", event.kind)

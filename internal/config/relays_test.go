@@ -9,8 +9,31 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// relayTestSecret is a relay API key that no error text may carry.
-const relayTestSecret = "relay-key-value-do-not-print-42"
+// relayTestSecret is a relay API key of the valid form that no error text may
+// carry.
+const relayTestSecret = "prk_" + "0123456789abcdefghjkmnpqrstvwxyz" + "0123456789abcdefghjk"
+
+// testRelayKey returns a deterministic relay API key of the valid form for a
+// seed, so tests can give each entry its own key without literals.
+func testRelayKey(seed string) string {
+	var b strings.Builder
+	b.WriteString("prk_")
+	for i := 0; i < len(seed) && b.Len() < 56; i++ {
+		c := seed[i]
+		switch {
+		case c >= '0' && c <= '9':
+			b.WriteByte(c)
+		case c >= 'a' && c <= 'z' && strings.IndexByte("abcdefghjkmnpqrstvwxyz", c) >= 0:
+			b.WriteByte(c)
+		default:
+			b.WriteByte('x')
+		}
+	}
+	for b.Len() < 56 {
+		b.WriteByte('0')
+	}
+	return b.String()
+}
 
 // relaySectionNode parses body and returns its relays mapping, or nil when the
 // section is absent.
@@ -44,7 +67,7 @@ func TestParseRelayKey(t *testing.T) {
 	}{
 		{"relays.home.address", "home", "address"},
 		{"relays.a.api_key", "a", "api_key"},
-		{"relays.0.fingerprint", "0", "fingerprint"},
+		{"relays.0.trust_self_signed", "0", "trust_self_signed"},
 		{"relays.home-2.register", "home-2", "register"},
 	}
 	for _, tc := range good {
@@ -77,8 +100,8 @@ func TestKeyPatterns(t *testing.T) {
 	want := []string{
 		"relays.<name>.address",
 		"relays.<name>.api_key",
-		"relays.<name>.fingerprint",
 		"relays.<name>.register",
+		"relays.<name>.trust_self_signed",
 	}
 	got := KeyPatterns()
 	if len(got) != len(want) {
@@ -94,44 +117,48 @@ func TestKeyPatterns(t *testing.T) {
 // TestParseRelaysSectionReadsStoredForms checks file order, the stored forms
 // and the defaults of a valid section.
 func TestParseRelaysSectionReadsStoredForms(t *testing.T) {
-	fingerprint := strings.Repeat("AB", 32)
+	homeKey := testRelayKey("home")
+	backupKey := testRelayKey("backup")
 	body := `
 relays:
   home:
     address: Relay.Example.Net.:17444
-    api_key: key-home
-    fingerprint: ` + fingerprint + `
+    api_key: ` + homeKey + `
+    trust_self_signed: true
   backup:
     address: 192.0.2.10:17445
-    api_key: key-backup
+    api_key: ` + backupKey + `
     register: false
 `
-	entries, _, err := parseRelaysSection(relaySectionNode(t, body))
+	entries, obsolete, err := parseRelaysSection(relaySectionNode(t, body))
 	if err != nil {
 		t.Fatalf("parseRelaysSection error = %v, want nil", err)
 	}
 	if len(entries) != 2 {
 		t.Fatalf("parseRelaysSection returned %d entries, want 2", len(entries))
 	}
+	if len(obsolete) != 0 {
+		t.Errorf("parseRelaysSection reported obsolete keys %v, want none", obsolete)
+	}
 	home := entries[0]
-	if home.Name != "home" || home.Address != "relay.example.net:17444" || home.APIKey != "key-home" {
+	if home.Name != "home" || home.Address != "relay.example.net:17444" || home.APIKey != homeKey {
 		t.Errorf("home entry = %+v, want name home, canonical address relay.example.net:17444", home)
 	}
-	if home.Fingerprint != strings.ToLower(fingerprint) {
-		t.Errorf("home fingerprint = %q, want the lowercase form", home.Fingerprint)
+	if !home.TrustSelfSigned {
+		t.Error("home trust_self_signed = false, want the configured true")
 	}
 	if !home.Register {
 		t.Error("home register = false, want the default true")
 	}
 	backup := entries[1]
-	if backup.Name != "backup" || backup.Address != "192.0.2.10:17445" || backup.APIKey != "key-backup" {
+	if backup.Name != "backup" || backup.Address != "192.0.2.10:17445" || backup.APIKey != backupKey {
 		t.Errorf("backup entry = %+v, want name backup and address 192.0.2.10:17445", backup)
 	}
 	if backup.Register {
 		t.Error("backup register = true, want the configured false")
 	}
-	if entries, _, err := parseRelaysSection(nil); err != nil || entries != nil {
-		t.Fatalf("parseRelaysSection(nil) = %v, %v; want nil, nil", entries, err)
+	if entries, obsolete, err := parseRelaysSection(nil); err != nil || entries != nil || obsolete != nil {
+		t.Fatalf("parseRelaysSection(nil) = %v, %v, %v; want nil, nil, nil", entries, obsolete, err)
 	}
 }
 
@@ -179,8 +206,8 @@ relays:
 		{name: "bad host", body: withAddress("\"bad!host:17444\""), wantKey: "relays.home.address", expectErr: true},
 		{name: "missing port", body: withAddress("relay.example.net"), wantKey: "relays.home.address", expectErr: true},
 		{name: "port zero", body: withAddress("relay.example.net:0"), wantKey: "relays.home.address", expectErr: true},
-		{name: "short fingerprint", body: withExtra("    fingerprint: abc\n"), wantKey: "relays.home.fingerprint", expectErr: true},
-		{name: "non-hex fingerprint", body: withExtra("    fingerprint: " + strings.Repeat("a", 63) + "g\n"), wantKey: "relays.home.fingerprint", expectErr: true},
+		{name: "non-bool trust_self_signed", body: withExtra("    trust_self_signed: maybe\n"), wantKey: "relays.home.trust_self_signed", expectErr: true},
+		{name: "ill-formed key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: not-a-key\n", wantKey: "relays.home.api_key", expectErr: true},
 		{name: "non-bool register", body: withExtra("    register: maybe\n"), wantKey: "relays.home.register", expectErr: true},
 		{name: "non-mapping entry", body: "\nrelays:\n  home: yes\n", wantKey: "relays.home", expectErr: true},
 		{name: "illegal name", body: "\nrelays:\n  Home:\n    address: relay.example.net:17444\n    api_key: " + relayTestSecret + "\n", wantKey: "relays.Home", expectErr: true},
@@ -225,10 +252,6 @@ func TestNormalizeRelayField(t *testing.T) {
 	if err != nil || address.String != "relay.example.net:17444" {
 		t.Fatalf("normalizeRelayField(address) = %+v, %v; want the canonical address", address, err)
 	}
-	fingerprint, err := normalizeRelayField("home", "fingerprint", stringValue(strings.Repeat("AB", 32)))
-	if err != nil || fingerprint.String != strings.Repeat("ab", 32) {
-		t.Fatalf("normalizeRelayField(fingerprint) = %+v, %v; want the lowercase form", fingerprint, err)
-	}
 	register, err := normalizeRelayField("home", "register", boolValue(true))
 	if err != nil || !register.Bool {
 		t.Fatalf("normalizeRelayField(register) = %+v, %v; want true", register, err)
@@ -271,9 +294,9 @@ func TestParseValueRelayKeys(t *testing.T) {
 	if err != nil || key.Kind != KindSecret || key.String != "shh" || !key.SecretIsSet {
 		t.Fatalf("ParseValue(api_key) = %+v, %v; want a set secret string", key, err)
 	}
-	fingerprint, err := ParseValue("relays.home.fingerprint", "abc")
-	if err != nil || fingerprint.Kind != KindString || fingerprint.String != "abc" {
-		t.Fatalf("ParseValue(fingerprint) = %+v, %v", fingerprint, err)
+	trust, err := ParseValue("relays.home.trust_self_signed", "true")
+	if err != nil || trust.Kind != KindBool || !trust.Bool {
+		t.Fatalf("ParseValue(trust_self_signed) = %+v, %v; want true", trust, err)
 	}
 	register, err := ParseValue("relays.home.register", "true")
 	if err != nil || register.Kind != KindBool || !register.Bool {

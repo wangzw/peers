@@ -473,14 +473,18 @@ func TestRelayAssemblerStartsRegistration(t *testing.T) {
 	identity := relaytest.NewIdentity(t)
 	cfg, deps, _, asm := relayAssemblerFixture(t)
 	cfg.setRelays([]config.RelayEntry{{
-		Name:        "home",
-		Address:     r.Addr(),
-		APIKey:      "k1",
-		Fingerprint: r.Fingerprint(),
-		Register:    true,
+		Name:     "home",
+		Address:  r.Addr(),
+		APIKey:   "k1",
+		Register: true,
 	}})
 
 	a := newRelayAssembler()
+	newClient := a.newClient
+	a.newClient = func(opts relayclient.Options) (*relayclient.Client, error) {
+		opts.RootCAs = r.RootCAs()
+		return newClient(opts)
+	}
 	a.identity = identity
 	sink := &recordingRegistrationSink{}
 	a.registrationSink = sink

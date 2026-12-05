@@ -44,12 +44,12 @@ pairing:
 #   home:
 #     # The relay's host:port; the port is required.
 #     address: relay.example.net:7443
-#     # The relay API key this Broker presents; replace the placeholder with a real key.
+#     # The relay API key this Broker presents: prk_ followed by 52 characters; replace the placeholder with a real key.
 #     api_key: REPLACE-WITH-RELAY-API-KEY
-#     # The pinned certificate fingerprint: empty, or 64 hexadecimal digits.
-#     fingerprint: ""
 #     # Whether this Broker keeps a relay registration at the relay.
 #     register: true
+#     # Whether this Broker accepts the relay's self-signed certificate that names its host; false verifies the certificate against public certificate authorities.
+#     trust_self_signed: false
 
 topics:
   # Whether to join the default topic automatically.

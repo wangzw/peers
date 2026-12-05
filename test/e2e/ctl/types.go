@@ -925,8 +925,6 @@ type RelayDialerStartRequest struct {
 	Name string `json:"name,omitempty"`
 	// APIKey is the relay user's key.
 	APIKey string `json:"api_key,omitempty"`
-	// Fingerprint pins the relay certificate; empty verifies system roots.
-	Fingerprint string `json:"fingerprint,omitempty"`
 	// ID is the rendezvous id to dial.
 	ID string `json:"id"`
 	// Mode is "hold" or "hello".

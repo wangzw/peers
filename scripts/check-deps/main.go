@@ -47,7 +47,7 @@ var allowed = map[string][]string{
 	"directory":   {"link", "pairing", "config", "relayaddr"},
 	"link":        {"pairing", "config", "relayclient", "relayaddr", "netdial"},
 	"pairing":     {"config", "relayaddr"},
-	"config":      {"accountdb", "relayaddr"},
+	"config":      {"accountdb", "relayaddr", "relayproto"},
 	"localclient": {"localpb", "config"},
 	"service":     {"config", "accountdb", "procsig"},
 	"update":      {"service", "config", "procsig"},
