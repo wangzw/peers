@@ -54,26 +54,49 @@ func namesSeveralBrokers(matches []brokerMatch) bool {
 	return false
 }
 
-// selectAgents returns the indices of the candidates the agent part of addr
-// selects, whether a candidate matched by shape but was invisible, and whether
-// a visible candidate matched but was skipped: it requires a ref, belongs to
-// another account, holds the addressed ref under another name, or carries the
-// addressed name as its previous name. It applies the same name, ref,
-// ref-required and ownership rules as pickTarget, but reports every selection
-// so a caller can decide across several Brokers.
-func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate, string) bool) (selected []int, invisible, skippedVisible bool) {
+// selection is what selectAgents found among one Broker's candidates: the
+// indices it selects, whether a candidate matched by shape but was invisible,
+// and the kind of match a visible candidate made when it was skipped.
+type selection struct {
+	// selected holds the indices of the candidates the address selects.
+	selected []int
+	// invisible reports that a candidate matched by shape but was invisible.
+	invisible bool
+	// ownerSkip reports that a visible candidate matched by name but requires a
+	// ref or belongs to another account; the single-Broker path gives the
+	// other-account text for it.
+	ownerSkip bool
+	// refusal carries the name-owner details behind ownerSkip, for the log the
+	// single-Broker path writes.
+	refusal nameOwnerRefusal
+	// refSkip reports that a visible candidate holds the addressed ref under
+	// another name; the single-Broker path gives the by-ref text for it.
+	refSkip bool
+	// prevNameAddrs holds the display addresses of visible candidates whose
+	// previous name is the addressed name; the single-Broker path gives the
+	// former-name text for them.
+	prevNameAddrs []string
+}
+
+// selectAgents returns the candidates the agent part of addr selects among cands
+// and, when none is selected, what a visible candidate it skipped reported. It
+// applies the same name, ref, ref-required, ownership and previous-name rules
+// as pickTarget, but reports every reason separately so a caller can render the
+// text the single-Broker path gives, across several Brokers.
+func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate, string) bool) selection {
 	owner, owned := nameOwnerOfCandidates(cands, addr.Name)
 	cleaned := envelope.CleanSignature(addr.Name)
+	var out selection
+	var refused []uint32
 	for i, c := range cands {
 		if addr.Ref != "" {
 			if !refMatch(c, addr.Ref) {
 				continue
 			}
 			if !refNameMatches(c, addr.Ref, cleaned, owner, owned) {
-				// A visible candidate holds the addressed ref under another
-				// name, so the visibility hint would point at the wrong cause.
+				// A visible candidate holds the addressed ref under another name.
 				if c.Visible {
-					skippedVisible = true
+					out.refSkip = true
 				}
 				continue
 			}
@@ -81,31 +104,51 @@ func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate
 			if c.Name != addr.Name || c.RefRequired {
 				switch {
 				case c.Name == addr.Name && c.RefRequired && c.Visible:
-					skippedVisible = true
-				case c.PrevName == addr.Name && c.Visible:
-					// A visible candidate carries the addressed name as its
-					// previous name, so the hint would point at the wrong cause.
-					skippedVisible = true
+					out.ownerSkip = true
+				case c.PrevName == addr.Name && c.Visible && prevNameIncluded(c, owner, owned):
+					out.prevNameAddrs = append(out.prevNameAddrs, c.Address)
 				}
 				continue
 			}
 			if owned && c.UID != owner {
 				// Another account's agent is reached only by its full address.
 				if c.Visible {
-					skippedVisible = true
+					out.ownerSkip = true
+					refused = append(refused, c.UID)
 				} else {
-					invisible = true
+					out.invisible = true
 				}
 				continue
 			}
 		}
 		if !c.Visible {
-			invisible = true
+			out.invisible = true
 			continue
 		}
-		selected = append(selected, i)
+		out.selected = append(out.selected, i)
 	}
-	return selected, invisible, skippedVisible
+	if out.ownerSkip {
+		out.refusal = nameOwnerRefusal{
+			Name:        addr.Name,
+			OwnerUID:    owner,
+			OwnerKnown:  owned,
+			MatchedUIDs: uniqueSortedUIDs(refused),
+		}
+	}
+	return out
+}
+
+// prevNameIncluded reports whether the single-Broker path counts c's previous
+// name as the addressed name: the account that owns the previous name must hold
+// c, or, with no previous-name owner, the current name's owner must hold it.
+func prevNameIncluded(c candidate, owner uint32, owned bool) bool {
+	switch {
+	case c.PrevNameOwned:
+		return c.UID == c.PrevNameOwnerUID
+	case owned:
+		return c.UID == owner
+	}
+	return true
 }
 
 type candidate struct {

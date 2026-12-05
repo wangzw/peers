@@ -342,22 +342,25 @@ func TestPickNotFound(t *testing.T) {
 }
 
 // TestSelectAgentsSkipsVisibleOtherAccount checks that a visible same-name
-// agent of another account is reported as skipped, not invisible. The
-// shared-alias path relies on this to leave the visibility hint out when this
+// agent of another account is reported as an owner skip, not invisible. The
+// shared-alias path relies on this to give the other-account text when this
 // Broker and a peer share an alias and only the other account's agent matches.
 func TestSelectAgentsSkipsVisibleOtherAccount(t *testing.T) {
 	cands := []candidate{
 		{Name: "worker", UID: 1002, NameOwned: true, NameOwnerUID: 1001, Visible: true},
 	}
-	selected, invisible, skipped := selectAgents(parsedAddress{Name: "worker"}, cands, localRefMatch)
-	if len(selected) != 0 {
-		t.Fatalf("selected = %v, want none", selected)
+	sel := selectAgents(parsedAddress{Name: "worker"}, cands, localRefMatch)
+	if len(sel.selected) != 0 {
+		t.Fatalf("selected = %v, want none", sel.selected)
 	}
-	if invisible {
+	if sel.invisible {
 		t.Fatal("invisible = true, want false: the agent is visible but of another account")
 	}
-	if !skipped {
-		t.Fatal("skippedVisible = false, want true")
+	if !sel.ownerSkip {
+		t.Fatal("ownerSkip = false, want true")
+	}
+	if !sel.refusal.OwnerKnown || sel.refusal.OwnerUID != 1001 {
+		t.Fatalf("refusal = %+v, want owner 1001", sel.refusal)
 	}
 }
 
