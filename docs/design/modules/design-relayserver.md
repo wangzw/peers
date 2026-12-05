@@ -20,6 +20,89 @@
 
 A program uses the engine only through the exported names below, listed in the order of the parts under Core Algorithms and Flows; the stability stated above covers all of them. Admission exports nothing: the engine reports its counts in its snapshot and its per-source summaries as events.
 
+The limits ledger exports the following types and functions.
+
+```go
+// Limits are the limits in force for one relay user.
+type Limits struct {
+    // Registrations is the number of live registrations the relay user may hold.
+    Registrations int
+    // RelayedConnections is the number of relayed connections the relay user
+    // may hold, as the dialer's user from a dial's creation and as the target's
+    // user from the splice.
+    RelayedConnections int
+    // ControlConnections is the number of control-plane connections the relay
+    // user may hold. A value below 1 means four times Registrations.
+    ControlConnections int
+    // AttemptsPerMinute is the number of registration and dial requests the
+    // relay user may make in any 60 seconds.
+    AttemptsPerMinute int
+    // DialsPerTargetPerMinute is the number of dials the relay user may make to
+    // one rendezvous id in any 60 seconds.
+    DialsPerTargetPerMinute int
+    // Bandwidth is the rate, in bytes per second, at which the relay user's
+    // sending sides may forward data.
+    Bandwidth int64
+    // Quota is the payload bytes the relay user may send in one quota period;
+    // zero means no quota.
+    Quota int64
+    // QuotaPeriod is the calendar period Quota covers.
+    QuotaPeriod QuotaPeriod
+}
+
+// QuotaPeriod is the calendar period a relay user's traffic quota covers.
+type QuotaPeriod string
+
+const (
+    // QuotaPeriodDay is a calendar day, from 00:00 UTC.
+    QuotaPeriodDay QuotaPeriod = "day"
+    // QuotaPeriodWeek is a calendar week, from Monday 00:00 UTC.
+    QuotaPeriodWeek QuotaPeriod = "week"
+    // QuotaPeriodMonth is a calendar month, from the first day 00:00 UTC.
+    QuotaPeriodMonth QuotaPeriod = "month"
+)
+
+// DefaultLimits returns the relay's default per-user limits. ControlConnections
+// is zero, which means four times the same value's Registrations.
+func DefaultLimits() Limits
+
+// LimitSource supplies the limits in force for a relay user, with the product's
+// per-user overrides already applied. LimitsFor is called with the engine's
+// mutex held, so it must return without blocking and must not call into the
+// engine.
+type LimitSource interface {
+    // LimitsFor returns the limits configured for user. A value may be partial:
+    // the ledger replaces non-positive fields with DefaultLimits, derives
+    // ControlConnections from Registrations when it is below 1, turns a
+    // negative Quota into zero and an unknown QuotaPeriod into a month.
+    LimitsFor(user string) Limits
+}
+
+// Clock supplies the time the ledger and the engine use. Implementations must
+// be safe for concurrent use.
+type Clock interface {
+    // Now returns the current time.
+    Now() time.Time
+    // NewTimer returns a Timer that delivers on its channel once d has passed.
+    NewTimer(d time.Duration) Timer
+}
+
+// Timer is a single-event timer.
+type Timer interface {
+    // C returns the channel the timer delivers on. It delivers once when the
+    // duration has passed.
+    C() <-chan time.Time
+    // Stop reports whether it stopped a timer that had not fired, as
+    // time.Timer.Stop does.
+    Stop() bool
+}
+
+// SystemClock returns a Clock backed by time.Now and time.NewTimer.
+func SystemClock() Clock
+```
+
+The defaults are `Registrations` 64, `RelayedConnections` 32, `ControlConnections` 0, `AttemptsPerMinute` 600, `DialsPerTargetPerMinute` 120, `Bandwidth` 1048576, `Quota` 0 and `QuotaPeriod` `month`. A limits value is read through one rule: a `ControlConnections` below 1 becomes four times `Registrations`; every other field below 1, except `Quota`, becomes its default; a `Quota` below 0 becomes 0; an unknown `QuotaPeriod` becomes a month. These values are the single definition of the relay's per-user defaults.
+
 ## Dependencies
 
 `relayserver` imports no package under `internal/`. It imports the standard library, `relayproto`, `relayaddr` and `relayws` and nothing else: the limits ledger, admission and the forwarder and meter use the standard library only, and the control plane also uses the other three.
@@ -27,6 +110,81 @@ A program uses the engine only through the exported names below, listed in the o
 ## Core Algorithms and Flows
 
 The engine has four parts, described below in this order: the limits ledger counts and refuses, admission holds connections before authentication, the forwarder and meter carry and count relayed bytes, and the control plane serves the protocol and joins the other three.
+
+### Limits ledger
+
+The ledger holds one set of default per-user limits, replaced key by key for single relay users, a set of relay-wide limits, and the protocol's fixed rules, which are not configuration keys. A lowered limit applies to requests made after the change; what is already held over it stays until it ends. Every refusal names the limit that refused it, except that a dialer is never told which limit of the target's relay user refused it. The dialer's share is a limit of the dialer's relay user towards another relay user and is checked only when a dial is requested.
+
+#### What each limit counts
+
+| Limit | Scope | Taken | Released | Refusal |
+|---|---|---|---|---|
+| `limits.registrations` | relay user | when the `registered` event is written; a same-user supersession takes over the count it replaces | when the registration ends | 429 `user_limit`, `registrations` |
+| `limits.relayed_connections` | relay user | the dialer's user at the dial's creation; the target's user at the splice | when the dial fails or the relayed connection closes | dialer's user: 429 `user_limit`, `relayed_connections`; target's user at the dial or the splice: 503 `target_unavailable`, `target_busy` and `dial_refused` |
+| Pending dials | dialer's user and target's user | at the dial's creation | at the splice or the dial's end | 429 `user_limit`, `pending_dials` |
+| Dialer's share | dialer's user towards another target user | pending dials, and spliced connections while their handshake window runs | when the dial fails, the window ends or the connection closes | at the dial only: 429 `user_limit`, `target_share`, with no value |
+| `relay.max_relayed_connections` | relay | every dial once, from creation to close | when the dial fails or the connection closes | 503 `relay_full`, `max_relayed_connections` |
+| `limits.control_connections` | relay user | at the authenticated request; a trusted-gateway connection only while it carries a request or a stream | at close or when another user's request authenticates; for a gateway, when the request's answer is written or the stream ends | 429 `user_limit`, `control_connections`, and the connection is closed |
+| `limits.attempts_per_minute` | relay user | registration and dial requests that pass the attempt check, and accepts and declines that name no dial notified to the user | as each entry leaves the 60-second window | 429 `user_limit`, `attempts_per_minute`, `retry_after_ms` |
+| `limits.dials_per_target_per_minute` | relay user and rendezvous id | a dial that passes the check, registered or not | as each entry leaves the window | 429 `dial_rate_limited`, `retry_after_ms` |
+| Per-key rates | relay API key | `POST /v2/nonces` and `GET /v2/me` requests, at most `limits.registrations` + 10 per kind | as each entry leaves the window | 429 `rate_limited`, `retry_after_ms` |
+| `limits.bandwidth` | relay user | the cost of every binary message the user's side sends | refilled continuously | none; the sender waits |
+| `relay.bandwidth` | relay | the cost of every forwarded binary message | refilled continuously | none; every sender waits |
+| `limits.quota` | relay user | designed: payload bytes sent in the quota period | designed: at the period's end | none while the quota is not enforced |
+
+Every rate is a sliding window of exactly 60 seconds: an entry made at time t leaves at t + 60 s. `retryAfter` is the time until enough entries have left that the count falls below the limit, which is the time the entry that must leave leaves the window; while the limit is unchanged that is the oldest entry, and after a lowered limit it is a later entry than the oldest.
+
+A relay user's state is dropped when it holds no count, no window entry and a full bucket, so the ledger's memory stays bounded by what is held and by the attempt limit. The bucket is refilled to the current time before that check, a seam call checks the user it touched at its end, and a sweep over every user runs at most once per 60-second window, triggered by a seam call with no goroutine and no timer. A user whose last call was an attempt, a per-key request or a refused dial is therefore dropped once its windows empty, even if no later call names that user.
+
+#### Control-plane connections from a trusted gateway
+
+A direct connection is charged to the user of its latest authenticated request, idle or not, from that request until the connection closes or another user's request authenticates on it. When another user authenticates, the old user's charge is released before the new one is checked. A connection from a trusted gateway is charged only while it carries an open registration stream or a request in flight, because a gateway spreads the requests of many clients over pooled connections and charging an idle pooled connection would make one user's count depend on other users' traffic. A request whose user would go above the limit is answered 429 and its connection is closed; a refused charge takes nothing, and closing a connection releases whatever it holds.
+
+#### Per-target windows
+
+The per-target dial-rate windows are kept per relay user as a map from rendezvous id to request times. Every dial request that reaches the per-target check is also an attempt, so a user has at most `limits.attempts_per_minute` ids in the map at once and the map is bounded by the attempt limit. An entry whose window empties is dropped. The pending dials and the places in the dialer's share are a second map, keyed by the target relay user, because the pending-dial limit and the share are counted per target relay user. The per-key windows are kept per key id in the same way.
+
+#### A dial to the user's own registration
+
+When the dialer's relay user and the target registration's relay user are the same, the dial counts once against that user from its creation and once more from the splice, and once against `relay.max_relayed_connections`. It does not count towards the target share. Each byte is charged once, to that user, because each byte has one sending side.
+
+#### Reservations and the handshake window
+
+A reservation is the set of counts one dial holds. From its creation it holds the dialer user's relayed connection, the dialer user's pending dial towards the target's user, the relay's relayed connection and, when the two users differ, a place in the dialer's share of the target user. From the splice it holds the target user's relayed connection in place of the pending dial, while the place in the dialer's share stays until the handshake window ends. A reservation is released exactly once, by whichever ending comes first.
+
+The handshake window is the 20 seconds after the splice. The relay cannot see inside the end-to-end TLS, so it bounds the inner handshake by time: a target Broker closes a new link connection whose first frame has not arrived within 10 seconds, and one whose hello has not completed within 10 seconds after that, so a connection still open when the window ends has completed its hello. The place in the dialer's share counts only while the clock is before the window's end and the reservation is not released; no timer is involved.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: dial request passes every check, dialer, pending, relay and dialer share counts taken
+    Pending --> Accepted: target accepts with a key of the registration's user, both tokens issued
+    Pending --> Released: declined, accept_timeout, dialer gone, key invalid, relay stopping
+    Accepted --> Pairing: first data connection presents its token
+    Accepted --> Released: token_lifetime passes with no data connection
+    Pairing --> Forwarding: second data connection arrives, target count taken in place of pending, dialer share kept, 101 to both
+    Pairing --> Released: pair_timeout, or the target user at its limit at the splice
+    Forwarding --> Forwarding: handshake window ends, dialer share released
+    Forwarding --> Released: either side closes, idle_timeout, ping_timeout, write deadline, key invalid, quota used up, relay stopping
+    Released --> [*]: counts returned, one log line written
+```
+
+The diagram shows the states of one dial and the counts they hold. It cannot show that the pending count towards the target user ends at the splice while the share place survives the splice for the rest of its window, or that a refused splice returns the reservation's counts as though the dial had ended.
+
+#### Check order
+
+A dial is checked in the wire contract's order: the attempt rate, the dialer user's relayed connections, the per-target rate, that a registration exists, the pending dials towards the target user, the dialer's share, the relay-wide relayed connections, and the target user's relayed connections. The traffic quota's check is absent while the quota is not enforced. An attempt is counted for every dial that passes the attempt check, and a per-target entry for every dial that passes the per-target check, whatever a later check decides.
+
+A splice checks only the target user's relayed-connection count against its limit and, when below it, counts the target user and moves the pending count to the target, keeping the share place until the window ends. It does not check the dialer's share, because the dial's place was taken when the dial was created, so a splice is never refused for the share. The quota's half of the splice check is absent while the quota is not enforced.
+
+#### Bandwidth
+
+Each direction of a relayed connection has one sending side. A binary message costs its payload length and at least 512 bytes. Before the relay writes it, it takes the cost in tokens from the sending relay user's bucket and then from the relay-wide bucket, waiting until each has them. A user's bucket refills at the user's `limits.bandwidth` and the relay-wide bucket at `relay.bandwidth`, each holding at most one second's worth; both start full. The cost is taken in parts of at most one second's worth, so a bandwidth below the cost of one message still carries data. A part is reserved, waited for and only then is the next reserved; when the context ends during a wait, only the part being waited for is returned to its bucket and the caller reports the time it has waited so far, so a cancelled sender never returns tokens for parts it already consumed and the bucket stays within its capacity. Parts are reserved in the order callers ask, so waiting senders are served in turn and none starves. No connection is closed for bandwidth: when the relay-wide bucket is empty, every sender waits its turn and every relayed connection slows.
+
+The time a sender waits is summed per connection and per relay user. Status shows how many relayed connections wait now and how many of those wait for the relay-wide bucket. A bucket uses the rate in force at each refill, so a changed limit applies to the next refill.
+
+#### The traffic quota
+
+The traffic quota is designed and not enforced. `Limits` carries `Quota` and `QuotaPeriod`, and a quota of zero means none, but the ledger makes no quota check: no refusal names the quota and no connection is closed for it. The meter counts the payload bytes a user sends, which is what the quota will count. When the quota ships, its checks are the dial's fourth check, the quota half of the dial's last check and the quota half of the splice check, and a refusal is 403 `quota_exhausted` naming the quota with its reset time.
 
 ### Admission
 
@@ -104,13 +262,15 @@ Admission by eviction still lets an attacker with many sources evict honest conn
 
 The control plane's registry and the limits ledger share one mutex, held only to check and update tables and counts; admission and the meter each have their own. No lock of the engine is held across a network read or write, a bandwidth wait, the closing of a connection, or a call into `UsageStore` or `EventSink`.
 
+Each dial's checks and its reservation are one critical section under the shared mutex, and each splice's check and counts another. `LimitSource.LimitsFor` is called under that mutex, so it must return without blocking and must not call into the engine. A bandwidth wait holds no lock: the ledger takes the mutex only to read limits and to check and update a bucket.
+
 Eviction and the admission of the new connection are one critical section under admission's own lock, which is never held across a read, a write or the closing of a connection.
 
 ## Implementation Status
 
 | Capability | Status | Code |
 |---|---|---|
-| Limits ledger | Not implemented | — |
+| Limits ledger | Implemented | `relayserver/ledger.go` `newLedger` |
 | Admission | Implemented | `relayserver/admission.go` `newAdmission` |
 | Forwarder and meter | Not implemented | — |
 | Control plane | Not implemented | — |
