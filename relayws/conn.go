@@ -125,5 +125,14 @@ func (c *Conn) SetWriteDeadline(t time.Time) error {
 
 // Close closes the underlying connection without sending a close frame.
 func (c *Conn) Close() error {
-	return errNotImplemented
+	c.mu.Lock()
+	if c.state == stateClosed || c.state == stateRefused {
+		c.mu.Unlock()
+		return nil
+	}
+	c.state = stateClosed
+	c.readBroken = true
+	c.writeBroken = true
+	c.mu.Unlock()
+	return c.nc.Close()
 }
