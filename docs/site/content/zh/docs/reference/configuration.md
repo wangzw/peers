@@ -29,7 +29,7 @@ Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.pee
 
 ```yaml
 pairing:
-  # Unmatched pairing requests allowed per source per minute; all sources together are limited to 10 times this, and static-key matches do not count.
+  # Unmatched pairing requests allowed per source per minute; each relay is limited to 4 times this and all sources together to 10 times this, and static-key matches count only through a relay.
   max_attempts_per_minute: 10
   # Failed verifications allowed before a one-time pairing key is invalidated.
   max_failures: 5
@@ -54,7 +54,7 @@ pairing:
 | `broker.max_agents_per_account` | 整数 | `256` | 一个账户在本 Broker 上同时可以持有的 Agent 数量。会让账户再创建一个 Agent 的注册会失败，并说明该上限；加入账户已经持有的 Agent 的注册不计入。改动从之后创建的 Agent 起生效，不会结束任何注册。 | 可以 |
 | `pairing.static_key` | 字符串（密钥） | 空 | 预置静态密钥，16 至 128 个字符。有值即生效。可用 `openssl rand -hex 32` 生成，输出 64 个十六进制字符。 | 不可以，只能改文件 |
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
-| `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数，来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。全部来源合计的上限是它的 10 倍，倍数固定。匹配上预置静态密钥的请求不计入。 | 可以 |
+| `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数。来源按一个 IPv4 地址或一个 IPv6 的 /64 划分；经中继到达的请求，按中继及中继为拨号的中继用户给出的拨号方标签划分。经同一个中继的请求合计不超过它的 4 倍，全部来源合计不超过它的 10 倍，两个倍数都固定。匹配上预置静态密钥的请求不计入，经中继到达的除外。 | 可以 |
 | `relays.<name>.address` | 字符串 | 必填 | 中继的 `host:port`，端口必填。规范化后地址相同的两个条目不合法。 | 不可以，用 `peers config relay` |
 | `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers config relay` |
 | `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers config relay` |

@@ -29,7 +29,7 @@ The file groups its keys into sections. The `broker` section comes between this 
 
 ```yaml
 pairing:
-  # Unmatched pairing requests allowed per source per minute; all sources together are limited to 10 times this, and static-key matches do not count.
+  # Unmatched pairing requests allowed per source per minute; each relay is limited to 4 times this and all sources together to 10 times this, and static-key matches count only through a relay.
   max_attempts_per_minute: 10
   # Failed verifications allowed before a one-time pairing key is invalidated.
   max_failures: 5
@@ -54,7 +54,7 @@ pairing:
 | `broker.max_agents_per_account` | integer | `256` | The number of agents one account may hold on this Broker at one time. A registration that would create a further agent fails, stating the limit; a registration that joins an agent the account already holds does not count. A change applies to agents created afterwards and ends no registration. | Yes |
 | `pairing.static_key` | secret string | empty | A pre-provisioned static pairing key, 16 to 128 characters. The key is active as soon as it is set. Generate one with `openssl rand -hex 32`, which produces 64 hexadecimal characters. | No, file only |
 | `pairing.max_failures` | integer | `5` | Failed verifications allowed before a one-time pairing key is discarded. | Yes |
-| `pairing.max_attempts_per_minute` | integer | `10` | Unmatched pairing requests allowed per source per minute, where a source is one IPv4 address or one IPv6 /64. All sources together are limited to 10 times this, a fixed factor. Requests matched by the static key do not count. | Yes |
+| `pairing.max_attempts_per_minute` | integer | `10` | Unmatched pairing requests allowed per source per minute, where a source is one IPv4 address, one IPv6 /64 or, for a request that arrives through a relay, the relay together with the dialer tag the relay gives the dialing relay user. All requests through one relay are limited to 4 times this and all sources together to 10 times this, both fixed factors. Requests matched by the static key do not count, except when they arrive through a relay. | Yes |
 | `relays.<name>.address` | string | required | The relay's `host:port`; the port is required. Two entries whose canonical addresses are equal are invalid. | No; `peers config relay` |
 | `relays.<name>.api_key` | secret string | required | The relay API key this Broker presents to the relay on every connection: `prk_` followed by 52 characters. An entry without it, or with a key of another form, is invalid. | No; `peers config relay` |
 | `relays.<name>.register` | boolean | `true` | Whether this Broker keeps a relay registration at the relay and advertises its relay address there; at most 4 entries may be `true`. Dialing through the relay does not depend on it. | No; `peers config relay` |
