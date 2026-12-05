@@ -440,35 +440,6 @@ func (c *Cluster) inspectNetworkField(node, network, field string) (string, erro
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Root runs argv as root in node and returns its standard output. A non-zero
-// exit fails the test with the command output.
-func (c *Cluster) Root(t testing.TB, node string, argv ...string) string {
-	t.Helper()
-	out, err := c.RootOK(t, node, argv...)
-	if err != nil {
-		t.Fatalf("harness: running %v as root in %s: %v", argv, node, err)
-	}
-	return out
-}
-
-// RootOK is Root that returns the error instead of failing. The returned
-// string carries standard output and, on failure, standard error as well.
-func (c *Cluster) RootOK(t testing.TB, node string, argv ...string) (string, error) {
-	t.Helper()
-	if len(argv) == 0 {
-		return "", fmt.Errorf("harness: Root needs a command")
-	}
-	args := append([]string{"exec", "-T", "-u", "root", node}, argv...)
-	cmd := c.composeCommand(args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stdout.String()+stderr.String()))
-	}
-	return stdout.String(), nil
-}
-
 // Down tears the project down. It is idempotent and also runs from the test
 // cleanup.
 func (c *Cluster) Down() {
