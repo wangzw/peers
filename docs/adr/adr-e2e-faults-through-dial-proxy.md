@@ -37,7 +37,7 @@ Injection points exist only in test builds: a release build dials through the st
 - The real `net.Dialer` path no longer runs in container end-to-end tests. Local-host end-to-end tests and unit tests keep it covered.
 - A fault injected at the dialing side reads differently from a kernel one: a reset reaches the dialer as EOF or EPIPE, not as ECONNRESET.
 - A node without the hook, such as a release image or an older release binary, refuses every fault aimed at it, and a test that needs a fault must run that node with the hook.
-- The HTTP clients of updates and the release check (`internal/update`, `cmd/peers/update_cmd.go`) do not go through `internal/netdial`, and the `checkdials` lint covers raw TCP dials and gRPC client connections (`net.Dial*`, `net.Dialer`, `tls.Dial*`, `tls.Dialer`, `grpc.NewClient`, `grpc.Dial*`) rather than `http.Client`.
+- The HTTP clients of updates and the release check (`internal/update`, `cmd/peers/update_cmd.go`) do not go through `internal/netdial`. The `checkdials` lint covers raw TCP dials and gRPC client connections (`net.Dial*`, `net.Dialer`, `tls.Dial*`, `tls.Dialer`, `grpc.NewClient`, `grpc.Dial*`) and HTTP clients in product code (an `http.Transport` whose `DialContext` does not come from `netdial`, `http.DefaultTransport`, `http.DefaultClient`, `http.Get`, `http.Post`, `http.Head`, `http.PostForm`); its HTTP rules do not scan `internal/update`, and the update command's client in `cmd/peers/update_cmd.go` carries a `//netdial:allow` marker.
 
 ## Invalidation Conditions
 

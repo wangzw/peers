@@ -29,9 +29,13 @@
 // exemption. A marker alone on its line exempts the next line; a marker at the
 // end of a line exempts only that line.
 //
-// The check covers raw TCP dials and the gRPC client's own connections. An
-// http.Client opens its own connections, so the update and release-check HTTP
-// clients are outside it.
+// The check also covers HTTP clients in product code: it flags a use of
+// http.DefaultTransport or http.DefaultClient, a call to or use of http.Get,
+// http.Post, http.Head or http.PostForm, an http.Transport without a
+// DialContext taken from netdial.DialContext, and an http.Client without a
+// Transport or built with new, which uses http.DefaultTransport. Its HTTP rules
+// do not scan internal/update, which holds the HTTP clients of updates and the
+// release check.
 package main
 
 import (
@@ -55,6 +59,12 @@ const (
 	excludedNetdial = "internal/netdial"
 	// excludedTestkit is test support, not product code.
 	excludedTestkit = "internal/testkit"
+	// excludedUpdate keeps its HTTP clients outside the HTTP rules.
+	excludedUpdate = "internal/update"
+	// httpImport is the client package the HTTP rules cover.
+	httpImport = "net/http"
+	// netdialImport is the package every product dial goes through.
+	netdialImport = "github.com/wangzw/peers/internal/netdial"
 )
 
 // skipDirs holds directory names that are not project source.
@@ -64,6 +74,18 @@ var skipDirs = map[string]bool{
 	"third_party":  true,
 	"vendor":       true,
 	"node_modules": true,
+}
+
+// httpPackageRefs names the net/http identifiers that open connections outside
+// netdial: the shared client and transport and the package-level request
+// functions.
+var httpPackageRefs = map[string]bool{
+	"DefaultTransport": true,
+	"DefaultClient":    true,
+	"Get":              true,
+	"Post":             true,
+	"Head":             true,
+	"PostForm":         true,
 }
 
 func main() {
@@ -87,7 +109,7 @@ func run(root string) error {
 	for _, v := range violations {
 		fmt.Fprintln(os.Stderr, v)
 	}
-	return fmt.Errorf("%d direct TCP dial(s); use netdial.DialContext, or exempt an intended call with //netdial:allow <reason>", len(violations))
+	return fmt.Errorf("%d dial finding(s); use netdial.DialContext, or exempt an intended call with //netdial:allow <reason>", len(violations))
 }
 
 // parsedFile is one file the scan checks, kept with its source and relative
@@ -185,6 +207,14 @@ func checkFile(fset *token.FileSet, name string, source []byte, file *ast.File, 
 		out = append(out, fmt.Sprintf("%s:%d: direct %s call; use netdial.DialContext or exempt it with //netdial:allow <reason>",
 			name, position.Line, directive))
 	}
+	recordHTTP := func(pos token.Pos, found string) {
+		position := fset.Position(pos)
+		if allowed[position.Line] {
+			return
+		}
+		out = append(out, fmt.Sprintf("%s:%d: %s; use netdial.DialContext or exempt it with //netdial:allow <reason>",
+			name, position.Line, found))
+	}
 
 	// A selector that is a call's function is handled by the call, so its
 	// network argument or context dialer can exempt it; skip it in the
@@ -263,6 +293,12 @@ func checkFile(fset *token.FileSet, name string, source []byte, file *ast.File, 
 		}
 		return true
 	})
+
+	if !strings.HasPrefix(name, excludedUpdate+"/") {
+		for _, finding := range httpFindings(file, imports) {
+			recordHTTP(finding.pos, finding.msg)
+		}
+	}
 	return out
 }
 
@@ -318,6 +354,215 @@ func importsOf(file *ast.File) fileImports {
 func (f fileImports) isPackage(ident *ast.Ident, importPath string) bool {
 	resolved, ok := f.aliases[ident.Name]
 	return ok && resolved == importPath
+}
+
+// uses reports whether the file imports importPath under any name, including a
+// dot import.
+func (f fileImports) uses(importPath string) bool {
+	if f.dot[importPath] {
+		return true
+	}
+	for _, resolved := range f.aliases {
+		if resolved == importPath {
+			return true
+		}
+	}
+	return false
+}
+
+// httpFinding is one HTTP form that opens a connection outside netdial.
+type httpFinding struct {
+	pos token.Pos
+	msg string
+}
+
+// httpFindings returns every HTTP form in file that reaches the network without
+// a netdial.DialContext. The forms are recognized syntactically through the
+// file's import of net/http, under any local name or a dot import.
+func httpFindings(file *ast.File, imports fileImports) []httpFinding {
+	if !imports.uses(httpImport) {
+		return nil
+	}
+	var out []httpFinding
+	add := func(pos token.Pos, msg string) {
+		out = append(out, httpFinding{pos: pos, msg: msg})
+	}
+	// A selector's Sel is the field or function it names, never a value on its
+	// own, so the dot-import pass below skips it.
+	selectorSels := make(map[*ast.Ident]bool)
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			selectorSels[node.Sel] = true
+			if ident, ok := node.X.(*ast.Ident); ok && imports.isPackage(ident, httpImport) && httpPackageRefs[node.Sel.Name] {
+				add(node.Pos(), "use of http."+node.Sel.Name)
+			}
+		case *ast.CompositeLit:
+			checkHTTPComposite(node, imports, add)
+		case *ast.CallExpr:
+			checkHTTPNew(node, imports, add)
+		case *ast.ValueSpec:
+			checkHTTPValueSpec(node, imports, add)
+		case *ast.AssignStmt:
+			checkHTTPAssign(node, imports, add)
+		case *ast.Ident:
+			if selectorSels[node] {
+				return true
+			}
+			if imports.dot[httpImport] && httpPackageRefs[node.Name] {
+				add(node.Pos(), "use of http."+node.Name)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// checkHTTPComposite reports an http.Transport literal without a netdial
+// DialContext and an http.Client literal without a Transport, or with a nil one.
+func checkHTTPComposite(lit *ast.CompositeLit, imports fileImports, add func(token.Pos, string)) {
+	switch {
+	case isHTTPType(lit.Type, imports, "Transport"):
+		if !transportDialsThroughNetdial(lit, imports) {
+			add(lit.Pos(), "http.Transport without a netdial DialContext")
+		}
+	case isHTTPType(lit.Type, imports, "Client"):
+		transport, ok := literalField(lit, "Transport")
+		if !ok || isNilIdent(transport) {
+			add(lit.Pos(), "http.Client without a Transport")
+		}
+	}
+}
+
+// checkHTTPNew reports new(http.Transport), whose DialContext is nil, and
+// new(http.Client), which uses http.DefaultTransport.
+func checkHTTPNew(call *ast.CallExpr, imports fileImports, add func(token.Pos, string)) {
+	ident, ok := call.Fun.(*ast.Ident)
+	if !ok || ident.Name != "new" || len(call.Args) != 1 {
+		return
+	}
+	switch {
+	case isHTTPType(call.Args[0], imports, "Transport"):
+		add(call.Pos(), "new(http.Transport) without a netdial DialContext")
+	case isHTTPType(call.Args[0], imports, "Client"):
+		add(call.Pos(), "new(http.Client) without a Transport")
+	}
+}
+
+// checkHTTPValueSpec reports a var of type http.Transport or http.Client
+// without an initializer, whose DialContext is nil or whose Transport falls back
+// to http.DefaultTransport.
+func checkHTTPValueSpec(spec *ast.ValueSpec, imports fileImports, add func(token.Pos, string)) {
+	if spec.Type == nil || len(spec.Values) != 0 {
+		return
+	}
+	switch {
+	case isHTTPType(spec.Type, imports, "Transport"):
+		add(spec.Pos(), "var http.Transport without a netdial DialContext")
+	case isHTTPType(spec.Type, imports, "Client"):
+		add(spec.Pos(), "var http.Client without a Transport")
+	}
+}
+
+// checkHTTPAssign reports an assignment to a DialContext field whose value does
+// not come from netdial.
+func checkHTTPAssign(stmt *ast.AssignStmt, imports fileImports, add func(token.Pos, string)) {
+	if len(stmt.Lhs) != len(stmt.Rhs) {
+		return
+	}
+	for i, lhs := range stmt.Lhs {
+		sel, ok := lhs.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "DialContext" {
+			continue
+		}
+		if !netdialDialContext(stmt.Rhs[i], imports) {
+			add(stmt.Pos(), "assignment to DialContext is not from netdial")
+		}
+	}
+}
+
+// isHTTPType reports whether expr names the net/http type name, through an
+// import under any local name or a dot import.
+func isHTTPType(expr ast.Expr, imports fileImports, name string) bool {
+	switch e := expr.(type) {
+	case *ast.SelectorExpr:
+		ident, ok := e.X.(*ast.Ident)
+		return ok && e.Sel.Name == name && imports.isPackage(ident, httpImport)
+	case *ast.Ident:
+		return e.Name == name && imports.dot[httpImport]
+	}
+	return false
+}
+
+// transportDialsThroughNetdial reports whether lit sets DialContext to a value
+// that comes from netdial.
+func transportDialsThroughNetdial(lit *ast.CompositeLit, imports fileImports) bool {
+	value, ok := literalField(lit, "DialContext")
+	return ok && netdialDialContext(value, imports)
+}
+
+// literalField returns the value of the named keyed field of lit.
+func literalField(lit *ast.CompositeLit, name string) (ast.Expr, bool) {
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, ok := kv.Key.(*ast.Ident)
+		if ok && key.Name == name {
+			return kv.Value, true
+		}
+	}
+	return nil, false
+}
+
+// isNilIdent reports whether expr is the identifier nil.
+func isNilIdent(expr ast.Expr) bool {
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == "nil"
+}
+
+// netdialDialContext reports whether expr is a DialContext value that comes from
+// netdial: netdial.DialContext under any local name or a dot import, or a
+// function literal that calls it.
+func netdialDialContext(expr ast.Expr, imports fileImports) bool {
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return netdialDialContext(e.X, imports)
+	case *ast.SelectorExpr:
+		ident, ok := e.X.(*ast.Ident)
+		return ok && e.Sel.Name == "DialContext" && imports.isPackage(ident, netdialImport)
+	case *ast.Ident:
+		return e.Name == "DialContext" && imports.dot[netdialImport]
+	case *ast.FuncLit:
+		return funcLitDialsThroughNetdial(e, imports)
+	}
+	return false
+}
+
+// funcLitDialsThroughNetdial reports whether lit's body calls
+// netdial.DialContext, so a transport can wrap the context before dialing.
+func funcLitDialsThroughNetdial(lit *ast.FuncLit, imports fileImports) bool {
+	found := false
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fun := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			ident, ok := fun.X.(*ast.Ident)
+			if ok && fun.Sel.Name == "DialContext" && imports.isPackage(ident, netdialImport) {
+				found = true
+			}
+		case *ast.Ident:
+			if fun.Name == "DialContext" && imports.dot[netdialImport] {
+				found = true
+			}
+		}
+		return true
+	})
+	return found
 }
 
 // classify reports whether call is a direct dial, what to call it in a
