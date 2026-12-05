@@ -213,15 +213,23 @@ func (l *Link) KickRelay(relay string) {
 	}
 }
 
-// armRelayKick ends fp's backoff after delay unless the Link closed meanwhile;
-// Kick itself ignores a record that left backoff.
+// armRelayKick ends fp's backoff after delay unless the Link closed meanwhile or
+// the record left backoff; Kick alone would keep the prompt for a round in
+// progress, which a relay kick must not do.
 func (l *Link) armRelayKick(fp Fingerprint, delay time.Duration) {
 	l.clock.AfterFunc(delay, func() {
 		l.mu.Lock()
-		closed := l.closed
-		l.mu.Unlock()
-		if !closed {
-			l.Kick(fp)
+		defer l.mu.Unlock()
+		if l.closed {
+			return
+		}
+		rec := l.records[fp]
+		if rec == nil || rec.role != pairing.RoleDialer || rec.phase != PhaseBackoff {
+			return
+		}
+		select {
+		case rec.kick <- struct{}{}:
+		default:
 		}
 	})
 }
