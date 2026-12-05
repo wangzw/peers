@@ -15,11 +15,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates \
         git \
-        iptables \
         iproute2 \
         netcat-openbsd \
         procps \
-        tcpdump \
  && rm -rf /var/lib/apt/lists/*
 
 # The peer account takes the host test process's uid and gid so files it writes
