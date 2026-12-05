@@ -223,6 +223,9 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 				if l.recordLiveLocked(rec) {
 					rec.phase = PhaseRejected
 					rec.lastFailure = FailNotAPeer
+					if ctx.Err() == nil {
+						l.postFailure(fp, failureReportLocked(rec))
+					}
 				}
 				l.mu.Unlock()
 				l.auditPeerRejected(fp)
@@ -233,6 +236,9 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 			if l.recordLiveLocked(rec) {
 				rec.lastFailure = failure
 				rec.peerVersion = peerVersion
+				if ctx.Err() == nil {
+					l.postFailure(fp, failureReportLocked(rec))
+				}
 			}
 			l.mu.Unlock()
 			return roundFailed
@@ -252,6 +258,11 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	if l.recordLiveLocked(rec) {
 		rec.lastFailure = FailUnreachable
 		rec.peerVersion = 0
+		// A canceled loop abandons the round: it records the failure to show in
+		// the state but posts no report.
+		if ctx.Err() == nil {
+			l.postFailure(fp, failureReportLocked(rec))
+		}
 	}
 	l.mu.Unlock()
 	return roundFailed

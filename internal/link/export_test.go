@@ -20,6 +20,7 @@ type TestKnobs struct {
 	EnforcementMinTime    time.Duration
 	LocalNets             func() ([]*net.IPNet, error)
 	OnDial                func(address string)
+	Offset                func(bound time.Duration) time.Duration
 	DialContext           func(ctx context.Context, network, address string) (net.Conn, error)
 	BeforeDialLoop        func()
 	OnRejectLingerExit    func()
@@ -30,7 +31,8 @@ type TestKnobs struct {
 
 // SetTestKnobs applies k to l; zero fields keep the current value. Tests call it
 // before the goroutine that reads a knob starts, which for BeforeDialLoop and
-// OnRejectLingerExit is the PairDial or inbound connection itself.
+// OnRejectLingerExit is the PairDial or inbound connection itself, or after the
+// dial loop has published NextDial and parked on that wait.
 func SetTestKnobs(l *Link, k TestKnobs) {
 	if k.SendQueueSize != 0 {
 		l.sendQueueSize = k.SendQueueSize
@@ -61,6 +63,9 @@ func SetTestKnobs(l *Link, k TestKnobs) {
 	}
 	if k.OnDial != nil {
 		l.onDial = k.OnDial
+	}
+	if k.Offset != nil {
+		l.offset = k.Offset
 	}
 	if k.DialContext != nil {
 		l.dialContext = k.DialContext

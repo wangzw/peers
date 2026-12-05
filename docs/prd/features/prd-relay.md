@@ -516,6 +516,14 @@ The port the relay listens on MUST be an item of the relay's configuration.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceListenPortSystemLevel` (system level); `test/e2e/relayreg/start_test.go` `TestREQRelay067_ListenPort` (user level)
 
+### REQ-relay-068
+
+When every attempt of a dialer's round to re-establish the link with a reconnecting peer fails, and every relay tried in that round says that the peer is not registered there and has not restarted since the link went down, the dialer MUST hold that peer as unreachable at once, without waiting for `link.reconnect_grace`.
+
+- **Acceptance**: A does not listen and is registered only at relay R; B, A's dialer, is registered at R too, and the link is relayed through R. Stop A's Broker: within 5 seconds of the link going down, B's `list_brokers` shows A as unreachable, with a reason stating that A is not registered at R, and a send from B to A's agent fails at once as `REQ-agent-messaging-017` specifies. Start A again and let the link return; restart R instead, with A running: B shows A as reconnecting until the link is re-established, and never as unreachable.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with the unit that implements it. The relay client does not yet report that a relay says the target is not registered there.
+
 ## Data Requirements
 
 A relay keeps relay registrations in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. The certificate and its private key are stored in files the user supplies and the relay's configuration names (`REQ-relay-059`). Its log holds one line per connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
