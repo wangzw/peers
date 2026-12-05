@@ -11,7 +11,7 @@ description: "运行一台中继，把两个无法直接到达的 Broker 连接�
 
 ## 开始之前
 
-- 一台主机，使用中继的 Broker 能在这台主机的中继端口上访问到它。
+- 一台主机，使用中继的 Broker 能经原始 TCP（raw TCP）在这台主机的中继端口上访问到它，见[通过原始 TCP 访问中继](#通过原始-tcp-访问中继)。
 - 由你提供的一份 TLS 证书及其私钥，放在 PEM 文件里：可以是针对中继主机名、由公共证书颁发机构签发的证书，也可以是自签名证书，并把它的指纹交给使用中继的 Broker 用户。Broker 在发送中继 API 密钥（relay API key）之前，会核对中继的证书是否由公共证书颁发机构签发，或者核对为这台中继固定的指纹。中继自己不生成证书，也不向证书颁发机构申请证书。
 
 ## 安装中继服务
@@ -43,7 +43,11 @@ peers service start --relay
 
 ## 选择端口
 
-中继默认监听 `:17444`。在中继的配置文件里设置 `relay.listen` 可以改地址，改动在下次启动中继服务时生效。不要使用 443 端口：它是 HTTPS 的端口，而中继不向浏览器提供 HTTPS。
+中继默认监听 `:17444`。在中继的配置文件里设置 `relay.listen` 可以改地址，改动在下次启动中继服务时生效。中继可以监听任何端口，包括 443 端口，因此如果一个网络只允许向 443 端口发起出站连接，该网络中的 Broker 也能连到它。用户级中继以普通账户运行，在 Linux 上默认不能监听低于 1024 的端口，除非把 `net.ipv4.ip_unprivileged_port_start` 调低；系统级中继以 root 运行，所以监听 443 端口的中继通常是系统级的。
+
+## 通过原始 TCP 访问中继
+
+中继自己终止 TLS，并出示自己的证书，所以客户端必须以原始 TCP 到达中继：中继前面不能有任何东西终止 TLS。会终止 TLS 的代理或负载均衡器，以及托管平台共享的边缘地址，都会出问题，因为连接停在前面的这一层，到不了中继。请使用原样透传 TCP 的地址，例如平台提供的专用地址。
 
 ## 创建中继用户与密钥
 
@@ -91,6 +95,18 @@ Relay service, <level> level
 `certificate:` 一行给出中继证书的指纹，可以把它交给不用公共证书颁发机构、改用固定指纹的 Broker 用户。`state` 在服务管理器报告的进程与状态记录一致时为 `running (pid <pid>)`，状态记录尚未出现时为 `starting`，该级别的服务已停止或未启用时为 `not running; start it with ... peers service start --relay`。这个级别没有中继服务时，命令会直接说明。
 
 中继为每条认证过的连接或中继连接写一行 `relay: connection closed`，写明类型、中继用户与密钥 id、会合标识（rendezvous id）、字节数、持续时间和关闭原因。日志里不会出现中继 API 密钥，也不会出现中继连接承载的任何内容。对于没有出示有效密钥的来源，中继每分钟为每个来源写一行 `relay: unauthenticated connections`。
+
+## 从外部检查中继
+
+在另一台主机上，确认中继可以通过原始 TCP 到达，并读取它的指纹：
+
+```sh
+openssl s_client -connect <host>:<port> -alpn peers-relay/1 </dev/null | openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
+```
+
+这里的 `<host>:<port>` 是 Broker 使用的地址。命令把指纹打印为 64 个十六进制数字，后面跟一个 `-`，其值与 `peers service status --relay` 的 `certificate:` 行相同，也是交给固定证书的 Broker 用户的值。`openssl x509 -fingerprint -sha256` 打印的是另一个值，因为它对整份证书求哈希，Broker 不接受这个值作为指纹。
+
+值 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` 是空输入的 SHA-256，它表示没有收到证书：要么没有任何应答，要么中继前面的某个东西结束了连接，终止 TLS 的共享地址就是这样。探测必须提供 ALPN `peers-relay/1`，就像 `-alpn` 那样：不提供 ALPN 或提供其他 ALPN 的客户端会在 TLS 握手时失败，客户端看到的是 `internal error` 警报。
 
 ## 停止、重启和移除
 

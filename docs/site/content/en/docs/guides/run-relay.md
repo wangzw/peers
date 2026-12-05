@@ -11,7 +11,7 @@ A host can run a relay service, a Broker service or both, at user level for one 
 
 ## Before you start
 
-- A host that the Brokers using the relay can reach on its port.
+- A host that the Brokers using the relay can reach on its port over raw TCP, as [Reach the relay by raw TCP](#reach-the-relay-by-raw-tcp) describes.
 - A TLS certificate and its private key, in PEM files that you supply: a certificate from a public certificate authority for the relay's host name, or a self-signed one whose fingerprint you give to the Broker users. A Broker checks the relay's certificate against the public authorities or against the fingerprint pinned for that relay before it sends its relay API key. The relay generates no certificate and obtains none from a certificate authority.
 
 ## Install the relay service
@@ -43,7 +43,11 @@ A certificate replaced while the relay runs is presented on connections made aft
 
 ## Choose the port
 
-The relay listens on `:17444` by default. Set `relay.listen` in the relay's configuration file to change the address; a change applies at the next start of the relay service. Do not use port 443: it is the HTTPS port, and a relay does not serve HTTPS to a browser.
+The relay listens on `:17444` by default. Set `relay.listen` in the relay's configuration file to change the address; a change applies at the next start of the relay service. A relay can listen on any port, port 443 included, so Brokers on a network that allows only outbound connections to port 443 can reach it. A user-level relay runs as an ordinary account, which on Linux cannot listen on a port below 1024 unless `net.ipv4.ip_unprivileged_port_start` is changed; a system-level relay runs as root, so a relay on port 443 is normally the system-level one.
+
+## Reach the relay by raw TCP
+
+The relay terminates TLS itself and presents its own certificate, so a client must reach it as raw TCP: nothing in front of the relay may terminate TLS. A TLS-terminating proxy, a load balancer that terminates TLS or a hosting platform's shared edge address fails, because the connection then ends at the proxy and not at the relay. Use an address that passes TCP through unchanged, such as a dedicated address of the platform.
 
 ## Create relay users and keys
 
@@ -91,6 +95,18 @@ Relay service, <level> level
 The `certificate:` line gives the fingerprint to hand to Broker users who pin it instead of using a public certificate authority. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
 
 The relay writes one `relay: connection closed` line for each authenticated connection or relayed connection when it closes, giving the kind, the relay user and key id, the rendezvous id, the byte counts, the duration and the close reason. The log never holds a relay API key or anything a relayed connection carries. For sources that present no valid key, the relay writes one `relay: unauthenticated connections` line per source once a minute.
+
+## Check the relay from outside
+
+From another host, confirm that the relay is reachable by raw TCP and read its fingerprint:
+
+```sh
+openssl s_client -connect <host>:<port> -alpn peers-relay/1 </dev/null | openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
+```
+
+Here `<host>:<port>` is the address Brokers use. The command prints the fingerprint as 64 hexadecimal digits followed by `-`, the same value as the `certificate:` line of `peers service status --relay`, and the value to give Broker users who pin the certificate. `openssl x509 -fingerprint -sha256` prints another value, because it hashes the whole certificate, and a Broker does not accept that value as the fingerprint.
+
+The value `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`, the SHA-256 of empty input, means no certificate arrived: nothing answered, or something in front of the relay ended the connection, as a TLS-terminating shared address does. A probe must offer ALPN `peers-relay/1`, as `-alpn` does: a client that offers no ALPN, or another one, fails the TLS handshake, and the client sees an `internal error` alert.
 
 ## Stop, restart and remove
 
