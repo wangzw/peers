@@ -302,9 +302,9 @@ The relay administrator MUST be able, through `peers relay` on the relay host, t
 
 ### REQ-relay-039
 
-A change to relay users or relay API keys MUST take effect without restarting the relay, whether it is made through `peers relay` or by editing the users and keys file.
+A change to relay users or relay API keys MUST take effect without restarting the relay, whether it is made through `peers relay` or by editing the users and keys file. A relay API key issued through `peers relay` to an enabled relay user while the relay runs MUST be in effect when the issuing command returns successfully.
 
-- **Acceptance**: While the relay runs, disable a relay user by editing the users and keys file: that user's relay registrations and relayed connections close and its keys are refused, and the relay's process id is unchanged. Issue a key through `peers relay`: a Broker configured with it registers, and the relay's process id is still unchanged.
+- **Acceptance**: While the relay runs, disable a relay user by editing the users and keys file: that user's relay registrations and relayed connections close and its keys are refused, and the relay's process id is unchanged. Issue a key to an enabled relay user through `peers relay` while the relay runs: as soon as the command returns, the relay accepts the key and a Broker configured with it registers, and the relay's process id is still unchanged.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay039_UsersFileEditDisablesWithoutRestart`
 

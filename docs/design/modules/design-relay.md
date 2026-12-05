@@ -24,7 +24,7 @@ Inside a relayed connection the two Brokers run the same TLS 1.3 handshake and t
 - Apply changes to its configuration file without restarting, except a changed listen address, which applies at the next start.
 - Write one log line per authenticated connection when it closes, and never write a relay API key or anything a relayed connection carries to the log (`REQ-relay-027`, `REQ-relay-044`).
 - Publish its version, the version available and its counters in the status record file, and check for new releases at the configured interval without letting a failed check affect relaying (`REQ-update-012`, `REQ-update-032` to `REQ-update-034`).
-- Through `peers relay`, create, list, disable, enable and remove relay users and issue, list and revoke relay API keys in the users and keys file of the level that follows from the account running the command, refusing an account without write permission on that file, and state the level and file changed (`REQ-relay-017`, `REQ-relay-038`, `REQ-relay-040` to `REQ-relay-042`, `REQ-relay-064`, `REQ-relay-065`).
+- Through `peers relay`, create, list, disable, enable and remove relay users and issue, list and revoke relay API keys in the users and keys file of the level that follows from the account running the command, refusing an account without write permission on that file, and state the level and file changed (`REQ-relay-017`, `REQ-relay-038`, `REQ-relay-040` to `REQ-relay-042`, `REQ-relay-064`, `REQ-relay-065`); `key issue` waits until the running relay of that level has adopted the key (`REQ-relay-039`).
 
 ### Non-Responsibilities
 
@@ -329,6 +329,8 @@ A relayed connection writes one `relayed` line; its two legs do not write lines 
 
 Each command edits the users and keys file of one level and talks to no process: run as root it acts on the system-level file, run as any other account on that account's user-level file (`REQ-relay-064`). No command takes a level parameter. The commands appear in the `Relay:` help group. The running relay picks the change up by watching the file.
 
+`key issue` also reads the level's status record file and waits until the running relay has adopted the written content, so the key is in effect when the command returns (`REQ-relay-039`). The wait ends as adopted when `users_digest` equals the digest `IssueKey` returned, or equals the digest of the users file on disk while that file still holds the new key; a missing record or a record whose pid is no longer alive ends it as no relay running. The wait is bounded by 10 seconds. A confirmed wait prints one more line after the three below: that the running relay adopted the key, or that no relay runs and the key takes effect when one starts, naming the relay user when it is disabled. When the adoption is not confirmed within the bound, the command's context ends, or the status record cannot be read, the three lines still go to standard output and the command exits 1, printing `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`, with `(pid <pid>)` left out when no record was read. The key is still shown, and standard error never holds it.
+
 | Command | Effect |
 |---|---|
 | `peers relay user add <user> [--note <text>]` | create an enabled user with no keys |
@@ -350,6 +352,7 @@ Created relay user alice in the system-level relay's users file /etc/peers/relay
 Issued relay API key 7k2m9x4q to relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.
 prk_…
 This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.
+The running system-level relay (pid 1234) has adopted the key; it is in effect now.
 ```
 
 A command that finds nothing to change (`disable` of a disabled user, `enable` of an enabled one) says so and that the file was not changed. Listings start with one line naming the level and the file. Exit status is 0 on success, 1 on any failure and 2 on a usage error. Failures, each naming the file:

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -258,14 +259,16 @@ func TestRelayKeyIssue(t *testing.T) {
 			lvl:  relay.LevelSystem,
 			want: "Issued relay API key 7k2m9x4q to relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.\n" +
 				"prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs\n" +
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
+				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n" +
+				"The running system-level relay (pid 4242) has adopted the key; it is in effect now.\n",
 		},
 		{
 			name: "user",
 			lvl:  relay.LevelUser,
 			want: "Issued relay API key 7k2m9x4q to relay user alice in the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n" +
 				"prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs\n" +
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
+				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n" +
+				"The running user-level relay (pid 4242) has adopted the key; it is in effect now.\n",
 		},
 	}
 	const key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
@@ -282,6 +285,9 @@ func TestRelayKeyIssue(t *testing.T) {
 					gotNote = note
 					return relayusers.Issued{ID: "7k2m9x4q", Key: key}, nil
 				}
+				d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {
+					return relay.AdoptionResult{Adoption: relay.Adopted, PID: 4242}, nil
+				}
 			})
 
 			if code := a.run(context.Background(), []string{"relay", "key", "issue", "alice", "--note", "laptop"}); code != exitOK {
@@ -294,6 +300,145 @@ func TestRelayKeyIssue(t *testing.T) {
 				t.Errorf("relayIssueKey received note %q, want %q", gotNote, "laptop")
 			}
 		})
+	}
+}
+
+// TestRelayKeyIssueAdoptionLines checks each of the four fourth lines at both
+// levels, for an enabled and a disabled relay user.
+func TestRelayKeyIssueAdoptionLines(t *testing.T) {
+	const (
+		id  = "7k2m9x4q"
+		key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
+	)
+	cases := []struct {
+		name     string
+		lvl      relay.Level
+		disabled bool
+		result   relay.AdoptionResult
+		want     string
+	}{
+		{"adopted enabled system", relay.LevelSystem, false, relay.AdoptionResult{Adoption: relay.Adopted, PID: 4242},
+			"The running system-level relay (pid 4242) has adopted the key; it is in effect now.\n"},
+		{"adopted enabled user", relay.LevelUser, false, relay.AdoptionResult{Adoption: relay.Adopted, PID: 4243},
+			"The running user-level relay (pid 4243) has adopted the key; it is in effect now.\n"},
+		{"adopted disabled system", relay.LevelSystem, true, relay.AdoptionResult{Adoption: relay.Adopted, PID: 4244},
+			"The running system-level relay (pid 4244) has adopted the key; it takes effect when relay user alice is enabled.\n"},
+		{"adopted disabled user", relay.LevelUser, true, relay.AdoptionResult{Adoption: relay.Adopted, PID: 4245},
+			"The running user-level relay (pid 4245) has adopted the key; it takes effect when relay user alice is enabled.\n"},
+		{"not running enabled system", relay.LevelSystem, false, relay.AdoptionResult{Adoption: relay.NotRunning},
+			"No system-level relay is running; the key takes effect when the relay starts.\n"},
+		{"not running enabled user", relay.LevelUser, false, relay.AdoptionResult{Adoption: relay.NotRunning},
+			"No user-level relay is running; the key takes effect when the relay starts.\n"},
+		{"not running disabled system", relay.LevelSystem, true, relay.AdoptionResult{Adoption: relay.NotRunning},
+			"No system-level relay is running; the key takes effect when the relay starts and relay user alice is enabled.\n"},
+		{"not running disabled user", relay.LevelUser, true, relay.AdoptionResult{Adoption: relay.NotRunning},
+			"No user-level relay is running; the key takes effect when the relay starts and relay user alice is enabled.\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+					return relayusers.Issued{ID: id, Key: key, UserDisabled: tc.disabled}, nil
+				}
+				d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {
+					return tc.result, nil
+				}
+			})
+			if code := a.run(context.Background(), []string{"relay", "key", "issue", "alice"}); code != exitOK {
+				t.Fatalf("run(relay key issue) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+			if len(lines) != 4 {
+				t.Fatalf("stdout has %d lines, want 4:\n%s", len(lines), stdout.String())
+			}
+			if lines[3]+"\n" != tc.want {
+				t.Errorf("fourth line = %q, want %q", lines[3]+"\n", tc.want)
+			}
+		})
+	}
+}
+
+// TestRelayKeyIssueNotAdoptedFailure checks that an unconfirmed wait exits 1,
+// keeps the three lines with the key on standard output, and writes the exact
+// failure to standard error without the key.
+func TestRelayKeyIssueNotAdoptedFailure(t *testing.T) {
+	const (
+		id  = "7k2m9x4q"
+		key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
+	)
+	cases := []struct {
+		name    string
+		pid     int
+		reason  string
+		wantErr string
+	}{
+		{
+			name:    "with pid",
+			pid:     4242,
+			reason:  "it did not report adopting it within 10s; check the relay's log",
+			wantErr: "peers relay key issue: cannot confirm that the running system-level relay (pid 4242) adopted relay API key 7k2m9x4q: it did not report adopting it within 10s; check the relay's log; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts\n",
+		},
+		{
+			name:    "without pid",
+			pid:     0,
+			reason:  "cannot read its status record /run/peers/relay-status.json: permission denied",
+			wantErr: "peers relay key issue: cannot confirm that the running system-level relay adopted relay API key 7k2m9x4q: cannot read its status record /run/peers/relay-status.json: permission denied; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+					return relayusers.Issued{ID: id, Key: key}, nil
+				}
+				d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {
+					return relay.AdoptionResult{}, &relay.NotAdoptedError{PID: tc.pid, Reason: tc.reason}
+				}
+			})
+			if code := a.run(context.Background(), []string{"relay", "key", "issue", "alice"}); code != exitFailure {
+				t.Fatalf("run(relay key issue) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+			}
+			if got := strings.Count(stdout.String(), "\n"); got != 3 {
+				t.Errorf("stdout wrote %d lines, want the three lines with the key:\n%s", got, stdout.String())
+			}
+			if got := strings.Count(stdout.String(), key); got != 1 {
+				t.Errorf("stdout shows the key %d times, want once:\n%s", got, stdout.String())
+			}
+			if got := stderr.String(); got != tc.wantErr {
+				t.Errorf("stderr = %q, want %q", got, tc.wantErr)
+			}
+			if strings.Contains(stderr.String(), key) {
+				t.Errorf("stderr repeats the key: %q", stderr.String())
+			}
+		})
+	}
+}
+
+// TestRelayKeyIssueWaitReceivesContext checks that the command passes its
+// context, cancelled while it runs, to the adoption wait.
+func TestRelayKeyIssueWaitReceivesContext(t *testing.T) {
+	path := relayPathFor(relay.LevelUser)
+	ctx, cancel := context.WithCancel(context.Background())
+	var gotErr error
+	a, _, stderr := newRelayTestApp(1000, func(d *deps) {
+		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, path, nil }
+		d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+			cancel()
+			return relayusers.Issued{ID: "7k2m9x4q", Key: "prk_x"}, nil
+		}
+		d.relayWaitAdopted = func(waitCtx context.Context, _ int, _ string, _ relayusers.Issued) (relay.AdoptionResult, error) {
+			gotErr = waitCtx.Err()
+			return relay.AdoptionResult{Adoption: relay.NotRunning}, nil
+		}
+	})
+	if code := a.run(ctx, []string{"relay", "key", "issue", "alice"}); code != exitOK {
+		t.Fatalf("run(relay key issue) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+	}
+	if !errors.Is(gotErr, context.Canceled) {
+		t.Errorf("relayWaitAdopted context error = %v, want context.Canceled", gotErr)
 	}
 }
 
@@ -716,6 +861,12 @@ func TestRelayCommandsUseTheEffectiveUID(t *testing.T) {
 				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
 					return relayusers.Issued{ID: "7k2m9x4q", Key: "prk_x"}, nil
 				}
+				d.relayWaitAdopted = func(_ context.Context, gotEUID int, _ string, _ relayusers.Issued) (relay.AdoptionResult, error) {
+					if gotEUID != euid {
+						t.Errorf("relayWaitAdopted received euid %d, want %d", gotEUID, euid)
+					}
+					return relay.AdoptionResult{Adoption: relay.NotRunning}, nil
+				}
 				d.relayRevokeKey = func(string, string) (string, error) { return "alice", nil }
 			})
 
@@ -736,6 +887,9 @@ func TestRelayKeyReachesNoListing(t *testing.T) {
 		d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
 			return relayusers.Issued{ID: "7k2m9x4q", Key: key}, nil
 		}
+		d.relayWaitAdopted = func(context.Context, int, string, relayusers.Issued) (relay.AdoptionResult, error) {
+			return relay.AdoptionResult{Adoption: relay.NotRunning}, nil
+		}
 		d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
 			return []relayUserRow{{Name: "alice", Keys: 1}}, []relayKeyRow{
 				{ID: "7k2m9x4q", User: "alice", Created: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)},
@@ -750,8 +904,8 @@ func TestRelayKeyReachesNoListing(t *testing.T) {
 	if got := strings.Count(issued, key); got != 1 {
 		t.Fatalf("key issue output contains the key %d times, want once:\n%s", got, issued)
 	}
-	if got := strings.Count(issued, "\n"); got != 3 {
-		t.Errorf("key issue wrote %d lines, want 3:\n%s", got, issued)
+	if got := strings.Count(issued, "\n"); got != 4 {
+		t.Errorf("key issue wrote %d lines, want 4:\n%s", got, issued)
 	}
 
 	stdout.Reset()

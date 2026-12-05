@@ -503,7 +503,7 @@ peers relay [flags]
 peers relay [command]
 ```
 
-Manages the relay users and relay API keys stored in this host's relay users and keys file. Every command edits the file of one level and talks to no process: run as root it acts on the system-level file `/etc/peers/relay-users.yaml`, run as any other account on that account's user-level file `~/.peers/relay-users.yaml`. No command takes a level option or reads a home directory when run as root. The commands appear in the `Relay:` group of `peers --help`. The running relay picks a change up by watching the file. Every changing command states the level and the file it changed.
+Manages the relay users and relay API keys stored in this host's relay users and keys file. Every command edits the file of one level and talks to no process: run as root it acts on the system-level file `/etc/peers/relay-users.yaml`, run as any other account on that account's user-level file `~/.peers/relay-users.yaml`. No command takes a level option or reads a home directory when run as root. The commands appear in the `Relay:` group of `peers --help`. The running relay picks a change up by watching the file. Every changing command states the level and the file it changed. `peers relay key issue` also waits until the running relay has adopted the key, so the key is in effect when the command returns.
 
 The commands are `user add`, `user list`, `user disable`, `user enable`, `user remove`, `key issue`, `key list` and `key revoke`. None starts, stops or supervises the relay; `peers service … --relay` does that.
 
@@ -569,13 +569,23 @@ The command takes no options apart from `-h`/`--help`. It needs write permission
 peers relay key issue <user> [flags]
 ```
 
-Generates a relay API key for a relay user, stores its hash in the users and keys file and prints three lines:
+Generates a relay API key for a relay user, stores its hash in the users and keys file, and waits until the running relay of the same level has adopted it. On success it prints three lines followed by a fourth:
 
 ```text
 Issued relay API key <id> to relay user <user> in the <level>-level relay's users file <path>.
 prk_…
 This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.
+The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.
 ```
+
+The fourth line is one of four forms:
+
+- `The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.` for an enabled relay user.
+- `The running <level>-level relay (pid <pid>) has adopted the key; it takes effect when relay user <user> is enabled.` for a disabled relay user.
+- `No <level>-level relay is running; the key takes effect when the relay starts.` for an enabled relay user with no running relay.
+- `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.` for a disabled relay user with no running relay.
+
+The wait ends when the relay's status record reports the adopted file, and is bounded by 10 seconds. When the adoption is not confirmed within that bound, the command is interrupted, or the status record cannot be read, the three lines are still printed, the key included, and the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`. `(pid <pid>)` is left out when no record was read.
 
 The key appears on the second line alone, and this is the only `peers relay` output that contains a key. Issuing a key to a disabled user is allowed.
 

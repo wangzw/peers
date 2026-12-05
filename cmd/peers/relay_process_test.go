@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -148,5 +149,93 @@ func TestRelayProcessServesAndStops(t *testing.T) {
 	}
 	if _, err := os.Stat(statusPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the status record survived the orderly stop: %v", err)
+	}
+}
+
+// TestRelayProcessKeyIssueReturnsAfterAdoption checks that relay key issue
+// returns only once the running relay has adopted the key: at that moment the
+// status record counts the key and a fourth line says the relay adopted it.
+func TestRelayProcessKeyIssueReturnsAfterAdoption(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("service run --relay as root reads /etc/peers")
+	}
+	sb := newSandbox(t)
+	certPath, keyPath := writeRelayCertificate(t, sb.home)
+	relaySandboxConfig(t, sb, "relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: \""+certPath+"\"\n  tls_key_file: \""+keyPath+"\"\n")
+	if err := os.WriteFile(filepath.Join(sb.home, ".peers", "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
+		t.Fatalf("write users file: %v", err)
+	}
+
+	p := startBrokerTerminal(t, sb, "--relay")
+	statusPath := filepath.Join(sb.runtimeDir(), "relay-status.json")
+	deadline := time.Now().Add(processTimeout)
+	for {
+		select {
+		case <-p.exited:
+			t.Fatalf("the relay exited before writing its status record (stderr: %s)", p.stderr.String())
+		default:
+		}
+		if _, err := relay.ReadStatus(statusPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no status record within %s (stderr: %s)", processTimeout, p.stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if res := runCLI(t, sb, processTimeout, "relay", "user", "add", "alice"); res.code != exitOK {
+		t.Fatalf("relay user add exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitOK, res.stdout, res.stderr)
+	}
+
+	res := runCLI(t, sb, processTimeout, "relay", "key", "issue", "alice")
+	if res.code != exitOK {
+		t.Fatalf("relay key issue exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitOK, res.stdout, res.stderr)
+	}
+	st, err := relay.ReadStatus(statusPath)
+	if err != nil {
+		t.Fatalf("read the status record: %v", err)
+	}
+	if st.Keys != 1 {
+		t.Errorf("status keys = %d right after the command returned, want 1 (the relay had not adopted the key)", st.Keys)
+	}
+	lines := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("stdout has %d lines, want 4:\n%s", len(lines), res.stdout)
+	}
+	want := "The running user-level relay (pid " + strconv.Itoa(p.cmd.Process.Pid) + ") has adopted the key; it is in effect now."
+	if lines[3] != want {
+		t.Errorf("fourth line = %q, want %q", lines[3], want)
+	}
+}
+
+// TestRelayProcessKeyIssueWithoutRelay checks that key issue with no relay
+// running still prints the key and returns at once with the not-running line.
+func TestRelayProcessKeyIssueWithoutRelay(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the system level reads /etc/peers")
+	}
+	sb := newSandbox(t)
+	dir := filepath.Join(sb.home, ".peers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create relay directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
+		t.Fatalf("write users file: %v", err)
+	}
+
+	if res := runCLI(t, sb, processTimeout, "relay", "user", "add", "alice"); res.code != exitOK {
+		t.Fatalf("relay user add exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitOK, res.stdout, res.stderr)
+	}
+	res := runCLI(t, sb, processTimeout, "relay", "key", "issue", "alice")
+	if res.code != exitOK {
+		t.Fatalf("relay key issue exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitOK, res.stdout, res.stderr)
+	}
+	lines := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("stdout has %d lines, want 4:\n%s", len(lines), res.stdout)
+	}
+	if want := "No user-level relay is running; the key takes effect when the relay starts."; lines[3] != want {
+		t.Errorf("fourth line = %q, want %q", lines[3], want)
 	}
 }

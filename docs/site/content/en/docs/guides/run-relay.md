@@ -56,6 +56,8 @@ peers relay key issue alice
 
 The key is shown once, and the command's output says to set it as `relays.<name>.api_key` in the Broker's configuration file. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key.
 
+`peers relay key issue` returns once the running relay has adopted the key, so the key works as soon as the Broker user sets it. With no relay running, the key takes effect when the relay starts. If the relay does not confirm the adoption within 10 seconds, the command still shows the key, says why, and exits 1.
+
 `peers relay user list` shows the users with their state and key count. `peers relay user disable` and `peers relay user enable` turn a user's keys off and on, and `peers relay user remove` deletes the user and its keys. `peers relay key list` shows a user's keys, and `peers relay key revoke` deletes one. Every change applies at once, without a restart, and connections authenticated with a key that is no longer valid are closed at once.
 
 `peers relay` acts on the level that follows from the account running it: as root it changes the system-level relay's users and keys file, and as any other account that account's user-level file. Every command names the level and the file it changed. Write permission on that file decides who may change it; there is no admin group for the relay. [Command line]({{< relref "/docs/reference/cli" >}}) lists every command and flag.

@@ -503,7 +503,7 @@ peers relay [flags]
 peers relay [command]
 ```
 
-管理本主机 relay 的用户与密钥文件中的 relay 用户和 relay API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：以 root 运行时作用于系统级文件 `/etc/peers/relay-users.yaml`，以其他账户运行时作用于该账户的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的 relay 通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。
+管理本主机 relay 的用户与密钥文件中的 relay 用户和 relay API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：以 root 运行时作用于系统级文件 `/etc/peers/relay-users.yaml`，以其他账户运行时作用于该账户的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的 relay 通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。`peers relay key issue` 还会等到正在运行的 relay 采用该密钥之后才返回，因此命令返回时密钥已经生效。
 
 命令有 `user add`、`user list`、`user disable`、`user enable`、`user remove`、`key issue`、`key list` 与 `key revoke`。其中没有任何命令启动、停止或监督 relay，这些由 `peers service … --relay` 负责。
 
@@ -569,13 +569,23 @@ peers relay user remove <user> [flags]
 peers relay key issue <user> [flags]
 ```
 
-为 relay 用户生成一个 relay API 密钥，把它的哈希存入用户与密钥文件，并输出三行：
+为 relay 用户生成一个 relay API 密钥，把它的哈希存入用户与密钥文件，并等到同一级别正在运行的 relay 采用它。成功时输出三行，随后再输出一行：
 
 ```text
 Issued relay API key <id> to relay user <user> in the <level>-level relay's users file <path>.
 prk_…
 This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.
+The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.
 ```
+
+第四行是以下四种之一：
+
+- `The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.`，用于已启用的 relay 用户。
+- `The running <level>-level relay (pid <pid>) has adopted the key; it takes effect when relay user <user> is enabled.`，用于已禁用的 relay 用户。
+- `No <level>-level relay is running; the key takes effect when the relay starts.`，用于已启用的 relay 用户且没有正在运行的 relay。
+- `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.`，用于已禁用的 relay 用户且没有正在运行的 relay。
+
+等待在 relay 的状态记录报告已采用该文件时结束，最长 10 秒。未在时限内确认采用、命令被中断，或者读不了状态记录时，三行仍会输出，其中包含密钥，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`；没有读到任何记录时省略 `(pid <pid>)`。
 
 密钥单独占第二行，这是 `peers relay` 唯一会输出密钥的地方。给已禁用的用户签发密钥是允许的。
 

@@ -20,6 +20,18 @@ func newRelayWireApp(t *testing.T, lvl relay.Level, path string) (*app, *bytes.B
 
 	d := realDeps("dev")
 	d.relayUsersFile = func(int) (relay.Level, string, error) { return lvl, path, nil }
+	// The adoption wait reads a status record inside the test's directory that
+	// never exists, so no wire test reads the real runtime directory.
+	missingStatus := filepath.Join(t.TempDir(), "relay-status.json")
+	d.relayWaitAdopted = func(ctx context.Context, _ int, usersFile string, issued relayusers.Issued) (relay.AdoptionResult, error) {
+		return relay.WaitAdopted(ctx, relay.AdoptionRequest{
+			StatusFile: missingStatus,
+			UsersFile:  usersFile,
+			Digest:     issued.Digest,
+			KeyHash:    relayusers.HashKey(issued.Key),
+			Bound:      relay.AdoptionBound,
+		})
+	}
 	stdout := new(bytes.Buffer)
 	stderr := new(bytes.Buffer)
 	return &app{
@@ -115,12 +127,15 @@ func TestRelayWireCommandsOnTheFile(t *testing.T) {
 			issue := func(args ...string) (id, key string) {
 				t.Helper()
 				lines := strings.Split(strings.TrimSuffix(run(args...), "\n"), "\n")
-				if len(lines) != 3 {
-					t.Fatalf("run(%q) wrote %d lines, want 3", args, len(lines))
+				if len(lines) != 4 {
+					t.Fatalf("run(%q) wrote %d lines, want 4", args, len(lines))
 				}
 				fields := strings.Fields(lines[0])
 				if len(fields) < 5 {
 					t.Fatalf("run(%q) first line %q is too short", args, lines[0])
+				}
+				if want := "No " + relayLevelName(lvl) + "-level relay is running; the key takes effect when the relay starts."; lines[3] != want {
+					t.Fatalf("run(%q) fourth line = %q, want %q", args, lines[3], want)
 				}
 				return fields[4], lines[1]
 			}
