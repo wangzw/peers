@@ -2,6 +2,7 @@ package link
 
 import (
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,48 @@ func TestOrderCandidatesRelayDedupAndSkip(t *testing.T) {
 
 	got := orderCandidates([]string{canonical, upper, invalid}, "", nil)
 	assertAddresses(t, got, []string{canonical})
+}
+
+// TestOrderCandidatesInGrace checks that a round inside the grace period tries
+// the address of the last link first, compared as orderRelayCandidates does,
+// and then the rest in today's order without it.
+func TestOrderCandidatesInGrace(t *testing.T) {
+	relayOne := orderRelayAddr("r1.example:17444")
+	relayTwo := orderRelayAddr("r2.example:17444")
+	direct := "203.0.113.5:17443"
+	local := []*net.IPNet{mustCIDR(t, "10.0.0.0/24")}
+	usable := func(string) bool { return true }
+
+	got := orderCandidatesInGrace([]string{direct, relayOne, relayTwo}, relayTwo, local, usable)
+	assertAddresses(t, got, []string{relayTwo, direct, relayOne})
+
+	// The same relay and rendezvous id in another spelling designates the same
+	// candidate, which is not tried again after the first place.
+	upper := "RELAY://R1.EXAMPLE:17444/" + strings.ToUpper(orderTestID)
+	got = orderCandidatesInGrace([]string{relayOne}, upper, local, usable)
+	assertAddresses(t, got, []string{upper})
+}
+
+// TestOrderCandidatesInGraceFallsBack checks that a last address that is not a
+// candidate, or a relay reported unusable, keeps today's order.
+func TestOrderCandidatesInGraceFallsBack(t *testing.T) {
+	relayOne := orderRelayAddr("r1.example:17444")
+	relayTwo := orderRelayAddr("r2.example:17444")
+	direct := "203.0.113.5:17443"
+	local := []*net.IPNet{mustCIDR(t, "10.0.0.0/24")}
+	usable := func(string) bool { return true }
+	unusable := func(string) bool { return false }
+
+	addrs := []string{direct, relayOne}
+
+	got := orderCandidatesInGrace(addrs, relayTwo, local, usable)
+	assertAddresses(t, got, orderCandidates(addrs, relayTwo, local))
+
+	got = orderCandidatesInGrace(addrs, relayOne, local, unusable)
+	assertAddresses(t, got, orderCandidates(addrs, relayOne, local))
+
+	got = orderCandidatesInGrace(addrs, "", local, usable)
+	assertAddresses(t, got, orderCandidates(addrs, "", local))
 }
 
 // TestBackoffDelaySequence checks that the delay doubles from min to max and
