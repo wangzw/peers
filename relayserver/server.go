@@ -26,6 +26,20 @@ type Deps struct {
 	Rand io.Reader
 }
 
+// validate checks the dependencies a server is created with.
+func (d Deps) validate() error {
+	if d.Users == nil {
+		return fieldError("Deps.Users", "is required")
+	}
+	if d.Limits == nil {
+		return fieldError("Deps.Limits", "is required")
+	}
+	if d.DialerTagKey == ([32]byte{}) {
+		return fieldError("Deps.DialerTagKey", "must not be all zero")
+	}
+	return nil
+}
+
 // Server is the relay engine.
 type Server struct {
 	cfg  Config
@@ -34,6 +48,12 @@ type Server struct {
 
 // New returns a server that applies cfg and uses d.
 func New(cfg Config, d Deps) (*Server, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	if err := d.validate(); err != nil {
+		return nil, err
+	}
 	return &Server{cfg: cfg, deps: d}, nil
 }
 
@@ -51,6 +71,15 @@ func (s *Server) Handler() http.Handler {
 
 // Reconfigure applies cfg to a running server.
 func (s *Server) Reconfigure(cfg Config) error {
+	if cfg.Address != s.cfg.Address {
+		return fieldError("Config.Address", "cannot change while running")
+	}
+	if cfg.Mode != s.cfg.Mode {
+		return fieldError("Config.Mode", "cannot change while running")
+	}
+	if err := cfg.validateChanges(); err != nil {
+		return err
+	}
 	return nil
 }
 
