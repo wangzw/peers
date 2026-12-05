@@ -119,6 +119,18 @@ func quitDump(data []byte) string {
 	return tail(text, 200)
 }
 
+// quitDumpAll returns a dump from the first "SIGQUIT: quit" marker to the end.
+// GOTRACEBACK=crash relays SIGQUIT to every thread, so the dump holds one block
+// per thread, each beginning with the marker; starting at the first keeps them
+// all, while a log with no marker falls back to its tail.
+func quitDumpAll(data []byte) string {
+	text := string(data)
+	if i := strings.Index(text, "SIGQUIT: quit"); i >= 0 {
+		return text[i:]
+	}
+	return tail(text, 200)
+}
+
 // brokerStack sends SIGQUIT to the node's Broker and returns the goroutine dump
 // from its log; because SIGQUIT terminates the Broker, this is evidence
 // collection for a failing or stalled run only. The Broker handle's lifecycle

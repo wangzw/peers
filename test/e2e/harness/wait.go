@@ -3,6 +3,8 @@ package harness
 import (
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -222,6 +224,33 @@ func Unobservable(state string) Observation {
 	return Observation{State: state, Stalled: strings.HasPrefix(state, stallStatePrefix)}
 }
 
+// stallWatchSamples counts, per test, the ConsistentlyPoll samples in progress.
+// A poll call arms the stall watchdog only while its test is inside one, because
+// a stalled sample fails the window at once; a stall in Eventually or
+// EventuallyPoll can be absorbed by a later poll, and dumping there would end
+// the server and turn a passing test into a failing one.
+var stallWatchSamples sync.Map // testing.TB -> *atomic.Int32
+
+// beginStallWatchSample marks the test as inside a ConsistentlyPoll sample
+// until the returned function runs. Nested calls are counted.
+func beginStallWatchSample(t testing.TB) func() {
+	v, _ := stallWatchSamples.LoadOrStore(t, new(atomic.Int32))
+	n := v.(*atomic.Int32)
+	n.Add(1)
+	return func() {
+		if n.Add(-1) == 0 {
+			stallWatchSamples.Delete(t)
+		}
+	}
+}
+
+// inStallWatchSample reports whether the test is inside a ConsistentlyPoll
+// sample.
+func inStallWatchSample(t testing.TB) bool {
+	v, ok := stallWatchSamples.Load(t)
+	return ok && v.(*atomic.Int32).Load() > 0
+}
+
 // ConsistentlyPoll is Consistently for a condition that makes poll-bounded
 // calls, sampling it every PollInterval over window. Each sample receives the
 // window's deadline and runs its own poll bound in full even when the window has
@@ -244,7 +273,11 @@ func ConsistentlyPoll(t testing.TB, window, pollBound time.Duration, what string
 	)
 	for {
 		sampleStart := time.Now()
-		obs := cond(deadline)
+		obs := func() Observation {
+			endSample := beginStallWatchSample(t)
+			defer endSample()
+			return cond(deadline)
+		}()
 		elapsed := time.Since(sampleStart)
 		// The duration backstop catches a sample that returned inside its call
 		// bound but ran past pollBound.
