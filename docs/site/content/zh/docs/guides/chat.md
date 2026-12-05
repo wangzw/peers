@@ -50,6 +50,8 @@ peers chat new alice
 
 Broker 返回的失败显示为 `<leading phrase>: <explanation> (code: <code name>)`，前导短语是 `Not sent`、`Delivery unknown` 或 `<operation> failed`。程序会转义发送方地址、消息正文、topic 名、简介和 Broker 文字里的控制字符与格式字符，因此消息无法移动光标，也无法伪造界面中的一行。
 
+不中止程序的问题显示为 `Warning: <text>`：消息记录无法追加、成员关系的变化无法写进会话文件、第一次登记时默认 topic 无法加入、恢复时消息记录里有无法读取的行，以及登记后 Broker 拒绝重新加入的已存 topic；最后一种显示为 `chat session "<name>" left topic "<topic>" because the Broker refused to rejoin it: <explanation> (code: <code name>)`。
+
 ## 结束与恢复
 
 Agent 只在程序运行期间存在。退出、读到输入结束、Ctrl-C、Ctrl-D、`SIGINT` 或 `SIGTERM` 都会关闭登记，Broker 随之移除这个 Agent。这期间发给该会话的消息以 `Not sent` 失败；peers 不为它排队，下次恢复时也看不到这条消息。
@@ -64,7 +66,7 @@ peers chat resume alice
 
 会话存下名字、标识符、创建时定下的默认 topic，以及它所在的 topic 和每个 topic 的公开声明与简介。标识符永不改变，所以改名只改变 Agent 的名字，不改变它的身份。
 
-成员关系每次变化都会写进会话文件。此后每次登记（包括 Broker 重启之后），程序都会重新加入存下的 topic；因此恢复的会话会回到自己选过的 topic，即使它已经退出默认 topic。第一次运行在登记完成之前就结束时，存下的默认 topic 保持不变，之后不带名字的 `/join` 仍会加入它们。
+成员关系每次变化都会写进会话文件。此后每次登记（包括 Broker 重启之后），程序都会重新加入存下的 topic；因此恢复的会话会回到自己选过的 topic，即使它已经退出默认 topic。第一次运行在登记完成之前就结束时，存下的默认 topic 保持不变，之后不带名字的 `/join` 仍会加入它们。有时 Broker 会明确拒绝重新加入某个已存的 topic，例如名字已经不再合法。这时会话退出该 topic，不再保存它，并把 Broker 给出的原因显示为警告。
 
 ## 在脚本里使用行模式
 
@@ -95,7 +97,7 @@ peers chat resume alice
 {"type":"message","from":"worker@hostB#6e604bee53a1","text":"hi","at":"2026-12-03T15:04:05Z"}
 ```
 
-第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，`from` 是发送方字段，即显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，另有 `text` 和 UTC 的 `at`。在 `format` 1 之内，记录类型和字段只会增加；遇到不认识的 `type` 就跳过。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address`、`self_unique_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`；`agents` 里每个 Agent 有 `address` 和 `unique_address`，还有 `shared_topics`，以及有值时的 `status`、`account` 和 `previous_name`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
+第一条输出是 `session` 记录，含 `format`（1）、`name`、`id` 和 `created`。恢复时，存下的每条消息记录对应一条 `record`，按顺序排在第一条 `state` 之前；`state` 说明会话是否已登记，登记了带地址，否则带原因。每个操作得到一条 `result`，含 `id`、`op`、`ok`，成功时带 `data`，失败时带 `error`（`code` 和 `message`）。收到的消息是一条 `message` 记录，`from` 是发送方字段，即显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，另有 `text` 和 UTC 的 `at`。每条警告是一条 `warning` 记录，`message` 是警告的文字，例如 `{"type":"warning","message":"cannot append to the message record of chat session \"alice\": <error>"}`。在 `format` 1 之内，记录类型和字段只会增加；遇到不认识的 `type` 就跳过。`data` 的内容：`send` 为 `to`，`join` 和 `leave` 为 `topics`，`list_agents` 为 `self_address`、`self_unique_address` 和 `agents`，`list_topics` 为 `joined_topics` 和 `public_topics`；`agents` 里每个 Agent 有 `address` 和 `unique_address`，还有 `shared_topics`，以及有值时的 `status`、`account` 和 `previous_name`。`error.code` 是 Broker 的错误码名；格式错误的输入为 `invalid_argument`；会话尚未登记时为 `not_registered`；Broker 只做诊断运行时，操作以 `broker_degraded` 失败。
 
 ## 列出、改名和删除会话
 
