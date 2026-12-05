@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"sync"
 	"time"
 )
@@ -74,8 +75,10 @@ type Server struct {
 	httpSrv     *http.Server
 
 	// registry state, guarded by ledger.mu
-	nonces         map[string]*nonceEntry
-	refusalWindows map[string]*refusalWindow
+	nonces           map[string]*nonceEntry
+	refusalWindows   map[string]*refusalWindow
+	regsByID         map[string]*registration
+	regsByRendezvous map[string]*registration
 }
 
 // nonceEntry is one issued nonce.
@@ -111,9 +114,11 @@ func New(cfg Config, d Deps) (*Server, error) {
 		clock:      clock,
 		rand:       reader,
 		macKey:     macKey,
-		users:      d.Users,
-		nonces:     map[string]*nonceEntry{},
+		users:          d.Users,
+		nonces:         map[string]*nonceEntry{},
 		refusalWindows: map[string]*refusalWindow{},
+		regsByID:       map[string]*registration{},
+		regsByRendezvous: map[string]*registration{},
 	}
 	s.ledger = newLedger(clock)
 	s.ledger.setLimits(d.Limits)
@@ -199,7 +204,81 @@ func (s *Server) SetUsers(users UserSource) (finish func()) {
 
 // Snapshot returns a consistent copy of the engine's live state.
 func (s *Server) Snapshot() Snapshot {
-	return Snapshot{}
+	cfg := s.config()
+	admissionState := s.admission.state()
+	snap := Snapshot{
+		Connections:               admissionState.connections,
+		Unauthenticated:           admissionState.unauthenticated,
+		Evictions:                 admissionState.evictions,
+		MaxRelayedConnections:     cfg.MaxRelayedConnections,
+		RelayThrottledConnections: 0,
+	}
+	s.ledger.mu.Lock()
+	snap.Registrations = len(s.regsByID)
+	counts := s.ledger.counts()
+	snap.PendingDials = counts.pendingDials
+	snap.RelayedConnections = counts.relayedConnections
+	snap.RelayThrottledConnections = counts.relayBandwidthWaits
+	quota := make(map[string]int64)
+	for user := range counts.users {
+		quota[user] = s.ledger.limitsFor(user).Quota
+	}
+	s.ledger.mu.Unlock()
+
+	usage := s.meter.usage()
+	snap.ThrottledConnections = s.meter.throttledNow()
+	snap.BytesForwarded = usage.Relay.BytesForwarded
+	snap.Warnings = s.warnings(admissionState)
+
+	names := make(map[string]struct{})
+	for name := range counts.users {
+		names[name] = struct{}{}
+	}
+	for name := range usage.Users {
+		names[name] = struct{}{}
+	}
+	for name := range names {
+		held := counts.users[name]
+		userUsage := usage.Users[name]
+		record := UsageRecord{
+			User:                     name,
+			Registrations:            held.registrations,
+			RelayedConnections:       held.relayedConnections,
+			ControlConnections:       held.controlConnections,
+			BytesSent:                userUsage.BytesSent,
+			RelayedConnectionsOpened: userUsage.RelayedConnectionsOpened,
+			Throttled:                userUsage.Throttled,
+			Since:                    userUsage.Since,
+		}
+		if quota[name] > 0 {
+			record.QuotaUsed = userUsage.QuotaUsed
+		}
+		snap.Usage = append(snap.Usage, record)
+	}
+	sort.Slice(snap.Usage, func(i, j int) bool { return snap.Usage[i].User < snap.Usage[j].User })
+	return snap
+}
+
+// warnings returns the warnings the engine derives from its own state.
+func (s *Server) warnings(admissionState admissionState) []Warning {
+	cfg := s.config()
+	var out []Warning
+	if 2*cfg.MaxRelayedConnections+cfg.MaxUnauthenticated > cfg.MaxConnections {
+		out = append(out, Warning{
+			Code:    "connection_caps",
+			Message: "relay.max_relayed_connections and relay.max_unauthenticated may together exceed relay.max_connections: relayed connections may be refused relay_full with limit max_connections before relay.max_relayed_connections is reached",
+		})
+	}
+	if admissionState.untrustedForwarding > 0 {
+		out = append(out, Warning{
+			Code:    "untrusted_forwarding",
+			Message: "requests carry a forwarding header but come from a peer outside relay.trusted_gateways; every client behind that gateway is counted as one source",
+		})
+	}
+	if code, message := s.meter.loadWarning(); code != "" {
+		out = append(out, Warning{Code: code, Message: message})
+	}
+	return out
 }
 
 // Shutdown stops the engine and waits for its connections to close.
