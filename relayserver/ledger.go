@@ -128,8 +128,16 @@ type ledgerCounts struct {
 
 // newLedger returns a ledger that reads time from c.
 func newLedger(c Clock) *ledger {
-	_ = c
-	return &ledger{}
+	if c == nil {
+		c = SystemClock()
+	}
+	return &ledger{
+		clock:                 c,
+		maxRelayedConnections: 512,
+		relayBandwidth:        67108864,
+		users:                 map[string]*ledgerUser{},
+		conns:                 map[string]*connCharge{},
+	}
 }
 
 // user returns the state of a relay user, creating it if needed.
@@ -144,18 +152,21 @@ func (l *ledger) user(name string) *ledgerUser {
 
 // setLimits replaces the source of per-user limits.
 func (l *ledger) setLimits(src LimitSource) {
-	_ = src
+	l.limits = src
 }
 
 // setRelayLimits sets the relay-wide caps.
 func (l *ledger) setRelayLimits(maxRelayedConnections int, bandwidth int64) {
-	_, _ = maxRelayedConnections, bandwidth
+	l.maxRelayedConnections = maxRelayedConnections
+	l.relayBandwidth = bandwidth
 }
 
 // limitsFor returns the limits in force for user after the reading rule.
 func (l *ledger) limitsFor(user string) Limits {
-	_ = user
-	return Limits{}
+	if l.limits == nil {
+		return DefaultLimits().resolved()
+	}
+	return l.limits.LimitsFor(user).resolved()
 }
 
 // held returns the counts the relay user holds now.
