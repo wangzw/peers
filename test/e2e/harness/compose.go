@@ -130,6 +130,7 @@ type Cluster struct {
 	clients      map[string]*ctl.Client
 	containerIDs map[string]string
 	forwards     map[forwardKey]*Forward
+	testGateways map[testGatewayKey]*TestGateway
 	// hookless records the nodes that run without a dial proxy because its
 	// image is an older release.
 	hookless map[string]bool
