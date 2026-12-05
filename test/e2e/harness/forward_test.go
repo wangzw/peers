@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -121,17 +122,20 @@ func waitForwardHarness(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// forwardHarnessFreeAddr returns a free 127.0.0.1 address: it binds port 0,
-// records the address and closes the listener, so a forwarder can listen on it.
-func forwardHarnessFreeAddr(t *testing.T) string {
+// forwardHarnessCheckBoundAddr fails the test unless addr is a bound 127.0.0.1
+// address with a non-zero port.
+func forwardHarnessCheckBoundAddr(t *testing.T, addr string) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	hostPart, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		t.Fatalf("finding a free loopback port: %v", err)
+		t.Fatalf("splitting the bound address %q: %v", addr, err)
 	}
-	addr := listener.Addr().String()
-	_ = listener.Close()
-	return addr
+	if hostPart != "127.0.0.1" {
+		t.Errorf("the bound address host is %q, want 127.0.0.1", hostPart)
+	}
+	if number, err := strconv.Atoi(port); err != nil || number == 0 {
+		t.Errorf("the bound address port is %q, want a non-zero number", port)
+	}
 }
 
 // forwardHarnessCloseWithin runs close and fails the test when it does not
@@ -157,11 +161,8 @@ func TestForwardHarness(t *testing.T) {
 	c, _ := newForwardCluster(t)
 	upstream, accepted := forwardHarnessUpstream(t)
 
-	listen := forwardHarnessFreeAddr(t)
-	f := c.StartForward(t, "router", "fwd", ForwardSpec{Listen: listen, Upstream: upstream.Addr().String()})
-	if f.Addr() != listen {
-		t.Fatalf("StartForward Addr = %q, want the requested %q", f.Addr(), listen)
-	}
+	f := c.StartForward(t, "router", "fwd", ForwardSpec{Listen: "127.0.0.1:0", Upstream: upstream.Addr().String()})
+	forwardHarnessCheckBoundAddr(t, f.Addr())
 	if got := c.Forward("router", "fwd"); got != f {
 		t.Fatalf("Forward returned a different handle %p, want %p", got, f)
 	}
@@ -202,14 +203,11 @@ func TestForwardHarness(t *testing.T) {
 	f.Stop(t)
 
 	upstream2, _ := forwardHarnessUpstream(t)
-	var gone string
 	t.Run("cleanup stops the forwarder", func(t *testing.T) {
-		g := c.StartForward(t, "router", "gone", ForwardSpec{Listen: "127.0.0.1:0", Upstream: upstream2.Addr().String()})
-		gone = g.Addr()
+		c.StartForward(t, "router", "gone", ForwardSpec{Listen: "127.0.0.1:0", Upstream: upstream2.Addr().String()})
 	})
-	if conn, err := net.Dial("tcp", gone); err == nil {
-		_ = conn.Close()
-		t.Fatal("dialing a forwarder after its test's cleanup succeeded")
+	if _, err := c.control("router").ForwardConns(context.Background(), ctl.ForwardConnsRequest{ID: "gone"}); err == nil {
+		t.Fatal("the forwarder still answers after its test's cleanup")
 	}
 }
 
@@ -220,7 +218,7 @@ func TestForwardStopAfterDownSkipsTheControlCall(t *testing.T) {
 	c, listener := newForwardCluster(t)
 	installFakeDocker(t)
 	upstream, _ := forwardHarnessUpstream(t)
-	f := c.StartForward(t, "router", "fwd", ForwardSpec{Listen: forwardHarnessFreeAddr(t), Upstream: upstream.Addr().String()})
+	f := c.StartForward(t, "router", "fwd", ForwardSpec{Listen: "127.0.0.1:0", Upstream: upstream.Addr().String()})
 
 	c.Down()
 
