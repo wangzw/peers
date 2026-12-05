@@ -57,9 +57,16 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.timers = kept
 }
 
-// WaitArmed blocks until a timer has been created since the last call.
-func (c *fakeClock) WaitArmed() {
-	<-c.armed
+// WaitArmed blocks until a timer has been created since the last call. It fails
+// the test when no timer appears within a bounded real time; it is not a way to
+// wait for real time to pass.
+func (c *fakeClock) WaitArmed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.armed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no timer was armed within 2 seconds")
+	}
 }
 
 type fakeTimer struct {

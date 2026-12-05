@@ -12,6 +12,11 @@ const (
 	perKeyExtra             = 10
 	minMessageCost          = 512
 	controlConnectionFactor = 4
+
+	// defaultMaxRelayedConnections and defaultRelayBandwidth are the
+	// relay-wide defaults newLedger starts with.
+	defaultMaxRelayedConnections = 512
+	defaultRelayBandwidth        = 64 << 20
 )
 
 // ledger is the engine's accounting state. Its mutex is the engine's shared
@@ -31,6 +36,7 @@ type ledger struct {
 	bandwidthWaits      int
 	relayBandwidthWaits int
 	relayBucket         bucket
+	lastSweep           time.Time
 }
 
 // ledgerUser is one relay user's counts and rate windows.
@@ -40,8 +46,15 @@ type ledgerUser struct {
 	controlConnections int
 	attempts           []time.Time
 	perKey             map[keyWindow][]time.Time
-	perTarget          map[string]*targetWindow
-	bucket             bucket
+	// perTarget holds the dial-rate windows keyed by rendezvous id;
+	// targetWindows holds the pending dials and share places keyed by the
+	// target relay user.
+	perTarget     map[string]*dialWindow
+	targetWindows map[string]*targetWindow
+	bucket        bucket
+	// charging counts the bandwidth charges in progress, so a sweep keeps the
+	// user's bucket while one holds a part of it.
+	charging int
 }
 
 type keyWindow struct {
@@ -49,8 +62,11 @@ type keyWindow struct {
 	kind  perKeyKind
 }
 
+type dialWindow struct {
+	dials []time.Time
+}
+
 type targetWindow struct {
-	dials   []time.Time
 	pending int
 	windows []time.Time
 }
@@ -133,8 +149,8 @@ func newLedger(c Clock) *ledger {
 	}
 	return &ledger{
 		clock:                 c,
-		maxRelayedConnections: 512,
-		relayBandwidth:        67108864,
+		maxRelayedConnections: defaultMaxRelayedConnections,
+		relayBandwidth:        defaultRelayBandwidth,
 		users:                 map[string]*ledgerUser{},
 		conns:                 map[string]*connCharge{},
 	}
@@ -171,6 +187,7 @@ func (l *ledger) limitsFor(user string) Limits {
 
 // held returns the counts the relay user holds now.
 func (l *ledger) held(user string) heldCounts {
+	l.sweep(l.clock.Now())
 	st := l.users[user]
 	if st == nil {
 		return heldCounts{}
@@ -184,9 +201,12 @@ func (l *ledger) held(user string) heldCounts {
 
 // counts returns the relay-wide counts and every user's held counts.
 func (l *ledger) counts() ledgerCounts {
+	l.sweep(l.clock.Now())
 	c := ledgerCounts{
-		relayedConnections: l.relayedConnections,
-		pendingDials:       l.pendingDials,
+		relayedConnections:  l.relayedConnections,
+		pendingDials:        l.pendingDials,
+		bandwidthWaits:      l.bandwidthWaits,
+		relayBandwidthWaits: l.relayBandwidthWaits,
 	}
 	for name, st := range l.users {
 		if st.registrations == 0 && st.relayedConnections == 0 && st.controlConnections == 0 {
