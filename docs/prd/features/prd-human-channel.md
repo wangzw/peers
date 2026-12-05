@@ -284,6 +284,14 @@ The command-line client MUST NOT connect to a relay.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-human-channel-036 topics at creation`
 
+### REQ-human-channel-037
+
+`peers chat` MUST state that a chat session is in no topic, and how to join one, when the session's agent is in no topic after the first registration of a run, and when a change of membership leaves the agent in no topic.
+
+- **Acceptance**: Create a chat session with standard input a pipe in a directory with no project configuration file and no git repository: after its registration, standard output carries one record stating that the session is in no topic and how to join one. Join `t1`: no such record follows. Leave `t1`: such a record follows the leave's result. End the session and resume it: after its registration such a record appears again. A chat session created in a repository whose `origin` is `https://github.com/org/repo`, with auto-join on, writes no such record. Run in a terminal, the interactive interface shows the same statement as one line at the same moments.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-human-channel-037 no topic notice`
+
 ## Data Requirements
 
 - A chat session's name, identifier, default topic, topic membership and message record are stored under `~/.peers/chat/` in the creating account's home directory on the user's host and are readable only by that account (`REQ-human-channel-022`). The message record is kept until the session is deleted (`REQ-human-channel-018`) or uninstallation removes that account's chat sessions (`REQ-broker-config-125`, `REQ-broker-config-127`); a system-level uninstallation leaves it in place (`REQ-broker-config-128`).
