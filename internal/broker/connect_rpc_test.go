@@ -329,6 +329,51 @@ func TestConnectWaitsForLink(t *testing.T) {
 	}
 }
 
+// TestConnectLinkWaitEndsWhenEstablished checks that a poll seeing the link
+// established ends the wait at once instead of waiting for the limit.
+func TestConnectLinkWaitEndsWhenEstablished(t *testing.T) {
+	peer := connectSuccessPeer()
+	var mu sync.Mutex
+	reads := 0
+	links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		if reads == 1 {
+			return PeerLinkStatus{Phase: LinkBackoff}
+		}
+		return PeerLinkStatus{Phase: LinkEstablished}
+	}}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	baseCreated := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := startConnect(tb, ctx)
+
+	waitForTimers(t, tb.clock, baseCreated+2)
+	tb.clock.Advance(connectLinkPollInterval)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v", r.err)
+		}
+		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
+			t.Fatalf("LinkOutcome = %v, want ESTABLISHED", got)
+		}
+		if got := r.resp.GetLinkPath(); got != localpb.LinkPath_LINK_PATH_DIRECT {
+			t.Fatalf("LinkPath = %v, want DIRECT", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Connect did not return once a poll saw the link established")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+	}
+}
+
 // TestConnectLinkNotEstablishedAtLimit checks that a link still trying when the
 // limit passes is reported not established, with the relay text, and the
 // committed pairing is not turned into an error.
