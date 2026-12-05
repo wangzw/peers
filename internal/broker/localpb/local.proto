@@ -360,6 +360,28 @@ message ConnectResponse {
   string shown_host = 3;
   reserved 4;
   reserved "warnings";
+  // link_outcome is how the link with the peer stands when the reply is
+  // written.
+  ConnectLinkOutcome link_outcome = 5;
+  // link_path is set only for an established link.
+  LinkPath link_path = 6;
+  // relay_address is the relay's host:port, set only when link_path is
+  // LINK_PATH_RELAYED.
+  string relay_address = 7;
+  // status_detail is the text ListBrokers gives the peer, for people; empty
+  // when there is none.
+  string status_detail = 8;
+}
+
+// ConnectLinkOutcome says how the link with a newly paired peer stands when a
+// Connect reply is written.
+enum ConnectLinkOutcome {
+  // CONNECT_LINK_OUTCOME_UNSPECIFIED is answered by a Broker of an earlier
+  // release.
+  CONNECT_LINK_OUTCOME_UNSPECIFIED = 0;
+  CONNECT_LINK_OUTCOME_ESTABLISHED = 1;
+  CONNECT_LINK_OUTCOME_FAILED = 2;
+  CONNECT_LINK_OUTCOME_NOT_ESTABLISHED = 3;
 }
 
 message DisconnectRequest {
