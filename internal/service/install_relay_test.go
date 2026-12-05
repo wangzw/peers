@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/accountdb"
 )
 
 const (
@@ -95,6 +97,11 @@ func relayOptions(t *testing.T, level Level, goos string) Options {
 		AddressSet:     func(string) (bool, error) { return true, nil },
 		Listen:         func(string) (string, error) { return ":17444", nil },
 		ReadStatus:     func(string) (RelayStatus, error) { return RelayStatus{}, errors.New("not used") },
+	}
+	// A system installation reuses an existing relay account, so these tests
+	// run no account command.
+	opts.LookupAccount = func(string) (accountdb.User, error) {
+		return accountdb.User{Name: "peers-relay", UID: 997, GID: 997}, nil
 	}
 	return opts
 }
@@ -905,20 +912,24 @@ func TestInstallRelayReadinessTimeout(t *testing.T) {
 }
 
 // TestInstallRelayDoesNotUseAdminGroup checks that a system relay installation
-// never resolves, creates or changes a group.
+// resolves only the relay group and creates no group, and that it touches no
+// administration group.
 func TestInstallRelayDoesNotUseAdminGroup(t *testing.T) {
 	opts := relayOptions(t, LevelSystem, "linux")
 	opts.AdminGroup = "wheel"
-	opts.GroupGID = func(string) (int, bool, error) {
-		t.Fatal("GroupGID called for the relay service")
-		return 0, false, nil
+	opts.GroupGID = func(name string) (int, bool, error) {
+		if name != "peers-relay" {
+			t.Fatalf("GroupGID(%q) called for the relay service", name)
+		}
+		return 999, true, nil
 	}
-	opts.GroupMembers = func(string) ([]string, error) {
-		t.Fatal("GroupMembers called for the relay service")
+	opts.GroupMembers = func(name string) ([]string, error) {
+		if name != "peers-relay" {
+			t.Fatalf("GroupMembers(%q) called for the relay service", name)
+		}
 		return nil, nil
 	}
 	opts.PrimaryGroupAccounts = func(int) ([]string, error) {
-		t.Fatal("PrimaryGroupAccounts called for the relay service")
 		return nil, nil
 	}
 	opts.Chown = func(string, int, int) error {
@@ -1026,4 +1037,31 @@ func TestRelayFileModesIgnoreTheUmask(t *testing.T) {
 	assertMode(t, rooted(opts, paths.ConfigFile), 0o600)
 	assertMode(t, rooted(opts, paths.UsersFile), 0o600)
 	assertMode(t, rooted(opts, paths.DataDir), 0o700)
+}
+
+// TestInstallRelayRefusesTheAccountBeforeWriting checks that a system-level
+// installation whose relay account cannot be used writes no file and runs no
+// command.
+func TestInstallRelayRefusesTheAccountBeforeWriting(t *testing.T) {
+	opts := relayOptions(t, LevelSystem, "linux")
+	opts.LookupAccount = func(string) (accountdb.User, error) {
+		return accountdb.User{Name: "peers-relay", UID: 0, GID: 0}, nil
+	}
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	_, err := Install(opts)
+	want := "cannot install the relay service: cannot use the existing account peers-relay as the relay account: its user id is 0"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Install error = %v, want %q", err, want)
+	}
+	if len(cmds) != 0 {
+		t.Errorf("commands = %v, want none", cmds)
+	}
+	paths := opts.Relay.Paths(opts.EUID)
+	for _, path := range []string{paths.ConfigFile, paths.UsersFile, paths.DataDir, relayAccountRecordPath} {
+		if _, statErr := os.Lstat(rooted(opts, path)); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("%s exists after the refusal: %v", path, statErr)
+		}
+	}
 }
