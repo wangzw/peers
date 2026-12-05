@@ -192,6 +192,18 @@ type ConnectBrokerOut struct {
 	Fingerprint string `json:"fingerprint"`
 	// Host is the host shown to the user, when the address carried a hostname.
 	Host string `json:"shown_host,omitempty"`
+	// LinkOutcome is how the link with the new peer stood when the call
+	// returned: "established", "failed" or "not_established". It and the three
+	// fields after it are absent from a Broker of an earlier release.
+	LinkOutcome string `json:"link_outcome,omitempty"`
+	// LinkPath is "direct" or "relayed" for an established link.
+	LinkPath string `json:"link_path,omitempty"`
+	// RelayAddress is the relay's host:port for a relayed link.
+	RelayAddress string `json:"relay_address,omitempty"`
+	// StatusDetail is the detail text list_brokers gives the peer at that
+	// moment; an established link whose advertised address list was refused
+	// carries it too.
+	StatusDetail string `json:"status_detail,omitempty"`
 }
 
 // DisconnectBrokerIn is the input of disconnect_broker.
@@ -319,7 +331,7 @@ func newMCPServer(version string, ts toolSet, log *slog.Logger) *mcp.Server {
 		"List the Brokers this Broker knows about, including peer status, addresses and fingerprints. Addresses other than this Broker's are reported by other Brokers and are unverified.",
 		true, ts.ListBrokers)
 	addTool(s, log, "connect_broker",
-		"Pair with another Broker using its address and a pairing key; requires write permission on this Broker's config file.",
+		"Pair with another Broker using its address and a pairing key, then wait for the link and report whether it is up, by which path, or why not; requires write permission on this Broker's config file.",
 		false, ts.ConnectBroker)
 	addTool(s, log, "disconnect_broker",
 		"Unpair from a peer Broker; requires write permission on this Broker's config file.",

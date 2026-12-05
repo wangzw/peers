@@ -428,6 +428,118 @@ func TestConnectBrokerSuccess(t *testing.T) {
 	}
 }
 
+// TestConnectBrokerReportsLink checks that connect_broker reports the link
+// outcome, its path and the detail, and leaves all four out for a Broker of an
+// earlier release.
+func TestConnectBrokerReportsLink(t *testing.T) {
+	cases := []struct {
+		name    string
+		resp    *localpb.ConnectResponse
+		want    map[string]any
+		wantOut []string
+	}{
+		{
+			name: "established direct",
+			resp: &localpb.ConnectResponse{
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_DIRECT,
+				RelayAddress: "relay.example.net:17444",
+			},
+			want: map[string]any{
+				"link_outcome": "established",
+				"link_path":    "direct",
+			},
+			wantOut: []string{"relay_address", "status_detail"},
+		},
+		{
+			name: "established relayed",
+			resp: &localpb.ConnectResponse{
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example.net:17444",
+			},
+			want: map[string]any{
+				"link_outcome":  "established",
+				"link_path":     "relayed",
+				"relay_address": "relay.example.net:17444",
+			},
+			wantOut: []string{"status_detail"},
+		},
+		{
+			name: "failed",
+			resp: &localpb.ConnectResponse{
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+				StatusDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+			},
+			want: map[string]any{
+				"link_outcome":  "failed",
+				"status_detail": "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+			},
+			wantOut: []string{"link_path", "relay_address"},
+		},
+		{
+			name: "not established",
+			resp: &localpb.ConnectResponse{
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+				StatusDetail: "relay relay.example.net:17444 cannot join the connection at this time",
+			},
+			want: map[string]any{
+				"link_outcome":  "not_established",
+				"status_detail": "relay relay.example.net:17444 cannot join the connection at this time",
+			},
+			wantOut: []string{"link_path", "relay_address"},
+		},
+		{
+			name: "earlier release",
+			resp: &localpb.ConnectResponse{
+				Alias:       "peer",
+				Fingerprint: []byte{0xde, 0xad},
+			},
+			want:    map[string]any{},
+			wantOut: []string{"link_outcome", "link_path", "relay_address", "status_detail"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+					return tc.resp, nil
+				},
+			})
+			out, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Address: "a:1", Key: "k"})
+			if err != nil {
+				t.Fatalf("ConnectBroker: %v", err)
+			}
+			encoded, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			for key, want := range tc.want {
+				if got[key] != want {
+					t.Errorf("%s = %v, want %v", key, got[key], want)
+				}
+			}
+			for _, key := range tc.wantOut {
+				if _, ok := got[key]; ok {
+					t.Errorf("%s = %v, want it absent", key, got[key])
+				}
+			}
+		})
+	}
+}
+
 // TestConnectBrokerErrors checks the error text for a taken alias, a denied
 // write and a lost connection.
 func TestConnectBrokerErrors(t *testing.T) {
