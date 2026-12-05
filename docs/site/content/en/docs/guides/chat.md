@@ -23,6 +23,8 @@ Run the command in the directory whose default topic the session should take, be
 
 On the first registration of a new session, the program joins each stored default topic when automatic joining is on both for the Broker and for the project configuration file. A session resumed later joins none of them automatically.
 
+Two agents see each other only when they share at least one topic, on one Broker or on two connected Brokers ([Topics]({{< relref "/docs/concepts/topics" >}})). A session created in a directory with neither a project configuration file that lists topics nor a git repository with an `origin` has no default topic and joins no topic on its own. Until it joins one, no other agent sees it, `/agents` lists no agents, and a send by name fails with `Not sent: no agent named "bob" on Broker hostB; agents are visible only to agents they share a topic with (code: not_found)`. Agree on a topic name with the other side and both run `/join <topic>` (line mode: see below). The session stores the membership and rejoins it after every later registration ("What a session remembers"). In such a session `/join` without a topic fails with `Join failed: this agent has no default topic; pass a topic name (code: invalid_argument)`.
+
 ## Use the interactive interface
 
 The prompt shows the current recipient, if one is set. Each entered line is one of:
@@ -78,6 +80,8 @@ Input operations:
 | `list_agents` | `topic`, `broker`, `name` (each optional) |
 | `list_topics` | none |
 | `quit` | none |
+
+A session without a default topic joins one with `{"op":"join","name":"<topic>"}`, and a `join` without `name` then fails with `invalid_argument`. Until the session shares a topic with another agent, `list_agents` returns no agents and a `send` by name fails with `not_found`, whose `message` says that agents are visible only to agents they share a topic with.
 
 Each input may carry an `id`, which the result echoes. An exchange can look like this:
 
