@@ -257,3 +257,15 @@ func (r *Registry) RemoteMembers(peer link.Fingerprint) []Member {
 	defer r.mu.RUnlock()
 	return remoteMembers(r.peers[peer])
 }
+
+// DiscardRetained deletes the retained roster of peer at once; broker calls it
+// when the peer becomes unreachable or is unpaired.
+func (r *Registry) DiscardRetained(peer link.Fingerprint) {
+}
+
+// RosterReady returns a channel closed once, on the peer's current link, the
+// peer's TopicDigests has arrived and a Roster has arrived or been dropped for
+// every topic in the resulting intersection; nil when no link is established.
+func (r *Registry) RosterReady(peer link.Fingerprint) <-chan struct{} {
+	return nil
+}

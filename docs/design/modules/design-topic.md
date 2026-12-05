@@ -25,7 +25,7 @@ What each side sends is the digest set of the topics it currently has members in
 
 ## External Interface Contract
 
-Called by `broker`; the signatures are stable. Except `New` and `ValidateName`, the functions below are methods of the main type `*Registry`, created by `New(t Transport, opts Options)`. `Transport` is this package's dependency surface on `link`, containing only `SendLatest`, `SendLatestKey`, `HandleState` and `Subscribe`; broker's topic assembler passes a link instance, and `New` is called before link begins listening and dialing. `Options` carries a logger and `Self`: the logger uses `slog.Default()` when nil; `Self` is the local certificate's fingerprint, the very value the peer sees on the link, and `New` panics when it is the zero value.
+Called by `broker`; the signatures are stable. Except `New` and `ValidateName`, the functions below are methods of the main type `*Registry`, created by `New(t Transport, opts Options)`. `Transport` is this package's dependency surface on `link`, containing only `SendLatest`, `SendLatestKey`, `HandleState` and `Subscribe`; broker's topic assembler passes a link instance, and `New` is called before link begins listening and dialing. `Options` carries a logger, `Self` and `RetainOnDown`: the logger uses `slog.Default()` when nil; `Self` is the local certificate's fingerprint, the very value the peer sees on the link, and `New` panics when it is the zero value; `RetainOnDown` makes this package keep a peer's roster when its link goes down ("Error and Failure Semantics"), and when it is false the roster is discarded with the link and `DiscardRetained` finds nothing to delete. It is off unless [broker](design-broker.md) sets it.
 
 ```go
 // MaxMemberNameBytes is the longest byte count allowed for a member entry's name or
@@ -58,6 +58,15 @@ func (r *Registry) VisibleAgents(local AgentID) []VisibleAgent
 // intersection, for resolving addresses and checking the sender.
 func (r *Registry) RemoteMembers(peer Fingerprint) []Member
 
+// DiscardRetained deletes the retained roster of peer at once; broker calls it
+// when the peer becomes unreachable or is unpaired.
+func (r *Registry) DiscardRetained(peer Fingerprint)
+
+// RosterReady returns a channel closed once, on the peer's current link, the
+// peer's TopicDigests has arrived and a Roster has arrived or been dropped for
+// every topic in the resulting intersection; nil when no link is established.
+func (r *Registry) RosterReady(peer Fingerprint) <-chan struct{}
+
 // Transport is this package's dependency surface on link; *link.Link satisfies it.
 type Transport interface {
 	SendLatest(peer link.Fingerprint, f link.Frame) error
@@ -82,6 +91,8 @@ type Transport interface {
 `AgentChanged` also introduces an agent: broker calls it once after an agent registers and before its first `Join`. For an agent not introduced, `Join` returns `ErrUnknownAgent`, `Leave` returns success, and `LeaveAll` does nothing; `LeaveAll` also deletes that agent's information.
 
 `Visible` decides whether a local agent and another agent are visible. When `other` is a local agent it is decided by the literal roster conditions, and `other.ID` equal to `local` is allowed; whether sending to oneself is allowed is decided by broker. `VisibleAgents` excludes the caller itself, local agents first in ascending identifier order and then remote agents in ascending order of peer fingerprint and then disambiguator; the same remote agent appearing in several shared topics is merged into one entry, with `Shared` giving every shared topic.
+
+While `RetainOnDown` is set, `Visible`, `VisibleAgents` and `RemoteMembers` also answer from a peer's retained roster, and nothing in their results tells a retained entry from one received on the current link (`REQ-topics-005`). `DiscardRetained` on a peer with no retained roster does nothing, and while a link to the peer is established it deletes only the retained entries. The channel `RosterReady` returns belongs to the link established when it was asked for: a later link has its own, and the channel of a link that went down is never closed, so a caller that waits on it also watches for the link going down and then asks again. A topic that enters the intersection before the channel closes is waited for too, and one that leaves it is no longer waited for; an empty intersection closes the channel on the first `TopicDigests`. A frame dropped before its digest is read counts for no topic.
 
 ## Dependencies
 

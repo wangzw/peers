@@ -53,6 +53,11 @@ type Options struct {
 	// Self is this Broker's certificate fingerprint, the value the peer sees on
 	// the link. New panics when Self is the zero Fingerprint.
 	Self link.Fingerprint
+
+	// RetainOnDown makes this package keep a peer's roster when its link goes
+	// down; when false the roster is discarded with the link and
+	// DiscardRetained finds nothing to delete.
+	RetainOnDown bool
 }
 
 var (
