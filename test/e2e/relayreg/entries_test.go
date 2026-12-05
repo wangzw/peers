@@ -50,10 +50,10 @@ func TestREQBrokerConfig073_RegisterUnlessOff(t *testing.T) {
 	})
 }
 
-// TestREQBrokerConfig075_KeySetOnlyInFile checks that a relay API key
-// authenticates the Broker and that neither a tool nor the terminal can set,
-// change or empty it.
-func TestREQBrokerConfig075_KeySetOnlyInFile(t *testing.T) {
+// TestREQBrokerConfig075_KeyNotSetThroughTools checks that a relay API key
+// authenticates the Broker and that neither a tool nor peers config set can
+// set, change or empty it.
+func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
 		Relays:  1,
@@ -69,14 +69,17 @@ func TestREQBrokerConfig075_KeySetOnlyInFile(t *testing.T) {
 
 	op := rc.peer(t, "hostA", "cfg75op")
 	before := hostA.ReadConfig(t)
+	configPath := hostA.AccountHome() + "/.peers/config.yaml"
 
 	for _, value := range []string{"prk_relayreg_075_other", ""} {
 		r := op.sess.Call(t, "set_config", map[string]any{"key": "relays.home.api_key", "value": value})
 		if !r.IsError {
 			t.Fatalf("set_config relays.home.api_key = %q succeeded", value)
 		}
-		if !strings.Contains(r.Text, "can only be set in the configuration file") {
-			t.Errorf("set_config refusal for %q does not say the key can only be set in the file: %s", value, r.Text)
+		for _, want := range []string{"peers config relay change home", "peers config relay remove home", configPath} {
+			if !strings.Contains(r.Text, want) {
+				t.Errorf("set_config refusal for %q does not state %q: %s", value, want, r.Text)
+			}
 		}
 	}
 
@@ -85,8 +88,10 @@ func TestREQBrokerConfig075_KeySetOnlyInFile(t *testing.T) {
 		if res.ExitCode == 0 {
 			t.Fatalf("peers config set relays.home.api_key = %q succeeded", value)
 		}
-		if out := res.Stdout + res.Stderr; !strings.Contains(out, "can only be set in the configuration file") {
-			t.Errorf("the terminal refusal for %q does not say the key can only be set in the file: %s", value, out)
+		for _, want := range []string{"peers config relay change home", configPath} {
+			if out := res.Stdout + res.Stderr; !strings.Contains(out, want) {
+				t.Errorf("the terminal refusal for %q does not state %q: %s", value, want, out)
+			}
 		}
 	}
 
@@ -162,6 +167,31 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 	})
 	collectConfigOutputs(t, op.sess, hostA, &collected)
 
+	// Adding an entry reads its key from a pipe and changing it reads the new
+	// key from a file; neither value may reach an output.
+	third, _ := rn.IssueKey(t, "alice")
+	extraAddr := relayAddrOn(rc.c, "relay1", "17507")
+	res := pipeRelayKey(t, hostA, third, "config", "relay", "add", "office", "--address", extraAddr, "--key-file", "-", "--register=false")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers config relay add: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	collected.WriteString(res.Stdout)
+	collected.WriteString(res.Stderr)
+
+	fourth, _ := rn.IssueKey(t, "alice")
+	writeRelayKeyFile(t, hostA, fourth, "/tmp/relay-key-600", "0600")
+	res = hostA.Exec(t, []string{"peers", "config", "relay", "change", "office", "--key-file", "/tmp/relay-key-600"}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("peers config relay change: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	collected.WriteString(res.Stdout)
+	collected.WriteString(res.Stderr)
+	collectConfigOutputs(t, op.sess, hostA, &collected)
+	if list := hostA.Exec(t, []string{"peers", "config", "relay", "list"}, nil); list.ExitCode == 0 {
+		collected.WriteString(list.Stdout)
+		collected.WriteString(list.Stderr)
+	}
+
 	if log := hostA.BrokerLog(t); len(log) == 0 {
 		t.Fatalf("the Broker's runtime log is empty; an absent key would not be evidence")
 	} else {
@@ -182,7 +212,7 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 		collected.Write(data)
 	}
 
-	for _, secret := range []string{first, second} {
+	for _, secret := range []string{first, second, third, fourth} {
 		if bytes.Contains(collected.Bytes(), []byte(secret)) {
 			t.Fatalf("a collected output contains the relay API key %q", secret)
 		}
@@ -228,7 +258,8 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 
 	// Adding a sixth entry set to register is refused; the run keeps the four
 	// items and the configuration the Broker serves.
-	hostA.WriteConfig(t, harness.ConfigYAML(string(hostA.ReadConfig(t)), harness.RelayEntriesYAML(
+	valid := hostA.ReadConfig(t)
+	hostA.WriteConfig(t, harness.ConfigYAML(string(valid), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r6", Address: relayAddrOn(c, "relay1", "17506"), APIKey: key, Register: true})))
 	harness.Consistently(t, 2*time.Second, "the advertised list to stay at four relay items", func() (bool, string) {
 		return relayItemCount(t, hostA) == 4, fmt.Sprintf("relay items = %d", relayItemCount(t, hostA))
@@ -237,13 +268,42 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 		t.Fatalf("the Broker adopted the sixth relay entry: %s", entry)
 	}
 
-	// Turning registration on for the fifth entry is refused too.
+	// Put back the valid file of four entries set to register and a fifth not
+	// registering, so the terminal change below starts from those four and its
+	// edit is what would leave five registering.
+	hostA.WriteConfig(t, string(valid))
+
+	// Turning registration on for the fifth entry is refused, both through a
+	// tool, which may not change a relay entry at all, and through the terminal
+	// command, whose edit would leave five entries set to register.
+	configPath := hostA.AccountHome() + "/.peers/config.yaml"
+	beforeChange := hostA.ReadConfig(t)
 	r := sess.Call(t, "set_config", map[string]any{"key": "relays.r5.register", "value": "true"})
 	if !r.IsError {
 		t.Fatalf("set_config relays.r5.register = true succeeded")
 	}
+	for _, want := range []string{"peers config relay change r5", "peers config relay remove r5", configPath} {
+		if !strings.Contains(r.Text, want) {
+			t.Fatalf("the set_config refusal does not state %q: %s", want, r.Text)
+		}
+	}
+	res := hostA.Exec(t, []string{"peers", "config", "relay", "change", "r5", "--register"}, nil)
+	if res.ExitCode == 0 {
+		t.Fatal("peers config relay change r5 --register succeeded")
+	}
+	for _, want := range []string{"relays", "at most 4"} {
+		if !strings.Contains(res.Stdout+res.Stderr, want) {
+			t.Fatalf("the relay change refusal does not state %q: %s%s", want, res.Stdout, res.Stderr)
+		}
+	}
+	if after := hostA.ReadConfig(t); !bytes.Equal(beforeChange, after) {
+		t.Fatalf("the refused relay change rewrote the configuration file")
+	}
 	if got, ok := configEntry(t, sess, "relays.r5.register"); !ok || got != "false" {
 		t.Fatalf("relays.r5.register reads %q (present %v), want false", got, ok)
+	}
+	if got := relayItemCount(t, hostA); got != 4 {
+		t.Fatalf("the advertised address list holds %d relay items after the refusals, want 4", got)
 	}
 }
 
