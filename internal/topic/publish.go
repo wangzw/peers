@@ -44,7 +44,9 @@ func (r *Registry) Join(agent AgentID, name string) error {
 		if created {
 			ps.addLocal(name)
 			r.sendLatestLocked(peer, topicpb.KindTopicDigests, digestsMsg(ps.localDigests()))
-			for _, d := range ps.recompute() {
+			entered := ps.recompute()
+			r.reconcileRetainedLocked(peer, ps)
+			for _, d := range entered {
 				r.sendRosterForLocked(peer, ps, d)
 			}
 			continue
@@ -80,6 +82,7 @@ func (r *Registry) Leave(agent AgentID, name string) error {
 			ps.removeLocal(name)
 			r.sendLatestLocked(peer, topicpb.KindTopicDigests, digestsMsg(ps.localDigests()))
 			ps.recompute()
+			r.reconcileRetainedLocked(peer, ps)
 			continue
 		}
 		d, ok := ps.sharedDigest(name)
@@ -118,6 +121,7 @@ func (r *Registry) LeaveAll(agent AgentID) {
 			}
 			r.sendLatestLocked(peer, topicpb.KindTopicDigests, digestsMsg(ps.localDigests()))
 			ps.recompute()
+			r.reconcileRetainedLocked(peer, ps)
 		}
 
 		removals := make([]removal, 0, len(remaining))

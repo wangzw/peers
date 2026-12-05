@@ -12,7 +12,7 @@ What each side sends is the digest set of the topics it currently has members in
 
 - Record each local agent's topics, handle joining and leaving, and clear all of an agent's memberships when [broker](design-broker.md) removes the agent after its last registration ends (`REQ-topics-001` to `REQ-topics-004`, `REQ-topics-022`, `REQ-agent-messaging-056`).
 - Exchange salted digests with the peer on each link, compute the shared topics, and send this side's rosters only for those topics; two sides computing the same digest for the same name by the same sender fingerprint and salt means the same topic (`REQ-topics-007`, `REQ-topics-009`, `REQ-topics-014`).
-- Store the roster each link's peer sends, discarding it whole when the link goes down.
+- Store the roster each link's peer sends. When the link goes down, keep the peer's entries of the topics then in the intersection as the peer's retained roster, keyed by this side's topic name, until the link is established again and the new exchange replaces them, or until [broker](design-broker.md) discards them when the peer becomes unreachable or is unpaired (`REQ-topics-005`, `REQ-topics-035`).
 - Decide whether two agents are visible ([ADR-topic-scoped-visibility](../../adr/adr-topic-scoped-visibility.md), `REQ-topics-005`, `REQ-topics-006`).
 - On a change of local membership or of an agent's name, previous name, disambiguator or status, push the change to the relevant links (`REQ-agent-messaging-031`, `REQ-agent-messaging-032`).
 
@@ -55,7 +55,8 @@ func (r *Registry) Visible(local AgentID, other AgentRef) (shared []string, ok b
 func (r *Registry) VisibleAgents(local AgentID) []VisibleAgent
 
 // RemoteMembers returns the member entries peer sent that are in the current
-// intersection, for resolving addresses and checking the sender.
+// intersection or kept as its retained roster, for resolving addresses and
+// checking the sender.
 func (r *Registry) RemoteMembers(peer Fingerprint) []Member
 
 // DiscardRetained deletes the retained roster of peer at once; broker calls it
@@ -129,8 +130,9 @@ sequenceDiagram
 | Link digest table, one per link | local topic name | The send digest (computed with the local fingerprint) and the compare digest (computed with the peer's fingerprint) | As long as the link |
 | Peer digest set, one per link | — | Every digest the peer most recently sent | As long as the link |
 | Peer roster, one per link | compare digest, disambiguator | The peer's member entries in that topic | As long as the link |
+| Retained peer roster, one per reconnecting peer | local topic name, disambiguator | The peer's member entries in that topic when its link went down | From the link going down until replaced after re-establishment, or discarded when the peer becomes unreachable or is unpaired |
 
-A member entry's fields are the name, the disambiguator, the status, the previous name, the publisher account name (`Account`) and `RefRequired`, without the alias, working directory or other information. `Account` is for display only; `RefRequired` lets the publisher tell the peer that this member can be addressed only by its disambiguator, even if its name is unique at the peer. A previous name is cleared by the Broker the agent is on after the retention period, and the clearing is pushed as a change, so other Brokers can give the same hint for a send targeting a previous name. The peer roster keeps entries under the compare digest by disambiguator, because the disambiguators of the agents on one Broker are all different, so one peer entry is uniquely determined by its disambiguator. The peer roster is stored only when the digest is in the current intersection; deciding visibility and answering queries use only these entries.
+A member entry's fields are the name, the disambiguator, the status, the previous name, the publisher account name (`Account`) and `RefRequired`, without the alias, working directory or other information. `Account` is for display only; `RefRequired` lets the publisher tell the peer that this member can be addressed only by its disambiguator, even if its name is unique at the peer. A previous name is cleared by the Broker the agent is on after the retention period, and the clearing is pushed as a change, so other Brokers can give the same hint for a send targeting a previous name. The peer roster keeps entries under the compare digest by disambiguator, because the disambiguators of the agents on one Broker are all different, so one peer entry is uniquely determined by its disambiguator. The peer roster is stored only when the digest is in the current intersection; deciding visibility and answering queries use only these entries and the retained entries described in "Error and Failure Semantics".
 
 The link frames:
 
@@ -160,7 +162,10 @@ On Broker A, `api-worker` is in topics `github.com/org/repo` and `secret-x`; on 
 | 4 | `api-worker` calls list agents and sees `frontend` on B | unchanged | unchanged |
 | 5 | On B a new agent `db-worker` joins `secret-x`. B resends its digest set and recomputes with it and A's previously sent set, `secret-x` enters the intersection, and B sends `Roster(secret-x)`: `db-worker` | adds `secret-x`: `db-worker` | unchanged |
 | 6 | A receives B's new set, recomputes, `secret-x` enters the intersection, and A sends `Roster(secret-x)`: `api-worker` | unchanged | adds `secret-x`: `api-worker` |
-| 7 | The link goes down | cleared | cleared |
+| 7 | The link goes down | retained under the topic name | retained under the topic name |
+| 8 | `link.reconnect_grace` passes without a link | cleared | cleared |
+
+Steps 7 and 8 describe a registry whose `RetainOnDown` is set and whose retained roster the Broker discards when the peer becomes unreachable; with the option off, the link going down in step 7 clears both columns.
 
 Before `db-worker` joins, none of B's output contains the name `secret-x`. When `db-worker` joins, A has no new change; A's roster reaches B because A recomputed the intersection on receiving the peer's new set.
 
@@ -183,7 +188,7 @@ These link frames are handed to this package by `link` serially in arrival order
 
 ### Visibility Decision
 
-A local agent `x` and another agent `y` are visible if and only if there is a topic in which `x` is in the local roster and `y` is also in that topic: when `y` is a local agent, look in the local roster; when `y` is a remote agent, look in its link's peer roster for the entries in the intersection. The decision's cost is proportional to the number of topics `x` is in.
+A local agent `x` and another agent `y` are visible if and only if there is a topic in which `x` is in the local roster and `y` is also in that topic: when `y` is a local agent, look in the local roster; when `y` is a remote agent, look in its link's peer roster for the entries in the intersection, or in its Broker's retained roster under the topic name when that roster is the topic's source ("Error and Failure Semantics"). The decision's cost is proportional to the number of topics `x` is in.
 
 ## Error and Failure Semantics
 
@@ -207,18 +212,21 @@ Whether to modify is decided after computing the resulting count, so a dropped f
 
 This package's log records only the peer fingerprint, the kind, the reason, the first 8 bytes of the digest and counts, no topic name, member name, previous name or disambiguator (`REQ-topics-009`, `REQ-topics-014`).
 
-When a link goes down, that link's digest table, peer digest set and peer roster are all discarded, and the remote agents become invisible with it; after the link is rebuilt the salt differs, and it starts over from `TopicDigests`.
+When a link goes down, that link's digest table and peer digest set are discarded, and its peer roster becomes the retained roster: each entry moves under the name of this side's topic whose digest matched, because the next link's salt differs and digests do not carry over. Visibility decisions and `RemoteMembers` use the retained roster as they use a peer roster, and a local agent's joining or leaving applies to them at once. After the link is rebuilt it starts over from `TopicDigests`; once the peer's set has arrived and the intersection is recomputed, retained topics outside the new intersection are deleted, and each topic inside it keeps its retained entries until the peer's `Roster` for that topic replaces them. `DiscardRetained` deletes the retained roster; the remote agents become invisible with it.
+
+A topic's entries come from one place at a time: from the current link's peer roster once that topic's `Roster` has arrived or been dropped on that link, otherwise from the retained roster when it holds entries for the topic, and otherwise from the link's peer roster. A dropped `Roster` deletes the topic's retained entries, so the topic has none of the peer's members until the link is rebuilt, as for any dropped frame. When the link goes down again, each topic keeps as retained the entries the decisions were using for it at that moment; a link that goes down before the peer's `TopicDigests` arrived on it leaves the retained roster as it was. An establishment notification that arrives without a teardown notification before it retains as a teardown would. Retained entries count only for a topic that has a local member. A peer's retained entries and the entries of its current link together never exceed the limit on one peer's roster entries: when they would, retained topics are discarded whole, in topic-name order, until they fit, and entries of the current link are never discarded or refused for retained ones. When one agent appears both in a retained topic and in a topic of the current link, the reads take the current link's entry. All of this applies only while `RetainOnDown` is set; when it is false, a link going down discards that link's peer roster with the rest, and the remote agents become invisible with it.
 
 ## Concurrency and Transaction Boundaries
 
 This package has only one read-write lock, `Registry.mu`, protecting the local roster and all link state tables.
 
-- `Join`, `Leave`, `LeaveAll`, `AgentChanged`, the link establishment and teardown callbacks, and the `TopicDigests`, `Roster` and `RosterDelta` handlers hold the write lock for the whole function body.
+- `Join`, `Leave`, `LeaveAll`, `AgentChanged`, `DiscardRetained`, the link establishment and teardown callbacks, and the `TopicDigests`, `Roster` and `RosterDelta` handlers hold the write lock for the whole function body.
 - `TopicsOf`, `Visible`, `VisibleAgents` and `RemoteMembers` hold the read lock and return newly allocated copies, exposing neither the internal maps nor slices.
 - All the frames one event produces call `Transport.SendLatest` or `Transport.SendLatestKey` during the same write-lock hold, not collected first and sent after unlocking.
 - While holding the lock it calls no external code other than `Transport.SendLatest`, `Transport.SendLatestKey` and logging; this package starts no goroutine, uses no timer and uses no channel.
 - `New` does not hold the lock while registering frame handlers and subscribing to link events.
 - When a link's teardown notification races this package's own operation, whichever gets the lock first runs first, and both orders are correct: the teardown notification running first means this package's operation sees no such link; this package's operation running first means its frames fail at link or are dropped with the connection, and after rebuilding it starts over from `TopicDigests`.
+- `DiscardRetained` racing an establishment notification is correct in both orders: afterwards the peer has no retained roster, and the new link's entries come only from its own exchange.
 
 This package relies on the following properties of link: `SendLatest` and `SendLatestKey` do not block, do not wait for the network, and do not synchronously call back into this package; `SendLatest`'s and `SendLatestKey`'s in-place replacement and the write goroutine taking the frame exclude each other, and a replacement after it is taken is enqueued as a new frame; when link calls this package's callbacks and state-frame handlers it does not hold the locks `SendLatest` and `SendLatestKey` need; the same peer's establishment notification, teardown notification and state frames are processed serially, and after the teardown notification is delivered no more frames from the old connection are delivered. These properties are in the Concurrency and Transaction Boundaries section of [design-link.md](design-link.md).
 
@@ -238,5 +246,6 @@ The source of the peer roster is an extension point, reserved for interoperation
 | Receive-side roster caps and name length | Implemented | `internal/topic/registry.go` (`maxInboundMembers`, `maxPeerMembers`, `Registry.handleRoster`, `Registry.handleDelta`), `internal/topic/wire.go` (`MaxMemberNameBytes`, `validMemberEntry`) |
 | Local topic count and member count caps | Implemented | `internal/topic/local.go` (`maxLocalTopics`, `maxLocalTopicMembers`, `localTable.join`), `internal/topic/api.go` (`ErrTopicLimit`) |
 | Merged sending of digests and rosters, and send-failure logging | Implemented | `internal/topic/state.go` (`sendLatestLocked`, `sendRosterLocked`, `sendDeltaLocked`, `deliverLatestKeyLocked`, `logSendError`), `internal/topic/publish.go` (`Registry.Join`, `Registry.Leave`, `Registry.LeaveAll`, `Registry.AgentChanged`), `internal/topic/registry.go` (`Registry.handleDigests`) |
-| Visibility decision | Implemented | `internal/topic/query.go` (`visible`, `visibleAgents`, `remoteMembers`) |
+| Visibility decision | Implemented | `internal/topic/query.go` (`visible`, `visibleAgents`, `remoteMembers`), `internal/topic/retain.go` (`sourceEntries`) |
 | Member name limit taken from `envelope.MaxNameBytes` | Implemented | `internal/topic/wire.go` (`MaxMemberNameBytes`) |
+| Retained roster of a reconnecting peer | Implemented | `internal/topic/retain.go` (`retainedRoster`, `retainLocked`, `enforceRetainedCapLocked`, `reconcileRetainedLocked`), `internal/topic/registry.go` (`Registry.onUp`, `Registry.onDown`, `Registry.DiscardRetained`). The Broker does not enable it yet: it does not set `RetainOnDown` and does not call `DiscardRetained` |
