@@ -57,10 +57,12 @@ func namesSeveralBrokers(matches []brokerMatch) bool {
 }
 
 // selectAgents returns the indices of the candidates the agent part of addr
-// selects, and whether a candidate matched by shape but was invisible. It
-// applies the same name, ref, ref-required and ownership rules as pickTarget,
-// but reports every selection so a caller can decide across several Brokers.
-func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate, string) bool) (selected []int, invisible bool) {
+// selects, whether a candidate matched by shape but was invisible, and whether
+// a visible candidate matched but was skipped because it requires a ref or
+// belongs to another account. It applies the same name, ref, ref-required and
+// ownership rules as pickTarget, but reports every selection so a caller can
+// decide across several Brokers.
+func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate, string) bool) (selected []int, invisible, skippedVisible bool) {
 	owner, owned := nameOwnerOfCandidates(cands, addr.Name)
 	cleaned := envelope.CleanSignature(addr.Name)
 	for i, c := range cands {
@@ -70,11 +72,16 @@ func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate
 			}
 		} else {
 			if c.Name != addr.Name || c.RefRequired {
+				if c.Name == addr.Name && c.RefRequired && c.Visible {
+					skippedVisible = true
+				}
 				continue
 			}
 			if owned && c.UID != owner {
 				// Another account's agent is reached only by its full address.
-				if !c.Visible {
+				if c.Visible {
+					skippedVisible = true
+				} else {
 					invisible = true
 				}
 				continue
@@ -86,7 +93,7 @@ func selectAgents(addr parsedAddress, cands []candidate, refMatch func(candidate
 		}
 		selected = append(selected, i)
 	}
-	return selected, invisible
+	return selected, invisible, skippedVisible
 }
 
 type candidate struct {

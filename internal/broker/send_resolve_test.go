@@ -185,8 +185,8 @@ func TestSendBrokerAfterHash(t *testing.T) {
 }
 
 // TestSendDisplayAddressOverSharedAlias checks that a display address whose
-// alias names two Brokers delivers when one agent matches and is ambiguous,
-// listing unique addresses, when two do.
+// alias names two Brokers delivers when one agent matches, is ambiguous, listing
+// unique addresses, when two do, and fails with not_found when no agent matches.
 func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 	first := mustFP(t, "6e604bee"+strings.Repeat("11", 28))
 	second := mustFP(t, "6e604bee"+strings.Repeat("22", 28))
@@ -255,6 +255,26 @@ func TestSendDisplayAddressOverSharedAlias(t *testing.T) {
 			first.String() + `), hostB (` + second.String() + `); agents are visible only to agents they share a topic with`
 		if e.Message != want {
 			t.Fatalf("message = %q, want %q", e.Message, want)
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("dispatches = %d, want 0", len(*calls))
+		}
+	})
+
+	t.Run("a visible match that requires a ref", func(t *testing.T) {
+		f, calls, caller := newFixture(t, map[peerID][]deliveryRemoteEntry{
+			first: {{Member: remoteMember{Name: "worker", Ref: "abcdef123456", RefRequired: true}, Topics: []string{"t1"}}},
+		})
+		err := f.delivery.Send(context.Background(), caller, "worker@hostB", "hi")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error = %T %v, want *Error", err, err)
+		}
+		if e.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Fatalf("code = %v, want not_found", e.Code)
+		}
+		if strings.Contains(e.Message, sharedTopicHint) {
+			t.Fatalf("message = %q, want no shared-topic hint", e.Message)
 		}
 		if len(*calls) != 0 {
 			t.Fatalf("dispatches = %d, want 0", len(*calls))

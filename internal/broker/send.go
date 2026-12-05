@@ -104,6 +104,7 @@ type selectedTarget struct {
 func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr parsedAddress, given string, matches []brokerMatch, text, msgID string, deadline time.Time) error {
 	var sel []selectedTarget
 	invisible := false
+	skippedVisible := false
 	selfFP := d.deps.Brokers.Self()
 	for _, m := range matches {
 		var cands []candidate
@@ -121,8 +122,9 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 				uniqueAddressFunc(m.Fingerprint))
 			refMatch = remoteRefMatch
 		}
-		idx, inv := selectAgents(addr, cands, refMatch)
+		idx, inv, skipped := selectAgents(addr, cands, refMatch)
 		invisible = invisible || inv
+		skippedVisible = skippedVisible || skipped
 		for _, i := range idx {
 			sel = append(sel, selectedTarget{cand: cands[i], fp: m.Fingerprint, self: m.Self, alias: m.Alias})
 		}
@@ -133,6 +135,11 @@ func (d *delivery) sendAmongAliases(ctx context.Context, caller agentView, addr 
 		if invisible {
 			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
 				"%s is not visible on the Brokers known as %q", addr.Name, addr.Broker.Text)
+		}
+		if skippedVisible {
+			return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+				"no agent named %q on the Brokers known as %q: %s",
+				addr.Name, addr.Broker.Text, brokerLabels(matches))
 		}
 		return notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 			"no agent named %q on the Brokers known as %q: %s; %s",
