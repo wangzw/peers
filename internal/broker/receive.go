@@ -59,10 +59,22 @@ func (d *delivery) handleDeliver(ctx context.Context, peer peerID, f link.Frame)
 		if entry, ok := d.dedupe.lookup(key); ok {
 			return d.answerHeld(ctx, peer, req, entry, start)
 		}
-		res := errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
-			"sender %s [%s] is not a member this link announced", req.SenderName, req.SenderRef))
-		d.logDeliver(peer, req, resultLabel(res), start)
-		return replyForResult(res)
+		// The roster for this link may still be on its way; wait for it within
+		// the sender's budget before deciding the sender is not a member.
+		if d.deps.Roster != nil {
+			refsByName, senderFound, senderRefRequired = d.awaitSender(ctx, peer, req, start)
+			if !senderFound {
+				if entry, ok := d.dedupe.lookup(key); ok {
+					return d.answerHeld(ctx, peer, req, entry, start)
+				}
+			}
+		}
+		if !senderFound {
+			res := errorRecord(notSent(localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
+				"sender %s [%s] is not a member this link announced", req.SenderName, req.SenderRef))
+			d.logDeliver(peer, req, resultLabel(res), start)
+			return replyForResult(res)
+		}
 	}
 
 	// Only a sender this link announced may hold a table entry: a peer that is
@@ -106,6 +118,24 @@ func (d *delivery) answerHeld(ctx context.Context, peer peerID, req deliverReque
 	}
 	d.logDeliver(peer, req, resultLabel(res), start)
 	return replyForResult(res)
+}
+
+// awaitSender returns the member entries once the peer's roster has arrived on
+// this link, or once the request's remaining budget has run out, whichever is
+// first. A nil readiness channel means no link is established, so the check
+// runs again at once.
+func (d *delivery) awaitSender(ctx context.Context, peer peerID, req deliverRequest, start time.Time) (map[string]map[string]struct{}, bool, bool) {
+	if ready := d.deps.Roster.RosterReady(peer); ready != nil {
+		settings := d.deps.Settings.Send()
+		timer := time.NewTimer(time.Until(start.Add(min(req.Remaining, settings.RequestTimeout))))
+		select {
+		case <-ready:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+	return remoteSenderRoster(d.deps.Topics.RemoteMembers(peer), req.SenderName, req.SenderRef)
 }
 
 func remoteSenderRoster(members []remoteMember, name, ref string) (map[string]map[string]struct{}, bool, bool) {

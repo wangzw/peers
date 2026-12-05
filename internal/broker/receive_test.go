@@ -1108,6 +1108,136 @@ func TestHandoffReceiveTargetRemoved(t *testing.T) {
 	}
 }
 
+// rosterGatedTopics hides extra members until release is called, so a test can make
+// a sender appear while the handler waits for the roster.
+type rosterGatedTopics struct {
+	*deliveryTopics
+	checked chan struct{}
+	once    sync.Once
+
+	mu       sync.Mutex
+	extra    []deliveryRemoteEntry
+	released bool
+}
+
+func newRosterGatedTopics(base *deliveryTopics, extra []deliveryRemoteEntry) *rosterGatedTopics {
+	return &rosterGatedTopics{deliveryTopics: base, checked: make(chan struct{}), extra: extra}
+}
+
+func (t *rosterGatedTopics) RemoteMembers(peer peerID) []remoteMember {
+	members := t.deliveryTopics.RemoteMembers(peer)
+	t.mu.Lock()
+	if t.released {
+		for _, e := range t.extra {
+			members = append(members, e.Member)
+		}
+	}
+	t.mu.Unlock()
+	t.once.Do(func() { close(t.checked) })
+	return members
+}
+
+func (t *rosterGatedTopics) VisibleRemote(local string, peer peerID, name, ref string) bool {
+	if t.deliveryTopics.VisibleRemote(local, peer, name, ref) {
+		return true
+	}
+	t.mu.Lock()
+	released := t.released
+	extra := append([]deliveryRemoteEntry(nil), t.extra...)
+	t.mu.Unlock()
+	if !released {
+		return false
+	}
+	for _, e := range extra {
+		if e.Member.Name != name || e.Member.Ref != ref {
+			continue
+		}
+		for _, remoteTopic := range e.Topics {
+			for _, localTopic := range t.local[local] {
+				if remoteTopic == localTopic {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (t *rosterGatedTopics) release() {
+	t.mu.Lock()
+	t.released = true
+	t.mu.Unlock()
+}
+
+// TestReceiveWaitsForRosterBeforeRefusing checks that a sender the roster lacks
+// is not refused while the roster for this link has not arrived, and is
+// delivered once it does.
+func TestReceiveWaitsForRosterBeforeRefusing(t *testing.T) {
+	target, hand := newHandTarget("frontend", "frontend")
+	f := newReceiveFixture(t, defaultReceiveSettings(), target)
+	f.setHand(target.ID, hand)
+	f.member(remoteMember{Name: "someone-else", Ref: "aaaaaa"}, "t1")
+	f.share(target.ID, "t1")
+
+	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
+	gated := newRosterGatedTopics(f.topics, []deliveryRemoteEntry{{Member: sender, Topics: []string{"t1"}}})
+	f.d.deps.Topics = gated
+	roster := newFakeRoster()
+	f.d.deps.Roster = roster
+	ready := roster.SetReady(f.peer)
+
+	frame := f.requestFrame(sender, target, "hello", time.Second)
+	replies := make(chan link.Frame, 1)
+	go func() { replies <- f.d.handleDeliver(context.Background(), f.peer, frame) }()
+
+	<-gated.checked
+	gated.release()
+	close(ready)
+
+	select {
+	case reply := <-replies:
+		wantDelivered(t, reply)
+	case <-time.After(eventTimeout):
+		t.Fatal("the delivery never returned after the roster arrived")
+	}
+	if got := hand.Count(); got != 1 {
+		t.Fatalf("hand-off calls = %d, want 1", got)
+	}
+}
+
+// TestReceiveRefusesAtOnceWhenRosterIsReady checks that a sender missing from a
+// roster that has already arrived on this link is refused without waiting for
+// the budget.
+func TestReceiveRefusesAtOnceWhenRosterIsReady(t *testing.T) {
+	target, hand := newHandTarget("frontend", "frontend")
+	settings := defaultReceiveSettings()
+	settings.RequestTimeout = 10 * time.Second
+	f := newReceiveFixture(t, settings, target)
+	f.setHand(target.ID, hand)
+	f.member(remoteMember{Name: "someone-else", Ref: "aaaaaa"}, "t1")
+	f.share(target.ID, "t1")
+
+	sender := remoteMember{Name: "api-worker", Ref: "1a2b3c"}
+	f.d.deps.Topics = newRosterGatedTopics(f.topics, []deliveryRemoteEntry{{Member: sender, Topics: []string{"t1"}}})
+	roster := newFakeRoster()
+	f.d.deps.Roster = roster
+	close(roster.SetReady(f.peer))
+
+	frame := f.requestFrame(sender, target, "hello", 10*time.Second)
+	replies := make(chan link.Frame, 1)
+	go func() { replies <- f.d.handleDeliver(context.Background(), f.peer, frame) }()
+
+	select {
+	case reply := <-replies:
+		wantReceiveError(t, reply, localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE, "Not sent")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the delivery waited for a roster that had already arrived")
+	}
+	if got := hand.Count(); got != 0 {
+		t.Fatalf("hand-off calls = %d, want 0", got)
+	}
+}
+
 // TestHandoffReceiveDisambiguator checks that the no-longer-registered text
 // names a target by the address's name part, which carries its disambiguator.
 func TestHandoffReceiveDisambiguator(t *testing.T) {
