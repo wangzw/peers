@@ -239,21 +239,44 @@ func relayHome(euid int) (string, error) {
 // relayRunPaths returns the files of the relay service for euid, with the
 // runtime files under the account's runtime directory.
 func relayRunPaths(euid int) (relay.Paths, error) {
-	home, err := relayHome(euid)
+	level, err := relay.LevelFor(euid)
 	if err != nil {
 		return relay.Paths{}, err
 	}
-	return relay.PathsFor(euid, home, service.RuntimeDir(euid)), nil
+	home, runtimeDir, err := relayPathsInputs(level, euid)
+	if err != nil {
+		return relay.Paths{}, err
+	}
+	return relay.PathsFor(level, home, runtimeDir), nil
+}
+
+// relayPathsInputs resolves the home and runtime directory PathsFor needs at
+// level. The system level uses neither.
+func relayPathsInputs(level relay.Level, euid int) (home, runtimeDir string, err error) {
+	if level == relay.LevelSystem {
+		return "", "", nil
+	}
+	home, err = relayHome(euid)
+	if err != nil {
+		return "", "", err
+	}
+	return home, service.RuntimeDir(euid), nil
 }
 
 // relayUsersFileForLevel resolves the users and keys file of the level euid
 // selects.
 func relayUsersFileForLevel(euid int) (relay.Level, string, error) {
-	home, err := relayHome(euid)
+	level, err := relay.LevelFor(euid)
 	if err != nil {
 		return relay.LevelUser, "", err
 	}
-	paths := relay.PathsFor(euid, home, "")
+	home := ""
+	if level == relay.LevelUser {
+		if home, err = relayHome(euid); err != nil {
+			return relay.LevelUser, "", err
+		}
+	}
+	paths := relay.PathsFor(level, home, "")
 	return paths.Level, paths.UsersFile, nil
 }
 

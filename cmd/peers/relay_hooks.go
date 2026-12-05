@@ -28,8 +28,9 @@ func bindRelayHooks(base service.RelayHooks, home string) service.RelayHooks {
 func relayServiceHooks(home string) service.RelayHooks {
 	return service.RelayHooks{
 		Paths: func(euid int) service.RelayPaths {
-			return relayPathsForService(relay.PathsFor(euid, home, service.RuntimeDir(euid)))
+			return relayPathsForService(relay.PathsFor(relayLevelForService(euid), home, service.RuntimeDir(euid)))
 		},
+		Account:        relay.Account,
 		ConfigTemplate: relay.ConfigTemplate,
 		UsersTemplate:  relayusers.Template,
 		AddressSet: func(configFile string) (bool, error) {
@@ -70,6 +71,16 @@ func relayServiceHooks(home string) service.RelayHooks {
 // readV1SystemStatus reads a version 1 status record with its path's owner
 // rule. A test replaces it with a record no test can own as root.
 var readV1SystemStatus = relay.ReadV1SystemStatus
+
+// relayLevelForService maps the effective uid a service command runs as to the
+// level whose paths it uses: root for the system level, any other account for
+// its user level.
+func relayLevelForService(euid int) relay.Level {
+	if euid == 0 {
+		return relay.LevelSystem
+	}
+	return relay.LevelUser
+}
 
 // relayPathsForService copies the relay module's paths into the service
 // package's own type.

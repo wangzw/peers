@@ -7,10 +7,11 @@ import (
 	"time"
 )
 
-// RelayHooks supplies the relay module's paths, templates, address check,
-// listen address and status readers.
+// RelayHooks supplies the relay module's paths, names, templates, address
+// check, listen address and status readers.
 type RelayHooks struct {
 	Paths          func(euid int) RelayPaths                    // the relay files of an account
+	Account        func() (user, group string)                  // the relay account and its group
 	ConfigTemplate func() []byte                                // the relay configuration template
 	UsersTemplate  func() []byte                                // the relay users and keys template
 	AddressSet     func(configFile string) (bool, error)        // whether the configuration file sets relay.address; an error only when it cannot be read or does not parse
@@ -49,6 +50,7 @@ func (h RelayHooks) installHooksError() error {
 		set  bool
 	}{
 		{"Paths", h.Paths != nil},
+		{"Account", h.Account != nil},
 		{"ConfigTemplate", h.ConfigTemplate != nil},
 		{"UsersTemplate", h.UsersTemplate != nil},
 		{"Listen", h.Listen != nil},

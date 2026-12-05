@@ -504,7 +504,11 @@ func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig
 	uid := syscontainer.AccountUID(t, "peer")
 	home := "/home/peer"
 	runtimeDir := filepath.Join("/tmp", "peers-"+strconv.FormatUint(uint64(uid), 10))
-	paths := relay.PathsFor(int(uid), home, runtimeDir)
+	level := relay.LevelUser
+	if uid == 0 {
+		level = relay.LevelSystem
+	}
+	paths := relay.PathsFor(level, home, runtimeDir)
 
 	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
 		t.Fatalf("creating %s: %v", runtimeDir, err)
