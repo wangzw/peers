@@ -27,10 +27,13 @@ const (
 	PurposeRelayData Purpose = "relay-data"
 )
 
+// purposeKey is the context key under which WithPurpose stores its purpose.
+type purposeKey struct{}
+
 // WithPurpose returns a child of ctx that marks its dials with purpose for the
 // test dial proxy. A release build dials the same with and without it.
 func WithPurpose(ctx context.Context, purpose Purpose) context.Context {
-	return ctx
+	return context.WithValue(ctx, purposeKey{}, purpose)
 }
 
 // DialContext dials network and address. Product code opens a TCP connection
