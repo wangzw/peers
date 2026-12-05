@@ -5,6 +5,7 @@ package syscontainer
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -135,6 +136,33 @@ func TestWaitTCPOption(t *testing.T) {
 	}
 	if !slices.Equal(cfg.extraEnv, []string{"PORT=1234"}) {
 		t.Fatalf("extraEnv = %v, want [PORT=1234]", cfg.extraEnv)
+	}
+}
+
+func TestWaitTCPNeedsSystemd(t *testing.T) {
+	cfg, err := resolveRunOptions(WaitTCP("release:18080", "release"))
+	if err != nil {
+		t.Fatalf("resolveRunOptions: %v", err)
+	}
+	if err := validateRunConfig(Systemd, cfg); err != nil {
+		t.Fatalf("validateRunConfig(Systemd) with WaitTCP = %v, want nil", err)
+	}
+	for _, svc := range []Service{Plain, "hostB"} {
+		err := validateRunConfig(svc, cfg)
+		if err == nil {
+			t.Fatalf("validateRunConfig(%q) with WaitTCP returned nil, want an error", svc)
+		}
+		if !strings.Contains(err.Error(), "WaitTCP") {
+			t.Errorf("validateRunConfig(%q) error %q does not name WaitTCP", svc, err)
+		}
+	}
+
+	plain, err := resolveRunOptions()
+	if err != nil {
+		t.Fatalf("resolveRunOptions: %v", err)
+	}
+	if err := validateRunConfig(Plain, plain); err != nil {
+		t.Fatalf("validateRunConfig(Plain) without WaitTCP = %v, want nil", err)
 	}
 }
 

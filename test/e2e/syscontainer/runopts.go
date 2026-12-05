@@ -10,6 +10,16 @@ import (
 	"strings"
 )
 
+// Service names the compose service a test runs in.
+type Service string
+
+const (
+	// Plain is a container that runs an ordinary init and starts nothing.
+	Plain Service = "plain"
+	// Systemd is a privileged container whose process 1 is systemd.
+	Systemd Service = "systemd"
+)
+
 // defaultRunAccount is the account a run uses when no option names one. A test
 // runs as an ordinary account by default; a run as root names the requirement
 // that calls for it through AsRoot.
@@ -110,6 +120,16 @@ func resolveRunOptions(opts ...RunOption) (runConfig, error) {
 		cfg.account = "root"
 	}
 	return cfg, nil
+}
+
+// validateRunConfig rejects a run config the service cannot honour: only a
+// Systemd run starts its container before the inner test, so only it can wait
+// for the address WaitTCP names.
+func validateRunConfig(svc Service, cfg runConfig) error {
+	if cfg.waitTarget != "" && svc != Systemd {
+		return fmt.Errorf("WaitTCP needs the Systemd service, not %q", svc)
+	}
+	return nil
 }
 
 // accountSpec is a parsed run account spec: a uid part and an optional gid part.

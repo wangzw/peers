@@ -23,16 +23,6 @@ import (
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
-// Service names the compose service a test runs in.
-type Service string
-
-const (
-	// Plain is a container that runs an ordinary init and starts nothing.
-	Plain Service = "plain"
-	// Systemd is a privileged container whose process 1 is systemd.
-	Systemd Service = "systemd"
-)
-
 // inContainerEnv is set by every compose service; its name must match the
 // literal in compose/system/compose.yaml.
 const inContainerEnv = "PEERS_E2E_IN_CONTAINER"
@@ -344,6 +334,9 @@ func Run(t *testing.T, svc Service, opts ...RunOption) {
 	}
 	cfg, err := resolveRunOptions(opts...)
 	if err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
+	if err := validateRunConfig(svc, cfg); err != nil {
 		t.Fatalf("syscontainer: %v", err)
 	}
 	c := newTestContainer(t, cfg.extraEnv...)
