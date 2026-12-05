@@ -441,10 +441,11 @@ func TestConnectBrokerReportsLink(t *testing.T) {
 		{
 			name: "established direct",
 			resp: &localpb.ConnectResponse{
-				Alias:       "peer",
-				Fingerprint: []byte{0xde, 0xad},
-				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
-				LinkPath:    localpb.LinkPath_LINK_PATH_DIRECT,
+				Alias:        "peer",
+				Fingerprint:  []byte{0xde, 0xad},
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_DIRECT,
+				RelayAddress: "relay.example.net:17444",
 			},
 			want: map[string]any{
 				"link_outcome": "established",

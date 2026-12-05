@@ -200,8 +200,9 @@ type ConnectBrokerOut struct {
 	LinkPath string `json:"link_path,omitempty"`
 	// RelayAddress is the relay's host:port for a relayed link.
 	RelayAddress string `json:"relay_address,omitempty"`
-	// StatusDetail explains a link that failed or is not established yet,
-	// with the texts list_brokers uses.
+	// StatusDetail is the detail text list_brokers gives the peer at that
+	// moment; an established link whose advertised address list was refused
+	// carries it too.
 	StatusDetail string `json:"status_detail,omitempty"`
 }
 
