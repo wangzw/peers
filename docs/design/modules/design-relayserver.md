@@ -103,6 +103,161 @@ func SystemClock() Clock
 
 The defaults are `Registrations` 64, `RelayedConnections` 32, `ControlConnections` 0, `AttemptsPerMinute` 600, `DialsPerTargetPerMinute` 120, `Bandwidth` 1048576, `Quota` 0 and `QuotaPeriod` `month`. A limits value is read through one rule: a `ControlConnections` below 1 becomes four times `Registrations`; every other field below 1, except `Quota`, becomes its default; a `Quota` below 0 becomes 0; an unknown `QuotaPeriod` becomes a month. These values are the single definition of the relay's per-user defaults.
 
+The forwarder and meter export the usage store, the usage snapshot and the events a program turns into log lines and a usage file.
+
+```go
+type UsageStore interface {
+	Load() (UsageSnapshot, error)
+	Save(UsageSnapshot) error
+}
+
+type UsageSnapshot struct {
+	SavedAt time.Time
+	Relay   RelayUsage
+	Users   map[string]UserUsage
+}
+
+type RelayUsage struct {
+	Since                    time.Time
+	BytesForwarded           int64
+	RelayedConnectionsOpened int64
+}
+
+type UserUsage struct {
+	Since                    time.Time
+	BytesSent                int64
+	RelayedConnectionsOpened int64
+	Throttled                time.Duration
+	QuotaPeriodStart         time.Time
+	QuotaUsed                int64
+}
+
+var ErrUsageRestored error
+
+type EventSink interface {
+	Event(Event)
+}
+
+type Event interface {
+	isEvent()
+}
+
+type RelayedConnectionClosed struct {
+	DialID          string
+	DialerUser      string
+	DialerKeyID     string
+	TargetUser      string
+	TargetKeyID     string
+	RendezvousID    string
+	DialerClient    netip.Addr
+	TargetClient    netip.Addr
+	DialerProtocol  string
+	TargetProtocol  string
+	BytesFromDialer int64
+	BytesFromTarget int64
+	Duration        time.Duration
+	Throttled       time.Duration
+	CloseReason     string
+}
+
+type DialFailed struct {
+	DialID       string
+	DialerUser   string
+	DialerKeyID  string
+	TargetUser   string
+	RendezvousID string
+	DialerClient netip.Addr
+	Duration     time.Duration
+	CloseReason  string
+}
+
+type RegistrationClosed struct {
+	RegistrationID string
+	User           string
+	KeyID          string
+	RendezvousID   string
+	Client         netip.Addr
+	Duration       time.Duration
+	DialsNotified  int
+	CloseReason    string
+}
+
+type RequestRefused struct {
+	User         string
+	KeyID        string
+	Endpoint     string
+	Code         string
+	Limit        string
+	Cause        string
+	RendezvousID string
+	Client       netip.Addr
+}
+
+type RequestRefusalsSuppressed struct {
+	User  string
+	Count int
+}
+
+type UnauthenticatedSummary struct {
+	Source              netip.Addr
+	Sources             int
+	Count               int
+	Evicted             int
+	RefusedAtAccept     int
+	Deadline            int
+	PeerClosed          int
+	SourceLimit         int
+	RelayFull           int
+	TLSAlert            int
+	TLSRelayV1          int
+	TLSFailed           int
+	NotHTTP             int
+	BadRequest          int
+	KeyMissing          int
+	KeyUnknown          int
+	TokenInvalid        int
+	UntrustedForwarding int
+}
+
+type UsageLine struct {
+	User                     string
+	BytesSent                int64
+	BytesSentTotal           int64
+	RelayedConnections       int
+	RelayedConnectionsOpened int
+	Registrations            int
+	Throttled                time.Duration
+	QuotaUsed                *int64
+}
+
+type RelayUsageLine struct {
+	BytesForwarded           int64
+	BytesForwardedTotal      int64
+	RelayedConnections       int
+	RelayedConnectionsOpened int
+	ThrottledConnections     int
+}
+
+type QuotaUsedUp struct {
+	User     string
+	Quota    int64
+	ResetsAt time.Time
+}
+
+type WarningRaised struct {
+	Code    string
+	Message string
+}
+
+type WarningCleared struct {
+	Code string
+}
+```
+
+`UsageStore` and `EventSink` are called from the engine's goroutines, never under an engine lock; an implementation is safe for concurrent use and does not block for long. A nil `UsageStore` counts without persistence: nothing is loaded and saves do nothing. A nil `EventSink` drops events.
+
+`UsageStore.Load` returns the counters to continue from. An error that wraps `ErrUsageRestored` returns the counters restored from a backup with it: the engine continues from them and raises `usage_restored`, whose message names the snapshot's `SavedAt`. Any other error makes the engine start from zero and raise `usage_reset`. Both warnings are kept until the engine stops.
+
 ## Dependencies
 
 `relayserver` imports no package under `internal/`. It imports the standard library, `relayproto`, `relayaddr` and `relayws` and nothing else: the limits ledger, admission and the forwarder and meter use the standard library only, and the control plane also uses the other three.
@@ -258,6 +413,20 @@ A close with no reason adds to `count` and to no reason. Each summary lists at m
 
 Admission by eviction still lets an attacker with many sources evict honest connections that need more than a second to progress, and close new connections at accept by a flood of them, which a gateway or the network in front of the relay must absorb.
 
+### Forwarder and meter
+
+A relayed connection joins two data connections, one held by the dialer and one by the target. Each carries binary messages of the two Brokers' end-to-end TLS byte stream; message boundaries carry no meaning and the relay may re-chunk. Only a binary message sent as one frame with the final bit set and at most 32 KiB is forwarded. A text message closes the side that sent it with `text_message`, a larger message with `message_too_big`, and an empty binary message, a fragmented message or any other framing fault with `protocol_error`; the other side closes with `peer_closed`. The relay sends one Pong per side per second for the Pings that side sends, carrying the Ping's payload, and leaves further Pings in that second unanswered. Every Ping, Pong and close frame a side sends counts as a control frame, except a Pong that answers a Ping the relay sent to that side; a side that sends more than two counted control frames within one second closes with `protocol_error`.
+
+The forwarder holds one buffer of 32 KiB per direction, taken from a pool when forwarding starts and returned when the relayed connection ends. It holds no other copy of the relayed bytes. Each direction reads one message from its sending side into that buffer, counts its payload bytes to the sending side's relay user, takes the message's cost in bandwidth tokens from that user's bucket and then from the relay-wide bucket, adds the time waited to the connection's and the user's throttled time, and writes the payload to the other side. The context of a bandwidth wait ends when the relayed connection ends, and its error ends the direction. Control frames cost no tokens and add no usage; the payload bytes are counted when read, before they are written.
+
+Each side has a Ping timer of 30 seconds, a frame deadline of 60 seconds, and a write deadline of 30 seconds for payload, Ping, Pong and close frames alike. A side that sends no frame of any kind for 60 seconds closes with `ping_timeout`; a relayed connection on which no payload byte passes in either direction for `relay.idle_timeout` closes on both sides with `idle_timeout`; a write that does not return within 30 seconds closes that side with `write_timeout`. The other side of such a close always closes with `peer_closed`. The idle timeout is read each time its timer is armed, so a changed value applies the next time the timer starts. While a direction waits for tokens, the sending side's frame and Ping timers pause and resume with the time they had left, and the idle timer does not fire. A bandwidth wait therefore never ends a connection.
+
+A side that sends a close frame or fails ends the relayed connection with `peer_closed`: that side closes with the cause for a side that closed itself and the other with `peer_closed`. The control plane ends a relayed connection by cancelling its context with `key_invalid`, `quota_exhausted` or `relay_stopping`; both sides close with that cause, and a cancellation without one counts as `relay_stopping`. The forwarder closes a side by a close cause; the control plane maps each cause to its close code and reason string.
+
+A data connection exposes five calls: read one frame into a buffer, write a payload, send a Ping, answer a Ping with a Pong, and close with a cause. A read returns a payload only for one complete binary message; every other frame returns an error naming its kind, and any other error means the connection failed. `Close` is idempotent, the first cause winning, and makes a pending call return an error.
+
+The meter keeps the relay user's and the relay's cumulative counters: payload bytes sent, relayed connections opened, and the time the user's sides waited for bandwidth. It also keeps the current quota-period counters, counted for the calendar month in UTC and restarted at the month's first day, though no quota is enforced. A user's first count sets its `since` time. The control plane calls the meter's save each minute and at stop; it writes a snapshot through `UsageStore` with the current time only when a persisted counter changed, holding no lock across the store, and a failed save leaves the change pending for the next call. Saves run one at a time: a save marks a save in progress under the meter's mutex, and a save that finds one in progress waits for it without holding a lock, then writes the counters as they are then. A load continues from the stored counters; a store error that wraps `ErrUsageRestored` continues from the counters the store restored and raises `usage_restored`, whose message names the snapshot's `SavedAt`, and any other load error starts from zero and raises `usage_reset`. The meter reports either warning once, keeps it until the engine stops and never clears it. Each usage interval the meter reports one line per relay user that holds a registration or relayed connection, was marked active, sent a byte, opened a relayed connection or waited for bandwidth since the previous line, then one relay line. When the control plane adopts a new user source, the counters of a relay user the source no longer holds are dropped, so a user removed and added again starts from zero; a forwarding direction still charging that user does not recreate the counters until the user opens a relayed connection, is marked active again, or the next user source is adopted. No event carries a key, key hash, token, nonce, signature, public key, refused rendezvous id, forwarding header text or relayed byte.
+
 ## Concurrency and Transaction Boundaries
 
 The control plane's registry and the limits ledger share one mutex, held only to check and update tables and counts; admission and the meter each have their own. No lock of the engine is held across a network read or write, a bandwidth wait, the closing of a connection, or a call into `UsageStore` or `EventSink`.
@@ -266,11 +435,13 @@ Each dial's checks and its reservation are one critical section under the shared
 
 Eviction and the admission of the new connection are one critical section under admission's own lock, which is never held across a read, a write or the closing of a connection.
 
+The forwarder's termination state and its count of directions waiting for tokens sit under one mutex; each direction accumulates the bytes it read without a lock, and the two totals are read after both directions have returned. Each direction's control-frame window and unanswered Pings sit under its own mutex, and each pausable timer under its own. The forwarder holds no lock across a read, a write or a bandwidth wait, and before it returns it stops its timers and waits for a callback that has already started to finish. The meter holds its mutex only to read or update counters, calls `UsageStore` and `EventSink` outside it, and runs its saves one at a time. A data connection's `Close` is idempotent, so a direction that wakes after the relayed connection ended does not close a side twice.
+
 ## Implementation Status
 
 | Capability | Status | Code |
 |---|---|---|
 | Limits ledger | Implemented | `relayserver/ledger.go` `newLedger` |
 | Admission | Implemented | `relayserver/admission.go` `newAdmission` |
-| Forwarder and meter | Not implemented | — |
+| Forwarder and meter | Implemented | `relayserver/forward.go` `forward`, `relayserver/meter.go` `newMeter` |
 | Control plane | Not implemented | — |
