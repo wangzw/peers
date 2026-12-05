@@ -376,7 +376,11 @@ func WritePairingResult(w io.Writer, level localpb.ServiceLevel, resp *localpb.C
 			line = "Link established, direct."
 		}
 	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED:
-		line = fmt.Sprintf("Link failed: %s.", sanitizeText(resp.GetStatusDetail()))
+		if detail := sanitizeText(resp.GetStatusDetail()); detail != "" {
+			line = fmt.Sprintf("Link failed: %s.", detail)
+		} else {
+			line = "Link failed."
+		}
 	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
 		if detail := sanitizeText(resp.GetStatusDetail()); detail != "" {
 			line = fmt.Sprintf("Link not established yet: %s; this Broker keeps trying, and peers broker list shows when it is up.", detail)

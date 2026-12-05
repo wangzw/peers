@@ -874,6 +874,13 @@ func TestWritePairingResultLink(t *testing.T) {
 			want: "Link failed: both Brokers consider themselves the dialer for this pair; pair again to fix the roles.\n",
 		},
 		{
+			name: "failed without a detail",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+			},
+			want: "Link failed.\n",
+		},
+		{
 			name: "not established yet",
 			resp: &localpb.ConnectResponse{
 				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
