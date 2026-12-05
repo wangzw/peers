@@ -42,13 +42,16 @@ Users, notes and key hashes live in a YAML file on the relay host. `peers relay`
 
 Adopt a users and keys file on the relay host as the only administration path: no administration socket and no network administration interface. Write permission on the file decides who administers. At system level the file belongs to root with mode 0600; at user level it belongs to the account whose relay it is. `peers relay` acts on the system-level file when run as root and on the account's own user-level file otherwise, and states which file it changed. The relay applies changes to the file without restarting.
 
+`peers relay` replaces the file atomically: under an exclusive `flock` on the file, after checking that the path still names the locked file, it writes the new content to a temporary file in the same directory with the replaced file's owner, group and mode, renames it over the file and syncs the directory. Every command that issues or revokes a key, or disables, enables or removes a user, waits until the running relay reports that it has adopted the written content, within one bound of 10 seconds, and fails when the adoption is not confirmed. Besides watching the file, the relay compares its digest with the adopted content once a minute, and every 2 seconds while the watch has failed, which it shows in its status.
+
 ## Consequences
 
-Administration is local to the relay host and follows the operating system's file permissions with nothing else to configure. Hand edits and command edits go through the same file and take effect the same way. The relay's process exposes nothing but the relay protocol.
+Administration is local to the relay host and follows the operating system's file permissions with nothing else to configure. Hand edits and command edits go through the same file and take effect the same way. Readers never see a partial file written by `peers relay`, and a change reaches the relay within the bound whether or not the watch works. The relay's process exposes nothing but the relay protocol.
 
 **Costs accepted:**
 
 - Administering a system-level relay needs root; delegating it means granting root or changing the file's ownership by hand outside what peers manages.
+- Replacing the file needs write permission on its directory, and an ACL on the file is not carried to its replacement.
 - No one can administer a relay without logging in to its host, and a relay user cannot manage its own keys.
 - A hand edit that saves the file in several writes can be read half written: the relay ignores a file that does not parse, but a partial file that still parses is applied until the edit completes.
 
