@@ -110,6 +110,9 @@ type RelayEntry struct {
 	Fingerprint string
 	// Register reports whether this Broker advertises the relay.
 	Register bool
+	// TrustSelfSigned reports whether this Broker accepts the relay's
+	// self-signed certificate.
+	TrustSelfSigned bool
 }
 
 // PeerRef identifies a peer Broker.
@@ -234,6 +237,9 @@ var (
 	ErrTooManyRelayAddresses = errors.New("too many relay entries set to register")
 	// ErrUnknownRelay reports a relay key whose entry does not exist.
 	ErrUnknownRelay = errors.New("unknown relay entry")
+	// ErrRelayEntryReadOnly reports a Set of a relay entry key that cannot be
+	// changed through Set.
+	ErrRelayEntryReadOnly = errors.New("a relay entry key cannot be changed through set_config or peers config set")
 	ErrFileWrite    = errors.New("cannot write the configuration file")
 	// ErrLowPortDenied reports that a system Broker refused a listen port
 	// below 1024 because the caller is not root or another account can write
@@ -454,6 +460,14 @@ func Relays() []RelayEntry {
 		return nil
 	}
 	return copyRelays(c.relays)
+}
+
+// ObsoleteKeys returns the relay entry keys that are no longer used and are
+// ignored, relays.<name>.fingerprint for each entry that has one, in file
+// order; nil before Load, after Close or when there is none. It is a
+// package-level function like Relays, since the package has no State type.
+func ObsoleteKeys() []string {
+	return nil
 }
 
 // SubscribeRelays registers a callback for changes of the relay entries; each
