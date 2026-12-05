@@ -99,8 +99,10 @@ func (b *Broker) peerAddressListRefused(fp pairing.Fingerprint) bool {
 	return false
 }
 
-// Connect pairs with the Broker at req.Address using a one-time pairing key.
-// The response carries the peer's own alias, fingerprint and the host name from
+// Connect pairs with the Broker at req.Address using a one-time pairing key,
+// then waits for the link to the new peer and reports whether it is established,
+// failed or not established yet, together with its path and a status detail. The
+// response also carries the peer's own alias, fingerprint and the host name from
 // the address. A failure returns the local interface error and, once dialing has
 // started, writes one audit record.
 func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
