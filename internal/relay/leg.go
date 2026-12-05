@@ -1,12 +1,15 @@
 package relay
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
@@ -52,6 +55,12 @@ type leg struct {
 	authenticated bool
 	key           keyedKey
 	kind          connKind
+
+	// hello is the ClientHello capture of the TLS handshake. tlsReason is the
+	// classified reason the TLS handshake failed, empty when it succeeded or the
+	// relay stopped it.
+	hello     *clientHelloSeen
+	tlsReason string
 
 	// relayed is the relayed connection this leg is half of, nil until a join
 	// completes.
@@ -143,8 +152,10 @@ func (l *leg) serve() {
 	_ = l.conn.SetDeadline(l.acceptedAt.Add(cfg.handshakeTimeout))
 
 	l.counted = &countingConn{Conn: l.conn}
-	l.tls = tls.Server(l.counted, l.srv.tlsConfig())
+	l.hello = &clientHelloSeen{}
+	l.tls = tls.Server(l.counted, l.srv.tlsConfig(l.hello))
 	if err := l.tls.HandshakeContext(l.srv.ctx); err != nil {
+		l.tlsReason = l.handshakeFailureReason(err)
 		l.closeWith(l.unblockedReason())
 		return
 	}
@@ -278,7 +289,7 @@ func (l *leg) closeWith(reason string) {
 		}
 
 		if !authenticated {
-			s.conns.unauthenticated(l.source)
+			s.conns.unauthenticated(l.source, l.tlsReason)
 			return
 		}
 		s.keys.forget(l)
@@ -306,6 +317,58 @@ func (l *leg) unblockedReason() string {
 		return closeRelayStopping
 	}
 	return closePeerClosed
+}
+
+// Reasons a TLS handshake failed, written as fields of the unauthenticated
+// connections log line.
+const (
+	tlsNoALPN             = "tls_no_alpn"
+	tlsUnsupportedVersion = "tls_unsupported_version"
+	tlsNotTLS             = "tls_not_tls"
+	tlsAlert              = "tls_alert"
+	tlsTimeout            = "tls_timeout"
+	tlsPeerClosed         = "tls_peer_closed"
+	tlsOther              = "tls_other"
+)
+
+// tlsReasons lists the TLS handshake failure fields in the order their log line
+// writes them.
+var tlsReasons = []string{
+	tlsNoALPN, tlsUnsupportedVersion, tlsNotTLS, tlsAlert,
+	tlsTimeout, tlsPeerClosed, tlsOther,
+}
+
+// handshakeFailureReason returns why a TLS handshake failed, or the empty
+// string when the relay stopped it. The cases run in this order: the ALPN case
+// precedes the version case because a ClientHello that offers neither fails on
+// ALPN.
+func (l *leg) handshakeFailureReason(err error) string {
+	if l.srv.ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed)) {
+		return ""
+	}
+	if errors.Is(err, errNoALPN) {
+		return tlsNoALPN
+	}
+	seen := l.hello != nil && l.hello.seen
+	if seen && !l.hello.tls13 {
+		return tlsUnsupportedVersion
+	}
+	var recordHeader tls.RecordHeaderError
+	if errors.As(err, &recordHeader) && !seen {
+		return tlsNotTLS
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "remote error" {
+		return tlsAlert
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return tlsTimeout
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return tlsPeerClosed
+	}
+	return tlsOther
 }
 
 // bytesUp returns the bytes read from the leg after its TLS handshake.

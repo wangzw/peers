@@ -222,9 +222,9 @@ func TestConnLogUnauthenticatedAggregation(t *testing.T) {
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	l := newConnLog(slog.New(slog.NewJSONHandler(&buf, nil)), func() time.Time { return now })
 
-	l.unauthenticated("192.0.2.7/32")
-	l.unauthenticated("192.0.2.7/32")
-	l.unauthenticated("2001:db8::/64")
+	l.unauthenticated("192.0.2.7/32", "")
+	l.unauthenticated("192.0.2.7/32", "")
+	l.unauthenticated("2001:db8::/64", "")
 
 	now = now.Add(30 * time.Second)
 	l.flushIfDue()
@@ -246,6 +246,9 @@ func TestConnLogUnauthenticatedAggregation(t *testing.T) {
 		if got := connLogString(t, line, "level"); got != "INFO" {
 			t.Errorf("level = %q, want INFO", got)
 		}
+		for _, reason := range tlsReasons {
+			connLogAbsent(t, line, reason)
+		}
 		counts[connLogString(t, line, "source")] = connLogInt(t, line, "count")
 	}
 	if got := counts["192.0.2.7/32"]; got != 2 {
@@ -261,7 +264,7 @@ func TestConnLogUnauthenticatedAggregation(t *testing.T) {
 		t.Fatalf("wrote %d lines for an empty minute, want 0", len(lines))
 	}
 
-	l.unauthenticated("192.0.2.9/32")
+	l.unauthenticated("192.0.2.9/32", "")
 	l.flush()
 	lines = connLogDecode(t, &buf)
 	if len(lines) != 1 {
@@ -272,6 +275,105 @@ func TestConnLogUnauthenticatedAggregation(t *testing.T) {
 	}
 	if got := connLogInt(t, lines[0], "count"); got != 1 {
 		t.Errorf("count = %d, want 1", got)
+	}
+}
+
+// TestConnLogUnauthenticatedReasons checks that the unauthenticated line
+// counts failed TLS handshakes per reason, omits zero reasons in field order,
+// keeps sources apart and clears the counts after a write.
+func TestConnLogUnauthenticatedReasons(t *testing.T) {
+	var buf bytes.Buffer
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	l := newConnLog(slog.New(slog.NewJSONHandler(&buf, nil)), func() time.Time { return now })
+
+	l.unauthenticated("192.0.2.7/32", tlsNoALPN)
+	l.unauthenticated("192.0.2.7/32", tlsNoALPN)
+	l.unauthenticated("192.0.2.7/32", tlsTimeout)
+	l.unauthenticated("192.0.2.7/32", "")
+	l.unauthenticated("2001:db8::/64", tlsAlert)
+
+	now = now.Add(time.Minute)
+	l.flushIfDue()
+	raw := buf.String()
+	lines := connLogDecode(t, &buf)
+	if len(lines) != 2 {
+		t.Fatalf("wrote %d lines for two sources, want 2", len(lines))
+	}
+	bySource := make(map[string]map[string]any, len(lines))
+	for _, line := range lines {
+		if got := connLogString(t, line, "msg"); got != "relay: unauthenticated connections" {
+			t.Errorf("msg = %q, want relay: unauthenticated connections", got)
+		}
+		bySource[connLogString(t, line, "source")] = line
+	}
+
+	v4 := bySource["192.0.2.7/32"]
+	if v4 == nil {
+		t.Fatal("no line for 192.0.2.7/32")
+	}
+	if got := connLogInt(t, v4, "count"); got != 4 {
+		t.Errorf("count for 192.0.2.7/32 = %d, want 4", got)
+	}
+	if got := connLogInt(t, v4, tlsNoALPN); got != 2 {
+		t.Errorf("%s for 192.0.2.7/32 = %d, want 2", tlsNoALPN, got)
+	}
+	if got := connLogInt(t, v4, tlsTimeout); got != 1 {
+		t.Errorf("%s for 192.0.2.7/32 = %d, want 1", tlsTimeout, got)
+	}
+	for _, reason := range []string{tlsUnsupportedVersion, tlsNotTLS, tlsAlert, tlsPeerClosed, tlsOther} {
+		connLogAbsent(t, v4, reason)
+	}
+
+	v6 := bySource["2001:db8::/64"]
+	if v6 == nil {
+		t.Fatal("no line for 2001:db8::/64")
+	}
+	if got := connLogInt(t, v6, "count"); got != 1 {
+		t.Errorf("count for 2001:db8::/64 = %d, want 1", got)
+	}
+	if got := connLogInt(t, v6, tlsAlert); got != 1 {
+		t.Errorf("%s for 2001:db8::/64 = %d, want 1", tlsAlert, got)
+	}
+	connLogAbsent(t, v6, tlsNoALPN)
+
+	v4raw := ""
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.Contains(line, `"192.0.2.7/32"`) {
+			v4raw = line
+		}
+	}
+	if v4raw == "" {
+		t.Fatal("no raw line for 192.0.2.7/32")
+	}
+	order := []string{`"source":"192.0.2.7/32"`, `"count"`, `"tls_no_alpn"`, `"tls_timeout"`}
+	for i := 1; i < len(order); i++ {
+		before := strings.Index(v4raw, order[i-1])
+		after := strings.Index(v4raw, order[i])
+		if before < 0 || after < 0 || before > after {
+			t.Errorf("field %s does not follow %s in %s", order[i], order[i-1], v4raw)
+		}
+	}
+
+	now = now.Add(time.Minute)
+	l.flushIfDue()
+	if lines := connLogDecode(t, &buf); len(lines) != 0 {
+		t.Fatalf("wrote %d lines after the counts were cleared, want 0", len(lines))
+	}
+
+	l.unauthenticated("192.0.2.9/32", tlsPeerClosed)
+	l.flush()
+	lines = connLogDecode(t, &buf)
+	if len(lines) != 1 {
+		t.Fatalf("wrote %d lines on flush, want 1", len(lines))
+	}
+	if got := connLogString(t, lines[0], "source"); got != "192.0.2.9/32" {
+		t.Errorf("source = %q, want 192.0.2.9/32", got)
+	}
+	if got := connLogInt(t, lines[0], "count"); got != 1 {
+		t.Errorf("count = %d, want 1", got)
+	}
+	if got := connLogInt(t, lines[0], tlsPeerClosed); got != 1 {
+		t.Errorf("%s = %d, want 1", tlsPeerClosed, got)
 	}
 }
 

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
+	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +30,372 @@ func TestServerPresentsCertificate(t *testing.T) {
 	if got := len(c.exporter()); got != relaypb.ExporterLength {
 		t.Errorf("exporter returned %d bytes, want %d", got, relaypb.ExporterLength)
 	}
+}
+
+// waitUnauthenticated waits until conns has counted at least want legs from
+// source that closed without a valid key.
+func waitUnauthenticated(t *testing.T, conns *connLog, source string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		count := 0
+		conns.mu.Lock()
+		if entry := conns.unauthed[source]; entry != nil {
+			count = entry.count
+		}
+		conns.mu.Unlock()
+		if count >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("counted %d unauthenticated legs from %s, want %d", count, source, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// takeUnauthenticated flushes the connection log and returns the
+// unauthenticated line of source, failing when there is no such line.
+func takeUnauthenticated(t *testing.T, r *testRelay, source string) map[string]any {
+	t.Helper()
+	r.srv.conns.flush()
+	var found map[string]any
+	for _, line := range connLogDecode(t, r.log) {
+		if testLogMessage(line) != "relay: unauthenticated connections" {
+			continue
+		}
+		if connLogString(t, line, "source") != source {
+			continue
+		}
+		if found != nil {
+			t.Fatalf("two unauthenticated lines for %s", source)
+		}
+		found = line
+	}
+	if found == nil {
+		t.Fatalf("no unauthenticated line for %s", source)
+	}
+	return found
+}
+
+// checkUnauthenticated checks the count and reason counts of an unauthenticated
+// line; a reason absent from reasons must be absent from the line.
+func checkUnauthenticated(t *testing.T, line map[string]any, count int64, reasons map[string]int64) {
+	t.Helper()
+	if got := connLogInt(t, line, "count"); got != count {
+		t.Errorf("count = %d, want %d", got, count)
+	}
+	for _, reason := range tlsReasons {
+		want, ok := reasons[reason]
+		if !ok {
+			connLogAbsent(t, line, reason)
+			continue
+		}
+		if got := connLogInt(t, line, reason); got != want {
+			t.Errorf("%s = %d, want %d", reason, got, want)
+		}
+	}
+}
+
+// TestServerHandshakeReasons checks that a leg without the ALPN and one with
+// TLS 1.2 and the ALPN are counted by reason in the unauthenticated
+// connections line.
+func TestServerHandshakeReasons(t *testing.T) {
+	r := newTestRelay(t, nil)
+	addr := r.start(t)
+
+	configs := []*tls.Config{
+		{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true},
+		{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12, NextProtos: []string{relaypb.ALPN}, InsecureSkipVerify: true},
+	}
+	for _, conf := range configs {
+		conn := tls.Client(dialRaw(t, addr), conf)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := conn.HandshakeContext(ctx)
+		cancel()
+		if err == nil {
+			t.Fatal("TLS handshake succeeded, want a failure")
+		}
+	}
+
+	waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 2)
+	r.srv.conns.flush()
+	lines := connLogDecode(t, r.log)
+	if len(lines) != 1 {
+		t.Fatalf("wrote %d lines, want 1", len(lines))
+	}
+	line := lines[0]
+	if got := connLogString(t, line, "source"); got != "127.0.0.1/32" {
+		t.Errorf("source = %q, want 127.0.0.1/32", got)
+	}
+	if got := connLogInt(t, line, "count"); got != 2 {
+		t.Errorf("count = %d, want 2", got)
+	}
+	if got := connLogInt(t, line, "tls_no_alpn"); got != 1 {
+		t.Errorf("tls_no_alpn = %d, want 1", got)
+	}
+	if got := connLogInt(t, line, "tls_unsupported_version"); got != 1 {
+		t.Errorf("tls_unsupported_version = %d, want 1", got)
+	}
+}
+
+// failClientHandshake dials addr and completes a TLS handshake that must fail.
+func failClientHandshake(t *testing.T, addr string, conf *tls.Config) {
+	t.Helper()
+	conn := tls.Client(dialRaw(t, addr), conf)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.HandshakeContext(ctx); err == nil {
+		t.Fatal("TLS handshake succeeded, want a failure")
+	}
+}
+
+// TestServerHandshakeReasonNoALPN checks that a client offering no usable ALPN
+// is counted tls_no_alpn, including a TLS 1.2 client that also offers none.
+func TestServerHandshakeReasonNoALPN(t *testing.T) {
+	cases := []struct {
+		name string
+		conf *tls.Config
+	}{
+		{"tls 1.3 without alpn", &tls.Config{
+			MinVersion:         tls.VersionTLS13,
+			InsecureSkipVerify: true,
+		}},
+		{"tls 1.3 with peers-relay/2", &tls.Config{
+			MinVersion:         tls.VersionTLS13,
+			NextProtos:         []string{"peers-relay/2"},
+			InsecureSkipVerify: true,
+		}},
+		{"tls 1.2 without alpn", &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			MaxVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRelay(t, nil)
+			addr := r.start(t)
+			failClientHandshake(t, addr, tc.conf)
+
+			waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+			line := takeUnauthenticated(t, r, "127.0.0.1/32")
+			checkUnauthenticated(t, line, 1, map[string]int64{tlsNoALPN: 1})
+		})
+	}
+}
+
+// TestServerHandshakeReasonUnsupportedVersion checks that a client offering the
+// ALPN but only TLS 1.2 is counted tls_unsupported_version.
+func TestServerHandshakeReasonUnsupportedVersion(t *testing.T) {
+	r := newTestRelay(t, nil)
+	addr := r.start(t)
+	failClientHandshake(t, addr, &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		MaxVersion:         tls.VersionTLS12,
+		NextProtos:         []string{relaypb.ALPN},
+		InsecureSkipVerify: true,
+	})
+
+	waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+	line := takeUnauthenticated(t, r, "127.0.0.1/32")
+	checkUnauthenticated(t, line, 1, map[string]int64{tlsUnsupportedVersion: 1})
+}
+
+// TestServerHandshakeReasonNotTLS checks that plain HTTP and a PROXY protocol
+// header are counted tls_not_tls.
+func TestServerHandshakeReasonNotTLS(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{"http", "GET / HTTP/1.1\r\nHost: example\r\n\r\n"},
+		{"proxy v1", "PROXY TCP4 192.0.2.1 192.0.2.2 1234 80\r\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRelay(t, nil)
+			addr := r.start(t)
+			conn := dialRaw(t, addr)
+			if _, err := conn.Write([]byte(tc.payload)); err != nil {
+				t.Fatalf("write %s: %v", tc.name, err)
+			}
+
+			waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+			line := takeUnauthenticated(t, r, "127.0.0.1/32")
+			checkUnauthenticated(t, line, 1, map[string]int64{tlsNotTLS: 1})
+		})
+	}
+}
+
+// TestServerHandshakeReasonAlert checks that a client aborting the handshake
+// with a TLS alert is counted tls_alert.
+func TestServerHandshakeReasonAlert(t *testing.T) {
+	r := newTestRelay(t, nil)
+	addr := r.start(t)
+	conf := testTLSConfig()
+	conf.VerifyConnection = func(tls.ConnectionState) error {
+		return errors.New("certificate rejected")
+	}
+	failClientHandshake(t, addr, conf)
+
+	waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+	line := takeUnauthenticated(t, r, "127.0.0.1/32")
+	checkUnauthenticated(t, line, 1, map[string]int64{tlsAlert: 1})
+}
+
+// TestServerHandshakeReasonTimeout checks that a client sending nothing, and
+// one stalling inside a ClientHello record, are counted tls_timeout.
+func TestServerHandshakeReasonTimeout(t *testing.T) {
+	cases := []struct {
+		name string
+		send []byte
+	}{
+		{"no bytes", nil},
+		{"partial client hello", []byte{0x16, 0x03, 0x01, 0x00, 0x20, 0x01, 0x00}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRelay(t, func(cfg *Config) { cfg.handshakeTimeout = 200 * time.Millisecond })
+			addr := r.start(t)
+			conn := dialRaw(t, addr)
+			if len(tc.send) > 0 {
+				if _, err := conn.Write(tc.send); err != nil {
+					t.Fatalf("write partial ClientHello: %v", err)
+				}
+			}
+
+			waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+			line := takeUnauthenticated(t, r, "127.0.0.1/32")
+			checkUnauthenticated(t, line, 1, map[string]int64{tlsTimeout: 1})
+		})
+	}
+}
+
+// TestServerHandshakeReasonPeerClosed checks that a connection closed without
+// bytes, one closed inside a ClientHello record, and one reset are counted
+// tls_peer_closed.
+func TestServerHandshakeReasonPeerClosed(t *testing.T) {
+	cases := []struct {
+		name string
+		act  func(t *testing.T, conn net.Conn)
+	}{
+		{"closed without bytes", func(t *testing.T, conn net.Conn) {
+			if err := conn.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		}},
+		{"closed inside a client hello", func(t *testing.T, conn net.Conn) {
+			if _, err := conn.Write([]byte{0x16, 0x03, 0x01, 0x00, 0x20, 0x01}); err != nil {
+				t.Fatalf("write partial ClientHello: %v", err)
+			}
+			if err := conn.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		}},
+		{"reset", func(t *testing.T, conn net.Conn) {
+			tcp, ok := conn.(*net.TCPConn)
+			if !ok {
+				t.Fatalf("connection is %T, want *net.TCPConn", conn)
+			}
+			if err := tcp.SetLinger(0); err != nil {
+				t.Fatalf("set linger: %v", err)
+			}
+			if err := tcp.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRelay(t, nil)
+			addr := r.start(t)
+			tc.act(t, dialRaw(t, addr))
+
+			waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+			line := takeUnauthenticated(t, r, "127.0.0.1/32")
+			checkUnauthenticated(t, line, 1, map[string]int64{tlsPeerClosed: 1})
+		})
+	}
+}
+
+// TestServerHandshakeReasonOther checks that a handshake record whose body does
+// not decode as a ClientHello is counted tls_other.
+func TestServerHandshakeReasonOther(t *testing.T) {
+	r := newTestRelay(t, nil)
+	addr := r.start(t)
+	conn := dialRaw(t, addr)
+	body := []byte{0x02, 0x00, 0x00, 0x00}
+	record := append([]byte{0x16, 0x03, 0x01, 0x00, byte(len(body))}, body...)
+	if _, err := conn.Write(record); err != nil {
+		t.Fatalf("write handshake record: %v", err)
+	}
+
+	waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+	line := takeUnauthenticated(t, r, "127.0.0.1/32")
+	checkUnauthenticated(t, line, 1, map[string]int64{tlsOther: 1})
+}
+
+// TestServerHandshakeReasonNoneAfterTLS checks that a leg refused KEY_REJECTED
+// after a completed TLS handshake adds to count with no reason field.
+func TestServerHandshakeReasonNoneAfterTLS(t *testing.T) {
+	r := newTestRelay(t, nil)
+	addr := r.start(t)
+	c := dialTestClient(t, addr)
+	c.sendHello(testHello(relaypb.ProtocolVersion, strangerKey))
+	if got := c.readMessage().GetRefused().GetReason(); got != relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED {
+		t.Fatalf("refused with %v, want KEY_REJECTED", got)
+	}
+
+	waitUnauthenticated(t, r.srv.conns, "127.0.0.1/32", 1)
+	line := takeUnauthenticated(t, r, "127.0.0.1/32")
+	checkUnauthenticated(t, line, 1, nil)
+}
+
+// TestServerHandshakeReasonNoneAtStop checks that a connection still in its
+// handshake when the relay stops adds to count with no reason field.
+func TestServerHandshakeReasonNoneAtStop(t *testing.T) {
+	r := newTestRelay(t, func(cfg *Config) { cfg.handshakeTimeout = 30 * time.Second })
+	addr := r.start(t)
+
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	conf := testTLSConfig()
+	conf.VerifyConnection = func(tls.ConnectionState) error {
+		close(reached)
+		<-release
+		return errors.New("released")
+	}
+	client := tls.Client(dialRaw(t, addr), conf)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = client.Handshake()
+	}()
+
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client did not reach the certificate check")
+	}
+
+	r.stop(t)
+	close(release)
+	<-done
+
+	var found map[string]any
+	for _, line := range connLogDecode(t, r.log) {
+		if testLogMessage(line) != "relay: unauthenticated connections" {
+			continue
+		}
+		if connLogString(t, line, "source") == "127.0.0.1/32" {
+			found = line
+		}
+	}
+	if found == nil {
+		t.Fatal("no unauthenticated line for 127.0.0.1/32")
+	}
+	checkUnauthenticated(t, found, 1, nil)
 }
 
 // TestServerTLSHandshake checks that TLS 1.2, no ALPN and another ALPN each
@@ -378,6 +747,11 @@ func TestServerStopClosesLegs(t *testing.T) {
 			}
 			if got := connLogInt(t, line, "count"); got != 1 {
 				t.Errorf("count = %d, want 1", got)
+			}
+			for key := range line {
+				if strings.HasPrefix(key, "tls_") {
+					t.Errorf("a leg stopped by the relay carries %q", key)
+				}
 			}
 		}
 	}
