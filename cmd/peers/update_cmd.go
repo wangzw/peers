@@ -29,8 +29,9 @@ var _ update.SavedDefinitions = service.Saved{}
 // These are test seams for the parts of the update command that reach the
 // operating system.
 var (
-	updateExecutable             = os.Executable
-	updateEvalSymlinks           = filepath.EvalSymlinks
+	updateExecutable   = os.Executable
+	updateEvalSymlinks = filepath.EvalSymlinks
+	//netdial:allow the update command's HTTP client stays outside netdial, as the clients of updates and the release check do
 	updateNewClient              = func() *http.Client { return &http.Client{Transport: http.DefaultTransport} }
 	updateGOOS                   = runtime.GOOS
 	updateGOARCH                 = runtime.GOARCH

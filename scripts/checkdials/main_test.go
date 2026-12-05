@@ -741,7 +741,536 @@ func TestRunReportsViolations(t *testing.T) {
 	}
 	if err := run(root); err == nil {
 		t.Fatal("run() = nil, want an error")
-	} else if !strings.Contains(err.Error(), "direct TCP dial(s)") {
+	} else if !strings.Contains(err.Error(), "dial finding(s)") {
+		t.Fatalf("run() error = %v", err)
+	}
+	if err := run(t.TempDir()); err != nil {
+		t.Fatalf("run() on an empty tree = %v, want nil", err)
+	}
+}
+
+// TestScanFlagsHTTPForms covers each HTTP form the check rejects.
+func TestScanFlagsHTTPForms(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "http.DefaultTransport as a value",
+			src: `package app
+
+import "net/http"
+
+var transport = http.DefaultTransport
+`,
+			want: "http.DefaultTransport",
+		},
+		{
+			name: "http.DefaultClient in use",
+			src: `package app
+
+import "net/http"
+
+func fetch(req *http.Request) {
+	_, _ = http.DefaultClient.Do(req)
+}
+`,
+			want: "http.DefaultClient",
+		},
+		{
+			name: "http.Get called",
+			src: `package app
+
+import "net/http"
+
+func fetch(url string) {
+	_, _ = http.Get(url)
+}
+`,
+			want: "http.Get",
+		},
+		{
+			name: "http.Post called",
+			src: `package app
+
+import "net/http"
+
+func fetch(url, kind string) {
+	_, _ = http.Post(url, kind, nil)
+}
+`,
+			want: "http.Post",
+		},
+		{
+			name: "http.Head called",
+			src: `package app
+
+import "net/http"
+
+func fetch(url string) {
+	_, _ = http.Head(url)
+}
+`,
+			want: "http.Head",
+		},
+		{
+			name: "http.PostForm called",
+			src: `package app
+
+import "net/http"
+
+func fetch(url string) {
+	_, _ = http.PostForm(url, nil)
+}
+`,
+			want: "http.PostForm",
+		},
+		{
+			name: "http.Get as a value",
+			src: `package app
+
+import "net/http"
+
+var fetch = http.Get
+`,
+			want: "http.Get",
+		},
+		{
+			name: "http.Transport literal without DialContext",
+			src: `package app
+
+import "net/http"
+
+var transport = http.Transport{}
+`,
+			want: "http.Transport",
+		},
+		{
+			name: "addressed http.Transport literal without DialContext",
+			src: `package app
+
+import "net/http"
+
+var transport = &http.Transport{}
+`,
+			want: "http.Transport",
+		},
+		{
+			name: "http.Transport with a local dial function",
+			src: `package app
+
+import (
+	"context"
+	"net"
+	"net/http"
+)
+
+func dial(ctx context.Context, network, address string) (net.Conn, error) {
+	return nil, nil
+}
+
+var transport = http.Transport{DialContext: dial}
+`,
+			want: "http.Transport",
+		},
+		{
+			name: "http.Transport with a method value",
+			src: `package app
+
+import (
+	"context"
+	"net"
+	"net/http"
+)
+
+type connector struct{}
+
+func (connector) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, nil
+}
+
+var c connector
+
+var transport = http.Transport{DialContext: c.DialContext}
+`,
+			want: "http.Transport",
+		},
+		{
+			name: "http.Transport with a nil DialContext",
+			src: `package app
+
+import "net/http"
+
+var transport = http.Transport{DialContext: nil}
+`,
+			want: "http.Transport",
+		},
+		{
+			name: "new(http.Transport)",
+			src: `package app
+
+import "net/http"
+
+var transport = new(http.Transport)
+`,
+			want: "new(http.Transport)",
+		},
+		{
+			name: "var of type http.Transport",
+			src: `package app
+
+import "net/http"
+
+var transport http.Transport
+`,
+			want: "http.Transport",
+		},
+		{
+			name: "assignment of a non-netdial DialContext",
+			src: `package app
+
+import "net/http"
+
+func set(transport *http.Transport) {
+	transport.DialContext = nil
+}
+`,
+			want: "DialContext",
+		},
+		{
+			name: "http.Client literal without Transport",
+			src: `package app
+
+import "net/http"
+
+var client = http.Client{}
+`,
+			want: "http.Client",
+		},
+		{
+			name: "http.Client literal with a nil Transport",
+			src: `package app
+
+import "net/http"
+
+var client = http.Client{Transport: nil}
+`,
+			want: "http.Client",
+		},
+		{
+			name: "new(http.Client)",
+			src: `package app
+
+import "net/http"
+
+var client = new(http.Client)
+`,
+			want: "new(http.Client)",
+		},
+		{
+			name: "aliased http import",
+			src: `package app
+
+import h "net/http"
+
+var transport = h.Transport{}
+`,
+			want: "http.Transport",
+		},
+		{
+			name: "dot import DefaultTransport",
+			src: `package app
+
+import . "net/http"
+
+var transport = DefaultTransport
+`,
+			want: "http.DefaultTransport",
+		},
+		{
+			name: "dot import Get",
+			src: `package app
+
+import . "net/http"
+
+func fetch(url string) {
+	_, _ = Get(url)
+}
+`,
+			want: "http.Get",
+		},
+		{
+			name: "dot import Client literal",
+			src: `package app
+
+import . "net/http"
+
+var client = Client{}
+`,
+			want: "http.Client",
+		},
+		{
+			name: "the update command's client shape",
+			src: `package app
+
+import "net/http"
+
+var newClient = func() *http.Client { return &http.Client{Transport: http.DefaultTransport} }
+`,
+			want: "http.DefaultTransport",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/http.go": tt.src})
+			if len(violations) != 1 {
+				t.Fatalf("scan() = %v, want one violation", violations)
+			}
+			if !strings.Contains(violations[0], tt.want) {
+				t.Fatalf("violation %q does not name %q", violations[0], tt.want)
+			}
+		})
+	}
+}
+
+// TestScanAllowsHTTPClientsThroughNetdial covers the HTTP forms the check
+// accepts because their DialContext comes from netdial.
+func TestScanAllowsHTTPClientsThroughNetdial(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "netdial.DialContext",
+			src: `package app
+
+import (
+	"net/http"
+
+	"github.com/wangzw/peers/internal/netdial"
+)
+
+var transport = http.Transport{DialContext: netdial.DialContext}
+`,
+		},
+		{
+			name: "aliased netdial import",
+			src: `package app
+
+import (
+	"net/http"
+
+	nd "github.com/wangzw/peers/internal/netdial"
+)
+
+var transport = http.Transport{DialContext: nd.DialContext}
+`,
+		},
+		{
+			name: "function literal that calls netdial.DialContext",
+			src: `package app
+
+import (
+	"context"
+	"net"
+	"net/http"
+
+	"github.com/wangzw/peers/internal/netdial"
+)
+
+var transport = http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+	return netdial.DialContext(ctx, network, address)
+}}
+`,
+		},
+		{
+			name: "assignment of netdial.DialContext",
+			src: `package app
+
+import (
+	"net/http"
+
+	"github.com/wangzw/peers/internal/netdial"
+)
+
+func set(transport *http.Transport) {
+	transport.DialContext = netdial.DialContext
+}
+`,
+		},
+		{
+			name: "client with a netdial transport",
+			src: `package app
+
+import (
+	"net/http"
+
+	"github.com/wangzw/peers/internal/netdial"
+)
+
+var transport = http.Transport{DialContext: netdial.DialContext}
+
+var client = http.Client{Transport: &transport}
+`,
+		},
+		{
+			name: "client with a transport variable",
+			src: `package app
+
+import (
+	"net/http"
+
+	"github.com/wangzw/peers/internal/netdial"
+)
+
+var transport = http.Transport{DialContext: netdial.DialContext}
+
+var client = http.Client{Transport: transport}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if violations := scanTree(t, map[string]string{"internal/app/http.go": tt.src}); len(violations) != 0 {
+				t.Fatalf("scan() = %v, want no violation", violations)
+			}
+		})
+	}
+}
+
+// TestScanHonoursAllowMarkerOnHTTPForms checks the marker on an HTTP finding on
+// the same line and the line above, and that it needs a reason and covers only
+// its own line.
+func TestScanHonoursAllowMarkerOnHTTPForms(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{
+			name: "same line",
+			src: `package app
+
+import "net/http"
+
+var transport = http.Transport{} //netdial:allow probes this client without it
+`,
+			want: 0,
+		},
+		{
+			name: "line above",
+			src: `package app
+
+import "net/http"
+
+//netdial:allow probes this client without it
+var transport = http.Transport{}
+`,
+			want: 0,
+		},
+		{
+			name: "marker without a reason",
+			src: `package app
+
+import "net/http"
+
+var transport = http.Transport{} //netdial:allow
+`,
+			want: 1,
+		},
+		{
+			name: "trailing marker does not cover the next line",
+			src: `package app
+
+import "net/http"
+
+var transport = http.Transport{} //netdial:allow probes this client without it
+var client = http.Client{}
+`,
+			want: 1,
+		},
+		{
+			name: "marker covers a package-level reference",
+			src: `package app
+
+import "net/http"
+
+//netdial:allow probes this client without it
+var transport = http.DefaultTransport
+`,
+			want: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{"internal/app/http.go": tt.src})
+			if len(violations) != tt.want {
+				t.Fatalf("scan() = %v, want %d violation(s)", violations, tt.want)
+			}
+		})
+	}
+}
+
+// TestScanExcludesHTTPFormsOutsideProductHTTP checks that the HTTP rules skip
+// internal/update and the excluded trees while the raw dial rules still cover
+// internal/update.
+func TestScanExcludesHTTPFormsOutsideProductHTTP(t *testing.T) {
+	client := "package app\n\nimport \"net/http\"\n\nvar client = http.Client{}\n"
+	tests := []struct {
+		name string
+		rel  string
+		src  string
+		want int
+	}{
+		{"internal/update is outside the HTTP rules", "internal/update/api.go", client, 0},
+		{"internal/update still flags a raw dial", "internal/update/api.go",
+			"package update\n\nimport \"net\"\n\nfunc dial() { _, _ = net.Dial(\"tcp\", \"127.0.0.1:1\") }\n", 1},
+		{"internal/update flags only the raw dial", "internal/update/api.go",
+			"package update\n\nimport (\n\t\"net\"\n\t\"net/http\"\n)\n\nvar client = http.Client{}\n\nfunc dial() { _, _ = net.Dial(\"tcp\", \"127.0.0.1:1\") }\n", 1},
+		{"internal/netdial is the dialer itself", "internal/netdial/dial.go", client, 0},
+		{"internal/testkit is test support", "internal/testkit/linktest/http.go", client, 0},
+		{"a test file is ignored", "internal/app/http_test.go", client, 0},
+		{"a tree outside internal and cmd/peers is ignored", "scripts/tool/http.go", client, 0},
+		{"cmd/peers is in scope", "cmd/peers/http.go", client, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := scanTree(t, map[string]string{tt.rel: tt.src})
+			if len(violations) != tt.want {
+				t.Fatalf("scan() = %v, want %d violation(s)", violations, tt.want)
+			}
+		})
+	}
+}
+
+// TestScanExcludesHTTPFormsWithRawDialOnly checks that a file under
+// internal/update that has both forms reports only the raw dial.
+func TestScanExcludesHTTPFormsWithRawDialOnly(t *testing.T) {
+	src := "package update\n\nimport (\n\t\"net\"\n\t\"net/http\"\n)\n\nvar client = http.Client{}\n\nfunc dial() { _, _ = net.Dial(\"tcp\", \"127.0.0.1:1\") }\n"
+	violations := scanTree(t, map[string]string{"internal/update/api.go": src})
+	if len(violations) != 1 {
+		t.Fatalf("scan() = %v, want one violation", violations)
+	}
+	if !strings.Contains(violations[0], "net.Dial") {
+		t.Fatalf("violation %q does not name %q", violations[0], "net.Dial")
+	}
+}
+
+// TestRunReportsHTTPViolations checks that run returns an error naming an HTTP
+// finding and nil for an empty tree.
+func TestRunReportsHTTPViolations(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "internal", "app", "http.go")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("creating package directory: %v", err)
+	}
+	if err := os.WriteFile(p, []byte("package app\n\nimport \"net/http\"\n\nvar client = http.Client{}\n"), 0o644); err != nil {
+		t.Fatalf("writing fixture: %v", err)
+	}
+	if err := run(root); err == nil {
+		t.Fatal("run() = nil, want an error")
+	} else if !strings.Contains(err.Error(), "dial finding(s)") {
 		t.Fatalf("run() error = %v", err)
 	}
 	if err := run(t.TempDir()); err != nil {
