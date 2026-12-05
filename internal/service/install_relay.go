@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,14 @@ func installRelay(opts Options, domain string, installStart time.Time) (Result, 
 	if err := opts.Relay.installHooksError(); err != nil {
 		return res, fmt.Errorf("cannot install the relay service: %w", err)
 	}
+	if opts.Level == LevelSystem {
+		// The account comes first, so a failure creates no file and leaves no
+		// partial installation. Each creation is recorded as it succeeds.
+		if _, err := EnsureRelayAccount(context.Background(), opts); err != nil {
+			return res, fmt.Errorf("cannot install the relay service: %w", err)
+		}
+	}
+
 	paths := opts.Relay.Paths(opts.EUID)
 	res.ConfigPath = paths.ConfigFile
 	res.UsersPath = paths.UsersFile
