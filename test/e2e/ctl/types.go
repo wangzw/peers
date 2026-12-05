@@ -1167,3 +1167,115 @@ type ChatWaitResult struct {
 	// Stderr is the process's standard error.
 	Stderr string `json:"stderr"`
 }
+
+// GatewayStartRequest starts a test gateway on a node under an id.
+type GatewayStartRequest struct {
+	// ID names the gateway on this node; starting an id already in use fails.
+	ID string `json:"id"`
+	// Listen is the TLS address the gateway accepts clients on; port 0 picks one.
+	Listen string `json:"listen"`
+	// Upstream is the plain HTTP upstream's host:port.
+	Upstream string `json:"upstream"`
+	// CertPEM and KeyPEM are the leaf the gateway presents.
+	CertPEM []byte `json:"cert_pem"`
+	KeyPEM  []byte `json:"key_pem"`
+	// Header is the forwarding header's name; empty means X-Forwarded-For.
+	Header string `json:"header,omitempty"`
+}
+
+// GatewayStartResult reports the gateway's listen address.
+type GatewayStartResult struct {
+	// Addr is the address the gateway listens on.
+	Addr string `json:"addr"`
+}
+
+// GatewayIDRequest names a gateway.
+type GatewayIDRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+}
+
+// GatewayRequestsResult lists the request lines the gateway read.
+type GatewayRequestsResult struct {
+	// Lines are the request lines in arrival order.
+	Lines []string `json:"lines"`
+}
+
+// GatewayBufferRequest switches stream buffering.
+type GatewayBufferRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// On turns buffering on or off.
+	On bool `json:"on"`
+}
+
+// GatewayCutRequest switches the idle cut on streamed responses and upgrades.
+type GatewayCutRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// IdleMS is the idle time in milliseconds; zero turns the cut off.
+	IdleMS int64 `json:"idle_ms"`
+}
+
+// GatewayMatch selects a gateway's open connections; an empty field matches
+// anything.
+type GatewayMatch struct {
+	// Path matches the request path by prefix.
+	Path string `json:"path,omitempty"`
+	// Remote equals the client's address as the gateway sees it.
+	Remote string `json:"remote,omitempty"`
+}
+
+// GatewayStallRequest stalls the selected connections of a gateway.
+type GatewayStallRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// Match selects the connections.
+	Match GatewayMatch `json:"match"`
+}
+
+// GatewayStallResult reports the stall's id.
+type GatewayStallResult struct {
+	// Stall names the stall to release.
+	Stall string `json:"stall"`
+}
+
+// GatewayUnstallRequest releases a stall of a gateway.
+type GatewayUnstallRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// Stall is the stall to release.
+	Stall string `json:"stall"`
+}
+
+// GatewayForgeRequest sets the forged forwarding header.
+type GatewayForgeRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// Value is the header value; empty turns forging off.
+	Value string `json:"value"`
+}
+
+// GatewayStripRequest switches forwarding-header stripping.
+type GatewayStripRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// On turns stripping on or off.
+	On bool `json:"on"`
+}
+
+// GatewayDelayUpgradeRequest switches the upgrade-answer delay.
+type GatewayDelayUpgradeRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// DelayMS is the delay in milliseconds; zero turns it off.
+	DelayMS int64 `json:"delay_ms"`
+}
+
+// GatewayPoolRequest switches the upstream pool.
+type GatewayPoolRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// Size is the pool size; zero turns the pool off.
+	Size int `json:"size"`
+}
