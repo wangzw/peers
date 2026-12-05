@@ -372,6 +372,8 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("chat_test.go", "chatStartResume", "chatAwait", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("chat_test.go", "chatExpectMessage", "chatAwait", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("chat_test.go", "TestChatTopicsAndLineMode", "chatAwait", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("chat_test.go", "TestChatTopicsAndLineMode", "chatAwait", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("chat_test.go", "TestChatTopicsAndLineMode", "chatAwait", 3, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("chat_test.go", "TestChatTopicsAndLineMode", "chatAwaitFrom", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("chat_test.go", "TestChatTwoHosts", "chatAwait", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("chat_test.go", "TestChatTwoHosts", "chatAwait", 2, "the callback polls no statically resolvable tool"),
