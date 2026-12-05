@@ -140,6 +140,7 @@ graph TD
     relay --> update
     relay --> runlog
     relay --> procsig
+    relay --> accountdb
     relayproto --> relayaddr
     relayserver --> relayproto
     relayserver --> relayaddr

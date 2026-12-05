@@ -47,7 +47,7 @@ The relay is used by Brokers through the engine; by `cmd/peers`, through `Run` a
 
 ### Running the Relay
 
-Called by `cmd/peers` for `peers service run --relay`. `cmd/peers` also hands `PathsFor`, `ConfigTemplate`, `relayusers.Template`, the address check and the status readers to the service module, which does not import `relay`, for installation, readiness and `peers service status --relay`.
+Called by `cmd/peers` for `peers service run --relay`. `cmd/peers` also hands `Account`, `PathsFor`, `ConfigTemplate`, `relayusers.Template`, the address check and the status readers to the service module, which does not import `relay`, for installation, readiness and `peers service status --relay`.
 
 ```go
 // Run runs the relay of the level opts.Paths describes until ctx ends. A
@@ -64,9 +64,16 @@ type Options struct {
     Logger  *slog.Logger // the run log, as the Broker's; nil: the run log on standard error through internal/runlog
 }
 
-// PathsFor returns the files of the relay service at the level the effective
-// uid selects: system for root, otherwise the account's user level.
-func PathsFor(euid int, home, runtimeDir string) Paths
+// Account returns the relay account and its group: peers-relay on Linux,
+// _peers-relay on macOS.
+func Account() (user, group string)
+
+// LevelFor returns the relay level of euid: the system level for root and for
+// the relay account, and the account's user level otherwise.
+func LevelFor(euid int) (Level, error)
+
+// PathsFor returns the files of the relay service at level.
+func PathsFor(level Level, home, runtimeDir string) Paths
 
 type Paths struct {
     Level      Level // LevelUser or LevelSystem
@@ -154,9 +161,9 @@ The relay's files are apart from every file of the Broker service (`REQ-broker-c
 |---|---|---|---|
 | configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | the account, or root at system level; 0600 (`REQ-relay-103`) |
 | users and keys file | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | as the configuration file |
-| data directory | `~/.peers/relay/` | `/var/lib/peers/relay/` | the account, or root at system level; 0700 |
-| lock file | `<runtime dir>/relay.lock` | `/run/peers/relay.lock` (`/var/run/peers/relay.lock` on macOS) | the service's account; 0600 |
-| status record file | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS) | the service's account; 0600 |
+| data directory | `~/.peers/relay/` | `/var/lib/peers-relay/` | the account, or root at system level; 0700 |
+| lock file | `<runtime dir>/relay.lock` | `/run/peers-relay/relay.lock` (`/var/lib/peers-relay/run/relay.lock` on macOS) | the service's account; 0600 |
+| status record file | `<runtime dir>/relay-status.json` | `/run/peers-relay/relay-status.json` (`/var/lib/peers-relay/run/relay-status.json` on macOS) | the service's account; 0600 |
 
 `<runtime dir>` is the account's runtime directory as the Broker resolves it (`/tmp/peers-<uid>` or its fallback). The data directory holds the files the relay generates: `<data dir>/tls/key.pem` and `<data dir>/tls/cert.pem`, mode 0600, in `self_signed` mode only, and `<data dir>/dialer-tag.key`, 32 bytes, mode 0600; removing the last changes every dialer tag. It also holds the usage file and its backup; the directory is the service's own, removed with its data by `peers uninstall --purge`. A relay that holds as root uses the version 1 system lock and status paths, `/run/peers/relay.lock` and `/run/peers/relay-status.json` on Linux and their `/var/run` counterparts on macOS, defined apart from `PathsFor` so that a later system-level path change does not move them. A system-level relay runs as root (`REQ-broker-config-089`), so the certificate and key files it names may be root's alone; a user-level relay reads them as its account.
 
@@ -403,10 +410,11 @@ The two correction items are left out when they do not apply. Each `<error>` is 
 | `internal/update` | the version check `Checker` the Broker also uses |
 | `internal/runlog` | the run log handler and level parsing the Broker also uses |
 | `internal/procsig` | `Alive` in `ReadStatus`'s caller rule and in `WaitAdopted` |
+| `internal/accountdb` | looking up the relay account's user id and the relay group |
 | fsnotify ([REF-fsnotify](../../references.md)) | watching the configuration file and the users and keys file |
 | the YAML library the Broker's configuration uses | parsing and rewriting the files through the node tree |
 
-`relay` imports neither `relayserver`'s wire protocol nor the Broker's packages (`broker`, `link`, `pairing`, `config`, `directory`, `topic`, `relayclient`, `mcpserver`), and only `cmd/peers` imports `relay`: it runs the relay and injects the paths, templates, address check and status readers into the service module, which does not import `relay`. `update`, which `relay` imports for the version checker, brings `service` and `config` into the relay's build; the relay calls neither and reads no Broker file or configuration key. `relay` reaches `relayserver` and `relayproto` along the module graph, and a relay therefore runs on a host with no Broker.
+`relay` imports neither `relayserver`'s wire protocol nor the Broker's packages (`broker`, `link`, `pairing`, `config`, `directory`, `topic`, `relayclient`, `mcpserver`), and only `cmd/peers` imports `relay`: it runs the relay and injects the account names and the paths, templates, address check and status readers into the service module, which does not import `relay` and receives the account names through `RelayHooks.Account`. `update`, which `relay` imports for the version checker, brings `service` and `config` into the relay's build; the relay calls neither and reads no Broker file or configuration key. `relay` reaches `relayserver` and `relayproto` along the module graph, and a relay therefore runs on a host with no Broker.
 
 ## UML Diagrams
 
