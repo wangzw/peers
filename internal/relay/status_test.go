@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,8 +121,8 @@ func TestStatusRecordFields(t *testing.T) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != len(statusRecordKeys) {
-		t.Errorf("the record holds %d fields, want %d: %v", len(raw), len(statusRecordKeys), raw)
+	if len(raw) < len(statusRecordKeys) {
+		t.Errorf("the record holds %d fields, want at least %d: %v", len(raw), len(statusRecordKeys), raw)
 	}
 	for _, key := range statusRecordKeys {
 		if _, ok := raw[key]; !ok {
@@ -168,6 +169,51 @@ func TestUsersStatusExcludesRevokedKeys(t *testing.T) {
 	users, keys, _ := srv.usersStatus()
 	if users != 2 || keys != 2 {
 		t.Errorf("users, keys = %d, %d; want 2, 2 (a disabled user's key counts and a revoked key does not)", users, keys)
+	}
+}
+
+// TestStatusRecordUsersWatchFields checks that the users watch fields survive a
+// record write and that unset fields are absent from the JSON.
+func TestStatusRecordUsersWatchFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay-status.json")
+	failedSince := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	checkedAt := failedSince.Add(2 * time.Second)
+	st := Status{
+		PID:                   1,
+		UsersWatch:            "failed: injected",
+		UsersWatchFailedSince: &failedSince,
+		UsersCheckedAt:        &checkedAt,
+		UsersError:            "/p/users.yaml: line 1: bad",
+	}
+	if err := writeStatusFile(path, st); err != nil {
+		t.Fatalf("writeStatusFile: %v", err)
+	}
+	got, err := ReadStatus(path)
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	if got.UsersWatch != st.UsersWatch || got.UsersError != st.UsersError {
+		t.Errorf("watch, error = %q, %q; want %q, %q", got.UsersWatch, got.UsersError, st.UsersWatch, st.UsersError)
+	}
+	if got.UsersWatchFailedSince == nil || !got.UsersWatchFailedSince.Equal(failedSince) {
+		t.Errorf("failed since = %v, want %v", got.UsersWatchFailedSince, failedSince)
+	}
+	if got.UsersCheckedAt == nil || !got.UsersCheckedAt.Equal(checkedAt) {
+		t.Errorf("checked at = %v, want %v", got.UsersCheckedAt, checkedAt)
+	}
+
+	empty := filepath.Join(t.TempDir(), "empty.json")
+	if err := writeStatusFile(empty, Status{PID: 1, UsersWatch: "ok"}); err != nil {
+		t.Fatalf("writeStatusFile(ok): %v", err)
+	}
+	data, err := os.ReadFile(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"users_watch_failed_since", "users_checked_at", "users_error"} {
+		if bytes.Contains(data, []byte(`"`+field+`"`)) {
+			t.Errorf("the record holds %q although it is unset: %s", field, data)
+		}
 	}
 }
 

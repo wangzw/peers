@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -12,8 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/internal/relay/relayusers"
@@ -440,6 +444,241 @@ func trackedHashes(s *server) map[[32]byte]bool {
 		}
 	}
 	return hashes
+}
+
+// fakeUsersFileWatcher is a users file watcher a test drives directly.
+type fakeUsersFileWatcher struct {
+	events chan fsnotify.Event
+	errs   chan error
+	addErr error
+}
+
+func newFakeUsersFileWatcher() *fakeUsersFileWatcher {
+	return &fakeUsersFileWatcher{events: make(chan fsnotify.Event), errs: make(chan error)}
+}
+
+func (f *fakeUsersFileWatcher) Add(string) error              { return f.addErr }
+func (f *fakeUsersFileWatcher) Close() error                  { return nil }
+func (f *fakeUsersFileWatcher) Events() <-chan fsnotify.Event { return f.events }
+func (f *fakeUsersFileWatcher) Errors() <-chan error          { return f.errs }
+
+// usersWatchSeams holds the tickers a watch test fires on command.
+type usersWatchSeams struct {
+	digest  chan time.Time
+	failure chan time.Time
+	retry   chan time.Time
+}
+
+// setUsersWatchSeams installs the watcher factory, a fixed clock and fake
+// tickers for a test, restoring them afterwards.
+func setUsersWatchSeams(t *testing.T, factory func() (usersFileWatcher, error)) *usersWatchSeams {
+	t.Helper()
+	oldFactory, oldTicker, oldNow := newUsersFileWatcher, newUsersWatchTicker, usersWatchNow
+	s := &usersWatchSeams{
+		digest:  make(chan time.Time, 8),
+		failure: make(chan time.Time, 8),
+		retry:   make(chan time.Time, 8),
+	}
+	digestTicker := fakeRelayTicker{ch: s.digest}
+	failureTicker := fakeRelayTicker{ch: s.failure}
+	retryTicker := fakeRelayTicker{ch: s.retry}
+	minute := 0
+	newUsersWatchTicker = func(d time.Duration) relayTicker {
+		if d == usersWatchFailureInterval {
+			return failureTicker
+		}
+		minute++
+		if minute == 1 {
+			return digestTicker
+		}
+		return retryTicker
+	}
+	newUsersFileWatcher = factory
+	usersWatchNow = func() time.Time { return time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() {
+		newUsersFileWatcher, newUsersWatchTicker, usersWatchNow = oldFactory, oldTicker, oldNow
+	})
+	return s
+}
+
+// writeUsersAndIssueKey creates a users file with alice and one key and returns
+// the path, the key and its id.
+func writeUsersAndIssueKey(t *testing.T) (path, key, id string) {
+	t.Helper()
+	dir := t.TempDir()
+	path = filepath.Join(dir, "relay-users.yaml")
+	if err := os.WriteFile(path, relayusers.Template(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relayusers.AddUser(path, "alice", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	issued, err := relayusers.IssueKey(path, "alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, issued.Key, issued.ID
+}
+
+// startWatchedServer starts a users watch over path with a server that has
+// already adopted the file.
+func startWatchedServer(t *testing.T, path string, logs *syncBuffer) (*server, *usersWatcher, context.CancelFunc) {
+	t.Helper()
+	f, err := relayusers.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := testRelayCert(t)
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv := newServer(defaultConfig(), &cert, newKeyState(f.KeySet()), logger)
+	srv.setUsers(f)
+	ctx, cancel := context.WithCancel(context.Background())
+	uw := startUsersWatch(ctx, srv, Paths{UsersFile: path}, logger)
+	return srv, uw, cancel
+}
+
+// TestUsersWatchDigestCheckFindsChange checks that a change no event reports is
+// adopted at the next digest comparison and logged.
+func TestUsersWatchDigestCheckFindsChange(t *testing.T) {
+	path, key, id := writeUsersAndIssueKey(t)
+	logs := new(syncBuffer)
+	fake := newFakeUsersFileWatcher()
+	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	srv, uw, cancel := startWatchedServer(t, path, logs)
+	defer func() { cancel(); uw.stop() }()
+
+	if _, err := relayusers.RevokeKey(path, id); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	seams.digest <- time.Now()
+	waitFor(t, 5*time.Second, "the digest check to adopt the revocation", func() bool {
+		return !keySetHas(srv, key)
+	})
+	if !strings.Contains(logs.String(), "relay: users file change found by the digest check") {
+		t.Errorf("the digest check logged no warning:\n%s", logs.String())
+	}
+}
+
+// TestUsersWatchFailureFallsBack checks that a failed watch is reported, reads
+// the file every 2 seconds, and is restored on a later retry.
+func TestUsersWatchFailureFallsBack(t *testing.T) {
+	path, key, id := writeUsersAndIssueKey(t)
+	logs := new(syncBuffer)
+	fake := newFakeUsersFileWatcher()
+	var fail atomic.Bool
+	fail.Store(true)
+	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) {
+		if fail.Load() {
+			return nil, errors.New("injected setup failure")
+		}
+		return fake, nil
+	})
+	srv, uw, cancel := startWatchedServer(t, path, logs)
+	defer func() { cancel(); uw.stop() }()
+
+	waitFor(t, 5*time.Second, "the failed watch to be recorded", func() bool {
+		watch, since, _, _ := srv.usersWatchStatus()
+		return strings.HasPrefix(watch, "failed: ") && !since.IsZero()
+	})
+	if !strings.Contains(logs.String(), "relay: users file watch failed; reading the file every 2 seconds") {
+		t.Errorf("the failed watch logged no warning:\n%s", logs.String())
+	}
+
+	if _, err := relayusers.RevokeKey(path, id); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	seams.failure <- time.Now()
+	waitFor(t, 5*time.Second, "the fallback reading to adopt the revocation", func() bool {
+		return !keySetHas(srv, key)
+	})
+
+	fail.Store(false)
+	seams.retry <- time.Now()
+	waitFor(t, 5*time.Second, "the watch to be restored", func() bool {
+		watch, since, _, _ := srv.usersWatchStatus()
+		return watch == "ok" && since.IsZero()
+	})
+	if !strings.Contains(logs.String(), "relay: users file watch restored") {
+		t.Errorf("the restored watch logged no line:\n%s", logs.String())
+	}
+}
+
+// TestUsersWatchRuntimeErrorFallsBack checks that an error the watcher reports
+// while running fails the watch, and the next 2-second reading adopts a change.
+func TestUsersWatchRuntimeErrorFallsBack(t *testing.T) {
+	path, key, id := writeUsersAndIssueKey(t)
+	logs := new(syncBuffer)
+	fake := newFakeUsersFileWatcher()
+	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	srv, uw, cancel := startWatchedServer(t, path, logs)
+	defer func() { cancel(); uw.stop() }()
+
+	go func() { fake.errs <- errors.New("injected runtime failure") }()
+	waitFor(t, 5*time.Second, "the runtime error to fail the watch", func() bool {
+		watch, since, _, _ := srv.usersWatchStatus()
+		return watch == "failed: injected runtime failure" && !since.IsZero()
+	})
+	if !strings.Contains(logs.String(), "relay: users file watch failed; reading the file every 2 seconds") {
+		t.Errorf("the failed watch logged no warning:\n%s", logs.String())
+	}
+
+	if _, err := relayusers.RevokeKey(path, id); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	seams.failure <- time.Now()
+	waitFor(t, 5*time.Second, "the fallback reading to adopt the revocation", func() bool {
+		return !keySetHas(srv, key)
+	})
+}
+
+// TestUsersWatchAddFailureFallsBack checks that failing to add the directory
+// fails the watch with that reason.
+func TestUsersWatchAddFailureFallsBack(t *testing.T) {
+	path, _, _ := writeUsersAndIssueKey(t)
+	logs := new(syncBuffer)
+	fake := newFakeUsersFileWatcher()
+	fake.addErr = errors.New("injected add failure")
+	setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	srv, uw, cancel := startWatchedServer(t, path, logs)
+	defer func() { cancel(); uw.stop() }()
+
+	waitFor(t, 5*time.Second, "the add error to fail the watch", func() bool {
+		watch, since, _, _ := srv.usersWatchStatus()
+		return watch == "failed: injected add failure" && !since.IsZero()
+	})
+}
+
+// TestUsersWatchInvalidFileSetsError checks that an invalid file records
+// users_error and keeps the adopted content, and that a valid file clears it.
+func TestUsersWatchInvalidFileSetsError(t *testing.T) {
+	path, key, _ := writeUsersAndIssueKey(t)
+	logs := new(syncBuffer)
+	fake := newFakeUsersFileWatcher()
+	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	srv, uw, cancel := startWatchedServer(t, path, logs)
+	defer func() { cancel(); uw.stop() }()
+
+	if err := os.WriteFile(path, []byte("users: hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seams.digest <- time.Now()
+	waitFor(t, 5*time.Second, "users_error to be recorded", func() bool {
+		_, _, _, usersErr := srv.usersWatchStatus()
+		return strings.Contains(usersErr, path)
+	})
+	if !keySetHas(srv, key) {
+		t.Error("an invalid file dropped the adopted key")
+	}
+
+	body := fmt.Sprintf("users:\n  bob:\n    keys:\n      - id: 8k2m9x4q\n        hash: %q\n", relayusers.HashKey("prk_bob"))
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seams.digest <- time.Now()
+	waitFor(t, 5*time.Second, "the valid file to be adopted and users_error cleared", func() bool {
+		_, _, _, usersErr := srv.usersWatchStatus()
+		return usersErr == "" && keySetHas(srv, "prk_bob")
+	})
 }
 
 // tryRegisterIgnoringErrors opens one leg, sends a registration and closes it,
