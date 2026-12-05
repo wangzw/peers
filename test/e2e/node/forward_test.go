@@ -100,6 +100,28 @@ func forwardTestReadReset(t *testing.T, conn net.Conn) {
 	}
 }
 
+// forwardTestWriteReset checks that a write on conn fails with EPIPE or
+// ECONNRESET, retrying every millisecond for up to 5 seconds after the first
+// write. Any other error fails the test at once.
+func forwardTestWriteReset(t *testing.T, conn net.Conn) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_ = conn.SetWriteDeadline(deadline)
+		_, err := conn.Write([]byte("x"))
+		if err != nil {
+			if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+				return
+			}
+			t.Fatalf("write after ResetConns = %v, want EPIPE or ECONNRESET", err)
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("write after ResetConns did not fail within 5s, want EPIPE or ECONNRESET")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // forwardTestCloseWithin runs close and fails the test when it does not return
 // within ten seconds.
 func forwardTestCloseWithin(t *testing.T, what string, close func() error) {
@@ -347,11 +369,9 @@ func TestForwarderResetConnsHalfClosed(t *testing.T) {
 		t.Fatalf("ResetConns() after a half-close = %d, want 1", got)
 	}
 	// The downstream never received a FIN, so its read reports the reset; the
-	// upstream saw the half-close already, so its reset shows on the next write.
+	// upstream already read its EOF, so the reset shows on a later write.
 	forwardTestReadReset(t, down)
-	if _, err := up.Write([]byte("x")); err == nil || (!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET)) {
-		t.Fatalf("upstream write after ResetConns = %v, want EPIPE or ECONNRESET", err)
-	}
+	forwardTestWriteReset(t, up)
 }
 
 // TestForwarderResetConnsAfterOneClose checks that a connection one side closed
