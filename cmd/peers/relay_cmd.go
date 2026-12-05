@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -412,8 +411,6 @@ func relayChangeError(lvl relay.Level, path string, err error) error {
 		return errors.New(relayNotInstalledText(lvl, path))
 	case errors.Is(err, fs.ErrPermission):
 		return fmt.Errorf("cannot change %s: permission denied", path)
-	case errors.Is(err, syscall.ELOOP):
-		return fmt.Errorf("cannot change %s: the file is a symbolic link", path)
 	}
 	return err
 }

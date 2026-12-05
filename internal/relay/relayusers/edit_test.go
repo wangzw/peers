@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -333,9 +332,9 @@ func TestTemplateCommentsSurvive(t *testing.T) {
 	}
 }
 
-// TestEditKeepsInodeOwnerAndMode checks that an edit writes through the
-// existing inode and keeps its owner and 0640 mode.
-func TestEditKeepsInodeOwnerAndMode(t *testing.T) {
+// TestEditReplacesInodeKeepsOwnerAndMode checks that an edit replaces the file
+// and keeps its owner and 0640 mode.
+func TestEditReplacesInodeKeepsOwnerAndMode(t *testing.T) {
 	path := writeUsersFile(t, string(Template()))
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatalf("chmod: %v", err)
@@ -350,8 +349,8 @@ func TestEditKeepsInodeOwnerAndMode(t *testing.T) {
 	if err := unix.Stat(path, &after); err != nil {
 		t.Fatalf("stat after: %v", err)
 	}
-	if before.Ino != after.Ino || before.Dev != after.Dev {
-		t.Errorf("inode changed: %d/%d -> %d/%d", before.Dev, before.Ino, after.Dev, after.Ino)
+	if before.Ino == after.Ino && before.Dev == after.Dev {
+		t.Errorf("inode unchanged: %d/%d", after.Dev, after.Ino)
 	}
 	if before.Uid != after.Uid || before.Gid != after.Gid {
 		t.Errorf("owner changed: %d:%d -> %d:%d", before.Uid, before.Gid, after.Uid, after.Gid)
@@ -548,8 +547,10 @@ func TestEditSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	if err := AddUser(link, "alice", ""); !errors.Is(err, syscall.ELOOP) {
-		t.Fatalf("AddUser(symlink) = %v, want syscall.ELOOP", err)
+	want := "cannot change " + link + ": the file is a symbolic link to " + target +
+		"; peers relay replaces only a regular file"
+	if err := AddUser(link, "alice", ""); err == nil || err.Error() != want {
+		t.Fatalf("AddUser(symlink) = %v, want %q", err, want)
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("the link was replaced: info %v, err %v", info, err)

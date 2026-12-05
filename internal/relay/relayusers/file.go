@@ -17,7 +17,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,6 +29,9 @@ type File struct {
 	// Digest is the digest of the bytes Load read; empty for a File not read
 	// from disk.
 	Digest string
+	// doc is the YAML document the file was read from, so edits keep comments
+	// and untouched entries in place.
+	doc *yaml.Node
 }
 
 // Digest returns "sha256:" and the lowercase hexadecimal SHA-256 of data.
@@ -106,19 +108,17 @@ func Template() []byte {
 		"users: {}\n")
 }
 
-// Load reads and validates the users and keys file at path. It holds a shared
-// flock while reading. An opening error is returned as is, so errors.Is finds
-// fs.ErrNotExist and fs.ErrPermission; an invalid file returns a *FileError.
+// Load reads and validates the users and keys file at path. It takes no lock:
+// a replacement writes a new file and renames it over the old one, so a reader
+// sees the old or the new content in full. An opening error is returned as is,
+// so errors.Is finds fs.ErrNotExist and fs.ErrPermission; an invalid file
+// returns a *FileError.
 func Load(path string) (*File, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH); err != nil {
-		return nil, err
-	}
-	defer func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) }()
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
@@ -167,6 +167,7 @@ func decode(path string, data []byte) (*yaml.Node, *File, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	file.doc = &doc
 	return &doc, file, nil
 }
 
