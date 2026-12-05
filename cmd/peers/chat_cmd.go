@@ -27,6 +27,7 @@ func (a *app) newChatCommand() *cobra.Command {
 
 func (a *app) newChatNewCommand() *cobra.Command {
 	var json bool
+	var topics []string
 	cmd := &cobra.Command{
 		Use:   "new <name>",
 		Short: "Create and run a chat session",
@@ -36,10 +37,13 @@ func (a *app) newChatNewCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.deps.chatNew(cmd.Context(), args[0], a.chatIO(workDir, json))
+			o := a.chatIO(workDir, json)
+			o.Topics = topics
+			return a.deps.chatNew(cmd.Context(), args[0], o)
 		},
 	}
 	cmd.Flags().BoolVar(&json, "json", false, "select line mode and JSON records on a terminal")
+	cmd.Flags().StringArrayVar(&topics, "topic", nil, "join a topic when the session is created (may be repeated)")
 	return cmd
 }
 

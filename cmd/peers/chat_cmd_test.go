@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -114,6 +115,26 @@ func TestChatNewPassesItsArguments(t *testing.T) {
 	}
 }
 
+// TestChatNewAcceptsTopicFlags checks that chat new accepts the repeatable
+// --topic flag and passes the topics to the wired function in order.
+func TestChatNewAcceptsTopicFlags(t *testing.T) {
+	a, stdout, stderr, stub := newChatDispatchApp(t)
+
+	args := []string{"chat", "new", "alice", "--topic", "t1", "--topic", "a,b", "--topic", "t1"}
+	if got := a.run(context.Background(), args); got != exitOK {
+		t.Fatalf("run(%v) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
+	}
+	if len(stub.newCalls) != 1 {
+		t.Fatalf("chatNew calls = %d, want 1", len(stub.newCalls))
+	}
+	if want := []string{"t1", "a,b", "t1"}; !reflect.DeepEqual(stub.newCalls[0].io.Topics, want) {
+		t.Errorf("Topics = %v, want %v", stub.newCalls[0].io.Topics, want)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Errorf("output = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+	}
+}
+
 // TestChatResumePassesItsArguments checks that chat resume passes the argument
 // and an empty working directory to the wired function.
 func TestChatResumePassesItsArguments(t *testing.T) {
@@ -197,6 +218,7 @@ func TestChatUsageErrorsExitTwo(t *testing.T) {
 		{"chat", "rename", "a", "b", "c"},
 		{"chat", "delete"},
 		{"chat", "new", "a", "--bogus"},
+		{"chat", "resume", "a", "--topic", "t1"},
 		{"chat", "list", "--json"},
 	}
 	for _, args := range cases {

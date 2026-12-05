@@ -302,6 +302,22 @@ func chatStartNew(t *testing.T, host *harness.Node, name, workdir string) (*harn
 	return c, session
 }
 
+// chatStartNewWithTopics starts "peers chat new" with the topics named by
+// --topic, then waits for its session record and first registration.
+func chatStartNewWithTopics(t *testing.T, host *harness.Node, name, workdir string, topics ...string) (*harness.Chat, chatEvent) {
+	t.Helper()
+	args := []string{"new", name}
+	for _, topic := range topics {
+		args = append(args, "--topic", topic)
+	}
+	c := host.StartChat(t, harness.ChatSpec{Args: args, Workdir: workdir})
+	session := chatAwait(t, c, harness.EventTimeout, "the session record of "+name, func(ev chatEvent) bool {
+		return ev.Type == "session"
+	})
+	chatAwaitRegistered(t, c)
+	return c, session
+}
+
 // chatStartResume starts "peers chat resume" and waits for its session record
 // and first registration.
 func chatStartResume(t *testing.T, host *harness.Node, nameOrID, workdir string) (*harness.Chat, chatEvent) {
@@ -1510,6 +1526,66 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		brokerOff, _ := chatStartNew(t, disabled, "brokeroff", repoOff)
 		chatStayTopics(t, brokerOff)
 		chatStop(t, brokerOff)
+	})
+
+	t.Run("REQ-human-channel-036 topics at creation", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-topics-at-creation"})
+		chatBroker(t, host, "topics-at-creation")
+		plain := host.Workspace(t, "plain", "", "")
+
+		alice, _ := chatStartNewWithTopics(t, host, "alice", plain, "t1", "t2")
+		chatWaitTopics(t, alice, "t1", "t2")
+		bob, _ := chatStartNewWithTopics(t, host, "bob", plain, "t1")
+		chatWaitTopics(t, bob, "t1")
+
+		aliceSelf := chatSelf(t, alice)
+		bobSelf := chatSelf(t, bob)
+		harness.Eventually(t, harness.EventTimeout, "each session lists the other", func() (bool, string) {
+			aliceSeesBob := false
+			for _, agent := range chatSelf(t, alice).Agents {
+				if agent.Address == bobSelf.SelfAddress {
+					aliceSeesBob = true
+				}
+			}
+			bobSeesAlice := false
+			for _, agent := range chatSelf(t, bob).Agents {
+				if agent.Address == aliceSelf.SelfAddress {
+					bobSeesAlice = true
+				}
+			}
+			if !aliceSeesBob || !bobSeesAlice {
+				return false, fmt.Sprintf("alice sees bob: %v, bob sees alice: %v", aliceSeesBob, bobSeesAlice)
+			}
+			return true, ""
+		})
+		chatStop(t, bob)
+		chatStop(t, alice)
+
+		resumed, _ := chatStartResume(t, host, "alice", plain)
+		chatWaitTopics(t, resumed, "t1", "t2")
+		chatStop(t, resumed)
+
+		projectOff := host.Workspace(t, "project", "https://github.com/org/repo", "topics: [t3]\nauto_join: false\n")
+		carol, _ := chatStartNewWithTopics(t, host, "carol", projectOff, "t1")
+		chatWaitTopics(t, carol, "t1")
+		joined := chatJoinDefault(t, carol)
+		chatMustOK(t, joined)
+		if topics := chatData[chatChangeTopicsData](t, joined).Topics; !chatSameSet(topics, []string{"t1", "t3"}) {
+			t.Fatalf("the join without a name left %v, want t1 and t3", topics)
+		}
+		chatStop(t, carol)
+
+		res := chatRun(t, host, "chat", "new", "dave", "--topic", "")
+		if res.ExitCode != 1 {
+			t.Fatalf("peers chat new with an empty topic exit code = %d, want 1; standard error: %q", res.ExitCode, res.Stderr)
+		}
+		wantErr := `cannot create chat session "dave": topic name "" must be 1 to 256 bytes of UTF-8 without control characters; nothing was created`
+		if !strings.Contains(res.Stderr, wantErr) {
+			t.Fatalf("standard error = %q, want it to state %q", res.Stderr, wantErr)
+		}
+		if _, ok := chatFindRow(chatList(t, host), "dave"); ok {
+			t.Fatal("the list contains the chat session dave after a refused creation")
+		}
 	})
 
 	t.Run("REQ-topics-034 broker restart", func(t *testing.T) {

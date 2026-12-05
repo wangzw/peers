@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -303,6 +305,230 @@ func TestNewNonCompliantNameFails(t *testing.T) {
 	}
 	if listed := listedNames(t, dir); len(listed) != 0 {
 		t.Fatalf("stored sessions = %v, want none", listed)
+	}
+}
+
+// TestNewRejectsInvalidTopicNames checks that New refuses each illegal topic
+// name before resolving the default topic, with the stated text, and stores
+// nothing.
+func TestNewRejectsInvalidTopicNames(t *testing.T) {
+	previous := defaultTopicsOf
+	t.Cleanup(func() { defaultTopicsOf = previous })
+	called := false
+	defaultTopicsOf = func(context.Context, string, *slog.Logger) adapter.DefaultTopicsResult {
+		called = true
+		return adapter.DefaultTopicsResult{Settled: false}
+	}
+
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"too long", strings.Repeat("a", 257)},
+		{"invalid utf-8", "\xff"},
+		{"control character", "a\x00b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			dir := entryChatDir(t)
+			err := New(t.Context(), "alice", Options{
+				Dir:     dir,
+				WorkDir: t.TempDir(),
+				Topics:  []string{"ok", tc.value},
+				Stdin:   strings.NewReader(""),
+				Stdout:  io.Discard,
+				Stderr:  io.Discard,
+			})
+			want := fmt.Sprintf(`cannot create chat session "alice": topic name %q must be 1 to 256 bytes of UTF-8 without control characters; nothing was created`, tc.value)
+			if err == nil || err.Error() != want {
+				t.Fatalf("New = %v, want %q", err, want)
+			}
+			if called {
+				t.Fatal("New resolved the default topic before checking the topic names")
+			}
+			entries, readErr := os.ReadDir(dir)
+			if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+				t.Fatalf("ReadDir(%s): %v", dir, readErr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("the chat directory holds %d entries after a refused creation, want 0", len(entries))
+			}
+		})
+	}
+}
+
+// TestNewDedupesAndStoresTopics checks that the topics named at creation are
+// stored once each, in the order first given, as private topics without a
+// description, and that the default topics are unchanged.
+func TestNewDedupesAndStoresTopics(t *testing.T) {
+	dir := entryChatDir(t)
+	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+
+	if err := New(t.Context(), "alice", Options{
+		Dir:       dir,
+		WorkDir:   t.TempDir(),
+		Topics:    []string{"t1", "t2", "t1"},
+		Stdin:     strings.NewReader(""),
+		Stdout:    io.Discard,
+		Stderr:    io.Discard,
+		Connector: entryConnector(server),
+	}); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	listed, errs := store.List()
+	if len(errs) != 0 || len(listed) != 1 {
+		t.Fatalf("List = (%v, %v), want one session and no errors", listed, errs)
+	}
+	sess := listed[0].Session
+	if sess.DefaultTopics == nil || len(sess.DefaultTopics) != 0 {
+		t.Fatalf("DefaultTopics = %#v, want an empty list", sess.DefaultTopics)
+	}
+	want := []Topic{{Name: "t1"}, {Name: "t2"}}
+	if !reflect.DeepEqual(sess.Topics, want) {
+		t.Fatalf("Topics = %#v, want %#v", sess.Topics, want)
+	}
+}
+
+// TestNewAcceptsA256ByteTopicName checks that a topic name of exactly 256
+// bytes is accepted and stored.
+func TestNewAcceptsA256ByteTopicName(t *testing.T) {
+	dir := entryChatDir(t)
+	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	name := strings.Repeat("a", 256)
+
+	if err := New(t.Context(), "alice", Options{
+		Dir:       dir,
+		WorkDir:   t.TempDir(),
+		Topics:    []string{name},
+		Stdin:     strings.NewReader(""),
+		Stdout:    io.Discard,
+		Stderr:    io.Discard,
+		Connector: entryConnector(server),
+	}); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	listed, _ := store.List()
+	if len(listed) != 1 || len(listed[0].Session.Topics) != 1 || listed[0].Session.Topics[0].Name != name {
+		t.Fatalf("stored topics = %#v, want the 256-byte name", listed)
+	}
+}
+
+// TestNewJoinsTopicNamesWhateverAutoJoin checks that the first registration
+// joins the topics named at creation even with both auto-join switches off.
+func TestNewJoinsTopicNamesWhateverAutoJoin(t *testing.T) {
+	previous := defaultTopicsOf
+	t.Cleanup(func() { defaultTopicsOf = previous })
+	defaultTopicsOf = func(context.Context, string, *slog.Logger) adapter.DefaultTopicsResult {
+		return adapter.DefaultTopicsResult{Settled: true, Topics: []string{"default"}, AutoJoinOff: true}
+	}
+
+	dir := entryChatDir(t)
+	broker := &scriptedBroker{}
+	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	stdin, stdinW := io.Pipe()
+	t.Cleanup(func() {
+		_ = stdinW.Close()
+		_ = stdin.Close()
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- New(context.Background(), "alice", Options{
+			Dir:       dir,
+			WorkDir:   t.TempDir(),
+			Topics:    []string{"t1", "t2"},
+			Stdin:     stdin,
+			Stdout:    io.Discard,
+			Stderr:    io.Discard,
+			Connector: entryConnector(server),
+		})
+	}()
+
+	conn := nextAgentConn(t, server)
+	if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	waitForSession(t, "the topics named at creation are joined", func() bool {
+		return broker.joinCount("t1") == 1 && broker.joinCount("t2") == 1
+	})
+	if got := broker.joinNames(); len(got) != 2 {
+		t.Fatalf("joins = %v, want t1 and t2 only", got)
+	}
+
+	_ = stdinW.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("New did not end after standard input closed")
+	}
+}
+
+// TestNewJoinsADefaultTopicNamedAtCreationOnce checks that a default topic also
+// named at creation is joined once.
+func TestNewJoinsADefaultTopicNamedAtCreationOnce(t *testing.T) {
+	previous := defaultTopicsOf
+	t.Cleanup(func() { defaultTopicsOf = previous })
+	defaultTopicsOf = func(context.Context, string, *slog.Logger) adapter.DefaultTopicsResult {
+		return adapter.DefaultTopicsResult{Settled: true, Topics: []string{"t1"}}
+	}
+
+	dir := entryChatDir(t)
+	broker := &scriptedBroker{}
+	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	stdin, stdinW := io.Pipe()
+	t.Cleanup(func() {
+		_ = stdinW.Close()
+		_ = stdin.Close()
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- New(context.Background(), "alice", Options{
+			Dir:       dir,
+			WorkDir:   t.TempDir(),
+			Topics:    []string{"t1"},
+			Stdin:     stdin,
+			Stdout:    io.Discard,
+			Stderr:    io.Discard,
+			Connector: entryConnector(server),
+		})
+	}()
+
+	conn := nextAgentConn(t, server)
+	if err := conn.Complete("agent-1", "alice@hostA", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	waitForSession(t, "the topic named at creation is joined", func() bool {
+		return broker.joinCount("t1") == 1
+	})
+	time.Sleep(50 * time.Millisecond)
+	if got := broker.joinCount("t1"); got != 1 {
+		t.Fatalf("t1 was joined %d times, want 1", got)
+	}
+
+	_ = stdinW.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("New did not end after standard input closed")
 	}
 }
 

@@ -43,10 +43,10 @@ func Open(dir string) (*Store, error) {
 	return nil, fmt.Errorf("cannot open the chat directory %s: %w", dir, err)
 }
 
-// Create creates a session named name with the given default topics and
-// returns it running. A name that fails the compliance check or that another
-// session has creates nothing.
-func (s *Store) Create(name string, defaultTopics []string) (*Running, error) {
+// Create creates a session named name with the given default topics and first
+// membership topics and returns it running. A name that fails the compliance
+// check or that another session has creates nothing.
+func (s *Store) Create(name string, defaultTopics, topics []string) (*Running, error) {
 	if err := envelope.CheckName(name); err != nil {
 		return nil, err
 	}
@@ -71,12 +71,16 @@ func (s *Store) Create(name string, defaultTopics []string) (*Running, error) {
 	if defaultTopics == nil {
 		defaultTopics = []string{}
 	}
+	membership := make([]Topic, len(topics))
+	for i, topic := range topics {
+		membership[i] = Topic{Name: topic}
+	}
 	sess := Session{
 		ID:            id,
 		Name:          name,
 		CreatedAt:     time.Now().UTC().Truncate(time.Second),
 		DefaultTopics: defaultTopics,
-		Topics:        []Topic{},
+		Topics:        membership,
 	}
 	dir, run, err := createSessionDir(s.dir, sess)
 	if err != nil {
