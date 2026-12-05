@@ -17,7 +17,7 @@ peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；不支持原生 W
 curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh | sh
 ```
 
-重开已经打开的 Claude Code 会话，再用 `claude mcp get peer` 检查注册结果。[安装 peers]({{< relref "guides/install.md" >}})介绍系统级安装以及其他安装方式。
+重开已经打开的 Claude Code 会话，再用 `claude mcp get peer` 检查注册结果。主机没有服务管理器时，这条命令不安装服务，并打印启动 Broker 的命令 `peers service run`。[安装 peers]({{< relref "guides/install.md" >}})介绍系统级安装、没有服务管理器的主机以及其他安装方式。
 
 ## 谁能和谁通信
 

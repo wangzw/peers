@@ -39,7 +39,7 @@ No. Brokers connect directly, or through an optional relay that both users choos
 
 ## Do I have to start a Broker by hand?
 
-A session never starts a Broker. If the host already has a system Broker you can use, register the MCP server only; the session connects to it. Otherwise, start one yourself: install the user service with `peers service install`, which starts it immediately and starts it at login from then on, or run `peers service run` in a terminal outside Claude Code. The install script already installs and starts the Broker service at the level it installs, so an installation done with it needs no further step unless `--no-service` was passed. See [Run the Broker as a service]({{< relref "guides/run-as-service.md" >}}).
+A session never starts a Broker. If the host already has a system Broker you can use, register the MCP server only; the session connects to it. Otherwise, start one yourself: install the user service with `peers service install`, which starts it immediately and starts it at login from then on, or run `peers service run` in a terminal outside Claude Code. The install script already installs and starts the Broker service at the level it installs, so an installation done with it needs no further step unless `--no-service` was passed or the host has no service manager. See [Run the Broker as a service]({{< relref "guides/run-as-service.md" >}}).
 
 ## What happens when no Broker is running?
 

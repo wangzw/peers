@@ -17,7 +17,7 @@ description: "Install peers, register the MCP server and send a first message be
 curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh | sh
 ```
 
-Reopen any Claude Code session that is already open, then check the registration with `claude mcp get peer`. [Install `peers`]({{< relref "guides/install.md" >}}) covers the system installation and the other ways to install.
+Reopen any Claude Code session that is already open, then check the registration with `claude mcp get peer`. On a host without a service manager, the command installs without a service and prints `peers service run`, the command that starts the Broker. [Install `peers`]({{< relref "guides/install.md" >}}) covers the system installation, the host without a service manager and the other ways to install.
 
 ## Who can talk to whom
 
