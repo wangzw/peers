@@ -33,6 +33,7 @@ type Link struct {
 	enforcementMinTime          time.Duration
 	localNets                   func() ([]*net.IPNet, error)
 	onDial                      func(address string)
+	offset                      func(bound time.Duration) time.Duration
 	randRead                    func([]byte) (int, error)
 	dialContext                 func(ctx context.Context, network, address string) (net.Conn, error)
 	afterHelloSent              func()
@@ -45,12 +46,13 @@ type Link struct {
 	closed bool
 
 	// --- records and link up/down notifications ---
-	records  map[Fingerprint]*record
-	dropGen  map[Fingerprint]uint64
-	dropping map[Fingerprint]chan struct{}
-	subMu    sync.RWMutex
-	subs     []subscription
-	notifier *notifier
+	records     map[Fingerprint]*record
+	dropGen     map[Fingerprint]uint64
+	dropping    map[Fingerprint]chan struct{}
+	subMu       sync.RWMutex
+	subs        []subscription
+	failureSubs []func(Fingerprint, FailureReport)
+	notifier    *notifier
 
 	// --- TLS dialing, server credentials and gRPC streams ---
 	unauth          *unauthRegistry

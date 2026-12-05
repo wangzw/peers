@@ -82,6 +82,20 @@ type RelayFailure struct {
 	Relay string
 }
 
+// FailureReport describes a dial round that ended in backoff or rejected, or an
+// incoming Hello refused for an incompatible link protocol version.
+type FailureReport struct {
+	// LastFailure is the record's most recent failure.
+	LastFailure FailReason
+	// LastRelayFailure is the dialer record's latest relay attempt outcome.
+	LastRelayFailure RelayFailure
+	// NotRegisteredOnly is true when every attempt of the round failed and
+	// every relay tried said the peer is not registered there and has not
+	// restarted since the link went down; false until the relay client can
+	// report both.
+	NotRegisteredOnly bool
+}
+
 // LinkState is the state of the link to one peer.
 type LinkState struct {
 	// Phase is the current phase.
