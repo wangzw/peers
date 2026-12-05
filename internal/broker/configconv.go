@@ -119,7 +119,8 @@ func configErrorCode(err error) localpb.ErrorCode {
 		errors.Is(err, config.ErrInvalidCombination),
 		errors.Is(err, config.ErrTooManyAddresses),
 		errors.Is(err, config.ErrTooManyRelayAddresses),
-		errors.Is(err, config.ErrUnknownRelay):
+		errors.Is(err, config.ErrUnknownRelay),
+		errors.Is(err, config.ErrRelayEntryReadOnly):
 		return localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT
 	case errors.Is(err, config.ErrLowPortDenied):
 		return localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED

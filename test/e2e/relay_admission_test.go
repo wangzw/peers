@@ -114,6 +114,9 @@ func TestRelaySourcesPerRelay(t *testing.T) {
 	}
 	relay1 := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
 	relay2 := c.StartRelayNode(t, "relay2", harness.RelayNodeSpec{})
+	// The dialer runs on the relay's own node, whose system roots do not hold
+	// the test authority, so install it in that node's trust directory.
+	c.TrustCA(t, "relay1", ca.CertPEM())
 
 	relay1.AddUser(t, "bob")
 	keyB1, _ := relay1.IssueKey(t, "bob")
@@ -161,15 +164,12 @@ func TestRelaySourcesPerRelay(t *testing.T) {
 	// per-source limit. B logs a source_limit eviction naming R1 as the source,
 	// which is the evidence that the relay source went over its limit.
 	relaySource := "relay://" + relay1.Address()
-	// The dialer runs on the relay's own node, where the test CA is not in the
-	// system roots, so it pins the relay's certificate.
 	c.RelayDialerStart(t, "relay1", harness.RelayDialerSpec{
-		Relay:       relay1.Address(),
-		APIKey:      keyM,
-		Fingerprint: relay1.Fingerprint(),
-		ID:          admRelayID(t, hostB, relay1.Address()),
-		Mode:        "hold",
-		Hold:        admPerSourceLimit + 4,
+		Relay:  relay1.Address(),
+		APIKey: keyM,
+		ID:     admRelayID(t, hostB, relay1.Address()),
+		Mode:   "hold",
+		Hold:   admPerSourceLimit + 4,
 	})
 	defer c.RelayDialerStop(t, "relay1")
 	relayLimits := admSourceLimitCount(t, hostB, relaySource)

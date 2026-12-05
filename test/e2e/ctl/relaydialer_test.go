@@ -2,6 +2,8 @@ package ctl_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,18 +15,21 @@ import (
 // TestCtlRelayDialer drives the test relay dialer through the control protocol
 // and checks the hold count and the stop.
 func TestCtlRelayDialer(t *testing.T) {
-	_, client := newTestAgent(t)
 	relay := relaytest.New(t, relaytest.Options{Manual: true})
+	trustDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(trustDir, "test-ca.crt"), relay.CAPEM(), 0o644); err != nil {
+		t.Fatalf("writing the relay authority: %v", err)
+	}
+	_, _, client := newTestAgentWithExtra(t, map[string]string{"SSL_CERT_DIR": trustDir})
 	ctx := context.Background()
 
 	const id = "0123456789abcdefghjkmnpqrstvwxyz"
 	if err := client.StartRelayDialer(ctx, ctl.RelayDialerStartRequest{
-		Relay:       relay.Addr(),
-		Fingerprint: relay.Fingerprint(),
-		APIKey:      "ctl-relay-key",
-		ID:          id,
-		Mode:        "hold",
-		Hold:        2,
+		Relay:  relay.Addr(),
+		APIKey: "ctl-relay-key",
+		ID:     id,
+		Mode:   "hold",
+		Hold:   2,
 	}); err != nil {
 		t.Fatalf("StartRelayDialer: %v", err)
 	}

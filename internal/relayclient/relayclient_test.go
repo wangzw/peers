@@ -4,7 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
@@ -269,24 +268,6 @@ func TestErrorCertificateCauseText(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestErrorCertificateFingerprintText checks that a fingerprint mismatch shows
-// a fixed sentence rather than the cause's text.
-func TestErrorCertificateFingerprintText(t *testing.T) {
-	const (
-		relayAddr = "relay.example.net:17444"
-		entryName = "home"
-		want      = "relay certificate could not be verified: relay home (relay.example.net:17444): the certificate does not match the configured fingerprint"
-	)
-	cause := verifyRelay(tls.ConnectionState{PeerCertificates: []*x509.Certificate{{RawSubjectPublicKeyInfo: []byte("relay-key")}}}, strings.Repeat("00", 32), nil, "relay.example")
-	if cause == nil {
-		t.Fatal("verifyRelay accepted the wrong fingerprint")
-	}
-	got := (&Error{Reason: CertificateUnverified, Relay: relayAddr, Name: entryName, Cause: cause}).Error()
-	if got != want {
-		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
 

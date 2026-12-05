@@ -2,10 +2,8 @@ package relayclient
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -48,7 +46,6 @@ type legSpec struct {
 	name        string
 	address     string
 	apiKey      string
-	fingerprint string
 	rootCAs     *x509.CertPool
 	dialTimeout time.Duration
 	afterFunc   func(d time.Duration, f func()) (stop func() bool)
@@ -59,7 +56,6 @@ func newLegSpec(e config.RelayEntry, rootCAs *x509.CertPool, dialTimeout time.Du
 		name:        e.Name,
 		address:     e.Address,
 		apiKey:      e.APIKey,
-		fingerprint: e.Fingerprint,
 		rootCAs:     rootCAs,
 		dialTimeout: dialTimeout,
 		afterFunc:   afterFunc,
@@ -92,7 +88,7 @@ func dialLeg(ctx context.Context, s legSpec) (*leg, error) {
 	}
 	var verifyErr error
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
-		err := verifyRelay(cs, s.fingerprint, s.rootCAs, host)
+		err := verifyRelay(cs, s.rootCAs, host)
 		if err != nil {
 			verifyErr = err
 		}
@@ -142,23 +138,11 @@ func dialLegCause(dctx context.Context, err error) error {
 	return err
 }
 
-// errFingerprintMismatch marks a relay certificate whose public key does not
-// match the configured fingerprint.
-var errFingerprintMismatch = errors.New("relay certificate does not match the configured fingerprint")
-
-func verifyRelay(cs tls.ConnectionState, pin string, roots *x509.CertPool, host string) error {
+func verifyRelay(cs tls.ConnectionState, roots *x509.CertPool, host string) error {
 	if len(cs.PeerCertificates) == 0 {
 		return errors.New("the relay presented no certificate")
 	}
 	leaf := cs.PeerCertificates[0]
-	if pin != "" {
-		sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
-		got := hex.EncodeToString(sum[:])
-		if !strings.EqualFold(got, pin) {
-			return fmt.Errorf("%w: got %s", errFingerprintMismatch, got)
-		}
-		return nil
-	}
 	opts := x509.VerifyOptions{
 		Roots:         roots,
 		DNSName:       host,

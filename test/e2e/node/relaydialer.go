@@ -45,8 +45,6 @@ type RelayDialerSpec struct {
 	Name string
 	// APIKey is the relay user's key.
 	APIKey string
-	// Fingerprint pins the relay certificate; empty verifies system roots.
-	Fingerprint string
 	// ID is the rendezvous id to dial.
 	ID string
 	// Mode is RelayDialerHold or RelayDialerHello.
@@ -185,11 +183,10 @@ func (a *Agent) newRelayDialer(spec RelayDialerSpec) *relayDialer {
 		name = "dialer"
 	}
 	entry := config.RelayEntry{
-		Name:        name,
-		Address:     relay,
-		APIKey:      spec.APIKey,
-		Fingerprint: spec.Fingerprint,
-		Register:    false,
+		Name:     name,
+		Address:  relay,
+		APIKey:   spec.APIKey,
+		Register: false,
 	}
 	client, err := relayclient.New(relayclient.Options{
 		Identity:   identity,

@@ -221,6 +221,10 @@ func TestCheckEdge(t *testing.T) {
 			from: project("internal/config"), to: project("relayaddr"),
 		},
 		{
+			name: "config may import relayproto",
+			from: project("internal/config"), to: project("relayproto"),
+		},
+		{
 			name: "relay may import relaypb",
 			from: project("internal/relay"), to: project("internal/relay/relaypb"),
 		},

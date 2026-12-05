@@ -178,19 +178,22 @@ func TestRelayDialerTrustsTheNodeTrustDir(t *testing.T) {
 // replaces one the relay closes, and reports the count.
 func TestRelayDialerHold(t *testing.T) {
 	relay := relaytest.New(t, relaytest.Options{Manual: true})
+	trustDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(trustDir, "test-ca.crt"), relay.CAPEM(), 0o644); err != nil {
+		t.Fatalf("writing the relay authority: %v", err)
+	}
 	tb := NewTB("relay-dialer", t.TempDir())
-	agent := NewAgent(tb, BaseEnv{Home: t.TempDir()}, os.Args[0], t.TempDir())
+	agent := NewAgent(tb, BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH"), Extra: map[string]string{"SSL_CERT_DIR": trustDir}}, os.Args[0], t.TempDir())
 	defer func() { _ = agent.Close() }()
 
 	const apiKey = "relay-dialer-key"
 	const id = "0123456789abcdefghjkmnpqrstvwxyz"
 	if err := agent.StartRelayDialer(RelayDialerSpec{
-		Relay:       relay.Addr(),
-		APIKey:      apiKey,
-		Fingerprint: relay.Fingerprint(),
-		ID:          id,
-		Mode:        RelayDialerHold,
-		Hold:        3,
+		Relay:  relay.Addr(),
+		APIKey: apiKey,
+		ID:     id,
+		Mode:   RelayDialerHold,
+		Hold:   3,
 	}); err != nil {
 		t.Fatalf("StartRelayDialer: %v", err)
 	}

@@ -16,8 +16,6 @@ type RelayDialerSpec struct {
 	Name string
 	// APIKey is the relay user's key.
 	APIKey string
-	// Fingerprint pins the relay certificate; empty verifies system roots.
-	Fingerprint string
 	// ID is the rendezvous id to dial.
 	ID string
 	// Mode is "hold" or "hello".
@@ -46,14 +44,13 @@ type RelayDialerStatus struct {
 func (c *Cluster) RelayDialerStart(t testing.TB, node string, spec RelayDialerSpec) {
 	t.Helper()
 	err := c.control(node).StartRelayDialer(context.Background(), ctl.RelayDialerStartRequest{
-		Relay:       spec.Relay,
-		Name:        spec.Name,
-		APIKey:      spec.APIKey,
-		Fingerprint: spec.Fingerprint,
-		ID:          spec.ID,
-		Mode:        spec.Mode,
-		Hold:        spec.Hold,
-		TimeoutMS:   spec.Timeout.Milliseconds(),
+		Relay:     spec.Relay,
+		Name:      spec.Name,
+		APIKey:    spec.APIKey,
+		ID:        spec.ID,
+		Mode:      spec.Mode,
+		Hold:      spec.Hold,
+		TimeoutMS: spec.Timeout.Milliseconds(),
 	})
 	if err != nil {
 		t.Fatalf("harness: node %s: starting the relay dialer: %v", node, err)

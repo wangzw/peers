@@ -10,7 +10,7 @@
 - Derive the default alias from the system hostname and the account running the Broker when no alias is configured (`REQ-broker-pairing-002`).
 - Derive this run's advertised address list: the direct items from the listen address, `broker.advertise` and `broker.advertise_extra`, taking the addresses of the interface that holds the default route when listening on every address, followed by a relay item for each relay entry set to register, whatever that relay's state, for use by [link](design-link.md), [pairing](design-pairing.md) and [directory](design-directory.md) ([ADR-advertised-address](../../adr/adr-advertised-address.md), `REQ-broker-config-030`, `REQ-broker-config-031`, `REQ-broker-config-033`, `REQ-broker-config-035`, `REQ-broker-config-077`).
 - Re-enumerate the local addresses every `broker.address_check_interval` and notify subscribers when the advertised address list changes (`REQ-broker-discovery-016`).
-- Store the relay entries, each named and giving the relay's address, a relay API key, an optional pinned certificate fingerprint and whether the Broker registers there, and notify the relay client when they change (`REQ-broker-config-072`, `REQ-broker-config-073`, `REQ-relay-036`).
+- Store the relay entries, each named and giving the relay's address, a relay API key, whether the Broker trusts a self-signed certificate of that relay and whether the Broker registers there, and notify the relay client when they change (`REQ-broker-config-072`, `REQ-broker-config-073`, `REQ-relay-036`).
 - Provide the system hostname, for `pairing` to show the local address in the result of creating a pairing key (`REQ-broker-pairing-028`).
 - Store the two secrets, the pre-provisioned static key and the relay API keys: each is set only through the configuration file, no command or tool sets, changes, deletes or shows it, a read states only whether it is set, and neither audit nor logs record its value; validate the length of a pre-provisioned static key ([ADR-static-pairing-key](../../adr/adr-static-pairing-key.md), `REQ-broker-pairing-029` to `REQ-broker-pairing-031`, `REQ-broker-config-075`, `REQ-broker-config-076`, `REQ-broker-config-078`, `REQ-broker-config-095`).
 - Provide reading by key and a validated modification of every other key: after validation passes, persist, update memory, write an audit record and notify the callers subscribed to that key (`REQ-broker-config-001`, `REQ-broker-config-002`, `REQ-broker-config-006`, `REQ-broker-config-121`, `REQ-broker-config-122`).
@@ -65,8 +65,8 @@ func Set(actor Actor, key string, v Value) (old Value, err error)
 
 // KeyPatterns returns the key names with a variable part, written with <name> for
 // the relay entry's name: relays.<name>.address, relays.<name>.api_key,
-// relays.<name>.fingerprint, relays.<name>.register. Completion and the reference
-// page test use it beside the fixed key names.
+// relays.<name>.register, relays.<name>.trust_self_signed. Completion and the
+// reference page test use it beside the fixed key names.
 func KeyPatterns() []string
 
 // Secret returns the value of the pre-provisioned static key, empty when unset; it
@@ -102,20 +102,24 @@ func Advertised() []AdvertisedAddr
 // the fingerprint and recomputes the advertised address list.
 func SetLocalFingerprint(fp [32]byte)
 
-// RelayEntry is one configured relay. Address is canonical, Fingerprint lowercase
-// or empty.
+// RelayEntry is one configured relay; Address is canonical.
 type RelayEntry struct {
-    Name        string
-    Address     string
-    APIKey      string
-    Fingerprint string
-    Register    bool
+    Name            string
+    Address         string
+    APIKey          string
+    Register        bool
+    TrustSelfSigned bool
 }
 
 // Relays returns the relay entries in file order, API keys included; it and
 // SubscribeRelays' notification lists are the only paths by which a relay API key
 // leaves this package, called by the relay client.
 func Relays() []RelayEntry
+
+// ObsoleteKeys returns the relay entry keys that are no longer used and are
+// ignored, relays.<name>.fingerprint for each entry that has one, in file order;
+// nil before Load.
+func ObsoleteKeys() []string
 
 // SubscribeRelays registers a change notification for the relay entries; each
 // notification carries the whole list before and after and is delivered in commit
@@ -242,9 +246,9 @@ type PathSet struct {
 }
 ```
 
-Semantics of calling an exported function before loading: `Get`, `Set` and `ReadAudit` return `ErrNotLoaded`; `All` and `Advertised` return `nil`; `Secret` returns the empty string; `Paths` returns the zero value; `Validate`, `Subscribe` and `SubscribeAdvertised` are assembly errors and panic directly; `Audit` writes a run log at error level and drops the event; `Close` does nothing. `Load` succeeds only once; a second call returns `ErrAlreadyLoaded`. After `Close` the package returns to the unloaded state and the exported functions behave as above: `Set` returns `ErrNotLoaded`, `Secret` returns the empty string, the rest as when unloaded. `Relays` returns `nil` and `HasRelayKey` returns false before loading; `SubscribeRelays` before loading is an assembly error and panics. Errors are exported as sentinel values (`ErrNotLoaded`, `ErrAlreadyLoaded`, `ErrUnknownKey`, `ErrSecretKey`, `ErrListenOverridden`, `ErrInvalidValue`, `ErrInvalidCombination`, `ErrTooManyAddresses`, `ErrTooManyRelayAddresses`, `ErrUnknownRelay`, `ErrFileWrite`), which callers tell apart with `errors.Is`. When the audit log is unavailable, `Load` wraps the error with a distinguishable sentinel and exports that sentinel; when the data directory is unavailable, `broker`'s assembler wraps the error with the same sentinel while opening the identity, peer table and directory. `broker` uses `errors.Is` against this sentinel to decide whether to enter diagnostics only; the rest of `Load`'s failures carry no such marker.
+Semantics of calling an exported function before loading: `Get`, `Set` and `ReadAudit` return `ErrNotLoaded`; `All` and `Advertised` return `nil`; `Secret` returns the empty string; `Paths` returns the zero value; `Validate`, `Subscribe` and `SubscribeAdvertised` are assembly errors and panic directly; `Audit` writes a run log at error level and drops the event; `Close` does nothing. `Load` succeeds only once; a second call returns `ErrAlreadyLoaded`. After `Close` the package returns to the unloaded state and the exported functions behave as above: `Set` returns `ErrNotLoaded`, `Secret` returns the empty string, the rest as when unloaded. `Relays` returns `nil` and `HasRelayKey` returns false before loading; `SubscribeRelays` before loading is an assembly error and panics. Errors are exported as sentinel values (`ErrNotLoaded`, `ErrAlreadyLoaded`, `ErrUnknownKey`, `ErrSecretKey`, `ErrListenOverridden`, `ErrInvalidValue`, `ErrInvalidCombination`, `ErrTooManyAddresses`, `ErrTooManyRelayAddresses`, `ErrUnknownRelay`, `ErrRelayEntryReadOnly`, `ErrFileWrite`), which callers tell apart with `errors.Is`. When the audit log is unavailable, `Load` wraps the error with a distinguishable sentinel and exports that sentinel; when the data directory is unavailable, `broker`'s assembler wraps the error with the same sentinel while opening the identity, peer table and directory. `broker` uses `errors.Is` against this sentinel to decide whether to enter diagnostics only; the rest of `Load`'s failures carry no such marker.
 
-Reading a relay key: `Get` on a key under a relay entry name with no entry returns an error matching `ErrUnknownRelay`, carrying the same message as `Set`'s, while a key outside the relay key grammar returns `ErrUnknownKey`. `Get` and `All` present `api_key` as set without its value, `address` in its canonical form and `fingerprint` in lowercase, and `All` merges the four keys of every entry with the fixed keys in lexicographic order.
+Reading a relay key: `Get` on a key under a relay entry name with no entry returns an error matching `ErrUnknownRelay`, carrying the same message as `Set`'s, while a key outside the relay key grammar returns `ErrUnknownKey`. `Get` and `All` present `api_key` as set without its value, `address` in its canonical form and `trust_self_signed` as a boolean, and `All` merges the four keys of every entry with the fixed keys in lexicographic order.
 
 The low-port check at startup does not belong to `Load`. After `Load` succeeds and before the listen address is bound, `broker` calls a check function this package exports; it returns an error when `broker.listen`'s port is below 1024 while the configuration file is writable by the group or others, treated as an unavailable listen address.
 
@@ -264,9 +268,9 @@ The table below is the complete set of configuration keys; `<name>` stands for a
 | `broker.max_agents_per_account` | integer | `256` | The number of agents one account may hold on this Broker at one time, counted across all of that account's adapters; a registration that would create a further agent fails stating the limit; valid from 1 to 16384, the most registration streams 256 local connections of 64 streams each can carry, and a changed value applies to agents created afterwards, ending no registration (`REQ-agent-messaging-091`, `REQ-agent-messaging-092`) |
 | `pairing.static_key` | string, secret | empty | The pre-provisioned static key, 16 to 128 characters, in effect once it has a value ([ADR-static-pairing-key](../../adr/adr-static-pairing-key.md), `REQ-broker-pairing-008`, `REQ-broker-pairing-009`, `REQ-broker-pairing-029`) |
 | `relays.<name>.address` | string | none, required | The relay's `host:port`, the port required; two entries whose canonical addresses are equal are invalid (`REQ-broker-config-072`) |
-| `relays.<name>.api_key` | string, secret | none, required | The relay API key this Broker presents to the relay on every connection; an entry without it is invalid (`REQ-broker-config-075`, `REQ-broker-config-086`) |
-| `relays.<name>.fingerprint` | string | empty | The pinned relay certificate fingerprint: empty, or 64 hexadecimal digits of the SHA-256 of the relay certificate's public key information, compared without regard to case; when set, the relay's certificate is accepted only with this fingerprint, otherwise it is verified against public certificate authorities (`REQ-relay-006`, `REQ-relay-007`) |
+| `relays.<name>.api_key` | string, secret | none, required | The relay API key this Broker presents to the relay on every connection, of the form `relayproto.ValidAPIKey` checks; an entry without it is invalid (`REQ-broker-config-075`, `REQ-broker-config-086`) |
 | `relays.<name>.register` | bool | `true` | Whether this Broker keeps a relay registration at the relay and advertises its relay address there; at most 4 entries may be `true`; dialing through the relay does not depend on it (`REQ-broker-config-073`, `REQ-broker-config-077`, `REQ-broker-config-079`) |
+| `relays.<name>.trust_self_signed` | bool | `false` | Whether the Broker accepts the relay's self-signed certificate that names the entry's host and is within its validity period, when the certificate does not verify against the public certificate authorities; nothing about the certificate is pinned or remembered; `Set` refuses it (`REQ-broker-config-072`, `REQ-relay-078`) |
 | `pairing.max_failures` | integer | `5` | The number of verification failures allowed before a one-time pairing key is invalidated |
 | `pairing.max_attempts_per_minute` | integer | `10` | The pairing requests per source per minute allowed that match no pairing key; the cap across all sources combined is 10 times this (a fixed multiple); successful requests that match the pre-provisioned static key are not counted |
 | `topics.auto_join` | bool | `true` | Whether to join the default topic automatically (`REQ-topics-020`) |
@@ -292,7 +296,7 @@ The table below is the complete set of configuration keys; `<name>` stands for a
 | `update.check` | bool | `true` | Whether to periodically check GitHub for a newer release; once off, the Broker sends no check request (`REQ-update-001`) |
 | `update.check_interval` | duration | `24h` | The interval of the periodic check, with a floor of `1h`, a value below the floor being invalid (`REQ-update-001`) |
 
-The default value of `broker.listen` is only one value in the default configuration; the code treats this port specially in no way. The validity period of a one-time pairing key, and the validity period and renewal interval of a directory record are fixed by the requirements (`REQ-broker-pairing-006`, `REQ-broker-discovery-007`, `REQ-broker-discovery-008`) and are not configuration keys; the 1 000 000-byte cap on a message encoded into an inbox frame is likewise fixed (`REQ-agent-messaging-026`), and the 10-minute retention of an agent's previous name is a constant, both covered in [broker](design-broker.md). The defaults of `link.direct_probe_interval` and `relays.<name>.register` are fixed by the requirements (`REQ-broker-config-073`, `REQ-broker-config-074`). The other defaults in the table are initial values chosen by the implementation. Every key in the table except the two secrets is read and modified through `Get`, `All` and `Set`, so `peers config` and the configuration tools cover it (`REQ-broker-config-121`, `REQ-broker-config-122`).
+The default value of `broker.listen` is only one value in the default configuration; the code treats this port specially in no way. The validity period of a one-time pairing key, and the validity period and renewal interval of a directory record are fixed by the requirements (`REQ-broker-pairing-006`, `REQ-broker-discovery-007`, `REQ-broker-discovery-008`) and are not configuration keys; the 1 000 000-byte cap on a message encoded into an inbox frame is likewise fixed (`REQ-agent-messaging-026`), and the 10-minute retention of an agent's previous name is a constant, both covered in [broker](design-broker.md). The defaults of `link.direct_probe_interval` and `relays.<name>.register` are fixed by the requirements (`REQ-broker-config-073`, `REQ-broker-config-074`). The other defaults in the table are initial values chosen by the implementation. Every key in the table is read through `Get` and `All`, and every key except the two secrets and `relays.<name>.trust_self_signed` is modified through `Set`, so `peers config` and the configuration tools cover it (`REQ-broker-config-121`, `REQ-broker-config-122`).
 
 Two cross-key constraints are checked by this package itself: `link.reconnect_max` is not less than `link.reconnect_min`, and `link.keepalive_timeout` is less than `link.keepalive_interval`. They are pure value rules; both `Set` and file reload check a group of keys together against candidate values: when the combination is legal the group adopts the new values together, and when illegal every key in the group keeps its old value. Comparing key by key against a not-yet-updated same-group key would make the result depend on key-name lexicographic order; for example, changing legal `15s`, `10s` to `5s`, `3s` would adopt only one of them, yielding a combination the user never wrote, so the decision is made by group. Constraints that another package must decide, such as whether the listen address can be bound, are still done by the validation functions `broker` registers.
 
@@ -362,20 +366,22 @@ relays:
   home:
     address: relay.example.net:17444
     api_key: "<relay API key>"
-    fingerprint: ""
     register: true
+    trust_self_signed: false
 ```
 
 - The name matches `[a-z0-9][a-z0-9-]{0,31}`, so a key `relays.<name>.<field>` always splits into three parts; it is a local label, shown in the Relays table of `peers service status` and in the `relays` item of `list_brokers`, and the order of entries in the file is the order there.
 - `address` is required and must be `host:port` with a host `ValidDialHost` accepts and a port from 1 to 65535; it is stored in the canonical form `relayaddr.Canonical` gives, and two entries with the same canonical address are invalid.
-- `api_key` is required and must be a non-empty YAML string. It is a secret, see "Secret configuration keys".
-- `fingerprint` is empty or 64 hexadecimal digits, read without regard to case and returned in lowercase.
+- `api_key` is required and must be `prk_` followed by 52 characters of `0123456789abcdefghjkmnpqrstvwxyz`, checked at load; an error names the key, never the value. It is a secret, see "Secret configuration keys".
+- `trust_self_signed` is a boolean and defaults to `false`.
 - `register` defaults to `true`.
 - A field outside these four is ignored and kept in the file, as an unknown key elsewhere.
 
+`relays.<name>.fingerprint` is no longer used and is ignored, with a warning: an entry that has it loads, the field is kept in the file and never validated, and at load and at every adoption of a `relays` section whose entries or obsolete keys changed the package writes one Warn line per such entry naming the key, and lists it in `ObsoleteKeys`. `Get`, `Set` and `ParseValue` treat it as an unknown key. It is not converted to `trust_self_signed`, because trusting any self-signed certificate is weaker than a pin.
+
 At startup an invalid entry refuses startup, naming the key at fault, or `relays` for a duplicate address or more than 4 entries set to register (`REQ-broker-config-086`). On a configuration file change the `relays` section is decided as one group: when every entry is valid, the addresses are distinct and at most 4 entries register, the whole section is adopted; otherwise every relay key keeps its old value and the run log records the reason at error level, so reading configuration still gives the previous relay list (`REQ-broker-config-017`). Each adopted key writes a `config_file_changed` record as any key does: a key of an added entry carries only `new`, a key of a removed entry only `old`, and an `api_key` record carries only the key. Renaming an entry is the removal of one entry and the addition of another.
 
-`Set` changes `address`, `fingerprint` and `register` of an existing entry, checked against the same rules with the other entries' current values. It refuses `api_key` with `ErrSecretKey`. It refuses any key under a name that has no entry with `ErrUnknownRelay`, whose message reads `relay entry "<name>" does not exist; relay entries are added and removed in the configuration file <path>, where their API key is set`: adding an entry through `Set` would create it without a key, and no `Set` removes one. A `Set` that would make a fifth entry register fails with `ErrTooManyRelayAddresses` and keeps the value (`REQ-broker-config-079`). When the field is absent from the entry's mapping in the file, it is appended to that mapping.
+`Set` changes `address` and `register` of an existing entry, checked against the same rules with the other entries' current values. It refuses `trust_self_signed` with `ErrRelayEntryReadOnly`, whose message for an existing entry reads `relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change <name> or remove it with peers config relay remove <name> at a terminal, or edit the configuration file <path>` and for a name with no entry `relay entries cannot be added through set_config or peers config set; add one with peers config relay add <name> at a terminal, or in the configuration file <path>`. It refuses `api_key` with `ErrSecretKey`. It refuses any key under a name that has no entry with `ErrUnknownRelay`, whose message reads `relay entry "<name>" does not exist; relay entries are added and removed in the configuration file <path>, where their API key is set`: adding an entry through `Set` would create it without a key, and no `Set` removes one. A `Set` that would make a fifth entry register fails with `ErrTooManyRelayAddresses` and keeps the value (`REQ-broker-config-079`). When the field is absent from the entry's mapping in the file, it is appended to that mapping.
 
 An entry counts as changed when any of its four values changes; renaming an entry is the removal of one entry and the addition of another. A committed change of the relay entries notifies `SubscribeRelays`' subscribers with the whole list before and after, and `SubscribeAdvertised`'s when the relay items change; the relay client resumes using a relay it had stopped using when that relay's entry changes (`REQ-relay-036`).
 
@@ -386,7 +392,7 @@ Secret configuration keys: the two secrets are `pairing.static_key` and every `r
 - It can be set only by editing the configuration file. `Set` refuses every modification of it with `invalid_argument`, saying the item can be set only in the configuration file; no command and no tool sets, changes, deletes or shows it (`REQ-broker-pairing-031`, `REQ-broker-pairing-051`, `REQ-broker-config-075`).
 - `Get` and `All` give only whether it is set and return no value (`REQ-broker-pairing-030`, `REQ-broker-config-095`). The pre-provisioned static key's value reaches `pairing` only through `Secret`; a relay API key reaches the relay client only through `Relays` and the lists `SubscribeRelays` hands its subscribers.
 - Reload after the configuration file is changed applies to it as usual; setting, replacing or deleting need no restart (`REQ-broker-config-017`, `REQ-broker-pairing-032`, `REQ-broker-pairing-033`, `REQ-relay-036`). Its `config_file_changed` audit record notes only that this item changed, carrying no `old` or `new`; no run log, audit log or error message shows its value (`REQ-broker-config-008`, `REQ-broker-pairing-030`, `REQ-broker-config-076`, `REQ-broker-config-078`).
-- The pre-provisioned static key's length must be between 16 and 128 characters: an invalid value at startup refuses startup and names the key, and an invalid value at reload keeps this item's old value (`REQ-broker-pairing-029`). A relay API key must be non-empty, and its entry is invalid otherwise. Each value is stored as given, with no case or format normalization.
+- The pre-provisioned static key's length must be between 16 and 128 characters: an invalid value at startup refuses startup and names the key, and an invalid value at reload keeps this item's old value (`REQ-broker-pairing-029`). A relay API key must be `prk_` followed by 52 characters of `0123456789abcdefghjkmnpqrstvwxyz`, and its entry is invalid otherwise. Each value is stored as given, with no case or format normalization.
 - The value must be written as a YAML string, a value written as a number or another type being invalid; when it contains characters that YAML would otherwise interpret, such as ` #`, it must be quoted.
 
 The audit log has one JSON object per line:
@@ -521,6 +527,7 @@ The conventions below are details the design does not fix and the implementation
 | `Set` modifies a secret configuration key, the pre-provisioned static key or a relay API key | Return `invalid_argument`, saying the item can be set only in the configuration file, and change no state |
 | `Set` names a relay entry that does not exist | Return `invalid_argument` with `ErrUnknownRelay`'s message, saying entries are added and removed in the configuration file where their key is set, and change no state |
 | `Set` would make more than 4 relay entries register, or give an entry another entry's address | Return `invalid_argument` naming `relays`, and change no state |
+| `Set` names `relays.<name>.trust_self_signed` | Return `invalid_argument` with `ErrRelayEntryReadOnly`'s message, naming the configuration file, and change no state |
 | At runtime the `relays` section is changed to content with any invalid entry | Every relay key keeps its old value, the other sections reload as usual, and the run log records the reason |
 | `Set` makes the listen address and advertised address configuration combination invalid, or makes the advertised address configuration exceed 8 direct items | Return `invalid_argument`, saying which item conflicts, and change no state |
 | `Set` modifies `broker.listen` while this run's listen address comes from a startup parameter | Return `invalid_argument`, saying this run's listen address is given by a startup parameter, and change no state |
@@ -558,7 +565,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | Appending, merging and reading the audit log | Implemented | `internal/config/audit.go` (`openAudit`, `append`, `mergeLocked`, `flushExpiredLocked`, `read`, `terminatePartialLine`) |
 | The audit actor as the initiating agent's unique address | Not implemented | — |
 | The `broker.offline` configuration key | Implemented | `internal/config/keys.go` (`broker.offline` in `keyTable`) |
-| Relay entries, their validation, reading and modification | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/file.go` (`parseRelaysSection`, `normalizeRelayField`, `checkRelayEntries`, `setRelayLocked`, `setRelayKey`) |
+| Relay entries, their validation, reading and modification | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/file.go`, `internal/config/api.go` (`parseRelaysSection`, `normalizeRelayField`, `checkRelayEntries`, `setRelayLocked`, `setRelayKey`, `ObsoleteKeys`) |
 | Relay items in the advertised address list and the cap of 4 | Implemented | `internal/config/advertise.go`, `internal/config/state.go`, `internal/config/load.go`, `internal/config/api.go` (`relayItems`, `composeAdvertised`, `SetLocalFingerprint`, `Advertised`) |
 | The relay API key as a secret configuration key | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `relayFieldValue`, `Get`, `All`, `Secret`, `setLocked`) |
 | The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |

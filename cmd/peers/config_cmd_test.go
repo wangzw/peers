@@ -30,8 +30,8 @@ func TestConfigKeyCompletion(t *testing.T) {
 	wantPatterns := []string{
 		"relays.<name>.address",
 		"relays.<name>.api_key",
-		"relays.<name>.fingerprint",
 		"relays.<name>.register",
+		"relays.<name>.trust_self_signed",
 	}
 	if !slices.Equal(patterns, wantPatterns) {
 		t.Fatalf("broker.ConfigKeyPatterns() = %v, want %v", patterns, wantPatterns)

@@ -72,10 +72,10 @@ func relayFieldValue(entry RelayEntry, field string) Value {
 		return stringValue(entry.Address)
 	case "api_key":
 		return Value{Kind: KindSecret, SecretIsSet: entry.APIKey != ""}
-	case "fingerprint":
-		return stringValue(entry.Fingerprint)
 	case "register":
 		return boolValue(entry.Register)
+	case "trust_self_signed":
+		return boolValue(entry.TrustSelfSigned)
 	}
 	return Value{}
 }
@@ -85,6 +85,25 @@ func copyRelays(in []RelayEntry) []RelayEntry {
 		return nil
 	}
 	return append([]RelayEntry(nil), in...)
+}
+
+func copyStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	return append([]string(nil), in...)
+}
+
+func stringsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func relaysEqual(a, b []RelayEntry) bool {
@@ -221,10 +240,10 @@ func relayFieldEqual(a, b RelayEntry, field string) bool {
 		return a.Address == b.Address
 	case "api_key":
 		return a.APIKey == b.APIKey
-	case "fingerprint":
-		return a.Fingerprint == b.Fingerprint
 	case "register":
 		return a.Register == b.Register
+	case "trust_self_signed":
+		return a.TrustSelfSigned == b.TrustSelfSigned
 	}
 	return false
 }
@@ -269,6 +288,9 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		}
 		if field == "api_key" {
 			return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
+		}
+		if field == "trust_self_signed" {
+			return c.refuseRelayTrustSelfSignedLocked(name)
 		}
 		return c.setRelayLocked(actor, name, field, key, v)
 	}
@@ -409,6 +431,17 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	return old, nil
 }
 
+// refuseRelayTrustSelfSignedLocked refuses a Set of the trust control. It
+// adopts the pending external change first, as the settable relay fields do,
+// and chooses the text by whether an entry has the name; it changes nothing.
+func (c *core) refuseRelayTrustSelfSignedLocked(name string) (Value, error) {
+	if _, err := c.reloadLocked(); err != nil {
+		return Value{}, fmt.Errorf("cannot read %s: %w", c.paths.ConfigFile, err)
+	}
+	_, found := c.relayEntryLocked(name)
+	return Value{}, &relayEntryReadOnlyError{name: name, path: c.paths.ConfigFile, add: !found}
+}
+
 // setRelayLocked changes one field of an existing relay entry. It adopts the
 // pending external change before the entry lookup, so validation starts from
 // the values on disk.
@@ -495,8 +528,6 @@ func setRelayField(entry *RelayEntry, field string, v Value) {
 	switch field {
 	case "address":
 		entry.Address = v.String
-	case "fingerprint":
-		entry.Fingerprint = v.String
 	case "register":
 		entry.Register = v.Bool
 	}
@@ -1003,15 +1034,24 @@ func (c *core) reloadLocked() (configBytes, error) {
 	}
 
 	// The relays section is decided as one group: an invalid entry keeps every
-	// relay key at its old value while the other sections reload as usual.
+	// relay key at its old value while the other sections reload as usual. The
+	// entries and the obsolete keys are adopted together; a change of the
+	// obsolete keys alone writes no audit record and notifies no subscriber,
+	// but still writes the Warn line of every entry that has the field.
 	var relayAdoptions []relayAdoption
 	relaysChanged := false
 	if doc.relaysInvalid != nil {
 		c.logger.Error("config: keeping the current relay entries; the relays section is invalid", "error", doc.relaysInvalid)
-	} else if !relaysEqual(oldRelays, doc.relays) {
-		relayAdoptions = relayAuditAdoptions(oldRelays, doc.relays)
+	} else if !relaysEqual(oldRelays, doc.relays) || !stringsEqual(c.relaysObsolete, doc.relaysObsolete) {
+		relaysChanged = !relaysEqual(oldRelays, doc.relays)
+		if relaysChanged {
+			relayAdoptions = relayAuditAdoptions(oldRelays, doc.relays)
+		}
 		c.relays = copyRelays(doc.relays)
-		relaysChanged = true
+		c.relaysObsolete = copyStrings(doc.relaysObsolete)
+		for _, key := range c.relaysObsolete {
+			c.logger.Warn(obsoleteKeyWarning(key))
+		}
 	}
 
 	recomputed := false

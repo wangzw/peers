@@ -108,6 +108,13 @@ func newTestAgent(t *testing.T) (node.BaseEnv, *ctl.Client) {
 // install state on it.
 func newTestAgentWithNode(t *testing.T) (node.BaseEnv, *node.Agent, *ctl.Client) {
 	t.Helper()
+	return newTestAgentWithExtra(t, nil)
+}
+
+// newTestAgentWithExtra is newTestAgentWithNode with extra environment values,
+// such as an SSL_CERT_DIR holding the authority of a relay the agent dials.
+func newTestAgentWithExtra(t *testing.T, extra map[string]string) (node.BaseEnv, *node.Agent, *ctl.Client) {
+	t.Helper()
 
 	executable, err := os.Executable()
 	if err != nil {
@@ -119,7 +126,7 @@ func newTestAgentWithNode(t *testing.T) (node.BaseEnv, *node.Agent, *ctl.Client)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
-	env := node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH")}
+	env := node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH"), Extra: extra}
 	tb := node.NewTB("ctl-test", t.TempDir())
 	agent := node.NewAgent(tb, env, executable, dir)
 	t.Cleanup(func() { closeWithin(t, "the agent", agent.Close) })

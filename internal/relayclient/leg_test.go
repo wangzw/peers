@@ -7,12 +7,10 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -85,11 +83,6 @@ func legLeaf(t testing.TB, ca *x509.Certificate, caKey ed25519.PrivateKey, dns [
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}
 }
 
-func legFingerprint(cert tls.Certificate) string {
-	sum := sha256.Sum256(cert.Leaf.RawSubjectPublicKeyInfo)
-	return hex.EncodeToString(sum[:])
-}
-
 func legServerConfig(cert tls.Certificate) *tls.Config {
 	return &tls.Config{
 		Certificates: []tls.Certificate{cert},
@@ -159,9 +152,9 @@ func legPort(t testing.TB, addr string) string {
 // TestLegNewLegSpecAndCauseTexts checks the spec copies the entry and the cause
 // texts are the ones the other work items match.
 func TestLegNewLegSpecAndCauseTexts(t *testing.T) {
-	e := config.RelayEntry{Name: "home", Address: "127.0.0.1:17444", APIKey: "k", Fingerprint: "f"}
+	e := config.RelayEntry{Name: "home", Address: "127.0.0.1:17444", APIKey: "k"}
 	s := newLegSpec(e, nil, 3*time.Second, nil)
-	if s.name != e.Name || s.address != e.Address || s.apiKey != e.APIKey || s.fingerprint != e.Fingerprint {
+	if s.name != e.Name || s.address != e.Address || s.apiKey != e.APIKey {
 		t.Errorf("newLegSpec copied %+v, want %+v", s, e)
 	}
 	if s.dialTimeout != 3*time.Second {
@@ -186,13 +179,13 @@ func TestLegNewLegSpecAndCauseTexts(t *testing.T) {
 // TestLegVerifyRelayWithoutCertificate checks a connection state with no peer
 // certificate is rejected.
 func TestLegVerifyRelayWithoutCertificate(t *testing.T) {
-	if err := verifyRelay(tls.ConnectionState{}, "", nil, "localhost"); err == nil {
+	if err := verifyRelay(tls.ConnectionState{}, nil, "localhost"); err == nil {
 		t.Fatal("verifyRelay accepted an empty connection state")
 	}
 }
 
-// TestLegDialLegCertificateChain checks that without a pin the chain and name
-// decide verification, and that a failed check sends no application data.
+// TestLegDialLegCertificateChain checks that the chain and name decide
+// verification, and that a failed check sends no application data.
 func TestLegDialLegCertificateChain(t *testing.T) {
 	ca, caKey, roots := legNewCA(t)
 	otherCA, otherKey, _ := legNewCA(t)
@@ -249,54 +242,6 @@ func TestLegDialLegCertificateChain(t *testing.T) {
 			}
 			if serr := <-done; serr == nil {
 				t.Fatal("server completed the handshake, want it aborted before application data")
-			}
-		})
-	}
-}
-
-// TestLegDialLegPinnedFingerprint checks that a pin decides verification alone,
-// ignoring chain and name, and compares without regard to letter case.
-func TestLegDialLegPinnedFingerprint(t *testing.T) {
-	ca, caKey, _ := legNewCA(t)
-	cert := legLeaf(t, ca, caKey, []string{"elsewhere.test"}, nil)
-	pin := legFingerprint(cert)
-	const apiKey = "leg-secret-key"
-
-	tests := []struct {
-		name       string
-		pin        string
-		wantReason Reason
-	}{
-		{"matching pin", pin, 0},
-		{"matching pin in upper case", strings.ToUpper(pin), 0},
-		{"another pin", strings.Repeat("0", len(pin)), CertificateUnverified},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			addr, done := legServer(t, "tcp", "127.0.0.1:0", legServerConfig(cert), legHold)
-			e := legEntry(addr, apiKey)
-			e.Fingerprint = tt.pin
-			clock := linktest.NewFakeClock(time.Now())
-			l, err := dialLeg(context.Background(), newLegSpec(e, nil, 5*time.Second, clock.AfterFunc))
-			if tt.wantReason == 0 {
-				if err != nil {
-					t.Fatalf("dialLeg with a matching pin: %v", err)
-				}
-				_ = l.Close()
-				if err := <-done; err != nil {
-					t.Fatalf("server: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				_ = l.Close()
-				t.Fatal("dialLeg succeeded, want a certificate failure")
-			}
-			if got := legReasonOf(t, err); got.Reason != tt.wantReason {
-				t.Errorf("Reason = %v, want %v", got.Reason, tt.wantReason)
-			}
-			if serr := <-done; serr == nil {
-				t.Fatal("server completed the handshake, want it aborted")
 			}
 		})
 	}
