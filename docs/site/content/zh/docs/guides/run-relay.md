@@ -22,7 +22,7 @@ description: "运行一台中继，把两个无法直接到达的 Broker 连接�
 peers service install --relay
 ```
 
-用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，权限 `0600`），并创建 `/var/lib/peers/relay/`（权限 `0700`）。中继不会创建管理组。
+用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，属组为中继账户的组 `peers-relay`，权限 `0640`），并创建 `/var/lib/peers-relay/`（属主为中继账户，权限 `0700`）。安装会创建中继账户及其组 `peers-relay`（macOS 上为 `_peers-relay`），除非它们已经存在；已有账户只有在它的用户 id 不为 0、且中继组是它的主组时才会被复用，已有组只有在除该账户外没有其他成员时才会被复用。中继以该账户运行；在 Linux 上只拥有绑定 1024 以下端口的能力。系统级下用 `peers relay` 管理需要 `sudo`。不要向中继组添加成员，因为组内成员能读到中继的配置与密钥哈希。
 
 中继的配置文件没有设置 `relay.address` 时，安装只注册服务，不会启动它，并在安装汇总的最后打印：
 
