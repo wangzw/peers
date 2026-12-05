@@ -117,7 +117,7 @@ Or run this on the other host:
 
 本账户无权连接系统级 Broker 的 socket 时，命令在标准错误输出 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；这条信息不说 Broker 是否在运行。
 
-改变 Broker 状态的命令，即 `config set`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。
+改变 Broker 状态的命令，即 `config set`、`config relay add`、`config relay change`、`config relay remove`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。例外是 `config relay add`、`config relay change` 与 `config relay remove`：它们要靠级别找到配置文件，因此 Broker 不报告级别时，命令在写入前就拒绝，输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`。
 
 Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含配置文件的路径，命令以退出码 1 结束。
 
@@ -157,10 +157,59 @@ peers config set <key> <value> [flags]
 
 - `key` 与 `value` 都必须给出。shell 补全会给出配置键。
 - `pairing.static_key` 不能在这里修改，只能在配置文件里设置。
+- relay 条目的任何键 `relays.<name>.<field>` 都不能在这里修改。命令会失败，并指出 `peers config relay change`、`peers config relay remove` 或 `peers config relay add` 与配置文件；relay 条目只能用 `peers config relay` 或在配置文件里修改。
 
 Broker 以 `--listen` 运行时，该选项固定了 `broker.listen`，`config set` 不能修改它；规则见[配置键]({{< relref "docs/reference/configuration" >}})。
 
 需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败，包括 Broker 拒绝的键，都以退出码 1 结束。
+
+## peers config relay add
+
+```
+peers config relay add <name> --address <host:port> --key-file <path> [flags]
+```
+
+向配置文件添加一个 relay 条目，并等待正在运行的 Broker 采纳改动。它编辑正在运行的 Broker 报告的配置文件，用户级或系统级；没有 Broker 运行时，root 编辑系统级文件，其他账户编辑自己的用户级文件。命令与其他 `config` 命令一样选择 Broker。
+
+- `--address <host:port>` 必填，地址以规范形式保存。
+- `--key-file <path>` 必填，给出文件名；`-` 表示读取标准输入。没有任何选项直接接受密钥。标准输入是终端时，命令在标准错误输出 `Relay API key: `，然后不回显地读取一行。文件必须是其他账户既不能读也不能写的普通文件；标准输入是普通文件时同样适用，并用 `chmod 600 <path>` 收紧权限。文件能被其他账户读写时，命令输出 `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`；这样的标准输入则输出 `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`。最多读取 1 KiB，忽略首尾空白，其余内容必须是一个 relay API 密钥，即 `prk_` 加 52 个字符，否则命令失败。
+- `--register` 默认为 true；`--register=false` 添加时关闭注册。
+- `--trust-self-signed` 默认为 false；设置后接受 relay 的自签名证书。
+
+命令输出 `Added relay entry <name> (<address>) to the <level>-level Broker's configuration file <path>.`。没有 Broker 运行时，接着输出 `No Broker is running; the change applies when the Broker starts.`，以退出码 0 结束。否则最多等待 10 秒，等 Broker 报告新的配置摘要；条目设置为注册时，再最多等待 30 秒等注册结果，然后输出 `The Broker adopted it; relay <name> is registered.`、`The Broker adopted it; relay <name> is registration off.` 或 `The Broker adopted it; relay <name> is <state>: <detail>.` 之一。Broker 没有及时采纳时，输出 `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`；30 秒后注册仍在进行时，输出 `relay <name> is still registering; peers service status shows the outcome`。命令不向 relay 发出请求。
+
+需要配置文件的写权限，并保留文件的所有者、组与权限位：执行者既不是 root 也不是文件所有者时失败，指出所有者，不写任何内容。用法错误以退出码 2 结束。写入前的任何失败，以及注册失败或仍在等待，都以退出码 1 结束；改动留在文件里。
+
+## peers config relay change
+
+```
+peers config relay change <name> [flags]
+```
+
+修改指定的 relay 条目，并像 `add` 一样等待采纳。可给出以下任意几项：
+
+- `--address <host:port>` 修改地址，以规范形式保存。
+- `--key-file <path>` 修改密钥，读取规则同 `add`。
+- `--register`=<bool> 修改 Broker 是否对外声明该 relay。
+- `--trust-self-signed`=<bool> 修改 Broker 是否接受该 relay 的自签名证书。
+
+没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's configuration file <path>.`，然后输出与 `add` 相同的采纳与结果行。条目名不存在时失败，并指出 `peers config relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、注册失败或仍在等待，都以退出码 1 结束。
+
+## peers config relay remove
+
+```
+peers config relay remove <name>
+```
+
+删除指定的 relay 条目，并等待 Broker 采纳改动。命令输出 `Removed relay entry <name> (<address>) from the <level>-level Broker's configuration file <path>.`；没有 Broker 时接着输出 `No Broker is running; the change applies when the Broker starts.`，Broker 采纳后输出 `The Broker adopted it.`。不接受任何选项；条目名不存在时失败。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers config relay list
+
+```
+peers config relay list
+```
+
+按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；DETAIL 为空时也为 `-`。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers config relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`。不接受任何选项。需要配置文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers service run
 

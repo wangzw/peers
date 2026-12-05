@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/chat"
@@ -100,6 +101,16 @@ func realDeps(version string) deps {
 		runConfigSet: func(ctx context.Context, key, value string, stdout io.Writer) error {
 			return termcmd.RunConfigSet(ctx, findBroker, key, value, stdout)
 		},
+		relayStatus: func(ctx context.Context) (termcmd.RelayStatus, error) {
+			return termcmd.ReadRelayStatus(ctx, findBroker)
+		},
+		relayRead:      config.ReadRelayEntries,
+		relayEdit:      config.EditRelayEntries,
+		configFilePath: config.FilePath,
+		now:            time.Now,
+		sleep:          time.Sleep,
+		terminalInput:  isTerminal,
+		readNoEcho:     readNoEcho,
 		runSetOnline: func(ctx context.Context, online bool, stdout io.Writer) error {
 			return termcmd.RunSetOnline(ctx, findBroker, online, stdout)
 		},

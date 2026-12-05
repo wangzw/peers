@@ -117,7 +117,7 @@ The `config` and `broker` commands and `key create` connect to a running Broker,
 
 An account that may not connect to the system Broker's socket gets `cannot reach the system Broker at <path>: permission denied` on standard error and exits with code 1; the message never says whether the Broker runs.
 
-The commands that change the Broker's state, namely `config set`, `key create`, `broker connect` and `broker disconnect`, and also `service online` and `service offline`, name the level of the Broker they acted on, `user` or `system`, in the first line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes.
+The commands that change the Broker's state, namely `config set`, `config relay add`, `config relay change`, `config relay remove`, `key create`, `broker connect` and `broker disconnect`, and also `service online` and `service offline`, name the level of the Broker they acted on, `user` or `system`, in the first line they print. A Broker of an earlier release reports no level; the line then says `the Broker` in place of `the <level>-level Broker`, and nothing else changes. The `config relay add`, `config relay change` and `config relay remove` commands are the exception: they need the level to find the configuration file, so a Broker that reports no level is refused before the command writes anything, with `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`.
 
 The Broker decides the permission of each command from the account that runs it, using the same rules as the matching tool. In the audit records left by the write commands, `account` is the account that ran the command and `actor` is empty. When an administrator runs a command with `sudo`, a system Broker authorizes it against root's permissions. A member of the system Broker's admin group can manage it without `sudo` when the account runs no user Broker of its own; [Manage a Broker by file permission]({{< relref "/docs/guides/management-permissions" >}}) explains the group. These commands do not pass through Claude Code's approval. When the Broker denies a command, its error message, which contains the path of the configuration file, is written to standard error and the command exits with code 1.
 
@@ -157,10 +157,59 @@ Changes one configuration item and prints the change as `Changed <key> on the <l
 
 - `key` and `value` are both required. The shell completion offers the configuration keys.
 - `pairing.static_key` cannot be changed here; it is set in the configuration file only.
+- No key of a relay entry, `relays.<name>.<field>`, can be changed here. The command fails, naming `peers config relay change`, `peers config relay remove` or `peers config relay add` and the configuration file; relay entries change only with `peers config relay` or in the file.
 
 When the Broker runs with `--listen`, that option fixes `broker.listen` and `config set` cannot change it; [Configuration keys]({{< relref "docs/reference/configuration" >}}) gives the rule.
 
 Requires write permission on the Broker's configuration file. A usage error exits with code 2; any other failure, including a key the Broker rejects, exits with code 1.
+
+## peers config relay add
+
+```
+peers config relay add <name> --address <host:port> --key-file <path> [flags]
+```
+
+Adds a relay entry to the configuration file and waits for the running Broker to adopt it. It edits the file the running Broker reports, user-level or system-level, or, with no Broker running, the system-level file when run as root and the account's own user-level file otherwise. The command selects the Broker as the other `config` commands do.
+
+- `--address <host:port>` is required. The address is stored in canonical form.
+- `--key-file <path>` is required and names a file, or `-` reads standard input; no option takes the key itself. When standard input is a terminal the command writes `Relay API key: ` to standard error and reads one line without echo. A named file must be a regular file that other accounts can neither read nor write, and standard input that is a regular file follows the same rule; restrict it with `chmod 600 <path>`. A named file other accounts can read or write fails with `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`, and such a standard input fails with `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`. At most 1 KiB is read, surrounding whitespace is ignored, and the rest must be one relay API key, `prk_` followed by 52 characters, or the command fails.
+- `--register` defaults to true; `--register=false` adds the entry with registration off.
+- `--trust-self-signed` defaults to false and accepts the relay's self-signed certificate when set.
+
+It prints `Added relay entry <name> (<address>) to the <level>-level Broker's configuration file <path>.` With no Broker running it then prints `No Broker is running; the change applies when the Broker starts.` and exits 0. Otherwise it waits at most 10 seconds for the Broker to report the new configuration digest and, for an entry set to register, at most 30 more seconds for its registration, then prints `The Broker adopted it; relay <name> is registered.`, `The Broker adopted it; relay <name> is registration off.` or `The Broker adopted it; relay <name> is <state>: <detail>.` When the Broker does not adopt the change in time it prints `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`, and when registration is still pending after 30 seconds it prints `relay <name> is still registering; peers service status shows the outcome`. The command makes no request to a relay.
+
+Requires write permission on the configuration file, and the file's owner, group and mode are kept: a caller who is neither root nor the file's owner fails, naming the owner, and writes nothing. A usage error exits with code 2. It exits 1 on any failure before writing and on a failed or pending registration; the change stays in the file.
+
+## peers config relay change
+
+```
+peers config relay change <name> [flags]
+```
+
+Changes the named relay entry and waits for adoption as `add` does. It takes any of these:
+
+- `--address <host:port>` changes the address, stored in canonical form.
+- `--key-file <path>` changes the key, read as in `add`.
+- `--register`=<bool> changes whether the Broker advertises the relay.
+- `--trust-self-signed`=<bool> changes whether the Broker accepts the relay's self-signed certificate.
+
+A field not given keeps its value. With none of the four it is accepted only for an entry that still carries an obsolete `relays.<name>.fingerprint` field, which it removes, and otherwise fails as a usage error with `peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed`. It prints `Changed relay entry <name> (<address>) in the <level>-level Broker's configuration file <path>.` and then the same adoption and outcome lines as `add`. A name with no entry fails, naming `peers config relay add <name>`; the key-file and permission rules are those of `add`. A usage error exits with code 2; any failure before writing, a failed registration and a pending one exit with code 1.
+
+## peers config relay remove
+
+```
+peers config relay remove <name>
+```
+
+Removes the named relay entry and waits for the Broker to adopt the change. It prints `Removed relay entry <name> (<address>) from the <level>-level Broker's configuration file <path>.` and then `No Broker is running; the change applies when the Broker starts.` with no Broker, or, after the Broker adopts it, `The Broker adopted it.` It takes no flag, and a name with no entry fails. A usage error exits with code 2; any failure exits with code 1.
+
+## peers config relay list
+
+```
+peers config relay list
+```
+
+Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER, TRUST-SELF-SIGNED, API-KEY, STATE and DETAIL. REGISTER and TRUST-SELF-SIGNED are `true` or `false`, and API-KEY is always `set`. STATE and DETAIL come from the running Broker's relay of the same name and address and are `-` when no Broker runs or no such relay exists; an empty detail is `-`. Below the table it prints one line per obsolete field, `ignored: relays.<name>.fingerprint is no longer used; remove it with peers config relay change <name>`. A file with no entry prints `No relay entry in <path>.` It takes no flag. Requires read permission on the configuration file. A usage error exits with code 2; any failure exits with code 1.
 
 ## peers service run
 

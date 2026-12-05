@@ -18,6 +18,7 @@ func (a *app) newConfigCommand() *cobra.Command {
 		a.newConfigListCommand(),
 		a.newConfigGetCommand(),
 		a.newConfigSetCommand(),
+		a.newConfigRelayCommand(),
 	)
 	return cmd
 }
