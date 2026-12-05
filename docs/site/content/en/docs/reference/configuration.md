@@ -74,6 +74,7 @@ pairing:
 | `link.dial_timeout` | duration | `5s` | Connection deadline for each address while dialing. A `connect_broker` call waits at most 50 seconds regardless; when the key is set long enough to push a pairing past that, the tool's own deadline ends the call first and also applies to the Broker, so the Broker stops the pairing when the tool gives up. The call returns `Not connected`, and a pairing already under way may have completed, so check with `list_brokers`. | Yes |
 | `link.reconnect_min` | duration | `1s` | Initial backoff when re-establishing a link. | Yes |
 | `link.reconnect_max` | duration | `1m` | Maximum backoff when re-establishing a link. | Yes |
+| `link.reconnect_grace` | duration | `2m` | How long after a link goes down the dialer keeps redialing about every `link.reconnect_min`, trying the address the link last used first. After it, the wait between attempts grows up to `link.reconnect_max`. A change applies to links that go down after it. | Yes |
 | `link.keepalive_interval` | duration | `15s` | Keepalive probe interval. An interval below 10 seconds is raised to 10 seconds. | Yes |
 | `link.keepalive_timeout` | duration | `10s` | Deadline for a keepalive reply. | Yes |
 | `link.direct_probe_interval` | duration | `5m` | The interval at which the dialer of a relayed link tries the peer's direct addresses. `0` turns the probe off; a negative value is invalid. | Yes |

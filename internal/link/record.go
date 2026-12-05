@@ -2,6 +2,7 @@ package link
 
 import (
 	"context"
+	"encoding/binary"
 	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
@@ -16,6 +17,16 @@ type record struct {
 	lastFailure FailReason
 	peerVersion uint32
 	nextDial    time.Time
+	// graceUntil is the end of the reconnect grace period stamped when an
+	// interruption sent this dialer record into backoff; zero before the first
+	// interruption and once a link is established.
+	graceUntil time.Time
+	// interrupted reports that the first wait after the interruption has not
+	// been computed yet; that wait is only an offset.
+	interrupted bool
+	// backoffStep counts the waits of the current doubling sequence outside a
+	// grace period.
+	backoffStep int
 
 	conn *conn
 	salt []byte
@@ -57,6 +68,18 @@ func (l *Link) Subscribe(onUp func(peer Fingerprint, salt []byte), onDown func(p
 	l.subMu.Unlock()
 }
 
+// OnFailure registers f, called outside the record lock after every dial round
+// that ends in backoff or rejected and after every incoming Hello refused for an
+// incompatible link protocol version. f must not be nil and must not block.
+func (l *Link) OnFailure(f func(peer Fingerprint, r FailureReport)) {
+	if f == nil {
+		panic("link: OnFailure requires a non-nil callback")
+	}
+	l.subMu.Lock()
+	l.failureSubs = append(l.failureSubs, f)
+	l.subMu.Unlock()
+}
+
 // State returns a copy of the link state of peer, or the zero state with
 // PhaseNone when there is no record.
 func (l *Link) State(peer Fingerprint) LinkState {
@@ -80,6 +103,15 @@ func (l *Link) State(peer Fingerprint) LinkState {
 		state.LastRelayFailure = rec.lastRelayFailure
 	}
 	return state
+}
+
+// failureReportLocked builds the report for rec; the caller must hold Link.mu.
+func failureReportLocked(rec *record) FailureReport {
+	r := FailureReport{LastFailure: rec.lastFailure}
+	if rec.role == pairing.RoleDialer {
+		r.LastRelayFailure = rec.lastRelayFailure
+	}
+	return r
 }
 
 // Drop forgets the peer and closes its connection without waiting; the down
@@ -151,6 +183,97 @@ func (l *Link) Kick(peer Fingerprint) {
 	case rec.kick <- struct{}{}:
 	default:
 	}
+}
+
+// KickRelay starts a round, after an offset drawn uniformly from
+// [0, link.reconnect_min/2), for every peer on which this side is the dialer,
+// in backoff, whose candidates include a relay address at relay (canonical
+// host:port).
+func (l *Link) KickRelay(relay string) {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
+	var peers []Fingerprint
+	for fp, rec := range l.records {
+		if rec.role == pairing.RoleDialer && rec.phase == PhaseBackoff {
+			peers = append(peers, fp)
+		}
+	}
+	l.mu.Unlock()
+
+	min := l.settings.ReconnectMin()
+	for _, fp := range peers {
+		addrs, _ := l.peers.Candidates(fp)
+		if !candidatesRelayAt(addrs, relay) {
+			continue
+		}
+		l.armRelayKick(fp, l.randomSourceOffset(min/2))
+	}
+}
+
+// armRelayKick ends fp's backoff after delay unless the Link closed meanwhile or
+// the record left backoff; Kick alone would keep the prompt for a round in
+// progress, which a relay kick must not do.
+func (l *Link) armRelayKick(fp Fingerprint, delay time.Duration) {
+	l.clock.AfterFunc(delay, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.closed {
+			return
+		}
+		rec := l.records[fp]
+		if rec == nil || rec.role != pairing.RoleDialer || rec.phase != PhaseBackoff {
+			return
+		}
+		select {
+		case rec.kick <- struct{}{}:
+		default:
+		}
+	})
+}
+
+// candidatesRelayAt reports whether addrs holds a relay address at relay.
+func candidatesRelayAt(addrs []string, relay string) bool {
+	for _, addr := range addrs {
+		r, _, err := relayaddr.Parse(addr)
+		if err == nil && r == relay {
+			return true
+		}
+	}
+	return false
+}
+
+// randomOffset returns a duration drawn uniformly from [0, d), from the test
+// knob when one is set.
+func (l *Link) randomOffset(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	if l.offset != nil {
+		return l.offset(d)
+	}
+	return l.randomSourceOffset(d)
+}
+
+// randomSourceOffset draws from the Link's random source, ignoring the test
+// knob.
+func (l *Link) randomSourceOffset(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return time.Duration(l.randomUint64() % uint64(d))
+}
+
+// randomUint64 returns the next random 64 bits, or zero when the source fails.
+func (l *Link) randomUint64() uint64 {
+	var b [8]byte
+	n, err := l.randRead(b[:])
+	if err != nil || n != len(b) {
+		return 0
+	}
+	return binary.LittleEndian.Uint64(b[:])
 }
 
 // dropGeneration returns the current drop generation of peer; a handshake takes
@@ -242,6 +365,9 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.replacedFailure = FailNone
 		rec.lastRelayFailure = RelayFailure{}
 		rec.peerVersion = 0
+		rec.graceUntil = time.Time{}
+		rec.interrupted = false
+		rec.backoffStep = 0
 		// A next dial left over from an earlier backoff would outlive the timer
 		// that was armed for it. Only waitBackoff publishes a non-zero NextDial,
 		// and it does so together with the timer.
@@ -263,9 +389,21 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 	}
 }
 
+// startReconnectGraceLocked stamps the grace period that starts at an
+// interruption of a dialer link; the caller must hold Link.mu.
+func (r *record) startReconnectGraceLocked(now time.Time, grace time.Duration) {
+	r.graceUntil = now.Add(grace)
+	r.interrupted = true
+	r.backoffStep = 0
+}
+
 // teardown records that c finished; the caller must have closed c.done() and
 // c.stateDone, and a connection since replaced or dropped is ignored.
 func (l *Link) teardown(c *conn) {
+	// Settings is read outside Link.mu: an interruption applies the grace value
+	// in force when it happens.
+	now := l.clock.Now()
+	grace := l.settings.ReconnectGrace()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rec := l.records[c.id.fp]
@@ -285,6 +423,9 @@ func (l *Link) teardown(c *conn) {
 		rec.salt = nil
 		rec.replacedFailure = c.reason()
 		rec.replacedEnded = true
+		if rec.role == pairing.RoleDialer {
+			rec.startReconnectGraceLocked(now, grace)
+		}
 		return
 	}
 	rec.conn = nil
@@ -293,6 +434,7 @@ func (l *Link) teardown(c *conn) {
 	rec.lastFailure = c.reason()
 	if rec.role == pairing.RoleDialer {
 		rec.phase = PhaseBackoff
+		rec.startReconnectGraceLocked(now, grace)
 	} else {
 		rec.phase = PhaseWaiting
 	}

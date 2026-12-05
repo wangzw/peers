@@ -142,11 +142,11 @@ A relay MUST join a dialer only to a Broker registered at that same relay.
 
 ### REQ-relay-014
 
-A dialer MUST try a peer's direct addresses first and then, except as `REQ-relay-034` provides, the relay addresses of relays for which it holds a relay API key, whatever its registration setting for that relay.
+A dialer MUST try a peer's direct addresses first and then, except as `REQ-relay-034` provides, the relay addresses of relays for which it holds a relay API key, whatever its registration setting for that relay. While the peer is reconnecting (`REQ-broker-pairing-062`), the dialer MUST instead try first the address over which the link was last established, while that address is still a candidate and `REQ-relay-034` does not exclude it.
 
-- **Acceptance**: A peer reachable directly is linked directly. With the direct path blocked, the link is relayed through a relay for which the dialer holds a key. With the direct path blocked and the dialer's registration set off for relay R (`REQ-broker-config-073`), the dialer still dials the peer's relay address at R and the link is established through R.
+- **Acceptance**: A peer reachable directly is linked directly. With the direct path blocked, the link is relayed through a relay for which the dialer holds a key. With the direct path blocked and the dialer's registration set off for relay R (`REQ-broker-config-073`), the dialer still dials the peer's relay address at R and the link is established through R. With default settings, A is registered at relay R, its direct address is advertised but the path to it drops packets, so attempts on it time out rather than being refused, and B, A's dialer, is linked to A through R. Cut B's path to R for 10 seconds, so that the relayed connection ends and attempts to R time out, and restore it at an arbitrary moment: no round that starts after the restore tries the direct address before R, and both sides show connected within `link.dial_timeout` plus 3 seconds of the restore.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`, `test/e2e/relay_candidates_test.go` `TestRelayCandidates`
+- **E2E test**: `test/e2e/relay_paths_test.go` `TestRelayLinkPaths`, `test/e2e/relay_candidates_test.go` `TestRelayCandidates`, `test/e2e/relay_grace_test.go` `TestRelayGraceLastAddressFirst`
 
 ### REQ-relay-015
 
@@ -288,7 +288,7 @@ A Broker that has stopped connecting to a relay under `REQ-relay-034` MUST resum
 
 When a dialer re-establishing a link with a peer through a relay reaches an endpoint whose certificate does not match the peer's pinned fingerprint, the dialer MUST keep trying to re-establish the link as `REQ-broker-pairing-018` specifies.
 
-- **Acceptance**: As in the setup of `REQ-relay-004`, with the test relay joining every attempt of B to C: B's attempts to re-establish the link keep reaching the relay, and the waits between them grow until they reach `link.reconnect_max`. When the test relay joins B's next attempt to A, the link between B and A is established with no user action. While B is not linked, the peer's status detail states the reason that `REQ-broker-discovery-024` specifies.
+- **Acceptance**: As in the setup of `REQ-relay-004`, with the test relay joining every attempt of B to C: B's attempts to re-establish the link keep reaching the relay, and once `link.reconnect_grace` has passed since the link went down the waits between them grow until they reach `link.reconnect_max`. When the test relay joins B's next attempt to A, the link between B and A is established with no user action. While B is not linked, the peer's status detail states the reason that `REQ-broker-discovery-024` specifies.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_wrong_endpoint_test.go` `TestRelayWrongEndpoint`
 
@@ -400,7 +400,7 @@ When a pairing through a relay fails because the relay refused the dial for a li
 
 When a relay refuses, because of a limit, a dialer's attempt to re-establish the link with a peer, the dialer MUST keep trying to re-establish it as `REQ-broker-pairing-018` specifies.
 
-- **Acceptance**: R refuses every attempt of B to re-establish its link with A for a limit: B's attempts keep reaching R, the waits between them grow until they reach `link.reconnect_max`, and while R keeps refusing no wait between two consecutive attempts exceeds `link.reconnect_max`. When the limit no longer applies, the link is re-established with no user action.
+- **Acceptance**: R refuses every attempt of B to re-establish its link with A for a limit: B's attempts keep reaching R, once `link.reconnect_grace` has passed since the link went down the waits between them grow until they reach `link.reconnect_max`, and while R keeps refusing no wait between two consecutive attempts exceeds 1.5 times `link.reconnect_max`. When the limit no longer applies, the link is re-established with no user action.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits`
 
@@ -515,6 +515,14 @@ The port the relay listens on MUST be an item of the relay's configuration.
 - **Acceptance**: With the item not set, a system-level relay service and a user-level relay service each listen on port 17444. Set the item in the relay's configuration file to another free port and restart the relay service: the relay listens on that port, and a Broker whose relay entry names that port registers at the relay.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceListenPortSystemLevel` (system level); `test/e2e/relayreg/start_test.go` `TestREQRelay067_ListenPort` (user level)
+
+### REQ-relay-068
+
+When every attempt of a dialer's round to re-establish the link with a reconnecting peer fails, and every relay tried in that round says that the peer is not registered there and has not restarted since the link went down, the dialer MUST hold that peer as unreachable at once, without waiting for `link.reconnect_grace`.
+
+- **Acceptance**: A does not listen and is registered only at relay R; B, A's dialer, is registered at R too, and the link is relayed through R. Stop A's Broker: within 5 seconds of the link going down, B's `list_brokers` shows A as unreachable, with a reason stating that A is not registered at R, and a send from B to A's agent fails at once as `REQ-agent-messaging-017` specifies. Start A again and let the link return; restart R instead, with A running: B shows A as reconnecting until the link is re-established, and never as unreachable.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with the unit that implements it. The relay client does not yet report that a relay says the target is not registered there.
 
 ## Data Requirements
 

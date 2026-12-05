@@ -20,6 +20,7 @@ type TestKnobs struct {
 	EnforcementMinTime    time.Duration
 	LocalNets             func() ([]*net.IPNet, error)
 	OnDial                func(address string)
+	Offset                func(bound time.Duration) time.Duration
 	DialContext           func(ctx context.Context, network, address string) (net.Conn, error)
 	BeforeDialLoop        func()
 	OnRejectLingerExit    func()
@@ -61,6 +62,9 @@ func SetTestKnobs(l *Link, k TestKnobs) {
 	}
 	if k.OnDial != nil {
 		l.onDial = k.OnDial
+	}
+	if k.Offset != nil {
+		l.offset = k.Offset
 	}
 	if k.DialContext != nil {
 		l.dialContext = k.DialContext

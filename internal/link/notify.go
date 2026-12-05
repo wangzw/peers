@@ -11,15 +11,18 @@ type subscription struct {
 	onDown func(peer Fingerprint)
 }
 
-// event is one queued link up or down notification; delivered is non-nil only
-// for up events and is closed once every onUp callback returned or the event is
-// discarded.
+// event is one queued link up, down or failure notification; delivered is
+// non-nil only for up events and is closed once every onUp callback returned or
+// the event is discarded. failure is non-nil only for a failure report, and
+// failureSubs are the OnFailure callbacks registered when it was posted.
 type event struct {
-	up        bool
-	peer      Fingerprint
-	salt      []byte
-	reason    FailReason
-	delivered chan struct{}
+	up          bool
+	peer        Fingerprint
+	salt        []byte
+	reason      FailReason
+	delivered   chan struct{}
+	failure     *FailureReport
+	failureSubs []func(Fingerprint, FailureReport)
 }
 
 // notifier hands link up and down events to the subscribers one at a time in
@@ -109,9 +112,32 @@ func (n *notifier) run() {
 	}
 }
 
+// postFailure queues r for the OnFailure callbacks registered now; it posts
+// nothing when none is registered. The caller may hold Link.mu, so a report is
+// enqueued in the same critical section that records the failure.
+func (l *Link) postFailure(peer Fingerprint, r FailureReport) {
+	l.subMu.RLock()
+	subs := make([]func(Fingerprint, FailureReport), len(l.failureSubs))
+	copy(subs, l.failureSubs)
+	l.subMu.RUnlock()
+	if len(subs) == 0 {
+		return
+	}
+	l.notifier.post(event{peer: peer, failure: &r, failureSubs: subs})
+}
+
 // deliver calls every subscriber, then writes the audit event; it holds no Link
-// lock, so callbacks may use Link methods.
+// lock, so callbacks may use Link methods. A failure report reaches only the
+// OnFailure callbacks that were registered when it was posted and writes no
+// audit event.
 func (n *notifier) deliver(ev event) {
+	if ev.failure != nil {
+		for _, f := range ev.failureSubs {
+			f(ev.peer, *ev.failure)
+		}
+		return
+	}
+
 	l := n.l
 	l.subMu.RLock()
 	subs := append([]subscription(nil), l.subs...)

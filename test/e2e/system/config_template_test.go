@@ -68,6 +68,7 @@ var cteKeys = []cteKey{
 	{"link.dial_timeout", "duration"},
 	{"link.reconnect_min", "duration"},
 	{"link.reconnect_max", "duration"},
+	{"link.reconnect_grace", "duration"},
 	{"link.keepalive_interval", "duration"},
 	{"link.keepalive_timeout", "duration"},
 	{"link.direct_probe_interval", "duration"},

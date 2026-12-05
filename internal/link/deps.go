@@ -58,6 +58,9 @@ type Settings interface {
 	ReconnectMin() time.Duration
 	// ReconnectMax returns link.reconnect_max.
 	ReconnectMax() time.Duration
+	// ReconnectGrace returns link.reconnect_grace, how long after a link goes
+	// down the dialer redials every link.reconnect_min.
+	ReconnectGrace() time.Duration
 	// KeepaliveInterval returns link.keepalive_interval.
 	KeepaliveInterval() time.Duration
 	// KeepaliveTimeout returns link.keepalive_timeout.

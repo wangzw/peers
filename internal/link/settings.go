@@ -115,6 +115,11 @@ func (s configSettings) ReconnectMax() time.Duration {
 	return s.duration("link.reconnect_max", 60*time.Second)
 }
 
+// ReconnectGrace returns link.reconnect_grace, or 2m.
+func (s configSettings) ReconnectGrace() time.Duration {
+	return s.duration("link.reconnect_grace", 2*time.Minute)
+}
+
 // KeepaliveInterval returns link.keepalive_interval, or 15s.
 func (s configSettings) KeepaliveInterval() time.Duration {
 	return s.duration("link.keepalive_interval", 15*time.Second)

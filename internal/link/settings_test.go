@@ -23,6 +23,7 @@ func defaultDurationCases() []durationCase {
 		{"link.dial_timeout", "DialTimeout", func(s configSettings) time.Duration { return s.DialTimeout() }, 5 * time.Second},
 		{"link.reconnect_min", "ReconnectMin", func(s configSettings) time.Duration { return s.ReconnectMin() }, time.Second},
 		{"link.reconnect_max", "ReconnectMax", func(s configSettings) time.Duration { return s.ReconnectMax() }, 60 * time.Second},
+		{"link.reconnect_grace", "ReconnectGrace", func(s configSettings) time.Duration { return s.ReconnectGrace() }, 2 * time.Minute},
 		{"link.keepalive_interval", "KeepaliveInterval", func(s configSettings) time.Duration { return s.KeepaliveInterval() }, 15 * time.Second},
 		{"link.keepalive_timeout", "KeepaliveTimeout", func(s configSettings) time.Duration { return s.KeepaliveTimeout() }, 10 * time.Second},
 		{"link.direct_probe_interval", "DirectProbeInterval", func(s configSettings) time.Duration { return s.DirectProbeInterval() }, 5 * time.Minute},
@@ -57,6 +58,7 @@ func TestConfigSettingsReadsKeys(t *testing.T) {
 		"link.dial_timeout":          {Kind: config.KindDuration, Duration: 3 * time.Second},
 		"link.reconnect_min":         {Kind: config.KindDuration, Duration: 750 * time.Millisecond},
 		"link.reconnect_max":         {Kind: config.KindDuration, Duration: 45 * time.Second},
+		"link.reconnect_grace":       {Kind: config.KindDuration, Duration: 90 * time.Second},
 		"link.keepalive_interval":    {Kind: config.KindDuration, Duration: 20 * time.Second},
 		"link.keepalive_timeout":     {Kind: config.KindDuration, Duration: 8 * time.Second},
 		"link.direct_probe_interval": {Kind: config.KindDuration, Duration: 90 * time.Second},
@@ -73,6 +75,7 @@ func TestConfigSettingsReadsKeys(t *testing.T) {
 		{"link.dial_timeout", "DialTimeout", func(s configSettings) time.Duration { return s.DialTimeout() }, 3 * time.Second},
 		{"link.reconnect_min", "ReconnectMin", func(s configSettings) time.Duration { return s.ReconnectMin() }, 750 * time.Millisecond},
 		{"link.reconnect_max", "ReconnectMax", func(s configSettings) time.Duration { return s.ReconnectMax() }, 45 * time.Second},
+		{"link.reconnect_grace", "ReconnectGrace", func(s configSettings) time.Duration { return s.ReconnectGrace() }, 90 * time.Second},
 		{"link.keepalive_interval", "KeepaliveInterval", func(s configSettings) time.Duration { return s.KeepaliveInterval() }, 20 * time.Second},
 		{"link.keepalive_timeout", "KeepaliveTimeout", func(s configSettings) time.Duration { return s.KeepaliveTimeout() }, 8 * time.Second},
 		{"link.direct_probe_interval", "DirectProbeInterval", func(s configSettings) time.Duration { return s.DirectProbeInterval() }, 90 * time.Second},
@@ -167,6 +170,18 @@ func TestConfigSettingsFallsBackOnError(t *testing.T) {
 		}
 		check(t, s, &buf)
 	})
+}
+
+// TestFakeSettingsReconnectGrace checks the fake's default and its setter.
+func TestFakeSettingsReconnectGrace(t *testing.T) {
+	s := linktest.NewFakeSettings("self")
+	if got := s.ReconnectGrace(); got != 2*time.Minute {
+		t.Errorf("ReconnectGrace() default = %v, want 2m", got)
+	}
+	s.SetReconnectGrace(20 * time.Second)
+	if got := s.ReconnectGrace(); got != 20*time.Second {
+		t.Errorf("ReconnectGrace() after set = %v, want 20s", got)
+	}
 }
 
 // TestFakeSettingsDirectProbeInterval checks the fake's default and its setter,
