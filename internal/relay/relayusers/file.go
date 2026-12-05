@@ -4,6 +4,8 @@ package relayusers
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +27,15 @@ const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 type File struct {
 	// Users holds the file's users in file order.
 	Users []User
+	// Digest is the digest of the bytes Load read; empty for a File not read
+	// from disk.
+	Digest string
+}
+
+// Digest returns "sha256:" and the lowercase hexadecimal SHA-256 of data.
+func Digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // User is one relay user.
@@ -116,6 +127,7 @@ func Load(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	file.Digest = Digest(data)
 	return file, nil
 }
 

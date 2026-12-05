@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
@@ -103,7 +104,7 @@ type deps struct {
 	relayAddUser     func(path, name, note string) error
 	relaySetDisabled func(path, name string, disabled bool) (changed bool, err error)
 	relayRemoveUser  func(path, name string) (removedKeys int, err error)
-	relayIssueKey    func(path, user, note string) (id, key string, err error)
+	relayIssueKey    func(path, user, note string) (relayusers.Issued, error)
 	relayRevokeKey   func(path, id string) (user string, err error)
 }
 

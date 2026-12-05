@@ -2,11 +2,14 @@ package relay
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -57,7 +60,7 @@ func readStatusNoFail(path string) Status {
 var statusRecordKeys = []string{
 	"pid", "version", "available_version", "level", "started_at", "updated_at",
 	"listen", "certificate_fingerprint", "certificate_not_after", "users", "keys",
-	"registrations", "relayed_connections", "throttled_connections",
+	"registrations", "relayed_connections", "throttled_connections", "users_digest",
 }
 
 // TestStatusRecordFields checks the first record's fields, mode, JSON keys and
@@ -125,6 +128,20 @@ func TestStatusRecordFields(t *testing.T) {
 			t.Errorf("the record has no %q field", key)
 		}
 	}
+	usersData, err := os.ReadFile(usersPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(usersData)
+	wantDigest := "sha256:" + hex.EncodeToString(sum[:])
+	var gotDigest string
+	if rawDigest, ok := raw["users_digest"]; ok {
+		if err := json.Unmarshal(rawDigest, &gotDigest); err != nil {
+			t.Errorf("users_digest is not a JSON string: %v", err)
+		} else if gotDigest != wantDigest {
+			t.Errorf("users_digest = %q, want %q", gotDigest, wantDigest)
+		}
+	}
 	for _, secret := range []string{"alice", "carol", aliceKeyID, carolKeyID, relayusers.HashKey(aliceKey)} {
 		if bytes.Contains(data, []byte(secret)) {
 			t.Errorf("the status record contains %q", secret)
@@ -159,6 +176,51 @@ func TestStatusRecordCounters(t *testing.T) {
 	waitFor(t, 5*time.Second, "the registration to appear", func() bool {
 		return readStatusNoFail(paths.StatusFile).Registrations == 1
 	})
+	run.stop(t)
+}
+
+// TestStatusRecordUsersDigest checks that the record publishes the digest of
+// the adopted users and keys file: a key issued while the relay runs appears at
+// the next tick, and an invalid file leaves the previous digest.
+func TestStatusRecordUsersDigest(t *testing.T) {
+	nanos, ticks := statusTestClock(t)
+	dir := t.TempDir()
+	_, certPath, keyPath := writeTestCertificate(t, dir)
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	paths := testPaths(dir, configPath, usersPath)
+	logs := new(syncBuffer)
+
+	run := startTestRun(t, Options{Paths: paths, Logger: runlog.NewLogger(logs, new(slog.LevelVar))})
+	if got := readStatus(t, paths.StatusFile).UsersDigest; got == "" {
+		t.Fatal("the first record has no users_digest")
+	}
+
+	issued, err := relayusers.IssueKey(usersPath, "alice", "")
+	if err != nil {
+		t.Fatalf("IssueKey: %v", err)
+	}
+	waitFor(t, 5*time.Second, "the relay to adopt the issued key", func() bool {
+		return keySetHas(run.srv, issued.Key)
+	})
+	nanos.Add(int64(time.Second))
+	ticks <- time.Unix(0, nanos.Load())
+	waitFor(t, 5*time.Second, "the new digest to be written", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersDigest == issued.Digest
+	})
+
+	if err := os.WriteFile(usersPath, []byte("users: hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the reload warning", func() bool {
+		return strings.Contains(logs.String(), "users and keys reload failed")
+	})
+	nanos.Add(int64(time.Second))
+	ticks <- time.Unix(0, nanos.Load())
+	time.Sleep(50 * time.Millisecond)
+	if got := readStatus(t, paths.StatusFile).UsersDigest; got != issued.Digest {
+		t.Errorf("users_digest after an invalid file = %q, want the previous %q", got, issued.Digest)
+	}
 	run.stop(t)
 }
 

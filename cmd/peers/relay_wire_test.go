@@ -227,10 +227,11 @@ func TestRelayWirePermissionDenied(t *testing.T) {
 			if err := relayusers.AddUser(path, "alice", "home lab"); err != nil {
 				t.Fatalf("add user: %v", err)
 			}
-			id, _, err := relayusers.IssueKey(path, "alice", "")
+			issued, err := relayusers.IssueKey(path, "alice", "")
 			if err != nil {
 				t.Fatalf("issue key: %v", err)
 			}
+			id := issued.ID
 			if err := os.Chmod(path, 0o400); err != nil {
 				t.Fatalf("chmod: %v", err)
 			}
@@ -356,10 +357,11 @@ func TestRelayWireRevokeRefusesAKeyValue(t *testing.T) {
 	if err := relayusers.AddUser(path, "alice", ""); err != nil {
 		t.Fatalf("add user: %v", err)
 	}
-	_, key, err := relayusers.IssueKey(path, "alice", "")
+	issued, err := relayusers.IssueKey(path, "alice", "")
 	if err != nil {
 		t.Fatalf("issue key: %v", err)
 	}
+	key := issued.Key
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read users file: %v", err)

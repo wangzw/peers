@@ -42,17 +42,19 @@ func newUsersRelay(t *testing.T, extra string) *usersRelay {
 	if err := relayusers.AddUser(usersPath, "alice", ""); err != nil {
 		t.Fatalf("add alice: %v", err)
 	}
-	aliceID, aliceKey, err := relayusers.IssueKey(usersPath, "alice", "")
+	aliceIssued, err := relayusers.IssueKey(usersPath, "alice", "")
 	if err != nil {
 		t.Fatalf("issue alice's key: %v", err)
 	}
+	aliceID, aliceKey := aliceIssued.ID, aliceIssued.Key
 	if err := relayusers.AddUser(usersPath, "bob", ""); err != nil {
 		t.Fatalf("add bob: %v", err)
 	}
-	bobID, bobKey, err := relayusers.IssueKey(usersPath, "bob", "")
+	bobIssued, err := relayusers.IssueKey(usersPath, "bob", "")
 	if err != nil {
 		t.Fatalf("issue bob's key: %v", err)
 	}
+	bobID, bobKey := bobIssued.ID, bobIssued.Key
 	_, certPath, keyPath := writeTestCertificate(t, dir)
 	configPath := filepath.Join(dir, "relay.yaml")
 	body := fmt.Sprintf("relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: %q\n  tls_key_file: %q\n%s",
@@ -168,10 +170,11 @@ func TestUsersReloadRevokesKey(t *testing.T) {
 func TestUsersReloadDisablesUser(t *testing.T) {
 	u := newUsersRelay(t, "log:\n  level: debug\n")
 
-	_, key2, err := relayusers.IssueKey(u.usersPath, "alice", "")
+	second, err := relayusers.IssueKey(u.usersPath, "alice", "")
 	if err != nil {
 		t.Fatalf("issue alice's second key: %v", err)
 	}
+	key2 := second.Key
 	waitFor(t, 5*time.Second, "alice's second key to be adopted", func() bool {
 		return keySetHas(u.run.srv, key2)
 	})
@@ -301,10 +304,11 @@ func TestUsersReloadAdoptsRenamedFile(t *testing.T) {
 // registers without a restart.
 func TestUsersReloadAdoptsIssuedKey(t *testing.T) {
 	u := newUsersRelay(t, "log:\n  level: debug\n")
-	_, key, err := relayusers.IssueKey(u.usersPath, "bob", "")
+	issued, err := relayusers.IssueKey(u.usersPath, "bob", "")
 	if err != nil {
 		t.Fatalf("issue key: %v", err)
 	}
+	key := issued.Key
 	waitFor(t, 5*time.Second, "the issued key to be adopted", func() bool {
 		return keySetHas(u.run.srv, key)
 	})
@@ -324,10 +328,11 @@ func TestUsersWatchReadsOnStart(t *testing.T) {
 	if err := relayusers.AddUser(usersPath, "alice", ""); err != nil {
 		t.Fatal(err)
 	}
-	id, key, err := relayusers.IssueKey(usersPath, "alice", "")
+	issued, err := relayusers.IssueKey(usersPath, "alice", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	id, key := issued.ID, issued.Key
 	f, err := relayusers.Load(usersPath)
 	if err != nil {
 		t.Fatal(err)

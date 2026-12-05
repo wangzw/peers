@@ -267,6 +267,7 @@ The relay reports to local commands through this file, read by `peers service st
 | `certificate_fingerprint` | string | the fingerprint of the certificate presented now, in the form above |
 | `certificate_not_after` | string, RFC 3339 UTC | its expiry |
 | `users`, `keys` | integer | relay users and relay API keys in the adopted users and keys file |
+| `users_digest` | string | the digest of the adopted users and keys file: `sha256:` and the lowercase hexadecimal SHA-256 of its bytes |
 | `registrations` | integer | relay registrations held |
 | `relayed_connections` | integer | relayed connections joined and open |
 | `throttled_connections` | integer | relayed connections waiting for bandwidth now |
@@ -512,7 +513,7 @@ The idle deadline, `relay.idle_timeout`, closes a relayed connection when no byt
 
 ### Reloading the Users and Keys File
 
-The relay watches the file's directory and reads the file 100 ms after the last change event, holding a shared `flock` on it while reading, so it never adopts a file `peers relay` is half way through writing. A hand edit made by an editor that replaces the file is read once it is complete. An invalid file is not adopted: the relay logs the error with the file's path and keeps the previous set. On adopting a file, the relay builds the new key set, compares it with the old one, and closes at once every leg authenticated with a key that is no longer valid, because it was revoked, its user was removed or disabled: registration legs, pending dial and accept legs, and every relayed connection either of whose legs used such a key, each logged with `close_reason=key_invalid` (`REQ-relay-018`, `REQ-relay-019`, `REQ-relay-039`). Later legs with such a key are refused `KEY_REJECTED`. The relay sends no message on a registration leg it closes this way; the Broker learns of the rejection when it registers again.
+The relay watches the file's directory and reads the file 100 ms after the last change event, holding a shared `flock` on it while reading, so it never adopts a file `peers relay` is half way through writing. A hand edit made by an editor that replaces the file is read once it is complete. An invalid file is not adopted: the relay logs the error with the file's path and keeps the previous set. On adopting a file, the relay builds the new key set, compares it with the old one, and closes at once every leg authenticated with a key that is no longer valid, because it was revoked, its user was removed or disabled: registration legs, pending dial and accept legs, and every relayed connection either of whose legs used such a key, each logged with `close_reason=key_invalid` (`REQ-relay-018`, `REQ-relay-019`, `REQ-relay-039`). Later legs with such a key are refused `KEY_REJECTED`. The relay sends no message on a registration leg it closes this way; the Broker learns of the rejection when it registers again. The relay records the adopted file's digest, published as `users_digest`, after it has swapped the key set, so a record holding a digest proves the key set already holds that content.
 
 `peers relay` changes the file in place: it opens it with `O_NOFOLLOW` for reading and writing, which fails without write permission on the file itself, takes an exclusive `flock` for the whole read, change and write, rewrites the content through the YAML node tree so that comments and untouched entries keep their place, truncates, writes and syncs. Owner and mode are unchanged by the write.
 
@@ -569,7 +570,7 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Dialing, joining and splicing | Implemented | `internal/relay/dial.go`, `internal/relay/splice.go` |
 | Per-user, per-connection and relay-wide limits | Implemented | `internal/relay/limits.go` |
 | Configuration file and its reload | Implemented | `internal/relay/config.go` `LoadConfig`; `internal/relay/configwatch.go` `startConfigWatch`, `(*configWatcher).applyConfig` |
-| Users and keys file and its reload | Implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet`; `internal/relay/userswatch.go` `startUsersWatch`, `(*usersWatcher).reload`; `internal/relay/keyset.go` `swapKeySet`; `internal/relay/server.go` `replaceKeySet`, `closeKeyInvalid` |
+| Users and keys file and its reload | Implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet`, `File.Digest`, `Digest`; `internal/relay/relayusers/edit.go` `Issued`, `IssueKey`; `internal/relay/userswatch.go` `startUsersWatch`, `(*usersWatcher).reload`; `internal/relay/keyset.go` `swapKeySet`; `internal/relay/server.go` `replaceKeySet`, `closeKeyInvalid` |
 | Connection log | Implemented | `internal/relay/connlog.go` |
-| Status record file and version check | Implemented | `internal/relay/status.go` `Status`, `ReadStatus`, `startStatus`; `internal/relay/versioncheck.go` `startVersionCheck` |
+| Status record file and version check | Implemented | `internal/relay/status.go` `Status`, `Status.UsersDigest`, `ReadStatus`, `startStatus`; `internal/relay/versioncheck.go` `startVersionCheck` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go` |

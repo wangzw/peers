@@ -275,12 +275,12 @@ func TestRelayKeyIssue(t *testing.T) {
 			var gotNote string
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
-				d.relayIssueKey = func(p, user, note string) (string, string, error) {
+				d.relayIssueKey = func(p, user, note string) (relayusers.Issued, error) {
 					if p != path || user != "alice" {
 						t.Errorf("relayIssueKey received (%q, %q), want (%q, %q)", p, user, path, "alice")
 					}
 					gotNote = note
-					return "7k2m9x4q", key, nil
+					return relayusers.Issued{ID: "7k2m9x4q", Key: key}, nil
 				}
 			})
 
@@ -664,7 +664,9 @@ func TestRelayCommandsRefuseAKeyValueAsUserName(t *testing.T) {
 				d.relayAddUser = func(string, string, string) error { return nil }
 				d.relaySetDisabled = func(string, string, bool) (bool, error) { return true, nil }
 				d.relayRemoveUser = func(string, string) (int, error) { return 0, nil }
-				d.relayIssueKey = func(string, string, string) (string, string, error) { return "7k2m9x4q", "prk_x", nil }
+				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+					return relayusers.Issued{ID: "7k2m9x4q", Key: "prk_x"}, nil
+				}
 			})
 
 			if code := a.run(context.Background(), args); code != exitFailure {
@@ -711,7 +713,9 @@ func TestRelayCommandsUseTheEffectiveUID(t *testing.T) {
 				d.relayAddUser = func(string, string, string) error { return nil }
 				d.relaySetDisabled = func(string, string, bool) (bool, error) { return true, nil }
 				d.relayRemoveUser = func(string, string) (int, error) { return 0, nil }
-				d.relayIssueKey = func(string, string, string) (string, string, error) { return "7k2m9x4q", "prk_x", nil }
+				d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+					return relayusers.Issued{ID: "7k2m9x4q", Key: "prk_x"}, nil
+				}
 				d.relayRevokeKey = func(string, string) (string, error) { return "alice", nil }
 			})
 
@@ -729,8 +733,8 @@ func TestRelayKeyReachesNoListing(t *testing.T) {
 	const key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
 	a, stdout, _ := newRelayTestApp(0, func(d *deps) {
 		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
-		d.relayIssueKey = func(string, string, string) (string, string, error) {
-			return "7k2m9x4q", key, nil
+		d.relayIssueKey = func(string, string, string) (relayusers.Issued, error) {
+			return relayusers.Issued{ID: "7k2m9x4q", Key: key}, nil
 		}
 		d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
 			return []relayUserRow{{Name: "alice", Keys: 1}}, []relayKeyRow{

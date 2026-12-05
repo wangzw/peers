@@ -45,6 +45,7 @@ type Status struct {
 	CertificateNotAfter    time.Time `json:"certificate_not_after"`
 	Users                  int       `json:"users"`
 	Keys                   int       `json:"keys"`
+	UsersDigest            string    `json:"users_digest"`
 	Registrations          int       `json:"registrations"`
 	RelayedConnections     int       `json:"relayed_connections"`
 	ThrottledConnections   int       `json:"throttled_connections"`
@@ -190,7 +191,7 @@ func (w *statusWriter) write(now time.Time) error {
 // snapshot returns the record's fields at one moment.
 func (w *statusWriter) snapshot(now time.Time) Status {
 	fingerprint, notAfter := certificateStatus(w.srv.cert.Load())
-	users, keys := w.srv.usersCounts()
+	users, keys, usersDigest := w.srv.usersStatus()
 	registrations, relayed, throttled := w.srv.statusCounts()
 	return Status{
 		PID:                    os.Getpid(),
@@ -204,6 +205,7 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		CertificateNotAfter:    notAfter,
 		Users:                  users,
 		Keys:                   keys,
+		UsersDigest:            usersDigest,
 		Registrations:          registrations,
 		RelayedConnections:     relayed,
 		ThrottledConnections:   throttled,
@@ -285,18 +287,18 @@ func (s *server) setUsers(f *relayusers.File) {
 	s.users.Store(f)
 }
 
-// usersCounts returns the user and key counts of the adopted users and keys
-// file, disabled users and their keys included.
-func (s *server) usersCounts() (users, keys int) {
+// usersStatus returns the user and key counts of the adopted users and keys
+// file, disabled users and their keys included, and the file's digest.
+func (s *server) usersStatus() (users, keys int, digest string) {
 	f := s.users.Load()
 	if f == nil {
-		return 0, 0
+		return 0, 0, ""
 	}
 	users = len(f.Users)
 	for _, u := range f.Users {
 		keys += len(u.Keys)
 	}
-	return users, keys
+	return users, keys, f.Digest
 }
 
 // statusCounts returns the registration, relayed-connection and currently

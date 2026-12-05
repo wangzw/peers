@@ -91,6 +91,7 @@ The relay writes the status record file once its listener is bound and removes i
 | `certificate_fingerprint` | The fingerprint of the certificate presented now, as [Relay configuration keys]({{< relref "docs/reference/relay-configuration" >}}#certificate-fingerprint) defines it. |
 | `certificate_not_after` | The certificate's expiry. |
 | `users`, `keys` | Relay users and relay API keys in the adopted users and keys file. |
+| `users_digest` | The digest of the adopted users and keys file: `sha256:` and the lowercase hexadecimal SHA-256 of its bytes. |
 | `registrations` | Relay registrations held. |
 | `relayed_connections` | Relayed connections joined and open. |
 | `throttled_connections` | Relayed connections waiting for bandwidth now. |
