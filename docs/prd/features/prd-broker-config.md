@@ -797,7 +797,7 @@ The relay service MUST be installable and controllable at system level and at us
 
 ### REQ-broker-config-089
 
-A system-level relay MUST run as the relay account and never as root: the service manager MUST start it as that account, with no privilege beyond binding a port below 1024, and starting the system-level relay service MUST fail, stating that the relay account is missing and that installing the relay service creates it, when that account does not exist.
+A system-level relay MUST run as the relay account and never as root, except a relay that holds (`REQ-relay-060`) under a service definition an earlier release installed, which runs as root until `peers service install` with the parameter that selects the relay service replaces the definition: the service manager MUST start every other system-level relay as that account, with no privilege beyond binding a port below 1024, and starting a system-level relay service whose definition runs it as the relay account MUST fail, stating that the relay account is missing and that installing the relay service creates it, when that account does not exist.
 
 - **Acceptance**: After a system-level relay service is installed and started, its process runs with the relay account's user id, which is not 0, and the relay account's group, and it accepts relay registrations; on Linux its effective and permitted capability sets hold the capability to bind ports below 1024 and no other. Set `relay.listen` to `:443` and restart the service: the relay listens on port 443 and its process still runs as the relay account. Remove the relay account and run `sudo peers service start` with the parameter that selects the relay service: the command fails, stating that the relay account is missing and that installing the relay service creates it, and no relay process runs.
 - **Status**: Not implemented
@@ -805,11 +805,11 @@ A system-level relay MUST run as the relay account and never as root: the servic
 
 ### REQ-broker-config-090
 
-The relay service of a level MUST have its own configuration file, users and keys file and data directory, apart from the configuration file and data directory of the Broker service, under the peers configuration and data directories of that level.
+The relay service of a level MUST have its own configuration file, users and keys file and data directory, apart from the configuration file and data directory of the Broker service, with its configuration file and users and keys file in that level's peers configuration directory. At user level its data directory MUST lie in the account's peers data directory; at system level its data directory and its runtime directory MUST belong to the relay account, lie outside the Broker service's data and runtime directories, and exist when the service manager starts the relay after a host restart, with no action by root.
 
-- **Acceptance**: Install both services at user level, and on another host both at system level. In each case the relay's configuration file, users and keys file and data directory are paths different from the Broker's configuration file and data directory, and lie in the same level's configuration and data directories that hold the Broker's files.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`
+- **Acceptance**: Install both services at user level: the relay's configuration file, users and keys file and data directory are paths different from the Broker's configuration file and data directory, and lie in the account's peers configuration and data directories. On another host install both at system level: the relay's two files are different paths in the system peers configuration directory; the relay's data directory and runtime directory are owned by the relay account and lie outside the Broker's data and runtime directories, and a process running as the relay account cannot list the Broker's data directory. On macOS the relay's runtime directory lies under its data directory and not under `/var/run`, which the system clears at boot; on Linux the relay service's unit has the service manager create the runtime directory at every start.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
 
 ### REQ-broker-config-091
 

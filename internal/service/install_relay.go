@@ -16,19 +16,22 @@ func installRelay(opts Options, domain string, installStart time.Time) (Result, 
 	if err := opts.Relay.installHooksError(); err != nil {
 		return res, fmt.Errorf("cannot install the relay service: %w", err)
 	}
+	var account *RelayAccount
 	if opts.Level == LevelSystem {
 		// The account comes first, so a failure creates no file and leaves no
 		// partial installation. Each creation is recorded as it succeeds.
-		if _, err := EnsureRelayAccount(context.Background(), opts); err != nil {
+		relayAccount, err := EnsureRelayAccount(context.Background(), opts)
+		if err != nil {
 			return res, fmt.Errorf("cannot install the relay service: %w", err)
 		}
+		account = &relayAccount
 	}
 
 	paths := opts.Relay.Paths(opts.EUID)
 	res.ConfigPath = paths.ConfigFile
 	res.UsersPath = paths.UsersFile
 
-	if err := createRelayFiles(opts, paths, &res); err != nil {
+	if err := createRelayFiles(opts, paths, account, &res); err != nil {
 		return res, err
 	}
 
@@ -120,7 +123,7 @@ func installRelay(opts Options, domain string, installStart time.Time) (Result, 
 	return res, checkDegraded(state)
 }
 
-func createRelayFiles(opts Options, paths RelayPaths, res *Result) error {
+func createRelayFiles(opts Options, paths RelayPaths, account *RelayAccount, res *Result) error {
 	configDirMode := fs.FileMode(0o700)
 	if opts.Level == LevelSystem {
 		configDirMode = 0o755
@@ -136,10 +139,217 @@ func createRelayFiles(opts Options, paths RelayPaths, res *Result) error {
 	if res.ConfigNew, err = createRelayFile(opts, paths.ConfigFile, opts.Relay.ConfigTemplate()); err != nil {
 		return err
 	}
+	if opts.Level == LevelSystem {
+		if err := adoptRelayFilePermissions(opts, paths.ConfigFile, account, res.ConfigNew); err != nil {
+			return err
+		}
+	}
 	if res.UsersNew, err = createRelayFile(opts, paths.UsersFile, opts.Relay.UsersTemplate()); err != nil {
 		return err
 	}
-	return createRelayDataDir(opts, paths.DataDir)
+	if opts.Level == LevelSystem {
+		if err := adoptRelayFilePermissions(opts, paths.UsersFile, account, res.UsersNew); err != nil {
+			return err
+		}
+	}
+	if err := createRelayDataDir(opts, paths.DataDir, account); err != nil {
+		return err
+	}
+	if opts.Level == LevelSystem {
+		if err := createRelayRuntimeDir(opts, account); err != nil {
+			return err
+		}
+		if err := createRelayRunLog(opts, account); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adoptRelayFilePermissions gives a system-level relay file the relay group and
+// mode 0640 when this run created it or when it is root's with mode 0600. Any
+// other state is left to the relay's own owner and mode check.
+func adoptRelayFilePermissions(opts Options, path string, account *RelayAccount, created bool) error {
+	fsPath := rooted(opts, path)
+	if !created {
+		uid, mode, err := relayFileOwner(opts, fsPath)
+		if err != nil {
+			return fmt.Errorf("cannot inspect %s: %w", path, err)
+		}
+		if uid != 0 || mode.Perm() != 0o600 {
+			return nil
+		}
+	}
+	if err := setRelayOwner(opts, fsPath, 0, int(account.GID)); err != nil {
+		return fmt.Errorf("cannot set the group of %s: %w", path, err)
+	}
+	if err := setRelayMode(opts, fsPath, 0o640); err != nil {
+		return fmt.Errorf("cannot set the mode of %s: %w", path, err)
+	}
+	return nil
+}
+
+// relayFileOwner reports the owner and permission bits of path, not following
+// symbolic links.
+func relayFileOwner(opts Options, fsPath string) (uint32, fs.FileMode, error) {
+	if opts.Owner != nil {
+		return opts.Owner(fsPath)
+	}
+	info, err := os.Lstat(fsPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, fmt.Errorf("no owner information for %s", fsPath)
+	}
+	return st.Uid, info.Mode(), nil
+}
+
+func setRelayOwner(opts Options, path string, uid, gid int) error {
+	if opts.Chown != nil {
+		return opts.Chown(path, uid, gid)
+	}
+	if opts.Root != "" {
+		// A test that roots the filesystem and supplies no Chown cannot change
+		// ownership.
+		return nil
+	}
+	return os.Chown(path, uid, gid)
+}
+
+func setRelayMode(opts Options, path string, mode fs.FileMode) error {
+	if opts.Chmod != nil {
+		return opts.Chmod(path, mode)
+	}
+	return os.Chmod(path, mode)
+}
+
+// relayRuntimeDirPath is the system-level relay's runtime directory.
+func relayRuntimeDirPath(opts Options) string {
+	if opts.GOOS == "darwin" {
+		return "/var/lib/peers-relay/run"
+	}
+	return "/run/peers-relay"
+}
+
+// createRelayRuntimeDir creates the relay's runtime directory with the relay
+// account's ownership and mode 0700.
+func createRelayRuntimeDir(opts Options, account *RelayAccount) error {
+	path := relayRuntimeDirPath(opts)
+	fsPath := rooted(opts, path)
+	// The directory lies in a directory the relay account owns, so a
+	// compromised relay can replace it with a symbolic link. Refuse a link and
+	// act on the opened directory, never on a path that may change between the
+	// link check and the ownership change.
+	info, err := os.Lstat(fsPath)
+	switch {
+	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("cannot use %s as the relay runtime directory: it is not a directory", path)
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(fsPath, 0o700); err != nil {
+			return fmt.Errorf("cannot create the relay runtime directory %s: %w", path, err)
+		}
+	default:
+		return fmt.Errorf("cannot inspect the relay runtime directory %s: %w", path, err)
+	}
+	dir, err := os.OpenFile(fsPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return fmt.Errorf("cannot open the relay runtime directory %s: %w", path, err)
+	}
+	defer func() { _ = dir.Close() }()
+	if opts.Chmod != nil || opts.Chown != nil || opts.Root != "" {
+		if err := setRelayMode(opts, fsPath, 0o700); err != nil {
+			return fmt.Errorf("cannot set the mode of the relay runtime directory %s: %w", path, err)
+		}
+		if err := setRelayOwner(opts, fsPath, int(account.UID), int(account.GID)); err != nil {
+			return fmt.Errorf("cannot set the owner of the relay runtime directory %s: %w", path, err)
+		}
+		return nil
+	}
+	if err := dir.Chmod(0o700); err != nil {
+		return fmt.Errorf("cannot set the mode of the relay runtime directory %s: %w", path, err)
+	}
+	if err := dir.Chown(int(account.UID), int(account.GID)); err != nil {
+		return fmt.Errorf("cannot set the owner of the relay runtime directory %s: %w", path, err)
+	}
+	return nil
+}
+
+// createRelayRunLog creates the macOS run log with the relay account's
+// ownership and mode 0600. Other platforms log to the journal.
+func createRelayRunLog(opts Options, account *RelayAccount) error {
+	if opts.GOOS != "darwin" {
+		return nil
+	}
+	dir := rooted(opts, relayLogDir)
+	info, err := os.Lstat(dir)
+	switch {
+	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("cannot use %s as the relay log directory: it is not a directory", relayLogDir)
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("cannot create the relay log directory %s: %w", relayLogDir, err)
+		}
+	default:
+		return fmt.Errorf("cannot inspect the relay log directory %s: %w", relayLogDir, err)
+	}
+	if err := setRelayMode(opts, dir, 0o700); err != nil {
+		return fmt.Errorf("cannot set the mode of the relay log directory %s: %w", relayLogDir, err)
+	}
+	if err := setRelayOwner(opts, dir, int(account.UID), int(account.GID)); err != nil {
+		return fmt.Errorf("cannot set the owner of the relay log directory %s: %w", relayLogDir, err)
+	}
+	path := filepath.Join(relayLogDir, "relay.log")
+	fsPath := rooted(opts, path)
+	// The directory lies in a directory the relay account owns, so a
+	// compromised relay can replace the log with a symbolic link. Refuse a
+	// link, open nothing but a regular file, and act on the opened file, never
+	// on a path that may change between the link check and the ownership
+	// change.
+	f, err := os.OpenFile(fsPath, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return fmt.Errorf("cannot create the relay run log %s: %w", path, err)
+	}
+	info, err = f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return fmt.Errorf("cannot inspect the relay run log %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return fmt.Errorf("cannot use %s as the relay run log: it is not a regular file", path)
+	}
+	if opts.Chmod != nil || opts.Chown != nil || opts.Root != "" {
+		if err := setRelayMode(opts, fsPath, 0o600); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("cannot set the mode of the relay run log %s: %w", path, err)
+		}
+		if err := setRelayOwner(opts, fsPath, int(account.UID), int(account.GID)); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("cannot set the owner of the relay run log %s: %w", path, err)
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("cannot close the relay run log %s: %w", path, err)
+		}
+		return nil
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("cannot set the mode of the relay run log %s: %w", path, err)
+	}
+	if err := f.Chown(int(account.UID), int(account.GID)); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("cannot set the owner of the relay run log %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("cannot close the relay run log %s: %w", path, err)
+	}
+	return nil
 }
 
 func createRelayFile(opts Options, path string, content []byte) (bool, error) {
@@ -169,17 +379,34 @@ func createRelayFile(opts Options, path string, content []byte) (bool, error) {
 	return true, nil
 }
 
-func createRelayDataDir(opts Options, path string) error {
+func createRelayDataDir(opts Options, path string, account *RelayAccount) error {
 	fsPath := rooted(opts, path)
-	err := os.Mkdir(fsPath, 0o700)
-	if errors.Is(err, fs.ErrExist) {
-		return nil
+	info, err := os.Lstat(fsPath)
+	switch {
+	case err == nil:
+		// User-level installation leaves an existing data directory as it is.
+		if opts.Level != LevelSystem {
+			return nil
+		}
+		// A system-level existing path is adopted only when it is a directory:
+		// a symbolic link or a file is refused so its target is never changed.
+		if !info.IsDir() {
+			return fmt.Errorf("cannot use %s as the relay data directory: it is not a directory", path)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("cannot inspect the relay data directory %s: %w", path, err)
+	default:
+		if err := os.Mkdir(fsPath, 0o700); err != nil {
+			return fmt.Errorf("cannot create the relay data directory %s: %w", path, err)
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("cannot create the relay data directory %s: %w", path, err)
-	}
-	if err := os.Chmod(fsPath, 0o700); err != nil {
+	if err := setRelayMode(opts, fsPath, 0o700); err != nil {
 		return fmt.Errorf("cannot set the mode of the relay data directory %s: %w", path, err)
+	}
+	if opts.Level == LevelSystem {
+		if err := setRelayOwner(opts, fsPath, int(account.UID), int(account.GID)); err != nil {
+			return fmt.Errorf("cannot set the owner of the relay data directory %s: %w", path, err)
+		}
 	}
 	return nil
 }
