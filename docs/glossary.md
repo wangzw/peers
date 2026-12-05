@@ -57,6 +57,7 @@
 | relay address | An advertised address of kind relay, naming a relay and a Broker's rendezvous id at that relay. |
 | relayed link | A link whose connection passes through one relay. |
 | relayed connection | A connection a relay has joined between a dialer and a Broker registered at that relay. It carries a relayed link, or a pairing through that relay. |
+| dialer tag | The opaque value a relay puts in a dial notification, the same for every dial from one relay user to registrations of one other relay user; a target Broker budgets relayed connections and pairing attempts per relay and dialer tag. |
 | dialer | The side of a peer pair that initiates pairing, responsible for establishing the link between them and re-establishing it after a disconnect. |
 | acceptor | The side of a peer pair that accepts pairing; it does not connect out to the other side but waits for the dialer to connect in, and tells the dialer its advertised address list. |
 | connected network | All Brokers joined to one another by a chain of links, direct or relayed. |
