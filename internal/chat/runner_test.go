@@ -933,6 +933,23 @@ func TestOnDroppedAfterRunEndedWritesNothing(t *testing.T) {
 	}
 }
 
+// TestOnDroppedWarningFailureEndsRun checks that a dropped-topic warning whose
+// write fails ends the run with the warning's error.
+func TestOnDroppedWarningFailureEndsRun(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	registerSession(t, ts)
+	warningFailure := errors.New("standard output failed")
+	ts.front.mu.Lock()
+	ts.front.warnErr = warningFailure
+	ts.front.mu.Unlock()
+
+	ts.s.onDropped("t1", fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
+	}))
+
+	expectWarningFailureEndedRun(t, ts, warningFailure)
+}
+
 // TestDroppedTopicNoWarningWhenTopicKept checks that a refusal that keeps the
 // topic in the memory, a quota deferral or not_registered, shows no warning.
 func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
