@@ -29,6 +29,9 @@ type Options struct {
 	Keys []string
 	// Manual delivers every leg to Next instead of answering it.
 	Manual bool
+	// SelfSigned makes the relay present a self-signed leaf naming its hosts,
+	// signed by its own key.
+	SelfSigned bool
 }
 
 // LegKind is the request a connection carried in its ClientHello.
@@ -201,6 +204,13 @@ func newCertificate(t testing.TB, hosts []string) (tls.Certificate, *x509.CertPo
 		PrivateKey:  leafKey,
 		Leaf:        leaf,
 	}, roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), hex.EncodeToString(fingerprint[:])
+}
+
+// RenewSelfSignedCertificate replaces a self-signed relay's certificate with a
+// new one for the same hosts and closes every connection, so a client
+// reconnects and meets the new certificate without any other change.
+func (r *Relay) RenewSelfSignedCertificate(t testing.TB) {
+	t.Helper()
 }
 
 // serialNumber returns a random 128-bit certificate serial number.

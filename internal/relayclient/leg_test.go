@@ -179,7 +179,7 @@ func TestLegNewLegSpecAndCauseTexts(t *testing.T) {
 // TestLegVerifyRelayWithoutCertificate checks a connection state with no peer
 // certificate is rejected.
 func TestLegVerifyRelayWithoutCertificate(t *testing.T) {
-	if err := verifyRelay(tls.ConnectionState{}, nil, "localhost"); err == nil {
+	if err := verifyRelayCertificate(nil, "home", "localhost", false, nil); err == nil {
 		t.Fatal("verifyRelay accepted an empty connection state")
 	}
 }
