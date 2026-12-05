@@ -196,11 +196,12 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 		Use:   "issue <user>",
 		Short: "Issue a relay API key to a relay user",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := refuseRelayKeyAsUser(args[0]); err != nil {
 				return err
 			}
-			lvl, path, err := a.deps.relayUsersFile(a.deps.euid())
+			euid := a.deps.euid()
+			lvl, path, err := a.deps.relayUsersFile(euid)
 			if err != nil {
 				return err
 			}
@@ -208,14 +209,62 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}
-			_, err = fmt.Fprintf(a.stdout, "Issued relay API key %s to relay user %s in the %s-level relay's users file %s.\n%s\n"+
+			// Print the key before the wait, so no wait outcome can lose it.
+			if _, err := fmt.Fprintf(a.stdout, "Issued relay API key %s to relay user %s in the %s-level relay's users file %s.\n%s\n"+
 				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
-				issued.ID, args[0], relayLevelName(lvl), path, issued.Key)
+				issued.ID, args[0], relayLevelName(lvl), path, issued.Key); err != nil {
+				return err
+			}
+			result, err := a.deps.relayWaitAdopted(cmd.Context(), euid, path, issued)
+			if err != nil {
+				var notAdopted *relay.NotAdoptedError
+				if errors.As(err, &notAdopted) {
+					return relayAdoptionError(lvl, notAdopted.PID, issued.ID, notAdopted.Reason)
+				}
+				return err
+			}
+			line, err := relayAdoptionLine(lvl, args[0], issued.UserDisabled, result)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(a.stdout, line)
 			return err
 		},
 	}
 	cmd.Flags().StringVar(&note, "note", "", "note to record with the key")
 	return cmd
+}
+
+// relayAdoptionLine renders the fourth output line of a confirmed outcome.
+func relayAdoptionLine(lvl relay.Level, user string, disabled bool, result relay.AdoptionResult) (string, error) {
+	switch result.Adoption {
+	case relay.Adopted:
+		if disabled {
+			return fmt.Sprintf("The running %s-level relay (pid %d) has adopted the key; it takes effect when relay user %s is enabled.\n",
+				relayLevelName(lvl), result.PID, user), nil
+		}
+		return fmt.Sprintf("The running %s-level relay (pid %d) has adopted the key; it is in effect now.\n",
+			relayLevelName(lvl), result.PID), nil
+	case relay.NotRunning:
+		if disabled {
+			return fmt.Sprintf("No %s-level relay is running; the key takes effect when the relay starts and relay user %s is enabled.\n",
+				relayLevelName(lvl), user), nil
+		}
+		return fmt.Sprintf("No %s-level relay is running; the key takes effect when the relay starts.\n",
+			relayLevelName(lvl)), nil
+	}
+	return "", fmt.Errorf("cannot confirm the relay's adoption: unexpected result %d", result.Adoption)
+}
+
+// relayAdoptionError renders the failure of a wait that was not confirmed.
+func relayAdoptionError(lvl relay.Level, pid int, id, reason string) error {
+	relayText := fmt.Sprintf("the running %s-level relay", relayLevelName(lvl))
+	if pid > 0 {
+		relayText = fmt.Sprintf("the running %s-level relay (pid %d)", relayLevelName(lvl), pid)
+	}
+	return fmt.Errorf("cannot confirm that %s adopted relay API key %s: %s; "+
+		"a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts",
+		relayText, id, reason)
 }
 
 func (a *app) newRelayKeyListCommand() *cobra.Command {
