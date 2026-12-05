@@ -8,7 +8,7 @@ On a first read, take State at a Glance under Core Data Structures, then the Wor
 
 ## Responsibilities
 
-- For each relay entry set to register, open a registration leg, verify the relay's certificate inside the TLS handshake before the [relay API key](../../glossary.md) is sent, register with a signature bound to that leg, and keep the leg alive with `Ping` and `Pong` (`REQ-broker-config-073`, `REQ-relay-006`, `REQ-relay-007`, `REQ-relay-009`).
+- For each relay entry set to register, open a registration leg, verify the relay's certificate inside the TLS handshake before the [relay API key](../../glossary.md) is sent, register with a signature bound to that leg, and keep the leg alive with `Ping` and `Pong` (`REQ-broker-config-073`, `REQ-relay-006`, `REQ-relay-078`, `REQ-relay-009`).
 - After a registration fails or is lost, register again without user action, spacing attempts by a growing wait with a random offset, at least as long as a wait the relay states, and at the maximum interval for limits and certificate failures (`REQ-relay-012`, `REQ-relay-030` to `REQ-relay-033`).
 - Stop registering at and dialing through a relay that rejects the Broker's relay API key on any leg, or that supersedes the registration the Broker currently uses, whatever the entry's registration setting; ignore a supersession notice on a leg the Broker no longer uses; resume when that relay's entry changes or the Broker restarts (`REQ-relay-034`, `REQ-relay-036`, `REQ-relay-050`).
 - Report each configured relay's relay state, exactly one of `registered`, `registering`, `registration failed` and `registration off`, and its detail: the latest registration failure, or for a relay with registration off the latest dial failure and whether dialing has stopped (`REQ-broker-discovery-020`, `REQ-broker-discovery-022`, `REQ-broker-discovery-023`, `REQ-broker-discovery-025`).
@@ -202,7 +202,7 @@ flowchart TD
 
 One record per relay entry, in memory, keyed by the entry's name:
 
-- the entry: name, canonical address, API key, pinned fingerprint, registration setting;
+- the entry: name, canonical address, API key, self-signed trust setting, registration setting;
 - a generation number, new for every fresh record; a result that arrives for an older generation changes nothing;
 - the relay state and its detail;
 - the stop cause: not stopped, stopped after a rejected key, or stopped after a supersession;
@@ -246,10 +246,21 @@ A `KEY_REJECTED` answer to a dial started in step 5 of generation 1 but arriving
 
 Every leg begins with TCP to the entry's address and a TLS 1.3 client handshake offering ALPN `peers-relay/1` and presenting no client certificate, both within `link.dial_timeout`. The relay's certificate is checked inside the handshake (`tls.Config.VerifyConnection`), so a relay that fails the check never receives `ClientHello` and therefore never the key:
 
-- With no pinned fingerprint, the chain must verify against the system roots (or `Options.RootCAs`) for the entry's host name or IP address (`REQ-relay-006`).
-- With a pinned fingerprint, chain and name are not checked; the SHA-256 of the leaf certificate's SubjectPublicKeyInfo must equal the pin, compared without regard to letter case (`REQ-relay-007`).
+- The chain must verify against the system roots (or `Options.RootCAs`) for the entry's host name or IP address, and a chain that does is accepted whatever the entry's self-signed trust control says (`REQ-relay-006`).
+- Otherwise, with `relays.<name>.trust_self_signed` off the certificate is refused, and when the leaf is self-issued and carries a valid signature by its own key the refusal says that the relay presents a self-signed certificate and names the remedy. With the control on, a leaf that is self-issued, carries a valid signature by its own key, names the entry's host and is within its validity period is accepted, and nothing about it is pinned, recorded or compared between connections, so a relay that generates a new certificate is accepted on the same terms, and so is an interceptor presenting a self-signed certificate for the same host (`REQ-relay-078`). Validity is judged against the host's current time.
 
-A failed check is "relay certificate could not be verified"; any other failure to connect, or a protocol error, is "relay unreachable".
+The refusal names the cause in one of these fixed sentences:
+
+| Cause | Sentence |
+|---|---|
+| Self-signed leaf, control off | `the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change <name> --trust-self-signed, or set relays.<name>.trust_self_signed: true in the configuration file` |
+| Name mismatch | `the certificate does not name this host` |
+| Unknown authority | `the certificate is signed by an untrusted authority` |
+| Expired or not yet valid | `the certificate has expired or is not yet valid` |
+| Self-signed leaf with the control on, failing its own checks | `the relay's self-signed certificate does not name this host` or `the relay's self-signed certificate has expired or is not yet valid` |
+| Anything else | `the certificate could not be verified` |
+
+A failed check is "relay certificate could not be verified" followed by the sentence for its cause; a certificate the handshake cannot parse is `the certificate could not be verified`; any other failure to connect, or a protocol error, is "relay unreachable". The check lives in `verify.go`.
 
 ### Registering
 
@@ -300,7 +311,7 @@ On `JoinOffer`, when fewer than 8 accept legs are being opened for this record, 
 | Reason | Message |
 |---|---|
 | `Unreachable` | `relay unreachable: relay <name> (<host:port>): <cause>` |
-| `CertificateUnverified` | `relay certificate could not be verified: relay <name> (<host:port>): <certificate failure>` |
+| `CertificateUnverified` | `relay certificate could not be verified: relay <name> (<host:port>): <sentence of "Verifying a Relay Before Sending the Key">` |
 | `KeyRejected` | `relay rejected the API key: relay <name> (<host:port>)` |
 | `NoKey` | `no API key for the relay named in the address: <host:port> has no entry in the configuration file` |
 | `TargetNotRegistered` | `target not registered at the relay: relay <name> (<host:port>)` |
@@ -309,13 +320,13 @@ On `JoinOffer`, when fewer than 8 accept legs are being opened for this record, 
 | stopped after a rejected key | `relay rejected the API key: relay <name> (<host:port>) is not used until its entry in the configuration file changes or the Broker restarts` |
 | stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry in the configuration file changes or the Broker restarts` |
 
-The certificate failure is a fixed sentence chosen by the cause: `the certificate does not name this host` for a host name mismatch, `the certificate is signed by an untrusted authority` for an unknown issuer, a sentence per reason for an invalid certificate (expired or not yet valid, name constraints, key usage), `the certificate does not match the configured fingerprint` for a pin mismatch, and `the certificate could not be verified` otherwise. The certificate supplies names, common names and details through these errors, so none of its text appears in the message.
+The certificate failure is the sentence of the table in "Verifying a Relay Before Sending the Key" for its cause. The certificate supplies names, common names and details through these errors, so none of its text appears in the message.
 
 The detail shown with a relay state, empty when `registered`:
 
 | State | Detail |
 |---|---|
-| `registering` | the latest registration failure: `relay unreachable: <cause>`, `relay certificate could not be verified: <certificate failure>`, or `relay refused: limit exceeded` for a `USER_LIMIT` or `UNAVAILABLE` refusal; empty before the first failure |
+| `registering` | the latest registration failure: `relay unreachable: <cause>`, `relay certificate could not be verified: <sentence of "Verifying a Relay Before Sending the Key">`, or `relay refused: limit exceeded` for a `USER_LIMIT` or `UNAVAILABLE` refusal; empty before the first failure |
 | `registration failed` | `relay rejected the API key; this relay is not used until its entry in the configuration file changes or the Broker restarts`, or `registration superseded by another registration under the same identity; this relay is not used until its entry in the configuration file changes or the Broker restarts` |
 | `registration off` | `the latest dial through this relay failed: <message>` until a dial through it succeeds or the entry changes; once stopped, `dialing through this relay has stopped: relay rejected the API key; it resumes when this relay's entry in the configuration file changes or the Broker restarts` |
 
@@ -329,7 +340,7 @@ Each record set to register has one goroutine running its registration loop, wit
 
 | Capability | Status | Code |
 |---|---|---|
-| Registration, keepalive and relay certificate verification | Implemented | `internal/relayclient/leg.go`, `internal/relayclient/register.go` `Start`, `Reconfigure` |
+| Registration, keepalive and relay certificate verification | Implemented | `internal/relayclient/verify.go`, `internal/relayclient/leg.go`, `internal/relayclient/register.go` `Start`, `Reconfigure` |
 | Waits between registration attempts | Implemented | `internal/relayclient/wait.go` |
 | Stopping and resuming | Implemented | `internal/relayclient/client.go` `Reconfigure` |
 | Relay states and details | Implemented | `internal/relayclient/client.go` `States`, `AnyRegistered` |

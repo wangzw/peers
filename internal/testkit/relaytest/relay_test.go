@@ -1,6 +1,7 @@
 package relaytest
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -149,6 +150,40 @@ func TestRelayCertificateAndAddress(t *testing.T) {
 	}
 	if got := r.Fingerprint(); len(got) != 64 || strings.ToLower(got) != got {
 		t.Fatalf("Fingerprint() = %q, want 64 lowercase hexadecimal digits", got)
+	}
+}
+
+// TestOptionsSelfSigned checks that the SelfSigned option presents a leaf that
+// is self-issued, signed by its own key and names its hosts.
+func TestOptionsSelfSigned(t *testing.T) {
+	r := New(t, Options{Hosts: []string{"relay.test"}, SelfSigned: true})
+	raw, err := net.Dial("tcp", r.Addr())
+	if err != nil {
+		t.Fatalf("dialing the relay: %v", err)
+	}
+	defer func() { _ = raw.Close() }()
+	conn := tls.Client(raw, &tls.Config{
+		InsecureSkipVerify: true, // this test inspects the leaf itself
+		ServerName:         "relay.test",
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{relaypb.ALPN},
+	})
+	if err := conn.Handshake(); err != nil {
+		t.Fatalf("TLS handshake: %v", err)
+	}
+	st := conn.ConnectionState()
+	if len(st.PeerCertificates) == 0 {
+		t.Fatal("the relay presented no certificate")
+	}
+	leaf := st.PeerCertificates[0]
+	if !bytes.Equal(leaf.RawSubject, leaf.RawIssuer) {
+		t.Error("the leaf is not self-issued")
+	}
+	if err := leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature); err != nil {
+		t.Errorf("the leaf's signature does not verify with its own key: %v", err)
+	}
+	if err := leaf.VerifyHostname("relay.test"); err != nil {
+		t.Errorf("the leaf does not name relay.test: %v", err)
 	}
 }
 

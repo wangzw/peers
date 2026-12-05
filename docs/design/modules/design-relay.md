@@ -261,7 +261,7 @@ YAML, under the structural rules of the Broker's configuration file: one documen
 
 A missing file is an error; a file that is empty or holds only comments gives every key its default. A key that is present has a value. The certificate and key files are named by absolute paths. Port 0 in `relay.listen` binds a port the system chooses.
 
-The relay's certificate fingerprint, which a Broker pins in `relays.<name>.fingerprint`, is computed the way a Broker's fingerprint is: the SHA-256 of the leaf certificate's SubjectPublicKeyInfo, written as 64 lowercase hexadecimal digits. A certificate renewed with the same key keeps its fingerprint. The keys and their defaults are listed on the website's relay configuration reference page, which a test in `internal/relay` compares with this table as `internal/config` does for the Broker's ([ADR-reference-pages-checked-by-tests](../../adr/adr-reference-pages-checked-by-tests.md)).
+The relay's certificate fingerprint is computed the way a Broker's fingerprint is: the SHA-256 of the leaf certificate's SubjectPublicKeyInfo, written as 64 lowercase hexadecimal digits. A certificate renewed with the same key keeps its fingerprint. The keys and their defaults are listed on the website's relay configuration reference page, which a test in `internal/relay` compares with this table as `internal/config` does for the Broker's ([ADR-reference-pages-checked-by-tests](../../adr/adr-reference-pages-checked-by-tests.md)).
 
 ### Users and Keys File
 

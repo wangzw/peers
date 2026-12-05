@@ -6,7 +6,6 @@
 package relayclient
 
 import (
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"time"
@@ -157,66 +156,19 @@ func withCause(text string, cause error) string {
 // reachable through errors.As and errors.Is.
 func (e *Error) Unwrap() error { return e.Cause }
 
-// certificateUnverifiedText appends a fixed sentence naming the certificate
-// failure. The cause is built from the relay's certificate, whose names and
-// strings the relay controls, so none of the cause's text is shown.
+// certificateUnverifiedText appends the fixed sentence the check chose. The
+// cause is built from the relay's certificate, whose names and strings the relay
+// controls, so no text of the cause is shown; a failure outside the check, such
+// as a certificate the handshake cannot parse, uses the generic sentence.
 func certificateUnverifiedText(text string, cause error) string {
 	if cause == nil {
 		return text
 	}
-	return text + ": " + certificateProblem(cause)
-}
-
-// certificateProblem returns a fixed sentence for a failed certificate check.
-func certificateProblem(cause error) string {
-	var hostname x509.HostnameError
-	var hostnamePtr *x509.HostnameError
-	if errors.As(cause, &hostname) || errors.As(cause, &hostnamePtr) {
-		return "the certificate does not name this host"
+	var sentence *certificateSentenceError
+	if errors.As(cause, &sentence) {
+		return text + ": " + sentence.sentence
 	}
-	var unknownAuthority x509.UnknownAuthorityError
-	var unknownAuthorityPtr *x509.UnknownAuthorityError
-	if errors.As(cause, &unknownAuthority) || errors.As(cause, &unknownAuthorityPtr) {
-		return "the certificate is signed by an untrusted authority"
-	}
-	var invalid x509.CertificateInvalidError
-	var invalidPtr *x509.CertificateInvalidError
-	if errors.As(cause, &invalid) {
-		return certificateInvalidText(invalid.Reason)
-	}
-	if errors.As(cause, &invalidPtr) {
-		return certificateInvalidText(invalidPtr.Reason)
-	}
-	return "the certificate could not be verified"
-}
-
-// certificateInvalidText names the reason a certificate was rejected without
-// repeating any name or detail the certificate carries.
-func certificateInvalidText(reason x509.InvalidReason) string {
-	switch reason {
-	case x509.Expired:
-		return "the certificate has expired or is not yet valid"
-	case x509.CANotAuthorizedForThisName:
-		return "its authority does not permit one of the certificate's names"
-	case x509.UnconstrainedName:
-		return "its authority's name constraints do not cover one of the certificate's names"
-	case x509.CANotAuthorizedForExtKeyUsage:
-		return "its authority does not permit the certificate's extended key usage"
-	case x509.NotAuthorizedToSign:
-		return "the certificate is not authorized to sign other certificates"
-	case x509.TooManyIntermediates:
-		return "the certificate chain has too many intermediates"
-	case x509.IncompatibleUsage:
-		return "the certificate's key usage does not permit this connection"
-	case x509.NameMismatch:
-		return "a certificate in the chain does not match the name of the one it issues"
-	case x509.NameConstraintsWithoutSANs:
-		return "the certificate's authority has name constraints but the certificate has no subject alternative names"
-	case x509.NoValidChains:
-		return "no valid certificate chain leads to a trusted authority"
-	default:
-		return "the certificate is invalid"
-	}
+	return text + ": the certificate could not be verified"
 }
 
 // roundUpSecond rounds d up to a whole second.
