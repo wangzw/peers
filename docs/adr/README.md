@@ -60,6 +60,7 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [Connect unreachable Brokers through an untrusted relay that splices bytes](adr-connection-layer-relay.md) |
+| [Verify a relay's certificate as an HTTPS client does, with an explicit per-relay control for a self-signed certificate](adr-relay-tls-at-gateway.md) |
 | [Carry each relayed connection on its own pair of connections to the relay](adr-relay-one-connection-per-leg.md) |
 | [Administer relay users and keys through a file on the relay host](adr-relay-users-file.md) |
 | [Store a relay API key as a plain SHA-256 hash of a 256-bit random key](adr-relay-api-key-plain-hash.md) |
