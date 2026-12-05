@@ -45,11 +45,38 @@ func installDialProxy(socket string) {
 	}
 }
 
+// purposeOf returns the purpose ctx carries, or "" when it carries none.
+func purposeOf(ctx context.Context) Purpose {
+	purpose, _ := ctx.Value(purposeKey{}).(Purpose)
+	return purpose
+}
+
+// validPurpose reports whether purpose has the wire form: 1 to 32 characters
+// of a to z, 0 to 9 and '-'.
+func validPurpose(purpose Purpose) bool {
+	text := string(purpose)
+	if len(text) == 0 || len(text) > 32 {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // dialProxy asks the proxy at socket to dial network and address and returns a
 // connection carrying the bytes. A missing proxy is an error: the dial never
 // falls back to connecting directly, so a test that takes the proxy away sees
 // the failure instead of an incidental real dial.
 func dialProxy(ctx context.Context, socket, network, address string) (net.Conn, error) {
+	purpose := purposeOf(ctx)
+	if purpose != "" && !validPurpose(purpose) {
+		return nil, fmt.Errorf("netdial: purpose %q is not valid", purpose)
+	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socket)
 	if err != nil {
@@ -64,7 +91,11 @@ func dialProxy(ctx context.Context, socket, network, address string) (net.Conn, 
 		return nil, err
 	}
 
-	if _, err := fmt.Fprintf(conn, "DIAL %s %s\n", network, address); err != nil {
+	request := "DIAL " + network + " " + address
+	if purpose != "" {
+		request += " " + string(purpose)
+	}
+	if _, err := fmt.Fprintf(conn, "%s\n", request); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fail(ctxErr)
 		}
