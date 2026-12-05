@@ -2,8 +2,10 @@ package broker
 
 import (
 	"context"
+	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/pairing"
 )
 
 // Runtime log event names for the peer management calls.
@@ -13,8 +15,94 @@ const (
 	EvPeerUnpaired  = "peer_unpaired"
 )
 
-// Connect pairs with the Broker at req.Address using a one-time pairing key.
-// The response carries the peer's own alias, fingerprint and the host name from
+const (
+	// connectLinkWaitLimit is how long Connect waits for the link after the
+	// pairing returned, timed with Deps.Clock.
+	connectLinkWaitLimit = 15 * time.Second
+	// connectLinkDeadlineMargin is how far before the call's own deadline the
+	// wait ends, so the reply reaches the caller inside it.
+	connectLinkDeadlineMargin = 5 * time.Second
+	// connectLinkPollInterval is how often the wait re-reads the peer's link
+	// state.
+	connectLinkPollInterval = 200 * time.Millisecond
+)
+
+// noLinkRecordDetail is the status detail Connect reports when the peer has no
+// link record.
+const noLinkRecordDetail = "the link was removed before it was established; pair again to reconnect"
+
+// connectLinkOutcome classifies st as the Connect reply reports it: established;
+// failed when no retry without user action can bring the link up; or not
+// established while this Broker is still trying.
+func connectLinkOutcome(st PeerLinkStatus) localpb.ConnectLinkOutcome {
+	switch {
+	case st.Phase == LinkEstablished:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED
+	case st.Phase == LinkRejected || st.Phase == LinkNone:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
+	case st.Failure == FailureRoleMismatch || st.Failure == FailureVersionIncompatible:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED
+	default:
+		return localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED
+	}
+}
+
+// waitForConnectLink waits after the pairing returned until the link is
+// established or has failed, the limit passes, or the call's own deadline comes
+// within its margin, and returns the last status it read. It holds no lock.
+func (b *Broker) waitForConnectLink(ctx context.Context, fp pairing.Fingerprint) PeerLinkStatus {
+	st := b.deps.PeerLinks.Status(fp)
+	if connectLinkOutcome(st) != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+		return st
+	}
+
+	waitCtx, cancel := ctx, context.CancelFunc(func() {})
+	if deadline, ok := ctx.Deadline(); ok {
+		if time.Until(deadline) < connectLinkDeadlineMargin {
+			return st
+		}
+		waitCtx, cancel = context.WithDeadline(ctx, deadline.Add(-connectLinkDeadlineMargin))
+	}
+	defer cancel()
+
+	limit := make(chan struct{})
+	limitTimer := b.deps.Clock.AfterFunc(connectLinkWaitLimit, func() { close(limit) })
+	defer limitTimer.Stop()
+
+	for {
+		poll := make(chan struct{})
+		pollTimer := b.deps.Clock.AfterFunc(connectLinkPollInterval, func() { close(poll) })
+		select {
+		case <-waitCtx.Done():
+			pollTimer.Stop()
+			return b.deps.PeerLinks.Status(fp)
+		case <-limit:
+			pollTimer.Stop()
+			return b.deps.PeerLinks.Status(fp)
+		case <-poll:
+			st = b.deps.PeerLinks.Status(fp)
+			if connectLinkOutcome(st) != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+				return st
+			}
+		}
+	}
+}
+
+// peerAddressListRefused reports whether the peer's latest advertised address
+// list was refused, as the peer's current record holds it.
+func (b *Broker) peerAddressListRefused(fp pairing.Fingerprint) bool {
+	for _, p := range b.deps.Pairing.Peers() {
+		if p.Fingerprint == fp {
+			return p.AddressListRefused
+		}
+	}
+	return false
+}
+
+// Connect pairs with the Broker at req.Address using a one-time pairing key,
+// then waits for the link to the new peer and reports whether it is established,
+// failed or not established yet, together with its path and a status detail. The
+// response also carries the peer's own alias, fingerprint and the host name from
 // the address. A failure returns the local interface error and, once dialing has
 // started, writes one audit record.
 func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
@@ -52,9 +140,30 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 	alias := displayPeerAlias(peer)
 	b.log.Info(EvPeerPaired, "fingerprint", peer.Fingerprint.String(), "alias", alias, "role", "dialer")
 
+	st := b.waitForConnectLink(ctx, peer.Fingerprint)
+	outcome := connectLinkOutcome(st)
+	var linkPath localpb.LinkPath
+	var relayAddress string
+	if outcome == localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
+		if st.Via == "" {
+			linkPath = localpb.LinkPath_LINK_PATH_DIRECT
+		} else {
+			linkPath = localpb.LinkPath_LINK_PATH_RELAYED
+			relayAddress = st.Via
+		}
+	}
+	statusDetail := noLinkRecordDetail
+	if st.Phase != LinkNone {
+		statusDetail = peerStatusDetail(st, b.peerAddressListRefused(peer.Fingerprint))
+	}
+
 	return &localpb.ConnectResponse{
-		Alias:       alias,
-		Fingerprint: append([]byte(nil), peer.Fingerprint[:]...),
-		ShownHost:   shownHost,
+		Alias:        alias,
+		Fingerprint:  append([]byte(nil), peer.Fingerprint[:]...),
+		ShownHost:    shownHost,
+		LinkOutcome:  outcome,
+		LinkPath:     linkPath,
+		RelayAddress: relayAddress,
+		StatusDetail: statusDetail,
 	}, nil
 }

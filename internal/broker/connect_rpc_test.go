@@ -91,6 +91,26 @@ func connectFunc(peer pairing.Peer, shownHost string, err error) func(context.Co
 	}
 }
 
+// fixedStatus is a fakePeerLinks status function that always reports st.
+func fixedStatus(st PeerLinkStatus) func(pairing.Fingerprint) PeerLinkStatus {
+	return func(pairing.Fingerprint) PeerLinkStatus { return st }
+}
+
+type connectResult struct {
+	resp *localpb.ConnectResponse
+	err  error
+}
+
+// startConnect calls Connect on ctx in the background and returns its result.
+func startConnect(tb *testBroker, ctx context.Context) <-chan connectResult {
+	done := make(chan connectResult, 1)
+	go func() {
+		resp, err := tb.client.Connect(ctx, &localpb.ConnectRequest{Address: "hostA(192.0.2.10:17443)", Key: "K"})
+		done <- connectResult{resp: resp, err: err}
+	}()
+	return done
+}
+
 // TestConnectPassesArgumentsThrough checks that the address and the pairing key
 // reach pairing unchanged.
 func TestConnectPassesArgumentsThrough(t *testing.T) {
@@ -136,6 +156,588 @@ func TestConnectSuccessResponse(t *testing.T) {
 	}
 	if got, want := connectLinkCalls(links), []string{"Kick 07070707"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("link calls = %q, want %q", got, want)
+	}
+}
+
+// TestConnectReportsEstablishedLink checks that an established link is reported
+// with its path and, through a relay, the relay's address.
+func TestConnectReportsEstablishedLink(t *testing.T) {
+	peer := connectSuccessPeer()
+	cases := []struct {
+		name      string
+		via       string
+		wantPath  localpb.LinkPath
+		wantRelay string
+	}{
+		{name: "direct", wantPath: localpb.LinkPath_LINK_PATH_DIRECT},
+		{
+			name:      "relayed",
+			via:       "relay.example.net:17444",
+			wantPath:  localpb.LinkPath_LINK_PATH_RELAYED,
+			wantRelay: "relay.example.net:17444",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+			links := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+				peer.Fingerprint: {Phase: LinkEstablished, Via: tc.via},
+			}}
+			tb := newTestBroker(t, withPeers(p, links))
+
+			resp, err := callTestConnect(t, tb, &localpb.ConnectRequest{
+				Address: "hostA(192.0.2.10:17443)",
+				Key:     "K",
+			})
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			if got := resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
+				t.Fatalf("LinkOutcome = %v, want ESTABLISHED", got)
+			}
+			if got := resp.GetLinkPath(); got != tc.wantPath {
+				t.Fatalf("LinkPath = %v, want %v", got, tc.wantPath)
+			}
+			if got := resp.GetRelayAddress(); got != tc.wantRelay {
+				t.Fatalf("RelayAddress = %q, want %q", got, tc.wantRelay)
+			}
+			if got := resp.GetStatusDetail(); got != "" {
+				t.Fatalf("StatusDetail = %q, want empty", got)
+			}
+		})
+	}
+}
+
+// TestConnectReportsFailedLink checks that a link that only a new pairing or an
+// upgrade can fix is reported as failed at once, with the ListBrokers text.
+func TestConnectReportsFailedLink(t *testing.T) {
+	peer := connectSuccessPeer()
+	backoff := func(st PeerLinkStatus) *PeerLinkStatus { return &st }
+	cases := []struct {
+		name       string
+		status     *PeerLinkStatus
+		wantDetail string
+	}{
+		{
+			name:       "rejected",
+			status:     backoff(PeerLinkStatus{Phase: LinkRejected, Failure: FailureNotAPeer}),
+			wantDetail: "the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect",
+		},
+		{
+			name:       "role mismatch",
+			status:     backoff(PeerLinkStatus{Phase: LinkBackoff, Failure: FailureRoleMismatch}),
+			wantDetail: "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+		},
+		{
+			name: "version incompatible",
+			status: backoff(PeerLinkStatus{
+				Phase:   LinkBackoff,
+				Failure: FailureVersionIncompatible,
+				Detail:  "peer speaks link protocol version 2",
+			}),
+			wantDetail: "link protocol version incompatible with this peer; upgrade the older Broker: peer speaks link protocol version 2",
+		},
+		{
+			name:       "no record",
+			wantDetail: "the link was removed before it was established; pair again to reconnect",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+			links := &fakePeerLinks{}
+			if tc.status != nil {
+				links.status = map[pairing.Fingerprint]PeerLinkStatus{peer.Fingerprint: *tc.status}
+			}
+			tb := newTestBroker(t, withPeers(p, links))
+			before := tb.clock.createdTimers()
+
+			resp, err := callTestConnect(t, tb, &localpb.ConnectRequest{
+				Address: "hostA(192.0.2.10:17443)",
+				Key:     "K",
+			})
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			if got := resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED {
+				t.Fatalf("LinkOutcome = %v, want FAILED", got)
+			}
+			if got := resp.GetStatusDetail(); got != tc.wantDetail {
+				t.Fatalf("StatusDetail = %q, want %q", got, tc.wantDetail)
+			}
+			if got := resp.GetLinkPath(); got != localpb.LinkPath_LINK_PATH_UNSPECIFIED {
+				t.Fatalf("LinkPath = %v, want unspecified", got)
+			}
+			if got := tb.clock.createdTimers(); got != before {
+				t.Fatalf("timers created = %d, want the failed link to end the wait at once (%d)", got, before)
+			}
+		})
+	}
+}
+
+// TestConnectWaitsForLink checks that a link still coming up is waited for and
+// reported established once it comes up within the limit.
+func TestConnectWaitsForLink(t *testing.T) {
+	peer := connectSuccessPeer()
+	var mu sync.Mutex
+	reads := 0
+	links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		if reads == 1 {
+			return PeerLinkStatus{Phase: LinkBackoff}
+		}
+		return PeerLinkStatus{Phase: LinkEstablished}
+	}}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	base := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	type result struct {
+		resp *localpb.ConnectResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+		defer cancel()
+		resp, err := tb.client.Connect(ctx, &localpb.ConnectRequest{Address: "hostA(192.0.2.10:17443)", Key: "K"})
+		done <- result{resp: resp, err: err}
+	}()
+
+	waitForTimers(t, tb.clock, base+2)
+	tb.clock.Advance(10 * time.Second)
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v", r.err)
+		}
+		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
+			t.Fatalf("LinkOutcome = %v, want ESTABLISHED", got)
+		}
+		if got := r.resp.GetLinkPath(); got != localpb.LinkPath_LINK_PATH_DIRECT {
+			t.Fatalf("LinkPath = %v, want DIRECT", got)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return after the link came up")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+	}
+}
+
+// TestConnectLinkWaitEndsWhenEstablished checks that a poll seeing the link
+// established ends the wait at once instead of waiting for the limit.
+func TestConnectLinkWaitEndsWhenEstablished(t *testing.T) {
+	peer := connectSuccessPeer()
+	var mu sync.Mutex
+	reads := 0
+	links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		if reads == 1 {
+			return PeerLinkStatus{Phase: LinkBackoff}
+		}
+		return PeerLinkStatus{Phase: LinkEstablished}
+	}}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	baseCreated := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := startConnect(tb, ctx)
+
+	waitForTimers(t, tb.clock, baseCreated+2)
+	tb.clock.Advance(connectLinkPollInterval)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v", r.err)
+		}
+		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
+			t.Fatalf("LinkOutcome = %v, want ESTABLISHED", got)
+		}
+		if got := r.resp.GetLinkPath(); got != localpb.LinkPath_LINK_PATH_DIRECT {
+			t.Fatalf("LinkPath = %v, want DIRECT", got)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return once a poll saw the link established")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+	}
+}
+
+// TestConnectLinkNotEstablishedAtLimit checks that a link still trying when the
+// limit passes is reported not established, with the relay text, and the
+// committed pairing is not turned into an error.
+func TestConnectLinkNotEstablishedAtLimit(t *testing.T) {
+	peer := connectSuccessPeer()
+	links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+		return PeerLinkStatus{
+			Phase:        LinkBackoff,
+			RelayFailure: RelayFailure{Reason: RelayFailureCannotJoin, Relay: "relay.example.net:17444"},
+		}
+	}}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	base := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	type result struct {
+		resp *localpb.ConnectResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+		defer cancel()
+		resp, err := tb.client.Connect(ctx, &localpb.ConnectRequest{Address: "hostA(192.0.2.10:17443)", Key: "K"})
+		done <- result{resp: resp, err: err}
+	}()
+
+	waitForTimers(t, tb.clock, base+2)
+	tb.clock.Advance(16 * time.Second)
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v, want the committed pairing without an error", r.err)
+		}
+		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+			t.Fatalf("LinkOutcome = %v, want NOT_ESTABLISHED", got)
+		}
+		want := "relay relay.example.net:17444 cannot join the connection at this time"
+		if got := r.resp.GetStatusDetail(); got != want {
+			t.Fatalf("StatusDetail = %q, want %q", got, want)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return after the wait limit passed")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+	}
+}
+
+// TestConnectLinkWaitEndsBeforeDeadline checks that the wait ends at the call's
+// own deadline margin: at once with less than the margin left, and otherwise at
+// the child context's deadline, without the fake clock advancing.
+func TestConnectLinkWaitEndsBeforeDeadline(t *testing.T) {
+	peer := connectSuccessPeer()
+	cases := []struct {
+		name         string
+		timeout      time.Duration
+		minWait      time.Duration
+		maxWait      time.Duration
+		wantNoTimers bool
+	}{
+		{name: "less than the margin left", timeout: 3 * time.Second, maxWait: 2 * time.Second, wantNoTimers: true},
+		{name: "ends at the margin", timeout: 7 * time.Second, minWait: 1500 * time.Millisecond, maxWait: 3500 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+				return PeerLinkStatus{Phase: LinkBackoff}
+			}}
+			p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+			tb := newTestBroker(t, withPeers(p, links))
+			base := tb.clock.createdTimers()
+			basePending := tb.clock.pendingTimers()
+
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			start := time.Now()
+			resp, err := tb.client.Connect(ctx, &localpb.ConnectRequest{Address: "hostA(192.0.2.10:17443)", Key: "K"})
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			elapsed := time.Since(start)
+			if got := resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+				t.Fatalf("LinkOutcome = %v, want NOT_ESTABLISHED", got)
+			}
+			if elapsed > tc.maxWait {
+				t.Fatalf("Connect waited %v, want at most %v", elapsed, tc.maxWait)
+			}
+			if elapsed < tc.minWait {
+				t.Fatalf("Connect waited %v, want at least %v", elapsed, tc.minWait)
+			}
+			if tc.wantNoTimers {
+				if got := tb.clock.createdTimers(); got != base {
+					t.Fatalf("timers created = %d, want none because the deadline is within the margin (%d)", got, base)
+				}
+			}
+			if got := tb.clock.pendingTimers(); got != basePending {
+				t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+			}
+		})
+	}
+}
+
+// TestConnectLinkWaitLimit pins the 15-second wait with a call that has no
+// deadline, so only the limit can end the wait. The limit is written literally,
+// not from connectLinkWaitLimit, so changing the constant breaks this test.
+func TestConnectLinkWaitLimit(t *testing.T) {
+	const waitLimit = 15 * time.Second
+	peer := connectSuccessPeer()
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkBackoff})}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	baseCreated := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := startConnect(tb, ctx)
+
+	waitForTimers(t, tb.clock, baseCreated+2)
+	tb.clock.Advance(waitLimit - time.Millisecond)
+	select {
+	case r := <-done:
+		t.Fatalf("Connect returned before the 15-second limit: outcome %v, err %v", r.resp.GetLinkOutcome(), r.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	tb.clock.Advance(2 * time.Millisecond)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v", r.err)
+		}
+		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+			t.Fatalf("LinkOutcome = %v, want NOT_ESTABLISHED", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Connect did not return after the 15-second limit")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+	}
+}
+
+// TestConnectLinkWaitNoDeadline checks that a call without a deadline registers
+// its limit and poll timers on Deps.Clock and returns once the limit fires.
+func TestConnectLinkWaitNoDeadline(t *testing.T) {
+	peer := connectSuccessPeer()
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkBackoff})}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	baseCreated := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := startConnect(tb, ctx)
+
+	waitForTimers(t, tb.clock, baseCreated+2)
+	tb.clock.Advance(16 * time.Second)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v", r.err)
+		}
+		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+			t.Fatalf("LinkOutcome = %v, want NOT_ESTABLISHED", got)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return after the wait limit")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+	}
+}
+
+// TestConnectLinkWaitCanceled checks that cancelling the call during the wait
+// ends the handler at once instead of leaving it until the limit.
+func TestConnectLinkWaitCanceled(t *testing.T) {
+	peer := connectSuccessPeer()
+	links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkBackoff})}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	opt, handlerDone := connectHandlerDone()
+	tb := newTestBroker(t, withPeers(p, links), func(d *Deps) {
+		d.ServerOptions = append(d.ServerOptions, opt)
+	})
+	baseCreated := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startConnect(tb, ctx)
+
+	waitForTimers(t, tb.clock, baseCreated+2)
+	cancel()
+	waitConnectHandlerDone(t, handlerDone)
+	select {
+	case r := <-done:
+		if status.Code(r.err) != codes.Canceled {
+			t.Fatalf("gRPC code = %v, want Canceled", status.Code(r.err))
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("client Connect did not return after cancellation")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after cancellation", got, basePending)
+	}
+}
+
+// TestConnectReportsRefusedAddressList checks that a refused advertised address
+// list appears in status_detail whether the link is established or still coming
+// up.
+func TestConnectReportsRefusedAddressList(t *testing.T) {
+	const refused = "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
+
+	t.Run("established", func(t *testing.T) {
+		peer := connectSuccessPeer()
+		peer.AddressListRefused = true
+		links := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			peer.Fingerprint: {Phase: LinkEstablished},
+		}}
+		p := &fakePairing{peers: []pairing.Peer{peer}, connectFn: connectFunc(peer, "hostA", nil)}
+		tb := newTestBroker(t, withPeers(p, links))
+
+		resp, err := callTestConnect(t, tb, &localpb.ConnectRequest{Address: "hostA(192.0.2.10:17443)", Key: "K"})
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		if got := resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED {
+			t.Fatalf("LinkOutcome = %v, want ESTABLISHED", got)
+		}
+		if got := resp.GetStatusDetail(); !strings.Contains(got, refused) {
+			t.Fatalf("StatusDetail = %q, want it to contain %q", got, refused)
+		}
+	})
+
+	t.Run("not established", func(t *testing.T) {
+		peer := connectSuccessPeer()
+		peer.AddressListRefused = true
+		links := &fakePeerLinks{statusFn: fixedStatus(PeerLinkStatus{Phase: LinkBackoff})}
+		p := &fakePairing{peers: []pairing.Peer{peer}, connectFn: connectFunc(peer, "hostA", nil)}
+		tb := newTestBroker(t, withPeers(p, links))
+		baseCreated := tb.clock.createdTimers()
+		basePending := tb.clock.pendingTimers()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := startConnect(tb, ctx)
+		waitForTimers(t, tb.clock, baseCreated+2)
+		tb.clock.Advance(16 * time.Second)
+		select {
+		case r := <-done:
+			if r.err != nil {
+				t.Fatalf("Connect: %v", r.err)
+			}
+			if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+				t.Fatalf("LinkOutcome = %v, want NOT_ESTABLISHED", got)
+			}
+			if got := r.resp.GetStatusDetail(); !strings.Contains(got, refused) {
+				t.Fatalf("StatusDetail = %q, want it to contain %q", got, refused)
+			}
+		case <-time.After(eventTimeout):
+			t.Fatal("Connect did not return after the wait limit")
+		}
+		if got := tb.clock.pendingTimers(); got != basePending {
+			t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+		}
+	})
+}
+
+// TestConnectClassifiesLinkAtLimit checks that a link still dialing, handshaking
+// or limited by the peer's inbound frames is reported not established at the
+// limit, with the ListBrokers detail.
+func TestConnectClassifiesLinkAtLimit(t *testing.T) {
+	const inboundLimit = "the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record"
+	cases := []struct {
+		name       string
+		status     PeerLinkStatus
+		wantDetail string
+	}{
+		{name: "inbound limit", status: PeerLinkStatus{Phase: LinkBackoff, Failure: FailureInboundLimit}, wantDetail: inboundLimit},
+		{name: "dialing", status: PeerLinkStatus{Phase: LinkDialing}},
+		{name: "handshaking", status: PeerLinkStatus{Phase: LinkHandshaking}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := connectSuccessPeer()
+			links := &fakePeerLinks{statusFn: fixedStatus(tc.status)}
+			p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+			tb := newTestBroker(t, withPeers(p, links))
+			baseCreated := tb.clock.createdTimers()
+			basePending := tb.clock.pendingTimers()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := startConnect(tb, ctx)
+			waitForTimers(t, tb.clock, baseCreated+2)
+			tb.clock.Advance(16 * time.Second)
+			select {
+			case r := <-done:
+				if r.err != nil {
+					t.Fatalf("Connect: %v", r.err)
+				}
+				if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED {
+					t.Fatalf("LinkOutcome = %v, want NOT_ESTABLISHED", got)
+				}
+				if got := r.resp.GetStatusDetail(); got != tc.wantDetail {
+					t.Fatalf("StatusDetail = %q, want %q", got, tc.wantDetail)
+				}
+				if got := r.resp.GetLinkPath(); got != localpb.LinkPath_LINK_PATH_UNSPECIFIED {
+					t.Fatalf("LinkPath = %v, want unspecified", got)
+				}
+			case <-time.After(eventTimeout):
+				t.Fatal("Connect did not return after the wait limit")
+			}
+			if got := tb.clock.pendingTimers(); got != basePending {
+				t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
+			}
+		})
+	}
+}
+
+// TestConnectLinkRecordRemovedWhileWaiting checks that a link record that
+// disappears during the wait gives FAILED with the no-record detail at once.
+func TestConnectLinkRecordRemovedWhileWaiting(t *testing.T) {
+	peer := connectSuccessPeer()
+	var mu sync.Mutex
+	reads := 0
+	links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		if reads == 1 {
+			return PeerLinkStatus{Phase: LinkBackoff}
+		}
+		return PeerLinkStatus{}
+	}}
+	p := &fakePairing{connectFn: connectFunc(peer, "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	baseCreated := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := startConnect(tb, ctx)
+	waitForTimers(t, tb.clock, baseCreated+2)
+	tb.clock.Advance(time.Second)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v, want the committed pairing without an error", r.err)
+		}
+		if got := r.resp.GetLinkOutcome(); got != localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED {
+			t.Fatalf("LinkOutcome = %v, want FAILED", got)
+		}
+		if got := r.resp.GetStatusDetail(); got != noLinkRecordDetail {
+			t.Fatalf("StatusDetail = %q, want %q", got, noLinkRecordDetail)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return after the link record disappeared")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
 	}
 }
 

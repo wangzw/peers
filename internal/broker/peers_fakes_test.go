@@ -128,6 +128,7 @@ func (f *fakePairing) Unpair(fp pairing.Fingerprint) error {
 type fakePeerLinks struct {
 	mu         sync.Mutex
 	status     map[pairing.Fingerprint]PeerLinkStatus
+	statusFn   func(fp pairing.Fingerprint) PeerLinkStatus
 	pairDialFn func(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
 	calls      []string
 }
@@ -156,8 +157,16 @@ func (f *fakePeerLinks) Kick(fp pairing.Fingerprint) {
 
 func (f *fakePeerLinks) Status(fp pairing.Fingerprint) PeerLinkStatus {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.status[fp]
+	fn := f.statusFn
+	st, ok := f.status[fp]
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(fp)
+	}
+	if !ok {
+		return PeerLinkStatus{}
+	}
+	return st
 }
 
 type fakeCatalog struct {
