@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// TestPathsForUserLevel checks that a non-root euid selects the user level and
-// places every file under home or runtimeDir.
+// TestPathsForUserLevel checks that the user level places every file under
+// home or runtimeDir.
 func TestPathsForUserLevel(t *testing.T) {
 	home := "/home/alice"
 	runtimeDir := "/tmp/peers-1000"
@@ -18,10 +18,8 @@ func TestPathsForUserLevel(t *testing.T) {
 		LockFile:   "/tmp/peers-1000/relay.lock",
 		StatusFile: "/tmp/peers-1000/relay-status.json",
 	}
-	for _, euid := range []int{1, 1000, 65534} {
-		if got := PathsFor(euid, home, runtimeDir); got != want {
-			t.Errorf("PathsFor(%d, %q, %q) = %+v, want %+v", euid, home, runtimeDir, got, want)
-		}
+	if got := PathsFor(LevelUser, home, runtimeDir); got != want {
+		t.Errorf("PathsFor(LevelUser, %q, %q) = %+v, want %+v", home, runtimeDir, got, want)
 	}
 }
 
@@ -61,6 +59,9 @@ func TestV1SystemStatusFile(t *testing.T) {
 	})
 }
 
+// TestPathsForSystemLevel checks that the system level uses the fixed system
+// paths, ignores both arguments, and spells the runtime directory as Linux or
+// macOS does.
 func TestPathsForSystemLevel(t *testing.T) {
 	old := goos
 	t.Cleanup(func() { goos = old })
@@ -84,8 +85,8 @@ func TestPathsForSystemLevel(t *testing.T) {
 				LockFile:   filepath.Join(tc.runtimeDir, "relay.lock"),
 				StatusFile: filepath.Join(tc.runtimeDir, "relay-status.json"),
 			}
-			if got := PathsFor(0, "/home/alice", "/tmp/peers-0"); got != want {
-				t.Errorf("PathsFor(0, ...) on %s = %+v, want %+v", tc.goos, got, want)
+			if got := PathsFor(LevelSystem, "/home/alice", "/tmp/peers-0"); got != want {
+				t.Errorf("PathsFor(LevelSystem, ...) on %s = %+v, want %+v", tc.goos, got, want)
 			}
 		})
 	}

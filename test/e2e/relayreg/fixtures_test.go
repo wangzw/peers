@@ -274,7 +274,11 @@ func relayPaths(t *testing.T, nodeName string, node *harness.Node, env map[strin
 	if root := env["PEERS_TEST_RUNTIME_ROOT"]; root != "" {
 		runtimeDir = filepath.Join(root, strconv.Itoa(uid))
 	}
-	return relay.PathsFor(uid, node.AccountHome(), runtimeDir)
+	level := relay.LevelUser
+	if uid == 0 {
+		level = relay.LevelSystem
+	}
+	return relay.PathsFor(level, node.AccountHome(), runtimeDir)
 }
 
 // parseIssueKeyOutput reads the key and id from peers relay key issue output.
