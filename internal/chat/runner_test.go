@@ -51,6 +51,7 @@ type fakeFrontend struct {
 	noTopics       [][]string
 
 	messageFn  func(from, text string, at time.Time) (bool, error)
+	resultFn   func(r opResult)
 	resultErr  error
 	stateErr   error
 	noTopicErr error
@@ -130,8 +131,12 @@ func (f *fakeFrontend) result(r opResult) error {
 	f.mu.Lock()
 	f.results = append(f.results, r)
 	err := f.resultErr
+	fn := f.resultFn
 	f.mu.Unlock()
 	f.record("result")
+	if fn != nil {
+		fn(r)
+	}
 	return err
 }
 
@@ -1086,12 +1091,16 @@ func TestNoTopicNoticeLineModeRecord(t *testing.T) {
 			running := mustCreate(t, store, "alice", tc.defaults)
 			out := &safeBuffer{}
 			front := newLineMode(strings.NewReader(""), out)
-			_, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
+			s, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
 			conn := nextAgentConn(t, server)
 			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
 				t.Fatalf("Complete: %v", err)
 			}
 			waitForSession(t, "the no-topic record", func() bool { return len(noticeLines(out)) > 0 })
+			// The completion that wrote the record must have returned before the
+			// count is taken: this call runs the same check and serializes on the
+			// output lock behind it.
+			s.onComplete(context.Background(), nil, false, false)
 			got := noticeLines(out)
 			if len(got) != 1 {
 				t.Fatalf("got %d no_topic records, want 1: %q", len(got), got)
@@ -1144,7 +1153,7 @@ func TestNoTopicNoticeInteractiveLine(t *testing.T) {
 			out := &safeBuffer{}
 			front := newInteractive(strings.NewReader(""), out)
 			front.ed.render = false
-			_, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
+			s, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
 			conn := nextAgentConn(t, server)
 			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
 				t.Fatalf("Complete: %v", err)
@@ -1152,6 +1161,10 @@ func TestNoTopicNoticeInteractiveLine(t *testing.T) {
 			waitForSession(t, "the no-topic line", func() bool {
 				return strings.Contains(out.String(), "In no topic:")
 			})
+			// The completion that wrote the line must have returned before the
+			// count is taken: this call runs the same check and serializes on the
+			// output lock behind it.
+			s.onComplete(context.Background(), nil, false, false)
 			var noticed []string
 			for _, line := range outputLines(out) {
 				if strings.HasPrefix(line, "In no topic:") {
@@ -1217,7 +1230,14 @@ func TestNoTopicNotice(t *testing.T) {
 		ts := setupTestSession(t, true, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
-		waitForSession(t, "the default topic to be joined", func() bool { return broker.joinCount("d1") == 1 })
+		waitForSession(t, "the default topic to reach the stored membership", func() bool {
+			return len(ts.running.Session().Topics) == 1
+		})
+		// Run the first completion again synchronously: the topic memory is
+		// already non-empty, so this call joins nothing and its check runs after
+		// the completion's own check. The assertion below therefore cannot run
+		// before a notice that check would write.
+		ts.s.onComplete(context.Background(), nil, true, true)
 		if got := ts.front.snapshotNoTopics(); len(got) != 0 {
 			t.Fatalf("notices = %v, want none after the default topic was joined", got)
 		}
@@ -1270,6 +1290,10 @@ func TestNoTopicNotice(t *testing.T) {
 		ts.store, ts.running = store, resumed
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("t1") == 1 })
+		// Run the check again synchronously: it serializes on the output lock
+		// behind the completion's own check, so the assertion below cannot run
+		// before a notice that check would write.
+		ts.s.onComplete(context.Background(), nil, false, false)
 		if got := ts.front.snapshotNoTopics(); len(got) != 0 {
 			t.Fatalf("notices = %v, want none while the session is in a topic", got)
 		}
@@ -1308,17 +1332,16 @@ func TestNoTopicNotice(t *testing.T) {
 
 	t.Run("a second completion does not repeat", func(t *testing.T) {
 		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
-		conn := completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
 
-		if err := conn.Complete("agent-1", "alice@hostB", false); err != nil {
-			t.Fatalf("the second Complete: %v", err)
+		reg, _, _, ok := ts.s.agent()
+		if !ok {
+			t.Fatal("the session holds no registration")
 		}
-		waitForSession(t, "the second registered state", func() bool {
-			st := ts.front.lastState()
-			return st.Registered && st.Address == "alice@hostB"
-		})
-		time.Sleep(50 * time.Millisecond)
+		// The second completion is run synchronously, so the assertion follows
+		// its return rather than a delay.
+		ts.s.onComplete(context.Background(), reg, false, false)
 		if got := ts.front.snapshotNoTopics(); len(got) != 1 {
 			t.Fatalf("notices after the second completion = %v, want one", got)
 		}
@@ -1422,40 +1445,40 @@ func TestNoTopicNotice(t *testing.T) {
 	})
 }
 
-// TestNoTopicNoticeWaitsForMembershipOperation checks that a first-registration
-// notice considered while a join or leave is in flight waits for that
-// operation's result and is written right after it.
+// TestNoTopicNoticeWaitsForMembershipOperation checks that a join or leave run
+// through do counts as an operation in flight until its result is written, so a
+// notice the change defers follows the result.
 func TestNoTopicNoticeWaitsForMembershipOperation(t *testing.T) {
-	store := openTestStore(t)
-	running := mustCreate(t, store, "alice", nil)
-	if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
-		t.Fatalf("SaveTopics: %v", err)
-	}
-	front := &fakeFrontend{}
-	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
-	s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+	waitForSession(t, "the first notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
 
-	s.beginMembershipOp()
-	s.onMembership(nil)
-	s.onComplete(context.Background(), nil, true, false)
-	if got := front.snapshotNoTopics(); len(got) != 0 {
-		t.Fatalf("the notice was written before the operation ended: %v", got)
+	var inFlight []int
+	ts.front.mu.Lock()
+	ts.front.resultFn = func(r opResult) {
+		if r.Kind != opJoin && r.Kind != opLeave {
+			return
+		}
+		ts.s.memMu.Lock()
+		inFlight = append(inFlight, ts.s.membershipOps)
+		ts.s.memMu.Unlock()
 	}
+	ts.front.mu.Unlock()
 
-	s.outputMu.Lock()
-	_ = front.result(opResult{ID: "leave-1", Kind: opLeave, OK: true})
-	s.endMembershipOp()
-	err := s.flushNoTopicLocked()
-	s.outputMu.Unlock()
-	if err != nil {
-		t.Fatalf("flushNoTopicLocked: %v", err)
+	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+	waitForSession(t, "the join", func() bool { return len(ts.front.snapshotResults()) == 1 })
+	before := len(ts.front.snapshotEvents())
+	ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+	waitForSession(t, "the notice after the leave", func() bool {
+		return len(ts.front.snapshotNoTopics()) == 2
+	})
+
+	if want := []int{1, 1}; !reflect.DeepEqual(inFlight, want) {
+		t.Fatalf("operations in flight at the join and leave results = %v, want %v", inFlight, want)
 	}
-	if got := front.snapshotNoTopics(); len(got) != 1 {
-		t.Fatalf("notices = %v, want one after the result", got)
-	}
-	events := front.snapshotEvents()
-	if len(events) < 3 || events[len(events)-2] != "result" || events[len(events)-1] != "no_topic" {
-		t.Fatalf("events = %v, want the result then the notice", events)
+	events := ts.front.snapshotEvents()[before:]
+	if len(events) != 2 || events[0] != "result" || events[1] != "no_topic" {
+		t.Fatalf("events after the leave = %v, want result then no_topic", events)
 	}
 }
 
@@ -1495,18 +1518,44 @@ func TestNoTopicNoticeWaitsForRegisteredLine(t *testing.T) {
 		t.Fatal("the membership hook did not finish after the registered line")
 	}
 	events := front.snapshotEvents()
-	state, notice := -1, -1
+	state := registeredStateEvent(events, front.snapshotStates())
+	notice := -1
 	for i, event := range events {
-		if event == "state" && state < 0 {
-			state = i
-		}
-		if event == "no_topic" && notice < 0 {
+		if event == "no_topic" {
 			notice = i
+			break
 		}
 	}
 	if state < 0 || notice < state {
 		t.Fatalf("events = %v, want the registered state before the notice", events)
 	}
+}
+
+// registeredStateEvent returns the index in events of the state event that
+// carried the Registered state, pairing the state events with the states the
+// front end recorded in the same order.
+func registeredStateEvent(events []string, states []runState) int {
+	registered := -1
+	for i, st := range states {
+		if st.Registered {
+			registered = i
+			break
+		}
+	}
+	if registered < 0 {
+		return -1
+	}
+	seen := 0
+	for i, event := range events {
+		if event != "state" {
+			continue
+		}
+		if seen == registered {
+			return i
+		}
+		seen++
+	}
+	return -1
 }
 
 // TestNoTopicNoticeWriteFailureEndsTheRun checks that a failed notice write
@@ -1521,6 +1570,76 @@ func TestNoTopicNoticeWriteFailureEndsTheRun(t *testing.T) {
 	if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
+	select {
+	case <-ts.s.done():
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("the failed notice write did not end the run")
+	}
+	if err := ts.s.err(); !errors.Is(err, failure) {
+		t.Fatalf("run error = %v, want %v", err, failure)
+	}
+}
+
+// TestNoTopicNoticeNotWrittenAfterTheRunEnds checks that a completion that runs
+// after the run has ended writes nothing.
+func TestNoTopicNoticeNotWrittenAfterTheRunEnds(t *testing.T) {
+	store := openTestStore(t)
+	running := mustCreate(t, store, "alice", nil)
+	front := &fakeFrontend{}
+	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+	s.fail(errors.New("the run ended"))
+	s.onComplete(context.Background(), nil, true, false)
+	if got := front.snapshotNoTopics(); len(got) != 0 {
+		t.Fatalf("notices after the run ended = %v, want none", got)
+	}
+}
+
+// TestNoTopicHookWriteFailureEndsTheRun checks that a failed notice write from
+// a membership change ends the run with the output error.
+func TestNoTopicHookWriteFailureEndsTheRun(t *testing.T) {
+	failure := errors.New("standard output failed")
+	store := openTestStore(t)
+	running := mustCreate(t, store, "alice", nil)
+	if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
+		t.Fatalf("SaveTopics: %v", err)
+	}
+	front := &fakeFrontend{}
+	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+	s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+	front.mu.Lock()
+	front.noTopicErr = failure
+	front.mu.Unlock()
+
+	s.onMembership(nil)
+	select {
+	case <-s.done():
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("the failed notice write did not end the run")
+	}
+	if err := s.err(); !errors.Is(err, failure) {
+		t.Fatalf("run error = %v, want %v", err, failure)
+	}
+}
+
+// TestNoTopicFlushFailureEndsTheRun checks that a failed write of a notice a
+// leave deferred to its result ends the run with the output error.
+func TestNoTopicFlushFailureEndsTheRun(t *testing.T) {
+	failure := errors.New("standard output failed")
+	store := openTestStore(t)
+	running := mustCreate(t, store, "alice", nil)
+	if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
+		t.Fatalf("SaveTopics: %v", err)
+	}
+	broker := &scriptedBroker{}
+	ts := startSessionOnRunning(t, running, true, adapter.DefaultTopicsResult{}, broker)
+	ts.store, ts.running = store, running
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+	waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("t1") == 1 })
+	ts.front.mu.Lock()
+	ts.front.noTopicErr = failure
+	ts.front.mu.Unlock()
+
+	ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
 	select {
 	case <-ts.s.done():
 	case <-time.After(sessionTestTimeout):

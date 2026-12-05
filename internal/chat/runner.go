@@ -512,8 +512,14 @@ func (s *session) membershipChanged(topics []Topic) {
 // callback never ran does not lose the notice, and a later completion finds the
 // flag set.
 func (s *session) checkFirstRegistrationNoTopic() {
-	s.waitRegistered()
+	if !s.waitRegistered() {
+		return
+	}
 	s.outputMu.Lock()
+	if s.ended() {
+		s.outputMu.Unlock()
+		return
+	}
 	s.memMu.Lock()
 	write := len(s.mem) == 0 && !s.noTopicShown
 	if write && s.membershipOps > 0 {
@@ -554,8 +560,14 @@ func (s *session) flushNoTopicLocked() error {
 // writeNoTopic writes the no-topic notice for a membership change under the
 // output lock, after the run's registered state has been shown.
 func (s *session) writeNoTopic() {
-	s.waitRegistered()
+	if !s.waitRegistered() {
+		return
+	}
 	s.outputMu.Lock()
+	if s.ended() {
+		s.outputMu.Unlock()
+		return
+	}
 	s.memMu.Lock()
 	write := len(s.mem) == 0 && !s.noTopicShown
 	if write {
@@ -572,12 +584,24 @@ func (s *session) writeNoTopic() {
 	}
 }
 
-// waitRegistered waits until the run's registered state has been shown, or the
-// run has ended.
-func (s *session) waitRegistered() {
+// waitRegistered waits until the run's registered state has been shown or the
+// run has ended, and reports whether the run is still active.
+func (s *session) waitRegistered() bool {
 	select {
 	case <-s.registeredCh:
+		return !s.ended()
 	case <-s.doneCh:
+		return false
+	}
+}
+
+// ended reports whether the run has ended.
+func (s *session) ended() bool {
+	select {
+	case <-s.doneCh:
+		return true
+	default:
+		return false
 	}
 }
 
