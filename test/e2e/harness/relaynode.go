@@ -184,11 +184,9 @@ func (r *RelayNode) AddUser(t testing.TB, user string) {
 }
 
 // IssueKey issues a relay API key to user and returns the key and its id, read
-// from the command's output. It waits until the relay accepts that key: the
-// relay reloads the users file asynchronously, and a Broker started from a key
-// it has not loaded yet is refused as a rejected key for good. Waiting on the
-// key itself, not on a count, also survives a revoke the relay has not adopted
-// yet, which leaves the count unchanged while the new key is still unknown.
+// from the command's output. The command returns once the running relay has
+// adopted the key, and the probe confirms over the relay protocol that the
+// relay accepts the key the command reported in effect.
 //
 // The wait ends on the requestless probe the relay refuses a bad request, so
 // every IssueKey leaves one refused_bad_request line from the relay node itself
