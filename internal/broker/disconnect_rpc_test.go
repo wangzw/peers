@@ -301,6 +301,39 @@ func TestDisconnectAmbiguous(t *testing.T) {
 	}
 }
 
+// TestDisconnectRecordsReachability checks that a successful Disconnect tells
+// the reachability tracker the peer was unpaired.
+func TestDisconnectRecordsReachability(t *testing.T) {
+	p := &fakePairing{peers: []pairing.Peer{disconnectTestPeer(fp(2), "hostB")}}
+	r := newFakeReachabilityOps()
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Reachability = r })
+
+	if _, err := tb.client.Disconnect(context.Background(), &localpb.DisconnectRequest{Broker: "hostB"}); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if got := r.Unpaired(); len(got) != 1 || got[0] != fp(2) {
+		t.Fatalf("unpaired = %v, want %v once", got, fp(2))
+	}
+}
+
+// TestDisconnectUnpairErrorDoesNotRecordReachability checks that a failed
+// Unpair tells the reachability tracker nothing.
+func TestDisconnectUnpairErrorDoesNotRecordReachability(t *testing.T) {
+	p := &fakePairing{
+		peers:     []pairing.Peer{disconnectTestPeer(fp(2), "hostB")},
+		unpairErr: pairing.ErrStore,
+	}
+	r := newFakeReachabilityOps()
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Reachability = r })
+
+	if _, err := tb.client.Disconnect(context.Background(), &localpb.DisconnectRequest{Broker: "hostB"}); err == nil {
+		t.Fatal("Disconnect succeeded, want an error")
+	}
+	if got := r.Unpaired(); len(got) != 0 {
+		t.Fatalf("unpaired = %v, want none", got)
+	}
+}
+
 // TestDisconnectForgetsInboundBuckets checks that unpairing a peer clears its
 // inbound quota.
 func TestDisconnectForgetsInboundBuckets(t *testing.T) {

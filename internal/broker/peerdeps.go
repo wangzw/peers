@@ -63,8 +63,7 @@ type LinkFailure uint8
 // Link failures the broker reports.
 const (
 	// FailureNone reports no failure, or a failure this Broker does not
-	// distinguish: only not-a-peer, role mismatch, version incompatible and the
-	// inbound limit are reported separately.
+	// distinguish.
 	FailureNone LinkFailure = iota
 	// FailureNotAPeer means the peer answered Reject "not a peer".
 	FailureNotAPeer
@@ -74,6 +73,15 @@ const (
 	FailureVersionIncompatible
 	// FailureInboundLimit means the peer overran this Broker's inbound limit.
 	FailureInboundLimit
+	// FailureUnreachable means none of the peer's addresses could be reached.
+	FailureUnreachable
+	// FailureConnectionLost means an established connection was lost.
+	FailureConnectionLost
+	// FailureQueueFull means the peer stopped reading and this Broker's send
+	// queue filled.
+	FailureQueueFull
+	// FailureProtocol means the peer broke the link protocol.
+	FailureProtocol
 )
 
 // RelayFailureKind mirrors link.RelayFailReason without importing link.
@@ -117,6 +125,20 @@ type PeerLinkStatus struct {
 	Via string
 	// RelayFailure is the outcome of the peer's latest attempt through a relay.
 	RelayFailure RelayFailure
+}
+
+// PeerFailureReport is one report about a peer's failed link attempt, in the
+// broker's own vocabulary. It mirrors link.FailureReport without importing link.
+type PeerFailureReport struct {
+	// Failure is the latest failure; a failure of an undistinguished kind
+	// reports FailureNone.
+	Failure LinkFailure
+	// RelayFailure is the outcome of the latest attempt through a relay.
+	RelayFailure RelayFailure
+	// NotRegisteredOnly is true when every attempt of the round failed and every
+	// relay tried said the peer is not registered there and has not restarted
+	// since the link went down.
+	NotRegisteredOnly bool
 }
 
 // PeerLinks is the part of link the peer RPCs and pairing need.

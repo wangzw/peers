@@ -41,13 +41,13 @@ func TestMapLinkFailure(t *testing.T) {
 		want LinkFailure
 	}{
 		{"none", link.FailNone, FailureNone},
-		{"unreachable", link.FailUnreachable, FailureNone},
+		{"unreachable", link.FailUnreachable, FailureUnreachable},
 		{"role mismatch", link.FailRoleMismatch, FailureRoleMismatch},
 		{"version incompatible", link.FailVersionIncompatible, FailureVersionIncompatible},
 		{"not a peer", link.FailNotAPeer, FailureNotAPeer},
-		{"queue full", link.FailQueueFull, FailureNone},
-		{"connection lost", link.FailConnectionLost, FailureNone},
-		{"protocol", link.FailProtocol, FailureNone},
+		{"queue full", link.FailQueueFull, FailureQueueFull},
+		{"connection lost", link.FailConnectionLost, FailureConnectionLost},
+		{"protocol", link.FailProtocol, FailureProtocol},
 		{"inbound limit", link.FailInboundLimit, FailureInboundLimit},
 		{"unknown", link.FailReason(200), FailureNone},
 	}
@@ -134,6 +134,21 @@ func TestPeerLinkStatusLinkPath(t *testing.T) {
 				t.Fatalf("peerLinkStatus(%+v) = %+v, want %+v", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestPeerStatusDetailWithoutText checks that the four failures added for the
+// reachability record add no status_detail text.
+func TestPeerStatusDetailWithoutText(t *testing.T) {
+	for _, failure := range []LinkFailure{
+		FailureUnreachable,
+		FailureConnectionLost,
+		FailureQueueFull,
+		FailureProtocol,
+	} {
+		if got := peerStatusDetail(PeerLinkStatus{Failure: failure}, false); got != "" {
+			t.Fatalf("peerStatusDetail(%v) = %q, want no text", failure, got)
+		}
 	}
 }
 

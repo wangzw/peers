@@ -100,6 +100,14 @@ type deliveryLink interface {
 	Kick(p peerID)
 }
 
+// rosterSource is the part of topic the delivery reads.
+type rosterSource interface {
+	retainedRoster
+	// RosterReady returns a channel closed once the peer's roster for the shared
+	// topics has arrived on the current link, or nil when no link is established.
+	RosterReady(peer peerID) <-chan struct{}
+}
+
 type sendSettings struct {
 	RequestTimeout, LinkBackoff, InboxBackoff, InboxTimeout, DedupeWindow time.Duration
 	LinkRetries, InboxRetries                                             int
@@ -114,16 +122,18 @@ type settingsSource interface {
 }
 
 type deliveryDeps struct {
-	Agents      localAgents
-	Topics      visibility
-	Peers       peerTable
-	Brokers     brokerLookup
-	Link        deliveryLink
-	Settings    settingsSource
-	Clock       func() time.Time // dedupe expiry and inbound quota refill
-	WaiterClock Clock            // link waiter timing; nil uses SystemClock
-	NewID       func() string    // nil means newMessageID
-	Log         *slog.Logger
+	Agents       localAgents
+	Topics       visibility
+	Peers        peerTable
+	Brokers      brokerLookup
+	Link         deliveryLink
+	Settings     settingsSource
+	Reachability reachabilitySource // nil: no reachability record
+	Roster       rosterSource       // nil: no roster readiness
+	Clock        func() time.Time   // dedupe expiry and inbound quota refill
+	WaiterClock  Clock              // link waiter timing; nil uses SystemClock
+	NewID        func() string      // nil means newMessageID
+	Log          *slog.Logger
 }
 
 type peerSend struct {

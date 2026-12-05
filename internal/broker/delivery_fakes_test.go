@@ -237,11 +237,117 @@ func (h *scriptedHandoff) Count() int {
 	return len(h.calls)
 }
 
+// fakeRoster is the roster seam: it records the peers whose retained roster was
+// discarded and answers RosterReady from a channel per peer.
+type fakeRoster struct {
+	mu       sync.Mutex
+	discards []peerID
+	ready    map[peerID]chan struct{}
+}
+
+func newFakeRoster() *fakeRoster {
+	return &fakeRoster{ready: make(map[peerID]chan struct{})}
+}
+
+func (f *fakeRoster) DiscardRetained(peer peerID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.discards = append(f.discards, peer)
+}
+
+func (f *fakeRoster) RosterReady(peer peerID) <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ready[peer]
+}
+
+// SetReady returns the channel RosterReady answers for peer.
+func (f *fakeRoster) SetReady(peer peerID) chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := make(chan struct{})
+	f.ready[peer] = ch
+	return ch
+}
+
+// Discards returns the peers whose retained roster was discarded.
+func (f *fakeRoster) Discards() []peerID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]peerID(nil), f.discards...)
+}
+
+// fakeReachability is the reachability source the delivery tests drive.
+type fakeReachability struct {
+	mu      sync.Mutex
+	records map[peerID]Reachability
+	events  map[peerID]chan struct{}
+	kicks   []peerID
+}
+
+func newFakeReachability() *fakeReachability {
+	return &fakeReachability{
+		records: make(map[peerID]Reachability),
+		events:  make(map[peerID]chan struct{}),
+	}
+}
+
+func (f *fakeReachability) Reachability(peer peerID) (Reachability, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.records[peer]
+	return r, ok
+}
+
+func (f *fakeReachability) Unreachable(peer peerID) <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.events[peer] == nil {
+		f.events[peer] = make(chan struct{})
+	}
+	return f.events[peer]
+}
+
+func (f *fakeReachability) PromptRedial(peer peerID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kicks = append(f.kicks, peer)
+}
+
+// Set records peer's reachability.
+func (f *fakeReachability) Set(peer peerID, r Reachability) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.records[peer] = r
+}
+
+// SignalUnreachable closes the channel Unreachable returned for peer.
+func (f *fakeReachability) SignalUnreachable(peer peerID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := f.events[peer]
+	if ch == nil {
+		ch = make(chan struct{})
+		f.events[peer] = ch
+	}
+	close(ch)
+}
+
+// Kicks returns the peers PromptRedial received.
+func (f *fakeReachability) Kicks() []peerID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]peerID(nil), f.kicks...)
+}
+
 var (
-	_ visibility     = (*deliveryTopics)(nil)
-	_ peerTable      = (*deliveryPeers)(nil)
-	_ settingsSource = (*fakeSettings)(nil)
-	_ handoff        = (*scriptedHandoff)(nil)
+	_ visibility         = (*deliveryTopics)(nil)
+	_ peerTable          = (*deliveryPeers)(nil)
+	_ settingsSource     = (*fakeSettings)(nil)
+	_ handoff            = (*scriptedHandoff)(nil)
+	_ rosterSource       = (*fakeRoster)(nil)
+	_ retainedRoster     = (*fakeRoster)(nil)
+	_ reachabilitySource = newFakeReachability()
 
 	// The production peer table must keep satisfying the consumer interface.
 	_ peerTable = (*pairing.Pairing)(nil)
