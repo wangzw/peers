@@ -154,9 +154,9 @@ func relayUserEnv(t *testing.T, account string) []string {
 	}
 }
 
-// setRelayUnitEnv writes KEY=VALUE entries to a drop-in of the level's relay
-// unit and reloads the level's service manager.
-func setRelayUnitEnv(t *testing.T, account string, env ...string) {
+// writeRelayUnitEnv writes KEY=VALUE entries to a drop-in of the level's relay
+// unit; the caller reloads the service manager.
+func writeRelayUnitEnv(t *testing.T, account string, env ...string) {
 	t.Helper()
 
 	files := relayFilesFor(t, account)
@@ -182,7 +182,14 @@ func setRelayUnitEnv(t *testing.T, account string, env ...string) {
 	if err := os.Chown(path, uid, gid); err != nil {
 		t.Fatalf("chown %s to %s: %v", path, account, err)
 	}
+}
 
+// setRelayUnitEnv writes KEY=VALUE entries to a drop-in of the level's relay
+// unit and reloads the level's service manager.
+func setRelayUnitEnv(t *testing.T, account string, env ...string) {
+	t.Helper()
+
+	writeRelayUnitEnv(t, account, env...)
 	if account == "root" {
 		mustRun(t, "root", nil, "systemctl", "daemon-reload")
 		return

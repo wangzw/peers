@@ -28,6 +28,8 @@ type RelayStatus struct {
 	CertificateNotAfter    time.Time
 	Users                  int
 	Keys                   int
+	UsersWatch             string
+	UsersWatchFailedSince  time.Time
 	Registrations          int
 	RelayedConnections     int
 	ThrottledConnections   int
@@ -73,6 +75,12 @@ func ParseRelayStatus(data []byte) (RelayStatus, error) {
 		return RelayStatus{}, relayStatusError(err)
 	}
 	if status.Keys, err = relayInt(fields, "keys", false); err != nil {
+		return RelayStatus{}, relayStatusError(err)
+	}
+	if status.UsersWatch, err = relayString(fields, "users_watch", false); err != nil {
+		return RelayStatus{}, relayStatusError(err)
+	}
+	if status.UsersWatchFailedSince, err = relayTime(fields, "users_watch_failed_since", false); err != nil {
 		return RelayStatus{}, relayStatusError(err)
 	}
 	if status.Registrations, err = relayInt(fields, "registrations", false); err != nil {

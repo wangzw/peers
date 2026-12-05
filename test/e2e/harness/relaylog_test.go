@@ -21,6 +21,8 @@ func TestParseRelayStatus(t *testing.T) {
 		"certificate_not_after": "2026-12-04T10:00:00Z",
 		"users": 2,
 		"keys": 3,
+		"users_watch": "failed: injected",
+		"users_watch_failed_since": "2026-12-03T10:00:02Z",
 		"registrations": 4,
 		"relayed_connections": 5,
 		"throttled_connections": 6,
@@ -47,6 +49,12 @@ func TestParseRelayStatus(t *testing.T) {
 	}
 	if status.Users != 2 || status.Keys != 3 || status.Registrations != 4 || status.RelayedConnections != 5 || status.ThrottledConnections != 6 {
 		t.Errorf("counters = %d/%d/%d/%d/%d", status.Users, status.Keys, status.Registrations, status.RelayedConnections, status.ThrottledConnections)
+	}
+	if status.UsersWatch != "failed: injected" {
+		t.Errorf("users_watch = %q, want failed: injected", status.UsersWatch)
+	}
+	if want := time.Date(2026, 12, 3, 10, 0, 2, 0, time.UTC); !status.UsersWatchFailedSince.Equal(want) {
+		t.Errorf("users_watch_failed_since = %v, want %v", status.UsersWatchFailedSince, want)
 	}
 }
 
