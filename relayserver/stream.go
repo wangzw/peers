@@ -98,6 +98,13 @@ func (s *Server) runRegistration(c *reqContext, reg *registration, heartbeat, ti
 				reason = regWriteTimeout
 				return
 			}
+			if ev.dial != nil {
+				// The target has now seen the dial, so the dial outlives its
+				// registration until its accept deadline.
+				s.ledger.mu.Lock()
+				ev.dial.notified = true
+				s.ledger.mu.Unlock()
+			}
 			if ev.closes {
 				reason = ev.reason
 				return
