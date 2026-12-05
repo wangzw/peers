@@ -85,6 +85,8 @@ sh ./install.sh
 
 用户级安装把二进制装到 `~/.local/bin`，安装并启动用户级 Broker 服务，并为你的账户注册 MCP 服务。系统级安装把二进制装到 `/usr/local/bin`，安装并启动系统级 Broker 服务，并为执行安装的账户注册 MCP 服务；它还会创建 `peers` 组，并询问是否把这个账户加入组内。管理组的含义、这个询问及其效果见[管理组]({{< relref "management-permissions.md" >}}#管理组)。
 
+在 Linux 上，脚本只在 systemd 运行时安装服务。在容器里、没有 systemd 的 WSL 里，或者精简发行版上，它会安装二进制、生成配置文件、注册 MCP 服务、打印没有注册 Broker 服务的原因，并以 0 退出。用汇总里的 `start:` 命令启动 Broker 并保持运行：开机或登录时没有任何东西启动它，脚本也不会在后台启动任何东西。
+
 脚本接受这些选项：
 
 | 选项 | 作用 |
@@ -92,7 +94,7 @@ sh ./install.sh
 | `--system` | 不经级别询问装为系统级；不是 root 时，脚本经 `sudo` 重新执行自己。 |
 | `--user` | 不经级别询问装为本账户的用户级。不能与 `--system` 同时给出。 |
 | `--prefix <dir>` | 把二进制装到 `<dir>`，代替默认目录：用户级安装为 `~/.local/bin`，系统级安装为 `/usr/local/bin`。不给该选项时，若同一级别已安装服务，二进制装到该服务所运行二进制所在的目录。 |
-| `--no-service` | 不安装 Broker 服务，需要[自己启动 Broker](#启动-broker)。 |
+| `--no-service` | 不安装 Broker 服务，仍会生成配置文件，需要[自己启动 Broker](#启动-broker)。 |
 | `--no-mcp` | 不注册 MCP 服务。 |
 | `--admin-group <name>` | 改用组 `<name>` 管理系统级 Broker，代替默认的 `peers` 组；组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。只在与 `--system` 同用时有效。 |
 | `--join-admin-group` | 不询问，直接把执行安装的账户加入管理组。只在与 `--system` 同用时有效。 |
@@ -104,7 +106,7 @@ sh ./install.sh
 
 传了 `--no-mcp` 时，脚本跳过注册，需要自己执行手动一节里的注册命令。找不到 `claude`，或者不经 `sudo` 直接以 root 运行且没有可注册的账户时，脚本会打印要执行的 `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` 命令。
 
-对应级别的配置文件不存在时，由 `service install` 生成它，列出全部配置项：用户级服务是 `~/.peers/config.yaml`，系统级服务是 `/etc/peers/config.yaml`。[配置键]({{< relref "/docs/reference/configuration" >}})介绍这个文件。
+对应级别的配置文件不存在时，由 `service install` 生成它，列出全部配置项：用户级服务是 `~/.peers/config.yaml`，系统级服务是 `/etc/peers/config.yaml`。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都由 `peers internal write-config` 自己生成配置文件：用户级为 `~/.peers/config.yaml`，权限 `0600`，所在目录 `~/.peers` 以 `0700` 创建；系统级为 `/etc/peers/config.yaml`，归 root 所有，权限 `0600`，所在目录 `/etc/peers` 以 `0755` 创建，不创建管理组。事后执行 `sudo peers service install` 不会改动这个文件，所以它的组和权限仍是 `0600`，管理组无法管理 Broker；要给某个组授权，按[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)操作。[配置键]({{< relref "/docs/reference/configuration" >}})介绍这个文件。
 
 macOS 上，脚本自己清除二进制上的隔离属性，所以用浏览器下载也不需要额外步骤。用户级安装目录不在 `PATH` 上时，脚本会提示；把它加入 `PATH` 才能按名字运行 `peers`。macOS 上的用户级服务需要图形登录会话；没有图形会话的主机改用系统级安装或 `--no-service`。
 
@@ -146,7 +148,19 @@ install.sh: warning: could not write the man pages <page>, <page> into <dir>; co
 
 ## 安装输出
 
-安装成功的汇总以 `peers <version> Broker service installed (<level> level, starts at <login|boot>)` 开头。脚本替换已安装的版本时，会在汇总之前先输出一行：新版本更晚时输出 `Upgraded from <old>.`，更早时输出 `Downgraded from <old>.`，相同时输出 `Reinstalled peers <version>.`，两个版本无法比较先后时输出 `Replaced peers <old>.`。带 `--no-service` 时，汇总以 `peers <version> installed (no service)` 开头。汇总给出级别、二进制路径、版本、配置文件路径、运行日志位置、审计日志路径，以及启动、停止、重启与卸载 Broker 的命令。系统级安装的汇总还有一行 `admin group:`，给出管理组和本次安装得到它的方式：`(created)`、`(existing, members: <a, b>)`、`(existing, no members listed)`，安装没有读成员名单时为 `(existing)`。系统级安装的启动、停止、重启与卸载命令带 `sudo`。[文件与路径]({{< relref "/docs/reference/files" >}})列出配置、运行日志、审计日志与运行时目录的路径。
+安装成功的汇总以 `peers <version> Broker service installed (<level> level, starts at <login|boot>)` 开头。脚本替换已安装的版本时，会在汇总之前先输出一行：新版本更晚时输出 `Upgraded from <old>.`，更早时输出 `Downgraded from <old>.`，相同时输出 `Reinstalled peers <version>.`，两个版本无法比较先后时输出 `Replaced peers <old>.`。汇总给出级别、二进制路径、版本、配置文件路径、运行日志位置、审计日志路径，以及启动、停止、重启与卸载 Broker 的命令。系统级安装的汇总还有一行 `admin group:`，给出管理组和本次安装得到它的方式：`(created)`、`(existing, members: <a, b>)`、`(existing, no members listed)`，安装没有读成员名单时为 `(existing)`。系统级安装的启动、停止、重启与卸载命令带 `sudo`。[文件与路径]({{< relref "/docs/reference/files" >}})列出配置、运行日志、审计日志与运行时目录的路径。
+
+不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，改用下面的汇总：
+
+```
+peers <version> installed (no service)
+  binary:     <path>
+  config:     <path> (generated|kept)
+  start:      [sudo ]<path> service run
+  MCP:        <state>
+```
+
+最后一句是 `No service starts the Broker; run the start command in a terminal and leave it running.`。`config:` 行给出配置文件的路径，并注明这次安装是写入了文件还是沿用了已有文件：`(generated)` 或 `(kept)`。
 
 安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务，输出一句指向 `peers service status` 的话，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
 
@@ -198,7 +212,7 @@ claude mcp get peer
 
 ### 启动 Broker
 
-[用一条命令安装]({{< relref "/docs/getting-started" >}})以及用发布包脚本安装，这两种方式都会替你启动服务。如果安装时用了 `--no-service`，或者手动安装，就要自己启动 Broker。
+[用一条命令安装]({{< relref "/docs/getting-started" >}})以及用发布包脚本安装，这两种方式都会替你启动服务。如果安装时用了 `--no-service`、主机没有服务管理器，或者手动安装，就要自己启动 Broker。
 
 会话只连接 Broker，不会启动它。主机上已经有你能使用的系统级 Broker 时，跳过这一步，会话会连接到它。
 
@@ -213,6 +227,8 @@ peers service install
 ```sh
 peers service run
 ```
+
+它会以权限 `0700` 创建缺失的 `~/.peers`；手工建好的 `~/.peers` 若给组或其他人任何权限，Broker 启动时会停下。
 
 启动 Broker 之后，会话不必重新连接 MCP 服务。用户级与系统级，以及如何卸载服务，见[把 Broker 安装为服务]({{< relref "run-as-service.md" >}})。
 

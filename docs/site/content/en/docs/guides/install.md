@@ -85,6 +85,8 @@ The script asks for the level as the online command does; [Choose the install le
 
 The user installation puts the binary into `~/.local/bin`, installs and starts the user service and registers the MCP server for your account. The system installation puts the binary into `/usr/local/bin`, installs and starts the system service and registers the MCP server for the account that ran the install; it also creates the `peers` group and asks whether to add that account to it. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group, the question and its effect.
 
+On Linux, the script installs the service only when systemd runs. In a container, in WSL without systemd or on a minimal distribution, it installs the binary, generates the configuration file, registers the MCP server, prints the reason that no Broker service was registered and exits 0. Start the Broker with the summary's `start:` command and leave it running: nothing starts it at boot or login, and the script starts nothing in the background.
+
 The script accepts these options:
 
 | Option | Effect |
@@ -92,7 +94,7 @@ The script accepts these options:
 | `--system` | Install the system service without the level question; the script re-runs itself through `sudo` when it is not root. |
 | `--user` | Install for your account without the level question. Cannot be combined with `--system`. |
 | `--prefix <dir>` | Install the binary into `<dir>` instead of the default, `~/.local/bin` for the user installation or `/usr/local/bin` for the system installation. Without it, when a service of the same level is already installed, the binary goes into the directory of the binary that service runs. |
-| `--no-service` | Do not install the Broker service. [Start the Broker](#start-the-broker) yourself. |
+| `--no-service` | Do not install the Broker service; the configuration file is still generated. [Start the Broker](#start-the-broker) yourself. |
 | `--no-mcp` | Do not register the MCP server. |
 | `--admin-group <name>` | Manage the system Broker through the group `<name>` instead of the default `peers` group; the name may start only with a lowercase letter or an underscore and may contain only lowercase letters, digits, underscores and hyphens. Valid only with `--system`. |
 | `--join-admin-group` | Add the account that ran the install to the admin group without asking. Valid only with `--system`. |
@@ -104,7 +106,7 @@ The script is safe to run again: without `--prefix`, it replaces the binary in t
 
 With `--no-mcp`, the script skips the registration, and you run the registration command in the manual section yourself. When it cannot find `claude`, or runs as root without `sudo` and has no account to register for, it prints the `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` command to run.
 
-If the configuration file for the level does not exist, `service install` creates it with every configuration key listed: `~/.peers/config.yaml` for the user service, and `/etc/peers/config.yaml` for the system service. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) describes the file.
+If the configuration file for the level does not exist, `service install` creates it with every configuration key listed: `~/.peers/config.yaml` for the user service, and `/etc/peers/config.yaml` for the system service. An installation that registers no service, through `--no-service` or because the host has no service manager, generates it itself through `peers internal write-config`: at the user level `~/.peers/config.yaml` with mode `0600` in `~/.peers` created with mode `0700`, and at the system level `/etc/peers/config.yaml` owned by root with mode `0600` in `/etc/peers` created with mode `0755`, with no admin group. A later `sudo peers service install` leaves this file unchanged, so its group and mode stay `0600` and no admin group can manage the Broker; to grant one access, follow [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group). [Configuration keys]({{< relref "/docs/reference/configuration" >}}) describes the file.
 
 On macOS, the script clears the quarantine attribute from the binary itself, so a browser download needs no extra step. If the user installation directory is not on `PATH`, the script says so; add it to `PATH` to run `peers` by name. The user service on macOS needs a graphical login session; on a host without one, install the system service or use `--no-service`.
 
@@ -146,7 +148,19 @@ A user installation writes into its own directories the same way, without walkin
 
 ## Installation output
 
-A successful installation's summary begins with `peers <version> Broker service installed (<level> level, starts at <login|boot>)`. When the script replaces an installed version, it prints one line before the summary: `Upgraded from <old>.` when the new version is later, `Downgraded from <old>.` when it is earlier, `Reinstalled peers <version>.` when it is the same, and `Replaced peers <old>.` when the two versions cannot be ordered. With `--no-service`, the summary begins with `peers <version> installed (no service)`. The summary reports the level, the binary path, the version, the configuration file path, the location of the run log, the audit log path and the commands to start, stop, restart and uninstall the Broker. A system installation's summary also has an `admin group:` line naming the admin group and how the install obtained it: `(created)`, `(existing, members: <a, b>)`, `(existing, no members listed)` or `(existing)` when the install did not read the members. The start, stop, restart and uninstall commands use `sudo` for the system installation. [Files and paths]({{< relref "/docs/reference/files" >}}) lists the configuration, run log, audit log and runtime paths.
+A successful installation's summary begins with `peers <version> Broker service installed (<level> level, starts at <login|boot>)`. When the script replaces an installed version, it prints one line before the summary: `Upgraded from <old>.` when the new version is later, `Downgraded from <old>.` when it is earlier, `Reinstalled peers <version>.` when it is the same, and `Replaced peers <old>.` when the two versions cannot be ordered. The summary reports the level, the binary path, the version, the configuration file path, the location of the run log, the audit log path and the commands to start, stop, restart and uninstall the Broker. A system installation's summary also has an `admin group:` line naming the admin group and how the install obtained it: `(created)`, `(existing, members: <a, b>)`, `(existing, no members listed)` or `(existing)` when the install did not read the members. The start, stop, restart and uninstall commands use `sudo` for the system installation. [Files and paths]({{< relref "/docs/reference/files" >}}) lists the configuration, run log, audit log and runtime paths.
+
+An installation that registers no service, through `--no-service` or because the host has no service manager, prints this summary instead:
+
+```
+peers <version> installed (no service)
+  binary:     <path>
+  config:     <path> (generated|kept)
+  start:      [sudo ]<path> service run
+  MCP:        <state>
+```
+
+and closes with `No service starts the Broker; run the start command in a terminal and leave it running.` The `config:` line gives the path of the configuration file and `(generated)` or `(kept)` for whether this install wrote it.
 
 A failed installation names the cause: an address that is already in use is reported with the address, the configuration file and `broker.listen`; a service manager error gives the command and its output; missing permissions give the path and the missing permission; and a Broker that exits during startup gives the reason from its run log. Only when the service is running and the Broker has entered a degraded run does the install keep the service, print one sentence pointing at `peers service status` and exit with code 3; a service that a failed install wrote or enabled does not start at boot or login. [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) and [the port question in the FAQ]({{< relref "/docs/faq" >}}#what-happens-if-the-port-is-already-in-use) give the details.
 
@@ -198,7 +212,7 @@ The output shows `Scope: User config`. A session started afterwards lists `peer`
 
 ### Start the Broker
 
-[Installing with one command]({{< relref "/docs/getting-started" >}}) or with the archive script starts the service for you. If you installed with `--no-service` or by hand, start the Broker yourself.
+[Installing with one command]({{< relref "/docs/getting-started" >}}) or with the archive script starts the service for you. If you installed with `--no-service`, on a host without a service manager, or by hand, start the Broker yourself.
 
 Sessions connect to a Broker but never start one. If the host already has a system Broker you can use, skip this step; the session connects to it.
 
@@ -213,6 +227,8 @@ The user installation must not run as root, and on macOS it needs a graphical lo
 ```sh
 peers service run
 ```
+
+It creates a missing `~/.peers` with mode `0700`; a `~/.peers` made by hand that gives the group or others any permission stops the Broker at start.
 
 Starting the Broker does not require reconnecting the MCP server. [Run the Broker as a service]({{< relref "run-as-service.md" >}}) covers the user and the system level, and how to uninstall the service.
 

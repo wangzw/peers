@@ -7,7 +7,7 @@ description: "Run the Broker as a user or system service that starts at login or
 
 A Claude Code session connects to a Broker but never starts one. You start a Broker either by installing it as a service or by running it in a terminal. A service starts the Broker right away, starts it at login or at boot, keeps it running and brings it back after a machine restart.
 
-The install command already installs and starts the service, so this page covers a manual installation or installing the service after `--no-service`. The sections on stopping a Broker you started in a terminal and on uninstalling a service apply to every installation.
+The install command already installs and starts the service, so this page covers a manual installation or installing the service after `--no-service` or on a host without a service manager. The sections on stopping a Broker you started in a terminal and on uninstalling a service apply to every installation.
 
 Every `peers service` command that installs, removes or controls a service takes its level from the account that runs it: run as root, `sudo` included, it acts on the system service, and run as any other account, on that account's user service. No command takes an option that selects a level; `sudo` is how you ask for the system service.
 
