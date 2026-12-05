@@ -40,7 +40,7 @@ func TestDialContextDialsDirectly(t *testing.T) {
 // variable set, and that the proxy sees nothing.
 func TestReleaseBuildIgnoresDialProxy(t *testing.T) {
 	if os.Getenv(releaseChildEnv) == "1" {
-		conn, err := DialContext(context.Background(), "tcp", os.Getenv(releaseTargetEnv))
+		conn, err := DialContext(WithPurpose(context.Background(), PurposeRelayRequest), "tcp", os.Getenv(releaseTargetEnv))
 		if err != nil {
 			t.Fatalf("release dial: %v", err)
 		}
@@ -96,6 +96,33 @@ func startTarget(t *testing.T) (string, <-chan struct{}) {
 		_ = conn.Close()
 	}()
 	return listener.Addr().String(), connected
+}
+
+// TestWithPurposeKeepsContext checks that WithPurpose keeps the parent
+// context's deadline, cancellation and values.
+func TestWithPurposeKeepsContext(t *testing.T) {
+	type ctxKey struct{}
+	parent, cancel := context.WithTimeout(context.WithValue(context.Background(), ctxKey{}, "value"), time.Minute)
+	defer cancel()
+	ctx := WithPurpose(parent, PurposeRelayRequest)
+	wantDeadline, _ := parent.Deadline()
+	gotDeadline, ok := ctx.Deadline()
+	if !ok || !gotDeadline.Equal(wantDeadline) {
+		t.Fatalf("WithPurpose deadline = (%v, %v), want the parent's %v", gotDeadline, ok, wantDeadline)
+	}
+	if got := ctx.Value(ctxKey{}); got != "value" {
+		t.Fatalf("WithPurpose value = %v, want the parent's value", got)
+	}
+
+	parentCancel, cancelParent := context.WithCancel(context.Background())
+	defer cancelParent()
+	ctx = WithPurpose(parentCancel, PurposeRelayData)
+	cancelParent()
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("WithPurpose lost the parent's cancellation")
+	}
 }
 
 // startUnixListener listens on a short unix socket path standing in for the

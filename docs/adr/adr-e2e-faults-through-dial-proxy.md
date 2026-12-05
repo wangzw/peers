@@ -30,6 +30,8 @@ The product performs every TCP dial through one function that a test build can p
 
 Inject faults at the dialer. Every TCP dial a Broker makes to another Broker or to a relay goes through `internal/netdial`, and a test build hands each dial to a user-space proxy that answers it.
 
+A dial can carry its purpose, so that a fault can reach one kind of connection to an address and leave the other connections to the same address alone. A caller marks the context of a dial with `netdial.WithPurpose`, naming one of three kinds of relay connection: `relay-request`, a request to the relay; `relay-stream`, the connection that holds a registration with the relay open; `relay-data`, a connection that carries the data of one relayed connection. A test build sends the purpose to the proxy with the network and the address, and a proxy rule may name a purpose; a release build ignores it.
+
 Injection points exist only in test builds: a release build dials through the standard library and contains no hook.
 
 ## Consequences
@@ -37,6 +39,7 @@ Injection points exist only in test builds: a release build dials through the st
 - The real `net.Dialer` path no longer runs in container end-to-end tests. Local-host end-to-end tests and unit tests keep it covered.
 - A fault injected at the dialing side reads differently from a kernel one: a reset reaches the dialer as EOF or EPIPE, not as ECONNRESET.
 - A node without the hook, such as a release image or an older release binary, refuses every fault aimed at it, and a test that needs a fault must run that node with the hook.
+- The proxy's request line is `DIAL <network> <address>`, with the purpose as an optional fourth field, so the proxy serves binaries that mark no dial. A rule that names no purpose applies to every connection to its targets; a rule that names a purpose applies only to connections dialed with it, and never to a dial without a purpose.
 - The HTTP clients of updates and the release check (`internal/update`, `cmd/peers/update_cmd.go`) do not go through `internal/netdial`, and the `checkdials` lint covers raw TCP dials and gRPC client connections (`net.Dial*`, `net.Dialer`, `tls.Dial*`, `tls.Dialer`, `grpc.NewClient`, `grpc.Dial*`) rather than `http.Client`.
 
 ## Invalidation Conditions

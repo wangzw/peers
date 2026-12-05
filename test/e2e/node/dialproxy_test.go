@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -881,4 +882,363 @@ func TestDialProxyCloseByTargetReset(t *testing.T) {
 	waitConns(t, p, "", true, true, func(cs []DialConn) bool {
 		return len(cs) == 1 && cs[0].State == "closed" && cs[0].CloseBy == "target"
 	})
+}
+
+// dialLine builds the DIAL request line for a network, an address and an
+// optional purpose.
+func dialLine(network, addr, purpose string) string {
+	line := "DIAL " + network + " " + addr
+	if purpose != "" {
+		line += " " + purpose
+	}
+	return line
+}
+
+// rawDial opens a connection to the proxy, writes line, and returns the
+// connection with the reply's first line.
+func rawDial(t *testing.T, p *DialProxy, line string) (net.Conn, string) {
+	t.Helper()
+	conn, err := net.Dial("unix", p.socket)
+	if err != nil {
+		t.Fatalf("connecting to the proxy: %v", err)
+	}
+	if _, err := io.WriteString(conn, line+"\n"); err != nil {
+		_ = conn.Close()
+		t.Fatalf("writing %q: %v", line, err)
+	}
+	reply, err := readLine(conn)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("reading the reply to %q: %v", line, err)
+	}
+	return conn, reply
+}
+
+// startRawDial opens a connection to the proxy and writes line without waiting
+// for the reply, so a hold rule can leave it unanswered.
+func startRawDial(t *testing.T, p *DialProxy, line string) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("unix", p.socket)
+	if err != nil {
+		t.Fatalf("connecting to the proxy: %v", err)
+	}
+	if _, err := io.WriteString(conn, line+"\n"); err != nil {
+		_ = conn.Close()
+		t.Fatalf("writing %q: %v", line, err)
+	}
+	return conn
+}
+
+// TestDialProxyPurposeRequestLine checks that the proxy serves a four-field DIAL
+// line carrying a purpose and records the purpose, serves a three-field line
+// without one, and answers a malformed fourth field or a fifth field as a
+// malformed line.
+func TestDialProxyPurposeRequestLine(t *testing.T) {
+	p := startProxy(t)
+	addr := startEchoTarget(t)
+
+	purposed, reply := rawDial(t, p, dialLine("tcp", addr, "relay-stream"))
+	t.Cleanup(func() { _ = purposed.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a purposed line = %q, want OK", reply)
+	}
+	waitConns(t, p, addr, false, true, func(cs []DialConn) bool {
+		for _, c := range cs {
+			if c.State == "open" && c.Purpose == "relay-stream" {
+				return true
+			}
+		}
+		return false
+	})
+
+	plain, reply := rawDial(t, p, dialLine("tcp", addr, ""))
+	t.Cleanup(func() { _ = plain.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a three-field line = %q, want OK", reply)
+	}
+	waitConns(t, p, addr, false, true, func(cs []DialConn) bool {
+		for _, c := range cs {
+			if c.State == "open" && c.Purpose == "" {
+				return true
+			}
+		}
+		return false
+	})
+
+	for _, line := range []string{
+		"DIAL tcp " + addr + " Bad_Purpose",
+		"DIAL tcp " + addr + " " + strings.Repeat("a", 33),
+		"DIAL tcp " + addr + " relay-stream extra",
+	} {
+		conn, reply := rawDial(t, p, line)
+		_ = conn.Close()
+		if reply != "ERR lookup malformed DIAL line" {
+			t.Fatalf("reply to %q = %q, want the malformed-line reply", line, reply)
+		}
+	}
+}
+
+// TestDialProxyRefuseByPurpose checks that a refuse rule naming a purpose
+// refuses only connections dialed with it, while a rule naming none refuses all.
+func TestDialProxyRefuseByPurpose(t *testing.T) {
+	p := startProxy(t)
+	addr := startEchoTarget(t)
+
+	id := p.AddRule(DialRule{Targets: []string{addr}, Action: "refuse", Purpose: "relay-stream"})
+	if id == "" {
+		t.Fatal("AddRule refused a rule with a valid purpose")
+	}
+	conn, reply := rawDial(t, p, dialLine("tcp", addr, "relay-stream"))
+	_ = conn.Close()
+	if !strings.HasPrefix(reply, "ERR refused") {
+		t.Fatalf("reply to a purposed dial = %q, want refused", reply)
+	}
+	for _, purpose := range []string{"relay-data", ""} {
+		conn, reply := rawDial(t, p, dialLine("tcp", addr, purpose))
+		_ = conn.Close()
+		if !strings.HasPrefix(reply, "OK ") {
+			t.Fatalf("reply to a dial with purpose %q = %q, want OK", purpose, reply)
+		}
+	}
+
+	p.RemoveRule(id)
+	p.AddRule(DialRule{Targets: []string{addr}, Action: "refuse"})
+	for _, purpose := range []string{"relay-stream", ""} {
+		conn, reply := rawDial(t, p, dialLine("tcp", addr, purpose))
+		_ = conn.Close()
+		if !strings.HasPrefix(reply, "ERR refused") {
+			t.Fatalf("reply to a dial with purpose %q under a rule with no purpose = %q, want refused", purpose, reply)
+		}
+	}
+}
+
+// TestDialProxyHoldByPurpose checks that a hold rule naming a purpose holds only
+// connections dialed with it, and a rule naming none holds every connection.
+func TestDialProxyHoldByPurpose(t *testing.T) {
+	p := startProxy(t)
+	addr := startEchoTarget(t)
+
+	id := p.AddRule(DialRule{Targets: []string{addr}, Action: "hold", Purpose: "relay-stream"})
+	held := startRawDial(t, p, dialLine("tcp", addr, "relay-stream"))
+	t.Cleanup(func() { _ = held.Close() })
+	waitConns(t, p, addr, false, true, func(cs []DialConn) bool {
+		for _, c := range cs {
+			if c.State == "held" && c.Purpose == "relay-stream" {
+				return true
+			}
+		}
+		return false
+	})
+
+	other, reply := rawDial(t, p, dialLine("tcp", addr, "relay-data"))
+	_ = other.Close()
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a dial with another purpose = %q, want OK", reply)
+	}
+
+	p.RemoveRule(id)
+	if reply, err := readLine(held); err != nil || !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("released held dial reply = (%q, %v), want OK", reply, err)
+	}
+
+	all := p.AddRule(DialRule{Targets: []string{addr}, Action: "hold"})
+	heldPurposed := startRawDial(t, p, dialLine("tcp", addr, "relay-data"))
+	t.Cleanup(func() { _ = heldPurposed.Close() })
+	waitConns(t, p, addr, false, true, func(cs []DialConn) bool {
+		for _, c := range cs {
+			if c.State == "held" && c.Purpose == "relay-data" {
+				return true
+			}
+		}
+		return false
+	})
+	p.RemoveRule(all)
+	if reply, err := readLine(heldPurposed); err != nil || !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("released held dial reply = (%q, %v), want OK", reply, err)
+	}
+}
+
+// TestDialProxyResetOnDataByPurpose checks that a reset_on_data rule naming a
+// purpose resets only connections dialed with it, and a rule naming none resets
+// a purposed connection.
+func TestDialProxyResetOnDataByPurpose(t *testing.T) {
+	p := startProxy(t)
+	accepted := make(chan net.Conn, 4)
+	addr := startTarget(t, func(conn net.Conn) { accepted <- conn })
+
+	stream, reply := rawDial(t, p, dialLine("tcp", addr, "relay-stream"))
+	t.Cleanup(func() { _ = stream.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a purposed dial = %q, want OK", reply)
+	}
+	streamTarget := receiveConn(t, accepted, "the purposed target connection")
+	t.Cleanup(func() { _ = streamTarget.Close() })
+
+	data, reply := rawDial(t, p, dialLine("tcp", addr, "relay-data"))
+	t.Cleanup(func() { _ = data.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a dial with another purpose = %q, want OK", reply)
+	}
+	dataTarget := receiveConn(t, accepted, "the other target connection")
+	t.Cleanup(func() { _ = dataTarget.Close() })
+
+	p.AddRule(DialRule{Targets: []string{addr}, Action: "reset_on_data", Purpose: "relay-stream"})
+
+	writeString(t, data, "b")
+	if got := readN(t, dataTarget, 1); got != "b" {
+		t.Fatalf("the connection with another purpose delivered %q, want b", got)
+	}
+	writeString(t, stream, "a")
+	_ = streamTarget.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := streamTarget.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("purposed target read error = %v, want ECONNRESET", err)
+	}
+
+	// A rule naming no purpose resets a purposed connection too.
+	p.AddRule(DialRule{Targets: []string{addr}, Action: "reset_on_data"})
+	third, reply := rawDial(t, p, dialLine("tcp", addr, "relay-data"))
+	t.Cleanup(func() { _ = third.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a third dial = %q, want OK", reply)
+	}
+	thirdTarget := receiveConn(t, accepted, "the third target connection")
+	t.Cleanup(func() { _ = thirdTarget.Close() })
+	writeString(t, third, "c")
+	_ = thirdTarget.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := thirdTarget.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("third target read error = %v, want ECONNRESET from the rule with no purpose", err)
+	}
+}
+
+// TestDialProxyResetByPurpose checks that Reset selects only open connections
+// dialed with the match's purpose.
+func TestDialProxyResetByPurpose(t *testing.T) {
+	p := startProxy(t)
+	accepted := make(chan net.Conn, 2)
+	addr := startTarget(t, func(conn net.Conn) { accepted <- conn })
+
+	stream, reply := rawDial(t, p, dialLine("tcp", addr, "relay-stream"))
+	t.Cleanup(func() { _ = stream.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a purposed dial = %q, want OK", reply)
+	}
+	streamTarget := receiveConn(t, accepted, "the purposed target connection")
+	t.Cleanup(func() { _ = streamTarget.Close() })
+
+	data, reply := rawDial(t, p, dialLine("tcp", addr, "relay-data"))
+	t.Cleanup(func() { _ = data.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a dial with another purpose = %q, want OK", reply)
+	}
+	dataTarget := receiveConn(t, accepted, "the other target connection")
+	t.Cleanup(func() { _ = dataTarget.Close() })
+
+	waitConns(t, p, addr, false, true, func(cs []DialConn) bool {
+		var streamOpen, dataOpen bool
+		for _, c := range cs {
+			if c.State != "open" {
+				continue
+			}
+			switch c.Purpose {
+			case "relay-stream":
+				streamOpen = true
+			case "relay-data":
+				dataOpen = true
+			}
+		}
+		return streamOpen && dataOpen
+	})
+
+	if n := p.Reset(ConnMatch{Purpose: "relay-stream"}); n != 1 {
+		t.Fatalf("Reset(purpose relay-stream) = %d, want 1", n)
+	}
+	_ = streamTarget.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := streamTarget.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("purposed target read error = %v, want ECONNRESET", err)
+	}
+	writeString(t, data, "d")
+	if got := readN(t, dataTarget, 1); got != "d" {
+		t.Fatalf("the connection with another purpose delivered %q after the reset, want d", got)
+	}
+}
+
+// TestDialProxyStallByPurpose checks that Stall selects only open connections
+// dialed with the match's purpose.
+func TestDialProxyStallByPurpose(t *testing.T) {
+	p := startProxy(t)
+	accepted := make(chan net.Conn, 2)
+	addr := startTarget(t, func(conn net.Conn) { accepted <- conn })
+
+	stream, reply := rawDial(t, p, dialLine("tcp", addr, "relay-stream"))
+	t.Cleanup(func() { _ = stream.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a purposed dial = %q, want OK", reply)
+	}
+	streamTarget := receiveConn(t, accepted, "the purposed target connection")
+	t.Cleanup(func() { _ = streamTarget.Close() })
+
+	data, reply := rawDial(t, p, dialLine("tcp", addr, "relay-data"))
+	t.Cleanup(func() { _ = data.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a dial with another purpose = %q, want OK", reply)
+	}
+	dataTarget := receiveConn(t, accepted, "the other target connection")
+	t.Cleanup(func() { _ = dataTarget.Close() })
+
+	waitConns(t, p, addr, false, true, func(cs []DialConn) bool {
+		var streamOpen, dataOpen bool
+		for _, c := range cs {
+			if c.State != "open" {
+				continue
+			}
+			switch c.Purpose {
+			case "relay-stream":
+				streamOpen = true
+			case "relay-data":
+				dataOpen = true
+			}
+		}
+		return streamOpen && dataOpen
+	})
+
+	stallID, err := p.Stall(ConnMatch{Purpose: "relay-stream"})
+	if err != nil {
+		t.Fatalf("stalling by purpose: %v", err)
+	}
+	t.Cleanup(func() { p.Unstall(stallID) })
+
+	writeString(t, data, "d")
+	if got := readN(t, dataTarget, 1); got != "d" {
+		t.Fatalf("the connection with another purpose delivered %q while the other was stalled, want d", got)
+	}
+	writeString(t, stream, "s")
+	_ = streamTarget.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if n, err := streamTarget.Read(make([]byte, 1)); n != 0 || err == nil {
+		t.Fatalf("purposed target read while stalled = (%d, %v), want a timeout", n, err)
+	}
+	_ = streamTarget.SetReadDeadline(time.Time{})
+}
+
+// TestDialProxyAddRuleRejectsMalformedPurpose checks that AddRule refuses a rule
+// whose purpose is outside the wire form.
+func TestDialProxyAddRuleRejectsMalformedPurpose(t *testing.T) {
+	p := startProxy(t)
+	addr := startEchoTarget(t)
+	for _, purpose := range []string{"Bad_Purpose", "UPPER", strings.Repeat("a", 33), "has space"} {
+		if id := p.AddRule(DialRule{Targets: []string{addr}, Action: "refuse", Purpose: purpose}); id != "" {
+			t.Fatalf("AddRule accepted purpose %q", purpose)
+		}
+	}
+}
+
+// TestAgentAddDialRuleRejectsMalformedPurpose checks that the agent refuses a
+// rule whose purpose is outside the wire form.
+func TestAgentAddDialRuleRejectsMalformedPurpose(t *testing.T) {
+	proxy := startProxy(t)
+	agent := NewAgent(NewTB("dialrule-purpose", t.TempDir()), BaseEnv{Home: t.TempDir()}, "", t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+	agent.SetDialProxy(proxy)
+	if _, err := agent.AddDialRule(DialRule{Targets: []string{"127.0.0.1:1"}, Action: "refuse", Purpose: "Bad_Purpose"}); err == nil {
+		t.Fatal("AddDialRule accepted a malformed purpose")
+	}
 }

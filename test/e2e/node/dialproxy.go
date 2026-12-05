@@ -31,6 +31,9 @@ type DialRule struct {
 	Targets []string
 	// Action is "refuse", "hold" or "reset_on_data".
 	Action string
+	// Purpose, when non-empty, limits the rule to connections dialed with
+	// exactly that purpose; empty applies it to every connection to its targets.
+	Purpose string
 }
 
 // DialConn is one dial attempt or relayed connection the proxy recorded.
@@ -57,6 +60,8 @@ type DialConn struct {
 	Origin string
 	// PID is the dialing process's pid, or 0 when it could not be read.
 	PID int
+	// Purpose is the purpose the dial carried, or "" when it carried none.
+	Purpose string
 	// At is when the DIAL line arrived.
 	At time.Time
 	// ConnectedAt is when the upstream dial succeeded.
@@ -76,6 +81,9 @@ type ConnMatch struct {
 	Local  string
 	Remote string
 	Target string
+	// Purpose, when non-empty, limits the match to connections dialed with that
+	// purpose; empty matches connections with and without one.
+	Purpose string
 }
 
 // DialProxy serves the PEERS_TEST_DIAL_PROXY wire protocol on a unix socket. It
@@ -106,6 +114,7 @@ type dialRule struct {
 	id      string
 	targets []string
 	action  string
+	purpose string
 }
 
 type recordRule struct {
@@ -255,7 +264,7 @@ func (p *DialProxy) serve(client net.Conn) {
 	if err != nil {
 		return
 	}
-	network, addr, ok := parseDialLine(line)
+	network, addr, purpose, ok := parseDialLine(line)
 	if !ok {
 		_ = writeReply(client, "ERR lookup malformed DIAL line")
 		return
@@ -265,11 +274,11 @@ func (p *DialProxy) serve(client net.Conn) {
 	if pid != 0 && pid == os.Getpid() {
 		origin = "agent"
 	}
-	dc := p.newConn(network, addr, origin, pid)
+	dc := p.newConn(network, addr, purpose, origin, pid)
 	p.handleClient(client, dc)
 }
 
-func (p *DialProxy) newConn(network, target, origin string, pid int) *dialConn {
+func (p *DialProxy) newConn(network, target, purpose, origin string, pid int) *dialConn {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.connSeq++
@@ -277,6 +286,7 @@ func (p *DialProxy) newConn(network, target, origin string, pid int) *dialConn {
 		id:      fmt.Sprintf("conn-%d", p.connSeq),
 		network: network,
 		target:  target,
+		purpose: purpose,
 		origin:  origin,
 		pid:     pid,
 		at:      time.Now(),
@@ -477,14 +487,21 @@ func (p *DialProxy) hostLookup(host string) (string, bool) {
 	return value, ok
 }
 
-// matchRule reports whether a rule of action matches the connection.
+// matchRule reports whether a rule of action matches the connection. A rule
+// naming a purpose matches only a connection dialed with that purpose.
 func (p *DialProxy) matchRule(action string, dc *dialConn) bool {
 	p.mu.Lock()
 	rules := append([]dialRule(nil), p.rules...)
 	p.mu.Unlock()
 	addrs := dc.addressesSnapshot()
 	for _, rule := range rules {
-		if rule.action == action && ruleMatches(rule.targets, dc.target, addrs) {
+		if rule.action != action {
+			continue
+		}
+		if rule.purpose != "" && rule.purpose != dc.purpose {
+			continue
+		}
+		if ruleMatches(rule.targets, dc.target, addrs) {
 			return true
 		}
 	}
@@ -552,13 +569,33 @@ func (p *DialProxy) resetOnData(dc *dialConn) bool {
 	return true
 }
 
+// validPurpose reports whether purpose has the wire form: 1 to 32 characters
+// of a to z, 0 to 9 and '-'.
+func validPurpose(purpose string) bool {
+	if len(purpose) == 0 || len(purpose) > 32 {
+		return false
+	}
+	for i := 0; i < len(purpose); i++ {
+		c := purpose[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // validDialRule reports why a rule cannot take effect, or nil. An unknown
-// action or a rule with no non-empty target is refused rather than added.
+// action, a malformed purpose or a rule with no non-empty target is refused
+// rather than added.
 func validDialRule(rule DialRule) error {
 	switch rule.Action {
 	case "refuse", "hold", "reset_on_data":
 	default:
 		return fmt.Errorf("node: dial proxy: unknown rule action %q", rule.Action)
+	}
+	if rule.Purpose != "" && !validPurpose(rule.Purpose) {
+		return fmt.Errorf("node: dial proxy: rule purpose %q is not valid", rule.Purpose)
 	}
 	for _, target := range rule.Targets {
 		if target != "" {
@@ -578,7 +615,7 @@ func (p *DialProxy) AddRule(rule DialRule) string {
 	defer p.mu.Unlock()
 	p.ruleSeq++
 	id := fmt.Sprintf("rule-%d", p.ruleSeq)
-	p.rules = append(p.rules, dialRule{id: id, targets: append([]string(nil), rule.Targets...), action: rule.Action})
+	p.rules = append(p.rules, dialRule{id: id, targets: append([]string(nil), rule.Targets...), action: rule.Action, purpose: rule.Purpose})
 	return id
 }
 
@@ -783,6 +820,9 @@ func connMatches(match ConnMatch, dc DialConn) bool {
 	if match.Target != "" && match.Target != dc.Target {
 		return false
 	}
+	if match.Purpose != "" && match.Purpose != dc.Purpose {
+		return false
+	}
 	if match.Local != "" && match.Local != dc.Local && match.Local != dc.Remote {
 		return false
 	}
@@ -803,6 +843,7 @@ type dialConn struct {
 	id      string
 	network string
 	target  string
+	purpose string
 	origin  string
 	pid     int
 	at      time.Time
@@ -942,6 +983,7 @@ func (dc *dialConn) snapshot() DialConn {
 		CloseBy:     dc.closeBy,
 		Origin:      dc.origin,
 		PID:         dc.pid,
+		Purpose:     dc.purpose,
 		At:          dc.at,
 		ConnectedAt: dc.connectedAt,
 		ClosedAt:    dc.closedAt,
@@ -1061,20 +1103,29 @@ func readLine(conn net.Conn) (string, error) {
 	return "", errors.New("node: dial proxy: line too long")
 }
 
-func parseDialLine(line string) (network, addr string, ok bool) {
+func parseDialLine(line string) (network, addr, purpose string, ok bool) {
 	fields := strings.Fields(line)
-	if len(fields) != 3 || fields[0] != "DIAL" {
-		return "", "", false
+	if len(fields) != 3 && len(fields) != 4 {
+		return "", "", "", false
+	}
+	if fields[0] != "DIAL" {
+		return "", "", "", false
 	}
 	switch fields[1] {
 	case "tcp", "tcp4", "tcp6":
 	default:
-		return "", "", false
+		return "", "", "", false
 	}
 	if _, _, err := net.SplitHostPort(fields[2]); err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
-	return fields[1], fields[2], true
+	if len(fields) == 4 && !validPurpose(fields[3]) {
+		return "", "", "", false
+	}
+	if len(fields) == 4 {
+		return fields[1], fields[2], fields[3], true
+	}
+	return fields[1], fields[2], "", true
 }
 
 func writeReply(conn net.Conn, line string) error {

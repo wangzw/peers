@@ -12,6 +12,30 @@ import (
 // a release build leaves it as the standard library dial.
 var dial = defaultDial
 
+// Purpose names a kind of connection a dial carries to a test build's dial
+// proxy. A release build ignores it.
+type Purpose string
+
+const (
+	// PurposeRelayRequest is a request to the relay.
+	PurposeRelayRequest Purpose = "relay-request"
+	// PurposeRelayStream is the connection that holds a registration with the
+	// relay open.
+	PurposeRelayStream Purpose = "relay-stream"
+	// PurposeRelayData is a connection that carries the data of one relayed
+	// connection.
+	PurposeRelayData Purpose = "relay-data"
+)
+
+// purposeKey is the context key under which WithPurpose stores its purpose.
+type purposeKey struct{}
+
+// WithPurpose returns a child of ctx that marks its dials with purpose for the
+// test dial proxy. A release build dials the same with and without it.
+func WithPurpose(ctx context.Context, purpose Purpose) context.Context {
+	return context.WithValue(ctx, purposeKey{}, purpose)
+}
+
 // DialContext dials network and address. Product code opens a TCP connection
 // to another Broker or to a relay only through this function.
 func DialContext(ctx context.Context, network, address string) (net.Conn, error) {
