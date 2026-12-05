@@ -144,6 +144,7 @@ type reqContext struct {
 	keyHash       [32]byte
 	endpoint      string
 	authenticated bool
+	gatewayCharge bool
 	reason        closeReason
 	finished      bool
 }
@@ -154,6 +155,27 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c.peer = peerOf(r)
 	if t := trackedFromContext(r.Context()); t != nil {
 		c.tracked = t
+		defer func() {
+			if c.gatewayCharge {
+				s.ledger.mu.Lock()
+				s.ledger.charge(t.id, c.user, true, false)
+				s.ledger.mu.Unlock()
+			}
+			// A connection that never authenticated closes after its answer, so
+			// its reason is recorded here; an authenticated connection reports
+			// its reason when its TCP connection closes.
+			if !c.authenticated {
+				s.admission.closed(t, c.reason)
+			}
+		}()
+		if c.tracked.full() {
+			c.reason = reasonRelayFull
+			c.refuse(relayproto.CodeRelayFull, relayproto.ErrorObject{
+				Message: "the relay is at its connection limit",
+				Limit:   relayproto.LimitMaxConnections,
+			})
+			return
+		}
 	}
 	c.cl, _ = c.s.admission.clientAddress(c.peer, r.Header)
 	if c.tracked != nil {
@@ -163,13 +185,6 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.serve()
-	if c.tracked != nil {
-		if c.authenticated {
-			s.admission.closed(c.tracked, reasonNone)
-		} else {
-			s.admission.closed(c.tracked, c.reason)
-		}
-	}
 }
 
 // serve runs one request through the checks in order.
@@ -213,6 +228,9 @@ func (c *reqContext) serve() {
 		return
 	}
 	if !c.authenticate() {
+		return
+	}
+	if !c.chargeControlConnection() {
 		return
 	}
 	if routed.ep == epMe || routed.ep == epNonces {
@@ -280,6 +298,25 @@ func (c *reqContext) authenticate() bool {
 	if c.tracked != nil {
 		c.s.admission.authenticated(c.tracked)
 	}
+	return true
+}
+
+// chargeControlConnection applies the user's control-connection limit to this
+// request's connection. A direct connection is charged until it closes; a
+// request through a trusted gateway is charged until the request ends.
+func (c *reqContext) chargeControlConnection() bool {
+	if c.tracked == nil {
+		return true
+	}
+	viaGateway := c.s.admission.trusted(c.peer)
+	c.s.ledger.mu.Lock()
+	ref := c.s.ledger.charge(c.tracked.id, c.user, viaGateway, true)
+	c.s.ledger.mu.Unlock()
+	if !ref.ok() {
+		c.refuseLedger(ref, "")
+		return false
+	}
+	c.gatewayCharge = viaGateway
 	return true
 }
 

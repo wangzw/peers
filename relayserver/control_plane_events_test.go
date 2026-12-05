@@ -33,7 +33,71 @@ func writeChunkedRequest(t *testing.T, conn net.Conn, path, key string, payload 
 	}
 }
 
+// TestConnectNonUpgradeClosesConnection checks that a data connection that does
+// not upgrade is closed after its 400.
+func TestConnectNonUpgradeClosesConnection(t *testing.T) {
+	env := newServeDialEnv(t)
+	regResp, reader, rid := env.register(t, 70)
+	defer func() { _ = regResp.Body.Close() }()
+	dialerToken, _ := env.dialAccept(t, reader, rid)
 
+	conn, err := net.Dial("tcp", env.addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: relay.example\r\nAuthorization: Bearer %s\r\n\r\n", relayproto.PathConnect, dialerToken); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("the connection stayed open after the 400: %v", err)
+	}
+}
+
+// TestConnectUsedTokenBeforeUpgrade checks that an already-used token is refused
+// with token_used before the request is examined as an upgrade.
+func TestConnectUsedTokenBeforeUpgrade(t *testing.T) {
+	env := newServeDialEnv(t)
+	regResp, reader, rid := env.register(t, 71)
+	defer func() { _ = regResp.Body.Close() }()
+	dialerToken, targetToken := env.dialAccept(t, reader, rid)
+	first, second := env.spliceData(t, dialerToken, targetToken)
+	defer func() { _ = first.Close() }()
+	defer func() { _ = second.Close() }()
+
+	conn, err := net.Dial("tcp", env.addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: relay.example\r\nAuthorization: Bearer %s\r\n\r\n", relayproto.PathConnect, dialerToken); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 token_used", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if decoded, err := relayproto.DecodeErrorBody(body); err != nil || decoded.Error.Code != relayproto.CodeTokenUsed {
+		t.Fatalf("code = %q (%v), want token_used", decoded.Error.Code, err)
+	}
+}
 
 // TestSupersessionCrossUserReleasesOldCount checks that a takeover by another
 // relay user releases the old user's registration count and counts the new.
@@ -88,7 +152,43 @@ func TestSupersessionSameUserKeepsCount(t *testing.T) {
 	}
 }
 
+// TestDialsBodyTooLargeIs413 checks that a dial request body that turns out
+// larger than 4 KiB while it is read is refused request_too_large.
+func TestDialsBodyTooLargeIs413(t *testing.T) {
+	srv, _, _, _, _ := newRoutingServer(t)
+	addr, errCh := serveOn(t, srv)
+	defer shutdownServe(t, srv, errCh)
+	conn, br := dialServe(t, addr)
+	defer func() { _ = conn.Close() }()
+	writeChunkedRequest(t, conn, relayproto.PathDials, routingKey, bytes.Repeat([]byte("x"), 5000))
+	resp := readHTTP(t, br, http.MethodPost)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	body := decodeErrorBytes(t, drainResponse(t, resp))
+	if body.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("code = %q, want request_too_large", body.Error.Code)
+	}
+}
 
+// TestNoncesBodyTooLargeIs413 checks that a nonce request body over 4 KiB while
+// read is refused request_too_large.
+func TestNoncesBodyTooLargeIs413(t *testing.T) {
+	srv, _, _, _, _ := newRoutingServer(t)
+	addr, errCh := serveOn(t, srv)
+	defer shutdownServe(t, srv, errCh)
+	conn, br := dialServe(t, addr)
+	defer func() { _ = conn.Close() }()
+	writeChunkedRequest(t, conn, relayproto.PathNonces, routingKey, bytes.Repeat([]byte("x"), 5000))
+	resp := readHTTP(t, br, http.MethodPost)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	body := decodeErrorBytes(t, drainResponse(t, resp))
+	if body.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("code = %q, want request_too_large", body.Error.Code)
+	}
+}
 
 // requestRefusedWith reports whether the sink recorded a RequestRefused.
 func requestRefusedWith(sink *recordingSink, code, endpoint string) bool {
