@@ -398,38 +398,58 @@ func termAdminWaitPeer(t *testing.T, account string, env []string, host, wantDir
 }
 
 func termAdminConnectedPeer(stdout, direction string) (termAdminPeerRow, bool) {
+	var statusAt, directionAt = -1, -1
 	for _, line := range strings.Split(stdout, "\n") {
 		fields := strings.Fields(line)
-		// ALIAS, FINGERPRINT, PEER, STATUS, DIRECTION, then the addresses.
-		if len(fields) < 6 || fields[0] == "ALIAS" {
+		if len(fields) == 0 {
 			continue
 		}
-		row := termAdminPeerRow{
-			alias:       fields[0],
-			fingerprint: fields[1],
-			peer:        fields[2],
-			status:      fields[3],
-			direction:   fields[4],
+		if fields[0] == "ALIAS" {
+			statusAt, directionAt = termAdminColumn(fields, "STATUS"), termAdminColumn(fields, "DIRECTION")
+			continue
 		}
-		if row.peer == "yes" && row.status == "connected" && row.direction == direction {
-			return row, true
+		if statusAt < 0 || directionAt < 0 || len(fields) <= directionAt {
+			continue
+		}
+		if fields[2] == "yes" && fields[statusAt] == "connected" && fields[directionAt] == direction {
+			return termAdminPeerRow{
+				alias:       fields[0],
+				fingerprint: fields[1],
+				peer:        fields[2],
+				status:      fields[statusAt],
+				direction:   fields[directionAt],
+			}, true
 		}
 	}
 	return termAdminPeerRow{}, false
 }
 
 func termAdminHasConnectedRow(stdout string) bool {
+	var statusAt = -1
 	for _, line := range strings.Split(stdout, "\n") {
 		fields := strings.Fields(line)
-		// ALIAS, FINGERPRINT, PEER, STATUS, DIRECTION, then the addresses.
-		if len(fields) < 6 || fields[0] == "ALIAS" {
+		if len(fields) == 0 {
 			continue
 		}
-		if fields[3] == "connected" {
+		if fields[0] == "ALIAS" {
+			statusAt = termAdminColumn(fields, "STATUS")
+			continue
+		}
+		if statusAt >= 0 && statusAt < len(fields) && fields[statusAt] == "connected" {
 			return true
 		}
 	}
 	return false
+}
+
+// termAdminColumn returns the index of the column named name in header, or -1.
+func termAdminColumn(header []string, name string) int {
+	for i, h := range header {
+		if h == name {
+			return i
+		}
+	}
+	return -1
 }
 
 func termAdminWaitAudit(t *testing.T, account string, env []string, host string, wants []termAdminEvent) {

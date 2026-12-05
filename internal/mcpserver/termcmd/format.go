@@ -342,8 +342,8 @@ func WritePairingKey(w io.Writer, level localpb.ServiceLevel, resp *localpb.Crea
 }
 
 // WriteBrokerList writes brokers as a table in the order given, one row per
-// Broker with its peer flag, status, direction, link, path, addresses and status
-// detail; with no Brokers it writes "Brokers: none".
+// Broker with its peer flag, status, reachability, direction, link, path,
+// addresses and status detail; with no Brokers it writes "Brokers: none".
 func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo) error {
 	if len(brokers) == 0 {
 		_, err := io.WriteString(w, "Brokers: none\n")
@@ -356,11 +356,20 @@ func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo) error {
 		if !b.GetIsPeer() {
 			link = emptyCell
 		}
+		reachability, since := emptyCell, emptyCell
+		if b.GetIsPeer() {
+			if name := localpb.PeerReachabilityName(b.GetReachability()); name != "" {
+				reachability = name
+				since = auditTime(b.GetReachabilitySince())
+			}
+		}
 		rows = append(rows, []string{
 			cell(b.GetAlias()),
 			cell(fingerprintHex(b.GetFingerprint())),
 			yesNo(b.GetIsPeer()),
 			brokerStatusName(b.GetStatus()),
+			reachability,
+			since,
 			peerRoleName(b.GetRole()),
 			link,
 			brokerPath(b),
@@ -368,7 +377,7 @@ func WriteBrokerList(w io.Writer, brokers []*localpb.BrokerInfo) error {
 			cell(b.GetStatusDetail()),
 		})
 	}
-	header := []string{"ALIAS", "FINGERPRINT", "PEER", "STATUS", "DIRECTION", "LINK", "PATH", "ADDRESSES", "DETAIL"}
+	header := []string{"ALIAS", "FINGERPRINT", "PEER", "STATUS", "REACHABILITY", "SINCE", "DIRECTION", "LINK", "PATH", "ADDRESSES", "DETAIL"}
 	return writeTable(w, header, rows)
 }
 
