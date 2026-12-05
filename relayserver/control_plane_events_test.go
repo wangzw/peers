@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,39 @@ func writeChunkedRequest(t *testing.T, conn net.Conn, path, key string, payload 
 	b.WriteString("\r\n0\r\n\r\n")
 	if _, err := conn.Write(b.Bytes()); err != nil {
 		t.Fatalf("write chunked request: %v", err)
+	}
+}
+
+// TestSessionsForceCloseRunsCloseFunctions checks that a Shutdown whose context
+// has already ended force-closes the long-lived connections that cancellation
+// alone does not reach.
+func TestSessionsForceCloseRunsCloseFunctions(t *testing.T) {
+	s := newSessions()
+	closed := make(chan struct{})
+	var id uint64
+	var ok bool
+	id, ok = s.enter(func() {
+		s.leave(id)
+		close(closed)
+	})
+	if !ok {
+		t.Fatal("sessions.enter refused")
+	}
+	s.stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	err := s.wait(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait returned %v, want context.Canceled", err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the force-close function did not run")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("wait took %v, want well under the force-close grace", elapsed)
 	}
 }
 
@@ -190,6 +224,16 @@ func TestNoncesBodyTooLargeIs413(t *testing.T) {
 	}
 }
 
+// dialFailedWith reports whether the sink recorded a DialFailed with reason.
+func dialFailedWith(sink *recordingSink, reason string) bool {
+	for _, event := range sink.recorded() {
+		if ev, ok := event.(DialFailed); ok && ev.CloseReason == reason {
+			return true
+		}
+	}
+	return false
+}
+
 // requestRefusedWith reports whether the sink recorded a RequestRefused.
 func requestRefusedWith(sink *recordingSink, code, endpoint string) bool {
 	for _, event := range sink.recorded() {
@@ -198,6 +242,72 @@ func requestRefusedWith(sink *recordingSink, code, endpoint string) bool {
 		}
 	}
 	return false
+}
+
+// TestDialFailedDeclined checks that a declined dial reports DialFailed with
+// close_reason declined.
+func TestDialFailedDeclined(t *testing.T) {
+	srv, ts, _, _, sink := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	target := newRegFixture(t, cfg.Address, 43)
+	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+	defer func() { _ = resp.Body.Close() }()
+	readSSEEvent(t, reader, relayproto.EventRegistered)
+
+	dialCh := startDialPerforming(context.Background(), ts, routingKey, target.rid)
+	dialData := readSSEEvent(t, reader, relayproto.EventDial)
+	event, _ := relayproto.DecodeEvent(relayproto.EventDial, dialData)
+	rec := doRequest(srv.Handler(), http.MethodPost, relayproto.PathDials+"/"+event.(relayproto.Dial).DialID+"/decline", bobKey, `{"reason":"busy"}`, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("decline status = %d", rec.Code)
+	}
+	<-dialCh
+	waitFor(t, func() bool { return dialFailedWith(sink, "declined") })
+}
+
+// TestDialFailedNoAnswer checks that an accepted deadline passing reports
+// DialFailed with close_reason no_answer.
+func TestDialFailedNoAnswer(t *testing.T) {
+	srv, ts, _, clock, sink := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	target := newRegFixture(t, cfg.Address, 44)
+	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+	defer func() { _ = resp.Body.Close() }()
+	readSSEEvent(t, reader, relayproto.EventRegistered)
+
+	dialCh := startDialPerforming(context.Background(), ts, routingKey, target.rid)
+	readSSEEvent(t, reader, relayproto.EventDial)
+	advanceUntilResult(t, clock, dialCh)
+	var failed DialFailed
+	waitFor(t, func() bool {
+		var ok bool
+		failed, ok = dialFailedEvent(sink, "no_answer")
+		return ok
+	})
+	want := netip.MustParseAddr("127.0.0.1")
+	if failed.DialerClient != want {
+		t.Fatalf("dialer client = %v, want %v", failed.DialerClient, want)
+	}
+}
+
+// TestDialFailedDialerGone checks that a dialer that abandons its request reports
+// DialFailed with close_reason dialer_gone.
+func TestDialFailedDialerGone(t *testing.T) {
+	srv, ts, _, _, sink := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	target := newRegFixture(t, cfg.Address, 45)
+	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+	defer func() { _ = resp.Body.Close() }()
+	readSSEEvent(t, reader, relayproto.EventRegistered)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startDialPerforming(ctx, ts, routingKey, target.rid)
+	readSSEEvent(t, reader, relayproto.EventDial)
+	cancel()
+	waitFor(t, func() bool { return dialFailedWith(sink, "dialer_gone") })
 }
 
 // TestRequestRefusedKeyRevoked checks that a revoked key is reported as a

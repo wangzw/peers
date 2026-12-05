@@ -2,8 +2,10 @@ package relayserver
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/wangzw/peers/relayproto"
@@ -49,5 +51,45 @@ func TestKeepaliveBodyTooLargeIs413(t *testing.T) {
 	defer func() { _ = answer.Body.Close() }()
 	if answer.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("keepalive status = %d, want 413", answer.StatusCode)
+	}
+}
+
+// TestAcceptBodyTooLargeIs413 checks that an accept with a chunked request body
+// over the 4 KiB bound is refused request_too_large while it is read, before the
+// dial is looked up.
+func TestAcceptBodyTooLargeIs413(t *testing.T) {
+	_, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	unknown := strings.Repeat("a", 22)
+	resp := postChunked(t, ts, relayproto.PathDials+"/"+unknown+"/accept", bobKey, bytes.Repeat([]byte("x"), 5000))
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("accept status = %d: %s", resp.StatusCode, body)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	decoded, err := relayproto.DecodeErrorBody(body)
+	if err != nil || decoded.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("accept code = %q (%v), want request_too_large", decoded.Error.Code, err)
+	}
+}
+
+// TestDeclineBodyTooLargeIs413 checks that a decline with a chunked request body
+// over the 4 KiB bound is refused request_too_large while it is read, before the
+// dial is looked up.
+func TestDeclineBodyTooLargeIs413(t *testing.T) {
+	_, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	unknown := strings.Repeat("a", 22)
+	resp := postChunked(t, ts, relayproto.PathDials+"/"+unknown+"/decline", bobKey, bytes.Repeat([]byte("x"), 5000))
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("decline status = %d: %s", resp.StatusCode, body)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	decoded, err := relayproto.DecodeErrorBody(body)
+	if err != nil || decoded.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("decline code = %q (%v), want request_too_large", decoded.Error.Code, err)
 	}
 }
