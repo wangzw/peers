@@ -26,6 +26,12 @@ const UnaryTimeout = 10 * time.Second
 // status command exits with 1 without repeating the reason on standard error.
 var ErrDiagnosticsOnly = errors.New("the Broker runs degraded with diagnostics only")
 
+// ErrLinkNotEstablished reports that the link to the newly paired peer failed
+// or is not up yet. The pairing result lines have already been written when
+// RunPeerConnect returns it; the command exits with 1 without repeating the
+// reason on standard error.
+var ErrLinkNotEstablished = errors.New("the link to the new peer is not established")
+
 // Dialer opens a client connection to the Broker on the selected socket. The
 // production value checks the peer before gRPC uses the connection.
 type Dialer = func() (*grpc.ClientConn, localpb.LocalClient, error)
@@ -214,10 +220,12 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
 }
 
 // RunPeerConnect connects to the selected Broker and pairs with the Broker at
-// address. The result line goes to w. The call is not bounded by UnaryTimeout:
-// the Broker's pairing handshake has its own ten-second timeout, and a deadline
-// of the same length would cancel the call before the Broker could report a
-// pairing failure.
+// address. The result lines go to w. The call is not bounded by UnaryTimeout:
+// the Broker's pairing handshake has its own ten-second timeout, and its wait
+// for the link is bounded too, so a deadline of the same length would cancel
+// the call before the Broker could report either. It returns
+// ErrLinkNotEstablished after writing the lines when the reply says the link
+// failed or is not up yet.
 func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io.Writer) error {
 	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
@@ -232,7 +240,15 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io
 	if err != nil {
 		return errors.New(Describe(err))
 	}
-	return WritePairingResult(w, level, resp)
+	if err := WritePairingResult(w, level, resp); err != nil {
+		return err
+	}
+	switch resp.GetLinkOutcome() {
+	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+		localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED:
+		return ErrLinkNotEstablished
+	}
+	return nil
 }
 
 // RunPeerDisconnect connects to the selected Broker, removes one paired Broker
