@@ -507,11 +507,11 @@ peers relay [flags]
 peers relay [command]
 ```
 
-管理本主机中继的用户与密钥文件中的中继用户和中继 API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：以 root 运行时作用于系统级文件 `/etc/peers/relay-users.yaml`，以其他账户运行时作用于该账户的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的中继通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。`peers relay key issue` 还会等到正在运行的中继采用该密钥之后才返回，因此命令返回时密钥已经生效。
+管理本主机中继的用户与密钥文件中的中继用户和中继 API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：以 root 运行时作用于系统级文件 `/etc/peers/relay-users.yaml`，以其他账户运行时作用于该账户的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的中继通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。`peers relay key issue`、`peers relay key revoke`、`peers relay user disable`、`peers relay user enable`、`peers relay user remove` 与 `peers relay user add --issue-key` 还会等到同一级别正在运行的中继采用该改动之后才返回，因此命令返回时改动已经生效；中继在 10 秒内没有确认时，命令以退出码 1 结束。
 
 命令有 `user add`、`user list`、`user disable`、`user enable`、`user remove`、`key issue`、`key list` 与 `key revoke`。其中没有任何命令启动、停止或监督中继，这些由 `peers service … --relay` 负责。
 
-用户与密钥文件不存在时失败，输出 `no <level>-level relay is installed for this account: <path> does not exist; install one with peers service install --relay`，系统级的命令在 `peers` 前带 `sudo`。列表命令读不了文件时输出 `cannot read <path>: permission denied`；修改命令写不了文件时输出 `cannot change <path>: permission denied`，且文件保持不变。修改命令发现文件是符号链接时输出 `cannot change <path>: the file is a symbolic link`。其余失败各自打印自己的错误文本：未知用户或密钥 id、名称已存在，或者名称、备注不符合用户与密钥文件的规则。
+用户与密钥文件不存在时失败，输出 `no <level>-level relay is installed for this account: <path> does not exist; install one with peers service install --relay`，系统级的命令在 `peers` 前带 `sudo`。列表命令读不了文件时输出 `cannot read <path>: permission denied`；修改命令写不了文件时输出 `cannot change <path>: permission denied`，且文件保持不变。修改命令发现文件是符号链接时输出 `cannot change <path>: the file is a symbolic link to <target>; peers relay replaces only a regular file`。替换时保不住文件的属主、属组或模式时输出 `cannot change <path>: cannot give the new file the owner <owner>, group <group> and mode <mode> of the file it replaces: <cause>`；创建不了临时文件时输出 `cannot change <path>: cannot create a file in <directory>: <cause>`；另一个写者连续三次替换了文件时输出 `cannot change <path>: another writer kept replacing it; try again`。修改命令用新文件替换旧文件，新文件保留属主、属组与模式，不携带 ACL。其余失败各自打印自己的错误文本：未知用户或密钥 id、名称已存在，或者名称、备注不符合用户与密钥文件的规则。
 
 退出码：成功为 0，包括什么也没改的 `disable` 与 `enable`；任何失败为 1；用法错误为 2。
 
@@ -521,7 +521,9 @@ peers relay [command]
 peers relay user add <user> [flags]
 ```
 
-创建启用的中继用户，不带任何中继 API 密钥，并输出 `Created relay user <user> in the <level>-level relay's users file <path>.`
+创建启用的中继用户，不带任何中继 API 密钥，并输出 `Created relay user <user> in the <level>-level relay's users file <path>.` 不带 `--issue-key` 时不等中继采用。
+
+带 `--issue-key` 时还为这个新用户签发一个密钥：在上面的行之后输出 `peers relay key issue` 的各行（带或不带 `--key-file`），再输出采用行。不带 `--issue-key` 时使用 `--key-note` 或 `--key-file` 是用法错误：`--key-note applies only with --issue-key` 或 `--key-file applies only with --issue-key`。
 
 - `--note <text>` 为用户记录一条备注，由 `peers relay user list` 显示。
 - `--issue-key` 在同一步中为新用户签发一个中继 API 密钥。
@@ -536,7 +538,7 @@ peers relay user add <user> [flags]
 peers relay user list [flags]
 ```
 
-先输出一行 `Relay users in the <level>-level relay's users file <path>:`，然后输出表格，列为 `NAME`、`STATE`（`enabled` 或 `disabled`）、`KEYS`（中继 API 密钥的数量）与 `NOTE`，按名称排序。备注为空时写 `-`。没有任何用户时，在首行之后输出 `Relay users: none`。
+先输出一行 `Relay users in the <level>-level relay's users file <path>:`，然后输出表格，列为 `NAME`、`STATE`（`enabled` 或 `disabled`）、`KEYS`（未撤销的中继 API 密钥数量）与 `NOTE`，按名称排序。备注为空时写 `-`。没有任何用户时，在首行之后输出 `Relay users: none`。
 
 除 `-h`/`--help` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -546,7 +548,7 @@ peers relay user list [flags]
 peers relay user disable <user> [flags]
 ```
 
-把中继用户的 `disabled` 置位，并输出 `Disabled relay user <user> in the <level>-level relay's users file <path>.` 用户已经禁用时不做改动，输出 `Relay user <user> is already disabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束。
+把中继用户的 `disabled` 置位，并输出 `Disabled relay user <user> in the <level>-level relay's users file <path>.` 随后输出 `The running <level>-level relay (pid <pid>) has adopted the change; the keys of relay user <user> are refused now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the disabling of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`。用户已经禁用时不做改动，输出 `Relay user <user> is already disabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束；什么也没改时不等采纳。
 
 除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -556,7 +558,7 @@ peers relay user disable <user> [flags]
 peers relay user enable <user> [flags]
 ```
 
-清除中继用户的 `disabled` 标志，并输出 `Enabled relay user <user> in the <level>-level relay's users file <path>.` 用户已经启用时不做改动，输出 `Relay user <user> is already enabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束。
+清除中继用户的 `disabled` 标志，并输出 `Enabled relay user <user> in the <level>-level relay's users file <path>.` 随后输出 `The running <level>-level relay (pid <pid>) has adopted the change; the active keys of relay user <user> are accepted now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the enabling of relay user <user>: <reason>; the user's keys stay refused until the relay adopts the file`。用户已经启用时不做改动，输出 `Relay user <user> is already enabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束；什么也没改时不等采纳。
 
 除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -566,7 +568,7 @@ peers relay user enable <user> [flags]
 peers relay user remove <user> [flags]
 ```
 
-删除中继用户及其全部中继 API 密钥，并输出 `Removed relay user <user> from the <level>-level relay's users file <path>.` 该用户只有一个密钥时，句子为 `Removed relay user <user> and its relay API key from …`；多于一个时，句子为 `Removed relay user <user> and its <n> relay API keys from …`。
+删除中继用户及其全部中继 API 密钥，并输出 `Removed relay user <user> from the <level>-level relay's users file <path>.` 该用户只有一个密钥时，句子为 `Removed relay user <user> and its relay API key from …`；多于一个时，句子为 `Removed relay user <user> and its <n> relay API keys from …`。随后输出 `The running <level>-level relay (pid <pid>) has adopted the change; the keys of relay user <user> are refused now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the removal of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`。
 
 除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -592,9 +594,11 @@ The running <level>-level relay (pid <pid>) has adopted the key; it is in effect
 - `No <level>-level relay is running; the key takes effect when the relay starts.`，用于已启用的中继用户且没有正在运行的中继。
 - `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.`，用于已禁用的中继用户且没有正在运行的中继。
 
-等待在中继的状态记录报告已采用该文件时结束，最长 10 秒。未在时限内确认采用、命令被中断，或者读不了状态记录时，三行仍会输出，其中包含密钥，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`；没有读到任何记录时省略 `(pid <pid>)`。
+等待在中继的状态记录报告已采用该文件时结束，最长 10 秒。未在时限内确认采用、命令被中断，或者读不了状态记录时，采用行之前的行仍会输出（不带 `--key-file` 时是三行，其中包含密钥；带 `--key-file` 时是首行与 `Wrote …` 一行），命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`；没有读到任何记录时省略 `(pid <pid>)`。
 
-密钥单独占第二行，这是 `peers relay` 唯一会输出密钥的地方。给已禁用的用户签发密钥是允许的。
+不带 `--key-file` 时密钥单独占第二行；只有不带 `--key-file` 的 `peers relay key issue` 与不带 `--key-file` 的 `peers relay user add --issue-key` 会输出密钥。给已禁用的用户签发密钥是允许的。
+
+带 `--key-file <path>` 时密钥改写入一个新文件：输出首行，然后 `Wrote relay API key <id> to <path>.`，再输出采用行，不出现密钥，也不出现 `This key is not shown again…` 一行。文件以模式 0600 创建，属主是运行命令的账户。文件已存在时命令失败，输出 `cannot write the relay API key to <path>: the file exists; no key was issued`；创建或写入时的其他失败输出 `cannot write the relay API key to <path>: <cause>; no key was issued`，并且不签发密钥。用户文件没有被改动时，替换失败会删除密钥文件。用户文件已经改动、只是目录没能同步时，密钥保留：带 `--key-file` 时文件保留，不带时照常输出密钥；命令先报告密钥的 id，然后以退出码 1 失败，输出 `<path> was changed, but its directory <directory> could not be synced: <cause>`。
 
 - `--note <text>` 为密钥记录一条备注，由 `peers relay key list` 显示。
 - `--key-file <path>` 把密钥写入一个模式为 0600 的新文件而不是显示它。
@@ -607,7 +611,7 @@ The running <level>-level relay (pid <pid>) has adopted the key; it is in effect
 peers relay key list [<user>] [flags]
 ```
 
-先输出一行 `Relay API keys in the <level>-level relay's users file <path>:`，带用户时改为 `Relay API keys of relay user <user> in the <level>-level relay's users file <path>:`，然后输出表格，列为 `ID`、`USER`、`NOTE` 与 `CREATED`，依次按用户、创建时间、id 排序。`CREATED` 是签发时间，按秒取整的 RFC 3339 UTC；备注为空或创建时间缺失时写 `-`。没有任何密钥时，在首行之后输出 `Relay API keys: none`。
+先输出一行 `Relay API keys in the <level>-level relay's users file <path>:`，带用户时改为 `Relay API keys of relay user <user> in the <level>-level relay's users file <path>:`，然后输出表格，列为 `ID`、`USER`、`STATE`、`NOTE` 与 `CREATED`，依次按用户、创建时间、id 排序。`STATE` 为 `active` 或 `revoked <RFC 3339 UTC>`；已撤销的密钥仍会列出。`CREATED` 是签发时间，按秒取整的 RFC 3339 UTC；备注为空或创建时间缺失时写 `-`。没有任何密钥时，在首行之后输出 `Relay API keys: none`。
 
 给出用户时只列出该用户的密钥，文件中没有这个用户则失败。表格中不出现密钥，也不出现哈希。
 
@@ -619,7 +623,7 @@ peers relay key list [<user>] [flags]
 peers relay key revoke <key id> [flags]
 ```
 
-删除一个中继 API 密钥，并输出 `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.` id 先转成小写再比较。参数若是中继 API 密钥的形状则会被拒绝，密钥值不会被回显。
+把一个中继 API 密钥标记为已撤销；该密钥仍会由 `peers relay key list` 列出并带上状态，中继会拒绝它。命令输出 `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.`，随后输出 `The running <level>-level relay (pid <pid>) has adopted the revocation; the key is refused now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the revocation of relay API key <id>: <reason>; Brokers using the key may keep working until the relay adopts the file`。密钥已经撤销时输出 `Relay API key <id> of relay user <user> is already revoked; the <level>-level relay's users file <path> was not changed.`，以退出码 0 结束，不等采纳。id 先转成小写再比较。参数若是中继 API 密钥的形状则会被拒绝，密钥值不会被回显。
 
 除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 

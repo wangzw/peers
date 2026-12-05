@@ -51,18 +51,19 @@ peers service start --relay
 
 ## 创建中继用户与密钥
 
-每个使用中继的 Broker 都用一把发给某个中继用户（relay user）的中继 API 密钥认证。在中继主机上创建用户并签发密钥：
+每个使用中继的 Broker 都用一把发给某个中继用户（relay user）的中继 API 密钥认证。在中继主机上用一步创建用户并签发密钥：
 
 ```sh
-peers relay user add alice
-peers relay key issue alice
+peers relay user add alice --issue-key
 ```
 
-密钥只在签发时显示一次，命令的输出会说明把它设为 Broker 配置文件中的 `relays.<name>.api_key`。请通过 `peers` 之外的可信途径把密钥交给对应的 Broker 用户，像交付配对密钥一样。
+分两步也可以：`peers relay user add alice` 再 `peers relay key issue alice`。
 
-`peers relay key issue` 在正在运行的中继采用该密钥之后才返回，所以 Broker 用户把它设置好时密钥即可使用。没有运行中的中继时，密钥在下次启动中继时生效。中继在 10 秒内没有确认采用时，命令仍会显示密钥，说明原因，并以退出码 1 结束。
+密钥只在签发时显示一次，命令的输出会说明把它设为 Broker 配置文件中的 `relays.<name>.api_key`。请通过 `peers` 之外的可信途径把密钥交给对应的 Broker 用户，像交付配对密钥一样。带 `--key-file <path>` 时，`key issue` 与 `user add --issue-key` 把密钥写入一个模式为 0600 的新文件而不显示它。
 
-`peers relay user list` 列出用户及其状态与密钥数量。`peers relay user disable` 和 `peers relay user enable` 分别停用和启用一个用户的密钥，`peers relay user remove` 删除用户及其全部密钥。`peers relay key list` 列出某个用户的密钥，`peers relay key revoke` 删除其中一把。每次改动都立即生效，无需重启；以已失效的密钥认证的连接会立即关闭。
+`peers relay key issue`、`peers relay key revoke`、`peers relay user disable`、`peers relay user enable`、`peers relay user remove` 与 `peers relay user add --issue-key` 在正在运行的中继采用改动之后才返回，所以命令返回时改动即可使用。没有运行中的中继时，改动在下次启动中继时生效。中继在 10 秒内没有确认改动时，命令说明原因，并以退出码 1 结束。
+
+`peers relay user list` 列出用户及其状态与密钥数量。`peers relay user disable` 和 `peers relay user enable` 分别停用和启用一个用户的密钥，`peers relay user remove` 删除用户及其全部密钥。`peers relay key list` 列出某个用户的密钥，`peers relay key revoke` 把其中一把标记为已撤销；它仍会以已撤销状态列出。每次改动都立即生效，无需重启；以已失效的密钥认证的连接会立即关闭。中继监视不了用户与密钥文件时，每 2 秒读取一次，`peers service status --relay` 会输出 `Warnings:` 一行，说明监视失败及其原因。
 
 `peers relay` 作用于哪个级别，取决于运行它的账户：以 root 运行改的是系统级中继的用户与密钥文件（users and keys file），以其他账户运行改的是该账户用户级中继的文件。每条命令都会说明它改动的是哪个级别、哪个文件。能否改动取决于对该文件的写权限，中继没有管理组。完整的命令与选项见[命令行]({{< relref "/docs/reference/cli" >}})。
 

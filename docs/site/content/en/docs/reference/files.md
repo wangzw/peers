@@ -90,8 +90,12 @@ The relay writes the status record file once its listener is bound and removes i
 | `listen` | The bound listen address. |
 | `certificate_fingerprint` | The fingerprint of the certificate presented now, as [Relay configuration keys]({{< relref "docs/reference/relay-configuration" >}}#certificate-fingerprint) defines it. |
 | `certificate_not_after` | The certificate's expiry. |
-| `users`, `keys` | Relay users and relay API keys in the adopted users and keys file. |
+| `users`, `keys` | Relay users, and relay API keys that are not revoked, in the adopted users and keys file. |
 | `users_digest` | The digest of the adopted users and keys file: `sha256:` and the lowercase hexadecimal SHA-256 of its bytes. |
+| `users_watch` | `ok`, or `failed: <reason>` while the relay cannot watch the users and keys file and reads it every 2 seconds. |
+| `users_watch_failed_since` | When watching the users and keys file failed; only while it fails. |
+| `users_checked_at` | The last comparison of the users and keys file's digest. |
+| `users_error` | Why the users and keys file on disk is not adopted; absent while it is. |
 | `registrations` | Relay registrations held. |
 | `relayed_connections` | Relayed connections joined and open. |
 | `throttled_connections` | Relayed connections waiting for bandwidth now. |
