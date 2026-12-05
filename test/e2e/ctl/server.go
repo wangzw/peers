@@ -990,6 +990,128 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return ChatWaitResult{ExitCode: exitCode, Stderr: stderr}, nil
 
+	case "/v1/gateway/start":
+		req, err := decode[GatewayStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		addr, err := h.agent.StartGateway(req.ID, node.GatewayConfig{
+			Listen:   req.Listen,
+			Upstream: req.Upstream,
+			CertPEM:  req.CertPEM,
+			KeyPEM:   req.KeyPEM,
+			Header:   req.Header,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return GatewayStartResult{Addr: addr}, nil
+
+	case "/v1/gateway/stop":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.StopGateway(req.ID); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/requests":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		lines, err := h.agent.GatewayRequests(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		if lines == nil {
+			lines = []string{}
+		}
+		return GatewayRequestsResult{Lines: lines}, nil
+
+	case "/v1/gateway/buffer":
+		req, err := decode[GatewayBufferRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayBuffer(req.ID, req.On); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/cut":
+		req, err := decode[GatewayCutRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayCut(req.ID, time.Duration(req.IdleMS)*time.Millisecond); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/stall":
+		req, err := decode[GatewayStallRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		stall, err := h.agent.GatewayStall(req.ID, node.GatewayMatch{Path: req.Match.Path, Remote: req.Match.Remote})
+		if err != nil {
+			return nil, err
+		}
+		return GatewayStallResult{Stall: stall}, nil
+
+	case "/v1/gateway/unstall":
+		req, err := decode[GatewayUnstallRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayUnstall(req.ID, req.Stall); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/forge":
+		req, err := decode[GatewayForgeRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayForge(req.ID, req.Value); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/strip":
+		req, err := decode[GatewayStripRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayStrip(req.ID, req.On); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/delay_upgrade":
+		req, err := decode[GatewayDelayUpgradeRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayDelayUpgrade(req.ID, time.Duration(req.DelayMS)*time.Millisecond); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/pool":
+		req, err := decode[GatewayPoolRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayPool(req.ID, req.Size); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
 	case "/v1/shutdown":
 		if _, err := decode[struct{}](body); err != nil {
 			return nil, err

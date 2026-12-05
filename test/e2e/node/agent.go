@@ -261,6 +261,7 @@ type Agent struct {
 	faultySeq             int
 	dialProxy             *DialProxy
 	forwards              map[string]*Forwarder
+	gateways              map[string]*Gateway
 	relayDialer           *relayDialer
 	relayClientIdentities map[string]*relayClientIdentity
 	relayClientLegs       map[string]*relayClientLeg
@@ -290,6 +291,7 @@ func NewAgent(tb *TB, env BaseEnv, binary, logDir string) *Agent {
 		ports:                 make(map[string]net.Listener),
 		conns:                 make(map[string]net.Conn),
 		forwards:              make(map[string]*Forwarder),
+		gateways:              make(map[string]*Gateway),
 		testAdapters:          NewTestAdapters(TestAdapterSpec{BrokerSocket: socket}, nil),
 		relayClientIdentities: make(map[string]*relayClientIdentity),
 		relayClientLegs:       make(map[string]*relayClientLeg),
@@ -353,6 +355,8 @@ func (a *Agent) Close() error {
 		a.dialProxy = nil
 		forwards := a.forwards
 		a.forwards = nil
+		gateways := a.gateways
+		a.gateways = nil
 		relayDialer := a.relayDialer
 		a.relayDialer = nil
 		relayClientLegs := a.relayClientLegs
@@ -399,6 +403,9 @@ func (a *Agent) Close() error {
 		}
 		for _, forward := range forwards {
 			_ = forward.Close()
+		}
+		for _, gateway := range gateways {
+			_ = gateway.Close()
 		}
 		if relayDialer != nil {
 			relayDialer.Close()
@@ -1800,72 +1807,133 @@ func (a *Agent) forward(id string) *Forwarder {
 // StartGateway starts a test gateway under id and returns its listen address.
 // Starting an id already in use fails.
 func (a *Agent) StartGateway(id string, cfg GatewayConfig) (string, error) {
-	_, _ = id, cfg
-	return "", errors.New("node: gateway: not implemented")
+	var addr string
+	err := Guard(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.closed {
+			a.tb.Fatalf("node: the agent is closed")
+		}
+		if id == "" {
+			a.tb.Fatalf("node: gateway id is empty")
+		}
+		if a.gateways == nil {
+			a.gateways = make(map[string]*Gateway)
+		}
+		if _, ok := a.gateways[id]; ok {
+			a.tb.Fatalf("node: gateway %q is already running", id)
+		}
+		gateway, err := StartGateway(cfg)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+		a.gateways[id] = gateway
+		addr = gateway.Addr()
+	})
+	if err != nil {
+		return "", err
+	}
+	return addr, nil
+}
+
+// gateway returns the running gateway named id, failing when none runs.
+func (a *Agent) gateway(id string) *Gateway {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	gateway := a.gateways[id]
+	if gateway == nil {
+		a.tb.Fatalf("node: no gateway %q", id)
+	}
+	return gateway
 }
 
 // StopGateway stops the test gateway named id. Naming an unknown id fails.
 func (a *Agent) StopGateway(id string) error {
-	_ = id
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() {
+		a.mu.Lock()
+		gateway, ok := a.gateways[id]
+		if ok {
+			delete(a.gateways, id)
+		}
+		a.mu.Unlock()
+		if !ok {
+			a.tb.Fatalf("node: no gateway %q", id)
+		}
+		if err := gateway.Close(); err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+	})
 }
 
 // GatewayRequests returns the request lines the test gateway named id read.
 func (a *Agent) GatewayRequests(id string) ([]string, error) {
-	_ = id
-	return nil, errors.New("node: gateway: not implemented")
+	var lines []string
+	err := Guard(func() { lines = a.gateway(id).RequestLines() })
+	if err != nil {
+		return nil, err
+	}
+	return lines, nil
 }
 
 // GatewayBuffer switches stream buffering on the test gateway named id.
 func (a *Agent) GatewayBuffer(id string, on bool) error {
-	_, _ = id, on
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() { a.gateway(id).BufferStreams(on) })
 }
 
 // GatewayCut switches the idle cut on the test gateway named id.
 func (a *Agent) GatewayCut(id string, idle time.Duration) error {
-	_, _ = id, idle
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() { a.gateway(id).CutStreamsAfter(idle) })
 }
 
 // GatewayStall stalls the connections of the test gateway named id that match
 // and returns the stall's id.
 func (a *Agent) GatewayStall(id string, match GatewayMatch) (string, error) {
-	_, _ = id, match
-	return "", errors.New("node: gateway: not implemented")
+	var stall string
+	err := Guard(func() {
+		var err error
+		stall, err = a.gateway(id).Stall(match)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	return stall, nil
 }
 
 // GatewayUnstall releases a stall of the test gateway named id.
 func (a *Agent) GatewayUnstall(id, stall string) error {
-	_, _ = id, stall
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() { a.gateway(id).Unstall(stall) })
 }
 
 // GatewayForge switches the forged forwarding header on the test gateway named
 // id.
 func (a *Agent) GatewayForge(id, value string) error {
-	_, _ = id, value
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() { a.gateway(id).ForgeHeader(value) })
 }
 
 // GatewayStrip switches forwarding-header stripping on the test gateway named
 // id.
 func (a *Agent) GatewayStrip(id string, on bool) error {
-	_, _ = id, on
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() { a.gateway(id).StripHeader(on) })
 }
 
 // GatewayDelayUpgrade switches the upgrade-answer delay on the test gateway
 // named id.
 func (a *Agent) GatewayDelayUpgrade(id string, delay time.Duration) error {
-	_, _ = id, delay
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() { a.gateway(id).DelayUpgrade(delay) })
 }
 
-// GatewayPool switches the upstream pool of the test gateway named id.
+// GatewayPool switches the upstream pool of the test gateway named id. A
+// negative size is answered as an error.
 func (a *Agent) GatewayPool(id string, size int) error {
-	_, _ = id, size
-	return errors.New("node: gateway: not implemented")
+	return Guard(func() {
+		if size < 0 {
+			a.tb.Fatalf("node: gateway: negative upstream pool size")
+		}
+		a.gateway(id).PoolUpstream(size)
+	})
 }
 
 // Exec runs a one-off command as the node account.
