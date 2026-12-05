@@ -74,8 +74,8 @@ func newUsersRelay(t *testing.T, extra string) *usersRelay {
 func keySetHas(s *server, key string) bool {
 	s.keys.mu.Lock()
 	defer s.keys.mu.Unlock()
-	_, ok := s.keys.keys[relayusers.HashKey(key)]
-	return ok
+	owner, ok := s.keys.keys[keyHash(key)]
+	return ok && owner.State == relayusers.KeyValid
 }
 
 // decodedLines decodes the JSON lines in data without consuming the buffer.
@@ -406,7 +406,7 @@ func TestUsersReloadRace(t *testing.T) {
 		}()
 	}
 
-	hash := relayusers.HashKey(u.aliceKey)
+	hash := keyHash(u.aliceKey)
 	for round := 0; round < 5; round++ {
 		if err := os.WriteFile(u.usersPath, []byte(withoutAlice), 0o600); err != nil {
 			t.Fatal(err)
@@ -430,10 +430,10 @@ func TestUsersReloadRace(t *testing.T) {
 
 // trackedHashes returns the key hashes of every connection the key state
 // tracks, read under its mutex.
-func trackedHashes(s *server) map[string]bool {
+func trackedHashes(s *server) map[[32]byte]bool {
 	s.keys.mu.Lock()
 	defer s.keys.mu.Unlock()
-	hashes := make(map[string]bool)
+	hashes := make(map[[32]byte]bool)
 	for _, e := range s.keys.conns {
 		for _, k := range e.keys {
 			hashes[k.hash] = true

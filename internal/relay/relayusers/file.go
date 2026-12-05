@@ -62,26 +62,66 @@ type Key struct {
 	Note string
 	// Created is the issue time, zero when the file does not record it.
 	Created time.Time
+	// Revoked is the time the key was revoked, zero when it is not revoked.
+	Revoked time.Time
 }
 
-// KeyOwner identifies the user and key a key hash belongs to.
+// KeyState is what a key may do at the relay.
+type KeyState int
+
+const (
+	// KeyValid means the relay authenticates the key.
+	KeyValid KeyState = iota + 1
+	// KeyRevoked means the key was revoked; the relay refuses it.
+	KeyRevoked
+	// UserDisabled means the key's user is disabled; the relay refuses it.
+	UserDisabled
+)
+
+// KeyOwner identifies the user and key a key hash belongs to and the key's
+// state.
 type KeyOwner struct {
 	User  string
 	KeyID string
+	State KeyState
 }
 
-// KeySet maps the hash of every key of an enabled user to its owner.
-func (f *File) KeySet() map[string]KeyOwner {
-	set := make(map[string]KeyOwner)
+// KeySet maps the SHA-256 of every key text to its owner and state, revoked
+// keys and the keys of disabled users included.
+func (f *File) KeySet() map[[32]byte]KeyOwner {
+	set := make(map[[32]byte]KeyOwner)
 	for _, u := range f.Users {
-		if u.Disabled {
-			continue
-		}
 		for _, k := range u.Keys {
-			set[k.Hash] = KeyOwner{User: u.Name, KeyID: k.ID}
+			sum, ok := hashBytes(k.Hash)
+			if !ok {
+				continue
+			}
+			state := KeyValid
+			switch {
+			case !k.Revoked.IsZero():
+				state = KeyRevoked
+			case u.Disabled:
+				state = UserDisabled
+			}
+			set[sum] = KeyOwner{User: u.Name, KeyID: k.ID, State: state}
 		}
 	}
 	return set
+}
+
+// hashBytes converts a stored "sha256:<hex>" value to the 32 bytes it names.
+func hashBytes(hash string) ([32]byte, bool) {
+	var sum [32]byte
+	rest, ok := strings.CutPrefix(hash, "sha256:")
+	if !ok || len(rest) != 64 {
+		return sum, false
+	}
+	raw, err := hex.DecodeString(rest)
+	if err != nil || len(raw) != len(sum) {
+		return sum, false
+	}
+	copy(sum[:], raw)
+	return sum, true
 }
 
 // FileError is an invalid users and keys file. Line is 0 when the reason
@@ -329,17 +369,16 @@ func validateKey(path string, n *yaml.Node, seenIDs, seenHashes map[string]bool)
 				return Key{}, &FileError{Path: path, Line: fv.Line, Reason: "invalid note"}
 			}
 			key.Note = fv.Value
-		case "created":
-			// yaml.v3 resolves an unquoted RFC 3339 time to !!timestamp, so
-			// accept that tag but still require RFC 3339 text.
-			if fv.Kind != yaml.ScalarNode || fv.Tag != "!!str" && fv.Tag != "!!timestamp" {
-				return Key{}, &FileError{Path: path, Line: fv.Line, Reason: "created must be an RFC 3339 time"}
-			}
-			created, err := time.Parse(time.RFC3339, fv.Value)
+		case "created", "revoked":
+			at, err := keyTime(path, fv, fk.Value)
 			if err != nil {
-				return Key{}, &FileError{Path: path, Line: fv.Line, Reason: "created must be an RFC 3339 time"}
+				return Key{}, err
 			}
-			key.Created = created
+			if fk.Value == "created" {
+				key.Created = at
+			} else {
+				key.Revoked = at
+			}
 		default:
 			return Key{}, &FileError{Path: path, Line: fk.Line, Reason: "unknown key"}
 		}
@@ -359,6 +398,19 @@ func validateKey(path string, n *yaml.Node, seenIDs, seenHashes map[string]bool)
 	}
 	seenHashes[key.Hash] = true
 	return key, nil
+}
+
+// keyTime parses a key's time field. yaml.v3 resolves an unquoted RFC 3339 time
+// to !!timestamp, so that tag is accepted but RFC 3339 text is still required.
+func keyTime(path string, n *yaml.Node, field string) (time.Time, error) {
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" && n.Tag != "!!timestamp" {
+		return time.Time{}, &FileError{Path: path, Line: n.Line, Reason: field + " must be an RFC 3339 time"}
+	}
+	at, err := time.Parse(time.RFC3339, n.Value)
+	if err != nil {
+		return time.Time{}, &FileError{Path: path, Line: n.Line, Reason: field + " must be an RFC 3339 time"}
+	}
+	return at, nil
 }
 
 func validName(name string) bool {

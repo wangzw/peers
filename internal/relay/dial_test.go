@@ -476,7 +476,7 @@ func TestAcceptAfterDialerSweptGetsJoinExpired(t *testing.T) {
 	joinID := readJoinOffer(t, regLeg)
 
 	next := testKeyFile().KeySet()
-	delete(next, relayusers.HashKey(bobKey))
+	delete(next, keyHash(bobKey))
 	if invalid := r.srv.keys.swapKeySet(next); len(invalid) != 1 {
 		t.Fatalf("swap returned %d connections, want the dial leg", len(invalid))
 	}
@@ -503,7 +503,7 @@ func TestSweptPendingDialLogsRefused(t *testing.T) {
 	readJoinOffer(t, regLeg)
 
 	next := testKeyFile().KeySet()
-	delete(next, relayusers.HashKey(bobKey))
+	delete(next, keyHash(bobKey))
 	r.srv.replaceKeySet(next)
 
 	r.stop(t)

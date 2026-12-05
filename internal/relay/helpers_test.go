@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -19,7 +20,17 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
+	"github.com/wangzw/peers/internal/relay/relayusers"
 )
+
+// keyHash returns the SHA-256 of a key text, which is what a key set is keyed
+// by.
+func keyHash(key string) [32]byte { return sha256.Sum256([]byte(key)) }
+
+// validOwner returns a valid key owner for user and key id.
+func validOwner(user, id string) relayusers.KeyOwner {
+	return relayusers.KeyOwner{User: user, KeyID: id, State: relayusers.KeyValid}
+}
 
 // testRelayCert returns a fresh self-signed certificate for the relay.
 func testRelayCert(t *testing.T) tls.Certificate {

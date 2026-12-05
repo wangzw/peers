@@ -386,7 +386,7 @@ func TestConnLogNeverWritesKey(t *testing.T) {
 		Name: "alice",
 		Keys: []relayusers.Key{{ID: "7k2m9x4q", Hash: hash}},
 	}}}
-	owner := file.KeySet()[hash]
+	owner := file.KeySet()[keyHash(key)]
 
 	var buf bytes.Buffer
 	l := newConnLog(slog.New(slog.NewJSONHandler(&buf, nil)), func() time.Time {

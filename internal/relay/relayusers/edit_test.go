@@ -216,31 +216,56 @@ func TestIssueKeySecondKey(t *testing.T) {
 	}
 }
 
-// TestRevokeKey checks that the key with the id is removed and its user
-// returned, and that the last key leaves keys: [].
+// TestRevokeKey checks that the key with the id is marked revoked, keeps its
+// entry, and that a second revoke reports no change.
 func TestRevokeKey(t *testing.T) {
 	path := writeUsersFile(t, fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n  bob:\n    keys:\n      - id: 8k2m9x4q\n        hash: %q\n", testHashA, testHashB))
-	user, err := RevokeKey(path, "8k2m9x4q")
+	revoked, err := RevokeKey(path, "8k2m9x4q")
 	if err != nil {
 		t.Fatalf("RevokeKey(8k2m9x4q) = %v", err)
 	}
-	if user != "bob" {
-		t.Errorf("user = %q, want bob", user)
+	if revoked.User != "bob" || !revoked.Changed {
+		t.Errorf("Revoked = %+v, want bob and Changed", revoked)
 	}
 	file := mustLoad(t, path)
-	bob, _ := userNamed(file, "bob")
-	if len(bob.Keys) != 0 {
-		t.Errorf("bob holds %d keys, want 0", len(bob.Keys))
+	if revoked.Digest != file.Digest {
+		t.Errorf("Digest = %q, want %q", revoked.Digest, file.Digest)
 	}
-	if !strings.Contains(string(readBytes(t, path)), "keys: []") {
-		t.Errorf("file after revoking the last key:\n%s", readBytes(t, path))
+	bob, _ := userNamed(file, "bob")
+	if len(bob.Keys) != 1 || bob.Keys[0].ID != "8k2m9x4q" {
+		t.Fatalf("bob keys = %+v, want the revoked key kept", bob.Keys)
+	}
+	if bob.Keys[0].Revoked.IsZero() {
+		t.Error("the key is not marked revoked")
+	}
+	if !strings.Contains(string(readBytes(t, path)), "revoked:") {
+		t.Errorf("file after a revoke:\n%s", readBytes(t, path))
 	}
 	alice, _ := userNamed(file, "alice")
-	if len(alice.Keys) != 1 || alice.Keys[0].ID != "7k2m9x4q" {
+	if len(alice.Keys) != 1 || alice.Keys[0].ID != "7k2m9x4q" || !alice.Keys[0].Revoked.IsZero() {
 		t.Errorf("alice keys = %+v, want the untouched key", alice.Keys)
+	}
+	again, err := RevokeKey(path, "8k2m9x4q")
+	if err != nil || again.Changed || again.User != "bob" {
+		t.Errorf("second RevokeKey = %+v, %v; want bob and Changed false", again, err)
 	}
 	if _, err := RevokeKey(path, "9k2m9x4q"); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("RevokeKey(unknown) = %v, want ErrUnknownKey", err)
+	}
+}
+
+// TestRevokeKeyWritesAfterCreated checks that the revoked field follows created
+// in the entry.
+func TestRevokeKeyWritesAfterCreated(t *testing.T) {
+	path := writeUsersFile(t, fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n        created: 2026-12-03T10:00:00Z\n", testHashA))
+	if _, err := RevokeKey(path, "7k2m9x4q"); err != nil {
+		t.Fatalf("RevokeKey() = %v", err)
+	}
+	text := string(readBytes(t, path))
+	created := strings.Index(text, "created:")
+	revoked := strings.Index(text, "revoked:")
+	if created < 0 || revoked < 0 || revoked < created {
+		t.Errorf("created at %d, revoked at %d; want revoked after created:\n%s", created, revoked, text)
 	}
 }
 

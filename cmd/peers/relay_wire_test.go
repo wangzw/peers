@@ -211,8 +211,20 @@ func TestRelayWireCommandsOnTheFile(t *testing.T) {
 				"Revoked relay API key "+key2ID+" of relay user alice in "+location+".\n"; got != want {
 				t.Errorf("stdout = %q, want %q", got, want)
 			}
+			revokedKeys := run("relay", "key", "list")
+			if line := relayRow(revokedKeys, key2ID); !strings.Contains(line, "revoked ") {
+				t.Errorf("revoked key %s row = %q, want its revoked state", key2ID, line)
+			}
+			if line := relayRow(revokedKeys, key1ID); !strings.Contains(line, "active") {
+				t.Errorf("active key %s row = %q, want its active state", key1ID, line)
+			}
+			if alice := relayRow(run("relay", "user", "list"), "alice"); alice == "" {
+				t.Errorf("the user listing has no alice row after a revoke")
+			} else if fields := strings.Fields(alice); len(fields) < 3 || fields[2] != "1" {
+				t.Errorf("alice row = %q, want KEYS 1 after revoking one of two keys", alice)
+			}
 			if got, want := run("relay", "user", "remove", "alice"),
-				"Removed relay user alice and its relay API key from "+location+".\n"; got != want {
+				"Removed relay user alice and its 2 relay API keys from "+location+".\n"; got != want {
 				t.Errorf("stdout = %q, want %q", got, want)
 			}
 

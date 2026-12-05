@@ -330,9 +330,9 @@ func (a *app) newRelayKeyListCommand() *cobra.Command {
 			})
 			rows := make([][]string, 0, len(filtered))
 			for _, key := range filtered {
-				rows = append(rows, []string{key.ID, key.User, relayCell(key.Note), relayTime(key.Created)})
+				rows = append(rows, []string{key.ID, key.User, relayKeyState(key.Revoked), relayCell(key.Note), relayTime(key.Created)})
 			}
-			return writeRelayTable(a.stdout, []string{"ID", "USER", "NOTE", "CREATED"}, rows)
+			return writeRelayTable(a.stdout, []string{"ID", "USER", "STATE", "NOTE", "CREATED"}, rows)
 		},
 	}
 }
@@ -351,15 +351,28 @@ func (a *app) newRelayKeyRevokeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			user, err := a.deps.relayRevokeKey(path, id)
+			revoked, err := a.deps.relayRevokeKey(path, id)
 			if err != nil {
 				return relayChangeError(lvl, path, err)
 			}
+			if !revoked.Changed {
+				_, err = fmt.Fprintf(a.stdout, "Relay API key %s of relay user %s is already revoked; the %s-level relay's users file %s was not changed.\n",
+					id, revoked.User, relayLevelName(lvl), path)
+				return err
+			}
 			_, err = fmt.Fprintf(a.stdout, "Revoked relay API key %s of relay user %s in the %s-level relay's users file %s.\n",
-				id, user, relayLevelName(lvl), path)
+				id, revoked.User, relayLevelName(lvl), path)
 			return err
 		},
 	}
+}
+
+// relayKeyState renders a key's state cell.
+func relayKeyState(revoked time.Time) string {
+	if revoked.IsZero() {
+		return "active"
+	}
+	return "revoked " + relayTime(revoked)
 }
 
 const (

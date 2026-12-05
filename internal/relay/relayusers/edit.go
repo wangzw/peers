@@ -203,14 +203,21 @@ func looksLikeKey(s string) bool {
 		strings.HasPrefix(strings.ToLower(s), keyPrefix)
 }
 
-// RevokeKey deletes the key with the given id and returns its user's name. A
-// key value in place of an id is refused without naming it.
-func RevokeKey(path, id string) (string, error) {
+// Revoked describes a key RevokeKey marked revoked.
+type Revoked struct {
+	User    string // the key's user
+	Digest  string // digest of the file content; the content on disk when it changed nothing
+	Changed bool   // false when the key was already revoked
+}
+
+// RevokeKey marks the key with the given id revoked and keeps its entry. A key
+// value in place of an id is refused without naming it.
+func RevokeKey(path, id string) (Revoked, error) {
 	if looksLikeKey(id) {
-		return "", fmt.Errorf("a relay API key is not a key id; %s was not changed", path)
+		return Revoked{}, fmt.Errorf("a relay API key is not a key id; %s was not changed", path)
 	}
-	user := ""
-	_, _, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
+	var revoked Revoked
+	changed, digest, err := editFile(path, func(doc *yaml.Node, _ *File) (bool, error) {
 		users := usersNode(doc)
 		for i := 0; i+1 < len(users.Content); i += 2 {
 			entry := users.Content[i+1]
@@ -218,21 +225,32 @@ func RevokeKey(path, id string) (string, error) {
 			if at < 0 {
 				continue
 			}
-			keys := entry.Content[at+1]
-			for j, key := range keys.Content {
-				if field(key, "id") == id {
-					user = users.Content[i].Value
-					keys.Content = append(keys.Content[:j], keys.Content[j+1:]...)
-					return true, nil
+			for _, key := range entry.Content[at+1].Content {
+				if field(key, "id") != id {
+					continue
 				}
+				revoked.User = users.Content[i].Value
+				if findPair(key, "revoked") >= 0 {
+					return false, nil
+				}
+				value := scalar(time.Now().UTC().Truncate(time.Second).Format(time.RFC3339))
+				if created := findPair(key, "created"); created >= 0 {
+					rest := append([]*yaml.Node{scalar("revoked"), value}, key.Content[created+2:]...)
+					key.Content = append(key.Content[:created+2:created+2], rest...)
+				} else {
+					key.Content = append(key.Content, scalar("revoked"), value)
+				}
+				return true, nil
 			}
 		}
 		return false, fmt.Errorf("%w %s in %s", ErrUnknownKey, id, path)
 	})
 	if err != nil {
-		return "", err
+		return Revoked{}, err
 	}
-	return user, nil
+	revoked.Digest = digest
+	revoked.Changed = changed
+	return revoked, nil
 }
 
 // editFile applies change through Replace and reports whether the content on

@@ -288,7 +288,8 @@ func (s *server) setUsers(f *relayusers.File) {
 }
 
 // usersStatus returns the user and key counts of the adopted users and keys
-// file, disabled users and their keys included, and the file's digest.
+// file and the file's digest. Every user counts, and so does every key that is
+// not revoked, disabled users' keys included.
 func (s *server) usersStatus() (users, keys int, digest string) {
 	f := s.users.Load()
 	if f == nil {
@@ -296,7 +297,11 @@ func (s *server) usersStatus() (users, keys int, digest string) {
 	}
 	users = len(f.Users)
 	for _, u := range f.Users {
-		keys += len(u.Keys)
+		for _, k := range u.Keys {
+			if k.Revoked.IsZero() {
+				keys++
+			}
+		}
 	}
 	return users, keys, f.Digest
 }
