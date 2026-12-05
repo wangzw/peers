@@ -2,6 +2,7 @@ package node
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -29,6 +30,12 @@ const (
 	// gatewayIdleTick is how often an idle-connection watcher looks for the
 	// other side's close.
 	gatewayIdleTick = 50 * time.Millisecond
+	// gatewayClientWatchTick is how often the client-close watcher looks for a
+	// close while an exchange is in flight.
+	gatewayClientWatchTick = 20 * time.Millisecond
+	// gatewayPoolProbe bounds the read that decides whether an idle pooled
+	// connection is still open.
+	gatewayPoolProbe = 2 * time.Millisecond
 	// gatewayForwardHeader is the forwarding header used when none is named.
 	gatewayForwardHeader = "X-Forwarded-For"
 	// gatewayUpstreamUnreachable is the body of the 502 answer.
@@ -162,38 +169,101 @@ func (g *Gateway) Close() error {
 
 // BufferStreams makes the gateway hold the body of each streamed response whose
 // headers arrive after the call until the response ends or 64 KiB are held.
-func (g *Gateway) BufferStreams(on bool) { _ = on }
+func (g *Gateway) BufferStreams(on bool) {
+	g.mu.Lock()
+	g.buffer = on
+	g.mu.Unlock()
+}
 
 // CutStreamsAfter ends a streamed response or upgraded connection through which
 // no byte has passed for d. Zero turns it off.
-func (g *Gateway) CutStreamsAfter(d time.Duration) { _ = d }
+func (g *Gateway) CutStreamsAfter(d time.Duration) {
+	g.mu.Lock()
+	g.cut = d
+	clients := g.clientSnapshotLocked()
+	g.mu.Unlock()
+	if d <= 0 {
+		return
+	}
+	now := time.Now()
+	for _, c := range clients {
+		c.baselineCut(now)
+	}
+}
 
 // Stall stops forwarding on every client connection open at the call that
 // match selects and returns an id for Unstall. It fails when none matches.
 func (g *Gateway) Stall(match GatewayMatch) (string, error) {
-	_ = match
-	return "", errors.New("node: gateway: not implemented")
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return "", errGatewayClosed
+	}
+	var selected []*gatewayClient
+	for c := range g.clients {
+		if c.matches(match) {
+			selected = append(selected, c)
+		}
+	}
+	if len(selected) == 0 {
+		g.mu.Unlock()
+		return "", errors.New("node: gateway: no open connection matches")
+	}
+	g.stallSeq++
+	id := fmt.Sprintf("stall-%d", g.stallSeq)
+	g.stalls[id] = selected
+	g.mu.Unlock()
+
+	for _, c := range selected {
+		c.gate.stall()
+	}
+	return id, nil
 }
 
 // Unstall resumes forwarding on a stalled client connection; an unknown id
 // changes nothing.
-func (g *Gateway) Unstall(id string) { _ = id }
+func (g *Gateway) Unstall(id string) {
+	g.mu.Lock()
+	selected := g.stalls[id]
+	delete(g.stalls, id)
+	g.mu.Unlock()
+	for _, c := range selected {
+		c.gate.unstall()
+	}
+}
 
 // ForgeHeader makes every request forwarded after the call carry value in the
 // forwarding header. An empty value turns it off.
-func (g *Gateway) ForgeHeader(value string) { _ = value }
+func (g *Gateway) ForgeHeader(value string) {
+	g.mu.Lock()
+	g.forge = value
+	g.mu.Unlock()
+}
 
 // StripHeader makes every request forwarded after the call carry no forwarding
 // header. While both it and ForgeHeader are on, stripping wins.
-func (g *Gateway) StripHeader(on bool) { _ = on }
+func (g *Gateway) StripHeader(on bool) {
+	g.mu.Lock()
+	g.strip = on
+	g.mu.Unlock()
+}
 
 // DelayUpgrade holds the upstream's answer to an upgrade request for d before
 // writing it to the client. Zero turns it off.
-func (g *Gateway) DelayUpgrade(d time.Duration) { _ = d }
+func (g *Gateway) DelayUpgrade(d time.Duration) {
+	g.mu.Lock()
+	g.delayUpgrade = d
+	g.mu.Unlock()
+}
 
 // PoolUpstream spreads requests over a pool of at most n upstream connections
 // kept open. Zero turns the pool off; a negative value is a programming error.
-func (g *Gateway) PoolUpstream(n int) { _ = n }
+func (g *Gateway) PoolUpstream(n int) {
+	if n < 0 {
+		panic("node: gateway: negative upstream pool size")
+	}
+	g.pool.resize(n)
+}
 
 // RequestLines returns the request lines read from clients so far, in arrival
 // order.
@@ -338,28 +408,40 @@ type gatewayClient struct {
 	closeOne sync.Once
 
 	mu           sync.Mutex
+	closed       bool
 	lastPath     string
 	lastActivity time.Time
 	streamActive bool
 	upstream     *gatewayConn
 	busyPooled   *gatewayConn
+	pending      []byte
+
+	watchMu   sync.Mutex
+	watchStop chan struct{}
+	watchDone chan struct{}
 }
 
 func (c *gatewayClient) serve() {
 	defer c.closeAll()
 	for {
-		if !c.gate.wait() {
+		req, err := http.ReadRequest(c.requestReader())
+		if err != nil {
 			return
 		}
-		req, err := http.ReadRequest(c.reader)
-		if err != nil {
+		// Record the request as it arrives even while the connection is
+		// stalled, so RequestLines keeps arrival order and a later match can
+		// select it.
+		c.gw.recordRequest(req)
+		c.setLastPath(req.URL.Path)
+		// A connection stalled while idle holds here, before it takes an
+		// upstream connection, so the stall stays on this connection and a
+		// pooled connection is not made busy for a request that waits.
+		if !c.gate.wait() {
 			return
 		}
 		// The upstream rode along while the client was idle; stop watching it
 		// before this exchange reads its answer.
 		c.stopIdleUpstreamWatch()
-		c.gw.recordRequest(req)
-		c.setLastPath(req.URL.Path)
 		upgrade := isUpgradeRequest(req)
 		strip, forge := c.gw.headerFaults()
 
@@ -372,8 +454,11 @@ func (c *gatewayClient) serve() {
 			c.releaseUpstream(up, pooled, dedicated, false)
 			return
 		}
+		// A close of the client while the exchange is in flight ends it.
+		c.startClientWatch()
 		resp, err := http.ReadResponse(up.rd, req)
 		if err != nil {
+			c.stopClientWatch()
 			c.releaseUpstream(up, pooled, dedicated, false)
 			return
 		}
@@ -381,11 +466,13 @@ func (c *gatewayClient) serve() {
 		// final answer; forward them and keep reading.
 		for isInterimResponse(resp) {
 			if err := c.forwardInterim(resp); err != nil {
+				c.stopClientWatch()
 				c.releaseUpstream(up, pooled, dedicated, false)
 				return
 			}
 			resp, err = http.ReadResponse(up.rd, req)
 			if err != nil {
+				c.stopClientWatch()
 				c.releaseUpstream(up, pooled, dedicated, false)
 				return
 			}
@@ -393,19 +480,27 @@ func (c *gatewayClient) serve() {
 		if upgrade {
 			if !c.gw.sleep(c.gw.delayUpgradeNow()) {
 				_ = resp.Body.Close()
+				c.stopClientWatch()
 				c.releaseUpstream(up, pooled, dedicated, false)
 				return
 			}
 		}
 		if err := c.forwardResponse(req, resp, up, upgrade); err != nil {
+			c.stopClientWatch()
 			c.releaseUpstream(up, pooled, dedicated, false)
 			return
 		}
+		c.stopClientWatch()
 		if upgrade && resp.StatusCode == http.StatusSwitchingProtocols {
 			c.releaseUpstream(up, pooled, dedicated, false)
 			return
 		}
-		reusable := !req.Close && !resp.Close
+		reusable := !resp.Close
+		if !c.poolMode {
+			// Without the pool the client connection owns the upstream
+			// connection, so a client request to close ends both.
+			reusable = reusable && !req.Close
+		}
 		c.releaseUpstream(up, pooled, dedicated, reusable)
 		if req.Close || resp.Close {
 			return
@@ -416,6 +511,108 @@ func (c *gatewayClient) serve() {
 			c.watchIdleUpstream(up)
 		}
 	}
+}
+
+func (c *gatewayClient) setLastPath(path string) {
+	c.mu.Lock()
+	c.lastPath = path
+	c.mu.Unlock()
+}
+
+// requestReader returns the reader for the next request, preferring bytes the
+// close watcher read while an exchange was in flight.
+func (c *gatewayClient) requestReader() *bufio.Reader {
+	c.mu.Lock()
+	pending := c.pending
+	c.pending = nil
+	c.mu.Unlock()
+	if len(pending) == 0 {
+		return c.reader
+	}
+	c.reader = bufio.NewReader(io.MultiReader(bytes.NewReader(pending), c.reader))
+	return c.reader
+}
+
+// startClientWatch notices a client that closes while an exchange is in flight
+// and closes the exchange with it. A byte the client sends meanwhile is kept for
+// the next request.
+func (c *gatewayClient) startClientWatch() {
+	c.watchMu.Lock()
+	if c.watchStop != nil {
+		c.watchMu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	c.watchStop = stop
+	c.watchDone = done
+	c.watchMu.Unlock()
+	go c.clientWatchLoop(stop, done)
+}
+
+func (c *gatewayClient) clientWatchLoop(stop, done chan struct{}) {
+	defer close(done)
+	buf := make([]byte, 1)
+	for {
+		c.watchMu.Lock()
+		select {
+		case <-stop:
+			c.watchMu.Unlock()
+			return
+		default:
+		}
+		if err := c.conn.SetReadDeadline(time.Now().Add(gatewayClientWatchTick)); err != nil {
+			c.watchMu.Unlock()
+			c.closeAll()
+			return
+		}
+		c.watchMu.Unlock()
+		n, err := c.reader.Read(buf)
+		if n > 0 {
+			c.mu.Lock()
+			c.pending = append(c.pending, buf[:n]...)
+			c.mu.Unlock()
+			return
+		}
+		if err != nil {
+			c.watchMu.Lock()
+			stopped := false
+			select {
+			case <-stop:
+				stopped = true
+			default:
+			}
+			c.watchMu.Unlock()
+			if stopped {
+				return
+			}
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			c.closeAll()
+			return
+		}
+	}
+}
+
+// stopClientWatch ends the client-close watcher and waits for it to finish
+// reading.
+func (c *gatewayClient) stopClientWatch() {
+	c.watchMu.Lock()
+	stop := c.watchStop
+	done := c.watchDone
+	c.watchStop = nil
+	c.watchDone = nil
+	if stop == nil {
+		c.watchMu.Unlock()
+		return
+	}
+	close(stop)
+	// Waking the blocked read now makes the stop prompt.
+	_ = c.conn.SetReadDeadline(time.Now())
+	c.watchMu.Unlock()
+	<-done
+	_ = c.conn.SetReadDeadline(time.Time{})
 }
 
 // watchIdleUpstream watches the client's own upstream connection while the
@@ -433,12 +630,6 @@ func (c *gatewayClient) stopIdleUpstreamWatch() {
 	if up != nil {
 		up.stopIdleWatch()
 	}
-}
-
-func (c *gatewayClient) setLastPath(path string) {
-	c.mu.Lock()
-	c.lastPath = path
-	c.mu.Unlock()
 }
 
 func (c *gatewayClient) matches(match GatewayMatch) bool {
@@ -460,6 +651,12 @@ func (c *gatewayClient) acquireUpstream(upgrade bool) (*gatewayConn, bool, bool,
 			if err != nil {
 				return nil, false, false, err
 			}
+			// The dedicated connection is the client's alone, so Close and a
+			// client close must find it.
+			if !c.registerUpstream(conn) {
+				_ = conn.conn.Close()
+				return nil, false, false, errGatewayClosed
+			}
 			return conn, false, true, nil
 		}
 		up, err := c.defaultUpstream()
@@ -473,7 +670,10 @@ func (c *gatewayClient) acquireUpstream(upgrade bool) (*gatewayConn, bool, bool,
 		if err != nil {
 			return nil, false, false, err
 		}
-		c.setBusyPooled(conn)
+		if !c.setBusyPooled(conn) {
+			c.gw.pool.release(conn, false)
+			return nil, false, false, errGatewayClosed
+		}
 		return conn, true, false, nil
 	}
 	up, err := c.defaultUpstream()
@@ -494,17 +694,34 @@ func (c *gatewayClient) defaultUpstream() (*gatewayConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	up = conn
-	c.mu.Lock()
-	c.upstream = up
-	c.mu.Unlock()
-	return up, nil
+	if !c.registerUpstream(conn) {
+		_ = conn.conn.Close()
+		return nil, errGatewayClosed
+	}
+	return conn, nil
 }
 
-func (c *gatewayClient) setBusyPooled(conn *gatewayConn) {
+// registerUpstream records up as the client's own connection unless the client
+// already closed. A connection dialed while Close ran is closed rather than
+// left behind it.
+func (c *gatewayClient) registerUpstream(up *gatewayConn) bool {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.upstream = up
+	return true
+}
+
+func (c *gatewayClient) setBusyPooled(conn *gatewayConn) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
 	c.busyPooled = conn
-	c.mu.Unlock()
+	return true
 }
 
 func (c *gatewayClient) clearBusyPooled() *gatewayConn {
@@ -518,10 +735,16 @@ func (c *gatewayClient) clearBusyPooled() *gatewayConn {
 func (c *gatewayClient) releaseUpstream(up *gatewayConn, pooled, dedicated, reusable bool) {
 	switch {
 	case dedicated:
+		c.mu.Lock()
+		if c.upstream == up {
+			c.upstream = nil
+		}
+		c.mu.Unlock()
 		_ = up.conn.Close()
 	case pooled:
-		c.clearBusyPooled()
-		c.gw.pool.release(up, reusable)
+		if c.clearBusyPooled() == up {
+			c.gw.pool.release(up, reusable)
+		}
 	default:
 		if !reusable {
 			c.mu.Lock()
@@ -571,6 +794,7 @@ func (c *gatewayClient) closeAll() {
 	c.closeOne.Do(func() {
 		c.gate.close()
 		c.mu.Lock()
+		c.closed = true
 		up := c.upstream
 		c.upstream = nil
 		busy := c.busyPooled
@@ -587,6 +811,9 @@ func (c *gatewayClient) closeAll() {
 }
 
 func (c *gatewayClient) forwardRequest(req *http.Request, up *gatewayConn, strip bool, forge string) error {
+	if !c.gate.wait() {
+		return errGatewayClosed
+	}
 	headers := cloneGatewayHeader(req.Header)
 	upgrade := isUpgradeRequest(req)
 	// Removing hop-by-hop headers first lets a client's Connection header drop
@@ -600,7 +827,9 @@ func (c *gatewayClient) forwardRequest(req *http.Request, up *gatewayConn, strip
 	case chunked:
 		headers.Set("Transfer-Encoding", "chunked")
 	}
-	if req.Close && !upgrade {
+	// A pooled connection is shared, so the client's wish to close its own
+	// connection must not close the upstream one.
+	if req.Close && !upgrade && !c.poolMode {
 		headers.Set("Connection", "close")
 	}
 
@@ -664,6 +893,9 @@ func (c *gatewayClient) copyRequestBody(w *bufio.Writer, body io.Reader, chunked
 }
 
 func (c *gatewayClient) forwardResponse(req *http.Request, resp *http.Response, up *gatewayConn, upgrade bool) error {
+	if !c.gate.wait() {
+		return errGatewayClosed
+	}
 	headers := cloneGatewayHeader(resp.Header)
 	upgradeAccepted := upgrade && resp.StatusCode == http.StatusSwitchingProtocols
 	removeHopByHop(headers, upgradeAccepted)
@@ -688,6 +920,8 @@ func (c *gatewayClient) forwardResponse(req *http.Request, resp *http.Response, 
 	}
 
 	if upgradeAccepted {
+		// The upgraded connection watches both sides itself.
+		c.stopClientWatch()
 		return c.copyUpgraded(up, w)
 	}
 	if !hasBody {
@@ -710,6 +944,9 @@ func (c *gatewayClient) forwardResponse(req *http.Request, resp *http.Response, 
 // forwardInterim writes an interim answer such as 100 Continue or 103 Early
 // Hints and leaves the exchange open for the final answer.
 func (c *gatewayClient) forwardInterim(resp *http.Response) error {
+	if !c.gate.wait() {
+		return errGatewayClosed
+	}
 	headers := cloneGatewayHeader(resp.Header)
 	removeHopByHop(headers, false)
 	w := bufio.NewWriter(c.conn)
@@ -778,12 +1015,16 @@ func (c *gatewayClient) copyUpgraded(up *gatewayConn, w *bufio.Writer) error {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		c.rawCopy(up.conn, c.reader)
+		c.rawCopy(up.conn, c.requestReader())
+		// Closing both ends ends the other copy even when the upstream side has
+		// nothing more to say.
+		_ = up.conn.Close()
 		c.closeAll()
 	}()
 	go func() {
 		defer wg.Done()
 		c.rawCopy(c.conn, up.rd)
+		_ = up.conn.Close()
 		c.closeAll()
 	}()
 	wg.Wait()
@@ -962,6 +1203,26 @@ func (c *gatewayConn) stopIdleWatch() {
 	_ = c.conn.SetReadDeadline(time.Time{})
 }
 
+// probeIdle reports whether an idle connection is still open. An idle upstream
+// sends nothing, so a short read that times out means open, while an end or
+// data means the connection must be discarded.
+func probeIdle(conn *gatewayConn) bool {
+	if err := conn.conn.SetReadDeadline(time.Now().Add(gatewayPoolProbe)); err != nil {
+		return false
+	}
+	buf := make([]byte, 1)
+	n, err := conn.rd.Read(buf)
+	_ = conn.conn.SetReadDeadline(time.Time{})
+	if n > 0 {
+		return false
+	}
+	if err == nil {
+		return false
+	}
+	ne, ok := err.(net.Error)
+	return ok && ne.Timeout()
+}
+
 func dialGatewayUpstream(addr string) (*gatewayConn, error) {
 	d := net.Dialer{Timeout: dialTimeout}
 	conn, err := d.Dial("tcp", addr)
@@ -1026,6 +1287,17 @@ func (p *gatewayPool) acquire() (*gatewayConn, error) {
 			conn := p.idle[0]
 			p.idle = p.idle[1:]
 			p.mu.Unlock()
+			if !probeIdle(conn) {
+				// The upstream closed this idle connection; drop it and let a
+				// later request open a replacement.
+				p.mu.Lock()
+				p.open--
+				p.cond.Broadcast()
+				p.mu.Unlock()
+				_ = conn.conn.Close()
+				p.mu.Lock()
+				continue
+			}
 			return conn, nil
 		}
 		p.cond.Wait()

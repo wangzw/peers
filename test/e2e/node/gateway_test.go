@@ -2,6 +2,7 @@ package node
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -590,6 +591,11 @@ func TestGatewayRequestLinesBound(t *testing.T) {
 	})
 	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
 	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	// The bound needs more than the connection's default deadline for 10001
+	// round trips under the race detector.
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+		t.Fatalf("extending the connection deadline: %v", err)
+	}
 	const total = gatewayRequestLinesMax + 1
 	for i := 0; i < total; i++ {
 		gatewayTestSend(t, conn, br, "GET", "/n"+strconv.Itoa(i), "", nil)
@@ -660,5 +666,1344 @@ func TestGatewayCloseEndsConnections(t *testing.T) {
 	}
 	if ne, ok := readErr.(net.Error); ok && ne.Timeout() {
 		t.Fatal("the event stream was not closed by Close")
+	}
+}
+
+// gatewayRead is one bounded read of a gateway response.
+type gatewayRead struct {
+	data []byte
+	err  error
+}
+
+// gatewayTestReadExact reads exactly n bytes in the background.
+func gatewayTestReadExact(r io.Reader, n int) <-chan gatewayRead {
+	ch := make(chan gatewayRead, 1)
+	go func() {
+		buf := make([]byte, n)
+		_, err := io.ReadFull(r, buf)
+		ch <- gatewayRead{data: buf, err: err}
+	}()
+	return ch
+}
+
+// gatewayTestPeer reads the upstream peer address the answer recorded.
+func gatewayTestPeer(resp *http.Response) string { return resp.Header.Get("X-Upstream-Peer") }
+
+// gatewayTestEventuallyRead waits for a background read to deliver data.
+func gatewayTestEventuallyRead(t *testing.T, ch <-chan gatewayRead, what string) []byte {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if got.err != nil {
+			t.Fatalf("%s: %v", what, got.err)
+		}
+		return got.data
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		return nil
+	}
+}
+
+// gatewayTestExpectNoRead fails when a background read delivers within d.
+func gatewayTestExpectNoRead(t *testing.T, ch <-chan gatewayRead, d time.Duration, what string) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		t.Fatalf("%s delivered %q before it should have", what, got.data)
+	case <-time.After(d):
+	}
+}
+
+// gatewayTestEventuallyRequestLine waits until RequestLines contains line.
+func gatewayTestEventuallyRequestLine(t *testing.T, gw *Gateway, line string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		for _, got := range gw.RequestLines() {
+			if got == line {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("RequestLines = %q, want %q before Unstall", gw.RequestLines(), line)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestGatewayBuffersStreams(t *testing.T) {
+	releaseBuffered := make(chan struct{})
+	var bufferedOnce sync.Once
+	bufferedFn := func() { bufferedOnce.Do(func() { close(releaseBuffered) }) }
+	t.Cleanup(bufferedFn)
+	releaseLive := make(chan struct{})
+	var liveOnce sync.Once
+	liveFn := func() { liveOnce.Do(func() { close(releaseLive) }) }
+	t.Cleanup(liveFn)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		switch r.URL.Path {
+		case "/buffered":
+			_, _ = io.WriteString(w, "data: one\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-releaseBuffered:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, "data: two\n\n")
+			w.(http.Flusher).Flush()
+		case "/live":
+			_, _ = io.WriteString(w, "data: live\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-releaseLive:
+			case <-r.Context().Done():
+			}
+		}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.BufferStreams(true)
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	stream := gatewayTestStreamStart(t, conn, br, "/buffered")
+	first := gatewayTestReadExact(stream.Body, len("data: one\n\n"))
+	gatewayTestExpectNoRead(t, first, 200*time.Millisecond, "a buffered stream")
+	bufferedFn()
+	if got := string(gatewayTestEventuallyRead(t, first, "the buffered event")); got != "data: one\n\n" {
+		t.Fatalf("buffered read = %q, want the first event", got)
+	}
+	rest, err := io.ReadAll(stream.Body)
+	if err != nil {
+		t.Fatalf("reading the buffered remainder: %v", err)
+	}
+	if !strings.Contains(string(rest), "data: two") {
+		t.Fatalf("buffered remainder = %q, want the second event", rest)
+	}
+
+	// Turning buffering off on the same gateway lets a later stream through
+	// event by event.
+	gw.BufferStreams(false)
+	conn2, br2 := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	live := gatewayTestStreamStart(t, conn2, br2, "/live")
+	got := gatewayTestEventuallyRead(t, gatewayTestReadExact(live.Body, len("data: live\n\n")), "the live event with buffering off")
+	if string(got) != "data: live\n\n" {
+		t.Fatalf("live read = %q, want the first event", got)
+	}
+	liveFn()
+}
+
+func TestGatewayBuffersFlushAt64KiB(t *testing.T) {
+	// The threshold this test pins, written here so a change to the package's
+	// value cannot move it along with the code.
+	const flushAt = 64 << 10
+	reach := make(chan struct{})
+	var reachOnce sync.Once
+	reachFn := func() { reachOnce.Do(func() { close(reach) }) }
+	t.Cleanup(reachFn)
+	afterFlush := make(chan struct{})
+	var afterOnce sync.Once
+	afterFn := func() { afterOnce.Do(func() { close(afterFlush) }) }
+	t.Cleanup(afterFn)
+	releaseEnd := make(chan struct{})
+	var endOnce sync.Once
+	endFn := func() { endOnce.Do(func() { close(releaseEnd) }) }
+	t.Cleanup(endFn)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// Hold one byte short of the flush size, so the test can see the
+		// threshold itself rather than only that it is at most 64 KiB.
+		_, _ = w.Write(bytes.Repeat([]byte("x"), flushAt-1))
+		w.(http.Flusher).Flush()
+		select {
+		case <-reach:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write([]byte("y"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-afterFlush:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "tail")
+		w.(http.Flusher).Flush()
+		select {
+		case <-releaseEnd:
+		case <-r.Context().Done():
+		}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	gw.BufferStreams(true)
+
+	if _, err := io.WriteString(conn, "GET /big HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the response headers: %v", err)
+	}
+	flush := gatewayTestReadExact(resp.Body, flushAt)
+	gatewayTestExpectNoRead(t, flush, 200*time.Millisecond, "the held bytes short of the flush size")
+	reachFn()
+	got := gatewayTestEventuallyRead(t, flush, "the first 64 KiB")
+	if len(got) != flushAt {
+		t.Fatalf("read %d bytes, want %d", len(got), flushAt)
+	}
+	// Bytes after the flush are held again until the response ends.
+	tail := gatewayTestReadExact(resp.Body, len("tail"))
+	afterFn()
+	gatewayTestExpectNoRead(t, tail, 200*time.Millisecond, "the bytes after the flush")
+	endFn()
+	if got := string(gatewayTestEventuallyRead(t, tail, "the bytes after the flush when the response ends")); got != "tail" {
+		t.Fatalf("read %q after the response ended, want tail", got)
+	}
+}
+
+func TestGatewayCutsIdleStreams(t *testing.T) {
+	upstreamClosed := make(chan struct{}, 1)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: one\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		upstreamClosed <- struct{}{}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	if _, err := io.WriteString(conn, "GET /idle HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the response headers: %v", err)
+	}
+	gatewayTestEventuallyRead(t, gatewayTestReadExact(resp.Body, len("data: one\n\n")), "the first event")
+
+	gw.CutStreamsAfter(100 * time.Millisecond)
+	select {
+	case <-upstreamClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the idle cut did not close the upstream connection")
+	}
+	buf := make([]byte, 1)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := resp.Body.Read(buf); err == nil {
+		t.Fatal("the idle cut did not close the client connection")
+	}
+}
+
+func TestGatewayCutLeavesBusyStream(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for i := 0; i < 20; i++ {
+			_, _ = io.WriteString(w, "data: tick\n\n")
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	if _, err := io.WriteString(conn, "GET /busy HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the response headers: %v", err)
+	}
+	// A byte every 50ms is far inside the 1s idle time, so no tick may be cut.
+	gw.CutStreamsAfter(1 * time.Second)
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading a busy stream: %v", err)
+	}
+	if got := strings.Count(string(data), "data: tick"); got != 20 {
+		t.Fatalf("received %d ticks, want 20; the cut ended a stream that carried bytes", got)
+	}
+}
+
+func TestGatewayCutOff(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: one\n\n")
+		w.(http.Flusher).Flush()
+		time.Sleep(300 * time.Millisecond)
+		_, _ = io.WriteString(w, "data: two\n\n")
+		w.(http.Flusher).Flush()
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	gw.CutStreamsAfter(100 * time.Millisecond)
+	gw.CutStreamsAfter(0)
+
+	if _, err := io.WriteString(conn, "GET /off HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the response headers: %v", err)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading with the cut off: %v", err)
+	}
+	if !strings.Contains(string(data), "data: two") {
+		t.Fatalf("body = %q, want the second event after the idle time", data)
+	}
+}
+
+func TestGatewayCutsIdleUpgrade(t *testing.T) {
+	upstreamClosed := make(chan struct{}, 1)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = io.ReadAll(conn)
+		upstreamClosed <- struct{}{}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	req := "GET /up HTTP/1.1\r\nHost: upstream.test\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
+		t.Fatalf("writing the upgrade request: %v", err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the upgrade answer: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+	gw.CutStreamsAfter(100 * time.Millisecond)
+	select {
+	case <-upstreamClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the idle cut did not close the upgraded connection")
+	}
+	if _, err := br.ReadByte(); err == nil {
+		t.Fatal("the idle cut did not close the client side of the upgrade")
+	}
+}
+
+func TestGatewayStall(t *testing.T) {
+	releaseTwo := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(releaseTwo) }) }
+	t.Cleanup(releaseFn)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "one\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-releaseTwo:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "two\n")
+		w.(http.Flusher).Flush()
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	if _, err := io.WriteString(conn, "GET /stall HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the response headers: %v", err)
+	}
+	gatewayTestEventuallyRead(t, gatewayTestReadExact(resp.Body, len("one\n")), "the first event")
+
+	if _, err := gw.Stall(GatewayMatch{Path: "/missing"}); err == nil {
+		t.Fatal("Stall with no matching connection succeeded")
+	}
+	id, err := gw.Stall(GatewayMatch{Path: "/stall"})
+	if err != nil {
+		t.Fatalf("stalling the stream: %v", err)
+	}
+	releaseFn()
+	second := gatewayTestReadExact(resp.Body, len("two\n"))
+	gatewayTestExpectNoRead(t, second, 200*time.Millisecond, "a stalled stream")
+	gw.Unstall(id)
+	if got := string(gatewayTestEventuallyRead(t, second, "the second event after Unstall")); got != "two\n" {
+		t.Fatalf("unstalled read = %q, want two", got)
+	}
+}
+
+func TestGatewayStallUpgradeBothWays(t *testing.T) {
+	push := make(chan struct{})
+	var pushOnce sync.Once
+	pushFn := func() { pushOnce.Do(func() { close(push) }) }
+	t.Cleanup(pushFn)
+	upstreamGot := make(chan string, 1)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_ = rw.Flush()
+		go func() {
+			<-push
+			_, _ = conn.Write([]byte("pong"))
+		}()
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(conn, buf); err == nil {
+			upstreamGot <- string(buf)
+		}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	req := "GET /up HTTP/1.1\r\nHost: upstream.test\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
+		t.Fatalf("writing the upgrade request: %v", err)
+	}
+	if _, err := http.ReadResponse(br, &http.Request{Method: "GET"}); err != nil {
+		t.Fatalf("reading the upgrade answer: %v", err)
+	}
+	probe, err := gw.Stall(GatewayMatch{Path: "/up"})
+	if err != nil {
+		t.Fatalf("stalling the upgrade: %v", err)
+	}
+	if _, err := io.WriteString(conn, "ping"); err != nil {
+		t.Fatalf("writing through the stalled upgrade: %v", err)
+	}
+	pushFn()
+	down := gatewayTestReadExact(br, 4)
+	gatewayTestExpectNoRead(t, down, 200*time.Millisecond, "a stalled upgrade")
+	select {
+	case got := <-upstreamGot:
+		t.Fatalf("the stalled upgrade delivered %q upstream", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	gw.Unstall(probe)
+	select {
+	case got := <-upstreamGot:
+		if got != "ping" {
+			t.Fatalf("upstream received %q, want ping", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Unstall did not deliver the client's bytes upstream")
+	}
+	if got := string(gatewayTestEventuallyRead(t, down, "the stalled downstream bytes")); got != "pong" {
+		t.Fatalf("downstream read = %q, want pong", got)
+	}
+}
+
+func TestGatewayStallOnlyMatchedConnection(t *testing.T) {
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseFn)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "first\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "second\n")
+		w.(http.Flusher).Flush()
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	cfg := gatewayTestClientConfig(t, ca)
+	connA, brA := gatewayTestDial(t, gw.Addr(), cfg)
+	connB, brB := gatewayTestDial(t, gw.Addr(), cfg)
+	respA := gatewayTestStreamStart(t, connA, brA, "/a")
+	respB := gatewayTestStreamStart(t, connB, brB, "/b")
+	gatewayTestEventuallyRead(t, gatewayTestReadExact(respA.Body, len("first\n")), "A's first event")
+	gatewayTestEventuallyRead(t, gatewayTestReadExact(respB.Body, len("first\n")), "B's first event")
+
+	id, err := gw.Stall(GatewayMatch{Path: "/a"})
+	if err != nil {
+		t.Fatalf("stalling A: %v", err)
+	}
+	releaseFn()
+	readA := gatewayTestReadExact(respA.Body, len("second\n"))
+	readB := gatewayTestReadExact(respB.Body, len("second\n"))
+	if got := string(gatewayTestEventuallyRead(t, readB, "B's second event")); got != "second\n" {
+		t.Fatalf("B read = %q, want its event while A is stalled", got)
+	}
+	gatewayTestExpectNoRead(t, readA, 200*time.Millisecond, "the stalled connection A")
+	gw.Unstall(id)
+	if got := string(gatewayTestEventuallyRead(t, readA, "A's second event")); got != "second\n" {
+		t.Fatalf("A read = %q, want its event after Unstall", got)
+	}
+}
+
+// gatewayTestStreamStart sends a request whose answer streams and returns the
+// response.
+func gatewayTestStreamStart(t *testing.T, conn net.Conn, br *bufio.Reader, path string) *http.Response {
+	t.Helper()
+	if _, err := io.WriteString(conn, "GET "+path+" HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the request for %s: %v", path, err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the response headers for %s: %v", path, err)
+	}
+	return resp
+}
+
+func TestGatewayStallsIdleConnection(t *testing.T) {
+	received := make(chan string, 4)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		received <- r.URL.Path
+		if r.URL.Path == "/first" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = io.WriteString(w, "second")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	resp, _ := gatewayTestSend(t, conn, br, "GET", "/first", "", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("first status = %d, want 204", resp.StatusCode)
+	}
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first request did not reach the upstream")
+	}
+	id, err := gw.Stall(GatewayMatch{Path: "/first"})
+	if err != nil {
+		t.Fatalf("stalling the idle connection: %v", err)
+	}
+	if _, err := io.WriteString(conn, "GET /second HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the second request: %v", err)
+	}
+	select {
+	case path := <-received:
+		t.Fatalf("the stalled connection forwarded %q to the upstream before Unstall", path)
+	case <-time.After(300 * time.Millisecond):
+	}
+	gw.Unstall(id)
+	select {
+	case path := <-received:
+		if path != "/second" {
+			t.Fatalf("the upstream received %q after Unstall, want /second", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Unstall did not forward the request to the upstream")
+	}
+	resp2, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the second response: %v", err)
+	}
+	body, err := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if err != nil {
+		t.Fatalf("reading the second body: %v", err)
+	}
+	if string(body) != "second" {
+		t.Fatalf("second body = %q, want second", body)
+	}
+}
+
+func TestGatewayStallsIdlePooledConnection(t *testing.T) {
+	received := make(chan string, 8)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		received <- r.URL.Path
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(1)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	connA, brA := gatewayTestDial(t, gw.Addr(), cfg)
+	respA, bodyA := gatewayTestSend(t, connA, brA, "GET", "/a", "", nil)
+	if respA.StatusCode != http.StatusOK || bodyA != "ok" {
+		t.Fatalf("first answer = %d %q, want 200 ok", respA.StatusCode, bodyA)
+	}
+	select {
+	case path := <-received:
+		if path != "/a" {
+			t.Fatalf("the upstream received %q, want /a", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first request did not reach the upstream")
+	}
+
+	// B takes the pool's only connection once before the stall, so the test
+	// knows A has returned it; otherwise the stall could land before A's
+	// release and the test would not show A taking the connection.
+	connB, brB := gatewayTestDial(t, gw.Addr(), cfg)
+	respWarm, bodyWarm := gatewayTestSend(t, connB, brB, "GET", "/warm", "", nil)
+	if respWarm.StatusCode != http.StatusOK || bodyWarm != "ok" {
+		t.Fatalf("warm answer = %d %q, want 200 ok", respWarm.StatusCode, bodyWarm)
+	}
+	select {
+	case path := <-received:
+		if path != "/warm" {
+			t.Fatalf("the upstream received %q, want /warm", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the warm request did not reach the upstream")
+	}
+
+	id, err := gw.Stall(GatewayMatch{Path: "/a"})
+	if err != nil {
+		t.Fatalf("stalling the idle pooled connection: %v", err)
+	}
+	if _, err := io.WriteString(connA, "GET /x HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the stalled request: %v", err)
+	}
+
+	// The stalled connection must not take the pool's only connection while the
+	// gate holds it, so client B can still use it.
+	answered := make(chan gatewayRead, 1)
+	go func() {
+		resp, err := http.ReadResponse(brB, &http.Request{Method: "GET"})
+		if err != nil {
+			answered <- gatewayRead{err: err}
+			return
+		}
+		if resp.StatusCode != http.StatusOK {
+			answered <- gatewayRead{err: fmt.Errorf("status %d", resp.StatusCode)}
+			return
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		answered <- gatewayRead{data: body, err: err}
+	}()
+	if _, err := io.WriteString(connB, "GET /b HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing B's request: %v", err)
+	}
+	if got := string(gatewayTestEventuallyRead(t, answered, "B's answer while A is stalled")); got != "ok" {
+		t.Fatalf("B's body = %q, want ok", got)
+	}
+	select {
+	case path := <-received:
+		if path != "/b" {
+			t.Fatalf("the upstream received %q, want /b before Unstall", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("B's request did not reach the upstream before Unstall")
+	}
+	select {
+	case path := <-received:
+		t.Fatalf("the stalled connection forwarded %q to the upstream before Unstall", path)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	gw.Unstall(id)
+	select {
+	case path := <-received:
+		if path != "/x" {
+			t.Fatalf("the upstream received %q after Unstall, want /x", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Unstall did not forward the stalled request")
+	}
+}
+
+func TestGatewayStallRecordsArrivingRequest(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	resp, body := gatewayTestSend(t, conn, br, "GET", "/first", "", nil)
+	if resp.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("first answer = %d %q, want 200 ok", resp.StatusCode, body)
+	}
+
+	id, err := gw.Stall(GatewayMatch{Path: "/first"})
+	if err != nil {
+		t.Fatalf("stalling the idle connection: %v", err)
+	}
+	if _, err := io.WriteString(conn, "GET /x HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the stalled request: %v", err)
+	}
+
+	// The request is recorded as it arrives, before Unstall, so RequestLines
+	// keeps arrival order and a later match can select it.
+	gatewayTestEventuallyRequestLine(t, gw, "GET /x HTTP/1.1")
+
+	gw.Unstall(id)
+	resp2, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the stalled answer: %v", err)
+	}
+	body2, err := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if err != nil {
+		t.Fatalf("reading the stalled body: %v", err)
+	}
+	if string(body2) != "ok" {
+		t.Fatalf("stalled body = %q, want ok", body2)
+	}
+}
+
+func TestGatewayStallsBeforeResponseHeaders(t *testing.T) {
+	requestSeen := make(chan struct{})
+	var seenOnce sync.Once
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		seenOnce.Do(func() { close(requestSeen) })
+		time.Sleep(300 * time.Millisecond)
+		_, _ = io.WriteString(w, "late")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	if _, err := io.WriteString(conn, "GET /slow HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	select {
+	case <-requestSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request did not reach the upstream")
+	}
+	id, err := gw.Stall(GatewayMatch{Path: "/slow"})
+	if err != nil {
+		t.Fatalf("stalling the exchange: %v", err)
+	}
+	headersSeen := make(chan struct{})
+	answered := make(chan gatewayRead, 1)
+	go func() {
+		resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+		if err != nil {
+			answered <- gatewayRead{err: err}
+			return
+		}
+		close(headersSeen)
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		answered <- gatewayRead{data: body, err: err}
+	}()
+	select {
+	case <-headersSeen:
+		t.Fatal("the stalled exchange delivered response headers before Unstall")
+	case <-time.After(700 * time.Millisecond):
+	}
+	gw.Unstall(id)
+	select {
+	case got := <-answered:
+		if got.err != nil {
+			t.Fatalf("reading the response after Unstall: %v", got.err)
+		}
+		if string(got.data) != "late" {
+			t.Fatalf("body = %q, want late", got.data)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Unstall did not deliver the response")
+	}
+}
+
+func TestGatewayForgeAndStripHeader(t *testing.T) {
+	up := gatewayTestStartUpstream(t, gatewayTestEcho)
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+
+	gw.ForgeHeader("1.2.3.4")
+	_, body := gatewayTestSend(t, conn, br, "GET", "/", "", map[string]string{"X-Forwarded-For": "10.0.0.1"})
+	if !strings.Contains(body, `xff="1.2.3.4"`) {
+		t.Fatalf("forged body = %q, want the forged value", body)
+	}
+
+	gw.ForgeHeader("")
+	_, body = gatewayTestSend(t, conn, br, "GET", "/", "", map[string]string{"X-Forwarded-For": "10.0.0.1"})
+	if !strings.Contains(body, `xff="10.0.0.1, 127.0.0.1"`) {
+		t.Fatalf("body after ForgeHeader(\"\") = %q, want the ordinary rule", body)
+	}
+
+	gw.StripHeader(true)
+	_, body = gatewayTestSend(t, conn, br, "GET", "/", "", map[string]string{"X-Forwarded-For": "10.0.0.1"})
+	if !strings.Contains(body, `xff=""`) {
+		t.Fatalf("stripped body = %q, want no forwarding header", body)
+	}
+
+	gw.ForgeHeader("9.9.9.9")
+	_, body = gatewayTestSend(t, conn, br, "GET", "/", "", nil)
+	if !strings.Contains(body, `xff=""`) {
+		t.Fatalf("body with strip and forge = %q, want stripping to win", body)
+	}
+
+	gw.StripHeader(false)
+	_, body = gatewayTestSend(t, conn, br, "GET", "/", "", nil)
+	if !strings.Contains(body, `xff="9.9.9.9"`) {
+		t.Fatalf("body after StripHeader(false) = %q, want the forged value", body)
+	}
+}
+
+func TestGatewayDelayUpgrade(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/refuse" {
+			http.Error(w, "no", http.StatusBadRequest)
+			return
+		}
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = io.Copy(io.Discard, conn)
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	cfg := gatewayTestClientConfig(t, ca)
+	const delay = 150 * time.Millisecond
+	request := "GET %s HTTP/1.1\r\nHost: upstream.test\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+
+	gw.DelayUpgrade(delay)
+	for _, path := range []string{"/up", "/refuse"} {
+		conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+		start := time.Now()
+		if _, err := io.WriteString(conn, fmt.Sprintf(request, path)); err != nil {
+			t.Fatalf("%s: writing the request: %v", path, err)
+		}
+		if _, err := http.ReadResponse(br, &http.Request{Method: "GET"}); err != nil {
+			t.Fatalf("%s: reading the answer: %v", path, err)
+		}
+		if elapsed := time.Since(start); elapsed < delay/2 {
+			t.Fatalf("%s: answer arrived after %s, want at least %s", path, elapsed, delay)
+		}
+	}
+
+	gw.DelayUpgrade(0)
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	start := time.Now()
+	if _, err := io.WriteString(conn, fmt.Sprintf(request, "/up")); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	if _, err := http.ReadResponse(br, &http.Request{Method: "GET"}); err != nil {
+		t.Fatalf("reading the answer: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > delay {
+		t.Fatalf("answer arrived after %s with the delay off, want under %s", elapsed, delay)
+	}
+}
+
+func TestGatewayPoolSpreadsOverConnections(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream-Peer", r.RemoteAddr)
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(3)
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+
+	peers := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		resp, _ := gatewayTestSend(t, conn, br, "GET", "/n"+strconv.Itoa(i), "", nil)
+		peers[gatewayTestPeer(resp)] = true
+	}
+	if len(peers) < 2 {
+		t.Fatalf("sequential requests reached the upstream over %d connection(s), want more than one", len(peers))
+	}
+	if got := up.accepted.Load(); got > 3 {
+		t.Fatalf("the pool opened %d upstream connections, want at most 3", got)
+	}
+}
+
+func TestGatewayPoolSharesBetweenClients(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream-Peer", r.RemoteAddr)
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(3)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	connA, brA := gatewayTestDial(t, gw.Addr(), cfg)
+	aPeers := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		resp, _ := gatewayTestSend(t, connA, brA, "GET", "/a"+strconv.Itoa(i), "", nil)
+		aPeers[gatewayTestPeer(resp)] = true
+	}
+	connB, brB := gatewayTestDial(t, gw.Addr(), cfg)
+	respB, _ := gatewayTestSend(t, connB, brB, "GET", "/b", "", nil)
+	if !aPeers[gatewayTestPeer(respB)] {
+		t.Fatalf("client B used upstream %q, which client A never used; the pool did not share", gatewayTestPeer(respB))
+	}
+	if got := up.accepted.Load(); got > 3 {
+		t.Fatalf("the pool opened %d upstream connections, want at most 3", got)
+	}
+}
+
+func TestGatewayPoolWaitsWhenFull(t *testing.T) {
+	hold := make(chan struct{})
+	var holdOnce sync.Once
+	holdFn := func() { holdOnce.Do(func() { close(hold) }) }
+	t.Cleanup(holdFn)
+	holdStarted := make(chan struct{}, 4)
+	fourthStarted := make(chan struct{}, 1)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fourth" {
+			fourthStarted <- struct{}{}
+			_, _ = io.WriteString(w, "ok")
+			return
+		}
+		holdStarted <- struct{}{}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+		}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(3)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	for i := 0; i < 3; i++ {
+		conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+		if _, err := io.WriteString(conn, "GET /hold HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+			t.Fatalf("writing hold request %d: %v", i, err)
+		}
+		if _, err := http.ReadResponse(br, &http.Request{Method: "GET"}); err != nil {
+			t.Fatalf("reading hold answer %d: %v", i, err)
+		}
+		select {
+		case <-holdStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a hold request did not reach the upstream")
+		}
+	}
+
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	if _, err := io.WriteString(conn, "GET /fourth HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the fourth request: %v", err)
+	}
+	select {
+	case <-fourthStarted:
+		t.Fatal("the fourth request reached the upstream while all three pooled connections were busy")
+	case <-time.After(200 * time.Millisecond):
+	}
+	holdFn()
+	select {
+	case <-fourthStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fourth request did not reach the upstream after a pooled connection freed")
+	}
+	if _, err := http.ReadResponse(br, &http.Request{Method: "GET"}); err != nil {
+		t.Fatalf("reading the fourth answer: %v", err)
+	}
+}
+
+func TestGatewayPoolKeepsIdleAfterClientClose(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream-Peer", r.RemoteAddr)
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(3)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	gatewayTestSend(t, conn, br, "GET", "/warm", "", nil)
+	_ = conn.Close()
+
+	// Give the gateway time to close the pooled connection if it were going to.
+	time.Sleep(200 * time.Millisecond)
+	if got := up.closed.Load(); got != 0 {
+		t.Fatalf("closing a client connection between requests closed %d pooled connection(s)", got)
+	}
+}
+
+func TestGatewayPoolReplacesUpstreamClosedIdle(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(1)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	resp, body := gatewayTestSend(t, conn, br, "GET", "/first", "", nil)
+	if resp.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("first answer = %d %q, want 200 ok", resp.StatusCode, body)
+	}
+	if got := up.accepted.Load(); got != 1 {
+		t.Fatalf("the pool opened %d connections, want 1", got)
+	}
+	// The upstream closes the idle pooled connection behind the gateway.
+	up.CloseClientConnections()
+	gatewayTestWaitClosed(t, up, 1)
+
+	resp2, body2 := gatewayTestSend(t, conn, br, "GET", "/second", "", nil)
+	if resp2.StatusCode != http.StatusOK || body2 != "ok" {
+		t.Fatalf("second answer = %d %q, want 200 ok", resp2.StatusCode, body2)
+	}
+	if got := up.accepted.Load(); got != 2 {
+		t.Fatalf("the gateway reused a closed pooled connection: accepted = %d, want 2", got)
+	}
+}
+
+func TestGatewayPoolKeepsConnectionOnClientCloseRequest(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(1)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	resp, body := gatewayTestSend(t, conn, br, "GET", "/one", "", map[string]string{"Connection": "close"})
+	if resp.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("answer = %d %q, want 200 ok", resp.StatusCode, body)
+	}
+	// The client connection closes as asked, but the shared pooled upstream
+	// connection stays open.
+	if got := up.closed.Load(); got != 0 {
+		t.Fatalf("the client's Connection: close closed %d pooled connection(s)", got)
+	}
+	conn2, br2 := gatewayTestDial(t, gw.Addr(), cfg)
+	resp2, body2 := gatewayTestSend(t, conn2, br2, "GET", "/two", "", nil)
+	if resp2.StatusCode != http.StatusOK || body2 != "ok" {
+		t.Fatalf("second answer = %d %q, want 200 ok", resp2.StatusCode, body2)
+	}
+	if got := up.accepted.Load(); got != 1 {
+		t.Fatalf("the second request opened a new upstream connection: accepted = %d", got)
+	}
+}
+
+func TestGatewayClientCloseMidRequest(t *testing.T) {
+	ctxDone := make(chan struct{}, 1)
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-r.Context().Done():
+			ctxDone <- struct{}{}
+		case <-time.After(5 * time.Second):
+		}
+		_, _ = io.WriteString(w, "late")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, _ := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	if _, err := io.WriteString(conn, "GET /slow HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the slow request: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the slow request did not reach the upstream")
+	}
+	_ = conn.Close()
+
+	select {
+	case <-ctxDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing the client mid-request did not end the upstream request")
+	}
+}
+
+func TestGatewayPoolClientCloseMidRequest(t *testing.T) {
+	ctxDone := make(chan struct{}, 1)
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/slow" {
+			_, _ = io.WriteString(w, "ok")
+			return
+		}
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-r.Context().Done():
+			ctxDone <- struct{}{}
+		case <-time.After(5 * time.Second):
+		}
+		_, _ = io.WriteString(w, "late")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(3)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	// Fill the pool with three connections and leave them idle.
+	warm, warmBR := gatewayTestDial(t, gw.Addr(), cfg)
+	for i := 0; i < 3; i++ {
+		gatewayTestSend(t, warm, warmBR, "GET", "/warm"+strconv.Itoa(i), "", nil)
+	}
+	if got := up.accepted.Load(); got != 3 {
+		t.Fatalf("warming opened %d upstream connections, want 3", got)
+	}
+
+	conn, _ := gatewayTestDial(t, gw.Addr(), cfg)
+	if _, err := io.WriteString(conn, "GET /slow HTTP/1.1\r\nHost: upstream.test\r\n\r\n"); err != nil {
+		t.Fatalf("writing the slow request: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the slow request did not reach the upstream")
+	}
+	_ = conn.Close()
+
+	select {
+	case <-ctxDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing the client mid-request did not end the upstream request")
+	}
+	// The close ends only the busy pooled connection, not the idle ones.
+	gatewayTestWaitClosed(t, up, 1)
+	gatewayTestExpectNoClose(t, up, 1, 300*time.Millisecond)
+	// The remaining idle pooled connections are still usable.
+	conn2, br2 := gatewayTestDial(t, gw.Addr(), cfg)
+	resp, body := gatewayTestSend(t, conn2, br2, "GET", "/after", "", nil)
+	if resp.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("later answer = %d %q, want 200 ok", resp.StatusCode, body)
+	}
+}
+
+func TestGatewayPoolReplacesClosedUpstream(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/close" {
+			w.Header().Set("Connection", "close")
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(1)
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	gatewayTestSend(t, conn, br, "GET", "/close", "", nil)
+	afterClose := up.accepted.Load()
+	// The upstream's Connection: close ends the client connection too, so a new
+	// client connection carries the later request.
+	conn2, br2 := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	gatewayTestSend(t, conn2, br2, "GET", "/plain", "", nil)
+	if got := up.accepted.Load(); got <= afterClose {
+		t.Fatalf("a later request reused a closed pooled connection: accepted stayed %d", afterClose)
+	}
+}
+
+func TestGatewayPoolUpgradeDedicated(t *testing.T) {
+	upgradeClosed := make(chan struct{}, 1)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "echo" {
+			_, _ = io.WriteString(w, "ok")
+			return
+		}
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = io.Copy(io.Discard, conn)
+		_ = conn.Close()
+		upgradeClosed <- struct{}{}
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(1)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	// Warm the only pooled connection and leave it idle, so an upgrade that
+	// went through the pool would reuse it instead of opening a connection.
+	plain, plainBR := gatewayTestDial(t, gw.Addr(), cfg)
+	gatewayTestSend(t, plain, plainBR, "GET", "/plain", "", nil)
+	if got := up.accepted.Load(); got != 1 {
+		t.Fatalf("the pool opened %d connections while warming, want 1", got)
+	}
+
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	req := "GET /up HTTP/1.1\r\nHost: upstream.test\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
+		t.Fatalf("writing the upgrade request: %v", err)
+	}
+	if _, err := http.ReadResponse(br, &http.Request{Method: "GET"}); err != nil {
+		t.Fatalf("reading the upgrade answer: %v", err)
+	}
+	if got := up.accepted.Load(); got != 2 {
+		t.Fatalf("the upgrade reused the idle pooled connection: accepted = %d, want 2", got)
+	}
+	_ = conn.Close()
+	select {
+	case <-upgradeClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upgrade's upstream connection did not close with its client")
+	}
+}
+
+func TestGatewayPoolShrinks(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	gw.PoolUpstream(3)
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	for i := 0; i < 3; i++ {
+		gatewayTestSend(t, conn, br, "GET", "/n"+strconv.Itoa(i), "", nil)
+	}
+	if got := up.accepted.Load(); got != 3 {
+		t.Fatalf("the pool opened %d connections, want 3", got)
+	}
+	gw.PoolUpstream(1)
+	gatewayTestWaitClosed(t, up, 2)
+	gw.PoolUpstream(0)
+	gatewayTestWaitClosed(t, up, 3)
+}
+
+// gatewayTestWaitClosed waits until the upstream has closed want connections.
+func gatewayTestWaitClosed(t *testing.T, up *gatewayTestUpstream, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for up.closed.Load() < want && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := up.closed.Load(); got < want {
+		t.Fatalf("%d upstream connections closed, want %d", got, want)
+	}
+}
+
+// gatewayTestExpectNoClose fails when the upstream's closed count differs from
+// want at any point within d.
+func gatewayTestExpectNoClose(t *testing.T, up *gatewayTestUpstream, want int64, d time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		if got := up.closed.Load(); got != want {
+			t.Fatalf("%d upstream connections closed, want exactly %d", got, want)
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestGatewayPoolKeepsClientMode(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream-Peer", r.RemoteAddr)
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	cfg := gatewayTestClientConfig(t, ca)
+
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	resp1, _ := gatewayTestSend(t, conn, br, "GET", "/one", "", nil)
+	gw.PoolUpstream(3)
+	resp2, _ := gatewayTestSend(t, conn, br, "GET", "/two", "", nil)
+	if gatewayTestPeer(resp1) != gatewayTestPeer(resp2) {
+		t.Fatalf("a client opened before the pool switch changed mode: %q then %q",
+			gatewayTestPeer(resp1), gatewayTestPeer(resp2))
+	}
+
+	// The other direction: a client opened with the pool on keeps its mode
+	// after the pool is switched off, so each request after the switch dials
+	// its own connection rather than reusing one.
+	gw.PoolUpstream(3)
+	pooled, pooledBR := gatewayTestDial(t, gw.Addr(), cfg)
+	respP1, _ := gatewayTestSend(t, pooled, pooledBR, "GET", "/p1", "", nil)
+	gw.PoolUpstream(0)
+	respP2, _ := gatewayTestSend(t, pooled, pooledBR, "GET", "/p2", "", nil)
+	if gatewayTestPeer(respP1) == gatewayTestPeer(respP2) {
+		t.Fatalf("a client opened with the pool on changed mode: %q then %q",
+			gatewayTestPeer(respP1), gatewayTestPeer(respP2))
+	}
+	respP3, _ := gatewayTestSend(t, pooled, pooledBR, "GET", "/p3", "", nil)
+	if gatewayTestPeer(respP2) == gatewayTestPeer(respP3) {
+		t.Fatalf("a client opened with the pool on reused its upstream after the pool was switched off: %q then %q",
+			gatewayTestPeer(respP2), gatewayTestPeer(respP3))
+	}
+}
+
+// gatewaySilentUpgradeUpstream accepts one upgrade request and never answers it.
+// The test closes the returned connection to observe the gateway's close.
+func gatewaySilentUpgradeUpstream(t *testing.T) (string, <-chan net.Conn) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening for the upgrade upstream: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- conn
+		if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return
+		}
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		// Never answer; wait for the gateway to close.
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	return listener.Addr().String(), accepted
+}
+
+func TestGatewayPoolCloseEndsDedicatedUpgrade(t *testing.T) {
+	addr, accepted := gatewaySilentUpgradeUpstream(t)
+	gw, ca := gatewayTestStart(t, addr, "")
+	gw.PoolUpstream(1)
+	conn, _ := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	req := "GET /up HTTP/1.1\r\nHost: upstream.test\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
+		t.Fatalf("writing the upgrade request: %v", err)
+	}
+	var upstream net.Conn
+	select {
+	case upstream = <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upgrade request did not reach the upstream")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- gw.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not return while the upgrade answer was outstanding")
+	}
+
+	// The upstream sees the dedicated connection close.
+	if err := upstream.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("setting a read deadline: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, upstream); err != nil {
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			t.Fatal("Close did not close the dedicated upstream connection")
+		}
+	}
+}
+
+func TestGatewayPoolClientCloseEndsDedicatedUpgrade(t *testing.T) {
+	addr, accepted := gatewaySilentUpgradeUpstream(t)
+	gw, ca := gatewayTestStart(t, addr, "")
+	gw.PoolUpstream(1)
+	conn, _ := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	req := "GET /up HTTP/1.1\r\nHost: upstream.test\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
+		t.Fatalf("writing the upgrade request: %v", err)
+	}
+	var upstream net.Conn
+	select {
+	case upstream = <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upgrade request did not reach the upstream")
+	}
+	_ = conn.Close()
+
+	if err := upstream.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("setting a read deadline: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, upstream); err != nil {
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			t.Fatal("closing the client before the 101 did not close the dedicated upstream connection")
+		}
 	}
 }
