@@ -1036,6 +1036,12 @@ func TestDialProxyHoldByPurpose(t *testing.T) {
 		t.Fatalf("reply to a dial with another purpose = %q, want OK", reply)
 	}
 
+	plain, reply := rawDial(t, p, dialLine("tcp", addr, ""))
+	_ = plain.Close()
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a dial with no purpose = %q, want OK", reply)
+	}
+
 	p.RemoveRule(id)
 	if reply, err := readLine(held); err != nil || !strings.HasPrefix(reply, "OK ") {
 		t.Fatalf("released held dial reply = (%q, %v), want OK", reply, err)
@@ -1084,9 +1090,21 @@ func TestDialProxyResetOnDataByPurpose(t *testing.T) {
 
 	p.AddRule(DialRule{Targets: []string{addr}, Action: "reset_on_data", Purpose: "relay-stream"})
 
+	plain, reply := rawDial(t, p, dialLine("tcp", addr, ""))
+	t.Cleanup(func() { _ = plain.Close() })
+	if !strings.HasPrefix(reply, "OK ") {
+		t.Fatalf("reply to a dial with no purpose = %q, want OK", reply)
+	}
+	plainTarget := receiveConn(t, accepted, "the plain target connection")
+	t.Cleanup(func() { _ = plainTarget.Close() })
+
 	writeString(t, data, "b")
 	if got := readN(t, dataTarget, 1); got != "b" {
 		t.Fatalf("the connection with another purpose delivered %q, want b", got)
+	}
+	writeString(t, plain, "p")
+	if got := readN(t, plainTarget, 1); got != "p" {
+		t.Fatalf("the connection with no purpose delivered %q, want p", got)
 	}
 	writeString(t, stream, "a")
 	_ = streamTarget.SetReadDeadline(time.Now().Add(5 * time.Second))

@@ -638,7 +638,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		id, err := h.agent.AddDialRule(node.DialRule{Targets: req.Targets, Action: req.Action})
+		id, err := h.agent.AddDialRule(node.DialRule{Targets: req.Targets, Action: req.Action, Purpose: req.Purpose})
 		if err != nil {
 			return nil, err
 		}
@@ -1149,7 +1149,7 @@ func relayClientStatsResult(stats node.RelayClientStats) RelayClientStatsResult 
 }
 
 func dialProxyMatch(match DialProxyMatch) node.ConnMatch {
-	return node.ConnMatch{ID: match.ID, Local: match.Local, Remote: match.Remote, Target: match.Target}
+	return node.ConnMatch{ID: match.ID, Local: match.Local, Remote: match.Remote, Target: match.Target, Purpose: match.Purpose}
 }
 
 func dialProxyConnsResult(conns []node.DialConn) DialProxyConnsResult {
@@ -1166,6 +1166,7 @@ func dialProxyConnsResult(conns []node.DialConn) DialProxyConnsResult {
 			CloseBy:     conn.CloseBy,
 			Origin:      conn.Origin,
 			PID:         conn.PID,
+			Purpose:     conn.Purpose,
 			At:          conn.At,
 			ConnectedAt: conn.ConnectedAt,
 			ClosedAt:    conn.ClosedAt,

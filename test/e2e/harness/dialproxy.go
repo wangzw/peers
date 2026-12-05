@@ -113,7 +113,7 @@ func (d *DialProxy) AddRule(rule DialRule) string {
 	d.t.Helper()
 	ctx, cancel := d.ctx()
 	defer cancel()
-	res, err := d.client.DialProxyAddRule(ctx, ctl.DialProxyAddRuleRequest{Targets: rule.Targets, Action: rule.Action})
+	res, err := d.client.DialProxyAddRule(ctx, ctl.DialProxyAddRuleRequest{Targets: rule.Targets, Action: rule.Action, Purpose: rule.Purpose})
 	if err != nil {
 		d.t.Fatalf("harness: node %s: adding a dial proxy rule: %v", d.node, err)
 	}
@@ -266,7 +266,7 @@ func (d *DialProxy) TLSRecords(id, direction string) []TLSRecord {
 }
 
 func ctlMatch(match DialMatch) ctl.DialProxyMatch {
-	return ctl.DialProxyMatch{ID: match.ID, Local: match.Local, Remote: match.Remote, Target: match.Target}
+	return ctl.DialProxyMatch{ID: match.ID, Local: match.Local, Remote: match.Remote, Target: match.Target, Purpose: match.Purpose}
 }
 
 func dialConnFromCtl(conn ctl.DialProxyConn) DialConn {
@@ -281,6 +281,7 @@ func dialConnFromCtl(conn ctl.DialProxyConn) DialConn {
 		CloseBy:     conn.CloseBy,
 		Origin:      conn.Origin,
 		PID:         conn.PID,
+		Purpose:     conn.Purpose,
 		At:          conn.At,
 		ConnectedAt: conn.ConnectedAt,
 		ClosedAt:    conn.ClosedAt,
