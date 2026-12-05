@@ -386,20 +386,42 @@ func (s *server) closeKeyInvalid(conn keyedConn) {
 	}
 }
 
+// errNoALPN is the handshake error of a client that offers no relay ALPN. It
+// is a sentinel so the failure can be counted as tls_no_alpn.
+var errNoALPN = errors.New("relay: the client offers no " + relaypb.ALPN)
+
+// clientHelloSeen records whether a TLS handshake read a ClientHello and
+// whether that ClientHello offered TLS 1.3. The GetConfigForClient callback
+// fills it on the leg's goroutine before version negotiation.
+type clientHelloSeen struct {
+	seen  bool
+	tls13 bool
+}
+
 // tlsConfig returns the configuration of one accepted connection: TLS 1.3
 // only, the relay protocol's ALPN and the certificate pair current when the
-// handshake starts.
-func (s *server) tlsConfig() *tls.Config {
+// handshake starts. seen, when not nil, records the ClientHello the handshake
+// reads.
+func (s *server) tlsConfig(seen *clientHelloSeen) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		NextProtos: []string{relaypb.ALPN},
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if seen != nil {
+				seen.seen = true
+				for _, version := range hello.SupportedVersions {
+					if version == tls.VersionTLS13 {
+						seen.tls13 = true
+						break
+					}
+				}
+			}
 			for _, proto := range hello.SupportedProtos {
 				if proto == relaypb.ALPN {
 					return nil, nil
 				}
 			}
-			return nil, errors.New("relay: the client offers no " + relaypb.ALPN)
+			return nil, errNoALPN
 		},
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			cert := s.cert.Load()

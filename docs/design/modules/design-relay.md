@@ -323,7 +323,21 @@ Written to the relay service's run log through the same handler the Broker uses,
 | `throttled` | total time spent waiting for bandwidth |
 | `close_reason` | `peer_closed`, `idle_timeout`, `handshake_timeout`, `superseded`, `key_invalid`, `relay_stopping`, `protocol_error`, or `refused_<reason>` with the lowercase refusal reason |
 
-A relayed connection writes one `relayed` line; its two legs do not write lines of their own. A leg that never presents a valid key writes no line of its own: once a minute each source with such legs gets one line `relay: unauthenticated connections` with `source` and `count`. The log never contains a key, a hash or any byte a relayed connection carries. A dial leg that is refused, or that ends before it is joined, writes one `refused` line: `close_reason` is `handshake_timeout` when its join did not complete before its handshake deadline and `relay_stopping` when the relay stopped first. A leg refused before its key was found valid counts as unauthenticated. `source` is the remote `host:port` on a `relay: connection closed` line and the source as the limits define it, written as a prefix (`192.0.2.7/32`, `2001:db8::/64`), on a `relay: unauthenticated connections` line; counts not yet written are written when the relay stops.
+A relayed connection writes one `relayed` line; its two legs do not write lines of their own. A leg that never presents a valid key writes no line of its own: once a minute each source with such legs gets one line `relay: unauthenticated connections` with `source`, `count` and, for those of its legs that failed the TLS handshake, one count per reason:
+
+| Field | A TLS handshake that failed because |
+|---|---|
+| `tls_no_alpn` | the client offered no ALPN, or none that is `peers-relay/1` |
+| `tls_unsupported_version` | the client offered `peers-relay/1` but not TLS 1.3 |
+| `tls_not_tls` | the first bytes were not a TLS record, such as plain HTTP or a PROXY protocol header |
+| `tls_alert` | the client aborted with a TLS alert, as a Broker does when the relay's certificate fails its check |
+| `tls_timeout` | `relay.handshake_timeout` passed first, including a client that connected and sent nothing |
+| `tls_peer_closed` | the client closed or reset the connection, including one that sent nothing, as a port scan or a TCP health check does |
+| `tls_other` | any other TLS error, such as a ClientHello that does not decode or no cipher suite or key exchange group in common |
+
+A reason field is written only when its count is not zero; `count` counts every leg of the source that closed without a valid key, so the reason counts sum to at most `count`. The relay checks the ALPN before the TLS version, so a client that offers neither is counted under `tls_no_alpn`. A handshake the relay ends by stopping, and a leg that completed TLS and then failed, add to `count` only. The line carries no value the client sent.
+
+The log never contains a key, a hash or any byte a relayed connection carries. A dial leg that is refused, or that ends before it is joined, writes one `refused` line: `close_reason` is `handshake_timeout` when its join did not complete before its handshake deadline and `relay_stopping` when the relay stopped first. A leg refused before its key was found valid counts as unauthenticated. `source` is the remote `host:port` on a `relay: connection closed` line and the source as the limits define it, written as a prefix (`192.0.2.7/32`, `2001:db8::/64`), on a `relay: unauthenticated connections` line; counts not yet written are written when the relay stops.
 
 ### `peers relay`
 
@@ -495,7 +509,7 @@ The relay never learned B's identity, which travelled inside the inner TLS, nor 
 
 On TCP accept the relay first applies the relay-wide limits. With `relay.max_connections` connections open, it still takes up to 64 further connections through TLS and `ClientHello` to answer them `UNAVAILABLE`, so that a dialer learns that the relay cannot join it and a registering Broker waits at its maximum interval; beyond those 64 it closes new connections at accept. A source already holding `relay.max_unauthenticated_per_source` unauthenticated connections has its new connection closed at accept, and other sources are unaffected (`REQ-relay-026`).
 
-The handshake deadline, `relay.handshake_timeout`, runs from the TCP accept until the relay sends `Registered`, `Joined` or `Refused`. Within it the relay completes TLS, reads `ClientHello`, rejects a `protocol_version` it does not support with `PROTOCOL_VERSION`, and hashes `api_key` and looks it up. An unknown hash is refused `KEY_REJECTED`. From then on the leg counts against its relay user instead of its source. A TLS client that offers no ALPN, or another one, fails the handshake. A leg taken beyond the total is answered `UNAVAILABLE` right after its `ClientHello`, before any other check. A `ClientHello` that does not decode, or carries no request, is refused `BAD_REQUEST`; a frame over 16 KiB closes the leg without a message.
+The handshake deadline, `relay.handshake_timeout`, runs from the TCP accept until the relay sends `Registered`, `Joined` or `Refused`. Within it the relay completes TLS, reads `ClientHello`, rejects a `protocol_version` it does not support with `PROTOCOL_VERSION`, and hashes `api_key` and looks it up. An unknown hash is refused `KEY_REJECTED`. From then on the leg counts against its relay user instead of its source. A TLS client that offers no ALPN, or another one, fails the handshake. Every failed TLS handshake is counted against its source by reason for the connection log (Connection Log). A leg taken beyond the total is answered `UNAVAILABLE` right after its `ClientHello`, before any other check. A `ClientHello` that does not decode, or carries no request, is refused `BAD_REQUEST`; a frame over 16 KiB closes the leg without a message.
 
 ### Registration and Supersession
 
@@ -607,6 +621,6 @@ Adopting a users and keys file swaps the key set and collects the legs to close 
 | Per-user, per-connection and relay-wide limits | Implemented | `internal/relay/limits.go` |
 | Configuration file and its reload | Implemented | `internal/relay/config.go` `LoadConfig`; `internal/relay/configwatch.go` `startConfigWatch`, `(*configWatcher).applyConfig` |
 | Users and keys file and its reload | Implemented | `internal/relay/relayusers/file.go` `Load`, `Template`, `File.KeySet`, `File.Digest`, `Digest`; `internal/relay/relayusers/edit.go` `Issued`, `IssueKey`; `internal/relay/userswatch.go` `startUsersWatch`, `(*usersWatcher).reload`; `internal/relay/keyset.go` `swapKeySet`; `internal/relay/server.go` `replaceKeySet`, `closeKeyInvalid` |
-| Connection log | Implemented | `internal/relay/connlog.go` |
+| Connection log | Implemented | `internal/relay/connlog.go`; `internal/relay/leg.go` `(*leg).handshakeFailureReason`; `internal/relay/server.go` `tlsConfig` |
 | Status record file and version check | Implemented | `internal/relay/status.go` `Status`, `Status.UsersDigest`, `ReadStatus`, `startStatus`; `internal/relay/versioncheck.go` `startVersionCheck` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`, `internal/relay/relayusers/edit.go`, `internal/relay/adoption.go` `WaitAdopted` |

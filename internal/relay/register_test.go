@@ -442,7 +442,7 @@ func registrationForConn(t *testing.T, conn *tls.Conn, relayAddr string, pub ed2
 func newPipeLeg(t *testing.T, srv *server) (*leg, *tls.Conn, net.Conn) {
 	t.Helper()
 	serverConn, clientConn := net.Pipe()
-	serverTLS := tls.Server(serverConn, srv.tlsConfig())
+	serverTLS := tls.Server(serverConn, srv.tlsConfig(nil))
 	clientTLS := tls.Client(clientConn, testTLSConfig())
 	errs := make(chan error, 1)
 	go func() { errs <- serverTLS.Handshake() }()

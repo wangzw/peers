@@ -54,13 +54,21 @@ func refusedCloseReason(reason relaypb.RefuseReason) string {
 	return "refused_" + strings.ToLower(name)
 }
 
+// unauthenticatedSource is the pending count of one source's legs that closed
+// without a valid key, and the counts of those whose TLS handshake failed, per
+// reason.
+type unauthenticatedSource struct {
+	count   int
+	reasons map[string]int
+}
+
 // connLog writes the relay's connection log. It is safe for concurrent use.
 type connLog struct {
 	log   *slog.Logger
 	clock func() time.Time
 
 	mu        sync.Mutex
-	unauthed  map[string]int
+	unauthed  map[string]*unauthenticatedSource
 	lastFlush time.Time
 }
 
@@ -70,7 +78,7 @@ func newConnLog(log *slog.Logger, clock func() time.Time) *connLog {
 	return &connLog{
 		log:       log,
 		clock:     clock,
-		unauthed:  make(map[string]int),
+		unauthed:  make(map[string]*unauthenticatedSource),
 		lastFlush: clock(),
 	}
 }
@@ -111,10 +119,19 @@ func appendString(attrs []slog.Attr, key, value string) []slog.Attr {
 }
 
 // unauthenticated counts one leg from source that closes without a valid key.
-func (l *connLog) unauthenticated(source string) {
+// reason, when not empty, is why its TLS handshake failed.
+func (l *connLog) unauthenticated(source, reason string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.unauthed[source]++
+	entry := l.unauthed[source]
+	if entry == nil {
+		entry = &unauthenticatedSource{reasons: make(map[string]int)}
+		l.unauthed[source] = entry
+	}
+	entry.count++
+	if reason != "" {
+		entry.reasons[reason]++
+	}
 }
 
 // flushIfDue writes the unauthenticated lines when a minute has passed since
@@ -137,15 +154,21 @@ func (l *connLog) flush() {
 	l.writeUnauthenticated()
 }
 
-// writeUnauthenticated writes one line per source with its count. The caller
-// holds l.mu.
+// writeUnauthenticated writes one line per source with its count and the
+// non-zero counts of its failed TLS handshakes by reason. The caller holds
+// l.mu.
 func (l *connLog) writeUnauthenticated() {
 	if len(l.unauthed) == 0 {
 		return
 	}
-	for source, count := range l.unauthed {
-		l.log.LogAttrs(context.Background(), slog.LevelInfo, "relay: unauthenticated connections",
-			slog.String("source", source), slog.Int("count", count))
+	for source, entry := range l.unauthed {
+		attrs := []slog.Attr{slog.String("source", source), slog.Int("count", entry.count)}
+		for _, reason := range tlsReasons {
+			if count := entry.reasons[reason]; count > 0 {
+				attrs = append(attrs, slog.Int(reason, count))
+			}
+		}
+		l.log.LogAttrs(context.Background(), slog.LevelInfo, "relay: unauthenticated connections", attrs...)
 	}
-	l.unauthed = make(map[string]int)
+	l.unauthed = make(map[string]*unauthenticatedSource)
 }
