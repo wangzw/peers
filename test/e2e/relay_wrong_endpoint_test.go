@@ -49,7 +49,7 @@ func TestRelayWrongEndpoint(t *testing.T) {
 	// A does not listen, so B's only candidate for it is the relay address and
 	// every re-establishment attempt reaches the relay.
 	rweStartBroker(t, hostA, "a", faulty.Addr(), true, "broker:\n  listen: \"\"\n")
-	rweStartBroker(t, hostB, "b", faulty.Addr(), false, "link:\n  reconnect_max: 3s\n")
+	rweStartBroker(t, hostB, "b", faulty.Addr(), false, fmt.Sprintf("link:\n  reconnect_max: 3s\n  reconnect_grace: %s\n", rweReconnectGrace))
 	rweStartBroker(t, hostC, "c", faulty.Addr(), true)
 
 	// C is registered at the relay, so a dial can be joined to it in place of A.
@@ -99,7 +99,7 @@ func TestRelayWrongEndpoint(t *testing.T) {
 	since = time.Now()
 	c.ResetConn(t, "hostB", relayed)
 
-	rweWaitDialAttempts(t, faulty, idA, since, 8)
+	rweWaitDialAttempts(t, faulty, idA, since, rweMinAttempts)
 	rweWaitNotConnected(t, hostB, rweAlias)
 	rweWaitDetail(t, opB, rweAlias, rweWrongPhrase)
 	rweWaitBrokerListDetail(t, hostB, rweAlias, rweWrongPhrase)
@@ -203,17 +203,37 @@ func rweOneConn(t *testing.T, c *harness.Cluster, node, remote string) harness.T
 
 // rweWaitTolerance covers the time one attempt adds to the backoff wait: the
 // TCP, TLS and wrong-endpoint rejection round trip through the faulty relay.
-// The project-wide margin is three seconds.
+// The project-wide margin is three seconds, so a gap may exceed 1.5 times
+// link.reconnect_max only by that margin.
 const rweWaitTolerance = 3 * time.Second
 
 // rweReconnectMax is link.reconnect_max in this test's configuration. It is
-// longer than FastReconnectMax so the first wait stays well below the cap even
+// longer than FastReconnectMax so the first gap stays well below the cap even
 // when one attempt's round trip is slow.
 const rweReconnectMax = 3 * time.Second
 
+// rweReconnectGrace is link.reconnect_grace on the dialer. The default of two
+// minutes outlasts this test, and FastTimers leaves the grace at the default;
+// the short value here lets the growth after the grace period happen inside the
+// test. Every wait inside the grace period is link.reconnect_min (100ms) plus
+// an offset, so at most two waits after the first can begin inside 200ms and
+// the growth starts from link.reconnect_min well within the test.
+const rweReconnectGrace = 200 * time.Millisecond
+
+// rweMinAttempts is how many attempts the backoff assertions need. The wait
+// before the first attempt is not measured, so eleven attempts give ten gaps.
+// With at most two gaps inside the grace period, at least eight gaps carry the
+// growth: from link.reconnect_min (100ms in FastTimers) it doubles up to
+// link.reconnect_max (3s here), so the last gaps sit at the cap. Without the
+// cap the intervals after it are 3.2s, 6.4s and 12.8s; an offset can keep 6.4s
+// below the 1.5 times the cap plus tolerance bound of 7.5s, so the third
+// interval past the cap, at least 12.8s, must be among the gaps for the check
+// to fail a doubling without a cap. Fewer attempts would leave that case
+// passing by the luck of a small offset.
+const rweMinAttempts = 11
+
 // rweWaitDialAttempts waits until the faulty relay has accepted want dials
-// naming id after since, then checks REQ-relay-037: the first waits strictly
-// grow and no wait exceeds link.reconnect_max by more than the tolerance.
+// naming id after since, then checks REQ-relay-037 through rweAssertBackoff.
 // Attempts before since belong to the pairing and do not share the reset
 // link's backoff sequence.
 func rweWaitDialAttempts(t *testing.T, faulty *harness.FaultyRelay, id string, since time.Time, want int) {
@@ -231,19 +251,20 @@ func rweWaitDialAttempts(t *testing.T, faulty *harness.FaultyRelay, id string, s
 	rweAssertBackoff(t, attempts)
 }
 
-// rweAssertBackoff checks the gaps between attempts in arrival order: the
-// backoff starts at link.reconnect_min, so the first gap is below the cap; it
-// grows to link.reconnect_max, so the last gap reaches the cap; and no gap
-// exceeds the cap plus the tolerance. A constant cap fails the first check and
-// a missing cap fails the third.
+// rweAssertBackoff checks REQ-relay-037: the growth starts at
+// link.reconnect_min after link.reconnect_grace, so the first gap is below the
+// cap; the gaps reach link.reconnect_max; and none exceeds 1.5 times it beyond
+// the tolerance. A backoff that starts at the cap fails the first check, gaps
+// that never grow fail the second, and a doubling without a cap fails the
+// third.
 func rweAssertBackoff(t *testing.T, attempts []time.Time) {
 	t.Helper()
 	gaps := make([]time.Duration, 0, len(attempts)-1)
 	for i := 1; i < len(attempts); i++ {
 		gaps = append(gaps, attempts[i].Sub(attempts[i-1]))
 	}
-	if len(gaps) < 3 {
-		t.Fatalf("only %d waits between attempts, want at least 3", len(gaps))
+	if len(gaps) < rweMinAttempts-1 {
+		t.Fatalf("only %d waits between attempts, want at least %d", len(gaps), rweMinAttempts-1)
 	}
 	if gaps[0] >= rweReconnectMax {
 		t.Fatalf("the first wait is %s, already at link.reconnect_max %s; the backoff does not grow", gaps[0], rweReconnectMax)
@@ -251,9 +272,10 @@ func rweAssertBackoff(t *testing.T, attempts []time.Time) {
 	if last := gaps[len(gaps)-1]; last < rweReconnectMax {
 		t.Fatalf("the waits stop at %s, below link.reconnect_max %s", last, rweReconnectMax)
 	}
+	limit := rweReconnectMax*3/2 + rweWaitTolerance
 	for i, gap := range gaps {
-		if gap > rweReconnectMax+rweWaitTolerance {
-			t.Fatalf("wait %d is %s, above link.reconnect_max %s plus %s", i+1, gap, rweReconnectMax, rweWaitTolerance)
+		if gap > limit {
+			t.Fatalf("wait %d is %s, above 1.5 times link.reconnect_max %s plus %s", i+1, gap, rweReconnectMax, rweWaitTolerance)
 		}
 	}
 }
