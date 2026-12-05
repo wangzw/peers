@@ -1,0 +1,177 @@
+package relayserver
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	forwardBufferSize         = 32 * 1024
+	defaultIdleTimeout        = 2 * time.Minute
+	defaultPingInterval       = 30 * time.Second
+	defaultFrameTimeout       = 60 * time.Second
+	defaultDataWriteTimeout   = 30 * time.Second
+	controlFrameWindow        = time.Second
+	maxControlFramesPerWindow = 2
+)
+
+var (
+	forwardBufferGets atomic.Int64
+	forwardBufferPuts atomic.Int64
+)
+
+func getForwardBuffer() *[]byte {
+	forwardBufferGets.Add(1)
+	return forwardBuffers.Get().(*[]byte)
+}
+
+func putForwardBuffer(buf *[]byte) {
+	forwardBufferPuts.Add(1)
+	forwardBuffers.Put(buf)
+}
+
+var (
+	errFramePing       = errors.New("relayserver: ping frame")
+	errFramePong       = errors.New("relayserver: pong frame")
+	errFrameClose      = errors.New("relayserver: close frame")
+	errFrameText       = errors.New("relayserver: text message")
+	errFrameTooBig     = errors.New("relayserver: message too big")
+	errFrameFragmented = errors.New("relayserver: fragmented message")
+	errFrameProtocol   = errors.New("relayserver: protocol error")
+)
+
+var forwardBuffers = sync.Pool{New: func() any { return make([]byte, forwardBufferSize) }}
+
+// dataConn is one data connection of a relayed connection.
+//
+// ReadMessage reads one frame into buf and returns (n, nil) only for a binary
+// message sent as one frame with the final bit set, its payload in buf[:n].
+// Every other frame returns an error wrapping one of errFramePing (payload in
+// buf[:n]), errFramePong, errFrameClose, errFrameText, errFrameTooBig,
+// errFrameFragmented or errFrameProtocol; any other error means the
+// connection failed. ReadMessage is called from one goroutine at a time.
+//
+// WriteMessage, Ping, Pong and Close are safe to call concurrently with each
+// other and with that one ReadMessage. Close is idempotent, the first cause
+// winning, and makes a pending call return an error.
+type dataConn interface {
+	ReadMessage(buf []byte) (int, error)
+	WriteMessage([]byte) error
+	Ping() error
+	Pong(payload []byte) error
+	Close(closeCause) error
+}
+
+// bandwidth takes the tokens a message costs from the sending relay user's
+// bucket and then from the relay-wide bucket. waited is the time it had to
+// wait; its error ends the direction that called it.
+type bandwidth interface {
+	takeBandwidth(ctx context.Context, user string, cost int) (waited time.Duration, err error)
+}
+
+// closeCause is the reason a data connection closes.
+type closeCause int
+
+const (
+	causePeerClosed closeCause = iota + 1
+	causeIdleTimeout
+	causePingTimeout
+	causeWriteTimeout
+	causeKeyInvalid
+	causeQuotaExhausted
+	causeProtocolError
+	causeMessageTooBig
+	causeTextMessage
+	causeRelayStopping
+	causeSelfClosed
+)
+
+// String returns the close reason the relay reports for the cause.
+func (c closeCause) String() string {
+	switch c {
+	case causePeerClosed, causeSelfClosed:
+		return "peer_closed"
+	case causeIdleTimeout:
+		return "idle_timeout"
+	case causePingTimeout:
+		return "ping_timeout"
+	case causeWriteTimeout:
+		return "write_timeout"
+	case causeKeyInvalid:
+		return "key_invalid"
+	case causeQuotaExhausted:
+		return "quota_exhausted"
+	case causeProtocolError:
+		return "protocol_error"
+	case causeMessageTooBig:
+		return "message_too_big"
+	case causeTextMessage:
+		return "text_message"
+	case causeRelayStopping:
+		return "relay_stopping"
+	default:
+		return "unset"
+	}
+}
+
+// Error returns the close reason, so the cause can be a context cancellation
+// cause.
+func (c closeCause) Error() string { return c.String() }
+
+// sideInfo describes the two sides of a relayed connection. A zero duration
+// takes the fixed rule; a nil idleTimeout takes the default idle timeout.
+type sideInfo struct {
+	dialerUser   string
+	targetUser   string
+	idleTimeout  func() time.Duration
+	pingInterval time.Duration
+	frameTimeout time.Duration
+	writeTimeout time.Duration
+}
+
+func (s sideInfo) pingEvery() time.Duration {
+	if s.pingInterval > 0 {
+		return s.pingInterval
+	}
+	return defaultPingInterval
+}
+
+func (s sideInfo) frameLimit() time.Duration {
+	if s.frameTimeout > 0 {
+		return s.frameTimeout
+	}
+	return defaultFrameTimeout
+}
+
+func (s sideInfo) writeLimit() time.Duration {
+	if s.writeTimeout > 0 {
+		return s.writeTimeout
+	}
+	return defaultDataWriteTimeout
+}
+
+func (s sideInfo) idleLimit() time.Duration {
+	if s.idleTimeout != nil {
+		if d := s.idleTimeout(); d > 0 {
+			return d
+		}
+	}
+	return defaultIdleTimeout
+}
+
+// closeResult is what forward reports when a relayed connection ends.
+type closeResult struct {
+	fromDialer int64
+	fromTarget int64
+	throttled  time.Duration
+	cause      closeCause
+}
+
+func forward(ctx context.Context, dialer, target dataConn, sides sideInfo, bw bandwidth, m *meter) closeResult {
+	_ = dialer.Close(causeRelayStopping)
+	_ = target.Close(causeRelayStopping)
+	return closeResult{}
+}
