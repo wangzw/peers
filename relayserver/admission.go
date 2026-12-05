@@ -3,6 +3,7 @@ package relayserver
 import (
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 )
 
@@ -100,6 +101,14 @@ func (t *tracked) full() bool {
 	return false
 }
 
+// sourceCount is one source's total of closed unauthenticated connections and
+// untrusted forwarding requests.
+type sourceCount struct {
+	count               int
+	reasons             [numCloseReasons]int
+	untrustedForwarding int
+}
+
 // untrustedMinute is the untrusted forwarding request count of one minute.
 type untrustedMinute struct {
 	minute time.Time
@@ -110,13 +119,25 @@ type untrustedMinute struct {
 // slots holding unauthenticated ones, the per-source counts and the close
 // reasons. Its methods are safe for concurrent use.
 type admission struct {
-	untrustedMinutes []untrustedMinute
+	mu  sync.Mutex
+	cfg admissionConfig
+	now func() time.Time
+
+	untrustedMinutes  []untrustedMinute
+	lastUntrustedPeer netip.Addr
+	lastUntrustedAt   time.Time
+	sources           map[string]*sourceCount
 }
 
 // newAdmission returns an admission that applies cfg and reads the current
 // time from now.
 func newAdmission(cfg admissionConfig, now func() time.Time) *admission {
-	return &admission{}
+	cfg.trustedGateways = append([]netip.Prefix(nil), cfg.trustedGateways...)
+	return &admission{
+		cfg:     cfg,
+		now:     now,
+		sources: make(map[string]*sourceCount),
+	}
 }
 
 // accept admits c, or closes it and reports false when admission ends it at
@@ -153,7 +174,17 @@ func (a *admission) reconfigure(cfg admissionConfig) {}
 
 // state returns admission's current connection counts.
 func (a *admission) state() admissionState {
-	return admissionState{}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.pruneUntrustedLocked(a.now())
+	st := admissionState{}
+	for _, minute := range a.untrustedMinutes {
+		st.untrustedForwarding += minute.count
+	}
+	if a.lastUntrustedPeer.IsValid() {
+		st.lastUntrustedPeer = a.lastUntrustedPeer
+	}
+	return st
 }
 
 // summaries returns the closed-connection counts per source and resets them.
