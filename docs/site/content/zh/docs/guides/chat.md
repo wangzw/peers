@@ -23,6 +23,8 @@ peers chat new alice
 
 新会话第一次登记时，只要 Broker 和项目配置文件都允许自动加入，程序就会加入存下的每个默认 topic。之后恢复的会话不会自动加入这些 topic。
 
+两个 Agent 只有在至少同在一个 topic，并且登记在同一个 Broker 或两个已连接的 Broker 上时，才能互相看见（见 [topic]({{< relref "/docs/concepts/topics" >}})）。如果创建会话的目录既没有列出 topic 的项目配置文件，也不是带 `origin` 的 git 仓库，这个会话就没有默认 topic，不会自行加入任何 topic。在它加入 topic 之前，其他 Agent 看不到它，`/agents` 列不出任何 Agent，按名字发送会报 `Not sent: no agent named "bob" on Broker hostB; agents are visible only to agents they share a topic with (code: not_found)`。与对方商定一个 topic 名，双方都运行 `/join <topic>`（行模式见下文）。会话会记住这条成员关系，并在之后每次登记时重新加入（见“会话记住什么”一节）。在这样的会话里，不带 topic 的 `/join` 会报 `Join failed: this agent has no default topic; pass a topic name (code: invalid_argument)`。
+
 ## 使用交互界面
 
 设置收件人后，提示行会显示当前收件人。输入的每一行是以下之一：
@@ -78,6 +80,8 @@ peers chat resume alice
 | `list_agents` | `topic`、`broker`、`name`（都可选） |
 | `list_topics` | 无 |
 | `quit` | 无 |
+
+没有默认 topic 的会话用 `{"op":"join","name":"<topic>"}` 加入一个 topic；此时不带 `name` 的 `join` 会以 `invalid_argument` 失败。在会话与另一个 Agent 同在一个 topic 之前，`list_agents` 不返回任何 Agent，按名字 `send` 会以 `not_found` 失败，其 `message` 说明 Agent 之间只有同在一个 topic 才能互相看见。
 
 每条输入可以带一个 `id`，结果会原样带回。一次交互可以是这样：
 
