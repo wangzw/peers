@@ -202,8 +202,9 @@ func TestRelayServiceInstallUserLevelOtherBroker(t *testing.T) {
 }
 
 // TestRelayServiceInstallSystemLevel checks installing the relay service as
-// root: it runs at the system level as root, accepts a Broker's registration,
-// creates no group and grants the admin group nothing on its files.
+// root: it runs at the system level as the relay account, accepts a Broker's
+// registration, creates only the relay group and grants the admin group
+// nothing on its files.
 func TestRelayServiceInstallSystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
 		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
@@ -266,21 +267,40 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 		if !running {
 			t.Fatalf("the system relay service reports no main process")
 		}
-		if uid := relayInstallProcessUID(t, pid); uid != 0 {
-			t.Errorf("the system relay's main process runs as uid %d, want 0", uid)
+		relayUID, relayGID := accountIDs(t, "peers-relay")
+		if relayUID == 0 {
+			t.Fatalf("the relay account has user id 0")
+		}
+		if uid := relayInstallProcessUID(t, pid); uid != relayUID {
+			t.Errorf("the system relay's main process runs as uid %d, want the relay account's %d", uid, relayUID)
+		}
+		if gid := relayInstallProcessGID(t, pid); gid != relayGID {
+			t.Errorf("the system relay's main process runs with gid %d, want the relay group's %d", gid, relayGID)
 		}
 	})
 
 	t.Run("REQ-broker-config-124", func(t *testing.T) {
 		groupsAfter := mustRun(t, "root", nil, "getent", "group").Stdout
-		if groupsAfter != groupsBefore {
-			t.Errorf("the group list changed across the relay installation:\nbefore:\n%s\nafter:\n%s",
-				groupsBefore, groupsAfter)
+		added := addedGroupLines(groupsBefore, groupsAfter)
+		if len(added) != 1 || !strings.HasPrefix(added[0], "peers-relay:") {
+			t.Errorf("the group list gained %q, want only the relay group", added)
+		}
+		relayUID, relayGID := accountIDs(t, "peers-relay")
+		if relayUID == 0 {
+			t.Fatalf("the relay account has user id 0")
+		}
+		groupLine := mustRun(t, "root", nil, "getent", "group", "peers-relay").Stdout
+		fields := strings.Split(strings.TrimSpace(groupLine), ":")
+		if len(fields) < 4 || fields[2] != strconv.Itoa(relayGID) {
+			t.Errorf("the relay account's primary group is not the relay group: %q", groupLine)
+		}
+		if len(fields) >= 4 && fields[3] != "" {
+			t.Errorf("the relay group lists members %q, want only the account's primary group", fields[3])
 		}
 		for _, path := range []string{files.Config, files.Users} {
-			_, _, mode := fileOwnerAndMode(t, path)
-			if mode.Perm()&0o070 != 0 {
-				t.Errorf("%s mode = %#o, want no group permission", path, mode)
+			uid, gid, mode := fileOwnerAndMode(t, path)
+			if uid != 0 || int(gid) != relayGID || mode != 0o640 {
+				t.Errorf("%s is %d:%d with mode %#o, want 0:%d with mode 0640", path, uid, gid, mode, relayGID)
 			}
 		}
 	})
@@ -298,14 +318,16 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 	})
 
 	t.Run("REQ-relay-062", func(t *testing.T) {
+		relayUID, relayGID := accountIDs(t, "peers-relay")
 		for _, path := range []string{files.Config, files.Users} {
-			uid, _, mode := fileOwnerAndMode(t, path)
-			if uid != 0 {
-				t.Errorf("%s owner = %d, want 0", path, uid)
+			uid, gid, mode := fileOwnerAndMode(t, path)
+			if uid != 0 || int(gid) != relayGID || mode != 0o640 {
+				t.Errorf("%s is %d:%d with mode %#o, want 0:%d with mode 0640", path, uid, gid, mode, relayGID)
 			}
-			if mode != 0o600 {
-				t.Errorf("%s mode = %#o, want 0600", path, mode)
-			}
+		}
+		if uid, gid, mode := fileOwnerAndMode(t, files.DataDir); int(uid) != relayUID || int(gid) != relayGID || mode != 0o700 {
+			t.Errorf("%s is %d:%d with mode %#o, want %d:%d with mode 0700",
+				files.DataDir, uid, gid, mode, relayUID, relayGID)
 		}
 
 		// The admin group exists only with the Broker service installed.
@@ -336,15 +358,21 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 					path, filepath.Dir(systemConfigPath))
 			}
 		}
-		if files.DataDir == brokerData {
-			t.Errorf("the relay data directory is the Broker's data directory %s", brokerData)
+		relayUID, relayGID := accountIDs(t, "peers-relay")
+		if files.DataDir == brokerData || strings.HasPrefix(files.DataDir, brokerData+string(os.PathSeparator)) {
+			t.Errorf("the relay data directory %s lies in the Broker's data directory %s", files.DataDir, brokerData)
 		}
-		if !strings.HasPrefix(files.DataDir, brokerData+string(os.PathSeparator)) {
-			t.Errorf("the relay data directory %s does not lie under the level's data directory %s",
-				files.DataDir, brokerData)
+		if uid, gid, mode := fileOwnerAndMode(t, files.DataDir); int(uid) != relayUID || int(gid) != relayGID || mode != 0o700 {
+			t.Errorf("%s is %d:%d with mode %#o, want %d:%d with mode 0700",
+				files.DataDir, uid, gid, mode, relayUID, relayGID)
 		}
-		if _, err := os.Stat(files.DataDir); err != nil {
-			t.Errorf("the relay data directory %s: %v", files.DataDir, err)
+		runtimeDir := "/run/peers-relay"
+		if uid, gid, mode := fileOwnerAndMode(t, runtimeDir); int(uid) != relayUID || int(gid) != relayGID || mode != 0o700 {
+			t.Errorf("%s is %d:%d with mode %#o, want %d:%d with mode 0700",
+				runtimeDir, uid, gid, mode, relayUID, relayGID)
+		}
+		if res := runWithEnv(t, "peers-relay", nil, "ls", brokerData); res.ExitCode == 0 {
+			t.Errorf("the relay account listed the Broker's data directory %s:\n%s", brokerData, res.Stdout)
 		}
 	})
 }
@@ -612,16 +640,38 @@ func relayInstallAssertGeneratedFileOwnerAndMode(t *testing.T, account string, f
 	t.Helper()
 
 	wantUID := uint32(0)
-	if account != "root" {
+	wantGID := uint32(0)
+	wantMode := os.FileMode(0o600)
+	var relayUID, relayGID int
+	if account == "root" {
+		relayUID, relayGID = accountIDs(t, "peers-relay")
+		if relayUID == 0 {
+			t.Fatalf("the relay account has user id 0")
+		}
+		wantGID = uint32(relayGID)
+		wantMode = 0o640
+	} else {
 		wantUID = syscontainer.AccountUID(t, account)
 	}
 	for _, path := range []string{files.Config, files.Users} {
-		uid, _, mode := fileOwnerAndMode(t, path)
+		uid, gid, mode := fileOwnerAndMode(t, path)
 		if uid != wantUID {
 			t.Errorf("%s owner = %d, want %d", path, uid, wantUID)
 		}
-		if mode != 0o600 {
-			t.Errorf("%s mode = %#o, want 0600", path, mode)
+		if account == "root" && gid != wantGID {
+			t.Errorf("%s group = %d, want %d", path, gid, wantGID)
+		}
+		if mode != wantMode {
+			t.Errorf("%s mode = %#o, want %#o", path, mode, wantMode)
+		}
+	}
+	if account == "root" {
+		uid, gid, mode := fileOwnerAndMode(t, files.DataDir)
+		if int(uid) != relayUID || int(gid) != relayGID {
+			t.Errorf("%s is owned by %d:%d, want %d:%d", files.DataDir, uid, gid, relayUID, relayGID)
+		}
+		if mode != 0o700 {
+			t.Errorf("%s mode = %#o, want 0700", files.DataDir, mode)
 		}
 	}
 }
@@ -727,6 +777,48 @@ func relayInstallProcessUID(t *testing.T, pid int) int {
 	}
 	t.Fatalf("pid %d has no Uid line", pid)
 	return 0
+}
+
+// relayInstallProcessGID returns a process's real group id, read from /proc.
+func relayInstallProcessGID(t *testing.T, pid int) int {
+	t.Helper()
+
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatalf("reading the status of pid %d: %v", pid, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		value, ok := strings.CutPrefix(line, "Gid:")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(value)
+		if len(fields) == 0 {
+			break
+		}
+		gid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			t.Fatalf("parsing the gid of pid %d: %v", pid, err)
+		}
+		return gid
+	}
+	t.Fatalf("pid %d has no Gid line", pid)
+	return 0
+}
+
+// addedGroupLines returns the lines of after that before does not hold.
+func addedGroupLines(before, after string) []string {
+	known := make(map[string]bool)
+	for _, line := range strings.Split(strings.TrimSpace(before), "\n") {
+		known[line] = true
+	}
+	var added []string
+	for _, line := range strings.Split(strings.TrimSpace(after), "\n") {
+		if line != "" && !known[line] {
+			added = append(added, line)
+		}
+	}
+	return added
 }
 
 func relayInstallLevel(account string) string {
