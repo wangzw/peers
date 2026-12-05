@@ -25,6 +25,13 @@ func (l *ledger) addRegistration(user string, takesOver bool) refusal {
 	return refusal{}
 }
 
+// addRegistrationCount restores one registration count of user without a limit
+// check. It undoes a release when a superseded registration is restored after
+// its replacement could not be written.
+func (l *ledger) addRegistrationCount(user string) {
+	l.user(user).registrations++
+}
+
 // endRegistration releases one registration count of user.
 func (l *ledger) endRegistration(user string) {
 	now := l.clock.Now()

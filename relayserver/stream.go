@@ -94,16 +94,24 @@ func (s *Server) runRegistration(c *reqContext, reg *registration, heartbeat, ti
 			timeout.Stop()
 			timeout = s.clock.NewTimer(reg.timeout)
 		case ev := <-reg.queue:
+			if ev.dial != nil {
+				s.ledger.mu.Lock()
+				if ev.dial.done {
+					// The dial ended before its event was written, so the
+					// target must not receive it and it must not count as
+					// notified.
+					s.releaseDialCountLocked(reg, ev.dial)
+					s.ledger.mu.Unlock()
+					continue
+				}
+				// Marked before the write, so a stop from another goroutine
+				// cannot take the dial as unnotified while it is being sent.
+				ev.dial.notified = true
+				s.ledger.mu.Unlock()
+			}
 			if err := s.writeSSE(c.w, ev.name, ev.data, s.config().StreamWriteTimeout); err != nil {
 				reason = regWriteTimeout
 				return
-			}
-			if ev.dial != nil {
-				// The target has now seen the dial, so the dial outlives its
-				// registration until its accept deadline.
-				s.ledger.mu.Lock()
-				ev.dial.notified = true
-				s.ledger.mu.Unlock()
 			}
 			if ev.closes {
 				reason = ev.reason

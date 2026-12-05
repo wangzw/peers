@@ -57,13 +57,16 @@ func (c *reqContext) handleConnect() {
 	s.ledger.mu.Lock()
 	d := s.dials[parsed.dialID]
 	user, keyID := "", ""
+	used := false
 	if d != nil {
 		switch parsed.purpose {
 		case tokenDialer:
 			user, keyID = d.dialerUser, d.dialerKeyID
+			used = d.dialerConn != nil
 		case tokenTarget:
 			if d.accepted {
 				user, keyID = d.targetUser, d.acceptingKeyID
+				used = d.targetConn != nil
 			}
 		}
 	}
@@ -73,9 +76,20 @@ func (c *reqContext) handleConnect() {
 		c.refuse(relayproto.CodeTokenInvalid, relayproto.ErrorObject{Message: "the token names no dial or does not verify"})
 		return
 	}
+	// The token names its dial and so its relay user, which a refusal of an
+	// expired or used token records.
+	c.user, c.keyID = user, keyID
 	if !now.Before(parsed.expiry) {
 		c.reason = reasonTokenInvalid
+		c.noteRefusal(relayproto.CodeTokenExpired, "", "", "")
 		c.refuse(relayproto.CodeTokenExpired, relayproto.ErrorObject{Message: "the token has expired"})
+		return
+	}
+	// The slot is checked before the upgrade, so a request that is not an
+	// upgrade still learns token_used rather than bad_request.
+	if used {
+		c.noteRefusal(relayproto.CodeTokenUsed, "", "", "")
+		c.refuse(relayproto.CodeTokenUsed, relayproto.ErrorObject{Message: "the token's slot is already taken"})
 		return
 	}
 	c.authenticated = true
@@ -84,6 +98,10 @@ func (c *reqContext) handleConnect() {
 	}
 	conn, err := relayws.Accept(c.w, c.r, relayws.ServerOptions{Subprotocol: relayproto.Subprotocol})
 	if err != nil {
+		// A data connection carries exactly one upgrade request, so a request
+		// that does not upgrade closes the connection after its answer.
+		c.w.Header().Set("Connection", "close")
+		c.reason = reasonBadRequest
 		c.refuse(relayproto.CodeBadRequest, relayproto.ErrorObject{Message: "the request is not a WebSocket upgrade with the relay's subprotocol"})
 		return
 	}
@@ -94,6 +112,12 @@ func (c *reqContext) handleConnect() {
 // its pair.
 func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 	s := c.s
+	session, running := s.sessions.enter(func() { _ = conn.Close() })
+	if !running {
+		refuseConn(conn, relayproto.CodeRelayStopping, relayproto.ErrorObject{Message: "the relay is stopping"})
+		return
+	}
+	defer s.sessions.leave(session)
 	cfg := s.config()
 	s.ledger.mu.Lock()
 	d := s.dials[parsed.dialID]
@@ -105,6 +129,7 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 	if parsed.purpose == tokenDialer {
 		if d.dialerConn != nil {
 			s.ledger.mu.Unlock()
+			c.noteRefusal(relayproto.CodeTokenUsed, "", "", "")
 			refuseConn(conn, relayproto.CodeTokenUsed, relayproto.ErrorObject{Message: "the token's slot is already taken"})
 			return
 		}
@@ -113,6 +138,7 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 	} else {
 		if d.targetConn != nil {
 			s.ledger.mu.Unlock()
+			c.noteRefusal(relayproto.CodeTokenUsed, "", "", "")
 			refuseConn(conn, relayproto.CodeTokenUsed, relayproto.ErrorObject{Message: "the token's slot is already taken"})
 			return
 		}
@@ -121,15 +147,21 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 	}
 	d.arrivals++
 	second := d.arrivals == 2
+	var ctx context.Context
 	if second {
 		if ref := s.ledger.splice(d.reservation); !ref.ok() {
 			d.failed = true
+			d.ended = true
 			s.refuseDialOnRegistrationLocked(d.reg, relayproto.LimitRelayedConnections, d.dialerTag)
 			s.ledger.release(d.reservation)
 			delete(s.dials, d.id)
 		} else {
 			d.paired = true
 			s.meter.active(d.targetUser)
+			// The pair's context and cancel are created in the same critical
+			// section that marks it paired, so revocation and Shutdown reach it
+			// from the moment it is paired, including while the 101s are written.
+			ctx, d.cancel = context.WithCancelCause(context.Background())
 		}
 		close(d.pairCh)
 		close(d.pairSignal)
@@ -154,6 +186,11 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 		s.emitDialFailed(d, "target_busy")
 		return
 	}
+	// Shutdown that ran before this dial stored its cancel could not reach it.
+	// Cancel it now so forwarding does not outlive Shutdown.
+	if s.isStopped() {
+		d.cancel(causeRelayStopping)
+	}
 	if err := dialerConn.Complete(); err != nil {
 		_ = targetConn.Close()
 		s.completeFailed(d)
@@ -164,7 +201,7 @@ func (c *reqContext) runDataConnection(conn *relayws.Conn, parsed parsedToken) {
 		s.completeFailed(d)
 		return
 	}
-	s.forwardPair(d, dialerConn, targetConn)
+	s.forwardPair(d, ctx, dialerConn, targetConn)
 }
 
 // waitPair holds one data connection until its peer arrives or it times out.
@@ -174,10 +211,12 @@ func (c *reqContext) waitPair(d *dial, conn *relayws.Conn, cfg Config) {
 	select {
 	case <-d.pairCh:
 		return
+	case <-d.endCh:
+		refuseConn(conn, relayproto.CodeTokenInvalid, relayproto.ErrorObject{Message: "a key of the dial is no longer valid"})
 	case <-timer.C():
 		c.abortPair(d, conn, relayproto.CodePairTimeout, "pair_timeout")
 	case <-c.r.Context().Done():
-		c.abortPair(d, conn, "", "peer_closed")
+		c.abortPair(d, conn, "", relayproto.ReasonDialerGone)
 	case <-c.s.stopCh:
 		c.abortPair(d, conn, relayproto.CodeRelayStopping, "relay_stopping")
 	}
@@ -187,8 +226,20 @@ func (c *reqContext) waitPair(d *dial, conn *relayws.Conn, cfg Config) {
 func (c *reqContext) abortPair(d *dial, conn *relayws.Conn, code relayproto.Code, reason string) {
 	s := c.s
 	s.ledger.mu.Lock()
-	if d.ended || d.arrivals >= 2 {
+	if d.arrivals >= 2 {
+		// The pair took both data connections, so forwardPair owns this one.
 		s.ledger.mu.Unlock()
+		return
+	}
+	if d.ended {
+		// The dial ended by another path; this connection is still ours to
+		// answer or close, or it would keep its slot until the peer goes away.
+		s.ledger.mu.Unlock()
+		if code == "" {
+			_ = conn.Close()
+		} else {
+			refuseConn(conn, code, relayproto.ErrorObject{Message: "the other data connection did not arrive"})
+		}
 		return
 	}
 	d.ended = true
@@ -215,16 +266,14 @@ func (s *Server) completeFailed(d *dial) {
 	s.ledger.release(d.reservation)
 	delete(s.dials, d.id)
 	s.ledger.mu.Unlock()
-	s.emitDialFailed(d, "peer_closed")
+	s.emitDialFailed(d, relayproto.ReasonDialerGone)
 }
 
-// forwardPair forwards a relayed connection and reports it closed.
-func (s *Server) forwardPair(d *dial, dialerConn, targetConn *relayws.Conn) {
-	ctx, cancel := context.WithCancelCause(context.Background())
-	s.ledger.mu.Lock()
-	d.cancel = cancel
-	s.ledger.mu.Unlock()
-	defer cancel(nil)
+// forwardPair forwards a relayed connection and reports it closed. Its context
+// and cancel were created when the pair was formed, so revocation and Shutdown
+// reach it even while the 101s are being written.
+func (s *Server) forwardPair(d *dial, ctx context.Context, dialerConn, targetConn *relayws.Conn) {
+	defer d.cancel(nil)
 
 	sides := sideInfo{
 		dialerUser:  d.dialerUser,
