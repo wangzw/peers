@@ -6,6 +6,8 @@ Tests need a peer unreachable, a connection cut, or the bytes of a connection ob
 
 A fault has to reach a connection somewhere. A stand-in for a peer can refuse or reset the connections it accepts, but it cannot reach a Broker's outbound connection to a real peer or relay, and no kernel rule may be used to reach it instead.
 
+A relay normally runs behind a gateway, an HTTPS reverse proxy that terminates the TLS a Broker opens and forwards plain HTTP to the relay. Gateways buffer streamed responses, cut idle connections, stop forwarding a connection, add or rewrite the client-address header and delay upgrade answers. These faults arise between the Broker's connection and the relay, after the dial, so a hook at the dialer cannot produce them.
+
 ## Options Considered
 
 ### Netfilter rules inside containers
@@ -34,6 +36,8 @@ A dial can carry its purpose, so that a fault can reach one kind of connection t
 
 Injection points exist only in test builds: a release build dials through the standard library and contains no hook.
 
+Faults of a gateway come from the test gateway in `test/e2e/node`, a user-space HTTPS reverse proxy that a node agent runs in front of a relay. It terminates TLS with a certificate from the test certificate authority, forwards HTTP/1.1 requests, WebSocket upgrades and server-sent event streams to the relay over plain HTTP, and adds the client's address in a forwarding header. Through the end-to-end control interface a test makes it buffer event streams, cut streamed responses and upgraded connections after an idle time, stop forwarding a connection without closing it, forge or strip the forwarding header, or delay upgrade answers, and can make it spread requests over a pool of upstream connections it keeps open, as gateways do. It listens on an address the test names, needs no privilege and changes no network configuration.
+
 ## Consequences
 
 - The real `net.Dialer` path no longer runs in container end-to-end tests. Local-host end-to-end tests and unit tests keep it covered.
@@ -46,3 +50,4 @@ Injection points exist only in test builds: a release build dials through the st
 
 - The product needs a TCP dial that cannot go through `internal/netdial`.
 - A fault cannot be expressed at the dialing side, and needs a hook nearer the connection instead.
+- A gateway behaviour a test needs cannot be produced by a user-space reverse proxy.
