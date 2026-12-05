@@ -31,6 +31,9 @@ type DialRule struct {
 	Targets []string
 	// Action is "refuse", "hold" or "reset_on_data".
 	Action string
+	// Purpose, when non-empty, limits the rule to connections dialed with
+	// exactly that purpose; empty applies it to every connection to its targets.
+	Purpose string
 }
 
 // DialConn is one dial attempt or relayed connection the proxy recorded.
@@ -57,6 +60,8 @@ type DialConn struct {
 	Origin string
 	// PID is the dialing process's pid, or 0 when it could not be read.
 	PID int
+	// Purpose is the purpose the dial carried, or "" when it carried none.
+	Purpose string
 	// At is when the DIAL line arrived.
 	At time.Time
 	// ConnectedAt is when the upstream dial succeeded.
@@ -76,6 +81,9 @@ type ConnMatch struct {
 	Local  string
 	Remote string
 	Target string
+	// Purpose, when non-empty, limits the match to connections dialed with that
+	// purpose; empty matches connections with and without one.
+	Purpose string
 }
 
 // DialProxy serves the PEERS_TEST_DIAL_PROXY wire protocol on a unix socket. It
