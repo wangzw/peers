@@ -32,11 +32,11 @@ Reading configuration and changing configuration are two tools, and generating a
 
 ## Decision
 
-A Broker's configuration is read and changed by an agent through tools, with separate tools for reading and writing marked with the read-only attribute; the pre-provisioned static key is the exception, set only in the configuration file and reported through the tools only as whether it is set ([ADR-static-pairing-key](adr-static-pairing-key.md)). User confirmation is left entirely to Claude Code's permission mechanism, and the Broker sets up no confirmation of its own. Whether the caller's account may perform the operation is decided separately by file permissions, independent of user confirmation. The Broker is responsible for auditing.
+A Broker's configuration is read and changed by an agent through tools, with separate tools for reading and writing marked with the read-only attribute; the pre-provisioned static key is the exception, set only in the configuration file and reported through the tools only as whether it is set ([ADR-static-pairing-key](adr-static-pairing-key.md)). Relay entries are the second exception: no tool changes any part of a relay entry, adds one or removes one; a person changes them at a terminal with `peers config relay add`, `change` and `remove`, which read the relay API key from a file or standard input, or by editing the configuration file. An entry holds a relay API key, and its address and self-signed trust setting decide which server receives that key. User confirmation is left entirely to Claude Code's permission mechanism, and the Broker sets up no confirmation of its own. Whether the caller's account may perform the operation is decided separately by file permissions, independent of user confirmation. The Broker is responsible for auditing.
 
 ## Consequences
 
-A user with the corresponding file permissions can complete pairing and configuration adjustments in a session. The user can allow only the read-only tools, or authorize generating a pairing key and changing configuration separately. The Broker needs no pending-approval state and no confirmation code.
+A user with the corresponding file permissions can complete pairing and configuration adjustments in a session. The user can allow only the read-only tools, or authorize generating a pairing key and changing configuration separately. The Broker needs no pending-approval state and no confirmation code. An agent whose session may run shell commands can still run `peers config relay`; whether it may is decided by that shell's permissions.
 
 **Costs accepted:**
 

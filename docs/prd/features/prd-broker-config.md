@@ -45,7 +45,7 @@ An agent whose account has read permission on the Broker's configuration file MU
 
 ### REQ-broker-config-002
 
-An agent whose account has write permission on the Broker's configuration file MUST be able to modify that Broker's options, except the cases `REQ-broker-pairing-031`, `REQ-broker-config-029` and `REQ-broker-config-075` specify as not modifiable through tools. The permission precondition is specified by `REQ-broker-config-021`.
+An agent whose account has write permission on the Broker's configuration file MUST be able to modify that Broker's options, except the cases `REQ-broker-pairing-031`, `REQ-broker-config-029`, `REQ-broker-config-075` and `REQ-broker-config-133` specify as not modifiable through tools. The permission precondition is specified by `REQ-broker-config-021`.
 
 - **Acceptance**: Change the alias to a new value; after the call succeeds, reading configuration again gives the new alias.
 - **Status**: Implemented
@@ -443,6 +443,22 @@ When the directory of its level's configuration file does not exist, `peers serv
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/service_run_config_dir_test.go` `TestREQBrokerConfig132_ServiceRunCreatesConfigDirectory` (user Broker); the system directories are covered by `TestPrepareDataDirsSystemPaths` in `internal/config/paths_coverage_test.go`, their modes under a restrictive umask by `TestPrepareDataDirsModesUnderUmask` in `internal/config`, and creation through `Load` by `TestLoadCreatesMissingUserDirectory` in `internal/config`
 
+### REQ-broker-config-133
+
+A tool, and `peers config set`, MUST NOT be able to add or remove a relay entry or change any item of one. Such a call MUST fail, naming for an existing entry `peers config relay change <name>` and `peers config relay remove <name>`, for a name with no entry `peers config relay add <name>`, and the configuration file, and MUST change neither the file nor the relays the Broker uses. Reading configuration through a tool MUST give each entry's name, address, self-signed trust setting and registration setting, and of its relay API key only whether it is set.
+
+- **Acceptance**: With relay R configured, `set_config` in a session and `peers config set` each change R's address, set R's self-signed trust setting to true, set R's registration setting to false, add an entry S and remove R: each call fails, the calls on R naming `peers config relay change R`, `peers config relay remove R` and the configuration file, the call on S naming `peers config relay add S` and the configuration file; the configuration file is unchanged, and the `relays` item of `list_brokers` lists R with its state unchanged. `get_config` gives R's name, address, self-signed trust setting and registration setting, and states that its key is set.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/entrycommands_test.go` `TestREQBrokerConfig133_RelayEntryNotChangeableByTools`
+
+### REQ-broker-config-134
+
+`peers config relay add`, `change`, `remove` and `list` MUST add, change, remove and list the relay entries of the Broker's configuration file. They MUST read a relay API key only from a file or from standard input, never from an argument, and MUST refuse a key file that other accounts can read or write, writing nothing. A changing command MUST keep the configuration file's owner, group and mode or write nothing, and, when the Broker runs, MUST wait until the Broker has adopted the change and report the resulting relay state and detail, exiting nonzero when the change was not adopted in time or the outcome is a failure.
+
+- **Acceptance**: As an account with write permission on the configuration file, with the Broker running: `peers config relay add home --address relay.example.test:443 --key-file -`, with the key typed at the prompt, adds the entry; the command returns after the Broker adopted it, states that relay home is registered and exits 0; neither its output nor the terminal shows the key. With `--key-file <path>` naming a file of mode 0600 the key is read from it; naming a file of mode 0644 the command fails, naming the file and `chmod 600`, writes nothing, and the Broker's relays are unchanged. Against a relay with a self-signed certificate, `add` without `--trust-self-signed` writes the entry and reports relay state registering with a detail naming `peers config relay change home --trust-self-signed`, exiting 1; that command then reports registered. With an address that spells the relay otherwise than its canonical address, `add` reports registration failed, naming both addresses, and exits 1. With a key the relay rejects, `add` reports registration failed with the cause and exits 1. `--register=false` adds the entry with registration off and reports that the relay accepted its key. `change home --key-file <path>` sets a new key, and the Broker registers with it. `peers config relay list` shows each entry's name, address, registration setting, self-signed trust setting, that its key is set, its relay state and detail, and no key. `peers config relay remove home` removes the entry; the relay disappears from the Relays table, and the registration there ends. An account that may write the configuration file but does not own it runs `change`: the command fails, naming the file's owner, and the file is unchanged. With no Broker running, `add` writes the entry and states that it applies when the Broker starts.
+- **Status**: Not implemented
+- **E2E test**: `test/e2e/relayreg/entrycommands_test.go` `TestREQBrokerConfig134_RelayEntryCommands`, `test/e2e/system/relay_entry_commands_test.go` `TestREQBrokerConfig134_ChangeRefusedForNonOwner`; a key typed at the prompt, including the prompt's input not being echoed, an address that spells the relay otherwise than its canonical address, the cause of a rejected key, and the report that the relay accepted the key of an entry with registration off have no test yet, which keeps the status at Not implemented.
+
 ### REQ-broker-config-049
 
 When installation, upgrade or uninstallation fails, the output MUST state the specific reason, and MUST NOT say only that it cannot connect or did not start.
@@ -677,17 +693,17 @@ The direct probe interval, at which the dialer of a [relayed link](../../glossar
 
 ### REQ-broker-config-075
 
-A relay API key MUST be settable only in the configuration file: setting, changing or deleting it through a tool or a terminal command MUST fail with an error stating that it can only be set in the configuration file, and MUST change neither the file nor the key the Broker uses.
+A relay API key MUST be settable only by editing the configuration file or through the terminal commands that add and change a relay entry (`REQ-broker-config-134`). Setting, changing or deleting it through a tool or through `peers config set` MUST fail with an error stating where it can be set, and MUST change neither the file nor the key the Broker uses.
 
-- **Acceptance**: An account with write permission on the configuration file sets, changes and deletes a relay API key through `set_config` in a session and through the terminal command that modifies configuration: each attempt returns an error stating that the key can only be set in the configuration file, and the configuration file content and the key the Broker authenticates with are unchanged.
+- **Acceptance**: An account with write permission on the configuration file sets, changes and deletes a relay API key of entry R through `set_config` in a session and through `peers config set`: each attempt returns an error naming `peers config relay change R` and the configuration file, and the configuration file content and the key the Broker authenticates with are unchanged.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig075_KeySetOnlyInFile`
+- **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig075_KeyNotSetThroughTools`
 
 ### REQ-broker-config-076
 
 Tool results, terminal command output, the runtime log and the audit log MUST NOT contain the value of a relay API key.
 
-- **Acceptance**: Set a relay API key in the configuration file and let the Broker register with it, then replace it and let the Broker register with the new key, reading configuration through a tool and in the terminal along the way. Searching every tool result and terminal output produced, the runtime log and the audit log finds neither value.
+- **Acceptance**: Set a relay API key in the configuration file and let the Broker register with it, then replace it in the file and let the Broker register with the new key, then add a further relay entry with `peers config relay add`, reading the key from standard input, and change its key with `peers config relay change`, reading the new key from a file, reading configuration through a tool and in the terminal along the way. Searching every tool result and terminal output produced, the runtime log and the audit log finds none of the four values.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig076_NoKeyInOutput`
 
@@ -711,7 +727,7 @@ When the user replaces a relay API key in the configuration file, the Broker MUS
 
 When the relay configuration makes the relay items of the advertised address list exceed 4, the Broker MUST refuse to start and point out the relay option; such a change during operation MUST fail and keep the original value.
 
-- **Acceptance**: Configure five relays set to register, then start the Broker: startup fails and the error points out the relay option. Configure five relays of which only four are set to register: the Broker starts, and its advertised address list has four relay items. While it runs, add a sixth relay set to register in the configuration file: the Broker does not adopt it, and reading configuration gives the original value. Switch registration on for the fifth relay through a tool: the call returns an error, and reading configuration gives the original value.
+- **Acceptance**: Configure five relays set to register, then start the Broker: startup fails and the error points out the relay option. Configure five relays of which only four are set to register: the Broker starts, and its advertised address list has four relay items. While it runs, add a sixth relay set to register in the configuration file: the Broker does not adopt it, and reading configuration gives the original value. Switch registration on for the fifth relay with `peers config relay change` and its registration parameter: the command fails before writing, stating that at most 4 relays may register, and reading configuration gives the original value.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/entries_test.go` `TestREQBrokerConfig079_RelayItemsLimit`
 
@@ -1005,11 +1021,11 @@ Reading and modifying configuration in the terminal MUST cover every option of t
 
 ### REQ-broker-config-122
 
-Reading and modifying configuration in the terminal MUST cover the relay list, the direct probe interval and the limit on the agents one account holds (`REQ-broker-config-072`, `REQ-broker-config-074`, `REQ-agent-messaging-092`), except that a relay API key is set only in the configuration file (`REQ-broker-config-075`) and reading configuration states of it only whether it is set (`REQ-broker-config-095`).
+Reading configuration in the terminal MUST cover the relay list, the direct probe interval and the limit on the agents one account holds (`REQ-broker-config-072`, `REQ-broker-config-074`, `REQ-agent-messaging-092`), stating of a relay API key only whether it is set (`REQ-broker-config-095`). Modifying configuration with `peers config set` MUST cover the direct probe interval and the limit on the agents one account holds, and MUST change no item of a relay entry: relay entries are changed only as `REQ-broker-config-133` allows.
 
-- **Acceptance**: As an account with write permission on the configuration file, with relay R configured in the configuration file: `peers config get` gives the direct probe interval and R's address, self-signed trust setting and registration setting, and states of R's relay API key only that it is set. `peers config set` changes the direct probe interval and each of R's address and registration setting to a valid value different from the current one, each succeeding, and the next `peers config get` gives the new value; `peers config set` refuses to change R's self-signed trust setting and names the configuration file. `peers config get` gives the limit on the agents one account holds, and `peers config set` changes it to a valid different value, which the next `peers config get` gives.
+- **Acceptance**: As an account with write permission on the configuration file, with relay R configured in the configuration file: `peers config get` gives the direct probe interval and R's address, self-signed trust setting and registration setting, and states of R's relay API key only that it is set. `peers config set` changes the direct probe interval to a valid different value, succeeding, and the next `peers config get` gives the new value. `peers config set` of R's address, self-signed trust setting or registration setting fails, naming `peers config relay change R`, `peers config relay remove R` and the configuration file, and R is unchanged. `peers config get` gives the limit on the agents one account holds, and `peers config set` changes it to a valid different value, which the next `peers config get` gives.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools` (the relay list and `link.direct_probe_interval` through the tools and the terminal); `peers config get` and `peers config set` handling the limit on the agents one account holds has no end-to-end test, which is the part keeping the status at Not implemented.
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools` (`RelayReading` and `RelayTerminal`: the relay list, the refusal of relay entry keys and `link.direct_probe_interval` through the tools and the terminal); `peers config get` and `peers config set` handling the limit on the agents one account holds has no end-to-end test, which is the part keeping the status at Not implemented.
 
 ### REQ-broker-config-123
 
@@ -1095,3 +1111,4 @@ Each Broker instance has its own configuration and audit log, and several Broker
 - A relay service runs only with a certificate file and a key file named in the relay's configuration (`REQ-relay-060`); every acceptance in this document in which a relay service runs has them named.
 - The address of the default route's interface cannot be reached from outside a network that translates addresses; this case needs an advertised address containing a host configured, added advertised addresses, or a relay at which the Broker keeps a relay registration.
 - An account that can write the Broker's configuration file can modify `broker.offline`, equivalent to running the online and offline commands.
+- An agent that runs terminal commands through its own shell can run `peers config relay add` and `change`; whether it may is decided by the permissions of that shell, not by peers.

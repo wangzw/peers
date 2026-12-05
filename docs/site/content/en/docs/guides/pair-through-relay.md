@@ -23,14 +23,26 @@ Use a relay when neither host can reach the other directly, for example when bot
 
 ## Add a relay entry
 
-Add the entry by editing the Broker's configuration file. A user Broker's file is `~/.peers/config.yaml`; a system Broker's is `/etc/peers/config.yaml`, written by root or a member of the admin group ([Manage a Broker by file permission]({{< relref "management-permissions.md" >}}) covers that group). When the file does not exist (a Broker started without `peers service install` has none, and `peers service install` writes it as a template), create it and set its mode to 0600:
+Add the entry with `peers config relay add`, which edits the Broker's configuration file for you. A user Broker's file is `~/.peers/config.yaml`; a system Broker's is `/etc/peers/config.yaml`, written by root or a member of the admin group ([Manage a Broker by file permission]({{< relref "management-permissions.md" >}}) covers that group). Run, as the account that may write that file:
+
+```sh
+peers config relay add home --address relay.example.net:17444 --key-file -
+```
+
+`<name>` is a local label shown in the Relays table and in `list_brokers`, and `--address` is the relay's `host:port`. `--key-file -` reads the relay API key from standard input: at a terminal the command prompts `Relay API key: ` and reads the line without echoing it. No option takes the key itself. `--key-file <path>` instead names a file of mode 0600, and the command refuses a file that other accounts can read or write, naming `chmod 600`. `--register` defaults to true; `--register=false` adds the entry with registration off, which still lets this Broker dial through the relay but registers nothing and advertises no relay address. `--trust-self-signed` accepts a self-signed certificate; leave it off for a relay whose certificate a public certificate authority issued.
+
+When the Broker runs, the command waits for it to adopt the change and reports the outcome. A successful add prints `The Broker adopted it; relay home is registered.` and exits 0; with registration off it prints `The Broker adopted it; relay home is registration off.` When the Broker does not adopt the change in time, or registration fails, it exits 1; the entry stays in the file and `peers service status` shows why.
+
+`peers config relay change home` changes the fields you name (`--address`, `--key-file`, `--register=<bool>`, `--trust-self-signed=<bool>`), `peers config relay remove home` removes the entry, and `peers config relay list` shows each entry's address, registration and self-signed settings, that its key is set, and its relay state. No tool changes a relay entry, and neither does `peers config set`.
+
+Alternatively, add the entry by editing the configuration file by hand; a Broker adopts a file created or edited while it runs. When the file does not exist (a Broker started without `peers service install` has none, and `peers service install` writes it as a template), create it and set its mode to 0600:
 
 ```sh
 touch ~/.peers/config.yaml
 chmod 600 ~/.peers/config.yaml
 ```
 
-The Broker adopts a file created or edited while it runs. `peers config` and the tools cannot add a relay entry, and the API key is set only in this file. Under `relays`, an entry looks like this:
+Under `relays`, an entry looks like this:
 
 ```yaml
 relays:

@@ -23,14 +23,26 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 
 ## 添加中继条目
 
-在 Broker 的配置文件里加入这个中继条目（relay entry）。用户级 Broker 的配置文件是 `~/.peers/config.yaml`；系统级 Broker 的是 `/etc/peers/config.yaml`，由 root 或管理组成员写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。文件不存在时（没有运行 `peers service install` 就启动的 Broker 没有配置文件，而 `peers service install` 会写出模板），创建文件并把权限设为 0600：
+用 `peers config relay add` 添加中继条目（relay entry），它替你修改 Broker 的配置文件。用户级 Broker 的配置文件是 `~/.peers/config.yaml`；系统级 Broker 的是 `/etc/peers/config.yaml`，由 root 或管理组成员写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。以有写权限的账户运行：
+
+```sh
+peers config relay add home --address relay.example.net:17444 --key-file -
+```
+
+`<name>` 是本地标签，显示在 Relays 表和 `list_brokers` 里；`--address` 是中继的 `host:port`。`--key-file -` 从标准输入读取中继 API 密钥：标准输入是终端时，命令提示 `Relay API key: `，读取这一行时也不回显。没有任何选项直接接受密钥。也可以用 `--key-file <path>` 指定一个 0600 权限的文件；其他账户能读或能写的文件会被拒绝，并提示 `chmod 600`。`--register` 默认为 true；`--register=false` 添加时关闭注册，本 Broker 仍可通过该中继拨号，但不注册，也不发布中继地址。`--trust-self-signed` 接受自签名证书；证书由公共证书颁发机构签发的中继不要加这个选项。
+
+Broker 在运行时，命令会等它采纳改动并报告结果。添加成功输出 `The Broker adopted it; relay home is registered.`，退出码 0；关闭注册时输出 `The Broker adopted it; relay home is registration off.`。Broker 没有及时采纳，或注册失败时，命令以退出码 1 结束；条目留在文件里，原因见 `peers service status`。
+
+`peers config relay change home` 修改你给出的字段（`--address`、`--key-file`、`--register=<bool>`、`--trust-self-signed=<bool>`），`peers config relay remove home` 删除条目，`peers config relay list` 列出每个条目的地址、注册设置、自签名设置、密钥是否已设置以及中继状态。任何工具都不能修改中继条目，`peers config set` 也不能。
+
+也可以直接编辑配置文件来添加条目；Broker 会采纳运行期间新建或修改的文件。文件不存在时（没有运行 `peers service install` 就启动的 Broker 没有配置文件，而 `peers service install` 会写出模板），创建文件并把权限设为 0600：
 
 ```sh
 touch ~/.peers/config.yaml
 chmod 600 ~/.peers/config.yaml
 ```
 
-Broker 会采纳运行期间新建或修改的文件。`peers config` 和工具都不能新增中继条目，API 密钥也只在这个文件里设置。在 `relays` 下，一个条目如下：
+在 `relays` 下，一个条目如下：
 
 ```yaml
 relays:

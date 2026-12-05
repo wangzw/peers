@@ -22,7 +22,7 @@ A Claude Code session reaches `peers` through the MCP server `peer`, which the i
 | `disconnect_broker` | Removes the pairing with a peer Broker. | `broker` (string, required): the peer Broker's alias when no other peer has it, or 8 or more hex digits of its fingerprint. | Write |
 | `create_pairing_key` | Creates a one-time pairing key, reports this Broker's addresses and gives a paste-ready connect prompt. The agent must show the key and the prompt only to the user. | None. | Write |
 | `get_config` | Reads this Broker's configuration. | `key` (string, optional): one key such as `broker.alias`; omit it for every key. | Read |
-| `set_config` | Changes one configuration key. | `key` (string, required). `value` (string, required): the new value as text, such as `10m`, `true` or `[a, b]`. | Write |
+| `set_config` | Changes one configuration key; relay entries cannot be changed. | `key` (string, required). `value` (string, required): the new value as text, such as `10m`, `true` or `[a, b]`. | Write |
 | `set_broker_online` | Sets whether this Broker accepts messages from other hosts; links and messages sent from this Broker are not affected. | `online` (boolean, required): `true` accepts them, `false` refuses them. | Write |
 
 ## Results
@@ -96,6 +96,7 @@ A system Broker runs each configuration-file permission check in a separate proc
 ## Limits on set_config
 
 - `pairing.static_key` is a secret. It can be set only by editing the configuration file; `set_config` refuses it.
+- No key of a relay entry, `relays.<name>.*`, can be changed. For an existing entry the call fails with `relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change <name> or remove it with peers config relay remove <name> at a terminal, or edit the configuration file <path>`; for a name with no entry it fails with `relay entries cannot be added through set_config or peers config set; add one with peers config relay add <name> at a terminal, or in the configuration file <path>`. Relay entries are changed with [`peers config relay`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) at a terminal or in the configuration file.
 - `broker.listen` cannot be changed while the Broker runs with `--listen`, because the command line fixes the listen address for that run.
 - The value must match the key's type. A rejected value leaves the configuration unchanged. [Configuration keys]({{< relref "docs/reference/configuration" >}}) lists every key and its constraints.
 

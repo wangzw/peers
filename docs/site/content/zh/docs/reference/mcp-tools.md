@@ -22,7 +22,7 @@ Claude Code 会话经名为 `peer` 的 MCP 服务使用 peers，安装会为运�
 | `disconnect_broker` | 解除与一个对端 Broker 的配对。 | `broker`（字符串，必填）：对端 Broker 的别名（须没有别的对端使用），或指纹的 8 位及以上十六进制数字。 | 写 |
 | `create_pairing_key` | 生成一次性配对密钥，给出本 Broker 的地址，并附一段可直接粘贴的连接提示词。Agent 必须把密钥与提示词只展示给用户。 | 无。 | 写 |
 | `get_config` | 读取本 Broker 的配置。 | `key`（字符串，可选）：一个键，例如 `broker.alias`；省略则返回全部键。 | 读 |
-| `set_config` | 修改一个配置键。 | `key`（字符串，必填）。`value`（字符串，必填）：新值的文本形式，例如 `10m`、`true` 或 `[a, b]`。 | 写 |
+| `set_config` | 修改一个配置键；不能修改 relay 条目。 | `key`（字符串，必填）。`value`（字符串，必填）：新值的文本形式，例如 `10m`、`true` 或 `[a, b]`。 | 写 |
 | `set_broker_online` | 设置本 Broker 是否接受其他主机发来的消息；链路和本 Broker 发出的消息不受影响。 | `online`（布尔，必填）：`true` 接受，`false` 拒绝。 | 写 |
 
 ## 返回结果
@@ -96,6 +96,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 ## set_config 的限制
 
 - `pairing.static_key` 是密钥类键，只能在配置文件里设置，`set_config` 会拒绝。
+- relay 条目的任何键 `relays.<name>.*` 都不能修改。条目已存在时，调用失败并返回 `relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change <name> or remove it with peers config relay remove <name> at a terminal, or edit the configuration file <path>`；名称没有条目时，返回 `relay entries cannot be added through set_config or peers config set; add one with peers config relay add <name> at a terminal, or in the configuration file <path>`。relay 条目要在终端用 [`peers config relay`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) 修改，或直接改配置文件。
 - Broker 以 `--listen` 运行时，`broker.listen` 不能修改，因为本次运行的监听地址由命令行固定。
 - 值的类型必须与键相符。被拒绝的值不会改动配置。[配置键]({{< relref "docs/reference/configuration" >}})列出每个键及其约束。
 
