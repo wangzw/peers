@@ -79,6 +79,7 @@ type Server struct {
 	refusalWindows   map[string]*refusalWindow
 	regsByID         map[string]*registration
 	regsByRendezvous map[string]*registration
+	dials            map[string]*dial
 }
 
 // nonceEntry is one issued nonce.
@@ -114,11 +115,12 @@ func New(cfg Config, d Deps) (*Server, error) {
 		clock:      clock,
 		rand:       reader,
 		macKey:     macKey,
-		users:          d.Users,
-		nonces:         map[string]*nonceEntry{},
-		refusalWindows: map[string]*refusalWindow{},
-		regsByID:       map[string]*registration{},
+		users:            d.Users,
+		nonces:           map[string]*nonceEntry{},
+		refusalWindows:   map[string]*refusalWindow{},
+		regsByID:         map[string]*registration{},
 		regsByRendezvous: map[string]*registration{},
+		dials:            map[string]*dial{},
 	}
 	s.ledger = newLedger(clock)
 	s.ledger.setLimits(d.Limits)

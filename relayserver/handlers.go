@@ -638,7 +638,4 @@ func (c *reqContext) notImplemented() {
 	c.w.WriteHeader(http.StatusNotImplemented)
 }
 
-func (c *reqContext) handleDials()       { c.notImplemented() }
-func (c *reqContext) handleAccept(string) { c.notImplemented() }
-func (c *reqContext) handleDecline(string) { c.notImplemented() }
-func (c *reqContext) handleConnect()       { c.notImplemented() }
+func (c *reqContext) handleConnect() { c.notImplemented() }
