@@ -469,6 +469,17 @@ func TestCtlDialProxyPurpose(t *testing.T) {
 	if res, err := client.DialProxyReset(ctx, ctl.DialProxyResetRequest{Match: ctl.DialProxyMatch{Purpose: "relay-stream"}}); err != nil || res.Count != 1 {
 		t.Fatalf("Reset(purpose relay-stream) = (%+v, %v), want 1", res, err)
 	}
+	// Reset records the close asynchronously, so wait for the two resets to
+	// reach the connection list before matching what remains.
+	waitCtlDialConns(t, client, func(conns []ctl.DialProxyConn) bool {
+		open := 0
+		for _, c := range conns {
+			if c.State == "open" && c.Target == addr {
+				open++
+			}
+		}
+		return open == 1
+	})
 	if res, err := client.DialProxyReset(ctx, ctl.DialProxyResetRequest{Match: ctl.DialProxyMatch{}}); err != nil || res.Count != 1 {
 		t.Fatalf("Reset with an empty match = (%+v, %v), want 1", res, err)
 	}

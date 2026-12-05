@@ -58,6 +58,7 @@ func TestDialProxyHelperProcess(t *testing.T) {
 		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 		_, _ = conn.Write([]byte{0x16, 0x03, 0x03, 0x00, 0x00})
 	case "hold":
+		_ = conn.SetReadDeadline(time.Now().Add(EventTimeout))
 		_, _ = io.Copy(io.Discard, reader)
 	}
 	fmt.Print(reply)
