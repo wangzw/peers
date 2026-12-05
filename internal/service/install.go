@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/config"
 )
 
@@ -76,6 +77,7 @@ type Options struct {
 	LookPath             func(file string) (string, error)                           // exec.LookPath
 	Run                  func(name string, args ...string) ([]byte, error)           // run a command, returning combined output
 	RunOutput            func(name string, args ...string) ([]byte, error)           // run a command, returning only its standard output; nil uses Run
+	LookupAccount        func(name string) (accountdb.User, error)                   // account lookup; nil uses accountdb.LookupName
 	GroupGID             func(name string) (gid int, exists bool, err error)         // group id lookup; nil queries the platform through Run
 	GroupMembers         func(name string) ([]string, error)                         // group member list; nil queries the platform through Run
 	PrimaryGroupAccounts func(gid int) ([]string, error)                             // accounts whose primary group is gid; nil queries the platform through Run
