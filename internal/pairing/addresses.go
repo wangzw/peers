@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // maxAdvertisedAddrLen bounds one stored candidate address: a 253-byte domain

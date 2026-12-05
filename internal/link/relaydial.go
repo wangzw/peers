@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // isRelayAddress reports whether address begins with the relay scheme, compared

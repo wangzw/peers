@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/internal/relayaddr"
 	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/testkit/linktest"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // relayAddr is the RemoteAddr of a relayed connection.

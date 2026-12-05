@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 const orderTestID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

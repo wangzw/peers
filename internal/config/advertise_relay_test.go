@@ -3,7 +3,7 @@ package config
 import (
 	"testing"
 
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // TestRelayItemsOnePerRegisteringEntry checks that only entries set to register

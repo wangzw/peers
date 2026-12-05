@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // Options configures a fake relay.

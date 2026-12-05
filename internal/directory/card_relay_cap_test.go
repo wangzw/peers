@@ -9,7 +9,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/internal/relayaddr"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 func relayCapItem(t *testing.T, relay string, fp [32]byte) *directorypb.AdvertisedAddress {
