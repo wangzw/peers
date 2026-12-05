@@ -806,17 +806,22 @@ func TestTopicRestoreOnDroppedSecondRefusal(t *testing.T) {
 	})
 	client := topicsTestClient(t, sock)
 
-	var names []string
+	var events []string
 	var droppedErr error
-	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, nil, func(name string, err error) {
-		names = append(names, name)
-		droppedErr = err
-	}, nil)
+	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}},
+		func(topics []Topic) {
+			events = append(events, "membership:"+strings.Join(topicNames(topics), ","))
+		},
+		func(name string, err error) {
+			events = append(events, "dropped:"+name)
+			droppedErr = err
+		},
+		nil)
 
 	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
 
-	if !reflect.DeepEqual(names, []string{"a"}) {
-		t.Fatalf("OnDropped names = %v, want one report for a", names)
+	if want := []string{"dropped:a", "membership:"}; !reflect.DeepEqual(events, want) {
+		t.Fatalf("hook calls = %v, want %v", events, want)
 	}
 	if d := topicErrorDetail(droppedErr); d == nil || d.GetMessage() != "unknown topic" {
 		t.Fatalf("OnDropped error = %v, want the second refusal's detail", droppedErr)
@@ -861,6 +866,33 @@ func TestTopicRestoreOnDroppedOnlyForDefiniteRefusals(t *testing.T) {
 				return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 			},
 		},
+		{
+			name: "retry meets quota",
+			join: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				if req.GetIsPublic() {
+					return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "the topic is no longer public")
+				}
+				return nil, topicsQuotaError()
+			},
+		},
+		{
+			name: "retry meets not_registered",
+			join: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				if req.GetIsPublic() {
+					return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "the topic is no longer public")
+				}
+				return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED, "registration gone")
+			},
+		},
+		{
+			name: "retry has no detail",
+			join: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+				if req.GetIsPublic() {
+					return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "the topic is no longer public")
+				}
+				return nil, status.Error(codes.Unavailable, "connection lost")
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -885,8 +917,6 @@ func TestTopicRestoreOnDroppedOnlyForDefiniteRefusals(t *testing.T) {
 	}
 }
 
-// item by item: 250 ms, 500 ms, 1 s and so on up to the 30 s cap, each jittered
-// within [d/2, 3d/2) before being clamped to the restore bounds.
 // TestTopicRestoreBackoffSequence checks the waits between restoring rounds
 // item by item: 250 ms, 500 ms, 1 s and so on up to the 30 s cap, each jittered
 // within [d/2, 3d/2) before being clamped to the restore bounds.

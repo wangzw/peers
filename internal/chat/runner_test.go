@@ -882,14 +882,13 @@ func TestDroppedTopicWarningShowsBrokerText(t *testing.T) {
 	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
 	want := `chat session "alice" left topic "t1" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)`
-	waitForSession(t, "the dropped-topic warning", func() bool { return len(ts.front.snapshotWarnings()) > 0 })
-	if got := ts.front.snapshotWarnings(); len(got) != 1 || got[0] != want {
-		t.Fatalf("warnings = %q, want exactly %q", got, want)
-	}
 	waitForSession(t, "the membership without t1", func() bool {
 		topics := resumed.Session().Topics
 		return len(topics) == 1 && topics[0].Name == "t2"
 	})
+	if got := ts.front.snapshotWarnings(); len(got) != 1 || got[0] != want {
+		t.Fatalf("warnings = %q, want exactly %q", got, want)
+	}
 }
 
 // TestDroppedTopicWarningUsesSecondRefusal checks that a stored public topic
@@ -912,12 +911,25 @@ func TestDroppedTopicWarningUsesSecondRefusal(t *testing.T) {
 	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
 	want := `chat session "alice" left topic "t1" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)`
-	waitForSession(t, "the dropped-topic warning", func() bool { return len(ts.front.snapshotWarnings()) > 0 })
+	waitForSession(t, "the retry and the removal", func() bool {
+		return broker.joinCount("t1") == 2 && len(resumed.Session().Topics) == 0
+	})
 	if got := ts.front.snapshotWarnings(); len(got) != 1 || got[0] != want {
 		t.Fatalf("warnings = %q, want exactly %q", got, want)
 	}
-	if got := broker.joinCount("t1"); got != 2 {
-		t.Fatalf("JoinTopic calls for t1 = %d, want the public attempt and the retry without the declaration", got)
+}
+
+// TestOnDroppedAfterRunEndedWritesNothing checks that the dropped-topic hook
+// writes no warning once the run has ended.
+func TestOnDroppedAfterRunEndedWritesNothing(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	registerSession(t, ts)
+	ts.s.fail(errors.New("the run ended"))
+	ts.s.onDropped("t1", fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
+	}))
+	if got := ts.front.snapshotWarnings(); len(got) != 0 {
+		t.Fatalf("warnings = %q, want none after the run ended", got)
 	}
 }
 
@@ -925,15 +937,16 @@ func TestDroppedTopicWarningUsesSecondRefusal(t *testing.T) {
 // topic in the memory, a quota deferral or not_registered, shows no warning.
 func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
 	tests := []struct {
-		name string
-		err  error
+		name     string
+		err      error
+		minJoins int
 	}{
 		{"quota", fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "too many topics",
-		})},
+		}), 2},
 		{"not_registered", fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED, Message: "registration gone",
-		})},
+		}), 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -946,7 +959,9 @@ func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
 			ts.store, ts.running = store, resumed
 			completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
-			time.Sleep(150 * time.Millisecond)
+			waitForSession(t, "the restoration to reach the Broker", func() bool {
+				return broker.joinCount("t1") >= tc.minJoins
+			})
 			if got := ts.front.snapshotWarnings(); len(got) != 0 {
 				t.Fatalf("warnings = %q, want none", got)
 			}
