@@ -307,6 +307,7 @@ func TestLineModeWarningStaysOneLine(t *testing.T) {
 // record writes none.
 func TestLineModeReplayTornWarning(t *testing.T) {
 	recs := []Record{{At: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Dir: DirIn, Peer: "a@b", Text: "hi"}}
+	const wantRecord = `{"type":"record","at":"2026-12-03T12:00:00.000Z","dir":"in","peer":"a@b","text":"hi"}`
 	cases := []struct {
 		name        string
 		torn        bool
@@ -328,8 +329,8 @@ func TestLineModeReplayTornWarning(t *testing.T) {
 			}
 			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 			if !tc.wantWarning {
-				if len(lines) != 1 || !strings.Contains(lines[0], `"type":"record"`) {
-					t.Fatalf("replay wrote %q, want one record line", out.String())
+				if len(lines) != 1 || lines[0] != wantRecord {
+					t.Fatalf("replay wrote %q, want one record line %q", out.String(), wantRecord)
 				}
 				return
 			}
@@ -340,8 +341,8 @@ func TestLineModeReplayTornWarning(t *testing.T) {
 			if lines[0] != wantWarning {
 				t.Fatalf("first line = %q, want %q", lines[0], wantWarning)
 			}
-			if !strings.Contains(lines[1], `"type":"record"`) {
-				t.Fatalf("second line = %q, want a record", lines[1])
+			if lines[1] != wantRecord {
+				t.Fatalf("second line = %q, want %q", lines[1], wantRecord)
 			}
 		})
 	}
