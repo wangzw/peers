@@ -22,7 +22,7 @@ Run the install command as the account that will own the relay, or with `sudo` f
 peers service install --relay
 ```
 
-At user level the install writes `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` (owner: the account, mode `0600`) and creates `~/.peers/relay/` (mode `0700`). At system level it writes `/etc/peers/relay.yaml` and `/etc/peers/relay-users.yaml` (owner: root, mode `0600`) and creates `/var/lib/peers/relay/` (mode `0700`). No admin group is created for the relay.
+At user level the install writes `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` (owner: the account, mode `0600`) and creates `~/.peers/relay/` (mode `0700`). At system level it writes `/etc/peers/relay.yaml` and `/etc/peers/relay-users.yaml` (owner: root, group: the relay account's group `peers-relay`, mode `0640`) and creates `/var/lib/peers-relay/` (owner: the relay account, mode `0700`). The install creates the relay account and group `peers-relay` (`_peers-relay` on macOS) unless they exist, reusing an existing account only when its user id is not 0 and the relay group is its primary group, and an existing group only when it has no other member. The relay runs as that account, on Linux with only the capability to bind ports below 1024. Administration with `peers relay` at system level needs `sudo`. Do not add members to the relay group, since a member reads the relay's configuration and key hashes.
 
 When the relay's configuration file does not set `relay.address`, the install registers the service but does not start it, and the summary closes with:
 
