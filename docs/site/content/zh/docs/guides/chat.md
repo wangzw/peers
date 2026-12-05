@@ -85,7 +85,7 @@ peers chat resume alice
 
 没有默认 topic 的会话用 `{"op":"join","name":"<topic>"}` 加入一个 topic；此时不带 `name` 的 `join` 会以 `invalid_argument` 失败。在会话与另一个 Agent 同在一个 topic 之前，`list_agents` 不返回任何 Agent，按名字 `send` 会以 `not_found` 失败，其 `message` 说明 Agent 之间只有同在一个 topic 才能互相看见。
 
-会话不在任何 topic 里时，行模式会在第一次登记之后、以及在让它离开 topic 的那次变动之后写一条 `no_topic` 记录，例如 `{"type":"no_topic","default_topics":[],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name"}`。`default_topics` 列出存下的默认 topic，不带 `name` 的 `join` 加入的正是它们。
+会话不在任何 topic 里时，行模式会在第一次登记之后以及在某次变动让它离开所有 topic 之后写一条 `no_topic` 记录，例如 `{"type":"no_topic","default_topics":[],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name"}`。`default_topics` 列出存下的默认 topic，不带 `name` 的 `join` 加入的正是它们。
 
 每条输入可以带一个 `id`，结果会原样带回。一次交互可以是这样：
 
