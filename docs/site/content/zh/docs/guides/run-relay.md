@@ -99,7 +99,7 @@ Relay service, <level> level
 | 字段 | TLS 握手失败的原因 |
 |---|---|
 | `tls_no_alpn` | 客户端没有提供 ALPN，或者提供的 ALPN 不是 `peers-relay/1` |
-| `tls_unsupported_version` | 客户端提供了 `peers-relay/1`，但不是 TLS 1.3 |
+| `tls_unsupported_version` | 客户端提供了 `peers-relay/1`，但没有提供 TLS 1.3 |
 | `tls_not_tls` | 开头的字节不是 TLS 记录，例如明文 HTTP 或 PROXY 协议头 |
 | `tls_alert` | 客户端以 TLS 告警中止连接，例如 Broker 在中继证书校验失败时会这样 |
 | `tls_timeout` | 先到了 `relay.handshake_timeout`，包括连上之后一个字节也没发的客户端 |
