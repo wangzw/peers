@@ -96,6 +96,15 @@ func brokerOut(b *localpb.BrokerInfo) BrokerOut {
 		if b.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
 			out.RelayAddress = b.GetRelayAddress()
 		}
+		if name := localpb.PeerReachabilityName(b.GetReachability()); name != "" {
+			out.Reachability = name
+			if b.GetReachability() == localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING ||
+				b.GetReachability() == localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE {
+				if since := b.GetReachabilitySince(); since != nil {
+					out.ReachabilitySince = since.AsTime().UTC().Format(time.RFC3339)
+				}
+			}
+		}
 	}
 	return out
 }
