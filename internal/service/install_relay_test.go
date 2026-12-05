@@ -89,6 +89,7 @@ func relayOptions(t *testing.T, level Level, goos string) Options {
 	paths := relayPathsAt(level, opts.Home)
 	opts.Relay = RelayHooks{
 		Paths:          func(int) RelayPaths { return paths },
+		Account:        func() (string, string) { return "peers-relay", "peers-relay" },
 		ConfigTemplate: func() []byte { return []byte(relayConfigTemplate) },
 		UsersTemplate:  func() []byte { return []byte(relayUsersTemplate) },
 		AddressSet:     func(string) (bool, error) { return true, nil },

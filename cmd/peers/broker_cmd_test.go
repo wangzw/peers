@@ -331,7 +331,7 @@ func TestRelayRunPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("relayRunPaths(0) with an unusable HOME: %v", err)
 	}
-	if want := relay.PathsFor(0, "", service.RuntimeDir(0)); root != want {
+	if want := relay.PathsFor(relay.LevelSystem, "", service.RuntimeDir(0)); root != want {
 		t.Errorf("relayRunPaths(0) = %+v, want %+v", root, want)
 	}
 }

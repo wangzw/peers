@@ -6,6 +6,7 @@
 package relay
 
 import (
+	"errors"
 	"path/filepath"
 	"runtime"
 )
@@ -70,13 +71,38 @@ func V1SystemStatusFile() string {
 	return filepath.Join(v1SystemDir(), "relay-status.json")
 }
 
-// PathsFor returns the files of the relay service at the level the effective
-// uid selects: system for root, otherwise the account's user level. The user
-// level places the configuration file, users and keys file and data directory
-// under home and the runtime files under runtimeDir. The system level uses
-// fixed paths and ignores home and runtimeDir.
-func PathsFor(euid int, home, runtimeDir string) Paths {
+// Account returns the name of the relay account and of its group: peers-relay
+// on Linux, _peers-relay on macOS.
+func Account() (user, group string) {
+	if goos == "darwin" {
+		return "_peers-relay", "_peers-relay"
+	}
+	return "peers-relay", "peers-relay"
+}
+
+// errAccountNotFound reports that the account database has no entry for the
+// relay account.
+var errAccountNotFound = errors.New("account not found")
+
+// lookupAccount returns the user id of the named account, or
+// errAccountNotFound when the account does not exist. Tests replace it.
+var lookupAccount = func(string) (uint32, error) { return 0, errAccountNotFound }
+
+// LevelFor returns the relay level of euid: the system level for root and the
+// account's user level otherwise.
+func LevelFor(euid int) (Level, error) {
 	if euid == 0 {
+		return LevelSystem, nil
+	}
+	return LevelUser, nil
+}
+
+// PathsFor returns the files of the relay service at level. The user level
+// places the configuration file, users and keys file and data directory under
+// home and the runtime files under runtimeDir. The system level uses fixed
+// paths and ignores home and runtimeDir.
+func PathsFor(level Level, home, runtimeDir string) Paths {
+	if level == LevelSystem {
 		root := "/run/peers"
 		if goos == "darwin" {
 			root = "/var/run/peers"
