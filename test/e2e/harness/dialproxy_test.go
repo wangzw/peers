@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	dialProxyHelperSocket = "HARNESS_DIAL_PROXY_HELPER_SOCKET"
-	dialProxyHelperTarget = "HARNESS_DIAL_PROXY_HELPER_TARGET"
-	dialProxyHelperWrite  = "HARNESS_DIAL_PROXY_HELPER_WRITE"
+	dialProxyHelperSocket  = "HARNESS_DIAL_PROXY_HELPER_SOCKET"
+	dialProxyHelperTarget  = "HARNESS_DIAL_PROXY_HELPER_TARGET"
+	dialProxyHelperWrite   = "HARNESS_DIAL_PROXY_HELPER_WRITE"
+	dialProxyHelperPurpose = "HARNESS_DIAL_PROXY_HELPER_PURPOSE"
 )
 
 // TestDialProxyHelperProcess is the child dialer the unit tests spawn. It exits
@@ -37,22 +38,30 @@ func TestDialProxyHelperProcess(t *testing.T) {
 		t.Fatalf("connecting to the dial proxy: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := fmt.Fprintf(conn, "DIAL tcp %s\n", target); err != nil {
+	line := "DIAL tcp " + target
+	if purpose := os.Getenv(dialProxyHelperPurpose); purpose != "" {
+		line += " " + purpose
+	}
+	if _, err := fmt.Fprintf(conn, "%s\n", line); err != nil {
 		t.Fatalf("sending the DIAL line: %v", err)
 	}
 	reader := bufio.NewReader(conn)
-	line, err := reader.ReadString('\n')
+	reply, err := reader.ReadString('\n')
 	if err != nil {
 		t.Fatalf("reading the reply: %v", err)
 	}
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 	switch os.Getenv(dialProxyHelperWrite) {
 	case "hello":
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 		_, _ = fmt.Fprint(conn, "hello")
 	case "tls":
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 		_, _ = conn.Write([]byte{0x16, 0x03, 0x03, 0x00, 0x00})
+	case "hold":
+		_ = conn.SetReadDeadline(time.Now().Add(EventTimeout))
+		_, _ = io.Copy(io.Discard, reader)
 	}
-	fmt.Print(line)
+	fmt.Print(reply)
 }
 
 // dialProxyFixture is a real node agent and dial proxy served over a temporary
@@ -142,25 +151,39 @@ func startEchoTarget(t *testing.T) string {
 // records the attempt as origin "product".
 func dialFromChild(t *testing.T, socket, target, write string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestDialProxyHelperProcess$")
-	cmd.Env = append(os.Environ(),
-		dialProxyHelperSocket+"="+socket,
-		dialProxyHelperTarget+"="+target,
-		dialProxyHelperWrite+"="+write,
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the child dialer to %s: %v\n%s", target, err, out)
-	}
+	dialFromPurposeChild(t, socket, target, "", write)
 }
 
-// startChildDailer starts the child dialer and returns the wait function.
-func startChildDialer(t *testing.T, socket, target, write string) func() {
+// dialFromPurposeChild is dialFromChild for a dial that carries purpose.
+func dialFromPurposeChild(t *testing.T, socket, target, purpose, write string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDialProxyHelperProcess$")
 	cmd.Env = append(os.Environ(),
 		dialProxyHelperSocket+"="+socket,
 		dialProxyHelperTarget+"="+target,
 		dialProxyHelperWrite+"="+write,
+		dialProxyHelperPurpose+"="+purpose,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the child dialer to %s: %v\n%s", target, err, out)
+	}
+}
+
+// startChildDialer starts the child dialer and returns the wait function.
+func startChildDialer(t *testing.T, socket, target, write string) func() {
+	t.Helper()
+	return startPurposeChildDialer(t, socket, target, "", write)
+}
+
+// startPurposeChildDialer is startChildDialer for a dial that carries purpose.
+func startPurposeChildDialer(t *testing.T, socket, target, purpose, write string) func() {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDialProxyHelperProcess$")
+	cmd.Env = append(os.Environ(),
+		dialProxyHelperSocket+"="+socket,
+		dialProxyHelperTarget+"="+target,
+		dialProxyHelperWrite+"="+write,
+		dialProxyHelperPurpose+"="+purpose,
 	)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting the child dialer: %v", err)
@@ -428,4 +451,87 @@ func TestDialProxyFailsForHooklessAndMissingNodes(t *testing.T) {
 	if !strings.Contains(missing.lastFatal(), "no node") {
 		t.Fatalf("missing node fatal = %q, want a message about the absent node", missing.lastFatal())
 	}
+}
+
+// findDialConnPurpose returns the first attempt to target with purpose and
+// outcome.
+func findDialConnPurpose(conns []DialConn, target, purpose, outcome string) (DialConn, bool) {
+	for _, conn := range conns {
+		if conn.Target == target && conn.Purpose == purpose && conn.Outcome == outcome {
+			return conn, true
+		}
+	}
+	return DialConn{}, false
+}
+
+// TestDialProxyPurposeRule checks that AddRule passes the purpose and a rule
+// naming a purpose refuses only a product dial carrying it, while the recorded
+// attempt keeps the purpose.
+func TestDialProxyPurposeRule(t *testing.T) {
+	f := newDialProxyFixture(t)
+	id := f.proxy.AddRule(DialRule{Targets: []string{f.target}, Action: "refuse", Purpose: "relay-stream"})
+	if id == "" {
+		t.Fatal("AddRule returned an empty id")
+	}
+	dialFromPurposeChild(t, f.socket, f.target, "relay-stream", "")
+	eventuallyConns(t, f.proxy, false, "the refused purpose dial", func(conns []DialConn) bool {
+		_, ok := findDialConnPurpose(conns, f.target, "relay-stream", "refused")
+		return ok
+	})
+
+	dialFromChild(t, f.socket, f.target, "")
+	eventuallyConns(t, f.proxy, false, "the dial with no purpose", func(conns []DialConn) bool {
+		_, ok := findDialConnPurpose(conns, f.target, "", "connected")
+		return ok
+	})
+	f.proxy.RemoveRule(id)
+}
+
+// TestDialProxyMatchByPurpose checks that DialMatch.Purpose selects only the
+// open connection dialed with it for Reset and Stall.
+func TestDialProxyMatchByPurpose(t *testing.T) {
+	f := newDialProxyFixture(t)
+
+	waitStream := startPurposeChildDialer(t, f.socket, f.target, "relay-stream", "hold")
+	eventuallyConns(t, f.proxy, false, "the open purposed connection", func(conns []DialConn) bool {
+		for _, conn := range conns {
+			if conn.Target == f.target && conn.State == "open" && conn.Purpose == "relay-stream" {
+				return true
+			}
+		}
+		return false
+	})
+	waitData := startPurposeChildDialer(t, f.socket, f.target, "relay-data", "hold")
+	eventuallyConns(t, f.proxy, false, "the open second connection", func(conns []DialConn) bool {
+		var streamOpen, dataOpen bool
+		for _, conn := range conns {
+			if conn.State != "open" {
+				continue
+			}
+			switch conn.Purpose {
+			case "relay-stream":
+				streamOpen = true
+			case "relay-data":
+				dataOpen = true
+			}
+		}
+		return streamOpen && dataOpen
+	})
+
+	stall := f.proxy.Stall(DialMatch{Target: f.target, Purpose: "relay-stream"})
+	if stall == "" {
+		t.Fatal("Stall returned an empty id")
+	}
+	f.proxy.Unstall(stall)
+	if n := f.proxy.Reset(DialMatch{Target: f.target, Purpose: "relay-absent"}); n != 0 {
+		t.Fatalf("Reset with an absent purpose reset %d connections, want 0", n)
+	}
+	if n := f.proxy.Reset(DialMatch{Target: f.target, Purpose: "relay-stream"}); n != 1 {
+		t.Fatalf("Reset(purpose relay-stream) = %d, want 1", n)
+	}
+	waitStream()
+	if n := f.proxy.Reset(DialMatch{Target: f.target, Purpose: "relay-data"}); n != 1 {
+		t.Fatalf("Reset(purpose relay-data) = %d, want 1", n)
+	}
+	waitData()
 }

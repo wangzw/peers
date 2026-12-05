@@ -683,6 +683,9 @@ type DialProxyAddRuleRequest struct {
 	Targets []string `json:"targets"`
 	// Action is "refuse", "hold" or "reset_on_data".
 	Action string `json:"action"`
+	// Purpose, when non-empty, limits the rule to connections dialed with
+	// exactly that purpose.
+	Purpose string `json:"purpose,omitempty"`
 }
 
 // DialProxyAddRuleResult reports the new rule's id.
@@ -715,6 +718,9 @@ type DialProxyMatch struct {
 	Local  string `json:"local,omitempty"`
 	Remote string `json:"remote,omitempty"`
 	Target string `json:"target,omitempty"`
+	// Purpose, when non-empty, limits the match to connections dialed with that
+	// purpose; empty matches connections with and without one.
+	Purpose string `json:"purpose,omitempty"`
 }
 
 // DialProxyConn is one dial proxy attempt or connection.
@@ -735,6 +741,8 @@ type DialProxyConn struct {
 	// Origin is "product" or "agent"; PID is the dialing process.
 	Origin string `json:"origin"`
 	PID    int    `json:"pid,omitempty"`
+	// Purpose is the purpose the dial carried, or "" when it carried none.
+	Purpose string `json:"purpose,omitempty"`
 	// At, ConnectedAt and ClosedAt are the attempt's times.
 	At          time.Time `json:"at"`
 	ConnectedAt time.Time `json:"connected_at"`
