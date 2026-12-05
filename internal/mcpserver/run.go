@@ -132,7 +132,12 @@ func Run(ctx context.Context, opts Options) error {
 
 	transport := opts.Transport
 	if transport == nil {
-		transport = &mcp.StdioTransport{}
+		stdin, err := pollableFile(os.Stdin)
+		if err != nil {
+			log.Warn("cannot read standard input through the runtime poller; reading it directly", "error", err)
+			stdin = os.Stdin
+		}
+		transport = &mcp.IOTransport{Reader: stdin, Writer: nopWriteCloser{os.Stdout}}
 	}
 
 	if err := server.Run(ctx, transport); err != nil {
