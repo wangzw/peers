@@ -459,7 +459,7 @@ func TestPurgeDataDarwinSystem(t *testing.T) {
 	writeFileUnder(t, opts.Root, "/var/lib/peers/relay/relay-status.json", "{}\n")
 	writeFileUnder(t, opts.Root, "/var/log/peers/audit.log", "audit\n")
 	writeFileUnder(t, opts.Root, "/var/log/peers/broker.log", "log\n")
-	writeFileUnder(t, opts.Root, "/var/log/peers/relay.log", "log\n")
+	writeFileUnder(t, opts.Root, "/var/log/peers-relay/relay.log", "log\n")
 
 	gid := configGID(t, opts, "/etc/peers/config.yaml")
 	writeFileUnder(t, opts.Root, adminGroupRecord, "ops\n")
@@ -483,7 +483,7 @@ func TestPurgeDataDarwinSystem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PurgeData: %v", err)
 	}
-	want := []string{"/etc/peers", "/var/lib/peers", "/var/log/peers", "group ops"}
+	want := []string{"/etc/peers", "/var/lib/peers", "/var/log/peers-relay", "/var/log/peers", "group ops"}
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed = %q, want %q", removed, want)
 	}
