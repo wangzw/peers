@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -271,8 +272,17 @@ const (
 )
 
 func ensureDir(path string, mode os.FileMode, euid int, rule permRule) error {
+	_, statErr := os.Lstat(path)
 	if err := os.MkdirAll(path, mode); err != nil {
 		return fmt.Errorf("cannot create %s: %w", path, err)
+	}
+	// MkdirAll applies the process umask, so a directory this call created
+	// could be narrower than the mode the Broker requires. Set it explicitly;
+	// an existing directory is left as it is and only checked below.
+	if errors.Is(statErr, fs.ErrNotExist) {
+		if err := os.Chmod(path, mode); err != nil {
+			return fmt.Errorf("cannot set the mode of %s: %w", path, err)
+		}
 	}
 	if err := validateDir(path, euid, rule); err != nil {
 		return err

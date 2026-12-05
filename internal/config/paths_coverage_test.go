@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -275,6 +276,70 @@ func TestEnsureRuntimeDirRootMode(t *testing.T) {
 		t.Fatalf("ensureRuntimeDir(0) = %q, want %q", got, preferred)
 	}
 	assertDirMode(t, preferred, 0o755)
+}
+
+// TestPrepareDataDirsModesUnderUmask checks that a directory prepareDataDirs
+// creates gets its required mode whatever the process umask: the system
+// /etc/peers and /var/log/peers with 0755, the system data directory with 0700,
+// and the user data directory with 0700. A directory that already exists keeps
+// the mode it had.
+func TestPrepareDataDirsModesUnderUmask(t *testing.T) {
+	systemPaths := func(base string) PathSet {
+		return PathSet{
+			ConfigFile: filepath.Join(base, "etc", "peers", "config.yaml"),
+			DataDir:    filepath.Join(base, "var", "lib", "peers"),
+			AuditLog:   filepath.Join(base, "var", "log", "peers", "audit.log"),
+		}
+	}
+
+	for _, mask := range []int{0o027, 0o077} {
+		t.Run(fmt.Sprintf("umask %03o", mask), func(t *testing.T) {
+			old := syscall.Umask(mask)
+			t.Cleanup(func() { syscall.Umask(old) })
+
+			t.Run("system", func(t *testing.T) {
+				withDirOwner(t, 0)
+				base := t.TempDir()
+				paths := systemPaths(base)
+				c := &core{mode: ModeSystem, euid: func() int { return 0 }}
+
+				if err := c.prepareDataDirs(paths); err != nil {
+					t.Fatalf("prepareDataDirs: %v", err)
+				}
+				assertDirMode(t, filepath.Dir(paths.ConfigFile), 0o755)
+				assertDirMode(t, paths.DataDir, 0o700)
+				assertDirMode(t, filepath.Dir(paths.AuditLog), 0o755)
+			})
+
+			t.Run("user", func(t *testing.T) {
+				base := t.TempDir()
+				dataDir := filepath.Join(base, "home", ".peers")
+				c := &core{mode: ModeUser, euid: os.Geteuid}
+
+				if err := c.prepareDataDirs(PathSet{DataDir: dataDir}); err != nil {
+					t.Fatalf("prepareDataDirs: %v", err)
+				}
+				assertDirMode(t, dataDir, 0o700)
+			})
+		})
+	}
+
+	t.Run("an existing directory keeps its mode", func(t *testing.T) {
+		old := syscall.Umask(0o077)
+		t.Cleanup(func() { syscall.Umask(old) })
+		withDirOwner(t, 0)
+		base := t.TempDir()
+		paths := systemPaths(base)
+		mkdir(t, filepath.Dir(paths.ConfigFile), 0o750)
+		c := &core{mode: ModeSystem, euid: func() int { return 0 }}
+
+		if err := c.prepareDataDirs(paths); err != nil {
+			t.Fatalf("prepareDataDirs: %v", err)
+		}
+		assertDirMode(t, filepath.Dir(paths.ConfigFile), 0o750)
+		assertDirMode(t, paths.DataDir, 0o700)
+		assertDirMode(t, filepath.Dir(paths.AuditLog), 0o755)
+	})
 }
 
 // TestPrepareDataDirsSystemPaths covers the system-mode directory rules: the
