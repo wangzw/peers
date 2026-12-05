@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -34,21 +35,25 @@ var (
 
 // Status is the relay's status record file. Readers ignore unknown fields.
 type Status struct {
-	PID                    int       `json:"pid"`
-	Version                string    `json:"version"`
-	AvailableVersion       string    `json:"available_version"`
-	Level                  string    `json:"level"`
-	StartedAt              time.Time `json:"started_at"`
-	UpdatedAt              time.Time `json:"updated_at"`
-	Listen                 string    `json:"listen"`
-	CertificateFingerprint string    `json:"certificate_fingerprint"`
-	CertificateNotAfter    time.Time `json:"certificate_not_after"`
-	Users                  int       `json:"users"`
-	Keys                   int       `json:"keys"`
-	UsersDigest            string    `json:"users_digest"`
-	Registrations          int       `json:"registrations"`
-	RelayedConnections     int       `json:"relayed_connections"`
-	ThrottledConnections   int       `json:"throttled_connections"`
+	PID                    int        `json:"pid"`
+	Version                string     `json:"version"`
+	AvailableVersion       string     `json:"available_version"`
+	Level                  string     `json:"level"`
+	StartedAt              time.Time  `json:"started_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+	Listen                 string     `json:"listen"`
+	CertificateFingerprint string     `json:"certificate_fingerprint"`
+	CertificateNotAfter    time.Time  `json:"certificate_not_after"`
+	Users                  int        `json:"users"`
+	Keys                   int        `json:"keys"`
+	UsersDigest            string     `json:"users_digest"`
+	UsersWatch             string     `json:"users_watch,omitempty"`
+	UsersWatchFailedSince  *time.Time `json:"users_watch_failed_since,omitempty"`
+	UsersCheckedAt         *time.Time `json:"users_checked_at,omitempty"`
+	UsersError             string     `json:"users_error,omitempty"`
+	Registrations          int        `json:"registrations"`
+	RelayedConnections     int        `json:"relayed_connections"`
+	ThrottledConnections   int        `json:"throttled_connections"`
 }
 
 // ReadStatus reads the status record file at path. A missing file returns an
@@ -192,6 +197,7 @@ func (w *statusWriter) write(now time.Time) error {
 func (w *statusWriter) snapshot(now time.Time) Status {
 	fingerprint, notAfter := certificateStatus(w.srv.cert.Load())
 	users, keys, usersDigest := w.srv.usersStatus()
+	usersWatch, failedSince, checkedAt, usersError := w.srv.usersWatchStatus()
 	registrations, relayed, throttled := w.srv.statusCounts()
 	return Status{
 		PID:                    os.Getpid(),
@@ -206,6 +212,10 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		Users:                  users,
 		Keys:                   keys,
 		UsersDigest:            usersDigest,
+		UsersWatch:             usersWatch,
+		UsersWatchFailedSince:  timePtr(failedSince),
+		UsersCheckedAt:         timePtr(checkedAt),
+		UsersError:             usersError,
 		Registrations:          registrations,
 		RelayedConnections:     relayed,
 		ThrottledConnections:   throttled,
@@ -219,11 +229,23 @@ func (w *statusWriter) remove() {
 	}
 }
 
-// sameExceptUpdated reports whether every field but UpdatedAt is equal.
+// sameExceptUpdated reports whether every field but the times a record writes on
+// its own is equal. UsersCheckedAt changes with every comparison and must not by
+// itself cause a write.
 func (s Status) sameExceptUpdated(other Status) bool {
 	s.UpdatedAt = time.Time{}
 	other.UpdatedAt = time.Time{}
-	return s == other
+	s.UsersCheckedAt = nil
+	other.UsersCheckedAt = nil
+	return reflect.DeepEqual(s, other)
+}
+
+// timePtr returns a pointer to t, or nil when t is zero.
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 // certificateStatus returns the fingerprint and expiry of the certificate
@@ -304,6 +326,57 @@ func (s *server) usersStatus() (users, keys int, digest string) {
 		}
 	}
 	return users, keys, f.Digest
+}
+
+// adoptedUsersDigest returns the digest of the adopted users and keys file.
+func (s *server) adoptedUsersDigest() string {
+	f := s.users.Load()
+	if f == nil {
+		return ""
+	}
+	return f.Digest
+}
+
+// setUsersWatchOK records that watching the users file works and clears the
+// failure time.
+func (s *server) setUsersWatchOK() {
+	s.watchMu.Lock()
+	s.usersWatch = "ok"
+	s.usersWatchFailedSince = time.Time{}
+	s.watchMu.Unlock()
+}
+
+// setUsersWatchFailed records that watching the users file failed, keeping the
+// time it first failed.
+func (s *server) setUsersWatchFailed(reason string, now time.Time) {
+	s.watchMu.Lock()
+	s.usersWatch = "failed: " + reason
+	if s.usersWatchFailedSince.IsZero() {
+		s.usersWatchFailedSince = now
+	}
+	s.watchMu.Unlock()
+}
+
+// setUsersCheckedAt records the last comparison of the file's digest.
+func (s *server) setUsersCheckedAt(now time.Time) {
+	s.watchMu.Lock()
+	s.usersCheckedAt = now
+	s.watchMu.Unlock()
+}
+
+// setUsersError records why the users file on disk is not adopted, or clears it
+// when reason is empty.
+func (s *server) setUsersError(reason string) {
+	s.watchMu.Lock()
+	s.usersError = reason
+	s.watchMu.Unlock()
+}
+
+// usersWatchStatus returns the users watch state for the status record.
+func (s *server) usersWatchStatus() (watch string, failedSince, checkedAt time.Time, usersError string) {
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	return s.usersWatch, s.usersWatchFailedSince, s.usersCheckedAt, s.usersError
 }
 
 // statusCounts returns the registration, relayed-connection and currently

@@ -115,6 +115,13 @@ type server struct {
 	// and for a reload to replace.
 	users atomic.Pointer[relayusers.File]
 
+	// guard the users watch state the status record reports.
+	watchMu               sync.Mutex
+	usersWatch            string
+	usersWatchFailedSince time.Time
+	usersCheckedAt        time.Time
+	usersError            string
+
 	// onConfigAdopted, when set before the configuration watcher starts, is
 	// called after a valid configuration is adopted.
 	onConfigAdopted func(Config)
