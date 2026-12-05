@@ -551,6 +551,7 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 18, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 19, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("relay_cards_test.go", "TestREQBrokerDiscovery021_RelayAddressUsableWithKey", "discWaitBroker", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("relay_pairing_test.go", "TestRelayAddressFirstInPrompt", "ctWaitConfigValue", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("relay_paths_test.go", "rpkWaitPath", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass rpkProbeBound (1m + 5s + 14s + 3s = 82s), EventTimeout 30s or 30s for list_brokers (28s), checked by hand"),
 	boundGuardSkipAt("relay_paths_test.go", "TestRelayLinkPaths", "rpkWaitPathList", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("relay_paths_test.go", "TestRelayLinkPaths", "rpkWaitPathList", 2, "the callback polls no statically resolvable tool"),

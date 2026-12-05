@@ -189,3 +189,115 @@ func rpConnectCommand(t *testing.T, prompt string) string {
 	t.Fatalf("the connect prompt %q has no peers broker connect command", prompt)
 	return ""
 }
+
+// TestRelayAddressFirstInPrompt checks that a Broker that listens but whose only
+// direct address is a private address or a local name shows its relay address
+// first in create_pairing_key, in the connect prompt and in peers key create,
+// and keeps the direct address first when it is directly reachable
+// (REQ-broker-pairing-065).
+func TestRelayAddressFirstInPrompt(t *testing.T) {
+	t.Parallel()
+
+	c := harness.Up(t, harness.TopoRelay(2, 1))
+	relay1 := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+	ca := c.CA(t)
+	c.TrustCA(t, "hostA", ca.CertPEM())
+	relay1.AddUser(t, "alice")
+	key, _ := relay1.IssueKey(t, "alice")
+	rsWaitKeys(t, relay1, 1)
+
+	rstStartBroker(t, c.Node("hostA"), harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true})))
+	opA := rstOperator(t, c.Node("hostA"))
+	defer opA.End(t)
+	rsWaitState(t, opA, "r", rsRegistered)
+
+	relayURL := rpRelayURL(t, c.Node("hostA"), relay1.Address())
+	states := []struct {
+		name       string
+		advertise  string
+		direct     string
+		relayFirst bool
+	}{
+		{"a 10.0.0.0/8 direct address", "10.0.0.5", "10.0.0.5:17443", true},
+		{"a .local direct address", "host1.local", "host1.local:17443", true},
+		{"a non-local direct address", "host1.example.test", "host1.example.test:17443", false},
+	}
+	for _, state := range states {
+		ctSetConfig(t, opA, "broker.advertise", state.advertise).MustOK(t)
+		ctWaitConfigValue(t, c.Node("hostA"), "broker.advertise", state.advertise, harness.EventTimeout)
+
+		key := rstCreateKey(t, opA)
+		rpAssertAddressOrder(t, "create_pairing_key with "+state.name, key.Addresses, relayURL, state.direct, state.relayFirst)
+		rpAssertCommandFirst(t, "the connect prompt with "+state.name, key.Addresses, key.ConnectPrompt)
+		t.Logf("%s: shown_addresses = %v", state.name, key.Addresses)
+		t.Logf("%s: connect_prompt command = %q", state.name, rpConnectCommand(t, key.ConnectPrompt))
+
+		cliAddresses, cliCommand := rpKeyCreate(t, c.Node("hostA"))
+		if len(cliAddresses) != len(key.Addresses) {
+			t.Fatalf("peers key create with %s printed %v, want the shown_addresses %v", state.name, cliAddresses, key.Addresses)
+		}
+		for i := range cliAddresses {
+			if cliAddresses[i] != key.Addresses[i] {
+				t.Fatalf("peers key create with %s printed %v, want the shown_addresses %v", state.name, cliAddresses, key.Addresses)
+			}
+		}
+		rpAssertCommandFirst(t, "the peers key create prompt with "+state.name, cliAddresses, cliCommand)
+		t.Logf("%s: peers key create addresses = %v; command = %q", state.name, cliAddresses, cliCommand)
+	}
+}
+
+// rpAssertAddressOrder checks that addresses carries relayURL first and direct
+// after it when relayFirst is set, and direct first and relayURL after it
+// otherwise.
+func rpAssertAddressOrder(t *testing.T, name string, addresses []string, relayURL, direct string, relayFirst bool) {
+	t.Helper()
+	if len(addresses) < 2 {
+		t.Fatalf("%s: shown addresses = %v, want the relay address and a direct address", name, addresses)
+	}
+	if relayFirst {
+		if !strings.Contains(addresses[0], relayURL) || !strings.Contains(addresses[1], direct) {
+			t.Fatalf("%s: shown addresses = %v, want the relay address %s first and %s after it", name, addresses, relayURL, direct)
+		}
+		return
+	}
+	if !strings.Contains(addresses[0], direct) || !strings.Contains(addresses[1], relayURL) {
+		t.Fatalf("%s: shown addresses = %v, want the direct address %s first and the relay address %s after it", name, addresses, direct, relayURL)
+	}
+}
+
+// rpAssertCommandFirst checks that command names the first shown address.
+func rpAssertCommandFirst(t *testing.T, name string, addresses []string, command string) {
+	t.Helper()
+	if len(addresses) == 0 {
+		t.Fatalf("%s: no shown address", name)
+	}
+	if !strings.Contains(command, addresses[0]) {
+		t.Fatalf("%s: command %q does not name the first shown address %q", name, command, addresses[0])
+	}
+}
+
+// rpKeyCreate runs peers key create on host and returns the address lines it
+// printed and the peers broker connect line of its prompt.
+func rpKeyCreate(t *testing.T, host *harness.Node) (addresses []string, command string) {
+	t.Helper()
+	res := host.Exec(t, []string{"peers", "key", "create"}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("peers key create exited %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	inAddresses := false
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if line == "Addresses:" {
+			inAddresses = true
+			continue
+		}
+		if inAddresses {
+			if strings.HasPrefix(line, "  ") {
+				addresses = append(addresses, strings.TrimSpace(line))
+				continue
+			}
+			inAddresses = false
+		}
+	}
+	return addresses, rpConnectCommand(t, res.Stdout)
+}
