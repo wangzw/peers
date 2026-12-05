@@ -23,15 +23,8 @@ func newRelayWireApp(t *testing.T, lvl relay.Level, path string) (*app, *bytes.B
 	// The adoption wait reads a status record inside the test's directory that
 	// never exists, so no wire test reads the real runtime directory.
 	missingStatus := filepath.Join(t.TempDir(), "relay-status.json")
-	d.relayWaitAdopted = func(ctx context.Context, _ int, usersFile string, issued relayusers.Issued) (relay.AdoptionResult, error) {
-		return relay.WaitAdopted(ctx, relay.AdoptionRequest{
-			StatusFile: missingStatus,
-			UsersFile:  usersFile,
-			Digest:     issued.Digest,
-			KeyHash:    relayusers.HashKey(issued.Key),
-			Bound:      relay.AdoptionBound,
-		})
-	}
+	d.relayStatusFile = func(int) (string, error) { return missingStatus, nil }
+	d.relayWaitAdopted = relay.WaitAdopted
 	stdout := new(bytes.Buffer)
 	stderr := new(bytes.Buffer)
 	return &app{
@@ -108,6 +101,7 @@ func TestRelayWireCommandsOnTheFile(t *testing.T) {
 			}
 			a, stdout, stderr := newRelayWireApp(t, lvl, path)
 			location := fmt.Sprintf("the %s-level relay's users file %s", relayLevelName(lvl), path)
+			noRelay := fmt.Sprintf("No %s-level relay is running; the change takes effect when the relay starts.\n", relayLevelName(lvl))
 			run := func(args ...string) string {
 				t.Helper()
 				stdout.Reset()
@@ -196,7 +190,7 @@ func TestRelayWireCommandsOnTheFile(t *testing.T) {
 			}
 
 			if got, want := run("relay", "user", "disable", "alice"),
-				"Disabled relay user alice in "+location+".\n"; got != want {
+				"Disabled relay user alice in "+location+".\n"+noRelay; got != want {
 				t.Errorf("stdout = %q, want %q", got, want)
 			}
 			if got, want := run("relay", "user", "disable", "alice"),
@@ -204,11 +198,11 @@ func TestRelayWireCommandsOnTheFile(t *testing.T) {
 				t.Errorf("stdout = %q, want %q", got, want)
 			}
 			if got, want := run("relay", "user", "enable", "alice"),
-				"Enabled relay user alice in "+location+".\n"; got != want {
+				"Enabled relay user alice in "+location+".\n"+noRelay; got != want {
 				t.Errorf("stdout = %q, want %q", got, want)
 			}
 			if got, want := run("relay", "key", "revoke", key2ID),
-				"Revoked relay API key "+key2ID+" of relay user alice in "+location+".\n"; got != want {
+				"Revoked relay API key "+key2ID+" of relay user alice in "+location+".\n"+noRelay; got != want {
 				t.Errorf("stdout = %q, want %q", got, want)
 			}
 			revokedKeys := run("relay", "key", "list")
@@ -224,7 +218,7 @@ func TestRelayWireCommandsOnTheFile(t *testing.T) {
 				t.Errorf("alice row = %q, want KEYS 1 after revoking one of two keys", alice)
 			}
 			if got, want := run("relay", "user", "remove", "alice"),
-				"Removed relay user alice and its 2 relay API keys from "+location+".\n"; got != want {
+				"Removed relay user alice and its 2 relay API keys from "+location+".\n"+noRelay; got != want {
 				t.Errorf("stdout = %q, want %q", got, want)
 			}
 

@@ -51,6 +51,20 @@ func writeAdoptionUsers(t *testing.T, dir, key string) (path, digest string) {
 	return path, f.Digest
 }
 
+// holdsKey reports whether the file holds the hash and the key is not revoked.
+func holdsKey(hash string) func(relayusers.File) bool {
+	return func(f relayusers.File) bool {
+		for _, u := range f.Users {
+			for _, k := range u.Keys {
+				if k.Hash == hash && k.Revoked.IsZero() {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
 // TestWaitAdoptedDigest checks that a record reporting the written digest gives
 // Adopted with the record's pid.
 func TestWaitAdoptedDigest(t *testing.T) {
@@ -61,8 +75,9 @@ func TestWaitAdoptedDigest(t *testing.T) {
 	req := AdoptionRequest{
 		StatusFile: statusPath,
 		UsersFile:  usersPath,
+		Kind:       ChangeKeyIssued,
 		Digest:     relayusers.Digest([]byte("written content")),
-		KeyHash:    relayusers.HashKey("prk_thekey"),
+		Holds:      holdsKey(relayusers.HashKey("prk_thekey")),
 		Bound:      time.Second,
 	}
 	writeAdoptionStatus(t, statusPath, 100, req.Digest)
@@ -76,48 +91,114 @@ func TestWaitAdoptedDigest(t *testing.T) {
 	}
 }
 
-// TestWaitAdoptedLaterContentHoldingKey checks that a later digest equal to the
-// users file's current digest is adopted while that file still holds the key.
-func TestWaitAdoptedLaterContentHoldingKey(t *testing.T) {
+// TestWaitAdoptedHoldsPerKind checks that every kind is adopted through its
+// Holds check when the record names an older digest and the file on disk has
+// the change.
+func TestWaitAdoptedHoldsPerKind(t *testing.T) {
 	setAdoptionSeams(t, adoptionAliveTrue)
-	dir := t.TempDir()
-	statusPath := filepath.Join(dir, "relay-status.json")
-	usersPath, fileDigest := writeAdoptionUsers(t, dir, "prk_thekey")
-	req := AdoptionRequest{
-		StatusFile: statusPath,
-		UsersFile:  usersPath,
-		Digest:     relayusers.Digest([]byte("an earlier content")),
-		KeyHash:    relayusers.HashKey("prk_thekey"),
-		Bound:      time.Second,
+	type testCase struct {
+		name  string
+		kind  ChangeKind
+		body  string
+		holds func(relayusers.File) bool
 	}
-	writeAdoptionStatus(t, statusPath, 100, fileDigest)
-
-	res, err := WaitAdopted(context.Background(), req)
-	if err != nil {
-		t.Fatalf("WaitAdopted = %v, want nil", err)
+	hashA := relayusers.HashKey("prk_a")
+	cases := []testCase{
+		{
+			name: "key issued", kind: ChangeKeyIssued,
+			body:  fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n", hashA),
+			holds: holdsKey(hashA),
+		},
+		{
+			name: "key revoked", kind: ChangeKeyRevoked,
+			body: fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: 7k2m9x4q\n        hash: %q\n        revoked: 2026-12-05T09:00:00Z\n", hashA),
+			holds: func(f relayusers.File) bool {
+				return !f.Users[0].Keys[0].Revoked.IsZero()
+			},
+		},
+		{
+			name: "user disabled", kind: ChangeUserDisabled,
+			body:  "users:\n  alice:\n    disabled: true\n",
+			holds: func(f relayusers.File) bool { return f.Users[0].Disabled },
+		},
+		{
+			name: "user enabled", kind: ChangeUserEnabled,
+			body:  "users:\n  alice:\n    disabled: false\n",
+			holds: func(f relayusers.File) bool { return !f.Users[0].Disabled },
+		},
+		{
+			name: "user removed", kind: ChangeUserRemoved,
+			body: "users:\n  bob: {}\n",
+			holds: func(f relayusers.File) bool {
+				for _, u := range f.Users {
+					if u.Name == "alice" {
+						return false
+					}
+				}
+				return true
+			},
+		},
+		{
+			name: "user added with key", kind: ChangeUserAddedWithKey,
+			body: fmt.Sprintf("users:\n  carol:\n    keys:\n      - id: 8k2m9x4q\n        hash: %q\n", hashA),
+			holds: func(f relayusers.File) bool {
+				for _, u := range f.Users {
+					if u.Name == "carol" && len(u.Keys) == 1 && u.Keys[0].Hash == hashA {
+						return true
+					}
+				}
+				return false
+			},
+		},
 	}
-	if res.Adoption != Adopted || res.PID != 100 {
-		t.Errorf("result = %+v, want Adopted with pid 100", res)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			statusPath := filepath.Join(dir, "relay-status.json")
+			usersPath := filepath.Join(dir, "relay-users.yaml")
+			if err := os.WriteFile(usersPath, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := relayusers.Load(usersPath)
+			if err != nil {
+				t.Fatalf("load users file: %v", err)
+			}
+			writeAdoptionStatus(t, statusPath, 100, f.Digest)
+			res, err := WaitAdopted(context.Background(), AdoptionRequest{
+				StatusFile: statusPath,
+				UsersFile:  usersPath,
+				Kind:       tc.kind,
+				Digest:     relayusers.Digest([]byte("an earlier content")),
+				Holds:      tc.holds,
+				Bound:      time.Second,
+			})
+			if err != nil {
+				t.Fatalf("WaitAdopted = %v, want nil", err)
+			}
+			if res.Adoption != Adopted || res.PID != 100 {
+				t.Errorf("result = %+v, want Adopted with pid 100", res)
+			}
+		})
 	}
 }
 
-// TestWaitAdoptedLaterContentWithoutKeyWaits checks that a digest matching the
-// users file is not adopted when that file no longer holds the key.
-func TestWaitAdoptedLaterContentWithoutKeyWaits(t *testing.T) {
+// TestWaitAdoptedHoldsFalseWaits checks that a matching digest is not adopted
+// when Holds reports the file lacks the change.
+func TestWaitAdoptedHoldsFalseWaits(t *testing.T) {
 	setAdoptionSeams(t, adoptionAliveTrue)
 	dir := t.TempDir()
 	statusPath := filepath.Join(dir, "relay-status.json")
 	usersPath, fileDigest := writeAdoptionUsers(t, dir, "prk_thekey")
-	req := AdoptionRequest{
-		StatusFile: statusPath,
-		UsersFile:  usersPath,
-		Digest:     relayusers.Digest([]byte("an earlier content")),
-		KeyHash:    relayusers.HashKey("prk_revoked"),
-		Bound:      80 * time.Millisecond,
-	}
 	writeAdoptionStatus(t, statusPath, 100, fileDigest)
 
-	_, err := WaitAdopted(context.Background(), req)
+	_, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		UsersFile:  usersPath,
+		Kind:       ChangeKeyIssued,
+		Digest:     relayusers.Digest([]byte("an earlier content")),
+		Holds:      holdsKey(relayusers.HashKey("prk_revoked")),
+		Bound:      80 * time.Millisecond,
+	})
 	var notAdopted *NotAdoptedError
 	if !errors.As(err, &notAdopted) {
 		t.Fatalf("WaitAdopted = %T %v, want *NotAdoptedError", err, err)
@@ -127,6 +208,97 @@ func TestWaitAdoptedLaterContentWithoutKeyWaits(t *testing.T) {
 	}
 	if !strings.Contains(notAdopted.Reason, "did not report adopting it within") {
 		t.Errorf("Reason = %q, want it to say the relay did not report adopting it", notAdopted.Reason)
+	}
+}
+
+// TestWaitAdoptedUsersErrorReason checks that the record's users_error is the
+// reason the wait ends.
+func TestWaitAdoptedUsersErrorReason(t *testing.T) {
+	setAdoptionSeams(t, adoptionAliveTrue)
+	dir := t.TempDir()
+	statusPath := filepath.Join(dir, "relay-status.json")
+	if err := writeStatusFile(statusPath, Status{
+		PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other")),
+		UsersError: "/p/users.yaml: line 1: bad",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		Digest:     relayusers.Digest([]byte("never adopted")),
+		Bound:      60 * time.Millisecond,
+	})
+	var notAdopted *NotAdoptedError
+	if !errors.As(err, &notAdopted) {
+		t.Fatalf("WaitAdopted = %T %v, want *NotAdoptedError", err, err)
+	}
+	if want := "the relay did not adopt the file: /p/users.yaml: line 1: bad"; notAdopted.Reason != want {
+		t.Errorf("Reason = %q, want %q", notAdopted.Reason, want)
+	}
+}
+
+// TestWaitAdoptedUsersErrorCleared checks that a record without users_error
+// clears an earlier one, so the bound reports the timeout rather than a stale
+// failure.
+func TestWaitAdoptedUsersErrorCleared(t *testing.T) {
+	setAdoptionSeams(t, adoptionAliveTrue)
+	dir := t.TempDir()
+	statusPath := filepath.Join(dir, "relay-status.json")
+	if err := writeStatusFile(statusPath, Status{
+		PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other")),
+		UsersError: "/p/users.yaml: line 1: bad",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = writeStatusFile(statusPath, Status{PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other"))})
+	}()
+	_, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		Digest:     relayusers.Digest([]byte("never adopted")),
+		Bound:      150 * time.Millisecond,
+	})
+	var notAdopted *NotAdoptedError
+	if !errors.As(err, &notAdopted) {
+		t.Fatalf("WaitAdopted = %T %v, want *NotAdoptedError", err, err)
+	}
+	if strings.Contains(notAdopted.Reason, "did not adopt the file") {
+		t.Errorf("Reason = %q, want the stale users_error cleared", notAdopted.Reason)
+	}
+	if !strings.Contains(notAdopted.Reason, "did not report adopting it within") {
+		t.Errorf("Reason = %q, want the bound's timeout reason", notAdopted.Reason)
+	}
+}
+
+// TestWaitAdoptedUsersErrorAtBound checks that the record read at the bound
+// supplies the reason, not only an earlier record.
+func TestWaitAdoptedUsersErrorAtBound(t *testing.T) {
+	setAdoptionSeams(t, adoptionAliveTrue)
+	// Keep the poll from firing inside the bound, so only the read at the bound
+	// can see the later users_error.
+	adoptionPollInterval = time.Hour
+	dir := t.TempDir()
+	statusPath := filepath.Join(dir, "relay-status.json")
+	writeAdoptionStatus(t, statusPath, 100, relayusers.Digest([]byte("other")))
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		_ = writeStatusFile(statusPath, Status{
+			PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other")),
+			UsersError: "/p/users.yaml: line 2: bad",
+		})
+	}()
+	_, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		Digest:     relayusers.Digest([]byte("never adopted")),
+		Bound:      150 * time.Millisecond,
+	})
+	var notAdopted *NotAdoptedError
+	if !errors.As(err, &notAdopted) {
+		t.Fatalf("WaitAdopted = %T %v, want *NotAdoptedError", err, err)
+	}
+	if want := "the relay did not adopt the file: /p/users.yaml: line 2: bad"; notAdopted.Reason != want {
+		t.Errorf("Reason = %q, want %q", notAdopted.Reason, want)
 	}
 }
 
@@ -334,8 +506,9 @@ func TestWaitAdoptedRealRelay(t *testing.T) {
 	res, err := WaitAdopted(context.Background(), AdoptionRequest{
 		StatusFile: paths.StatusFile,
 		UsersFile:  usersPath,
+		Kind:       ChangeKeyIssued,
 		Digest:     issued.Digest,
-		KeyHash:    relayusers.HashKey(issued.Key),
+		Holds:      holdsKey(issued.Hash),
 		Bound:      AdoptionBound,
 	})
 	if err != nil {

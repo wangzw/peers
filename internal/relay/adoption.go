@@ -33,13 +33,32 @@ const (
 	NotRunning
 )
 
+// ChangeKind names the kind of users and keys change a wait covers.
+type ChangeKind int
+
+const (
+	// ChangeKeyIssued is an issued key.
+	ChangeKeyIssued ChangeKind = iota + 1
+	// ChangeKeyRevoked is a revoked key.
+	ChangeKeyRevoked
+	// ChangeUserDisabled is a disabled user.
+	ChangeUserDisabled
+	// ChangeUserEnabled is an enabled user.
+	ChangeUserEnabled
+	// ChangeUserRemoved is a removed user.
+	ChangeUserRemoved
+	// ChangeUserAddedWithKey is a new user and its key.
+	ChangeUserAddedWithKey
+)
+
 // AdoptionRequest names the files and content WaitAdopted watches.
 type AdoptionRequest struct {
-	StatusFile string        // the level's status record file
-	UsersFile  string        // the level's users and keys file
-	Digest     string        // Issued.Digest
-	KeyHash    string        // relayusers.HashKey(Issued.Key)
-	Bound      time.Duration // AdoptionBound in production
+	StatusFile string                     // the level's status record file
+	UsersFile  string                     // the level's users and keys file
+	Kind       ChangeKind                 // the change that was written
+	Digest     string                     // the digest of the written content
+	Holds      func(relayusers.File) bool // whether a users file holds the change
+	Bound      time.Duration              // AdoptionBound in production
 }
 
 // AdoptionResult is what WaitAdopted observed.
@@ -64,11 +83,11 @@ func (e *NotAdoptedError) Error() string {
 // WaitAdopted waits until the relay of the request's level is known to have
 // adopted the content, polling its status record every 100 ms. It returns
 // Adopted once the record's users_digest matches the written digest, or the
-// digest of the users file as it is now while that file still holds KeyHash. A
-// missing record, or a record whose pid is no longer alive, returns NotRunning
-// at once. The wait is bounded by req.Bound (AdoptionBound when zero); a bound
-// reached, a cancelled context or a status read error that persists returns a
-// *NotAdoptedError.
+// digest of the users file as it is now while req.Holds reports that the file
+// holds the change. A missing record, or a record whose pid is no longer alive,
+// returns NotRunning at once. The wait is bounded by req.Bound (AdoptionBound
+// when zero); a bound reached, a cancelled context or a status read error that
+// persists returns a *NotAdoptedError.
 func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, error) {
 	bound := req.Bound
 	if bound <= 0 {
@@ -80,10 +99,14 @@ func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, erro
 	defer ticker.Stop()
 
 	pid := 0
+	usersError := ""
 	for {
-		res, err := adoptionPoll(req)
+		res, recorded, read, _ := adoptionPoll(req)
 		if res.PID > 0 {
 			pid = res.PID
+		}
+		if read {
+			usersError = recorded
 		}
 		switch res.Adoption {
 		case Adopted:
@@ -95,10 +118,31 @@ func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, erro
 		case <-ctx.Done():
 			return AdoptionResult{}, &NotAdoptedError{PID: pid, Reason: "interrupted"}
 		case <-timer.C:
+			// The reason names the record at the bound, not an older one that
+			// carried users_error.
+			res, recorded, read, err := adoptionPoll(req)
+			if res.PID > 0 {
+				pid = res.PID
+			}
+			if read {
+				usersError = recorded
+			}
+			switch res.Adoption {
+			case Adopted:
+				return res, nil
+			case NotRunning:
+				return res, nil
+			}
 			if err != nil {
 				return AdoptionResult{}, &NotAdoptedError{
 					PID:    pid,
 					Reason: fmt.Sprintf("cannot read its status record %s: %v", req.StatusFile, err),
+				}
+			}
+			if usersError != "" {
+				return AdoptionResult{}, &NotAdoptedError{
+					PID:    pid,
+					Reason: "the relay did not adopt the file: " + usersError,
 				}
 			}
 			return AdoptionResult{}, &NotAdoptedError{
@@ -110,25 +154,27 @@ func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, erro
 	}
 }
 
-// adoptionPoll reads the status record and the users file once.
-func adoptionPoll(req AdoptionRequest) (AdoptionResult, error) {
+// adoptionPoll reads the status record and the users file once. It reports the
+// record's users_error and whether a record was read, so a later record without
+// users_error clears an earlier one.
+func adoptionPoll(req AdoptionRequest) (AdoptionResult, string, bool, error) {
 	st, err := ReadStatus(req.StatusFile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return AdoptionResult{Adoption: NotRunning}, nil
+			return AdoptionResult{Adoption: NotRunning}, "", false, nil
 		}
-		return AdoptionResult{}, err
+		return AdoptionResult{}, "", false, err
 	}
 	if !adoptionAlive(st.PID) {
-		return AdoptionResult{Adoption: NotRunning}, nil
+		return AdoptionResult{Adoption: NotRunning}, st.UsersError, true, nil
 	}
 	if recordDigestMatches(st.UsersDigest, req.Digest) {
-		return AdoptionResult{Adoption: Adopted, PID: st.PID}, nil
+		return AdoptionResult{Adoption: Adopted, PID: st.PID}, st.UsersError, true, nil
 	}
 	if usersFileHoldsAdopted(req, st.UsersDigest) {
-		return AdoptionResult{Adoption: Adopted, PID: st.PID}, nil
+		return AdoptionResult{Adoption: Adopted, PID: st.PID}, st.UsersError, true, nil
 	}
-	return AdoptionResult{PID: st.PID}, nil
+	return AdoptionResult{PID: st.PID}, st.UsersError, true, nil
 }
 
 // recordDigestMatches reports whether the record's digest is non-empty and
@@ -138,21 +184,14 @@ func recordDigestMatches(recordDigest, written string) bool {
 }
 
 // usersFileHoldsAdopted reports whether the users file on disk has the record's
-// digest and still holds KeyHash.
+// digest and req.Holds reports that it holds the change.
 func usersFileHoldsAdopted(req AdoptionRequest, recordDigest string) bool {
-	if recordDigest == "" || req.UsersFile == "" {
+	if recordDigest == "" || req.UsersFile == "" || req.Holds == nil {
 		return false
 	}
 	f, err := relayusers.Load(req.UsersFile)
 	if err != nil || f.Digest != recordDigest {
 		return false
 	}
-	for _, u := range f.Users {
-		for _, k := range u.Keys {
-			if k.Hash == req.KeyHash {
-				return true
-			}
-		}
-	}
-	return false
+	return req.Holds(*f)
 }
