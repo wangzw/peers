@@ -10,7 +10,7 @@
 - Derive the default alias from the system hostname and the account running the Broker when no alias is configured (`REQ-broker-pairing-002`).
 - Derive this run's advertised address list: the direct items from the listen address, `broker.advertise` and `broker.advertise_extra`, taking the addresses of the interface that holds the default route when listening on every address, followed by a relay item for each relay entry set to register, whatever that relay's state, for use by [link](design-link.md), [pairing](design-pairing.md) and [directory](design-directory.md) ([ADR-advertised-address](../../adr/adr-advertised-address.md), `REQ-broker-config-030`, `REQ-broker-config-031`, `REQ-broker-config-033`, `REQ-broker-config-035`, `REQ-broker-config-077`).
 - Re-enumerate the local addresses every `broker.address_check_interval` and notify subscribers when the advertised address list changes (`REQ-broker-discovery-016`).
-- Store the relay entries, each named and giving the relay's address, a relay API key, whether the Broker trusts a self-signed certificate of that relay and whether the Broker registers there, notify the relay client when they change, and refuse every change of a relay entry through `Set` (`REQ-broker-config-072`, `REQ-broker-config-073`, `REQ-broker-config-133`, `REQ-relay-036`).
+- Store the relay entries, each named and giving the relay's address, a relay API key, whether the Broker trusts a self-signed certificate of that relay and whether the Broker registers there, notify the relay client when they change, refuse every change of a relay entry through `Set`, and edit relay entries in the file for the `peers config relay` commands (`REQ-broker-config-072`, `REQ-broker-config-073`, `REQ-broker-config-133`, `REQ-broker-config-134`, `REQ-relay-036`).
 - Provide the system hostname, for `pairing` to show the local address in the result of creating a pairing key (`REQ-broker-pairing-028`).
 - Store the two secrets, the pre-provisioned static key and the relay API keys: each is set only through the configuration file, no command or tool sets, changes, deletes or shows it, a read states only whether it is set, and neither audit nor logs record its value; validate the length of a pre-provisioned static key ([ADR-static-pairing-key](../../adr/adr-static-pairing-key.md), `REQ-broker-pairing-029` to `REQ-broker-pairing-031`, `REQ-broker-config-075`, `REQ-broker-config-076`, `REQ-broker-config-078`, `REQ-broker-config-095`).
 - Provide reading by key and a validated modification of every other key: after validation passes, persist, update memory, write an audit record and notify the callers subscribed to that key (`REQ-broker-config-001`, `REQ-broker-config-002`, `REQ-broker-config-006`, `REQ-broker-config-121`, `REQ-broker-config-122`).
@@ -131,6 +131,46 @@ func ObsoleteKeys() []string
 // subscriber notification of the same adoption has been delivered. It is empty
 // before Load and after Close.
 func ConfigDigest() string
+
+// EditRelayEntries applies edit to the relay entries of the configuration file
+// at path and returns the digest, in ConfigDigest's form, of the bytes now in the
+// file. It applies the load rules, keeps every comment and every other key, and
+// keeps the owner, group and permission bits or returns *KeepOwnerError. A
+// missing file is created with mode 0600 and the caller as owner.
+func EditRelayEntries(path string, edit func(*RelayEntries) error) (digest string, err error)
+
+// ReadRelayEntries reads the relay entries of path without writing it.
+func ReadRelayEntries(path string) (*RelayEntries, error)
+
+// RelayEntries is opaque and keeps the file order. Its methods are Entries()
+// []RelayEntry (API keys included), ObsoleteFields(name string) []string (the
+// configuration keys of the no-longer-used fields the entry carries),
+// Add(e RelayEntry) error (ErrRelayEntryExists for a name already present),
+// Change(name string, c RelayChange) error and Remove(name string) error (both
+// ErrUnknownRelay for a missing name).
+type RelayEntries struct { /* opaque */ }
+
+// RelayChange names the fields a Change replaces; a nil field keeps the value.
+type RelayChange struct {
+    Address, APIKey *string
+    Register, TrustSelfSigned *bool
+}
+
+// KeepOwnerError reports that the replacement file cannot be given the original
+// owner, group and permission bits; Owner and Group are names, or numbers when
+// there is none.
+type KeepOwnerError struct {
+    Path, Owner, Group string
+    Mode               fs.FileMode
+}
+
+// ValidRelayAPIKey reports whether key has the form of a relay API key; the
+// form is defined once by relayproto.ValidAPIKey.
+func ValidRelayAPIKey(key string) bool
+
+// FilePath returns the configuration file a Broker of the mode uses for the
+// calling account, computed as Load computes PathSet.ConfigFile.
+func FilePath(mode Mode) (string, error)
 
 // SubscribeRelays registers a change notification for the relay entries; each
 // notification carries the whole list before and after and is delivered in commit
@@ -257,7 +297,7 @@ type PathSet struct {
 }
 ```
 
-Semantics of calling an exported function before loading: `Get`, `Set` and `ReadAudit` return `ErrNotLoaded`; `All` and `Advertised` return `nil`; `Secret` returns the empty string; `Paths` returns the zero value; `Validate`, `Subscribe` and `SubscribeAdvertised` are assembly errors and panic directly; `Audit` writes a run log at error level and drops the event; `Close` does nothing. `Load` succeeds only once; a second call returns `ErrAlreadyLoaded`. After `Close` the package returns to the unloaded state and the exported functions behave as above: `Set` returns `ErrNotLoaded`, `Secret` returns the empty string, the rest as when unloaded. `Relays` returns `nil` and `HasRelayKey` returns false before loading; `SubscribeRelays` before loading is an assembly error and panics. Errors are exported as sentinel values (`ErrNotLoaded`, `ErrAlreadyLoaded`, `ErrUnknownKey`, `ErrSecretKey`, `ErrListenOverridden`, `ErrInvalidValue`, `ErrInvalidCombination`, `ErrTooManyAddresses`, `ErrTooManyRelayAddresses`, `ErrUnknownRelay`, `ErrRelayEntryReadOnly`, `ErrFileWrite`), which callers tell apart with `errors.Is`. When the audit log is unavailable, `Load` wraps the error with a distinguishable sentinel and exports that sentinel; when the data directory is unavailable, `broker`'s assembler wraps the error with the same sentinel while opening the identity, peer table and directory. `broker` uses `errors.Is` against this sentinel to decide whether to enter diagnostics only; the rest of `Load`'s failures carry no such marker.
+Semantics of calling an exported function before loading: `Get`, `Set` and `ReadAudit` return `ErrNotLoaded`; `All` and `Advertised` return `nil`; `Secret` returns the empty string; `Paths` returns the zero value; `Validate`, `Subscribe` and `SubscribeAdvertised` are assembly errors and panic directly; `Audit` writes a run log at error level and drops the event; `Close` does nothing. `Load` succeeds only once; a second call returns `ErrAlreadyLoaded`. After `Close` the package returns to the unloaded state and the exported functions behave as above: `Set` returns `ErrNotLoaded`, `Secret` returns the empty string, the rest as when unloaded. `Relays` returns `nil` and `HasRelayKey` returns false before loading; `SubscribeRelays` before loading is an assembly error and panics. Errors are exported as sentinel values (`ErrNotLoaded`, `ErrAlreadyLoaded`, `ErrUnknownKey`, `ErrSecretKey`, `ErrListenOverridden`, `ErrInvalidValue`, `ErrInvalidCombination`, `ErrTooManyAddresses`, `ErrTooManyRelayAddresses`, `ErrUnknownRelay`, `ErrRelayEntryReadOnly`, `ErrRelayEntryExists`, `ErrFileWrite`), which callers tell apart with `errors.Is`. When the audit log is unavailable, `Load` wraps the error with a distinguishable sentinel and exports that sentinel; when the data directory is unavailable, `broker`'s assembler wraps the error with the same sentinel while opening the identity, peer table and directory. `broker` uses `errors.Is` against this sentinel to decide whether to enter diagnostics only; the rest of `Load`'s failures carry no such marker.
 
 Reading a relay key: `Get` on a key under a relay entry name with no entry returns an error matching `ErrUnknownRelay`, whose message reads `relay entry "<name>" does not exist in <path>; add it with peers config relay add <name>`, the same text the editor gives `change` and `remove`, while a key outside the relay key grammar returns `ErrUnknownKey`. `Get` and `All` present `api_key` as set without its value, `address` in its canonical form and `trust_self_signed` as a boolean, and `All` merges the four keys of every entry with the fixed keys in lexicographic order.
 
@@ -400,7 +440,7 @@ The list in a card and the display when creating a pairing key are covered in [d
 
 Secret configuration keys: the two secrets are `pairing.static_key` and every `relays.<name>.api_key`, and this class of key follows the rules below ([ADR-static-pairing-key](../../adr/adr-static-pairing-key.md)):
 
-- It can be set only by editing the configuration file. `Set` refuses every modification of the pre-provisioned static key with `invalid_argument`, saying the item can be set only in the configuration file, and every modification of a relay API key with `ErrRelayEntryReadOnly`; no tool sets, changes, deletes or shows it (`REQ-broker-pairing-031`, `REQ-broker-pairing-051`, `REQ-broker-config-075`, `REQ-broker-config-133`).
+- It can be set only by editing the configuration file; a relay API key is also set by `peers config relay add` and `peers config relay change`, which edit the file. `Set` refuses every modification of the pre-provisioned static key with `invalid_argument`, saying the item can be set only in the configuration file, and every modification of a relay API key with `ErrRelayEntryReadOnly`; no tool sets, changes, deletes or shows it (`REQ-broker-pairing-031`, `REQ-broker-pairing-051`, `REQ-broker-config-075`, `REQ-broker-config-133`).
 - `Get` and `All` give only whether it is set and return no value (`REQ-broker-pairing-030`, `REQ-broker-config-095`). The pre-provisioned static key's value reaches `pairing` only through `Secret`; a relay API key reaches the relay client only through `Relays` and the lists `SubscribeRelays` hands its subscribers.
 - Reload after the configuration file is changed applies to it as usual; setting, replacing or deleting need no restart (`REQ-broker-config-017`, `REQ-broker-pairing-032`, `REQ-broker-pairing-033`, `REQ-relay-036`). Its `config_file_changed` audit record notes only that this item changed, carrying no `old` or `new`; no run log, audit log or error message shows its value (`REQ-broker-config-008`, `REQ-broker-pairing-030`, `REQ-broker-config-076`, `REQ-broker-config-078`).
 - The pre-provisioned static key's length must be between 16 and 128 characters: an invalid value at startup refuses startup and names the key, and an invalid value at reload keeps this item's old value (`REQ-broker-pairing-029`). A relay API key must be `prk_` followed by 52 characters of `0123456789abcdefghjkmnpqrstvwxyz`, and its entry is invalid otherwise. Each value is stored as given, with no case or format normalization.
@@ -496,6 +536,21 @@ When this run's listen address comes from a startup parameter, `broker.listen` d
 
 When `Load` fails, this package does not start watching. A Broker in degraded run watches the configuration file's directory itself, re-runs the startup steps when the file changes, and after `Load` succeeds this package watches as usual ("Degraded Run" of [broker](design-broker.md)).
 
+### Editing Relay Entries
+
+`EditRelayEntries` and `ReadRelayEntries` serve the `peers config relay` commands and no other caller. Both read the file without following a symbolic link and refuse one with `<path> is a symbolic link; peers config relay changes only a regular file`, and both apply the load rules of the `relays` section, failing with that error, which names the key and never the key's value. `ReadRelayEntries` writes nothing; `EditRelayEntries`:
+
+- opens the file for reading and writing without following a link, so an account without write permission fails at the open with an error naming the path;
+- refuses, before writing anything, when the caller is neither root nor the file's owner, and when the temporary file cannot be given the original owner, group and permission bits, with a `*KeepOwnerError{Path, Owner, Group string; Mode fs.FileMode}`, the owner and group by name, the number when there is none, and the mode as four octal digits;
+- parses the file, calls `edit` and checks the resulting bytes with every relay rule and a parse of the whole file; a failure writes nothing;
+- keeps every comment and every key and value outside the edited entry; the YAML encoder may normalize indentation;
+- `Add` appends the entry at the end of the `relays` section, creating the section when it is absent, with the four fields `address` (canonical), `api_key`, `register` and `trust_self_signed`; `Change` replaces named fields in place, keeping their comments, appends absent ones and removes the entry's obsolete fields; `Remove` removes the entry;
+- writes a temporary file in the same directory under a name other than the configuration file's base name, gives it the original owner, group and permission bits, syncs it, checks that the configuration file still holds the bytes it read (otherwise `<path> changed while it was being edited; run the command again` and writes nothing), renames it over the file and syncs the directory; any failure removes the temporary file; the replacement carries no access control list, as the relay's replacement of its users and keys file also states ([design-relay](design-relay.md));
+- when the result equals the bytes read, writes nothing and returns their digest;
+- when the bytes are in the file but the directory cannot be synced, returns their digest together with the error, so the command reports the write it did make.
+
+A missing file reads as no entries; `EditRelayEntries` then creates it, with its directory, as the Broker's own first write does, with mode `0600` and the caller as owner. It creates the file by linking the temporary file to the path, so a file another writer created first is kept and the command fails with `<path> changed while it was being edited; run the command again`. The functions return the digest of the bytes now in the file in `ConfigDigest`'s form, and the Broker adopts the result through its file watch and audits it as any file change (`REQ-broker-config-134`).
+
 ### Audit Log Representation and Merging
 
 One JSON object per line, UTF-8. `time` is a UTC RFC 3339 nanosecond time; `event` is the event type's string value; `actor`, `account`, `key` and `detail` are omitted when empty. `peer` is `{"fingerprint":"<64 lowercase hex digits>","alias":"..."}`. `old` and `new` are typed objects `{"kind":"...","value":...}`, where `kind` is `string`, `bool`, `int`, `duration` or `string_list`: a duration's `value` is a string such as `10m`, an integer's `value` is a JSON number. The audit file is config's private format; `GetConfig`'s and `SetConfig`'s replies use `ConfigValue`, corresponding to the types here, with a secret configuration key represented separately by whether it is set. A secret configuration key's change keeps only `key` and writes no `old` or `new`. When opening the audit file, if the end is not a newline, append one first; a half line left by a crash still cannot be parsed but does not swallow the next record.
@@ -540,6 +595,7 @@ The conventions below are details the design does not fix and the implementation
 | `Set`'s key is absent, the value is invalid, or a validation function refuses | Return `invalid_argument` and change no state |
 | `Set` modifies the pre-provisioned static key | Return `invalid_argument`, saying the item can be set only in the configuration file, and change no state |
 | `Set` names a key that begins with `relays.` | Return `invalid_argument` with `ErrRelayEntryReadOnly` and the text naming `peers config relay change` and `remove`, or `add`, and the configuration file; change no state |
+| The relay entry editor is given a symbolic link, a caller that is neither root nor the file's owner, a file whose owner, group and mode the replacement cannot keep, a load-rule failure, or a file changed during the edit | Return the editor's error naming the reason and change no state; the "Editing Relay Entries" rules leave no temporary file |
 | At runtime the `relays` section is changed to content with any invalid entry | Every relay key keeps its old value, the other sections reload as usual, and the run log records the reason |
 | `Set` makes the listen address and advertised address configuration combination invalid, or makes the advertised address configuration exceed 8 direct items | Return `invalid_argument`, saying which item conflicts, and change no state |
 | `Set` modifies `broker.listen` while this run's listen address comes from a startup parameter | Return `invalid_argument`, saying this run's listen address is given by a startup parameter, and change no state |
@@ -579,6 +635,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | The `broker.offline` configuration key | Implemented | `internal/config/keys.go` (`broker.offline` in `keyTable`) |
 | Relay entries, their validation, reading and refusal of a change through `Set` | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `normalizeRelayField`, `checkRelayEntries`, `setLocked`, `ObsoleteKeys`) |
 | The digest of the configuration the Broker last adopted | Implemented | `internal/config/api.go`, `internal/config/state.go`, `internal/config/load.go` (`ConfigDigest`, `digestString`, `enqueueDigestLocked`, `load`) |
+| Editing relay entries in the file, keeping its comments, owner, group and mode | Implemented | `internal/config/relayedit.go` (`EditRelayEntries`, `ReadRelayEntries`, `RelayEntries`, `FilePath`) |
 | Relay items in the advertised address list and the cap of 4 | Implemented | `internal/config/advertise.go`, `internal/config/state.go`, `internal/config/load.go`, `internal/config/api.go` (`relayItems`, `composeAdvertised`, `SetLocalFingerprint`, `Advertised`) |
 | The relay API key as a secret configuration key | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `relayFieldValue`, `Get`, `All`, `Secret`, `setLocked`) |
 | The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |
