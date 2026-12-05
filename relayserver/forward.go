@@ -183,6 +183,11 @@ type direction struct {
 	fromUser string
 	ping     *pausableTimer
 	frame    *pausableTimer
+
+	ctrlMu           sync.Mutex
+	controlFrames    []time.Time
+	lastPong         time.Time
+	outstandingPings int
 }
 
 type forwarding struct {
@@ -311,12 +316,17 @@ func (f *forwarding) run(d *direction) {
 			return
 		}
 		if err != nil {
-			if f.handleReadError(d, err) {
+			d.frame.reset()
+			if f.handleFrame(d, n, err) {
 				return
 			}
 			continue
 		}
 		d.frame.reset()
+		if n == 0 {
+			f.endSide(d.fromIs, causeProtocolError)
+			return
+		}
 		if !f.forwardMessage(d, n) {
 			return
 		}
@@ -327,12 +337,98 @@ func (f *forwarding) stopped() bool {
 	return f.isTerminated() || f.connCtx.Err() != nil
 }
 
-func (f *forwarding) handleReadError(d *direction, err error) bool {
-	if f.isTerminated() {
+func (f *forwarding) handleFrame(d *direction, n int, err error) bool {
+	switch {
+	case errors.Is(err, errFramePing):
+		if !d.countControl() {
+			f.endSide(d.fromIs, causeProtocolError)
+			return true
+		}
+		if !d.takePongAllowance() {
+			return false
+		}
+		if err := f.writeWithTimeout(d.fromIs, func() error { return d.from.Pong(d.buf[:n]) }); err != nil {
+			f.cancelOnParentCause()
+			if !f.isTerminated() {
+				f.endSide(d.fromIs, causeSelfClosed)
+			}
+			return true
+		}
+		return false
+	case errors.Is(err, errFramePong):
+		if d.notePong() {
+			f.endSide(d.fromIs, causeProtocolError)
+			return true
+		}
+		return false
+	case errors.Is(err, errFrameClose):
+		if !d.countControl() {
+			f.endSide(d.fromIs, causeProtocolError)
+		} else {
+			f.endSide(d.fromIs, causeSelfClosed)
+		}
+		return true
+	case errors.Is(err, errFrameText):
+		f.endSide(d.fromIs, causeTextMessage)
+		return true
+	case errors.Is(err, errFrameTooBig):
+		f.endSide(d.fromIs, causeMessageTooBig)
+		return true
+	case errors.Is(err, errFrameFragmented), errors.Is(err, errFrameProtocol):
+		f.endSide(d.fromIs, causeProtocolError)
+		return true
+	default:
+		if f.isTerminated() {
+			return true
+		}
+		f.endSide(d.fromIs, causeSelfClosed)
 		return true
 	}
-	f.endSide(d.fromIs, causeSelfClosed)
+}
+
+func (d *direction) countControl() bool {
+	now := time.Now()
+	d.ctrlMu.Lock()
+	defer d.ctrlMu.Unlock()
+	cutoff := now.Add(-controlFrameWindow)
+	kept := d.controlFrames[:0]
+	for _, at := range d.controlFrames {
+		if at.After(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	d.controlFrames = append(kept, now)
+	return len(d.controlFrames) <= maxControlFramesPerWindow
+}
+
+func (d *direction) takePongAllowance() bool {
+	now := time.Now()
+	d.ctrlMu.Lock()
+	defer d.ctrlMu.Unlock()
+	if !d.lastPong.IsZero() && now.Sub(d.lastPong) < controlFrameWindow {
+		return false
+	}
+	d.lastPong = now
 	return true
+}
+
+func (d *direction) notePingSent() {
+	d.ctrlMu.Lock()
+	defer d.ctrlMu.Unlock()
+	if d.outstandingPings < 1 {
+		d.outstandingPings = 1
+	}
+}
+
+func (d *direction) notePong() (over bool) {
+	d.ctrlMu.Lock()
+	if d.outstandingPings > 0 {
+		d.outstandingPings--
+		d.ctrlMu.Unlock()
+		return false
+	}
+	d.ctrlMu.Unlock()
+	return !d.countControl()
 }
 
 func (f *forwarding) forwardMessage(d *direction, n int) bool {
@@ -391,6 +487,7 @@ func (f *forwarding) ping(d *direction) {
 	if f.isTerminated() || d.ping.isPaused() {
 		return
 	}
+	d.notePingSent()
 	err := f.writeWithTimeout(d.fromIs, func() error { return d.from.Ping() })
 	if err == nil {
 		return
