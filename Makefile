@@ -163,6 +163,7 @@ lint:
 	go run ./scripts/check-deps -goos darwin
 	go run ./scripts/check-deps -tags e2e
 	go run ./scripts/check-workflows
+	go run ./scripts/check-test-privilege
 
 # Check that the shard table covers every end-to-end package and top-level test
 # exactly once, so a new test cannot silently drop out of the gate. It needs no
