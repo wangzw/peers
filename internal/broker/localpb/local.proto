@@ -467,6 +467,9 @@ message StatusResponse {
   repeated AdvertisedAddress advertised_addresses = 9;
   // relays lists every configured relay in configuration order.
   repeated RelayInfo relays = 10;
+  // obsolete_keys lists the relay entry keys that are no longer used and are
+  // ignored, such as relays.<name>.fingerprint, in configuration order.
+  repeated string obsolete_keys = 11;
 }
 
 // DegradedState describes why a Broker started with --allow-degraded is not

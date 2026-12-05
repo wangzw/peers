@@ -50,6 +50,9 @@ type ConfigSource interface {
 	Advertised() []config.AdvertisedAddr
 	// Relays returns the configured relay entries in file order.
 	Relays() []config.RelayEntry
+	// ObsoleteKeys returns the relay entry keys that are no longer used and are
+	// ignored, in file order.
+	ObsoleteKeys() []string
 	// SubscribeRelays registers a callback for changes to the relay entries.
 	SubscribeRelays(onChange func(old, new []config.RelayEntry))
 	// SetLocalFingerprint gives this Broker's fingerprint, from which a relay
@@ -113,6 +116,8 @@ func (packageConfig) SubscribeAdvertised(onChange func(old, new []config.Adverti
 func (packageConfig) Advertised() []config.AdvertisedAddr { return config.Advertised() }
 
 func (packageConfig) Relays() []config.RelayEntry { return config.Relays() }
+
+func (packageConfig) ObsoleteKeys() []string { return config.ObsoleteKeys() }
 
 func (packageConfig) SubscribeRelays(onChange func(old, new []config.RelayEntry)) {
 	config.SubscribeRelays(onChange)

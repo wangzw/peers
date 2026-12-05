@@ -169,6 +169,7 @@ type fakeConfig struct {
 	advertised     []func(old, new []config.AdvertisedAddr)
 	advertisedList []config.AdvertisedAddr
 	relays         []config.RelayEntry
+	obsoleteKeys   []string
 	relaySubs      []func(old, new []config.RelayEntry)
 	fingerprint    [][32]byte
 	audits         []config.Event
@@ -413,6 +414,18 @@ func (f *fakeConfig) Relays() []config.RelayEntry {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]config.RelayEntry(nil), f.relays...)
+}
+
+func (f *fakeConfig) ObsoleteKeys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.obsoleteKeys...)
+}
+
+func (f *fakeConfig) setObsoleteKeys(keys ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.obsoleteKeys = append([]string(nil), keys...)
 }
 
 func (f *fakeConfig) SubscribeRelays(onChange func(old, new []config.RelayEntry)) {
