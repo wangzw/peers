@@ -280,8 +280,8 @@ func TestRelaysFingerprintUnknownKey(t *testing.T) {
 	if _, err := Get("relays.home.fingerprint"); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("Get(fingerprint) error = %v, want ErrUnknownKey", err)
 	}
-	if _, err := Set(Actor{}, "relays.home.fingerprint", stringValue("abc")); !errors.Is(err, ErrUnknownKey) {
-		t.Errorf("Set(fingerprint) error = %v, want ErrUnknownKey", err)
+	if _, err := Set(Actor{}, "relays.home.fingerprint", stringValue("abc")); !errors.Is(err, ErrRelayEntryReadOnly) {
+		t.Errorf("Set(fingerprint) error = %v, want ErrRelayEntryReadOnly", err)
 	}
 	if _, err := ParseValue("relays.home.fingerprint", "abc"); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("ParseValue(fingerprint) error = %v, want ErrUnknownKey", err)

@@ -41,6 +41,20 @@ func parseRelayKey(key string) (name, field string, ok bool) {
 	return name, field, true
 }
 
+// relayEntryName returns the entry name a key beginning with relays. names, and
+// false for any other key. The name is the text between relays. and the next
+// dot, empty when there is none.
+func relayEntryName(key string) (string, bool) {
+	rest, found := strings.CutPrefix(key, "relays.")
+	if !found {
+		return "", false
+	}
+	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+		rest = rest[:dot]
+	}
+	return rest, true
+}
+
 func isRelayField(field string) bool {
 	for _, f := range relayFields {
 		if f == field {
@@ -103,7 +117,7 @@ type unknownRelayError struct {
 }
 
 func (e *unknownRelayError) Error() string {
-	return fmt.Sprintf("relay entry %q does not exist; relay entries are added and removed in the configuration file %s, where their API key is set", e.name, e.path)
+	return fmt.Sprintf("relay entry %q does not exist in %s; add it with peers config relay add %s", e.name, e.path, e.name)
 }
 
 func (e *unknownRelayError) Unwrap() error { return ErrUnknownRelay }

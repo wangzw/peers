@@ -234,7 +234,8 @@ var (
 	// ErrTooManyRelayAddresses reports that the relay entries set to register
 	// exceed MaxRelayAdvertised.
 	ErrTooManyRelayAddresses = errors.New("too many relay entries set to register")
-	// ErrUnknownRelay reports a relay key whose entry does not exist.
+	// ErrUnknownRelay reports a relay key whose entry does not exist; the
+	// message names the configuration file and peers config relay add.
 	ErrUnknownRelay = errors.New("unknown relay entry")
 	// ErrRelayEntryReadOnly reports a Set of a relay entry key that cannot be
 	// changed through Set.
@@ -345,8 +346,8 @@ func Paths() PathSet {
 // fixed key that is secret returns KindSecret with SecretIsSet and no value. A
 // key of the relay grammar is read from its entry, api_key as a set secret; a
 // relay key under a name with no entry returns ErrUnknownRelay, whose message
-// names the configuration file, and a key outside the relay grammar or the key
-// table returns ErrUnknownKey.
+// names the configuration file and the command that adds the entry, and a key
+// outside the relay grammar or the key table returns ErrUnknownKey.
 func Get(key string) (Value, error) {
 	c := currentCore()
 	if c == nil {
@@ -390,8 +391,9 @@ func All() []Entry {
 
 // Set validates one value and persists it, updates memory, writes an audit
 // record and queues the notifications. It returns ErrNotLoaded before Load,
-// ErrUnknownKey or ErrSecretKey for the key, the latter including a relay API
-// key, ErrListenOverridden or ErrLowPortDenied for broker.listen, ErrInvalidValue
+// ErrRelayEntryReadOnly for every key that begins with relays., whatever its
+// value, ErrUnknownKey or ErrSecretKey for any other refused key,
+// ErrListenOverridden or ErrLowPortDenied for broker.listen, ErrInvalidValue
 // when a value fails its own check or two link keys disagree, ErrInvalidCombination
 // when broker.listen and broker.advertise or broker.advertise_extra disagree,
 // ErrTooManyAddresses when more than eight addresses are advertised, and

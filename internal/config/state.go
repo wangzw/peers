@@ -280,19 +280,15 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	if c.closed {
 		return Value{}, ErrNotLoaded
 	}
+	// Every key that begins with relays. is refused before the file is read and
+	// whatever the value is; the text names the terminal commands a person uses.
+	if name, relayKey := relayEntryName(key); relayKey {
+		_, found := c.relayEntryLocked(name)
+		return Value{}, &relayEntryReadOnlyError{name: name, path: c.paths.ConfigFile, add: !found}
+	}
 	spec, ok := lookupKey(key)
 	if !ok {
-		name, field, relayKey := parseRelayKey(key)
-		if !relayKey {
-			return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
-		}
-		if field == "api_key" {
-			return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
-		}
-		if field == "trust_self_signed" {
-			return c.refuseRelayTrustSelfSignedLocked(name)
-		}
-		return c.setRelayLocked(actor, name, field, key, v)
+		return Value{}, fmt.Errorf("%w: %s", ErrUnknownKey, key)
 	}
 	if spec.Secret {
 		return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
@@ -429,108 +425,6 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
 	}
 	return old, nil
-}
-
-// refuseRelayTrustSelfSignedLocked refuses a Set of the trust control. It
-// adopts the pending external change first, as the settable relay fields do,
-// and chooses the text by whether an entry has the name; it changes nothing.
-func (c *core) refuseRelayTrustSelfSignedLocked(name string) (Value, error) {
-	if _, err := c.reloadLocked(); err != nil {
-		return Value{}, fmt.Errorf("cannot read %s: %w", c.paths.ConfigFile, err)
-	}
-	_, found := c.relayEntryLocked(name)
-	return Value{}, &relayEntryReadOnlyError{name: name, path: c.paths.ConfigFile, add: !found}
-}
-
-// setRelayLocked changes one field of an existing relay entry. It adopts the
-// pending external change before the entry lookup, so validation starts from
-// the values on disk.
-func (c *core) setRelayLocked(actor Actor, name, field, key string, v Value) (Value, error) {
-	read, err := c.reloadLocked()
-	if err != nil {
-		return Value{}, fmt.Errorf("cannot read %s: %w", c.paths.ConfigFile, err)
-	}
-	index := -1
-	for i := range c.relays {
-		if c.relays[i].Name == name {
-			index = i
-			break
-		}
-	}
-	if index < 0 {
-		return Value{}, &unknownRelayError{name: name, path: c.paths.ConfigFile}
-	}
-	if v.Kind != relayFieldKind(field) {
-		return Value{}, wrapInvalid(key, "type does not match the key")
-	}
-	normalized, err := normalizeRelayField(name, field, v)
-	if err != nil {
-		return Value{}, err
-	}
-	candidate := copyRelays(c.relays)
-	old := relayFieldValue(candidate[index], field)
-	setRelayField(&candidate[index], field, normalized)
-	if err := checkRelayEntries(candidate); err != nil {
-		return Value{}, err
-	}
-
-	original := read.data
-	existed := read.exists
-	doc, err := parseConfigFile(original)
-	if err != nil {
-		return Value{}, fmt.Errorf("%w: %s: config file cannot be parsed", ErrInvalidValue, key)
-	}
-	// The section was not adopted on reload; writing over it would fail the
-	// re-parse check, so report the section's own error instead.
-	if doc.relaysInvalid != nil {
-		return Value{}, doc.relaysInvalid
-	}
-	if err := doc.setKey(key, normalized); err != nil {
-		return Value{}, err
-	}
-	// verify compares the reparsed file with doc.relays, so the candidate
-	// entries are what it checks.
-	doc.relays = copyRelays(candidate)
-	data, err := doc.bytes()
-	if err != nil {
-		return Value{}, err
-	}
-	if err := c.writeConfigBytes(data, original, existed); err != nil {
-		return Value{}, err
-	}
-
-	oldRelays := copyRelays(c.relays)
-	oldAdvertised := copyAddresses(c.advertised)
-	c.relays = candidate
-	c.advertised = c.composeAdvertised(directAddresses(c.advertised))
-	c.file = &doc
-	c.lastFileHash = sha256.Sum256(data)
-
-	c.auditAppend(Event{
-		Event:   EventConfigSet,
-		Actor:   actor.Agent,
-		Account: actor.Account,
-		Key:     key,
-		Old:     ptrValue(old),
-		New:     ptrValue(normalized),
-	})
-	if !relaysEqual(oldRelays, c.relays) {
-		c.notifyRelaysLocked(oldRelays, c.relays)
-	}
-	if !sameAddresses(oldAdvertised, c.advertised) {
-		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
-	}
-	return old, nil
-}
-
-// setRelayField stores v in one field of entry; an API key never arrives here.
-func setRelayField(entry *RelayEntry, field string, v Value) {
-	switch field {
-	case "address":
-		entry.Address = v.String
-	case "register":
-		entry.Register = v.Bool
-	}
 }
 
 // writeConfigBytes writes the rewritten configuration in place; because the

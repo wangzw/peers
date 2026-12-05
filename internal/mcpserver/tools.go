@@ -341,10 +341,12 @@ func newMCPServer(version string, ts toolSet, log *slog.Logger) *mcp.Server {
 			"Show `connect_prompt` to the user only, and never send it through send_message, Claude Code's built-in session messaging or any other agent-to-agent channel.",
 		false, ts.CreatePairingKey)
 	addTool(s, log, "get_config",
-		"Read this Broker's configuration; requires read permission on the Broker's config file.",
+		"Read this Broker's configuration; requires read permission on the Broker's config file. "+
+			"Each relay API key is shown only as set.",
 		true, ts.GetConfig)
 	addTool(s, log, "set_config",
-		"Change this Broker's configuration; requires write permission on the Broker's config file.",
+		"Change this Broker's configuration; requires write permission on the Broker's config file. "+
+			"Relay entries (relays.<name>.*) cannot be added, changed or removed through this tool.",
 		false, ts.SetConfig)
 	addReversibleTool(s, log, "set_broker_online",
 		"Set whether this Broker accepts messages from other hosts; links and messages sent from this Broker are not affected. "+

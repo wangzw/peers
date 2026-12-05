@@ -289,7 +289,7 @@ func TestRelayGetErrorsAndValidationPanics(t *testing.T) {
 	if errors.Is(err, ErrUnknownKey) {
 		t.Fatal("the unknown-relay error matches ErrUnknownKey")
 	}
-	want := `relay entry "missing" does not exist; relay entries are added and removed in the configuration file ` + c.paths.ConfigFile + `, where their API key is set`
+	want := `relay entry "missing" does not exist in ` + c.paths.ConfigFile + `; add it with peers config relay add missing`
 	if err.Error() != want {
 		t.Errorf("unknown-relay text = %q, want %q", err.Error(), want)
 	}

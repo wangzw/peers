@@ -44,24 +44,41 @@ func TestConfigKeyCompletion(t *testing.T) {
 		}
 	}
 
+	a, _, _ := newTermcmdApp(&termcmdStub{})
+	root := a.newRootCommand()
+	getCmd, _, err := root.Find([]string{"config", "get"})
+	if err != nil {
+		t.Fatalf("find config get: %v", err)
+	}
+	setCmd, _, err := root.Find([]string{"config", "set"})
+	if err != nil {
+		t.Fatalf("find config set: %v", err)
+	}
+
 	cases := []struct {
 		name       string
+		complete   func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective)
 		args       []string
 		toComplete string
 		want       []string
 	}{
-		{"every key", nil, "", slices.Concat(all, patterns)},
-		{"typed prefix", nil, prefix, prefixed},
-		{"relay patterns", nil, "relays.", patterns},
-		{"known key", nil, "log.level", []string{"log.level"}},
-		{"after the key", []string{all[0]}, "", nil},
-		{"after a key and a value", []string{all[0], "x"}, "", nil},
+		{"get offers every key", getCmd.ValidArgsFunction, nil, "", slices.Concat(all, patterns)},
+		{"get offers a typed prefix", getCmd.ValidArgsFunction, nil, prefix, prefixed},
+		{"get offers relay patterns", getCmd.ValidArgsFunction, nil, "relays.", patterns},
+		{"get offers a known key", getCmd.ValidArgsFunction, nil, "log.level", []string{"log.level"}},
+		{"get after the key", getCmd.ValidArgsFunction, []string{all[0]}, "", nil},
+		{"set offers every fixed key", setCmd.ValidArgsFunction, nil, "", all},
+		{"set offers a typed prefix", setCmd.ValidArgsFunction, nil, prefix, prefixed},
+		{"set offers no relay pattern", setCmd.ValidArgsFunction, nil, "relays.", nil},
+		{"set offers a known key", setCmd.ValidArgsFunction, nil, "log.level", []string{"log.level"}},
+		{"set after the key", setCmd.ValidArgsFunction, []string{all[0]}, "", nil},
+		{"set after a key and a value", setCmd.ValidArgsFunction, []string{all[0], "x"}, "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, directive := completeConfigKey(nil, tc.args, tc.toComplete)
+			got, directive := tc.complete(nil, tc.args, tc.toComplete)
 			if !slices.Equal(got, tc.want) {
-				t.Fatalf("completeConfigKey(%q, %q) = %v, want %v", tc.args, tc.toComplete, got, tc.want)
+				t.Fatalf("completion(%q, %q) = %v, want %v", tc.args, tc.toComplete, got, tc.want)
 			}
 			if directive != cobra.ShellCompDirectiveNoFileComp {
 				t.Fatalf("directive = %v, want %v", directive, cobra.ShellCompDirectiveNoFileComp)

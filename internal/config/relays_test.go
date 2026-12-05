@@ -274,7 +274,7 @@ func TestRelaySentinels(t *testing.T) {
 	if errors.Is(err, ErrUnknownKey) {
 		t.Error("the unknown-relay error matches ErrUnknownKey")
 	}
-	want := `relay entry "home" does not exist; relay entries are added and removed in the configuration file /etc/peers/config.yaml, where their API key is set`
+	want := `relay entry "home" does not exist in /etc/peers/config.yaml; add it with peers config relay add home`
 	if err.Error() != want {
 		t.Errorf("unknown-relay text = %q, want %q", err.Error(), want)
 	}

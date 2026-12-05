@@ -426,6 +426,25 @@ func TestCreatePairingKeyDescription(t *testing.T) {
 	}
 }
 
+// TestConfigToolDescriptions checks the descriptions the model sees for the
+// configuration tools, which state that a relay API key is shown only as set
+// and that no relay entry can be changed through set_config.
+func TestConfigToolDescriptions(t *testing.T) {
+	cs := connectTestClient(t, &stubToolSet{})
+	tools := listTools(t, cs)
+
+	const wantGet = "Read this Broker's configuration; requires read permission on the Broker's config file. " +
+		"Each relay API key is shown only as set."
+	if got := tools["get_config"].Description; got != wantGet {
+		t.Errorf("get_config description =\n%q\nwant\n%q", got, wantGet)
+	}
+	const wantSet = "Change this Broker's configuration; requires write permission on the Broker's config file. " +
+		"Relay entries (relays.<name>.*) cannot be added, changed or removed through this tool."
+	if got := tools["set_config"].Description; got != wantSet {
+		t.Errorf("set_config description =\n%q\nwant\n%q", got, wantSet)
+	}
+}
+
 // TestCreatePairingKeyOmitsEmptyConnectPrompt checks that a result with no
 // address carries no connect prompt.
 func TestCreatePairingKeyOmitsEmptyConnectPrompt(t *testing.T) {

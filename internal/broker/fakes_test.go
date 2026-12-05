@@ -147,10 +147,18 @@ type setCall struct {
 type relayUnknownError struct{}
 
 func (relayUnknownError) Error() string {
-	return `relay entry "home" does not exist; relay entries are added and removed in the configuration file /fake/config.yaml, where their API key is set`
+	return `relay entry "home" does not exist in /fake/config.yaml; add it with peers config relay add home`
 }
 
 func (relayUnknownError) Unwrap() error { return config.ErrUnknownRelay }
+
+// relayReadOnlyError carries a relay entry Set refusal and matches
+// config.ErrRelayEntryReadOnly.
+type relayReadOnlyError struct{ text string }
+
+func (e relayReadOnlyError) Error() string { return e.text }
+
+func (e relayReadOnlyError) Unwrap() error { return config.ErrRelayEntryReadOnly }
 
 // fakeConfig implements ConfigSource without touching the process-wide config
 // singleton.
@@ -175,6 +183,7 @@ type fakeConfig struct {
 	audits         []config.Event
 	setActors      []config.Actor
 	setCalls       []setCall
+	getCalls       int
 	parseCalls     int
 
 	subscribedKeys []string
@@ -278,6 +287,7 @@ func (f *fakeConfig) Paths() config.PathSet {
 func (f *fakeConfig) Get(key string) (config.Value, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.getCalls++
 	if err, ok := f.getErrs[key]; ok {
 		return config.Value{}, err
 	}

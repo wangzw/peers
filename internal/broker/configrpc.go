@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
@@ -42,9 +43,11 @@ func configValueError(key string, err error) *Error {
 }
 
 // SetConfig parses and applies one configuration change. The initiator is
-// resolved first, before any key is read. Secret keys and broker.listen, while
-// this run is fixed by --listen, are refused before the value is parsed. Access
-// is enforced by the interceptor, not here.
+// resolved first, before any key is read. Every key beginning with relays. is
+// handed to config.Set before the current value is read or the value parsed, so
+// its refusal is config's; secret keys and broker.listen, while this run is
+// fixed by --listen, are also refused before the value is parsed. Access is
+// enforced by the interceptor, not here.
 func (b *Broker) SetConfig(ctx context.Context, req *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 	cfg := b.deps.Config
 
@@ -56,6 +59,15 @@ func (b *Broker) SetConfig(ctx context.Context, req *localpb.SetConfigRequest) (
 	key := req.GetKey()
 	if key == "" {
 		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "key is required"))
+	}
+
+	// A relay entry key never reaches the current-value read, the secret check
+	// or the parser: it is config.Set's refusal whatever the value is.
+	if strings.HasPrefix(key, "relays.") {
+		if _, err := cfg.Set(actor, key, config.Value{}); err != nil {
+			return nil, toStatus(Errorf(configErrorCode(err), "%s", err.Error()))
+		}
+		return nil, toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "relay entry key %q was not refused", key))
 	}
 
 	current, err := cfg.Get(key)
