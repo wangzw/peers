@@ -31,7 +31,7 @@ broker:
   public: false
 
 pairing:
-  # Unmatched pairing requests allowed per source per minute; all sources together are limited to 10 times this, and static-key matches do not count.
+  # Unmatched pairing requests allowed per source per minute; each relay is limited to 4 times this and all sources together to 10 times this, and static-key matches count only through a relay.
   max_attempts_per_minute: 10
   # Failed verifications allowed before a one-time pairing key is invalidated.
   max_failures: 5

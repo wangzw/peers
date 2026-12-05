@@ -53,8 +53,8 @@ func newPairingAuditEvent(kind config.EventKind, now time.Time, fp Fingerprint, 
 // This is a deliberate copy of the same-named function in internal/link, which
 // pairing cannot import; keep the two implementations in step.
 func sourcePrefix(remote string) string {
-	// A relayed connection's RemoteAddr is the whole relay source; every relay is
-	// its own source, so the address is returned unchanged.
+	// A relayed connection's RemoteAddr is the whole relay source; each relay and
+	// dialer tag is its own source, so the address is returned unchanged.
 	if strings.HasPrefix(remote, "relay://") {
 		return remote
 	}
