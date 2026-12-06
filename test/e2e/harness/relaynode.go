@@ -388,7 +388,7 @@ func runtimeDirFor(t testing.TB, uid int, env map[string]string) string {
 	if !filepath.IsAbs(root) {
 		t.Fatalf("harness: PEERS_TEST_RUNTIME_ROOT %q is not absolute", root)
 	}
-	return filepath.Join(root, strconv.Itoa(uid))
+	return filepath.Join(root, runtimeDirName(uid))
 }
 
 // relayNodePort returns the port of listen, or the product default.

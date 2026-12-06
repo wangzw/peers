@@ -11,6 +11,21 @@ import (
 )
 
 func TestCheckRunAccount(t *testing.T) {
+	uid := resolvableNonRootUID(t)
+	acct, err := systemAccountByUID(uid)
+	if err != nil {
+		t.Fatalf("resolving the test uid %s: %v", uid, err)
+	}
+	euid, err := strconv.Atoi(acct.Uid)
+	if err != nil {
+		t.Fatalf("the test account's uid %q is not numeric: %v", acct.Uid, err)
+	}
+	egid, err := strconv.Atoi(acct.Gid)
+	if err != nil {
+		t.Fatalf("the test account's gid %q is not numeric: %v", acct.Gid, err)
+	}
+	setRunAccount(t, euid, egid)
+
 	t.Run("unset", func(t *testing.T) {
 		t.Setenv(runAccountEnv, "")
 		if err := checkRunAccount(); err != nil {
@@ -20,23 +35,17 @@ func TestCheckRunAccount(t *testing.T) {
 
 	t.Run("root", func(t *testing.T) {
 		t.Setenv(runAccountEnv, "root")
-		err := checkRunAccount()
-		if os.Geteuid() == 0 {
-			if err != nil {
-				t.Fatalf("checkRunAccount rejected root while running as root: %v", err)
-			}
-			return
+		setRunAccount(t, 0, 0)
+		if err := checkRunAccount(); err != nil {
+			t.Fatalf("checkRunAccount rejected root while the process account is uid 0: %v", err)
 		}
-		if err == nil {
-			t.Fatalf("checkRunAccount accepted root while running as uid %d", os.Geteuid())
+		setRunAccount(t, euid, egid)
+		if err := checkRunAccount(); err == nil {
+			t.Fatalf("checkRunAccount accepted root while the process account is uid %d", euid)
 		}
 	})
 
 	t.Run("numeric uid of the caller", func(t *testing.T) {
-		uid := strconv.Itoa(os.Geteuid())
-		if _, err := systemAccountByUID(uid); err != nil {
-			t.Skipf("the caller's uid %s does not resolve through NSS: %v", uid, err)
-		}
 		t.Setenv(runAccountEnv, uid)
 		if err := checkRunAccount(); err != nil {
 			t.Fatalf("checkRunAccount rejected the caller's own uid %s: %v", uid, err)
@@ -72,11 +81,7 @@ func TestCheckRunAccount(t *testing.T) {
 	// A gid that differs from the process's egid must fail through the egid
 	// branch, so the message names the gid mismatch.
 	t.Run("gid mismatch", func(t *testing.T) {
-		uid := strconv.Itoa(os.Geteuid())
-		if _, err := systemAccountByUID(uid); err != nil {
-			t.Skipf("the caller's uid %s does not resolve through NSS: %v", uid, err)
-		}
-		gid, ok := anotherResolvableGID(uint32(os.Getegid()))
+		gid, ok := anotherResolvableGID(uint32(egid))
 		if !ok {
 			t.Skip("no second gid resolves through NSS")
 		}
@@ -91,10 +96,6 @@ func TestCheckRunAccount(t *testing.T) {
 	// group that owns gid 0 is root on Linux and wheel on macOS, so the name is
 	// looked up rather than hard-coded.
 	t.Run("gid root", func(t *testing.T) {
-		uid := strconv.Itoa(os.Geteuid())
-		if _, err := systemAccountByUID(uid); err != nil {
-			t.Skipf("the caller's uid %s does not resolve through NSS: %v", uid, err)
-		}
 		group, err := systemGroupByGID("0")
 		if err != nil {
 			t.Skipf("gid 0 does not resolve through NSS: %v", err)
@@ -105,6 +106,35 @@ func TestCheckRunAccount(t *testing.T) {
 			t.Fatalf("checkRunAccount(%q) = %v, want a gid resolving to 0", spec, err)
 		}
 	})
+}
+
+// setRunAccount makes the account check read euid and egid for the rest of the
+// test or subtest, restoring the seam when it ends.
+func setRunAccount(t *testing.T, euid, egid int) {
+	t.Helper()
+	oldEUID, oldEGID := runAccountEUID, runAccountEGID
+	runAccountEUID = func() int { return euid }
+	runAccountEGID = func() int { return egid }
+	t.Cleanup(func() { runAccountEUID, runAccountEGID = oldEUID, oldEGID })
+}
+
+// resolvableNonRootUID returns a numeric uid that resolves through NSS and is
+// not 0, so the account-check tests state the account they run as instead of
+// depending on the account that runs them.
+func resolvableNonRootUID(t *testing.T) string {
+	t.Helper()
+	var candidates []string
+	if uid := os.Geteuid(); uid != 0 {
+		candidates = append(candidates, strconv.Itoa(uid))
+	}
+	candidates = append(candidates, "1000", "501", "1001", "65534", "1002")
+	for _, u := range candidates {
+		if _, err := systemAccountByUID(u); err == nil {
+			return u
+		}
+	}
+	t.Skip("no non-root uid resolves through NSS")
+	return ""
 }
 
 // anotherResolvableGID returns a gid that resolves through NSS and differs from

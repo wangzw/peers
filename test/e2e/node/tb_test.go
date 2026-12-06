@@ -73,6 +73,9 @@ func TestTBDrivesEveryFakeMethod(t *testing.T) {
 // returned as a FatalError instead of ending the process or hanging the
 // caller, and that the same message is available through TakeErrors.
 func TestTBFatalBecomesError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions, so a bind failure on a read-only directory cannot be produced as root")
+	}
 	tb := NewTB("x", t.TempDir())
 	dir := filepath.Join(socktest.Dir(t), "readonly")
 	if err := os.Mkdir(dir, 0o500); err != nil {

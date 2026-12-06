@@ -106,7 +106,17 @@ func localEnvExtra(root, acct string) map[string]string {
 }
 
 func (l *localNode) brokerSocket() string {
-	return filepath.Join(l.root, strconv.Itoa(os.Geteuid()), "broker.sock")
+	return filepath.Join(l.root, runtimeDirName(os.Geteuid()), "broker.sock")
+}
+
+// runtimeDirName returns the account component of a runtime directory the way
+// the product names it: "root" for uid 0, else the decimal uid. It mirrors
+// config's testenv hook, which the Broker under test uses to place its files.
+func runtimeDirName(uid int) string {
+	if uid == 0 {
+		return "root"
+	}
+	return strconv.Itoa(uid)
 }
 
 func (l *localNode) configPath() string {

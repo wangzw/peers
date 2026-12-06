@@ -12,6 +12,14 @@ import (
 	"strings"
 )
 
+// runAccountEUID and runAccountEGID read the account the process runs as; a
+// seam so the account-check tests state an account instead of depending on the
+// process (and on whether that process is root).
+var (
+	runAccountEUID = os.Geteuid
+	runAccountEGID = os.Getegid
+)
+
 // checkRunAccount fails when the process does not run as the account the host
 // asked for. A numeric uid[:gid] spec is resolved through NSS, so an account
 // the image keeps only in extrausers, such as diruser, works. A spec that
@@ -22,7 +30,7 @@ func checkRunAccount() error {
 	if spec == "" {
 		return nil
 	}
-	euid := os.Geteuid()
+	euid := runAccountEUID()
 	if spec == "root" {
 		if euid != 0 {
 			return fmt.Errorf("the run asked for account root but the process runs as uid %d", euid)
@@ -40,7 +48,7 @@ func checkRunAccount() error {
 		return fmt.Errorf("the run asked for account %q (uid %d) but the process runs as uid %d", spec, uid, euid)
 	}
 	if hasGID {
-		if egid := uint32(os.Getegid()); egid != gid {
+		if egid := uint32(runAccountEGID()); egid != gid {
 			return fmt.Errorf("the run asked for account %q (gid %d) but the process runs with gid %d", spec, gid, egid)
 		}
 	}
