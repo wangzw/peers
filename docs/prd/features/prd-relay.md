@@ -463,7 +463,7 @@ A user-level relay's configuration file and users and keys file MUST be owned by
 
 - **Acceptance**: After an ordinary account A runs `peers service install` with the parameter that selects the relay service, both files are owned by A.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallWithoutCertificate`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`
 
 ### REQ-relay-064
 
