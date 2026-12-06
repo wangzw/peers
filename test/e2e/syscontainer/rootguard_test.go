@@ -1295,22 +1295,32 @@ func guardInRanges(pos, end token.Pos, ranges []guardRange) bool {
 	return false
 }
 
-// rootGuardSudoOrChown reports a sudo argument or a chown to uid 0 in a call.
+// rootGuardSudoOrChown reports a sudo program among the arguments of a call that
+// runs a program, or a chown to uid 0 in any call. Text that merely expects or
+// prints a sudo command, as strings.Contains(stdout, "sudo peers …") does, is
+// not a run and is left alone.
 func rootGuardSudoOrChown(call *ast.CallExpr) string {
-	for _, arg := range call.Args {
-		lit, ok := arg.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			continue
-		}
-		value, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			continue
-		}
-		if value == "sudo" || strings.HasPrefix(value, "sudo ") {
-			return "sudo"
+	name := rootGuardCallName(call.Fun)
+	_, runsProgram := rootGuardAccountArgs[name]
+	if name == "exec.Command" || name == "exec.CommandContext" {
+		runsProgram = true
+	}
+	if runsProgram {
+		for _, arg := range call.Args {
+			lit, ok := arg.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				continue
+			}
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				continue
+			}
+			if value == "sudo" || strings.HasPrefix(value, "sudo ") {
+				return "sudo"
+			}
 		}
 	}
-	if name := rootGuardCallName(call.Fun); name == "os.Chown" || name == "unix.Chown" {
+	if name == "os.Chown" || name == "unix.Chown" {
 		if len(call.Args) >= 3 {
 			if lit, ok := call.Args[1].(*ast.BasicLit); ok && lit.Value == "0" {
 				return "chown"

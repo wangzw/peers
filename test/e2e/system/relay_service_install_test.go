@@ -46,7 +46,7 @@ const (
 // definition and files carry the level's ownership and start command.
 func TestRelayServiceInstallUserLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"))
 		return
 	}
 
@@ -72,29 +72,6 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 
 	t.Run("REQ-broker-config-080", func(t *testing.T) {
 		relayInstallAssertNoBrokerService(t, account)
-
-		// The same command without --relay installs the Broker service only; a
-		// second account's level stands for the second host of the acceptance.
-		otherEnv := relayInstallStartUserManager(t, "other")
-		setConfigKeys(t, "other", brokerConfigFile(t, "other"),
-			map[string]string{"broker.listen": relayInstallSecondBrokerListen})
-		broker := runWithEnv(t, "other", otherEnv, syscontainer.PeersBinary(), "service", "install")
-		if broker.ExitCode != 0 {
-			t.Fatalf("service install as other: exit %d\nstdout: %s\nstderr: %s",
-				broker.ExitCode, strings.TrimSpace(broker.Stdout), strings.TrimSpace(broker.Stderr))
-		}
-		if !relayInstallUnitKnown(t, "other", "peers.service") {
-			t.Errorf("service install without --relay installed no Broker service for other")
-		}
-		if got := relayInstallUnitProperty(t, "other", "ActiveState", "peers.service"); got != "active" {
-			t.Errorf("the other Broker service ActiveState = %q, want %q", got, "active")
-		}
-		if relayInstallUnitKnown(t, "other", relayUnitName) {
-			t.Errorf("service install without --relay installed a relay service for other")
-		}
-		if _, err := os.Stat(relayFilesFor(t, "other").Unit); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the other relay unit exists after an install without --relay: %v", err)
-		}
 	})
 
 	t.Run("REQ-broker-config-088", func(t *testing.T) {
@@ -189,6 +166,39 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 			t.Errorf("the relay data directory %s: %v", files.DataDir, err)
 		}
 	})
+}
+
+// TestRelayServiceInstallUserLevelOtherBroker checks that a plain service
+// install as another ordinary account installs the Broker service only, not a
+// relay service, at that account's level. It stands for the second host of the
+// REQ-broker-config-080 acceptance.
+func TestRelayServiceInstallUserLevelOtherBroker(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("other"))
+		return
+	}
+
+	const account = "other"
+	env := relayInstallStartUserManager(t, account)
+	setConfigKeys(t, account, brokerConfigFile(t, account),
+		map[string]string{"broker.listen": relayInstallSecondBrokerListen})
+	broker := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install")
+	if broker.ExitCode != 0 {
+		t.Fatalf("service install as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, broker.ExitCode, strings.TrimSpace(broker.Stdout), strings.TrimSpace(broker.Stderr))
+	}
+	if !relayInstallUnitKnown(t, account, "peers.service") {
+		t.Errorf("service install without --relay installed no Broker service for %s", account)
+	}
+	if got := relayInstallUnitProperty(t, account, "ActiveState", "peers.service"); got != "active" {
+		t.Errorf("the %s Broker service ActiveState = %q, want %q", account, got, "active")
+	}
+	if relayInstallUnitKnown(t, account, relayUnitName) {
+		t.Errorf("service install without --relay installed a relay service for %s", account)
+	}
+	if _, err := os.Stat(relayFilesFor(t, account).Unit); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the %s relay unit exists after an install without --relay: %v", account, err)
+	}
 }
 
 // TestRelayServiceInstallSystemLevel checks installing the relay service as

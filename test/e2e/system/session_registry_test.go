@@ -50,7 +50,16 @@ func TestREQAgentMessaging088_BrokerReadsNoSessionRegistry(t *testing.T) {
 		return
 	}
 	t.Run("system broker", req088SystemBroker)
-	t.Run("user broker", req088UserBroker)
+}
+
+// TestREQAgentMessaging088_UserBrokerReadsNoSessionRegistry runs the same trace
+// on a user Broker with two sessions of its own account, as that account.
+func TestREQAgentMessaging088_UserBrokerReadsNoSessionRegistry(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Plain)
+		return
+	}
+	req088UserBroker(t)
 }
 
 // req088SystemBroker runs the scenario on a system Broker serving two accounts.

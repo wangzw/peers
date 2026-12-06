@@ -103,8 +103,8 @@ func TestREQUpdate009_UserLevelRewritesAndRestarts(t *testing.T) {
 }
 
 // TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted checks that a
-// stopped Broker service stays stopped across an update that rewrites its unit,
-// and that it runs the new definition when next started.
+// stopped system Broker service stays stopped across an update that rewrites its
+// unit, and that it runs the new definition when next started.
 func TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted(t *testing.T) {
 	if !syscontainer.InContainer() {
 		postUpdateStageHostAssets(t)
@@ -115,6 +115,19 @@ func TestREQUpdate009_StoppedServiceRunsNewDefinitionWhenStarted(t *testing.T) {
 
 	fake := updateTerminalNextRelease(t)
 	updateStoppedSystemScenario(t, fake)
+}
+
+// TestREQUpdate009_StoppedUserServiceRunsNewDefinitionWhenStarted checks the same
+// for a stopped user Broker service, as the account that owns it.
+func TestREQUpdate009_StoppedUserServiceRunsNewDefinitionWhenStarted(t *testing.T) {
+	if !syscontainer.InContainer() {
+		postUpdateStageHostAssets(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+	updateRequireFeature(t)
+
+	fake := updateTerminalNextRelease(t)
 	updateStoppedUserScenario(t, fake)
 }
 
