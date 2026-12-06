@@ -3,115 +3,170 @@
 package relayreg
 
 import (
-	"encoding/hex"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/mcpserver"
-	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
-// TestREQRelay008_InvalidKeyForwardsNothing checks that a Broker with an invalid
-// key gets no registration, that its dial through the relay names the rejected
-// key, and that the relay forwards nothing.
+// TestREQRelay008_InvalidKeyForwardsNothing checks that a relay joins nothing
+// for a client with an invalid relay API key and for a data connection with no
+// relay token or one already used, and that it forwards nothing.
+//
+// The Broker's rendering of the key refusal ("relay rejected the API key", the
+// text REQ-relay-016 states) belongs to the Broker's client and is proven by the
+// Broker-side scenarios; this relay-side scenario proves the relay refuses and
+// forwards nothing.
 func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice"}},
-		UserEntries: map[string][]relayUserEntry{
-			"hostA": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
-		},
 	})
 	rn := rc.relay(t, "relay1")
-	hostA, hostB := rc.broker(t, "hostA"), rc.broker(t, "hostB")
-	waitRelayState(t, hostA, "home", "registered", "")
-
-	setRelayEntry(t, hostB, harness.RelayEntry{
-		Name: "home", Address: rn.Address(), APIKey: unissuedKey, Register: true,
+	key := rc.key(t, "relay1", "alice")
+	idTarget := rcRendezvousID(t, rc.c, "hostA", "invalidTarget", rn.Address())
+	target := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "invalidTarget", Addr: rn.Address(), Kind: "register", APIKey: key,
+		AutoAccept: true, Bound: harness.EventTimeout,
 	})
-	waitRelayState(t, hostB, "home", "registration failed", "relay rejected the API key")
-
-	opA := rc.peer(t, "hostA", "auth8opa")
-	opB := rc.peer(t, "hostB", "auth8opb")
-	keyResult := opA.sess.Call(t, "create_pairing_key", map[string]any{})
-	keyResult.MustOK(t)
-	pairKey, err := harness.Decode[mcpserver.CreatePairingKeyOut](string(keyResult.Structured))
-	if err != nil {
-		t.Fatalf("decoding create_pairing_key: %v", err)
-	}
-	shown := relayAddressIn(t, pairKey.Addresses, rn.Address())
-	failed := opB.sess.Call(t, "connect_broker", map[string]any{"address": shown, "key": pairKey.Key})
-	if !failed.IsError {
-		t.Fatalf("the dial with the invalid key succeeded: %s", failed.Text)
-	}
-	code, _, ok := harness.ToolError(failed.Text)
-	if !ok || code != "relay_failed" {
-		t.Errorf("the pairing failure has code %q, want relay_failed: %s", code, failed.Text)
-	}
-	if !strings.Contains(failed.Text, "relay rejected the API key") {
-		t.Errorf("the pairing failure does not name the rejected key: %s", failed.Text)
+	if target.Answer.Kind != "registered" {
+		t.Fatalf("the target's registration answered %q (%s), want registered", target.Answer.Kind, target.Answer.Reason)
 	}
 
-	// The relay forwarded nothing.
+	// A dialer with an invalid key is refused and joined to nothing.
+	badDial := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "dial", APIKey: unissuedKey, DialID: idTarget,
+		NoData: true, Bound: harness.EventTimeout,
+	})
+	if badDial.Answer.Kind != "refused" || badDial.Answer.Reason != string(relayproto.CodeKeyUnknown) {
+		t.Errorf("a dial with an invalid key answered %q (%s), want refused %s",
+			badDial.Answer.Kind, badDial.Answer.Reason, relayproto.CodeKeyUnknown)
+	}
+
+	// A registration with an invalid key is refused and gains no registration.
+	idBadReg := rcRendezvousID(t, rc.c, "hostA", "invalidReg", rn.Address())
+	badReg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "invalidReg", Addr: rn.Address(), Kind: "register", APIKey: unissuedKey,
+		Bound: harness.EventTimeout,
+	})
+	if badReg.Answer.Kind != "refused" || badReg.Answer.Reason != string(relayproto.CodeKeyUnknown) {
+		t.Errorf("a registration with an invalid key answered %q (%s), want refused %s",
+			badReg.Answer.Kind, badReg.Answer.Reason, relayproto.CodeKeyUnknown)
+	}
+	assertNoRegistration(t, rc.c, "hostA", rn, key, idBadReg)
+
+	// The relay forwarded nothing for the refused attempts.
+	if status, ok := rn.Status(t); !ok || status.RelayedConnections != 0 {
+		t.Errorf("the status record counts %d relayed connections, want 0", status.RelayedConnections)
+	}
 	records, _ := rn.ConnLog(t)
 	for _, record := range records {
 		if record.Kind == "relayed" {
 			t.Errorf("the relay logged a relayed connection: %v", record.Fields)
 		}
 	}
-	if status, ok := rn.Status(t); !ok || status.RelayedConnections != 0 {
-		t.Errorf("the status record counts %d relayed connections, want 0", status.RelayedConnections)
+
+	// A data connection that presents no relay token or one already used joins
+	// nothing. The expired case needs a token the target has not accepted yet,
+	// which the scripted client's synchronous dial does not offer; the data-plane
+	// scenario of REQ-relay-074 proves it.
+	dial := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "dial", APIKey: key, DialID: idTarget,
+		NoData: true, Bound: harness.EventTimeout,
+	})
+	if dial.Answer.Kind != "dialed" || dial.Answer.Token == "" {
+		t.Fatalf("the dial answered %q (%s) with token %q, want dialed with a token",
+			dial.Answer.Kind, dial.Answer.Reason, dial.Answer.Token)
 	}
+	endpoint := relayWebSocketEndpoint(t, dial.Answer.Endpoints)
+
+	none := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "connect", APIKey: key, EndpointURL: endpoint,
+		Bound: harness.EventTimeout,
+	})
+	if none.Answer.Kind != "refused" || none.Answer.Reason != string(relayproto.CodeTokenInvalid) {
+		t.Errorf("a data connection with no token answered %q (%s), want refused %s",
+			none.Answer.Kind, none.Answer.Reason, relayproto.CodeTokenInvalid)
+	}
+
+	first := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "connect", APIKey: key, EndpointURL: endpoint,
+		Token: dial.Answer.Token, Bound: harness.EventTimeout,
+	})
+	if first.Answer.Kind != "joined" {
+		t.Fatalf("the first data connection answered %q (%s), want joined", first.Answer.Kind, first.Answer.Reason)
+	}
+	second := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "connect", APIKey: key, EndpointURL: endpoint,
+		Token: dial.Answer.Token, Bound: harness.EventTimeout,
+	})
+	if second.Answer.Kind != "refused" || second.Answer.Reason != string(relayproto.CodeTokenUsed) {
+		t.Errorf("a reused token answered %q (%s), want refused %s",
+			second.Answer.Kind, second.Answer.Reason, relayproto.CodeTokenUsed)
+	}
+}
+
+// relayWebSocketEndpoint returns the URL of the WebSocket endpoint a dial answer
+// offered.
+func relayWebSocketEndpoint(t testing.TB, endpoints []relayproto.Endpoint) string {
+	t.Helper()
+	for _, endpoint := range endpoints {
+		if endpoint.Protocol == relayproto.ProtocolWebSocket {
+			return endpoint.URL
+		}
+	}
+	t.Fatalf("the dial answer offered no WebSocket endpoint: %+v", endpoints)
+	return ""
 }
 
 // TestREQRelay009_RegistrationUnderAnotherIdentity checks that a registration
 // under a rendezvous id that belongs to another identity is refused, and that a
-// dial naming that id still reaches the real Broker.
+// dial naming that id reaches the identity it belongs to.
 func TestREQRelay009_RegistrationUnderAnotherIdentity(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice"}},
-		UserEntries: map[string][]relayUserEntry{
-			"hostA": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
-		},
 	})
 	rn := rc.relay(t, "relay1")
-	hostA := rc.broker(t, "hostA")
 	key := rc.key(t, "relay1", "alice")
-	waitRelayState(t, hostA, "home", "registered", "")
-	id, err := relayaddr.ID(rn.Address(), brokerFingerprint(t, hostA))
-	if err != nil {
-		t.Fatalf("deriving the rendezvous id: %v", err)
-	}
 
-	rc.c.RelayClientIdentity(t, "hostA", "forged")
-	leg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
-		Identity: "forged", Addr: rn.Address(), Fingerprint: rn.Fingerprint(),
-		Kind: "register", APIKey: key, ClaimedID: id, Bound: harness.EventTimeout,
+	idA := rcRendezvousID(t, rc.c, "hostA", "idA", rn.Address())
+	a := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "idA", Addr: rn.Address(), Kind: "register", APIKey: key,
+		AutoAccept: true, Bound: harness.EventTimeout,
 	})
-	if leg.Answer.Kind != "refused" || leg.Answer.Reason != relaypb.RefuseReason_REFUSE_REASON_BAD_REGISTRATION.String() {
-		t.Fatalf("the forged registration answered %q (%s), want a BAD_REGISTRATION refusal",
-			leg.Answer.Kind, leg.Answer.Reason)
+	if a.Answer.Kind != "registered" {
+		t.Fatalf("identity A's registration answered %q (%s), want registered", a.Answer.Kind, a.Answer.Reason)
 	}
 
+	// Identity B tries to register under A's rendezvous id.
+	rc.c.RelayClientIdentity(t, "hostA", "idB")
+	forged := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "idB", Addr: rn.Address(), Kind: "register", APIKey: key,
+		ClaimedID: idA, Bound: harness.EventTimeout,
+	})
+	if forged.Answer.Kind != "refused" || forged.Answer.Reason != string(relayproto.CodeBadRegistration) {
+		t.Fatalf("the forged registration answered %q (%s), want a %s refusal",
+			forged.Answer.Kind, forged.Answer.Reason, relayproto.CodeBadRegistration)
+	}
+
+	// A dial naming A's id reaches A, which received the dial notification.
 	probe := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
-		Addr: rn.Address(), APIKey: key, DialID: id, Timeout: harness.EventTimeout,
+		Addr: rn.Address(), APIKey: key, DialID: idA, Timeout: harness.EventTimeout,
 	})
-	if probe.Answer != "joined" {
-		t.Errorf("a dial naming %s answered %q, want joined", id, probe.Answer)
+	if probe.Answer != "ok" {
+		t.Errorf("a dial naming %s answered %q, want ok", idA, probe.Answer)
 	}
-	waitRelayState(t, hostA, "home", "registered", "")
+	waitDialTag(t, rc.c, "hostA", a.Leg, 1)
 }
 
 // TestREQRelay025_HandshakeAndIdleTimeouts checks that a silent connection is
 // closed after the handshake timeout and that a silent relayed pair is closed
-// after the idle timeout.
+// after the idle timeout, also while WebSocket pings flow on it.
 func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -125,13 +180,21 @@ func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 	rn := rc.relay(t, "relay1")
 	key := rc.key(t, "relay1", "alice")
 
-	rc.c.OpenConn(t, "hostA", rn.Address())
+	// The silent connection is opened against the relay's own loopback listen
+	// address: the test gateway in front of the relay does not pass a close on
+	// to its downstream connection, so the close is observed where the relay
+	// itself accepts the connection.
+	status, ok := rn.Status(t)
+	if !ok {
+		t.Fatalf("the relay has no status record")
+	}
+	rc.c.OpenConn(t, rn.Node(), status.Listen)
 	openedAt := time.Now()
 	// The connection is kept for a while first, so a relay that closed it on
 	// accept would fail. The deadline for the close counts from the moment the
 	// connection was opened and stays well below the handshake timeout's 10s
 	// default.
-	established := func() int { return len(rc.c.Conns(t, "hostA", rn.Address())) }
+	established := func() int { return len(rc.c.Conns(t, rn.Node(), status.Listen)) }
 	harness.Consistently(t, time.Second, "the silent connection to stay open during the handshake wait", func() (bool, string) {
 		n := established()
 		return n == 1, fmt.Sprintf("%d established connections", n)
@@ -145,34 +208,61 @@ func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 		return n == 0, fmt.Sprintf("%d established connections", n)
 	})
 
-	fpText := rc.c.RelayClientIdentity(t, "hostA", "idle25")
-	fpBytes, err := hex.DecodeString(fpText)
-	if err != nil || len(fpBytes) != 32 {
-		t.Fatalf("the identity fingerprint %q is not 32 hex bytes: %v", fpText, err)
-	}
-	var fp [32]byte
-	copy(fp[:], fpBytes)
-	identityID, err := relayaddr.ID(rn.Address(), fp)
-	if err != nil {
-		t.Fatalf("deriving the rendezvous id: %v", err)
-	}
+	identityID := rcRendezvousID(t, rc.c, "hostA", "idle25", rn.Address())
 	registered := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
-		Identity: "idle25", Addr: rn.Address(), Fingerprint: rn.Fingerprint(),
+		Identity: "idle25", Addr: rn.Address(),
 		Kind: "register", APIKey: key, AutoAccept: true, Bound: harness.EventTimeout,
 	})
 	if registered.Answer.Kind != "registered" {
 		t.Fatalf("the registration answered %q (%s), want registered", registered.Answer.Kind, registered.Answer.Reason)
 	}
 	joined := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
-		Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "dial", APIKey: key,
+		Addr: rn.Address(), Kind: "dial", APIKey: key,
 		DialID: identityID, Bound: harness.EventTimeout,
 	})
 	if joined.Answer.Kind != "joined" {
 		t.Fatalf("the dial answered %q (%s), want joined", joined.Answer.Kind, joined.Answer.Reason)
 	}
+	// The relay's own WebSocket pings flow on the relayed connection while it
+	// carries no payload byte; the idle timeout still ends it.
 	waitCloseReason(t, rn, "relayed", "idle_timeout")
 	harness.Eventually(t, harness.EventTimeout, "the dial leg to close", func() (bool, string) {
 		events := rc.c.RelayClientEvents(t, "hostA", joined.Leg)
 		return events.Closed, "the leg is open"
 	})
+}
+
+// TestREQRelay025_RegistrationTimeout checks that a registration that sends no
+// keepalive ends after the registration timeout, and that a dial to its
+// rendezvous id is refused as not registered.
+func TestREQRelay025_RegistrationTimeout(t *testing.T) {
+	rc := startRelayCluster(t, relayClusterSpec{
+		Brokers: 2,
+		Relays:  1,
+		Users:   map[string][]string{"relay1": {"alice"}},
+		RelayConfig: map[string]string{"relay1": `relay:
+  heartbeat_interval: 5s
+  registration_timeout: 10s
+`},
+	})
+	rn := rc.relay(t, "relay1")
+	key := rc.key(t, "relay1", "alice")
+	id := rcRendezvousID(t, rc.c, "hostA", "regtimeout", rn.Address())
+
+	quiet := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "regtimeout", Addr: rn.Address(),
+		Kind: "register", APIKey: key, Bound: harness.EventTimeout,
+	})
+	if quiet.Answer.Kind != "registered" {
+		t.Fatalf("the quiet registration answered %q (%s), want registered", quiet.Answer.Kind, quiet.Answer.Reason)
+	}
+	harness.Eventually(t, harness.EventTimeout, "the quiet registration to end", func() (bool, string) {
+		return rc.c.RelayClientEvents(t, "hostA", quiet.Leg).Closed, "the registration is open"
+	})
+	probe := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
+		Addr: rn.Address(), APIKey: key, DialID: id, Timeout: harness.EventTimeout,
+	})
+	if probe.Answer != string(relayproto.CodeTargetNotRegistered) {
+		t.Errorf("a dial naming the timed-out registration answered %q, want %s", probe.Answer, relayproto.CodeTargetNotRegistered)
+	}
 }

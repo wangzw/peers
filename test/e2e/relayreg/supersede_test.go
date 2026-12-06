@@ -4,6 +4,7 @@ package relayreg
 
 import (
 	"encoding/hex"
+	"fmt"
 	"testing"
 
 	"github.com/wangzw/peers/relayaddr"
@@ -35,7 +36,7 @@ func TestREQRelay047And048_SupersedingRegistration(t *testing.T) {
 	}
 
 	spec := harness.RelayClientLegSpec{
-		Identity: "supersedeA", Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "register", APIKey: key,
+		Identity: "supersedeA", Addr: rn.Address(), Kind: "register", APIKey: key,
 		Bound: harness.EventTimeout,
 	}
 	first := rc.c.RelayClientOpen(t, "hostA", spec)
@@ -70,24 +71,32 @@ func TestREQRelay047And048_SupersedingRegistration(t *testing.T) {
 	probe := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 		Addr: rn.Address(), APIKey: key, DialID: id, Timeout: harness.EventTimeout,
 	})
-	if probe.Answer != "joined" {
-		t.Errorf("a dial naming %s answered %q, want joined", id, probe.Answer)
+	if probe.Answer != "ok" {
+		t.Errorf("a dial naming %s answered %q, want ok", id, probe.Answer)
 	}
 
 	firstEvents := rc.c.RelayClientEvents(t, "hostA", first.Leg)
 	if joinOfferCount(firstEvents) != 0 {
 		t.Errorf("the superseded registration received a join offer: %+v", firstEvents.Events)
 	}
-	// The second registration must receive and answer the join offer; waiting
-	// for the accepted leg keeps the check from racing the event's arrival.
-	joinAcceptLeg(t, rc.c, "hostA", second.Leg)
+	// The second registration must receive the dial notification, so the dial
+	// reached the registration that took the first one's place.
+	harness.Eventually(t, harness.EventTimeout, "the second registration to receive the dial", func() (bool, string) {
+		events := rc.c.RelayClientEvents(t, "hostA", second.Leg)
+		for _, event := range events.Events {
+			if event.Kind == "dial" {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("%d events", len(events.Events))
+	})
 }
 
-// joinOfferCount returns how many join offers events holds.
+// joinOfferCount returns how many dial notifications events holds.
 func joinOfferCount(events harness.RelayClientEvents) int {
 	count := 0
 	for _, event := range events.Events {
-		if event.Kind == "join_offer" {
+		if event.Kind == "dial" {
 			count++
 		}
 	}
