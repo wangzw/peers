@@ -2,16 +2,14 @@ package relay
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +22,8 @@ const (
 	// statusMaxAge bounds how long a record may go unchanged before it is
 	// rewritten anyway.
 	statusMaxAge = 10 * time.Second
+	// statusFileMaxSize bounds the size ReadStatus accepts.
+	statusFileMaxSize = 16 << 20
 )
 
 // statusNow and newStatusTicker are seams tests replace to drive the writer's
@@ -32,11 +32,6 @@ var (
 	statusNow       = time.Now
 	newStatusTicker = func(d time.Duration) relayTicker { return realRelayTicker{time.NewTicker(d)} }
 )
-
-// statusFileStat returns the owner, group and permission bits of a status
-// record's file. Tests replace it to present a record owned by another account;
-// production code never replaces it.
-var statusFileStat = statOwner
 
 // Warning is one entry of the status record's warnings.
 type Warning struct {
@@ -59,8 +54,6 @@ type Status struct {
 	TLS                       string     `json:"tls"`
 	SelfSignedNotAfter        *time.Time `json:"self_signed_not_after,omitempty"`
 	ProtocolVersions          []int      `json:"protocol_versions"`
-	CertificateFingerprint    string     `json:"certificate_fingerprint"`
-	CertificateNotAfter       time.Time  `json:"certificate_not_after"`
 	Users                     int        `json:"users"`
 	Keys                      int        `json:"keys"`
 	UsersDigest               string     `json:"users_digest"`
@@ -84,19 +77,82 @@ type Status struct {
 	Warnings                  []Warning  `json:"warnings"`
 }
 
-// ReadStatus reads the status record file at path. A missing file returns an
-// error for which errors.Is(err, fs.ErrNotExist) holds; unknown fields are
-// ignored.
+// ReadStatus reads the status record file at path. It opens the file without
+// following a symbolic link and accepts only a regular file owned by the
+// account running the command, granting group and others no write permission
+// and no larger than 16 MiB; a refusal names the path and the condition and
+// never quotes the file's content. A missing file returns an error for which
+// errors.Is(err, fs.ErrNotExist) holds. Unknown fields are ignored.
 func ReadStatus(path string) (Status, error) {
-	data, err := os.ReadFile(path)
+	owner := uint32(os.Geteuid())
+	f, info, err := openOwned(path, owner, func(problem openProblem, info os.FileInfo, uid uint32) error {
+		switch problem {
+		case openSymlinkRefused:
+			return fmt.Errorf("%s is a symbolic link; the status record must be a regular file", path)
+		case openNotRegularRefused:
+			return fmt.Errorf("%s is not a regular file; the status record must be a regular file", path)
+		default:
+			return fmt.Errorf("%s is owned by user %d, not by the account reading it (%d); the status record must be owned by the account that reads it", path, uid, owner)
+		}
+	})
 	if err != nil {
 		return Status{}, err
 	}
+	defer func() { _ = f.Close() }()
+	if mode := info.Mode().Perm(); mode&0o022 != 0 {
+		return Status{}, fmt.Errorf("%s has mode %04o; the status record must grant no write permission for group or others", path, mode)
+	}
+	if info.Size() > statusFileMaxSize {
+		return Status{}, fmt.Errorf("%s is %d bytes; the status record must be at most %d bytes", path, info.Size(), statusFileMaxSize)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, statusFileMaxSize+1))
+	if err != nil {
+		return Status{}, fmt.Errorf("cannot read the status record %s: %w", path, err)
+	}
+	if len(data) > statusFileMaxSize {
+		return Status{}, fmt.Errorf("%s is larger than %d bytes; the status record must be at most %d bytes", path, statusFileMaxSize, statusFileMaxSize)
+	}
 	var st Status
 	if err := json.Unmarshal(data, &st); err != nil {
-		return Status{}, err
+		return Status{}, statusDecodeError(path, data)
 	}
 	return st, nil
+}
+
+// statusDecodeError returns the refusal of a record that does not decode. A
+// field that fails names itself and never quotes its value, because a failed
+// time or number would put the file's content into the error text.
+func statusDecodeError(path string, data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("%s is not a valid status record: it is not a JSON object", path)
+	}
+	if field := statusFailedField(raw); field != "" {
+		return fmt.Errorf("%s is not a valid status record: field %q is invalid", path, field)
+	}
+	return fmt.Errorf("%s is not a valid status record", path)
+}
+
+// statusFailedField returns the JSON name of the first field that does not
+// decode on its own, or "" when every field decodes. A name that matches no
+// field is ignored, as the full decode ignores it.
+func statusFailedField(raw map[string]json.RawMessage) string {
+	t := reflect.TypeOf(Status{})
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		value, ok := raw[name]
+		if !ok {
+			continue
+		}
+		if err := json.Unmarshal(value, reflect.New(f.Type).Interface()); err != nil {
+			return name
+		}
+	}
+	return ""
 }
 
 // statusWriter writes the status record file of a running relay.
@@ -223,30 +279,27 @@ func (w *statusWriter) write(now time.Time) error {
 
 // snapshot returns the record's fields at one moment.
 func (w *statusWriter) snapshot(now time.Time) Status {
-	fingerprint, notAfter := certificateStatus(w.srv.cert.Load())
 	users, keys, usersDigest := w.srv.usersStatus()
 	usersWatch, failedSince, checkedAt, usersError := w.srv.usersWatchStatus()
 	registrations, relayed, throttled := w.srv.statusCounts()
 	return Status{
-		PID:                    os.Getpid(),
-		Version:                w.version,
-		AvailableVersion:       w.available(),
-		Level:                  w.level,
-		StartedAt:              w.startedAt,
-		UpdatedAt:              now,
-		Listen:                 w.srv.addr(),
-		CertificateFingerprint: fingerprint,
-		CertificateNotAfter:    notAfter,
-		Users:                  users,
-		Keys:                   keys,
-		UsersDigest:            usersDigest,
-		UsersWatch:             usersWatch,
-		UsersWatchFailedSince:  timePtr(failedSince),
-		UsersCheckedAt:         timePtr(checkedAt),
-		UsersError:             usersError,
-		Registrations:          registrations,
-		RelayedConnections:     relayed,
-		ThrottledConnections:   throttled,
+		PID:                   os.Getpid(),
+		Version:               w.version,
+		AvailableVersion:      w.available(),
+		Level:                 w.level,
+		StartedAt:             w.startedAt,
+		UpdatedAt:             now,
+		Listen:                w.srv.addr(),
+		Users:                 users,
+		Keys:                  keys,
+		UsersDigest:           usersDigest,
+		UsersWatch:            usersWatch,
+		UsersWatchFailedSince: timePtr(failedSince),
+		UsersCheckedAt:        timePtr(checkedAt),
+		UsersError:            usersError,
+		Registrations:         registrations,
+		RelayedConnections:    relayed,
+		ThrottledConnections:  throttled,
 	}
 }
 
@@ -274,19 +327,6 @@ func timePtr(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
-}
-
-// certificateStatus returns the fingerprint and expiry of the certificate
-// presented now, or empty values when none loads.
-func certificateStatus(cert *tls.Certificate) (string, time.Time) {
-	if cert == nil || cert.Leaf == nil {
-		return "", time.Time{}
-	}
-	fingerprint, err := certificateFingerprint(cert.Leaf)
-	if err != nil {
-		return "", time.Time{}
-	}
-	return fingerprint, cert.Leaf.NotAfter.UTC()
 }
 
 // writeStatusFile replaces path with st through a temporary file in the same
@@ -319,17 +359,6 @@ func writeStatusFile(path string, st Status) error {
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// certificateFingerprint returns the SHA-256 of the leaf's SubjectPublicKeyInfo
-// as 64 lowercase hex digits.
-func certificateFingerprint(leaf *x509.Certificate) (string, error) {
-	der, err := x509.MarshalPKIXPublicKey(leaf.PublicKey)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(der)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 // setUsers records the adopted users and keys file.

@@ -82,18 +82,71 @@ func checkFile(f *os.File, r fileRule) error {
 	return checkFileACL(f, r)
 }
 
+// openProblem names why openOwned refused a file.
+type openProblem int
+
+const (
+	// openSymlinkRefused means the path is a symbolic link.
+	openSymlinkRefused openProblem = iota + 1
+	// openNotRegularRefused means the path is not a regular file.
+	openNotRegularRefused
+	// openForeignOwnerRefused means the file belongs to another account.
+	openForeignOwnerRefused
+)
+
+// openOwned opens path for reading without following a symbolic link or
+// blocking on a FIFO, and returns it with its stat information once it is a
+// regular file owned by owner. refuse builds the refusal of each condition,
+// from the path and condition alone and never the file's content; it receives
+// the failed condition, the file information when one is available, and the
+// account that owns the file. A missing file returns an error for which
+// errors.Is(err, fs.ErrNotExist) holds.
+func openOwned(path string, owner uint32, refuse func(openProblem, os.FileInfo, uint32) error) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, nil, refuse(openSymlinkRefused, nil, 0)
+		}
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("cannot check %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, refuse(openNotRegularRefused, info, 0)
+	}
+	uid, _, _, err := fileOwner(info)
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("cannot check %s: %w", path, err)
+	}
+	if uid != owner {
+		_ = f.Close()
+		return nil, nil, refuse(openForeignOwnerRefused, info, uid)
+	}
+	return f, info, nil
+}
+
 // openAndCheck opens path without following a symbolic link, checks it against
 // r and returns it at offset 0. A missing file returns an error for which
 // errors.Is(err, fs.ErrNotExist) holds.
 func openAndCheck(path string, r fileRule) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, _, err := openOwned(path, r.UID, func(problem openProblem, info os.FileInfo, uid uint32) error {
+		switch problem {
+		case openSymlinkRefused:
+			return errors.New(symlinkText(path, r))
+		case openNotRegularRefused:
+			return errors.New(notRegularText(path, r))
+		default:
+			_, gid, mode, _ := fileOwner(info)
+			return errors.New(ownerModeText(path, uid, gid, mode, ruleOfFile(r), r.expectedMode()))
+		}
+	})
 	if err != nil {
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil, err
-		case errors.Is(err, syscall.ELOOP):
-			return nil, errors.New(symlinkText(path, r))
-		case errors.Is(err, fs.ErrPermission):
+		if errors.Is(err, fs.ErrPermission) {
 			if info, lerr := os.Lstat(path); lerr == nil {
 				var cerr error
 				if r.OwnerOnly {
@@ -105,10 +158,8 @@ func openAndCheck(path string, r fileRule) (*os.File, error) {
 					return nil, cerr
 				}
 			}
-			return nil, err
-		default:
-			return nil, err
 		}
+		return nil, err
 	}
 	if err := checkFile(f, r); err != nil {
 		_ = f.Close()
@@ -161,6 +212,11 @@ func checkOwner(path string, info os.FileInfo, r permsRule, need os.FileMode) er
 	}
 	return nil
 }
+
+// fileOwner returns the owner, group and permission bits of info. Tests replace
+// it to present a file owned by another account; production code never replaces
+// it.
+var fileOwner = statOwner
 
 // statOwner returns the owner, group and permission bits of info.
 func statOwner(info os.FileInfo) (uid, gid uint32, mode os.FileMode, err error) {
