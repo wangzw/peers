@@ -94,8 +94,8 @@ A Broker MUST verify the certificate of a relay, or of the gateway in front of i
 A relay MUST join two Brokers only when both have authenticated with a valid relay API key.
 
 - **Acceptance**: A dialer with an invalid relay API key is refused with the reason "relay rejected the API key" (`REQ-relay-016`) and is joined to no Broker. A Broker with an invalid relay API key obtains no relay registration. A data connection that presents no relay token, an expired one or one already used is joined to nothing. In every case the relay forwards nothing.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay008_InvalidKeyForwardsNothing`
 
 ### REQ-relay-009
 
@@ -206,8 +206,8 @@ A relay MUST limit, per relay user, the relay registrations it holds, its concur
 A relay MUST bound, each by an item of its configuration, the time from accepting a connection to receiving its first complete request, the time a relayed connection may carry no payload byte in either direction, and the time a relay registration may go without a keepalive.
 
 - **Acceptance**: A connection that sends no complete request within `relay.handshake_timeout` is closed. A relayed connection over which neither side sends a payload byte for `relay.idle_timeout` is closed on both sides, also while WebSocket pings flow on it. A test client registers and then sends no keepalive: after `relay.registration_timeout` its registration has ended, and a dial to its rendezvous id is refused with "target not registered at the relay".
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay025_HandshakeAndIdleTimeouts`, `TestREQRelay025_RegistrationTimeout`
 
 ### REQ-relay-026
 
@@ -366,8 +366,8 @@ When a relay registration made with a valid signature of a Broker identity arriv
 A relay that ends a relay registration because a registration under the same identity took its place (`REQ-relay-047`) MUST state on the old registration's registration stream that it was superseded.
 
 - **Acceptance**: In the setup of `REQ-relay-047`, the first registration stream receives from R a statement that its registration was superseded.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/supersede_test.go` `TestREQRelay047And048_SupersedingRegistration`
 
 ### REQ-relay-049
 
@@ -694,32 +694,32 @@ A relay MUST require `relay.address` and report it, in canonical form, to every 
 A relay MUST refuse a rendezvous id that is not exactly 32 characters from the lowercase Crockford Base32 alphabet, before using it or writing it to its log.
 
 - **Acceptance**: A test client registers and dials with rendezvous ids of 31 and 33 characters, with uppercase letters, with a newline and with a 4 KiB string: each request is refused as malformed, and the relay's log, at level `debug`, contains none of these values.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/registration_test.go` `TestREQRelay081_RendezvousIDFormat`
 
 ### REQ-relay-082
 
 A relay MUST accept a relay registration only with a statement signed by the Broker's identity key over a nonce the relay issued to the registering relay user and has not accepted before, the relay's canonical address and the rendezvous id. It MUST refuse a public key that is not the canonical encoding of an Ed25519 point or that is of small order.
 
 - **Acceptance**: A test client records a valid registration request. Sending it again at the same relay is refused; sending it to another relay is refused; a nonce relay user U obtained, presented in a registration under relay user V's key, is refused; a nonce presented after 30 seconds is refused; a registration with a small-order public key, and one with a non-canonical encoding, are refused. In each refused case the rendezvous id gains no registration.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/registration_test.go` `TestREQRelay082_RegistrationStatementBound`
 
 ### REQ-relay-083
 
 A relay MUST give the target of each dial notification an opaque dialer tag that is the same for every dial from one relay user to registrations of one other relay user, differs for another dialer relay user or another target relay user, stays the same across relay restarts, and reveals neither relay user's name.
 
 - **Acceptance**: Test clients: U dials T's registration twice, and again after a relay restart: the three tags are equal. W dials T's registration: the tag differs. U dials X's registration: the tag differs from U's tag at T. No tag contains the bytes of a relay user's name.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/registration_test.go` `TestREQRelay083_DialerTag`
 
 ### REQ-relay-084
 
 A deadline that belongs to one relay user's request or connection MUST NOT end another relay user's registration, request or connection.
 
 - **Acceptance**: A test client of relay user U dials the Broker of relay user V repeatedly and never opens its data connection, each dial reaching `relay.accept_timeout` or `relay.pair_timeout`: V's Broker stays registered throughout, without registering again, and a dial from a Broker of relay user W to V's Broker is joined during that time.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/registration_test.go` `TestREQRelay084_TimingIsolation`
 
 ### REQ-relay-085
 
