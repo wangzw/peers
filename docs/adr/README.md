@@ -69,6 +69,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Verify a relay's certificate as an HTTPS client does, with an explicit per-relay control for a self-signed certificate](adr-relay-tls-at-gateway.md) |
 | [Administer relay users and keys through a file on the relay host](adr-relay-users-file.md) |
 | [Store a relay API key as a plain SHA-256 hash of a 256-bit random key](adr-relay-api-key-plain-hash.md) |
+| [Run a system-level relay as a dedicated unprivileged account](adr-relay-unprivileged-account.md) |
 
 ## Visibility
 

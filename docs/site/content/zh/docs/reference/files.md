@@ -66,19 +66,21 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 
 | 文件 | 用户级 | 系统级 | 属主与权限 |
 |---|---|---|---|
-| 配置文件 | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | 运行用户级中继的账户，系统级为 root；`0600`。 |
+| 配置文件 | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | 运行用户级中继的账户，`0600`；系统级为 root，属组 `peers-relay`，`0640`。 |
 | 用户与密钥文件 | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | 同配置文件。 |
-| 数据目录 | `~/.peers/relay/` | `/var/lib/peers/relay/` | 同配置文件；`0700`。 |
+| 数据目录 | `~/.peers/relay/` | `/var/lib/peers-relay/` | 用户级为运行中继的账户，系统级为中继账户；`0700`。 |
 | 生成的证书 | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
 | 生成的私钥 | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
 | 拨号方标签密钥 | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | 中继的账户；`0600`；32 字节。 |
-| 用量文件 | `~/.peers/relay/usage.json` | `/var/lib/peers/relay/usage.json` | 同配置文件；`0600`。 |
-| 用量文件备份 | `~/.peers/relay/usage.json.bak` | `/var/lib/peers/relay/usage.json.bak` | 同用量文件。 |
-| 另存的用量文件 | `~/.peers/relay/usage.json.unreadable-<UTC 时间>` | `/var/lib/peers/relay/usage.json.unreadable-<UTC 时间>` | 同用量文件。 |
-| 锁文件 | `<runtime dir>/relay.lock` | `/run/peers/relay.lock`（macOS 上为 `/var/run/peers/relay.lock`） | 服务的账户；`0600`。 |
-| 状态记录文件 | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`） | 服务的账户；`0600`。 |
+| 用量文件 | `~/.peers/relay/usage.json` | `/var/lib/peers-relay/usage.json` | 中继的账户；`0600`。 |
+| 用量文件备份 | `~/.peers/relay/usage.json.bak` | `/var/lib/peers-relay/usage.json.bak` | 同用量文件。 |
+| 另存的用量文件 | `~/.peers/relay/usage.json.unreadable-<UTC 时间>` | `/var/lib/peers-relay/usage.json.unreadable-<UTC 时间>` | 同用量文件。 |
+| 锁文件 | `<runtime dir>/relay.lock` | Linux 上为 `/run/peers-relay/relay.lock`，macOS 上为 `/var/lib/peers-relay/run/relay.lock` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
+| 状态记录文件 | `<runtime dir>/relay-status.json` | Linux 上为 `/run/peers-relay/relay-status.json`，macOS 上为 `/var/lib/peers-relay/run/relay-status.json` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
+| 中继账户记录 | - | `/var/lib/peers/relay-account` | root；`0600`。 |
+| 运行日志（macOS） | `~/Library/Logs/peers/relay.log` | `/var/log/peers-relay/relay.log` | 用户级为运行中继的账户，系统级为中继账户；`0600`，位于 `/var/log/peers-relay/`（中继账户，`0700`）。 |
 
-`<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。中继不创建管理组，也没有管理组能访问它的文件。数据目录属于这个服务自己：它存放中继在 `self_signed` 模式下生成的证书与私钥，以及中继计算拨号方标签所用的密钥；`peers uninstall --purge` 会连同数据一起删除它。删除 `dialer-tag.key` 后中继会算出不同的拨号方标签，目标 Broker 会把每个拨号方都当成新的，直到它获知新的标签。
+`<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。安装中继服务只创建中继组，管理组不能访问中继的文件。数据目录属于这个服务自己：它存放中继在 `self_signed` 模式下生成的证书与私钥，以及中继计算拨号方标签所用的密钥；`peers uninstall --purge` 会连同数据一起删除它。删除 `dialer-tag.key` 后中继会算出不同的拨号方标签，目标 Broker 会把每个拨号方都当成新的，直到它获知新的标签。
 
 锁文件保证同一级别只有一个中继运行；运行中的中继持有它，退出时把它留在原处。
 
@@ -200,12 +202,14 @@ Broker 把运行日志写到标准错误，把审计日志写到上面的审计�
 - Linux 服务把日志写入 systemd journal：用户级服务用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`。
 - macOS 用户级服务写入 `~/Library/Logs/peers/broker.log`；系统级守护进程写入 `/var/log/peers/broker.log`。
 - 在终端里启动的 Broker，运行日志写进那个终端。
-- 中继服务同样如此：Linux 上用户级服务用 `journalctl --user -u peers-relay.service`，系统级服务用 `journalctl -u peers-relay.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/relay.log`，系统级守护进程写入 `/var/log/peers/relay.log`。
+- 中继服务同样如此：Linux 上用户级服务用 `journalctl --user -u peers-relay.service`，系统级服务用 `journalctl -u peers-relay.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/relay.log`，系统级守护进程写入 `/var/log/peers-relay/relay.log`。
 
 ## 权限
 
 用户级 Broker 以该账户身份运行。Broker 在数据目录不存在时以 `0700` 创建它，以 `0600` 创建文件，并以 `0600` 绑定本机 socket，所以只有该账户能访问它们。
 
 系统级 Broker 以 root 运行。配置文件的权限决定其他账户能用管理工具和终端命令做哪些事：读权限允许读取配置、完整状态与审计日志；写权限允许修改配置和管理配对。系统级安装默认已经把新生成的配置文件以写权限交给 `peers` 组；已存在的文件用 `chgrp` 和 `chmod` 交给这个组，做法见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。文件不存在、由系统级 Broker 经 `set_config` 或 `peers config set` 新建时，文件以 root 为属主、权限 `0600`：Broker 不知道管理组，`0600` 也让其他账户读不到 `pairing.static_key`。这样新建的文件没有组写权限，管理员要用[管理组]({{< relref "management-permissions.md" >}}#管理组)一节里的命令把它交给组。`broker.listen` 使用小于 1024 的端口时，不要把文件交给这个组；规则与修复方法见[配置键]({{< relref "docs/reference/configuration" >}}#类型与约束)。Broker 检查调用方对实际文件的访问权限，所以经工具或终端命令能做的事不超出直接编辑文件能做的事。
+
+系统级中继以中继账户运行。它经中继组读取配置文件与用户及密钥文件，两者都改不了；它的数据目录与运行时目录归它所有。
 
 socket 及其权限见[配置键]({{< relref "docs/reference/configuration" >}})。项目配置文件另见[项目配置文件]({{< relref "docs/reference/project-config" >}})，[使用指南]({{< relref "docs/guides" >}})介绍怎样安装服务。

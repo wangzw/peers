@@ -75,7 +75,7 @@ peers config relay change <name> --trust-self-signed
 
 ## 选择端口
 
-`relay.tls: self_signed` 时中继监听 `:17444`，`relay.tls: off` 时监听 `127.0.0.1:17444`。在中继的配置文件里设置 `relay.listen` 可以改地址，改动在下次启动中继服务时生效。端口也可以是 443，因此如果一个网络只允许向 443 端口发起出站连接，该网络中的 Broker 也能连到中继。用户级中继以普通账户运行，在 Linux 上默认不能监听低于 1024 的端口，除非把 `net.ipv4.ip_unprivileged_port_start` 调低；系统级中继以 root 运行，所以监听 443 端口的中继通常是系统级的。
+`relay.tls: self_signed` 时中继监听 `:17444`，`relay.tls: off` 时监听 `127.0.0.1:17444`。在中继的配置文件里设置 `relay.listen` 可以改地址，改动在下次启动中继服务时生效。端口也可以是 443，因此如果一个网络只允许向 443 端口发起出站连接，该网络中的 Broker 也能连到中继。用户级中继以普通账户运行，在 Linux 上默认不能监听低于 1024 的端口，除非把 `net.ipv4.ip_unprivileged_port_start` 调低；系统级中继以中继账户运行，在 Linux 上只拥有绑定 1024 以下端口的能力，所以监听 443 端口的中继通常是系统级的。
 
 ## 创建中继用户与密钥
 
@@ -93,7 +93,7 @@ peers relay user add alice --issue-key
 
 `peers relay user list` 列出用户及其状态与密钥数量。`peers relay user disable` 和 `peers relay user enable` 分别停用和启用一个用户的密钥，`peers relay user remove` 删除用户及其全部密钥。`peers relay key list` 列出某个用户的密钥，`peers relay key revoke` 把其中一把标记为已撤销；它仍会以已撤销状态列出。每次改动都立即生效，无需重启；以已失效的密钥认证的连接会立即关闭。中继监视不了用户与密钥文件时，每 2 秒读取一次，`peers service status --relay` 会输出 `Warnings:` 一行，说明监视失败及其原因。
 
-`peers relay` 作用于哪个级别，取决于运行它的账户：以 root 运行改的是系统级中继的用户与密钥文件（users and keys file），以其他账户运行改的是该账户用户级中继的文件。每条命令都会说明它改动的是哪个级别、哪个文件。能否改动取决于对该文件的写权限，中继没有管理组。完整的命令与选项见[命令行]({{< relref "/docs/reference/cli" >}})。
+`peers relay` 作用于哪个级别，取决于运行它的账户：root 与中继账户作用于系统级中继的用户与密钥文件（users and keys file），其中只有 root 能改它；其他账户作用于自己的用户级文件。每条命令都会说明它改动的是哪个级别、哪个文件。能否改动取决于对该文件的写权限，中继没有管理组。完整的命令与选项见[命令行]({{< relref "/docs/reference/cli" >}})。
 
 ## 设置上限
 

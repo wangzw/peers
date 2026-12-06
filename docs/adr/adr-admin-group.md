@@ -36,7 +36,7 @@ Management operations are authenticated through a token over the local interface
 
 Installing the system-level relay service also makes its configuration file and its users and keys file group-writable by the admin group.
 
-**Rejected**: the relay's configuration names the certificate and key files that the relay, running as root, opens, and its users and keys file decides who may use a service exposed to the network. A member who can write them chooses files a root process reads and grants relay use to anyone, which is more than editing the Broker's configuration file; the privilege-escalation review below covers the Broker's configuration only.
+**Rejected**: the relay's users and keys file decides who may use a service exposed to the network. A member who can write it grants relay use to anyone, which is more than editing the Broker's configuration file; the privilege-escalation review below covers the Broker's configuration only.
 
 ## Decision
 
@@ -48,7 +48,7 @@ Membership includes the supplementary members the account database lists and acc
 
 Whether the group is new or reused, the install summary lists an `admin group:` line stating the group name and its source: `peers (created)`, `peers (existing)`, `peers (existing, members: alice, bob)` or `peers (existing, no members listed)`. `existing` alone means membership reading was skipped this time.
 
-The admin group is equivalent to "can edit the Broker's configuration file by hand". It grants nothing else: updating the system installation needs root ([ADR-self-update](adr-self-update.md)), and the system-level relay's configuration file and users and keys file belong to root with mode `0600`; installing the relay service creates no group (`REQ-relay-062`, `REQ-broker-config-124`).
+The admin group is equivalent to "can edit the Broker's configuration file by hand". It grants nothing else: updating the system installation needs root ([ADR-self-update](adr-self-update.md)), and the system-level relay's configuration file and users and keys file belong to root and the relay account's group with mode `0640`, so the relay process reads them and cannot change them, and the admin group grants nothing on them; installing the relay service creates no group other than the relay account's own (`REQ-relay-062`, `REQ-broker-config-124`).
 
 ### Conclusions of the privilege-escalation review
 
