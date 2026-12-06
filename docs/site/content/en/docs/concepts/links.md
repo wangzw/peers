@@ -12,7 +12,7 @@ The two Brokers in a pair must speak the same link protocol version. When they d
 
 ## Direct and relayed connections
 
-Brokers connect directly or through a [relay]({{< relref "/docs/concepts/relay" >}}) that both use. They do not relay messages through a third Broker, and there is no central registry. When neither of two hosts can reach the other, for example when both are behind NAT, the two Brokers pair and link through a relay; the relay carries the encrypted bytes and cannot read them. The dialer tries direct addresses first and returns to a direct connection when one becomes available. [Pair two hosts through a relay]({{< relref "/docs/guides/pair-through-relay" >}}) gives the steps.
+Brokers connect directly or through a [relay]({{< relref "/docs/concepts/relay" >}}) that both use. They do not relay messages through a third Broker, and there is no central registry. When neither of two hosts can reach the other, for example when both are behind NAT, the two Brokers pair and link through a relay; the relay carries the encrypted bytes and cannot read them. Through a relay each Broker opens its own HTTPS connection to the relay's address, and the relay joins the two. The dialer tries direct addresses first and returns to a direct connection when one becomes available. [Pair two hosts through a relay]({{< relref "/docs/guides/pair-through-relay" >}}) gives the steps.
 
 All traffic on a link is encrypted.
 
