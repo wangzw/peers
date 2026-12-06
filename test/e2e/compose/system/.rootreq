@@ -1,4 +1,1 @@
-REQ-broker-config-096 the systemd and hostB services run as root so the system-level Broker and its service manager start
-REQ-broker-config-118 the system container runs peers service run as root for the system-level tests
-REQ-broker-config-119 the system container runs the system-level relay as root
-REQ-update-038 the system container runs peers update as root for the system-level update tests
+REQ-broker-config-096 systemd runs as process 1 of the systemd and hostB services, which needs the image's root user and privileged containers, so the system-level services and their service manager run as root

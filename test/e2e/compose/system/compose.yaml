@@ -4,6 +4,7 @@ services:
   plain:
     image: ${PEERS_E2E_SYSTEM_IMAGE:?}
     init: true
+    user: peer
     labels:
       peers.e2e.owner: ${PEERS_E2E_OWNER:?}
     cap_drop: [NET_RAW]
@@ -13,6 +14,7 @@ services:
       PEERS_E2E_IN_CONTAINER: "1"
     volumes:
       - ${PEERS_E2E_BIN:?}:/opt/peers-test:ro
+      - pair-shared:/shared
     networks:
       - system
   # The systemd service Run starts and the first host of a pair; the other host

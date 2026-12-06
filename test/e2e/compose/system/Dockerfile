@@ -1,8 +1,9 @@
 # Container image for the system Broker end-to-end tests: the base image plus
 # systemd, the peers-users (gid 2001) and peers-admins (gid 2002) groups, the
-# linger files for the peer, other and diruser accounts, the fake claude and
-# the coverage sudoers drop-in. A test adds members to peers-admins at run
-# time.
+# linger files for the peer, other and diruser accounts, the fake claude, the
+# coverage sudoers drop-in, the e2e sudoers drop-in with its secure_path, the
+# adminmember, alice and e2elog accounts, and the world-writable /shared
+# directory a pair exchange uses.
 ARG BASE
 FROM ${BASE}
 
@@ -62,6 +63,23 @@ RUN mkdir -p /var/lib/systemd/linger \
  && touch /var/lib/systemd/linger/peer /var/lib/systemd/linger/other /var/lib/systemd/linger/diruser \
  && chmod 0644 /var/lib/systemd/linger/peer /var/lib/systemd/linger/other /var/lib/systemd/linger/diruser
 
+# The accounts a scenario needs come from the image. adminmember is a member of
+# peers-admins, alice is a plain home account, and e2elog is a system account in
+# systemd-journal so the full journal stays readable without root. None of them
+# carries a linger file.
+RUN groupadd --gid 2200 adminmember \
+ && useradd --uid 2200 --gid 2200 --create-home --home-dir /home/adminmember \
+        --shell /bin/sh --groups peers-admins adminmember \
+ && useradd --uid 2300 --create-home --home-dir /home/alice \
+        --shell /bin/sh alice \
+ && useradd --system --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin --groups systemd-journal e2elog
+
+# /shared is the mount point of the pair-shared volume. A fresh volume copies
+# this directory and keeps its mode, so every role's account can write the
+# exchange files.
+RUN install -d -o root -g root -m 1777 /shared
+
 # Restart=always lets an account bring its user manager back without root: the
 # account SIGKILLs its own systemd --user, systemd[1] starts user@UID again, and
 # the new manager reads default.target and starts the enabled user services, as
@@ -86,6 +104,20 @@ RUN printf 'Defaults env_keep += "GOCOVERDIR"\n' > /etc/sudoers.d/e2e-cover \
  && chown root:root /etc/sudoers.d/e2e-cover \
  && chmod 0440 /etc/sudoers.d/e2e-cover \
  && visudo -cf /etc/sudoers.d/e2e-cover
+
+# The e2e drop-in gives diruser, the NSS-only install account, the sudo rights
+# the product-sudo scenarios need, and sets the secure_path SudoEnv reproduces
+# for a root command. visudo checks the content at build time.
+RUN printf '%s\n' \
+        'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
+        'Defaults !use_pty' \
+        'Defaults env_keep += "PEERS_TEST_RELEASE_BASE"' \
+        'diruser ALL=(ALL:ALL) NOPASSWD: ALL' \
+        > /etc/sudoers.d/e2e-sudo \
+ && chown root:root /etc/sudoers.d/e2e-sudo \
+ && chmod 0440 /etc/sudoers.d/e2e-sudo \
+ && visudo -cf /etc/sudoers.d/e2e-sudo
+
 
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT []
