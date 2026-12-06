@@ -132,6 +132,48 @@ func TestStalledStreamRecovers(t *testing.T) {
 	waitFor(t, 6*time.Second, "registered again", func() bool { return stateOf(c) == Registered })
 }
 
+// TestOnRegisteredCalledAgainAfterRegistrationLoss checks that OnRegistered runs
+// a second time, with the entry's address, when a record registers again after
+// losing its registration.
+func TestOnRegisteredCalledAgainAfterRegistrationLoss(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	identity := relaytest.NewIdentity(t)
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	var mu sync.Mutex
+	var calls []string
+	c := newTestClient(t, r, entry, identity, func(relay string) {
+		mu.Lock()
+		calls = append(calls, relay)
+		mu.Unlock()
+	})
+	c.Start()
+	waitFor(t, 5*time.Second, "registered", func() bool { return stateOf(c) == Registered })
+	mu.Lock()
+	n := len(calls)
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("OnRegistered called %d times after the first registration, want 1", n)
+	}
+	r.Restart(t)
+	waitFor(t, 10*time.Second, "OnRegistered a second time", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(calls) >= 2
+	})
+	waitFor(t, 5*time.Second, "registered again", func() bool { return stateOf(c) == Registered })
+	mu.Lock()
+	got := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("OnRegistered called %d times, want 2", len(got))
+	}
+	for i, addr := range got {
+		if addr != r.Addr() {
+			t.Errorf("OnRegistered call %d relay = %q, want the entry address %q", i+1, addr, r.Addr())
+		}
+	}
+}
+
 // TestSupersededHalts checks that a superseded event on the current stream
 // halts the record.
 func TestSupersededHalts(t *testing.T) {
