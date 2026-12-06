@@ -39,6 +39,13 @@ func relayServiceHooks(home string) service.RelayHooks {
 			}
 			return config.CertificateNamed(), nil
 		},
+		AddressSet: func(configFile string) (bool, error) {
+			config, err := relay.LoadConfig(configFile)
+			if err != nil {
+				return false, err
+			}
+			return config.AddressSet(), nil
+		},
 		Listen: func(configFile string) (string, error) {
 			config, err := relay.LoadConfig(configFile)
 			if err != nil {
@@ -53,8 +60,27 @@ func relayServiceHooks(home string) service.RelayHooks {
 			}
 			return relayStatusForService(status), nil
 		},
+		V1StatusFiles: func(level service.Level) []service.V1StatusFile {
+			if level != service.LevelSystem {
+				return nil
+			}
+			return []service.V1StatusFile{{
+				Path: relay.V1SystemStatusFile(),
+				Read: func(path string) (service.RelayStatus, error) {
+					status, err := readV1SystemStatus(path)
+					if err != nil {
+						return service.RelayStatus{}, err
+					}
+					return relayStatusForService(status), nil
+				},
+			}}
+		},
 	}
 }
+
+// readV1SystemStatus reads a version 1 status record with its path's owner
+// rule. A test replaces it with a record no test can own as root.
+var readV1SystemStatus = relay.ReadV1SystemStatus
 
 // relayPathsForService copies the relay module's paths into the service
 // package's own type.
