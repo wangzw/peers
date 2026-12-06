@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -2173,3 +2174,284 @@ func TestUsageParagraph(t *testing.T) {
 	}
 }
 
+// suiteGuardImports is the import block a host root suite's test file starts
+// with.
+const suiteGuardImports = "package system\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\n"
+
+// guardLiteral is the skip line a suite in dir prints.
+func guardLiteral(dir string, ids ...string) string {
+	return "skip: github.com/wangzw/peers/" + dir + " needs root to exercise " +
+		strings.Join(ids, ", ") +
+		"; start it as root, for example: env PEERS_TEST_ACCOUNT=<account> ./system.test -test.v"
+}
+
+// guardMain is a TestMain whose guard prints the constant expression expr.
+func guardMain(expr string) string {
+	return "func TestMain(m *testing.M) {\n" +
+		"\tif os.Geteuid() != 0 {\n" +
+		"\t\tfmt.Println(" + expr + ")\n" +
+		"\t\tos.Exit(0)\n" +
+		"\t}\n" +
+		"\tos.Exit(m.Run())\n" +
+		"}\n"
+}
+
+// guardMainFprintln is a TestMain that prints the constant expression to
+// os.Stdout.
+func guardMainFprintln(expr string) string {
+	return "func TestMain(m *testing.M) {\n" +
+		"\tif os.Geteuid() != 0 {\n" +
+		"\t\tfmt.Fprintln(os.Stdout, " + expr + ")\n" +
+		"\t\tos.Exit(0)\n" +
+		"\t}\n" +
+		"\tos.Exit(m.Run())\n" +
+		"}\n"
+}
+
+// suiteDir writes the go.mod and .rootreq a host root suite needs. Each
+// .rootreq line carries a reason, as a valid marker requires.
+func (f *fixture) suiteDir(dir string, ids ...string) {
+	f.write("go.mod", "module github.com/wangzw/peers\n\ngo 1.24\n")
+	lines := make([]string, len(ids))
+	for i, id := range ids {
+		lines[i] = id + " " + testReason
+	}
+	f.write(path.Join(dir, ".rootreq"), strings.Join(lines, "\n")+"\n")
+}
+
+// credentialUse is a class R finding a .rootreq exempts, so the directory
+// marker in a fixture is used rather than reported unused.
+const credentialUse = "package system\n\nimport \"syscall\"\n\nfunc dropPrivilege() {\n\t_ = syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 501, Gid: 20}}\n}\n"
+
+// hostRootSuite writes a valid host root suite in dir, with one credential use
+// the directory marker exempts.
+func (f *fixture) hostRootSuite(dir string, ids ...string) {
+	f.suiteDir(dir, ids...)
+	f.write(path.Join(dir, "credential_test.go"), credentialUse)
+	f.write(path.Join(dir, "main_test.go"), suiteGuardImports+guardMain(strconv.Quote(guardLiteral(dir, ids...))))
+}
+
+// TestRootSuiteGuardAccepted checks the valid guard spellings.
+func TestRootSuiteGuardAccepted(t *testing.T) {
+	const dir = "test/e2e/darwinservice/system"
+	msg := guardLiteral(dir, testReq)
+	cases := []struct {
+		name    string
+		imports string
+		file    string
+		extra   map[string]string
+	}{
+		{"println-literal", suiteGuardImports, guardMain(strconv.Quote(msg)), nil},
+		{"println-concat", suiteGuardImports, guardMain(strconv.Quote(msg[:20]) + " + " + strconv.Quote(msg[20:])), nil},
+		{"fprintln", suiteGuardImports, guardMainFprintln(strconv.Quote(msg)), nil},
+		{"const-other-file", suiteGuardImports, guardMain("skipLine"), map[string]string{"const_test.go": "package system\n\nconst skipLine = " + strconv.Quote(msg) + "\n"}},
+		{"external-test-package", "package system_test\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\n", guardMain(strconv.Quote(msg)), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.suiteDir(dir, testReq)
+			f.write(path.Join(dir, "main_test.go"), tc.imports+tc.file)
+			for name, body := range tc.extra {
+				f.write(path.Join(dir, name), body)
+			}
+			out, _ := f.report()
+			if hasRule(out, "root-suite-guard") || hasRule(out, "root-suite-unmarked") {
+				t.Fatalf("a valid guard was reported:\n%s", out)
+			}
+		})
+	}
+
+	// Three ids in another order, joined by commas and an and, are accepted.
+	t.Run("three-ids-any-order", func(t *testing.T) {
+		f := newFixture(t)
+		f.writeAbsolute(filepath.Join(f.prd, "prd-more.md"),
+			"### REQ-test-003\n\nThe helper runs as root.\n\n- **Acceptance**: root.\n\n"+
+				"### REQ-test-004\n\nThe helper runs as root.\n\n- **Acceptance**: root.\n")
+		f.suiteDir(dir, testReq, "REQ-test-003", "REQ-test-004")
+		three := "skip: github.com/wangzw/peers/" + dir + " needs root to exercise REQ-test-003, " + testReq + " and REQ-test-004; start it as root, for example: ./system.test -test.v"
+		f.write(path.Join(dir, "main_test.go"), suiteGuardImports+guardMain(strconv.Quote(three)))
+		out, _ := f.report()
+		if hasRule(out, "root-suite-guard") || hasRule(out, "root-suite-unmarked") {
+			t.Fatalf("three ids in another order were reported:\n%s", out)
+		}
+	})
+}
+
+// TestRootSuiteGuardDeviations checks each deviation from the guard contract.
+func TestRootSuiteGuardDeviations(t *testing.T) {
+	const dir = "test/e2e/darwinservice/system"
+	msg := strconv.Quote(guardLiteral(dir, testReq))
+	otherMsg := strconv.Quote(guardLiteral("test/e2e/other", testReq))
+	dev := func(cond, body string) string {
+		return "func TestMain(m *testing.M) {\n\tif " + cond + " {\n" + body + "\n\t}\n\tos.Exit(m.Run())\n}\n"
+	}
+	two := "\t\tfmt.Println(" + msg + ")\n\t\tos.Exit(0)"
+	cases := []struct {
+		name    string
+		imports string
+		file    string
+	}{
+		{"no-testmain", suiteGuardImports, "func TestX(t *testing.T) {}\n"},
+		{"guard-not-first", suiteGuardImports, "func TestMain(m *testing.M) {\n\t_ = m\n\tif os.Geteuid() != 0 {\n" + two + "\n\t}\n\tos.Exit(m.Run())\n}\n"},
+		{"os-getuid", suiteGuardImports, dev("os.Getuid() != 0", two)},
+		{"syscall-geteuid", "package system\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"syscall\"\n\t\"testing\"\n)\n\n", dev("syscall.Geteuid() != 0", two)},
+		{"greater-than", suiteGuardImports, dev("os.Geteuid() > 0", two)},
+		{"variable-condition", suiteGuardImports, dev("notRoot", two)},
+		{"init-statement", suiteGuardImports, "func TestMain(m *testing.M) {\n\tif x := 1; os.Geteuid() != 0 {\n\t\t_ = x\n" + two + "\n\t}\n\tos.Exit(m.Run())\n}\n"},
+		{"else-branch", suiteGuardImports, "func TestMain(m *testing.M) {\n\tif os.Geteuid() != 0 {\n" + two + "\n\t} else {\n\t\t_ = m\n\t}\n}\n"},
+		{"third-statement", suiteGuardImports, dev("os.Geteuid() != 0", two+"\n\t\t_ = 0")},
+		{"missing-exit", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+msg+")\n\t\t_ = 0")},
+		{"exit-one", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+msg+")\n\t\tos.Exit(1)")},
+		{"stderr", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Fprintln(os.Stderr, "+msg+")\n\t\tos.Exit(0)")},
+		{"printf", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Printf("+msg+")\n\t\tos.Exit(0)")},
+		{"non-constant", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println(message)\n\t\tos.Exit(0)")},
+		{"wrong-import-path", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+otherMsg+")\n\t\tos.Exit(0)")},
+		{"missing-id", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+strconv.Quote(guardLiteral(dir))+")\n\t\tos.Exit(0)")},
+		{"extra-id", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+strconv.Quote(guardLiteral(dir, testReq, testReq))+")\n\t\tos.Exit(0)")},
+		{"distinct-extra-id", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+strconv.Quote(guardLiteral(dir, testReq, "REQ-test-004"))+")\n\t\tos.Exit(0)")},
+		{"fmt-aliased-to-log", "package system\n\nimport (\n\tfmt \"log\"\n\t\"os\"\n\t\"testing\"\n)\n\n", guardMain(msg)},
+		{"newline-in-message", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+strconv.Quote(guardLiteral(dir, testReq)+"\n")+")\n\t\tos.Exit(0)")},
+		{"build-ignore-testmain", "//go:build ignore\n\n" + suiteGuardImports, guardMain(msg)},
+		{"empty-command", suiteGuardImports, dev("os.Geteuid() != 0", "\t\tfmt.Println("+strconv.Quote("skip: github.com/wangzw/peers/"+dir+" needs root to exercise "+testReq+"; start it as root, for example: ")+")\n\t\tos.Exit(0)")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.suiteDir(dir, testReq)
+			f.write(path.Join(dir, "main_test.go"), tc.imports+tc.file)
+			out, _ := f.report()
+			lines := ruleLines(out, "root-suite-guard")
+			if len(lines) != 1 {
+				t.Fatalf("root-suite-guard = %q, want exactly one finding:\n%s", lines, out)
+			}
+		})
+	}
+
+	t.Run("init-function", func(t *testing.T) {
+		f := newFixture(t)
+		f.suiteDir(dir, testReq)
+		f.write(path.Join(dir, "main_test.go"), suiteGuardImports+guardMain(msg)+"\nfunc init() {}\n")
+		out, _ := f.report()
+		lines := ruleLines(out, "root-suite-guard")
+		if len(lines) != 1 || !strings.Contains(lines[0], "func init()") {
+			t.Fatalf("init function = %q, want one finding:\n%s", lines, out)
+		}
+	})
+
+	// A //go:build ignore after the package clause is an ordinary comment to
+	// Go, so the checker must still read the file and report its func init().
+	t.Run("build-ignore-after-package", func(t *testing.T) {
+		f := newFixture(t)
+		f.suiteDir(dir, testReq)
+		f.write(path.Join(dir, "main_test.go"), suiteGuardImports+"//go:build ignore\n\n"+guardMain(msg)+"\nfunc init() {}\n")
+		out, _ := f.report()
+		lines := ruleLines(out, "root-suite-guard")
+		if len(lines) != 1 || !strings.Contains(lines[0], "func init()") {
+			t.Fatalf("build-ignore after the package clause hid func init(): %q\n%s", lines, out)
+		}
+	})
+
+	// A constant of the package under test is not visible to a guard in the
+	// external test package; resolving it across packages hides a broken guard.
+	t.Run("constant-in-other-package", func(t *testing.T) {
+		f := newFixture(t)
+		f.suiteDir(dir, testReq)
+		f.write(path.Join(dir, "consts_test.go"), "package system\n\nconst skipLine = "+strconv.Quote(guardLiteral(dir, testReq))+"\n")
+		f.write(path.Join(dir, "main_test.go"), "package system_test\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\n"+guardMain("skipLine"))
+		out, _ := f.report()
+		lines := ruleLines(out, "root-suite-guard")
+		if len(lines) != 1 {
+			t.Fatalf("root-suite-guard = %q, want exactly one finding:\n%s", lines, out)
+		}
+	})
+}
+
+// TestContainerRootDirectoriesNeedNoGuard checks the directories that are not
+// host root suites.
+func TestContainerRootDirectoriesNeedNoGuard(t *testing.T) {
+	t.Run("syscontainer-package", func(t *testing.T) {
+		f := newFixture(t)
+		f.suiteDir("test/e2e/syscontainer", testReq)
+		f.write("test/e2e/syscontainer/x_test.go", "package syscontainer\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n")
+		out, _ := f.report()
+		if hasRule(out, "root-suite-guard") {
+			t.Fatalf("the syscontainer package needed a guard:\n%s", out)
+		}
+	})
+	t.Run("imports-syscontainer", func(t *testing.T) {
+		f := newFixture(t)
+		f.suiteDir("test/e2e/consumers", testReq)
+		f.write("test/e2e/consumers/x_test.go", "package consumers\n\nimport (\n\t\"testing\"\n\t_ \""+syscontainerImport+"\"\n)\n\nfunc TestX(t *testing.T) {}\n")
+		out, _ := f.report()
+		if hasRule(out, "root-suite-guard") {
+			t.Fatalf("a syscontainer consumer needed a guard:\n%s", out)
+		}
+	})
+	t.Run("no-go-files", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/system/.rootreq", testReq+" "+testReason+"\n")
+		out, _ := f.report()
+		if hasRule(out, "root-suite-guard") {
+			t.Fatalf("a directory without Go files needed a guard:\n%s", out)
+		}
+	})
+	t.Run("subdirectory-package", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/parent/.rootreq", testReq+" "+testReason+"\n")
+		f.write("test/e2e/parent/sub/x_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n")
+		out, _ := f.report()
+		if hasRule(out, "root-suite-guard") {
+			t.Fatalf("a subdirectory package inherited the suite guard:\n%s", out)
+		}
+	})
+}
+
+// TestRootSuiteUnmarked checks a guarded TestMain in a directory with no
+// .rootreq, including when another marker is present, and that the guard itself
+// is not a root-guard finding.
+func TestRootSuiteUnmarked(t *testing.T) {
+	const dir = "test/e2e/darwinservice"
+	msg := strconv.Quote(guardLiteral(dir, testReq))
+	main := suiteGuardImports + guardMain(msg)
+	cases := []struct {
+		name string
+		file string
+	}{
+		{"plain", main},
+		{"file-marker", "//rootreq:file " + testReq + " " + testReason + "\n" + main},
+		{"line-marker", strings.Replace(main, "func TestMain(m *testing.M) {\n", "func TestMain(m *testing.M) {\n\t//rootreq:allow "+testReq+" "+testReason+"\n", 1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(path.Join(dir, "main_test.go"), tc.file)
+			out, _ := f.report()
+			if !hasRule(out, "root-suite-unmarked") {
+				t.Fatalf("root-suite-unmarked missing:\n%s", out)
+			}
+			if hasRule(out, "root-guard") {
+				t.Fatalf("the guard itself was a root-guard finding:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestMissingGoModIsError checks that a .rootreq directory holding Go files
+// needs a go.mod, and that a tree without one is otherwise unchanged.
+func TestMissingGoModIsError(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/needsroot/.rootreq", testReq+" "+testReason+"\n")
+	f.write("test/e2e/needsroot/x_test.go", "package needsroot\n\nfunc TestX(t *testing.T) {}\n")
+	if _, err := run(f.root, f.prd, true, &bytes.Buffer{}); err == nil {
+		t.Fatal("a .rootreq Go directory without go.mod was accepted")
+	} else if !strings.Contains(err.Error(), "go.mod") {
+		t.Fatalf("the error does not name go.mod: %v", err)
+	}
+
+	f = newFixture(t)
+	f.write("test/e2e/plain/x_test.go", "package plain\n\nfunc TestX(t *testing.T) {}\n")
+	if _, err := run(f.root, f.prd, true, &bytes.Buffer{}); err != nil {
+		t.Fatalf("a tree without a .rootreq failed: %v", err)
+	}
+}
