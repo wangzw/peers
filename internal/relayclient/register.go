@@ -42,13 +42,16 @@ func (r *record) registerAndStay() liveResult {
 	stopTimer := r.client.clock.AfterFunc(registrationTimeout, streamCancel)
 	body, err := r.openRegistration(streamCtx, nonce)
 	if err != nil && err.Code == string(relayproto.CodeNonceInvalid) {
-		// One new nonce and one repeat of the registration.
+		// One new nonce and one repeat of the registration, each with its own
+		// fifteen-second bound.
 		nonce, err = r.nonce()
 		if err != nil {
 			stopTimer()
 			streamCancel()
 			return r.attemptFailure(err)
 		}
+		stopTimer()
+		stopTimer = r.client.clock.AfterFunc(registrationTimeout, streamCancel)
 		body, err = r.openRegistration(streamCtx, nonce)
 	}
 	if err != nil {
@@ -245,7 +248,9 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 		}
 		probing = true
 		probeMu.Unlock()
-		go func() {
+		// The probe runs in a goroutine the record waits for on shutdown, so a
+		// slow answer cannot outlive Close.
+		started := r.startAsync(func() {
 			_ = r.probe()
 			probeMu.Lock()
 			probing = false
@@ -253,7 +258,12 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 			if r.ctx.Err() == nil && !r.isHalted() {
 				scheduleProbe()
 			}
-		}()
+		})
+		if !started {
+			probeMu.Lock()
+			probing = false
+			probeMu.Unlock()
+		}
 	}
 	scheduleProbe = func() {
 		d := r.timeUntilProbe()
@@ -299,6 +309,7 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 				return liveResult{err: lostRegistrationError(r.entry), lost: true}
 			}
 			if kerr := r.keepalive(liveCtx, heartbeat); kerr != nil {
+				r.logRelayMessage(kerr)
 				switch {
 				case kerr.Reason == KeyRejected:
 					r.haltKey(kerr)

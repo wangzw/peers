@@ -19,6 +19,8 @@ const (
 	acceptAnswerLimit = 10 * time.Second
 	// acceptDataConnLimit bounds opening a data connection after an accept.
 	acceptDataConnLimit = 15 * time.Second
+	// maxDeclinesInFlight bounds the decline requests a record runs at once.
+	maxDeclinesInFlight = 16
 )
 
 // pendingAccept is one accept in flight that a dial_cancelled event may still
@@ -35,23 +37,40 @@ func (r *record) onDial(ev relayproto.Dial) {
 		return
 	}
 	if r.acceptBudgetFull(ev.DialerTag) {
-		go func() { r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineBusy)) }()
+		r.declineAsync(ev.DialID, relayproto.DeclineBusy)
 		return
 	}
 	if _, ok := usableEndpoint(ev.Endpoints, r.entry.Address); !ok {
 		r.logWarn("dial_unsupported", "relay "+r.entry.Name+": declined a dial because no supported data-plane protocol is offered")
-		go func() { r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineUnsupportedProtocol)) }()
+		r.declineAsync(ev.DialID, relayproto.DeclineUnsupportedProtocol)
 		return
 	}
 	ctx, ok := r.reserveAccept(ev)
 	if !ok {
-		r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineBusy))
+		r.declineAsync(ev.DialID, relayproto.DeclineBusy)
 		return
 	}
 	go func() {
 		defer r.acceptWG.Done()
 		r.acceptDial(ctx, ev)
 	}()
+}
+
+// declineAsync declines a dial in a tracked goroutine, bounded by
+// maxDeclinesInFlight. A decline over the bound is dropped, so a relay that
+// floods declined dials cannot grow the record's goroutines without limit.
+func (r *record) declineAsync(id string, reason relayproto.DeclineReason) {
+	select {
+	case r.declineSem <- struct{}{}:
+	default:
+		return
+	}
+	if !r.startAsync(func() {
+		defer func() { <-r.declineSem }()
+		r.handleAcceptFailure(r.decline(id, reason))
+	}) {
+		<-r.declineSem
+	}
 }
 
 // isStopping reports whether the record is shutting down.

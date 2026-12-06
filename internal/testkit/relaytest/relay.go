@@ -303,8 +303,14 @@ func (r *Relay) StallRegistrations() { r.srv.stallStreams() }
 // HoldNextDialAnswer holds the answer to the next dial until the returned
 // function is called.
 func (r *Relay) HoldNextDialAnswer() func() {
+	return r.HoldNextAnswer(tplDials)
+}
+
+// HoldNextAnswer holds the next answer to the route template path until the
+// returned function is called.
+func (r *Relay) HoldNextAnswer(path string) func() {
 	release := make(chan struct{})
-	r.srv.pushScript(tplDials, &script{holdDialAnswer: release})
+	r.srv.pushScript(path, &script{holdDialAnswer: release})
 	var once sync.Once
 	return func() { once.Do(func() { close(release) }) }
 }
