@@ -100,10 +100,11 @@ type Options struct {
 }
 
 // RelayDialer is the link's narrow interface to the relay client; *relayclient.Client
-// satisfies it. Dial returns the outer connection to the relay after the relay
-// joined it to the target; that connection's RemoteAddr has network "relay" and
-// string "relay://<host:port>". Usable reports whether a dial through relay may
-// be attempted now.
+// satisfies it. Dial returns the data connection through the relay after the relay
+// spliced it with the target's; its RemoteAddr has network "relay" and string
+// "relay://<host:port>". A relayed connection AcceptRelayed receives has the remote
+// address "relay://<host:port>#<dialer tag>". Usable reports whether a dial through
+// relay may be attempted now.
 type RelayDialer interface {
 	Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error)
 	Usable(relay string) bool

@@ -1,48 +1,54 @@
 # relayclient
 
-`relayclient` is the [Broker](../../glossary.md)'s side of the relay protocol. For every relay entry in the Broker's configuration it keeps one record: it holds the [relay registration](../../glossary.md) there when the entry is set to register, computes the [relay state](../../glossary.md) and its detail, dials through the relay when [link](design-link.md) or [pairing](design-pairing.md) asks it to, and answers the relay's join offers by opening accept legs whose connections it hands to `link`. It owns the outer connection to a relay, from TCP up to the point where the relay has joined two legs; everything that runs inside a [relayed connection](../../glossary.md), from the inner TLS handshake on, is `link`'s and `pairing`'s, exactly as on a direct connection. The mental model is one telephone line per configured relay: kept open while the Broker should be reachable there, used to place outgoing calls, and cut off for good, until the configuration changes or the Broker restarts, once the relay says the Broker's pass is no longer valid or someone else has taken over its number.
+`relayclient` is the [Broker](../../glossary.md)'s side of relay protocol version 2. For every relay entry in the Broker's configuration it keeps one record: it probes the relay, holds the [registration stream](../../glossary.md) for an entry set to register, computes the [relay state](../../glossary.md) and its detail, dials through the relay for [link](design-link.md) and [pairing](design-pairing.md), accepts [dial notifications](../../glossary.md) within budgets and hands the [data connections](../../glossary.md) to `link`. It owns everything outside a [relayed connection](../../glossary.md), from TCP up to the 101 that opens a data connection, and nothing inside it: the inner TLS handshake and the pairing or link protocol are `link`'s and `pairing`'s, exactly as on a direct connection.
 
-The protocol itself, the legs and the relay's checks are in [relay](design-relay.md); the address format and the [rendezvous id](../../glossary.md) are in [relayaddr](design-relayaddr.md). The terms leg, registration leg, dial leg, accept leg and join are defined in the glossary of [relay](design-relay.md).
+The wire contract, the endpoints, the codes and the forms a Broker accepts are in [relayproto](design-relayproto.md); the canonical address and the [rendezvous id](../../glossary.md) are in [relayaddr](design-relayaddr.md); the WebSocket framing is in [relayws](design-relayws.md); the relay program is in [relay](design-relay.md).
 
-On a first read, take State at a Glance under Core Data Structures, then the Worked Example and Waiting Between Registration Attempts under Core Algorithms and Flows. The External Interface Contract and the reason texts under Error and Failure Semantics are reference.
+On a first read, take State at a Glance under Core Data Structures, then the Worked Example and Waiting Between Attempts under Core Algorithms and Flows. The External Interface Contract and the message and detail tables under Error and Failure Semantics are reference.
 
 ## Responsibilities
 
-- For each relay entry set to register, open a registration leg, verify the relay's certificate inside the TLS handshake before the [relay API key](../../glossary.md) is sent, register with a signature bound to that leg, and keep the leg alive with `Ping` and `Pong` (`REQ-broker-config-073`, `REQ-relay-006`, `REQ-relay-078`, `REQ-relay-009`).
-- After a registration fails or is lost, register again without user action, spacing attempts by a growing wait with a random offset, at least as long as a wait the relay states, and at the maximum interval for limits and certificate failures (`REQ-relay-012`, `REQ-relay-030` to `REQ-relay-033`).
-- Stop registering at and dialing through a relay that rejects the Broker's relay API key on any leg, or that supersedes the registration the Broker currently uses, whatever the entry's registration setting; ignore a supersession notice on a leg the Broker no longer uses; resume when that relay's entry changes or the Broker restarts (`REQ-relay-034`, `REQ-relay-036`, `REQ-relay-050`).
-- Report each configured relay's relay state, exactly one of `registered`, `registering`, `registration failed` and `registration off`, and its detail: the latest registration failure, or for a relay with registration off the latest dial failure and whether dialing has stopped (`REQ-broker-discovery-020`, `REQ-broker-discovery-022`, `REQ-broker-discovery-023`, `REQ-broker-discovery-025`).
-- Dial a rendezvous id through a configured relay and return the joined connection, or a failure naming one of the reasons of `REQ-relay-016` that arise at the relay; fail without connecting when no entry exists for the relay, when the relay is stopped, or while a wait the relay stated for a dial is running (`REQ-relay-014`, `REQ-relay-053`, `REQ-relay-056`, `REQ-relay-057`, `REQ-relay-058`).
-- Answer each join offer on a registration leg by opening an accept leg and hand the joined connection to `link`'s inbound path (`REQ-relay-005`).
+- Hold a [registration stream](../../glossary.md) at every relay whose entry is set to register, verifying the relay's certificate inside the TLS handshake before the [relay API key](../../glossary.md) is sent (`REQ-relay-006`), and keep the registration alive with a keepalive and the stream's heartbeats (`REQ-relay-078`).
+- After a registration fails or is lost, register again without user action: the first attempt after a loss after only a random offset, later attempts within `link.reconnect_grace` spaced by `link.reconnect_min`, and otherwise by a wait that grows from `link.reconnect_min` to `link.reconnect_max`, never below a wait the relay states and never above the 10-minute cap (`REQ-relay-012`, `REQ-relay-030` to `REQ-relay-033`, `REQ-relay-072`, `REQ-relay-106`).
+- Stop registering at and dialing through a relay that rejects the relay API key on any request or on the registration stream, or that supersedes the registration the Broker currently uses, whatever the entry's registration setting; ignore a supersession notice on a stream the record no longer uses; resume when that relay's entry changes or the Broker restarts (`REQ-relay-034`, `REQ-relay-036`, `REQ-relay-050`, `REQ-relay-100`).
+- Report each configured relay's relay state, exactly one of `registered`, `registering`, `registration failed` and `registration off`, and its detail: the latest registration failure with the waiting text, the stop, or for a relay with registration off the latest dial failure and whether dialing has stopped (`REQ-broker-discovery-020` to `REQ-broker-discovery-025`).
+- Dial a rendezvous id through a configured relay and return the data connection, or a failure naming one of the reasons of `REQ-relay-016` that arise at the relay; fail without connecting when no entry names the relay, when the record is stopped, or while a wait the relay stated for a dial or a rendezvous id is running (`REQ-relay-016`, `REQ-relay-053`, `REQ-relay-056` to `REQ-relay-058`).
+- Accept each [dial notification](../../glossary.md) on the current registration stream within the budgets per [dialer tag](../../glossary.md) and per record, decline it `busy` or `unsupported_protocol` when a budget is full or no data-plane protocol is usable, and hand the opened data connection to `link` (`REQ-relay-005`, `REQ-relay-075`, `REQ-broker-pairing-043`).
+- Check every value a relay sends against its fixed form before showing, logging or using it, name a value that fails and never its content, and never follow a redirect (`REQ-relay-107`).
+- Report a relay that names a canonical address other than the entry's at `GET /me` as still usable for dialing and stop registration at it until the entry changes (`REQ-relay-080`).
 - Report whether any relay registration is held, which decides whether a Broker that does not listen can create a pairing key (`REQ-broker-pairing-036`, `REQ-broker-pairing-041`).
-- Apply a change of relay entries while the Broker runs: a changed or added entry starts afresh, a removed entry's legs are closed.
+- Apply a change of relay entries while the Broker runs: a changed or added entry starts afresh, a removed entry's streams end.
 
 ### Non-Responsibilities
 
 - Does not run the inner TLS handshake, check the other Broker's identity, or run `Hello` or the pairing handshake; `link` and `pairing` do, and `link` reports an endpoint that is not the expected Broker.
 - Does not choose which relay addresses to dial or in which order; `link` orders a peer's candidates, and `pairing` holds them.
-- Does not compose the [advertised address](../../glossary.md) list; [config](design-config.md) adds a relay address for every entry set to register, whatever its relay state (`REQ-broker-config-077`).
+- Does not compose the [advertised address](../../glossary.md) list; `config` adds a relay address for every entry set to register, whatever its relay state (`REQ-broker-config-077`).
 - Does not store relay entries or API keys and does not validate them; `config` does.
+- Does not rewrite the entry with the canonical address a relay states; the entry's address decides the rendezvous id and the advertised relay address, so only a person changes it.
 - Does not map its results into the local interface, tool results or terminal output; [broker](design-broker.md) does.
+- Does not own the send semantics of a link while it reconnects, nor the peer reachability states; those requirements are `link` and `broker`'s, and the client supplies only the causes they report.
 - Does not retry a dial: a pairing that fails through a relay is not retried (`REQ-relay-051`), and `link` decides when the next redial happens.
 - Does not persist anything: a stopped relay is a fact of the running process only.
 
 ## External Interface Contract
 
-Called by `broker`, which constructs and wires it, and through narrow interfaces by `link` and `pairing`. The signatures are stable within the repository; the relay states and the reason texts are shown to users and are stable as `broker`'s outputs are.
+Called by `broker`, which constructs and wires it, and through narrow interfaces by `link` and `pairing`. The signatures are stable within the repository; the relay states, the details and the failure texts are shown to people and agents and are stable.
 
 ```go
 // New constructs a client that has not started; it opens no connection.
 func New(opts Options) (*Client, error)
 
 type Options struct {
-    Identity   Identity             // broker adapts *pairing.Pairing to it
-    Settings   Settings             // config's relay entries and link timings
-    OnAccepted func(conn net.Conn)  // receives each joined accept leg; broker wires link.AcceptRelayed
-    RootCAs    *x509.CertPool       // nil: the system roots
-    Clock      Clock                // nil: the real clock
-    Rand       *rand.Rand           // nil: seeded from the operating system; math/rand/v2; the source of wait offsets
-    Logger     *slog.Logger
+    Identity     Identity             // broker adapts *pairing.Pairing to it
+    Settings     Settings             // config's relay entries and link timings
+    OnAccepted   func(conn net.Conn)  // receives each accepted data connection; broker wires link.AcceptRelayed
+    RootCAs      *x509.CertPool       // nil: the system roots
+    Clock        Clock                // nil: the real clock
+    Rand         *rand.Rand           // nil: seeded from the operating system; the source of wait offsets
+    Logger       *slog.Logger
+    Version      string               // User-Agent version; empty means peers/dev
+    OnRegistered func(relay string)   // called with the entry's address each time a record becomes live
 }
 
 type Identity interface {
@@ -55,49 +61,42 @@ type Settings interface {
     Relays() []config.RelayEntry   // in file order
     ReconnectMin() time.Duration
     ReconnectMax() time.Duration
-    KeepaliveInterval() time.Duration
-    KeepaliveTimeout() time.Duration
+    ReconnectGrace() time.Duration
     DialTimeout() time.Duration
 }
 
-// Clock is the time source of every wait and time limit of the client;
-// it has the method set of link's Clock.
 type Clock interface {
     Now() time.Time
     AfterFunc(d time.Duration, f func()) (stop func() bool)
 }
 
-// Start begins registering at every entry set to register.
 func (c *Client) Start()
-
-// Reconfigure applies the current relay entries; broker calls it from
-// config's relay subscription.
 func (c *Client) Reconfigure(entries []config.RelayEntry)
-
-// Dial asks the relay at relay (canonical host:port) to join this side to the
-// Broker registered under id, and returns the joined connection or an *Error.
 func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error)
-
-// Usable reports whether relay has an entry, is not stopped and has no dial
-// wait running; link skips a relay candidate that is not usable.
 func (c *Client) Usable(relay string) bool
-
-// AnyRegistered reports whether some relay is in the registered state; it is
-// false after Close.
+func (c *Client) RegisteredSince(relay string) time.Time
 func (c *Client) AnyRegistered() bool
-
-// States returns every configured relay's name, canonical address, state and
-// detail, in file order; after Close it returns nothing.
 func (c *Client) States() []Status
-
-// Close closes every leg and stops every loop and drops every record; it
-// returns after the goroutines have exited.
 func (c *Client) Close()
 
 type Status struct {
-    Name, Address string
-    State         State
-    Detail        string
+    Name, Address   string
+    State           State
+    Detail          string
+    RegisteredSince time.Time     // zero unless registered
+    NextAttempt     time.Time     // zero when no attempt is scheduled
+    RelayAsked      time.Time     // the wait the relay stated, uncapped
+    Capped          bool          // whether that wait was capped at 10 minutes
+    DialWaitUntil   time.Time     // zero when no dial wait runs
+    Notice          string        // the dial-refused sentence of the last hour, or empty
+    Facts           *RelayFacts   // nil until GET /me has answered for the current record
+}
+
+type RelayFacts struct {
+    Canonical, User, KeyID string
+    Limits                 relayproto.MeLimits
+    Usage                  relayproto.MeUsage
+    AsOf                   time.Time
 }
 
 type State uint8
@@ -108,26 +107,33 @@ const (
     RegistrationOff              // "registration off"
 )
 
-// Error is every failure Dial returns.
 type Error struct {
     Reason     Reason
-    Stopped    StopCause     // set when the relay is not used because the Broker stopped using it
-    Relay      string        // canonical host:port
+    Stopped    StopCause
+    KeyRefusal KeyRefusal
+    Relay      string        // the canonical host:port the operation named
     Name       string        // the entry's name; empty for NoKey
-    RetryAfter time.Duration // the wait the relay stated, for UserLimit
-    Cause      error         // the underlying network or TLS error, if any
+    RetryAfter time.Duration // the wait still to run, when the failure states one
+    Limit      string        // the wire limit value, or dials_per_target_per_minute
+    LimitValue int64         // the value GET /me reported; 0 means unknown
+    ResetsAt   time.Time     // for QuotaExhausted
+    Canonical  string        // the relay's canonical address when it differs from the entry's
+    Code       string        // the relay's validated error code; empty for a Broker-detected failure
+    Cause      error         // the underlying network, TLS or protocol error
 }
 
 type Reason uint8
 const (
-    ReasonNone Reason = iota       // only with Stopped == StoppedSuperseded
-    Unreachable                    // "relay unreachable"
-    CertificateUnverified          // "relay certificate could not be verified"
-    KeyRejected                    // "relay rejected the API key"
-    NoKey                          // "no API key for the relay named in the address"
-    TargetNotRegistered            // "target not registered at the relay"
-    UserLimit                      // "relay refused: this relay user exceeded a limit"
-    CannotJoin                     // "relay cannot join the connection at this time"
+    ReasonNone Reason = iota // only with Stopped == StoppedSuperseded
+    Unreachable
+    CertificateUnverified
+    KeyRejected
+    NoKey
+    TargetNotRegistered
+    UserLimit
+    CannotJoin
+    RelayFull
+    QuotaExhausted
 )
 
 type StopCause uint8
@@ -136,13 +142,28 @@ const (
     StoppedKeyRejected
     StoppedSuperseded
 )
+
+type KeyRefusal uint8
+const (
+    KeyUnknown KeyRefusal = iota + 1
+    KeyRevoked
+    UserDisabled
+)
+
+type Addr struct {
+    Relay     string // canonical host:port
+    DialerTag string // empty for a dialed connection
+}
+
+type CloseError struct {
+    Code   int
+    Reason string
+}
 ```
 
-`State.String` returns the relay states spelled with spaces as in the constants' comments; the local interface, `list_brokers` and the Relays table of `peers service status` show them in that spelling. `Reason` covers every reason of `REQ-relay-016` except "endpoint reached through the relay is not the Broker the address names", which arises inside the relayed connection and is `link`'s error. A relay the Broker has stopped using is not a further reason: a stop after a rejected key carries `KeyRejected`, and a stop after a supersession carries `ReasonNone`, both with `Stopped` set and with a message that names the relay, the cause and the two ways to resume.
+A connection that `Dial` returns or `OnAccepted` receives is a data connection handed out as a `net.Conn` whose bytes are the payload of the WebSocket binary messages. Its `RemoteAddr()` is an `Addr`: `Network()` is `relay`, and `String()` is `relay://<host:port>` for a dialed connection and `relay://<host:port>#<dialer tag>` for an accepted one (`REQ-broker-pairing-043`). The `#` keeps an accepted connection's remote address apart from a relay address, which never contains one. A close frame from the relay makes `Read` return a `*CloseError` with the code and, when it is the protocol's reason for that code, the reason string.
 
-A connection that `Dial` returns or `OnAccepted` receives is the leg's TLS connection after `Joined`, carrying raw bytes. Its `RemoteAddr()` has `Network() == "relay"` and `String() == "relay://<canonical host:port>"`, without a rendezvous id; this is how `link` and `pairing` recognize a relayed connection and count each relay as one source (`REQ-broker-pairing-043`). Its deadlines and `Close` act on the leg.
-
-`link` uses the client through its own interface `link.RelayDialer`, which `*Client` satisfies with `Dial` and `Usable`; `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, and maps an `*Error` from a pairing to its relay failure error code with the message of `Error()`.
+`link` uses the client through its interface `link.RelayDialer`, which `*Client` satisfies with `Dial` and `Usable`; the client's `RegisteredSince` feeds the peer-reachability rule that reads when a registration began. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, maps an `*Error` from a pairing to its relay failure reason with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed`.
 
 ## Dependencies
 
@@ -150,75 +171,236 @@ A connection that `Dial` returns or `OnAccepted` receives is the leg's TLS conne
 |---|---|
 | [config](design-config.md) | `config.RelayEntry` and the settings interface; `broker` adapts the configuration to `Settings` |
 | [relayaddr](design-relayaddr.md) | the rendezvous id to register under, and the canonical form to find an entry for a relay |
-| `internal/relay/relaypb` | the relay protocol messages, the framing and the registration statement |
-| `internal/netdial` | the TCP dial of a leg; a test build sends it to the dial proxy |
+| [relayproto](design-relayproto.md) | the paths, codes, request and answer bodies, the registration statement, the decoders and the form checks |
+| [relayws](design-relayws.md) | the WebSocket client handshake and framing of a data connection |
+| `internal/netdial` | the TCP dial of every connection, carrying the purpose a test build sends to the dial proxy |
 
-`relayclient` imports neither `link` nor `pairing`: the identity arrives through the `Identity` interface and joined accept legs leave through the `OnAccepted` callback, both wired by `broker`, so the dependency runs from `broker` and `link`'s interface down to `relayclient` and never back. It imports nothing of `relay` other than the protocol messages.
+`relayclient` imports neither `link` nor `pairing`: the identity arrives through the `Identity` interface and accepted data connections leave through the `OnAccepted` callback, both wired by `broker`, so the dependency runs from `broker` and `link`'s interface down to `relayclient` and never back. It imports nothing of `relay`: it speaks relay protocol version 2 through `relayproto` and `relayws`.
 
-`broker` constructs the client after `pairing` is open, wires `OnAccepted` to `link.AcceptRelayed`, gives it to `link` as its relay dialer, subscribes `Reconfigure` to relay entry changes, and starts it once `link` can accept connections. In a local-only degraded run, in which `link` does not listen, `broker` does not start it until the listen bind succeeds, so the Broker holds no relay registration and takes no relayed connection either; `Dial` does not depend on `Start`, so dials through a relay to peers for which the Broker is the dialer still work.
+`broker` constructs the client after `pairing` is open, gives it the version this process reports, wires `OnAccepted` to `link.AcceptRelayed`, gives it to `link` as its relay dialer, subscribes `Reconfigure` to relay entry changes, and starts it once `link` can accept connections. In a local-only degraded run, in which `link` does not listen, `broker` does not start it, so the Broker holds no relay registration and takes no dialed connection either; `Dial` does not depend on `Start`, so dials through a relay to peers for which the Broker is the dialer still work.
 
 ## UML Diagrams
 
-The diagram below is the relay state of one record. The stop caused by a rejected key or a supersession is the same condition whether or not the entry is set to register: with registration on it shows as `registration failed`, with registration off the state stays `registration off` and the detail carries the stop. Only a change of the entry or a restart of the Broker leaves either; a restart starts every record afresh because the stop is kept only in memory.
+The diagram below is a record's position in its registration loop, and the relay state each phase shows. A record set to register moves through `probe`, `nonce`, `register`, `live` and `wait`; a key refusal, an address mismatch or a supersession leaves it `halted`, and only a change of the entry or a restart of the Broker starts a fresh record.
 
 ```mermaid
 stateDiagram-v2
-    state "registering" as Registering
-    state "registered" as Registered
-    state "registration failed" as Failed
-    state "registration off" as Off
-    [*] --> Registering: Broker starts or entry added, register true
-    [*] --> Off: entry has register false
-    Registering --> Registered: Registered
-    Registering --> Registering: retryable failure, wait
-    Registering --> Failed: KEY_REJECTED on any leg
-    Registered --> Registering: leg lost or Pong missing
-    Registered --> Failed: Superseded on the current leg, or KEY_REJECTED on a dial or accept leg
-    Off --> Off: dial result updates the detail, KEY_REJECTED stops dialing
-    Failed --> Registering: entry changed, register true
-    Failed --> Off: entry changed, register false
-    Registered --> Off: entry changed, register false
-    Registering --> Off: entry changed, register false
-    Off --> Registering: entry changed, register true
+    state "probe" as Probe
+    state "nonce" as Nonce
+    state "register" as Register
+    state "live" as Live
+    state "wait" as Wait
+    state "halted" as Halted
+    [*] --> Probe: record created, register true
+    Probe --> Nonce: canonical address equals the entry address
+    Probe --> Halted: canonical address differs, or a key refusal
+    Probe --> Wait: relay unreachable, certificate failure or protocol error
+    Nonce --> Register: nonce obtained, statement signed
+    Nonce --> Wait: failure other than a key refusal
+    Nonce --> Halted: key refusal
+    Register --> Live: event registered read
+    Register --> Wait: refusal or failure other than below
+    Register --> Halted: key refusal or address_mismatch
+    Live --> Wait: stream lost, closed, closing event, protocol error, or keepalive 404
+    Live --> Halted: superseded or key_invalid on the current stream, or a key refusal on any request
+    Wait --> Nonce: wait over, canonical address known
+    Wait --> Probe: wait over, canonical address unknown
+    Halted --> [*]: entry changed or Broker restarted
 ```
 
-The diagram below computes the wait before the next registration attempt. It is the only place the random offset is added: redials of a link carry none.
+The diagram below computes the wait before the next registration attempt.
 
 ```mermaid
 flowchart TD
-    F[registration attempt failed or leg lost] --> K{KEY_REJECTED?}
-    K -- yes --> S[stop: registration failed, no further leg]
-    K -- no --> B[base = min of reconnect_min times 2 to the n, and reconnect_max; n = n + 1]
-    B --> M{USER_LIMIT, UNAVAILABLE or certificate not verified?}
-    M -- yes --> X[base = reconnect_max]
-    M -- no --> R{relay stated retry_after?}
-    X --> R
-    R -- yes --> L[base = max of base and retry_after]
-    R -- no --> O[wait = base + uniform offset in 0 to base/2]
-    L --> O
+    F["attempt failed or registration lost"] --> K{"key refusal, supersession or address mismatch?"}
+    K -- yes --> H["halted: no further attempt"]
+    K -- no --> L{"registration lost?"}
+    L -- yes --> Z["n = 0, loss time recorded; wait = uniform offset in 0 to reconnect_min/2"]
+    L -- no --> G{"within reconnect_grace of the latest loss?"}
+    G -- yes --> B1["base = reconnect_min; n unchanged"]
+    G -- no --> B2["base = min of reconnect_min x 2^n and reconnect_max; n = n + 1 after a failed attempt"]
+    B1 --> M
+    B2 --> M{"user_limit, relay_full, certificate, unsupported_version or bad_registration?"}
+    M -- yes --> X["base = reconnect_max"]
+    M -- no --> R
+    X --> R{"relay stated a wait?"}
+    R -- yes --> C["asked = min of the stated time and now + 10 minutes; base = max of base and asked"]
+    R -- no --> O["wait = base + uniform offset in 0 to base/2"]
+    C --> O
+```
+
+The diagram below is the relay certificate check, run inside every TLS handshake before any request is written.
+
+```mermaid
+flowchart TD
+    S["relay certificate chain"] --> V{"verifies against the roots for the entry's host?"}
+    V -- yes --> OK["accepted"]
+    V -- no --> T{"relays.name.trust_self_signed?"}
+    T -- false --> SS{"leaf self-issued with a valid signature by its own key?"}
+    SS -- yes --> E1["refused: the relay presents a self-signed certificate, with the remedy"]
+    SS -- no --> E2["refused: the fixed sentence for the cause"]
+    T -- true --> L{"leaf self-issued, self-signed, within validity, names the entry's host?"}
+    L -- yes --> OK
+    L -- no --> E3["refused: the fixed sentence for the cause"]
+```
+
+The diagram below is one dial notification accepted within the budgets.
+
+```mermaid
+sequenceDiagram
+    participant R as Relay
+    participant C as relayclient record
+    participant L as link
+    participant P as pairing
+    R-->>C: event dial, dial_id, dialer_tag, endpoints
+    C->>C: validate the event, dialer_tag included, an invalid event ending the stream
+    alt tag has 4 accepts in flight, or record has 16
+        C->>R: POST /v2/dials/{dial_id}/decline, busy
+        R-->>C: 204
+    else no usable endpoint in the event
+        C->>R: POST /v2/dials/{dial_id}/decline, unsupported_protocol
+        R-->>C: 204
+    else within budget, endpoint chosen
+        C->>R: POST /v2/dials/{dial_id}/accept
+        R-->>C: 200 token
+        C->>R: GET /v2/connect, Upgrade websocket, Bearer token
+        R-->>C: 101 when the dialer's side arrives
+        C->>L: OnAccepted, remote address relay://host:port#tag
+        L->>L: unauthenticated limits per relay and tag, per relay, overall
+        L->>P: pairing request, source relay://host:port#tag
+        P->>P: attempt limits per relay and tag, per relay, overall
+    end
+```
+
+The four diagrams below are one registration, a dial through to spliced data, a key revoked while a link is up, and the registration stream dropping and resuming. Every request passes a gateway when one is deployed; the gateway forwards requests and responses unchanged and is left out of the first three.
+
+```mermaid
+sequenceDiagram
+    participant T as Broker T
+    participant R as Relay
+    T->>R: GET /v2/me, Bearer key
+    R-->>T: 200 address, user, limits, usage
+    T->>R: POST /v2/nonces, Bearer key
+    R-->>T: 201 nonce, expires_in_ms 30000
+    T->>T: sign statement over nonce, canonical address, rendezvous id
+    T->>R: POST /v2/registrations, public_key, address, rendezvous_id, nonce, signature
+    R->>R: key, attempt rate, address, nonce used up, public key, id, signature, registrations limit
+    R-->>T: 200 text/event-stream
+    R-->>T: event registered, registration_id, address, heartbeat_interval_ms
+    loop every heartbeat interval
+        R-->>T: event heartbeat
+        T->>R: POST /v2/registrations/registration_id/keepalive
+        R-->>T: 204
+    end
+```
+
+```mermaid
+sequenceDiagram
+    participant D as Dialer Broker D
+    participant R as Relay
+    participant T as Target Broker T
+    Note over R,T: T holds a registration stream for rendezvous id idT
+    D->>R: POST /v2/dials, rendezvous_id idT
+    R->>R: key, attempts, quota, D's relayed connections, per-target rate, idT registered, pending dials, target share, relay total, T's user limits
+    R->>R: create dial, count it for D's user, as pending and for the relay
+    R-->>T: event dial, dial_id, dialer_tag, expires_in_ms, endpoints
+    T->>T: an endpoint it supports, and budget for this relay and dialer tag
+    T->>R: POST /v2/dials/dial_id/accept
+    R-->>T: 200 token T, endpoints
+    R-->>D: 200 dial_id, token D, endpoints, address
+    T->>R: GET /v2/connect, Upgrade websocket, Bearer token T
+    D->>R: GET /v2/connect, Upgrade websocket, Bearer token D
+    R->>R: both tokens valid for the dial, slots dial and accept taken
+    R->>R: count the dial for T's user from the splice, end it as pending
+    R-->>T: 101 Switching Protocols
+    R-->>D: 101 Switching Protocols
+    D->>T: inner TLS 1.3 in binary messages, T's certificate checked against idT first
+    D->>T: pairing handshake or Hello, then the link
+```
+
+```mermaid
+sequenceDiagram
+    participant A as Relay administrator
+    participant R as Relay
+    participant T as Broker T, key k1
+    participant D as Broker D
+    Note over D,T: relayed link spliced, T's registration stream open under k1
+    A->>R: peers relay key revoke k1, users file replaced
+    R->>R: adopt file, collect streams, dials and data connections that recorded k1
+    R-->>T: event key_invalid, code key_revoked, then stream closed
+    R-->>T: WebSocket close 4002 key_invalid
+    R-->>D: WebSocket close 4002 key_invalid
+    R->>R: status record users_digest updated
+    R-->>A: command sees the adoption and returns
+    T->>T: stop using the relay, the key was revoked
+    D->>R: POST /v2/dials, rendezvous_id idT
+    R-->>D: 404 target_not_registered
+```
+
+```mermaid
+sequenceDiagram
+    participant T as Broker T
+    participant G as Gateway
+    participant R as Relay
+    participant D as Broker D
+    Note over T,G: network path drops, no close reaches either end
+    R-->>G: event heartbeat, accepted into the gateway's buffer
+    D->>R: POST /v2/dials, rendezvous_id idT
+    R-->>G: event dial, accepted into the gateway's buffer, never delivered
+    T->>T: no event for three heartbeat intervals, stream lost
+    R-->>D: 503 target_unavailable, cause no_answer, at accept_timeout
+    R->>R: no keepalive for registration_timeout, registration ends
+    T->>G: after the backoff wait, POST /v2/nonces
+    G->>R: forwarded
+    R-->>T: 201 nonce
+    T->>G: POST /v2/registrations
+    G->>R: forwarded
+    R-->>T: event registered, new registration_id, no earlier event replayed
 ```
 
 ## Core Data Structures
 
 One record per relay entry, in memory, keyed by the entry's name:
 
-- the entry: name, canonical address, API key, self-signed trust setting, registration setting;
-- a generation number, new for every fresh record; a result that arrives for an older generation changes nothing;
-- the relay state and its detail;
-- the stop cause: not stopped, stopped after a rejected key, or stopped after a supersession;
-- the number of consecutive registration failures `n`;
-- the current registration leg, if any;
-- the time before which no dial is attempted, set from a dial refusal that states a wait;
-- the number of accept legs being opened;
-- for an entry with registration off, the latest dial failure.
+| Field | Content |
+|---|---|
+| Entry | name, canonical address, relay API key, `register`, `trust_self_signed` |
+| Generation | a number new for every fresh record; a result that arrives for an older generation changes nothing |
+| Relay facts | the validated `GET /me` answer: canonical address, relay user, key id, limits, usage and the time it was read |
+| Phase | one of `probe`, `nonce`, `register`, `live`, `wait`, `halted` |
+| Stop | not stopped; stopped after a key refusal; stopped after a supersession |
+| Registration stop | set when the relay's canonical address differs from the entry's; it stops registering only |
+| Failures | `n`, the consecutive failed attempts that count toward the growing wait |
+| Next attempt | the time of the next attempt, the time the relay asked for and whether that wait was capped |
+| Registration | the registration id, the heartbeat interval, the time the registration began and the token of the current stream |
+| Loss | the time the latest registration was lost |
+| Dial waits | the time before which no dial through the record, or to one rendezvous id, is attempted, with the failure that set it; at most 64 ids, the oldest dropped |
+| Accepts | the accepts in flight per dialer tag and in total, and the pending accepts a `dial_cancelled` may still cancel |
+| Notice | the latest `dial_refused` event, kept for one hour |
+| Latest dial failure | for an entry with registration off, the latest dial failure |
+| Log limiter | per kind of relay-triggered Warn line, the time of the latest line and the number suppressed since |
+| Learned canonical | a canonical address a dial answer stated when it differs from the entry's |
+
+The relay state shown to people is computed from the entry's registration setting, the stop and the phase:
+
+| Phase | Meaning | Relay state with `register: true` |
+|---|---|---|
+| `probe` | `GET /me` in flight | `registering` |
+| `nonce` | `POST /v2/nonces` in flight | `registering` |
+| `register` | `POST /v2/registrations` sent, `registered` not yet read | `registering` |
+| `live` | the registration stream is open and its `registered` event was read | `registered` |
+| `wait` | waiting for the next attempt | `registering` |
+| `halted` | stopped, or registration stopped | `registration failed` |
+
+An entry with `register: false` is always `registration off`; its record probes, never registers, and is `halted` once stopped. An address mismatch does not halt such an entry, since it registers nothing.
 
 ### State at a Glance
 
 | State | What it means | What is happening (record) | Mental image |
 |---|---|---|---|
-| `registered` | The Broker holds a relay registration at this relay | Sending `Ping` every `link.keepalive_interval`, opening an accept leg for each join offer | The line to the switchboard is up and the Broker can be rung |
-| `registering` | Set to register, not registered yet, still trying | Opening a registration leg, or waiting for the next attempt; the detail gives the latest failure | Redialing the switchboard after a busy signal, a little later each time |
-| `registration failed` | Set to register, stopped: the relay rejected the API key or superseded the registration in use | Nothing: no registration leg and no dial through this relay until the entry changes or the Broker restarts | The pass was taken away; the phone stays on the hook |
+| `registered` | The Broker holds a registration at this relay | Reading the registration stream, sending a keepalive each heartbeat, accepting dial notifications | The line to the switchboard is up and the Broker can be rung |
+| `registering` | Set to register, not registered yet, still trying | Probing, opening a registration, or waiting for the next attempt; the detail gives the latest failure and the next attempt | Redialing the switchboard after a busy signal, a little later each time |
+| `registration failed` | Set to register, stopped: the relay rejected the key, superseded the registration, or its address differs from the entry's | Nothing: no registration attempt until the entry changes or the Broker restarts | The pass was taken away; the phone stays on the hook |
 | `registration off` | Configured not to register | Dialing through the relay when `link` or `pairing` asks, unless a rejected key stopped that; the detail gives the latest dial failure or the stop | A public phone used only to call out |
 
 A closed client holds no record: `Close` drops every record, so after it no relay is registered and `States` returns nothing.
@@ -227,29 +409,103 @@ A closed client holds no record: `Close` drops every record, so after it no rela
 
 ### Worked Example
 
-Broker B has one relay entry `home`, address `relay.example.net:17444`, API key `K`, register true, with `link.reconnect_min` 1 s and `link.reconnect_max` 1 min. B's peer P is reachable only through the same relay, at `relay://relay.example.net:17444/idP`.
+Broker B has one relay entry `home`, address `relay.example.net:17444`, key `K`, register true, with `link.reconnect_min` 1 s, `link.reconnect_max` 1 min and `link.reconnect_grace` 20 s.
 
 | Step | Event | Record `home` after the step |
 |---|---|---|
-| 1 | B starts; `Start` makes the first attempt at once | generation 1, `registering`, n = 0, detail empty, not stopped |
-| 2 | The relay's certificate verifies; B registers and receives `Registered` | `registered`, n = 0, detail empty |
-| 3 | The relay administrator revokes `K`; the relay closes the registration leg | `registering`, detail "relay unreachable: the relay closed the connection"; next attempt after 1 s plus an offset below 0.5 s |
-| 4 | The attempt is refused `KEY_REJECTED` | `registration failed`, stopped after a rejected key, detail "relay rejected the API key; this relay is not used until its entry in the configuration file changes or the Broker restarts"; no leg |
-| 5 | The link with P goes down; `link` finds `Usable("relay.example.net:17444")` false and skips P's relay address | unchanged; no connection reaches the relay |
-| 6 | The user pairs with another Broker Q at `relay://relay.example.net:17444/idQ`; `Dial` fails at once | unchanged; the pairing fails with "relay rejected the API key: relay home (relay.example.net:17444) is not used until its entry in the configuration file changes or the Broker restarts" |
-| 7 | The user writes a new key `K2` into `home` in the configuration file; `config` notifies, `Reconfigure` sees the entry changed | generation 2, `registering`, n = 0, detail empty, not stopped; the first attempt runs at once |
-| 8 | B registers with `K2` | `registered`; `link`'s next round dials P through the relay again |
+| 1 | B starts; `Start` makes the first probe, then the first registration attempt at once | generation 1, `registering`, n = 0, facts from `GET /me`, detail empty |
+| 2 | B's registration stream opens and the relay sends `registered` | `registered`, n = 0, detail empty, `RegisteredSince` set; `OnRegistered` called once |
+| 3 | The relay administrator revokes `K`; the relay sends `key_invalid` with `key_revoked` and closes the stream | `registration failed`, stopped after a rejected key, detail "the key was revoked"; no further request reaches the relay |
+| 4 | `link` finds `Usable("relay.example.net:17444")` false and skips P's relay address; `Dial` fails at once | unchanged; the pairing fails with "relay rejected the API key: relay home (relay.example.net:17444): the key was revoked" |
+| 5 | A person writes a new key `K2` into `home`; `Reconfigure` sees the entry changed | generation 2, `registering`, n = 0, detail empty; the first probe and attempt run at once |
+| 6 | B registers with `K2` | `registered`; `link`'s next round may dial through the relay again |
 
-A `KEY_REJECTED` answer to a dial started in step 5 of generation 1 but arriving after step 7 belongs to generation 1 and does not stop generation 2.
+A result of generation 1 that arrives after step 5 belongs to generation 1 and changes nothing in generation 2.
 
-### Verifying a Relay Before Sending the Key
+### Learning About the Relay
 
-Every leg begins with TCP to the entry's address and a TLS 1.3 client handshake offering ALPN `peers-relay/1` and presenting no client certificate, both within `link.dial_timeout`. The relay's certificate is checked inside the handshake (`tls.Config.VerifyConnection`), so a relay that fails the check never receives `ClientHello` and therefore never the key:
+The record calls `GET /me` when it is created, before an attempt whose canonical address is still unknown, after a data connection of this record closes with 4002 `key_invalid` or 4003 `quota_exhausted`, and every 5 minutes while the record is not halted. It does so for every entry, registration on or off.
 
-- The chain must verify against the system roots (or `Options.RootCAs`) for the entry's host name or IP address, and a chain that does is accepted whatever the entry's self-signed trust control says (`REQ-relay-006`).
-- Otherwise, with `relays.<name>.trust_self_signed` off the certificate is refused, and when the leaf is self-issued and carries a valid signature by its own key the refusal says that the relay presents a self-signed certificate and names the remedy. With the control on, a leaf that is self-issued, carries a valid signature by its own key, names the entry's host and is within its validity period is accepted, and nothing about it is pinned, recorded or compared between connections, so a relay that generates a new certificate is accepted on the same terms, and so is an interceptor presenting a self-signed certificate for the same host (`REQ-relay-078`). Validity is judged against the host's current time.
+- A key refusal halts the record with that refusal, so an entry with registration off learns of a bad key before its first dial.
+- An `address` different from the entry's address sets the registration stop for an entry set to register: the record makes no registration attempt and shows `registration failed` with the address-mismatch detail. Dials through the entry continue.
+- An answer that fails a form check is a protocol error. It and any other failure leave the facts as they were; a failed probe before a registration attempt counts as a failed attempt.
 
-The refusal names the cause in one of these fixed sentences:
+The record never rewrites its entry with the canonical address. Dials use the entry's address; the relay's own address is learned only so a later text can name the spelling the relay uses, and so a dial to an address no entry names can say which entry reaches that relay.
+
+### Registration and the Registration Stream
+
+An attempt, for an entry set to register and neither halted nor waiting:
+
+1. `POST /v2/nonces`, answered within 10 seconds. A stated wait makes the attempt fail with it.
+2. Derive the rendezvous id from the entry's canonical address and the Broker's fingerprint, sign the registration statement with the identity key, and send `POST /v2/registrations` with `Accept: text/event-stream`. The response headers and the `registered` event must arrive within 15 seconds of sending.
+3. A 200 whose first event is not `registered` is a protocol error: "relay unreachable: protocol error (first event was not registered)". `nonce_invalid` makes the record obtain one new nonce and repeat step 2 once; a second `nonce_invalid` fails the attempt as relay unreachable.
+4. On a valid `registered` event the phase becomes `live`, `n` becomes 0, the detail is cleared, and the record keeps the registration id, the time the registration began and the heartbeat interval, clamped to 5 to 60 seconds. The record then calls `OnRegistered` with the entry's canonical address, outside the client's mutex.
+
+While `live` the record sends `POST /v2/registrations/{registration_id}/keepalive` every heartbeat interval, each with a time limit of one heartbeat interval. The registration is lost when no event arrives for three heartbeat intervals, when the connection fails or closes, after a `closing` event, when a keepalive is answered `registration_not_found`, or on a protocol error in the stream. The stream reader accepts lines of at most 8 KiB and a `data:` value of at most 4 KiB; a longer line ends the stream as a protocol error. It ignores comment lines, `id:` and `retry:` fields, and events it does not know.
+
+| Event | What the record does |
+|---|---|
+| `registered` | only as the first event; a later one is a protocol error |
+| `heartbeat` | updates the time of the last event |
+| `dial` | accepts or declines it (see Accepting Dial Notifications) |
+| `dial_cancelled` | cancels an accept for that dial that has not yet opened its data connection |
+| `dial_refused` | sets the notice to the limit and the time; writes a Warn line naming the limit, under the log limiter |
+| `superseded` | on the current stream, halts after a supersession; on a stream the record no longer uses, ignored |
+| `key_invalid` | halts with the refusal its code names, when it is on the current stream |
+| `closing` | the registration is lost; the next attempt waits as after any loss |
+
+The Warn lines that relay events cause, for `dial_refused` and for a dial declined for want of a usable endpoint, are written at most once a minute per kind; a line suppressed within the minute is counted, and the next line of that kind adds `(<count> similar lines suppressed)`. The notice is updated on every event regardless. Data connections already handed out and accepts in flight are not closed when the registration ends, is superseded or the record halts.
+
+### Waiting Between Attempts
+
+The first attempt of a fresh record is immediate. After a lost registration, `n` is reset to 0 and the loss time is recorded; the first attempt follows after only an offset drawn uniformly from `[0, link.reconnect_min/2)`. Within `link.reconnect_grace` of the loss, later attempts after a failed attempt use `link.reconnect_min` as the base and `n` does not grow; outside it the base is `min(link.reconnect_min × 2^n, link.reconnect_max)` and `n` grows by one after a failed attempt. A `user_limit` or `relay_full` refusal, any certificate failure, `unsupported_version` and `bad_registration` use `link.reconnect_max` as the base instead, the grace period included. When the relay states a wait, the record takes the time it names, caps it at 10 minutes from now, and makes the base the longer of the base so far and the capped wait. The wait is the base plus an offset drawn uniformly from `[0, base/2)`. The same 10-minute cap bounds every wait a relay states, registration, probe and dial alike.
+
+While it waits the detail ends with `; next attempt at <time>`, and when the relay stated a wait, with `; the relay asked to wait until <time>; next attempt at <time>`, adding ` (the wait the relay asked for is capped at 10 minutes)` when the cap applied. Times are RFC 3339 in UTC.
+
+### Stopping and Resuming
+
+The record halts, and the Broker stops using the relay, on a key refusal on any request or on a `key_invalid` event (stopped after a key refusal), on a `superseded` event on the current stream (stopped after a supersession), or on an `address_mismatch`, or a canonical address from `GET /me` that differs from the entry's (registration stop). A stopped record opens no registration attempt and fails `Dial` at once; with registration on it shows `registration failed`, and with registration off it stays `registration off` and the detail says that dialing has stopped and why. A registration stop stops only registration, and dialing continues.
+
+A record resumes only when its entry changes, any field of it, or the Broker restarts. No tool, pairing or relay event resumes a halted record. `Reconfigure` compares the new entries with the records by name: an entry with any value changed, and a new entry, get a fresh record with a new generation, not stopped and with an immediate first attempt when set to register; an entry that disappeared has its stream ended and its record removed.
+
+### Dialing Through a Relay
+
+`Dial(ctx, relay, id)` finds the record whose entry address equals `relay`, after canonicalizing it. With none, it fails `NoKey` without connecting; when some entry's learned canonical address equals `relay`, the text names that entry and says the addresses must match. A stopped record fails with the stop, without connecting. Before the record's dial wait, or the dial wait of this rendezvous id, ends, it fails with the reason that set it and the time left, without connecting. Otherwise it sends `POST /v2/dials` with the rendezvous id in lowercase, with a limit of 15 seconds and never beyond `ctx`, validates the answer, chooses the first usable endpoint, and opens the data connection within 15 seconds of the 200, never beyond `ctx`. When no endpoint is usable it opens no data connection and fails as relay unreachable with "no supported data-plane protocol". It never retries; a cancelled context ends the request, which makes the relay drop the dial.
+
+| Code | Reason | Record |
+|---|---|---|
+| `key_unknown`, `key_revoked`, `user_disabled` | `KeyRejected` | halts |
+| `user_limit` | `UserLimit`, with the limit and, when known, its value | with a stated wait, the record's dial wait until the capped time |
+| `dial_rate_limited` | `UserLimit`, limit "dials to this target per minute", with the value `GET /me` reported for it when known | the rendezvous id's dial wait until the capped time |
+| `quota_exhausted` | `QuotaExhausted`, with `resets_at` | the record's dial wait until the capped `resets_at` |
+| `relay_full` | `RelayFull` | nothing; the caller's backoff decides |
+| `target_not_registered` | `TargetNotRegistered` | nothing |
+| `target_unavailable` | `CannotJoin`, with its cause | nothing |
+| `token_expired`, `token_used`, `pair_timeout` | `CannotJoin`, with the code's text | nothing |
+| `relay_stopping` | `Unreachable`, "the relay is stopping" | nothing |
+| `unsupported_version` | `Unreachable`, "the relay does not speak relay protocol version 2" | nothing |
+| any other code, a value that fails its check, a 3xx, an undefined status | `Unreachable`, with the protocol-error cause | nothing |
+| a connection or TLS failure | `Unreachable` or `CertificateUnverified` | nothing |
+
+For an entry with registration off, every failure becomes the latest dial failure shown in the detail, and a success clears it.
+
+### Accepting Dial Notifications
+
+A valid `dial` event on the current stream of a `live` record is declined at once when a budget is full or no endpoint is usable, and accepted otherwise. The budgets are 4 accepts in flight per dialer tag and 16 per record, counted from the `dial` event until the data connection is handed to `link` or fails. When a budget is full the record declines `busy`; when no endpoint of the event is usable it declines `unsupported_protocol` with a run-log Warn line naming the cause, under the log limiter. An accepted dial sends `POST /v2/dials/{dial_id}/accept` within the smaller of `expires_in_ms` and 10 seconds, opens the data connection within 15 seconds of the answer, and passes it to `OnAccepted` outside every lock. A key refusal halts the record; `dial_not_found` and every other failure are written to the run log at Debug and change neither state nor detail. A `dial_cancelled` event cancels an accept that has not yet opened its data connection.
+
+After the handoff the dialer tag goes on counting in `link` and `pairing`: `link` admits at most 8 unauthenticated connections per relay and tag, 16 per relay and 64 in all, and `pairing` counts unmatched pairing requests per minute with the per-source, per-relay and overall factors its own requirements give. The tag is computed by the relay, which is untrusted, so the per-relay limit is what bounds a relay that mints a new tag for every dial; the per-tag limit shares that allowance fairly among the dialer relay users of an honest relay.
+
+### The Data Connection
+
+The record opens a data connection as a WebSocket: a new TCP connection through `netdial` to the entry's host and port, TLS verified as below with ALPN `http/1.1` only, and one upgrade request `GET /v2/connect` carrying `Authorization: Bearer <token>`, `Sec-WebSocket-Protocol: peers-relay.v2`, no extensions and no `Origin` header. The upgrade response's headers are read within the 16 KiB bound. A response other than 101 is decoded as a relay error and mapped as a dial failure; a 101 without the subprotocol or with a wrong accept key is a protocol error.
+
+The connection is handed out as a `net.Conn` whose bytes are the payload of binary messages. `Write` sends its bytes as binary messages of at most 32 KiB, one frame each, masked, never empty and never fragmented. `Read` returns payload bytes across message boundaries, answers a Ping with a Pong and ignores a Pong; a text message, a message over 32 KiB, a masked frame or a reserved bit closes the connection with 1003, 1009 or 1002 and returns an error. A close frame from the relay returns a `*CloseError` and closes the TCP connection. `Close` sends a close frame with 1000, waits at most one second for the relay's close frame, and closes TCP. Deadlines act on the TCP connection.
+
+Memory per relayed connection on the Broker is 64 KiB of buffers: a 32 KiB read buffer, allocated once when the connection is handed out, because the frame reader reads a whole frame of up to 32 KiB into the caller's buffer, and a 32 KiB write buffer that the WebSocket client holds for masking. The TLS record buffers and the goroutines of the connection are counted separately.
+
+### Verifying the Relay Before Sending the Key
+
+Every connection to a relay, control plane or data plane, runs a TLS client handshake within `link.dial_timeout` with TLS 1.2 and 1.3, the host of the entry's address as server name, ALPN `http/1.1` only, the system roots or `Options.RootCAs`, and no client certificate. The certificate check runs inside the handshake, before any request is written, so a relay that fails it never receives the relay API key or a token (`REQ-relay-006`). The refusal is "relay certificate could not be verified" followed by one fixed sentence for its cause:
 
 | Cause | Sentence |
 |---|---|
@@ -260,89 +516,71 @@ The refusal names the cause in one of these fixed sentences:
 | Self-signed leaf with the control on, failing its own checks | `the relay's self-signed certificate does not name this host` or `the relay's self-signed certificate has expired or is not yet valid` |
 | Anything else | `the certificate could not be verified` |
 
-A failed check is "relay certificate could not be verified" followed by the sentence for its cause; a certificate the handshake cannot parse is `the certificate could not be verified`; any other failure to connect, or a protocol error, is "relay unreachable". The check lives in `verify.go`.
+With `relays.<name>.trust_self_signed` on, the Broker checks no fingerprint and remembers nothing about the certificate, so a relay that generates a new certificate is accepted on the same terms.
 
-### Registering
+### The HTTP Clients and What the Broker Accepts
 
-The registration loop of an entry set to register, after the leg is verified:
+Each record has two HTTP clients, the stream client for the registration stream and the request client for every other request, both on `net/http` with an `http.Transport` that dials TCP only through `netdial`, speaks HTTP/1.1 only, uses no proxy from the environment, bounds response headers to 16 KiB, and marks each dial with a purpose. Each `http.Client` never follows a redirect, so a 3xx answer is a protocol error and the key never reaches another URL. The stream client holds one connection for the life of the registration stream; the request client pools at most two idle connections, each closed after 30 seconds. Each request carries `User-Agent: peers/<version>` and never an `Origin` header.
 
-1. Export 32 bytes of keying material from the leg with the label `EXPORTER-peers-relay-register` and an empty context, derive the rendezvous id from the entry's canonical address and the Broker's fingerprint, sign the registration statement of [relay](design-relay.md) with the identity key, and send `ClientHello{key, Register{public key, address, id, signature}}`.
-2. Wait at most 15 s for the answer. `Registered` makes the record `registered`, sets n to 0 and clears the detail. `Refused` and every failure go to the wait below, except `KEY_REJECTED`, which stops the record.
-3. While registered, send `Ping` every `link.keepalive_interval`; a `Pong` missing for `link.keepalive_timeout`, or the leg closing, makes the record `registering` and goes to the wait. The client closes a leg the moment it stops using it.
-4. `JoinOffer` starts an accept leg (below). `Superseded` on the record's current leg stops the record after a supersession; on any other leg it is ignored (`REQ-relay-050`).
+Every value a relay sends is checked against its fixed form before use, and a value that fails makes the whole answer or event a protocol error whose cause names the field and never its content: "protocol error (<field>)" for a value, "protocol error (<code>)" or "protocol error (code)" for a code, "protocol error (body)" for a body that does not parse or exceeds its bound, "protocol error (redirect)" for a 3xx, and "protocol error (status <number>)" for a status the error model does not define. On the registration stream a protocol error ends the stream; in an answer it fails the request as relay unreachable. The relay's `message` is never parsed or shown, and is written only in a run-log line at Debug, cut to 256 bytes with control characters replaced, together with the entry name and the validated code.
 
-The relay's idle limit on a registration leg (2 minutes by default) is above the default keepalive interval of 15 s. A `link.keepalive_interval` above the relay's idle limit makes the relay close the leg and the Broker register again each time.
-
-### Waiting Between Registration Attempts
-
-The first attempt after `Start` or after a fresh record is immediate. After the n-th consecutive failure (n counting from 0) the base wait is `min(link.reconnect_min × 2^n, link.reconnect_max)`; a successful registration resets n to 0, so the first attempt after a lost registration waits `link.reconnect_min`. Three causes use `link.reconnect_max` as the base instead: a `USER_LIMIT` or `UNAVAILABLE` refusal of a registration, and a relay certificate that could not be verified (`REQ-relay-033`). When the refusal states `retry_after_ms`, the base is the longer of that and the base computed so far (`REQ-relay-032`). The wait is the base plus an offset drawn uniformly from `[0, base/2)`, so Brokers that lose their registrations together, as when a relay restarts, come back spread over half an interval (`REQ-relay-031`). `link.reconnect_min` and `link.reconnect_max` are read at each failure, so a change applies to the next wait.
-
-### Stopping and Resuming
-
-`KEY_REJECTED` on any leg of a record (registration, dial or accept) stops it after a rejected key; `Superseded` on its current registration leg stops it after a supersession (`REQ-relay-034`). A stopped record closes its registration leg, opens no further leg, makes `Usable` false and makes `Dial` fail at once with the stop. With registration on, the state becomes `registration failed`; with registration off, it stays `registration off` and the detail says that dialing has stopped and why (`REQ-broker-discovery-025`). Relayed connections already joined are not closed.
-
-`Reconfigure` compares the new entries with the records by name. An entry with any of its values changed, and a new entry, get a fresh record with a new generation: not stopped, n = 0, detail empty, the state from its registration setting, and an immediate first attempt when set to register (`REQ-relay-036`). An entry that disappeared has its legs closed and its record removed; renaming an entry is a removal and an addition. Unchanged entries keep their records and legs. A restart of the Broker starts every record afresh. No command and no pairing resumes a stopped relay.
-
-### Dialing Through a Relay
-
-`Dial(ctx, relay, id)`:
-
-1. Find the record whose canonical address equals `relay`. None: `NoKey`, without connecting (`REQ-relay-056`, `REQ-broker-pairing-046`).
-2. Stopped: the stop error, without connecting (`REQ-relay-057`, `REQ-relay-058`).
-3. Before the record's dial wait ends: `UserLimit` with the remaining wait, without connecting (`REQ-relay-053`).
-4. Open and verify a leg, send `ClientHello{key, Dial{id}}`, and wait for the answer, at most 15 s and never beyond `ctx`.
-5. `Joined`: return the connection. For an entry with registration off, the latest dial failure is cleared.
-6. `Refused`: `KEY_REJECTED` stops the record and returns `KeyRejected`; `USER_LIMIT` returns `UserLimit` and, when the refusal states a wait, sets the record's dial wait to end then; `UNAVAILABLE` returns `CannotJoin`; `TARGET_NOT_REGISTERED` returns `TargetNotRegistered`; any other refusal returns `Unreachable`. For an entry with registration off, the failure becomes the detail.
-
-`Dial` is the same for a redial of a known peer and for a pairing; the caller supplies the identity check that follows inside the connection. It never retries: `link` decides when its next round runs, and a pairing that fails is not retried.
+A usable endpoint is an entry of a dial's `endpoints` whose protocol is `websocket` and whose URL is `wss://` at the entry's host and port, path `/v2/connect`, with no query, fragment or user information. Other entries are skipped.
 
 ### Test Hooks
 
-`dialLeg` dials through `internal/netdial`. A binary built with the `peers_testenv` build tag and `PEERS_TEST_DIAL_PROXY` set sends every leg's TCP dial to the proxy at that unix socket, and a dial whose proxy cannot be reached fails instead of connecting directly; the classification of the resulting error is unchanged. A release build does not contain the hook ([ADR-e2e-faults-through-dial-proxy](../../adr/adr-e2e-faults-through-dial-proxy.md)).
-
-### Answering a Join Offer
-
-On `JoinOffer`, when fewer than 8 accept legs are being opened for this record, the client opens one: a verified leg with `ClientHello{key, Accept{join_id}}`, waiting at most 15 s for `Joined`, and then passes the connection to `OnAccepted`. A further offer while 8 are open is ignored; the relay answers that dialer `UNAVAILABLE` when its join times out. Eight equals `link`'s limit of unauthenticated connections per source, the most `link` would hold from one relay at once anyway. `KEY_REJECTED` on an accept leg stops the record; every other failure of an accept leg is logged at Debug level and changes neither state nor detail.
+Every connection goes through `netdial`, and a binary built with the `peers_testenv` build tag sends it to the test dial proxy with its purpose, `relay-request` for the request client, `relay-stream` for the stream client and `relay-data` for a data connection, so a proxy rule can target one kind of connection. Protocol faults, a refusal with a given code, a false supersession or a dropped dial notification, come from the fake relay in `internal/testkit/relaytest`, which runs the relay server engine behind a scriptable middleware. End-to-end Brokers trust the cluster test authority through the node's trust directory, which names it with `Cluster.TrustCA`.
 
 ## Error and Failure Semantics
 
-`Error()` begins with the reason text, so that each reason of `REQ-relay-016` is distinguishable in a tool result and in `peers broker connect`'s output, and continues with the relay and the cause. A certificate failure names only the kind of failure, never any text the certificate carries:
+`Error()` begins with the reason of `REQ-relay-016`, so each reason is distinguishable in a tool result and in `peers broker connect`'s output, then names the entry and the relay, then the specifics. No relay message text appears; the texts come from the Broker's sentences and the values a value check accepted.
 
-| Reason | Message |
+| Case | Message |
 |---|---|
-| `Unreachable` | `relay unreachable: relay <name> (<host:port>): <cause>` |
-| `CertificateUnverified` | `relay certificate could not be verified: relay <name> (<host:port>): <sentence of "Verifying a Relay Before Sending the Key">` |
-| `KeyRejected` | `relay rejected the API key: relay <name> (<host:port>)` |
-| `NoKey` | `no API key for the relay named in the address: <host:port> has no entry in the configuration file` |
-| `TargetNotRegistered` | `target not registered at the relay: relay <name> (<host:port>)` |
-| `UserLimit` | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>)`, followed by `; retry after <duration>` when the relay stated a wait |
-| `CannotJoin` | `relay cannot join the connection at this time: relay <name> (<host:port>)` |
-| stopped after a rejected key | `relay rejected the API key: relay <name> (<host:port>) is not used until its entry in the configuration file changes or the Broker restarts` |
-| stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry in the configuration file changes or the Broker restarts` |
+| Unreachable | `relay unreachable: relay <name> (<host:port>): <cause>` |
+| Certificate | `relay certificate could not be verified: relay <name> (<host:port>): <sentence of Verifying the Relay Before Sending the Key>` |
+| `key_unknown` | `relay rejected the API key: relay <name> (<host:port>): the relay does not know this key` |
+| `key_revoked` | `relay rejected the API key: relay <name> (<host:port>): the key was revoked` |
+| `user_disabled` | `relay rejected the API key: relay <name> (<host:port>): the relay user of this key is disabled` |
+| No entry | `no API key for the relay named in the address: <host:port> has no entry in the configuration file; add one with peers config relay add` |
+| No entry, another spelling | `no API key for the relay named in the address: <host:port> has no entry in the configuration file; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match` |
+| Target not registered | `target not registered at the relay: relay <name> (<host:port>)`, adding `; the relay states that its address is <canonical>, and relay addresses must use the spelling of the relay's own address` when the learned address differs |
+| `user_limit` | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)`, the value left out when unknown, adding `; retry after <duration>` when stated |
+| `dial_rate_limited` | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): dials to this target per minute (<value>); retry after <duration>`, the value left out when `GET /me` has not answered |
+| `quota_exhausted` | `relay refused: this relay user's traffic quota is used up: relay <name> (<host:port>): until <resets_at>` |
+| `relay_full` | `relay is full: relay <name> (<host:port>) carries as many connections as it allows` |
+| `target_unavailable` | `relay cannot join the connection at this time: relay <name> (<host:port>): the target <is at a limit of its relay user / did not answer / declined>` |
+| `token_expired`, `token_used`, `pair_timeout` | `relay cannot join the connection at this time: relay <name> (<host:port>): <the data connection started too late / the data connection was already taken / the other side did not connect>` |
+| stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
+| stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
 
-The certificate failure is the sentence of the table in "Verifying a Relay Before Sending the Key" for its cause. The certificate supplies names, common names and details through these errors, so none of its text appears in the message.
+The limit names mapped from the wire `limit` are `registrations`, `relayed connections`, `attempts per minute`, `pending dials to one relay user`, `share of one relay user's relayed connections` and `control-plane connections`; the value is the one `GET /me` reported for that limit, left out when it reports none or has not answered. The share of another relay user's connections is always shown without a value.
 
-The detail shown with a relay state, empty when `registered`:
+The detail shown with a relay state:
 
 | State | Detail |
 |---|---|
-| `registering` | the latest registration failure: `relay unreachable: <cause>`, `relay certificate could not be verified: <sentence of "Verifying a Relay Before Sending the Key">`, or `relay refused: limit exceeded` for a `USER_LIMIT` or `UNAVAILABLE` refusal; empty before the first failure |
-| `registration failed` | `relay rejected the API key; this relay is not used until its entry in the configuration file changes or the Broker restarts`, or `registration superseded by another registration under the same identity; this relay is not used until its entry in the configuration file changes or the Broker restarts` |
-| `registration off` | `the latest dial through this relay failed: <message>` until a dial through it succeeds or the entry changes; once stopped, `dialing through this relay has stopped: relay rejected the API key; it resumes when this relay's entry in the configuration file changes or the Broker restarts` |
+| `registered` | empty |
+| `registering` | the latest failure without the entry and relay part, then the waiting text; empty before the first failure |
+| `registration failed` | the stop's text without the entry part, or for a registration stop: `the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the entry with peers config relay change <name> --address <canonical>` |
+| `registration off` | `the latest dial through this relay failed: <message>` until a dial succeeds or the entry changes; `dials through this relay wait until <time> as the relay asked` while a dial wait runs; once stopped, `dialing through this relay has stopped: <the stop's text>` |
 
-The detail contains no API key, and no relay message is shown verbatim. Failures on accept legs and refusals the Broker cannot cause (`BAD_REGISTRATION`, `BAD_REQUEST`, `PROTOCOL_VERSION`, `JOIN_EXPIRED`) are logged with the relay's name and treated as "relay unreachable". A relay that lies, refusing everything or claiming supersession, can make the Broker stop using it; that denies service through that relay only and changes nothing about trust between Brokers.
+The notice shown for a relay reads `a dial to this Broker was refused at <time> because this relay user is at its <limit> limit`, the limit being `relayed connections` or `traffic quota`, and is kept for one hour. The relay's `message` is shown only at Debug. A relay that lies, refusing everything or claiming supersession, can make the Broker stop using it; that denies service through that relay only and changes nothing about trust between Brokers.
 
 ## Concurrency and Transaction Boundaries
 
-Each record set to register has one goroutine running its registration loop, with the leg's reader on a second goroutine while registered; each accept leg runs on its own goroutine; `Dial` runs on the caller's goroutine. All records are under one mutex, which is held only to read or change record fields and is never held across a network operation, a wait or a callback. Every result is applied only if the record's generation is still the one the operation started with. `Reconfigure` replaces records under the mutex and cancels the replaced records' loops after releasing it; `States` copies under the mutex. `OnAccepted` is called without the mutex held. `Close` cancels every loop, closes every leg and drops every record, and returns after the goroutines have exited; no callback runs after it returns.
+The client keeps one mutex for the record map, and each record keeps its own state under the record's mutex. No network operation, wait or callback runs while a lock is held. Each record has one loop goroutine; while registered, a stream reader runs on a second goroutine and a keepalive runs from the loop's timer; each accept and each data connection runs on its own goroutine and, for an accept, opens the data connection before handing it to `OnAccepted`. Every result is applied only if it belongs to the current registration stream. `Reconfigure` replaces records under the map mutex and cancels the replaced records' loops after releasing it; `States` copies under the record mutex. `OnRegistered` and `OnAccepted` are called outside every lock. `Close` cancels every loop, ends every registration stream, cancels the accepts in flight, drops every record and returns after the goroutines have exited; a data connection already handed out is not closed, and no callback runs after `Close` returns.
 
 ## Implementation Status
 
 | Capability | Status | Code |
 |---|---|---|
-| Registration, keepalive and relay certificate verification | Implemented | `internal/relayclient/verify.go`, `internal/relayclient/leg.go`, `internal/relayclient/register.go` `Start`, `Reconfigure` |
-| Waits between registration attempts | Implemented | `internal/relayclient/wait.go` |
-| Stopping and resuming | Implemented | `internal/relayclient/client.go` `Reconfigure` |
-| Relay states and details | Implemented | `internal/relayclient/client.go` `States`, `AnyRegistered` |
-| Dialing through a relay | Implemented | `internal/relayclient/dial.go` `Dial`, `internal/relayclient/client.go` `Usable` |
-| Answering join offers | Implemented | `internal/relayclient/join.go` |
+| Probing the relay and keeping its facts | Implemented | `internal/relayclient/probe.go`, `internal/relayclient/record.go` `status` |
+| Registration and the registration stream | Implemented | `internal/relayclient/register.go`, `internal/relayclient/stream.go` |
+| Waits between registration attempts | Implemented | `internal/relayclient/wait.go`, `internal/relayclient/record.go` `waitAfter` |
+| Stopping and resuming | Implemented | `internal/relayclient/record.go` `haltKey`, `haltSuperseded`, `setRegistrationStop`, `internal/relayclient/client.go` `Reconfigure` |
+| Relay states and details | Implemented | `internal/relayclient/record.go` `status`, `stateLocked`, `internal/relayclient/client.go` `States`, `Usable`, `AnyRegistered`, `RegisteredSince` |
+| Dialing through a relay | Implemented | `internal/relayclient/dial.go` |
+| Accepting dial notifications | Implemented | `internal/relayclient/accept.go` |
+| Data connection | Implemented | `internal/relayclient/dataconn.go` |
+| HTTP clients and value checks | Implemented | `internal/relayclient/transport.go`, `internal/relayclient/values.go` |
+| Verifying the relay's certificate | Implemented | `internal/relayclient/verify.go` |
