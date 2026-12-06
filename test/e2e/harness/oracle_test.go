@@ -5,7 +5,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -124,7 +123,7 @@ func (l *countingListener) count() int {
 // one connection across calls instead of opening a new one each time.
 func TestLocalOracleReusesOneConnection(t *testing.T) {
 	root := newSocketTempDir(t, "broker.sock")
-	socket := filepath.Join(root, strconv.Itoa(os.Geteuid()), "broker.sock")
+	socket := filepath.Join(root, runtimeDirName(os.Geteuid()), "broker.sock")
 	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 		t.Fatalf("creating the socket directory: %v", err)
 	}

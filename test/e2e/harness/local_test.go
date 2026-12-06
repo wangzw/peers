@@ -515,6 +515,14 @@ func listenArg(t *testing.T, line string) string {
 	return ""
 }
 
+// skipSystemBrokerAsRoot skips a test that starts the product Broker as root: root runs the system Broker, which writes /etc/peers, /var/lib/peers and /var/log/peers instead of the node's temporary paths.
+func skipSystemBrokerAsRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root runs the system Broker, which writes /etc/peers, /var/lib/peers and /var/log/peers instead of the node's temporary paths")
+	}
+}
+
 // TestStartBrokerRetriesFreeAddrConflict checks that a FreeAddr port taken before the bind is retried once, while a test-chosen address and another failure are not.
 func TestStartBrokerRetriesFreeAddrConflict(t *testing.T) {
 	const addressTaken = "listen address $listen is not available: listen tcp $listen: bind: address already in use"
@@ -601,6 +609,7 @@ func TestStartBrokerRetriesFreeAddrConflict(t *testing.T) {
 
 // TestStartBrokerReportsActualAddrAfterRetry checks that after a retry the caller learns the address the Broker actually listens on and that it answers.
 func TestStartBrokerReportsActualAddrAfterRetry(t *testing.T) {
+	skipSystemBrokerAsRoot(t)
 	host := NewLocalHost(t, LocalOptions{Name: "retry-address"})
 
 	var (
@@ -638,6 +647,7 @@ func TestStartBrokerReportsActualAddrAfterRetry(t *testing.T) {
 
 // TestLocalHostCleanupStopsBroker checks that cleanup leaves no child Broker process running.
 func TestLocalHostCleanupStopsBroker(t *testing.T) {
+	skipSystemBrokerAsRoot(t)
 	host := NewLocalHost(t, LocalOptions{Name: "cleanup-broker"})
 	local := host.impl.(*localNode)
 	addr := host.FreeAddr(t)

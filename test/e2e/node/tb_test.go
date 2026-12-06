@@ -74,17 +74,19 @@ func TestTBDrivesEveryFakeMethod(t *testing.T) {
 // caller, and that the same message is available through TakeErrors.
 func TestTBFatalBecomesError(t *testing.T) {
 	tb := NewTB("x", t.TempDir())
-	dir := filepath.Join(socktest.Dir(t), "readonly")
-	if err := os.Mkdir(dir, 0o500); err != nil {
-		t.Fatalf("creating read-only directory: %v", err)
+	// A regular file where the socket's parent directory belongs makes MkdirAll
+	// fail with ENOTDIR for every account, root included.
+	regularFile := filepath.Join(socktest.Dir(t), "not-a-directory")
+	if err := os.WriteFile(regularFile, nil, 0o600); err != nil {
+		t.Fatalf("creating a regular file: %v", err)
 	}
-	socketPath := filepath.Join(dir, "sock")
+	socketPath := filepath.Join(regularFile, "sock")
 
 	err := Guard(func() {
 		fakesession.New(tb, fakesession.Options{Name: "a", ConfigDir: t.TempDir(), SocketPath: socketPath})
 	})
 	if err == nil {
-		t.Fatal("fakesession.New succeeded on a read-only directory")
+		t.Fatal("fakesession.New succeeded under a regular file")
 	}
 	var fatal FatalError
 	if !errors.As(err, &fatal) {
@@ -94,9 +96,9 @@ func TestTBFatalBecomesError(t *testing.T) {
 		t.Fatalf("FatalError %q does not mention binding", fatal.Error())
 	}
 	// FatalError carries the formatted message rather than the wrapped error,
-	// so EACCES is matched by the text it produces.
-	if msg := fatal.Error(); !strings.Contains(msg, "permission denied") {
-		t.Fatalf("FatalError %q is not a permission error (EACCES)", msg)
+	// so ENOTDIR is matched by the text it produces.
+	if msg := fatal.Error(); !strings.Contains(msg, "not a directory") {
+		t.Fatalf("FatalError %q is not an ENOTDIR error", msg)
 	}
 	errs := tb.TakeErrors()
 	if len(errs) != 1 || !strings.Contains(errs[0], "fakesession: binding") {

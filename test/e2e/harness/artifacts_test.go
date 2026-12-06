@@ -41,6 +41,7 @@ func TestRedactSecretsRemovesRelayAPIKeys(t *testing.T) {
 
 // TestLocalBrokerStackIsAGoroutineDump checks that a local node's Broker stack dump carries the goroutine dump.
 func TestLocalBrokerStackIsAGoroutineDump(t *testing.T) {
+	skipSystemBrokerAsRoot(t)
 	host := NewLocalHost(t, LocalOptions{Name: "stack"})
 	addr := host.FreeAddr(t)
 	start := host.StartBroker(t, BrokerSpec{Args: []string{"--listen", addr}})
@@ -84,6 +85,7 @@ func TestLogStacksLogsMCPAndBrokerStacks(t *testing.T) {
 
 // TestBrokerStackRefusesReapedBroker checks that brokerStack returns a note instead of signalling a Broker that has already been waited for.
 func TestBrokerStackRefusesReapedBroker(t *testing.T) {
+	skipSystemBrokerAsRoot(t)
 	host := NewLocalHost(t, LocalOptions{Name: "reaped"})
 	addr := host.FreeAddr(t)
 	start := host.StartBroker(t, BrokerSpec{Args: []string{"--listen", addr}})
