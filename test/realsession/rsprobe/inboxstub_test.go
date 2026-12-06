@@ -91,12 +91,13 @@ func startInboxstub(t *testing.T, logPath, ctlPath string, env map[string]string
 	go func() { p.done <- cmd.Wait() }()
 	t.Cleanup(p.stop)
 
+	// Wait for the helper's ctl_listen event, which it emits after net.Listen
+	// returns, rather than for the socket file: bind creates the file before
+	// listen starts accepting, so a dial in that gap is refused. Match the ctl
+	// path because TestInboxstubSecondProcessAppends shares one log.
 	if !waitUntil(eventTimeout, func() bool {
-		if _, err := os.Stat(ctlPath); err != nil {
-			return false
-		}
 		for _, ev := range readInboxstubEvents(logPath) {
-			if ev["event"] == "start" {
+			if ev["event"] == "ctl_listen" && inboxstubString(ev, "ctl") == ctlPath {
 				return true
 			}
 		}
