@@ -487,7 +487,7 @@ Every payload byte a relayed connection carries MUST be charged to the relay use
 
 - **Acceptance**: Broker B, holding a key of relay user U, dials Broker A, registered under a key of relay user V. With U's bandwidth limit at 256 KiB/s and V's at 1 MiB/s, a transfer from B to A is slowed to U's limit and a transfer from A to B is not slowed below V's limit. With another relayed connection of V's already sending at V's whole bandwidth, a transfer from B to A is not slowed below U's limit. After B sends N payload bytes and A sends M, U's cumulative bytes sent have grown by N and V's by M. With U's bandwidth limit at 512 bytes per second, a test client of U sends one message of 32 KiB: it is forwarded in full after about 64 seconds, and the data connection is not closed during the wait. In each case the relayed connection stays open.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen`, `TestREQRelay066_LongWaitKeepsConnection`; `relayserver` `TestLedgerBandwidthMinimumCost`, `TestLedgerBandwidthSumsWaits` and `TestLedgerBandwidthFullThenEmpty` for the shared and relay-wide buckets
+- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen` (its `shared target bucket` subtest proves the shared-target case) and `TestREQRelay066_LongWaitKeepsConnection`
 
 ### REQ-relay-067
 
