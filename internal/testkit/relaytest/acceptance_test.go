@@ -143,6 +143,7 @@ func TestHoldNextDialAnswer(t *testing.T) {
 	target.register()
 	dialer := newProtoPeer(t, r, protoKey("b"))
 	release := r.HoldNextDialAnswer()
+	t.Cleanup(release)
 	ch := dialer.dialAsync(target.rendezvous)
 	// The target accepts, so the engine produces the dialer's answer, which the
 	// hold keeps back.
@@ -339,7 +340,7 @@ func TestRestartRefusesOldToken(t *testing.T) {
 func TestStallRegistrations(t *testing.T) {
 	r := New(t, Options{Durations: Durations{
 		HeartbeatInterval:   5 * time.Second,
-		RegistrationTimeout: 10 * time.Second,
+		RegistrationTimeout: 60 * time.Second,
 	}})
 	p := newProtoPeer(t, r, protoKey("a"))
 	p.register()
@@ -368,7 +369,7 @@ func TestManualModeContextEnds(t *testing.T) {
 		}
 		done <- err
 	}()
-	_ = r.Next(t) // the test does not answer; cancelling the request ends it
+	rr := r.Next(t) // the test does not answer; cancelling the request ends it
 	cancel()
 	select {
 	case err := <-done:
@@ -377,5 +378,10 @@ func TestManualModeContextEnds(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the manual exchange did not end when the request context was cancelled")
+	}
+	select {
+	case <-rr.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the manual handler stayed blocked after the request context was cancelled")
 	}
 }
