@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -220,8 +221,13 @@ func TestGatewayTLSAndForwarding(t *testing.T) {
 	if upstreamPeer == "" {
 		t.Fatal("the upstream recorded no peer address")
 	}
-	if upstreamPeer == conn.LocalAddr().String() {
-		t.Fatalf("the upstream saw the client's own address %q as its peer", upstreamPeer)
+	// The upstream's peer must be the local address of a connection the gateway
+	// dialed, so the request reached it through the gateway. Comparing this
+	// address with the client's own would not prove that and can fail by chance:
+	// on loopback two connections to different destinations can share an
+	// ephemeral local port.
+	if dialed := gw.UpstreamLocalAddrs(); !slices.Contains(dialed, upstreamPeer) {
+		t.Fatalf("the upstream saw peer %q, which is no local address the gateway dialed %q", upstreamPeer, dialed)
 	}
 }
 

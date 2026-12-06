@@ -97,6 +97,9 @@ type Gateway struct {
 	stalls       map[string][]*gatewayClient
 	stallSeq     int
 	requestLines []string
+	// upstreamLocals is the local address of every upstream connection the
+	// gateway has dialed, in dial order.
+	upstreamLocals []string
 	// afterResponse is the test seam AfterResponse supplies; it is nil unless
 	// a test sets it and is never changed once the gateway starts.
 	afterResponse func()
@@ -280,6 +283,16 @@ func (g *Gateway) RequestLines() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.requestLines...)
+}
+
+// UpstreamLocalAddrs returns the local addresses of the upstream connections the
+// gateway has dialed so far, in dial order. The upstream sees the address of the
+// connection it accepted as its peer, so a test can prove a request reached it
+// over a connection the gateway dialed rather than one the client dialed itself.
+func (g *Gateway) UpstreamLocalAddrs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.upstreamLocals...)
 }
 
 func (g *Gateway) clientSnapshotLocked() []*gatewayClient {
@@ -672,7 +685,7 @@ func (c *gatewayClient) matches(match GatewayMatch) bool {
 func (c *gatewayClient) acquireUpstream(upgrade bool) (*gatewayConn, bool, bool, error) {
 	if upgrade {
 		if c.poolMode {
-			conn, err := dialGatewayUpstream(c.gw.upstream)
+			conn, err := c.gw.dialUpstream()
 			if err != nil {
 				return nil, false, false, err
 			}
@@ -715,7 +728,7 @@ func (c *gatewayClient) defaultUpstream() (*gatewayConn, error) {
 	if up != nil {
 		return up, nil
 	}
-	conn, err := dialGatewayUpstream(c.gw.upstream)
+	conn, err := c.gw.dialUpstream()
 	if err != nil {
 		return nil, err
 	}
@@ -1282,12 +1295,15 @@ func probeIdle(conn *gatewayConn) bool {
 	return ok && ne.Timeout()
 }
 
-func dialGatewayUpstream(addr string) (*gatewayConn, error) {
+func (g *Gateway) dialUpstream() (*gatewayConn, error) {
 	d := net.Dialer{Timeout: dialTimeout}
-	conn, err := d.Dial("tcp", addr)
+	conn, err := d.Dial("tcp", g.upstream)
 	if err != nil {
 		return nil, err
 	}
+	g.mu.Lock()
+	g.upstreamLocals = append(g.upstreamLocals, conn.LocalAddr().String())
+	g.mu.Unlock()
 	return newGatewayConn(conn), nil
 }
 
@@ -1326,12 +1342,12 @@ func (p *gatewayPool) acquire() (*gatewayConn, error) {
 		}
 		if p.size == 0 {
 			p.mu.Unlock()
-			return dialGatewayUpstream(p.gw.upstream)
+			return p.gw.dialUpstream()
 		}
 		if p.open < p.size {
 			p.open++
 			p.mu.Unlock()
-			conn, err := dialGatewayUpstream(p.gw.upstream)
+			conn, err := p.gw.dialUpstream()
 			if err != nil {
 				p.mu.Lock()
 				p.open--
