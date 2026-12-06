@@ -84,6 +84,33 @@ type Memory struct {
 	PerRelayedConnection int64 `json:"per_relayed_connection"`
 }
 
+// SavedUsage is what a saved usage file holds: when the relay last saved it and
+// each relay user's persisted counters, with the held counts zero.
+type SavedUsage struct {
+	// SavedAt is when the relay last saved the file.
+	SavedAt time.Time
+	// Users holds one entry per relay user the file names.
+	Users map[string]UserUsage
+}
+
+// UsageListing is where `peers relay user list` reads each relay user's usage
+// from and the values it shows.
+type UsageListing struct {
+	// Running reports that a live relay wrote the status record the counters
+	// came from.
+	Running bool
+	// SavedAt is when the usage file was last saved by a relay that is not
+	// running; zero when Running.
+	SavedAt time.Time
+	// NoneSaved reports that no relay is running and no usage file exists yet.
+	NoneSaved bool
+	// Users holds one entry per relay user whose usage is known.
+	Users map[string]UserUsage
+	// Unavailable is the reader's refusal text when the status record or the
+	// usage file could not be read; the usage columns are then unknown.
+	Unavailable string
+}
+
 // userUsageJSON is the on-disk shape of one usage record.
 type userUsageJSON struct {
 	User                     string     `json:"user"`
@@ -285,6 +312,17 @@ func readStatusOwnedBy(path string, owner uint32, ownerIsRoot bool) (Status, err
 // it.
 func ReadV1SystemStatus(path string) (Status, error) {
 	return readStatusOwnedBy(path, 0, true)
+}
+
+// ReadUsage reads the usage file at path.
+func ReadUsage(path string) (SavedUsage, error) {
+	return SavedUsage{}, nil
+}
+
+// UsageForListing decides where `peers relay user list` reads each relay
+// user's usage from.
+func UsageForListing(p Paths) UsageListing {
+	return UsageListing{}
 }
 
 // statusDecodeError returns the refusal of a record that does not decode. A

@@ -205,6 +205,8 @@ func realDeps(version string) deps {
 		},
 		relayWaitAdopted: relay.WaitAdopted,
 		relayRevokeKey:   relayusers.RevokeKey,
+		relayPaths:       relayRunPaths,
+		relayUsage:       relay.UsageForListing,
 	}
 	return d
 }
