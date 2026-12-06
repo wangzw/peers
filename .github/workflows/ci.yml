@@ -259,7 +259,7 @@ jobs:
             echo "the suite ran tests when started as an ordinary account" >&2
             exit 1
           fi
-      - name: Run the system-level macOS service tests as root  # rootreq:suite test/e2e/darwinservice/system REQ-broker-config-096 REQ-broker-config-089 REQ-update-038 REQ-broker-config-129 the step starts the system-level macOS service suite as root; the suite's .rootreq lists these requirements
+      - name: Run the system-level macOS service tests as root  # rootreq:suite test/e2e/darwinservice/system REQ-broker-config-096 REQ-broker-config-088 REQ-broker-config-135 REQ-update-038 REQ-broker-config-129 the step starts the system-level macOS service suite as root; the suite's .rootreq lists these requirements
         if: ${{ !cancelled() && steps.build-system.outcome == 'success' }}
         run: |
           sudo -n env CI="$CI" PEERS_TEST_ACCOUNT="$(id -un)" PEERS_E2E_DARWIN_BIN_DIR="$PEERS_E2E_DARWIN_BIN_DIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$PEERS_E2E_DARWIN_BIN_DIR/system.test" -test.v -test.count=1 -test.timeout=30m -test.parallel=1

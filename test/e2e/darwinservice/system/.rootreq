@@ -1,4 +1,5 @@
 REQ-broker-config-096 the system-level macOS service tests install, start, stop, restart and remove the Broker service and run the system installation as root, including the admin-group tests' system installations
-REQ-broker-config-089 the system-level relay tests install, start, stop and remove the root relay service
+REQ-broker-config-088 the system-level relay tests install, start, stop, restart and remove the system-level relay service as root
+REQ-broker-config-135 the system-level relay tests create the relay account and group by installing the relay service as root and remove them by purging
 REQ-update-038 the update tests run peers update as root to update the system installation
 REQ-broker-config-129 the many-groups tests run the access check as root in the helper the system Broker uses, after creating their probe account and groups in the local directory service, which no image can supply on macOS
