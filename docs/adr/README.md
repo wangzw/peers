@@ -123,3 +123,9 @@ This directory records the architecture decisions in force in peers whose reason
 |---|
 | [Tests change no network configuration, capture no packets and use root only where a requirement says so](adr-tests-change-no-host-state.md) |
 | [Inject test faults through the product's dialer](adr-e2e-faults-through-dial-proxy.md) |
+
+## Scripts and checks
+
+| Decision |
+|---|
+| [A recursive deletion names only fixed literal absolute paths](adr-recursive-deletion-names-fixed-paths.md) |
