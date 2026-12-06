@@ -3851,7 +3851,8 @@ func TestInstallScriptOwnerCheckFallsBackToBSDStat(t *testing.T) {
 	env := map[string]string{
 		"FAKE_UNAME":           "Linux",
 		"FAKE_STAT_REJECT_GNU": "1",
-		"FAKE_STAT_OWNER":      strconv.FormatInt(int64(os.Geteuid()), 10),
+		"FAKE_STAT_OWNER":      "1000",
+		"FAKE_ID_UID":          "1000",
 	}
 	stdout, stderr, code := f.run(env, "--user", "--no-service", "--no-mcp")
 	if code != 0 {
@@ -3907,7 +3908,8 @@ func TestInstallScriptUserDefinitionPointingAtArchive(t *testing.T) {
 
 	stdout, stderr, code := f.run(map[string]string{
 		"FAKE_UNAME":      "Linux",
-		"FAKE_STAT_OWNER": strconv.FormatInt(int64(os.Geteuid()), 10),
+		"FAKE_STAT_OWNER": "1000",
+		"FAKE_ID_UID":     "1000",
 	}, "--user", "--no-service", "--no-mcp")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; a definition that runs the archive's own binary is not an error\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -4128,25 +4130,18 @@ case $1 in
 			# that account owns.
 			printf '1000\n'
 		fi
-	elif [ -n "${FAKE_ID_UID:-}" ]; then
-		printf '%s\n' "$FAKE_ID_UID"
 	else
-		exec @REAL_ID@ -u
+		# The caller's uid decides the install level. A test that sets none
+		# gets a fixed non-root uid, so the fixture never reads the real id and
+		# never reaches the system level whatever account runs the tests.
+		printf '%s\n' "${FAKE_ID_UID:-1000}"
 	fi
 	;;
 -un)
-	if [ -n "${FAKE_ID_UN:-}" ]; then
-		printf '%s\n' "$FAKE_ID_UN"
-	else
-		exec @REAL_ID@ -un
-	fi
+	printf '%s\n' "${FAKE_ID_UN-tester}"
 	;;
 -Gn|-nG)
-	if [ -n "${FAKE_ID_GROUPS+x}" ]; then
-		printf '%s\n' "$FAKE_ID_GROUPS"
-	else
-		exec @REAL_ID@ "$@"
-	fi
+	printf '%s\n' "${FAKE_ID_GROUPS-tester}"
 	;;
 *)
 	exec @REAL_ID@ "$@"
