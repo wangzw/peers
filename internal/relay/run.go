@@ -98,6 +98,10 @@ type program struct {
 	pendingRestart []string
 	obsoleteKeys   []string
 
+	memoryMu   sync.Mutex
+	memory     Memory
+	memoryCaps string
+
 	warnMu         sync.Mutex
 	loggedWarnings map[string]string
 
@@ -195,6 +199,30 @@ func (p *program) configStatus() (configError string, pendingRestart, obsolete [
 	p.configMu.Lock()
 	defer p.configMu.Unlock()
 	return p.configError, append([]string(nil), p.pendingRestart...), append([]string(nil), p.obsoleteKeys...)
+}
+
+// setMemory records the memory object and the memory_caps message the check
+// produced; an empty message means the caps stay within the share.
+func (p *program) setMemory(m Memory, caps string) {
+	p.memoryMu.Lock()
+	p.memory = m
+	p.memoryCaps = caps
+	p.memoryMu.Unlock()
+}
+
+// memoryStatus returns the memory object for the status record.
+func (p *program) memoryStatus() Memory {
+	p.memoryMu.Lock()
+	defer p.memoryMu.Unlock()
+	return p.memory
+}
+
+// memoryCapsNote returns the memory_caps message while the check finds the caps
+// above the share.
+func (p *program) memoryCapsNote() (string, bool) {
+	p.memoryMu.Lock()
+	defer p.memoryMu.Unlock()
+	return p.memoryCaps, p.memoryCaps != ""
 }
 
 // currentCert returns the certificate pair in use.
