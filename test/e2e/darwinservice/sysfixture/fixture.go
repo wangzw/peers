@@ -116,8 +116,8 @@ var (
 	// template.
 	relayMarkerEdit = sourceEdit{
 		path:        "internal/service/units.go",
-		original:    "\t<key>StandardErrorPath</key>\n\t<string>/var/log/peers/relay.log</string>\n",
-		replacement: "\t<key>StandardErrorPath</key>\n\t<string>/var/log/peers/relay.log</string>\n" + plistEnvironmentBlock(RelayNextEnvName, RelayNextEnvValue),
+		original:    "\t<key>StandardErrorPath</key>\n\t<string>/var/log/peers-relay/relay.log</string>\n",
+		replacement: "\t<key>StandardErrorPath</key>\n\t<string>/var/log/peers-relay/relay.log</string>\n" + plistEnvironmentBlock(RelayNextEnvName, RelayNextEnvValue),
 	}
 )
 
