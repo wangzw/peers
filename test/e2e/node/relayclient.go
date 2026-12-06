@@ -614,11 +614,25 @@ func (a *Agent) relayClientFlood(id string, payloadSize int, duration time.Durat
 	}
 	buffer := make([]byte, payloadSize)
 	deadline := time.Now().Add(duration)
-	for time.Now().Before(deadline) {
-		if err := ws.WriteBinary(buffer); err != nil {
-			return fmt.Errorf("node: flooding relay client leg %s: %w", id, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		target.writeMu.Lock()
+		defer target.writeMu.Unlock()
+		for time.Now().Before(deadline) {
+			if err := ws.WriteBinary(buffer); err != nil {
+				// The relay's backpressure can hold a write past the duration,
+				// and a peer that closes the connection ends the flood.
+				return
+			}
+			target.recordWrite(len(buffer))
 		}
-		target.recordWrite(len(buffer))
+	}()
+	timer := time.NewTimer(duration + relayClientPumpMargin)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
 	}
 	return nil
 }
@@ -638,6 +652,15 @@ func (a *Agent) RelayClientPing(leg string, interval time.Duration, count int) e
 				time.Sleep(interval)
 			}
 			if err := ws.WritePing(nil); err != nil {
+				// A relay that closes a leg for too many control frames ends the
+				// pings; the leg's events report the close.
+				select {
+				case <-target.done:
+				case <-time.After(100 * time.Millisecond):
+				}
+				if target.closed() {
+					return
+				}
 				werr = fmt.Errorf("node: pinging relay client leg %s: %w", leg, err)
 				return
 			}
@@ -685,6 +708,15 @@ func (a *Agent) RelayClientFragment(leg string, parts [][]byte) error {
 			}
 			fin := i == len(parts)-1
 			if err := writeMaskedClientFrame(conn, fin, opcode, part); err != nil {
+				// The relay closes a data connection that starts a fragmented
+				// message, which ends the operation; its events report the close.
+				select {
+				case <-target.done:
+				case <-time.After(100 * time.Millisecond):
+				}
+				if target.closed() {
+					return
+				}
 				werr = fmt.Errorf("node: fragmenting on relay client leg %s: %w", leg, err)
 				return
 			}
