@@ -1,0 +1,405 @@
+package relayclient
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/relayproto"
+)
+
+// phase is a record's position in its registration loop.
+type phase uint8
+
+const (
+	phaseProbe phase = iota
+	phaseNonce
+	phaseRegister
+	phaseLive
+	phaseWait
+	phaseHalted
+)
+
+// probeInterval is how often a record refreshes GET /v2/me while not halted.
+const probeInterval = 5 * time.Minute
+
+// logLimit tracks the Warn lines of one kind a record writes.
+type logLimit struct {
+	lastLine   time.Time
+	suppressed int
+}
+
+// record is one configured relay's state and loop.
+type record struct {
+	client *Client
+	entry  config.RelayEntry
+	gen    uint64
+	http   *httpClients
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	// probeNow wakes the live loop to probe after a 4002 or 4003 close.
+	probeNow chan struct{}
+
+	mu                sync.Mutex
+	phase             phase
+	halted            bool
+	regStop           bool
+	stop              StopCause
+	keyRefusal        KeyRefusal
+	facts             *RelayFacts
+	failures          int
+	loss              time.Time
+	probeFlag         bool
+	probeDue          time.Time
+	nextAttempt       time.Time
+	relayAsked        time.Time
+	capped            bool
+	detail            string
+	registrationID    string
+	heartbeat         time.Duration
+	registeredAt      time.Time
+	lastEvent         time.Time
+	noticeAt          time.Time
+	noticeLimit       relayproto.Limit
+	latestDialFailure *Error
+	logLimits         map[string]*logLimit
+}
+
+// newRecord returns a record for the entry with a fresh generation.
+func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
+	ctx, cancel := context.WithCancel(c.ctx)
+	return &record{
+		client:    c,
+		entry:     e,
+		gen:       gen,
+		http:      newHTTPClients(e, c.rootCAs, c.version),
+		ctx:       ctx,
+		cancel:    cancel,
+		phase:     phaseProbe,
+		probeNow:  make(chan struct{}, 1),
+		logLimits: map[string]*logLimit{},
+	}
+}
+
+// cancelRun cancels the record's loop and every stream it holds.
+func (r *record) cancelRun() { r.cancel() }
+
+// run is the record's loop.
+func (r *record) run() {
+	if r.entry.Register {
+		r.runRegistering()
+		return
+	}
+	r.runOff()
+}
+
+// runRegistering runs the probe/register/live/wait loop of an entry set to
+// register.
+func (r *record) runRegistering() {
+	for {
+		if r.ctx.Err() != nil || r.isHalted() {
+			return
+		}
+		if r.probeNeeded() {
+			err := r.probe()
+			if r.ctx.Err() != nil {
+				return
+			}
+			if r.isHalted() {
+				return
+			}
+			if err != nil {
+				r.waitAfter(err, false)
+				continue
+			}
+		}
+		res := r.registerAndStay()
+		if r.ctx.Err() != nil || r.isHalted() {
+			return
+		}
+		if res.lost {
+			r.waitAfter(res.err, true)
+			continue
+		}
+		if res.err != nil {
+			r.waitAfter(res.err, false)
+			continue
+		}
+	}
+}
+
+// runOff runs the probe loop of an entry not set to register.
+func (r *record) runOff() {
+	for {
+		if r.ctx.Err() != nil || r.isHalted() {
+			return
+		}
+		if r.probeNeeded() {
+			err := r.probe()
+			if r.ctx.Err() != nil || r.isHalted() {
+				return
+			}
+			if err != nil {
+				r.waitAfter(err, false)
+				continue
+			}
+		}
+		until := r.timeUntilProbe()
+		if until <= 0 {
+			continue
+		}
+		r.sleepUntilProbe(until)
+	}
+}
+
+// sleepUntilProbe waits for d, until the record is cancelled, or until a probe
+// is requested, so a registration-off record probes at once after a data
+// connection closes with 4002 or 4003.
+func (r *record) sleepUntilProbe(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	ch := make(chan struct{})
+	var once sync.Once
+	stop := r.client.clock.AfterFunc(d, func() { once.Do(func() { close(ch) }) })
+	defer stop()
+	select {
+	case <-r.ctx.Done():
+	case <-r.probeNow:
+	case <-ch:
+	}
+}
+
+// probeNeeded reports whether the record should call GET /v2/me now.
+func (r *record) probeNeeded() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.facts == nil || r.probeFlag {
+		return true
+	}
+	return !r.probeDue.IsZero() && !r.client.clock.Now().Before(r.probeDue)
+}
+
+// timeUntilProbe returns how long until the next periodic probe.
+func (r *record) timeUntilProbe() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.probeDue.IsZero() {
+		return probeInterval
+	}
+	return r.probeDue.Sub(r.client.clock.Now())
+}
+
+// sleep waits for d or until the record is cancelled.
+func (r *record) sleep(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	ch := make(chan struct{})
+	var once sync.Once
+	stop := r.client.clock.AfterFunc(d, func() { once.Do(func() { close(ch) }) })
+	defer stop()
+	select {
+	case <-r.ctx.Done():
+	case <-ch:
+	}
+}
+
+// waitAfter schedules the next attempt after err and sleeps until it is due.
+// afterLoss reports that this wait follows a lost registration.
+func (r *record) waitAfter(err *Error, afterLoss bool) {
+	now := r.client.clock.Now()
+	r.mu.Lock()
+	if afterLoss {
+		r.loss = now
+		r.failures = 0
+	}
+	failures := r.failures
+	loss := r.loss
+	r.mu.Unlock()
+	stated := time.Duration(0)
+	if err != nil {
+		stated = err.statedRaw
+	}
+	out := r.client.computeWait(waitInput{
+		Failures:  failures,
+		AfterLoss: afterLoss,
+		Loss:      loss,
+		Failure:   err,
+		Stated:    stated,
+		Min:       r.client.settings.ReconnectMin(),
+		Max:       r.client.settings.ReconnectMax(),
+		Grace:     r.client.settings.ReconnectGrace(),
+		Now:       now,
+	})
+	detail := ""
+	if err != nil {
+		detail = failureDetail(err)
+	}
+	r.mu.Lock()
+	r.failures = out.Failures
+	r.nextAttempt = out.Next
+	r.relayAsked = out.RelayAsked
+	r.capped = out.Capped
+	r.phase = phaseWait
+	r.detail = detail + out.text()
+	r.mu.Unlock()
+	if out.Next.IsZero() {
+		return
+	}
+	r.sleep(out.Next.Sub(now))
+}
+
+// isHalted reports whether the record has stopped.
+func (r *record) isHalted() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.halted
+}
+
+// haltKey stops the record after a key refusal.
+func (r *record) haltKey(err *Error) {
+	r.mu.Lock()
+	r.halted = true
+	r.phase = phaseHalted
+	r.stop = StoppedKeyRejected
+	r.keyRefusal = err.KeyRefusal
+	detail := stopDetail(err)
+	if !r.entry.Register {
+		detail = stoppedDialDetail(err)
+	}
+	r.detail = detail
+	r.mu.Unlock()
+}
+
+// haltSuperseded stops the record after its registration was superseded.
+func (r *record) haltSuperseded() {
+	err := &Error{Stopped: StoppedSuperseded, Name: r.entry.Name, Relay: r.entry.Address}
+	r.mu.Lock()
+	r.halted = true
+	r.phase = phaseHalted
+	r.stop = StoppedSuperseded
+	detail := stopDetail(err)
+	if !r.entry.Register {
+		detail = stoppedDialDetail(err)
+	}
+	r.detail = detail
+	r.mu.Unlock()
+}
+
+// setRegistrationStop stops registering because the relay's canonical address
+// differs from the entry's. Dialing stays possible, so the record is usable.
+func (r *record) setRegistrationStop(canonical string) {
+	detail := addressMismatchDetail(r.entry.Name, r.entry.Address, canonical)
+	r.mu.Lock()
+	r.halted = true
+	r.regStop = true
+	r.phase = phaseHalted
+	r.detail = detail
+	r.mu.Unlock()
+}
+
+// status returns the record's exported status.
+func (r *record) status() Status {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := Status{
+		Name:        r.entry.Name,
+		Address:     r.entry.Address,
+		State:       r.stateLocked(),
+		Detail:      r.detail,
+		NextAttempt: r.nextAttempt,
+		RelayAsked:  r.relayAsked,
+		Capped:      r.capped,
+	}
+	if r.phase == phaseLive {
+		st.RegisteredSince = r.registeredAt
+	}
+	if !r.noticeAt.IsZero() && r.client.clock.Now().Sub(r.noticeAt) <= time.Hour {
+		st.Notice = noticeText(r.noticeAt, r.noticeLimit)
+	}
+	if r.facts != nil {
+		facts := *r.facts
+		st.Facts = &facts
+	}
+	return st
+}
+
+// stateLocked returns the relay state the user sees.
+func (r *record) stateLocked() State {
+	if !r.entry.Register {
+		return RegistrationOff
+	}
+	if r.halted {
+		return RegistrationFailed
+	}
+	if r.phase == phaseLive {
+		return Registered
+	}
+	return Registering
+}
+
+// dataConnClosed reacts to a data connection's close. A 4002 or 4003 close
+// starts a probe, whose answer decides whether the key is refused.
+func (r *record) dataConnClosed(code int) {
+	if code != int(relayproto.CloseKeyInvalid) && code != int(relayproto.CloseQuotaExhausted) {
+		return
+	}
+	r.mu.Lock()
+	r.probeFlag = true
+	r.mu.Unlock()
+	select {
+	case r.probeNow <- struct{}{}:
+	default:
+	}
+}
+
+// noticeLimit is the limit a dial_refused event names.
+func (r *record) setNotice(limit relayproto.Limit) {
+	r.mu.Lock()
+	r.noticeAt = r.client.clock.Now()
+	r.noticeLimit = limit
+	r.mu.Unlock()
+}
+
+// logWarn writes at most one Warn line per minute per kind, counting the lines
+// suppressed in between.
+func (r *record) logWarn(kind, msg string) {
+	now := r.client.clock.Now()
+	r.mu.Lock()
+	lim := r.logLimits[kind]
+	if lim == nil {
+		lim = &logLimit{}
+		r.logLimits[kind] = lim
+	}
+	if !lim.lastLine.IsZero() && now.Sub(lim.lastLine) < time.Minute {
+		lim.suppressed++
+		r.mu.Unlock()
+		return
+	}
+	suppressed := lim.suppressed
+	lim.suppressed = 0
+	lim.lastLine = now
+	r.mu.Unlock()
+	if suppressed > 0 {
+		msg += " (" + itoa(suppressed) + " similar lines suppressed)"
+	}
+	r.client.logger.Warn(msg, "relay", r.entry.Name)
+}
+
+// itoa formats a non-negative int without importing strconv here.
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
