@@ -191,8 +191,11 @@ update:
 	// The relayed confirmation can lag the first send across the relay hop; a
 	// send the sending Broker could not confirm is retried until the Broker
 	// accepts it or reports it delivered.
-	harness.Eventually(t, harness.EventTimeout, "the relayed message to be accepted", func() (bool, string) {
-		text, isError := peerSess.Call(t, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"})
+	harness.EventuallyPoll(t, harness.ToolWaitBound("send_message"), "the relayed message to be accepted", func(deadline time.Time) (bool, string) {
+		text, isError, err := peerSess.PollCall(t, deadline, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"})
+		if err != nil {
+			return false, err.Error()
+		}
 		return !isError, text
 	})
 }

@@ -520,6 +520,7 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 5, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("links_test.go", "TestLinksSourceFlood", "lkWaitConnected", 6, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "EventuallyPoll", 2, "bound is not static: harness.ToolWaitBound(send_message) = 2*SendMessagePollBound = 68s for send_message (68s), checked by hand"),
+	boundGuardSkipAt("system/relay_update_check_test.go", "relayUpdate032HostA", "EventuallyPoll", 1, "bound is not static: harness.ToolWaitBound(send_message) = 2*SendMessagePollBound = 68s for send_message (68s), checked by hand"),
 	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("offline_test.go", "TestBrokerOffline", "lkWaitConnected", 3, "the callback polls no statically resolvable tool"),
