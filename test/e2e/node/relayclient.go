@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -77,6 +78,10 @@ type RelayClientOpenSpec struct {
 	Keepalive time.Duration
 	// Bound bounds the whole open; zero uses 15 seconds.
 	Bound time.Duration
+	// DataSendBuffer, when positive, sets the send buffer of the leg's data
+	// connection before its TLS handshake, so a peer that stops reading holds
+	// the leg's writes back after only a few kilobytes.
+	DataSendBuffer int
 	// Request is the request a leg of kind "request" sends.
 	Request *RelayClientRequest
 }
@@ -841,6 +846,17 @@ func (l *relayClientLeg) dialData(ctx context.Context, endpoint *url.URL) (net.C
 	raw, err := l.agent.dial(ctx, "tcp", endpoint.Host)
 	if err != nil {
 		return nil, err
+	}
+	if l.spec.DataSendBuffer > 0 {
+		tc, ok := raw.(*net.TCPConn)
+		if !ok {
+			_ = raw.Close()
+			return nil, fmt.Errorf("node: the data connection is a %T, not a TCP connection", raw)
+		}
+		if err := tc.SetWriteBuffer(l.spec.DataSendBuffer); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
 	}
 	if endpoint.Scheme != "wss" {
 		return raw, nil
