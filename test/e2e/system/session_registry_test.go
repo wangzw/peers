@@ -289,13 +289,19 @@ func req088OpenCallName(body string) (name string, resumed, ok bool) {
 }
 
 // req088CallSucceeded reports whether a complete trace line returns a
-// non-negative value. An unfinished call, or a failure, returns false.
+// non-negative value. An unfinished call, or a failure, returns false. strace
+// aligns the result column, so the gap between the call's closing parenthesis
+// and the equals sign can be several spaces wide, as on the resumed half of a
+// call it split across two lines.
 func req088CallSucceeded(line string) bool {
-	sep := strings.LastIndex(line, ") = ")
-	if sep < 0 {
+	eq := strings.LastIndexByte(line, '=')
+	if eq < 0 {
 		return false
 	}
-	fields := strings.Fields(line[sep+len(") = "):])
+	if !strings.HasSuffix(strings.TrimRight(line[:eq], " \t"), ")") {
+		return false
+	}
+	fields := strings.Fields(line[eq+1:])
 	if len(fields) == 0 {
 		return false
 	}
