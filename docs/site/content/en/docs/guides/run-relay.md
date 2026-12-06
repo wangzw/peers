@@ -115,15 +115,23 @@ Run `peers service status --relay`, with `sudo` for the system-level service. Th
 Relay service, <level> level
   state:        running (pid <pid>)
   version:      peers <version>
+  address:      <address>
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       <listen address>
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        <n> (<k> API keys)
+  connections:  <n> (<u> unauthenticated; <e> evicted since start)
   registrations: <n>
-  relayed connections: <n> (<m> held to a bandwidth limit)
+  pending dials: <n>
+  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+
+Warnings:
+  <message>
 ```
 
-The `certificate:` line gives the fingerprint of the certificate the relay presents. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
+`tls` is the deployment mode: `self_signed` with the date until which the relay's generated certificate is valid, or `off` behind a gateway. `connections` counts open TCP connections, the unauthenticated ones and those evicted since start. `relayed connections` gives those forwarding now against `relay.max_relayed_connections` and how many wait for bandwidth. `pending restart` names changed keys that apply at the next start. `Warnings:` lists each warning the relay raises, one per line.
+
+While the configuration does not set `relay.address`, the relay runs and serves nothing: `state` reads `running (pid <pid>), not serving`, a warning names the key, any other key the relay would refuse once it is set, and the commands to run, and the command exits 1. When the record exists but cannot be read, `state` reads `running (pid <pid>); its status record cannot be read: <reason>`, naming the record's path and the failed condition, and the command exits 1. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
 
 The relay writes one line `relay: relayed connection closed` for each relayed connection when it closes, with the relay users and key ids of both sides, the dial id, the rendezvous id, the client addresses, the bytes each side sent, the duration, the time spent waiting for bandwidth and the close reason. A dial that never reached forwarding writes `relay: dial failed`, carrying the decline reason when the target declined; a registration that ends writes `relay: registration closed`; a refused request of a known relay user writes `relay: request refused`, at most ten per relay user per minute, with the rest summed into `relay: request refusals suppressed` when the minute ends. Each relay user with traffic gets one `relay: usage` line at `relay.usage_log_interval`, and the relay as a whole gets one `relay: relay usage` line. The log never holds a relay API key, a relay token, a nonce or anything a relayed connection carries.
 
