@@ -222,7 +222,7 @@ peers service run [flags]
 - 命令运行执行者所在级别的 Broker：root 运行系统级，其他账户运行自己的用户级。没有选项选择级别。
 - `--listen <address>` 只对本次运行覆盖 `broker.listen`。它只适用于 Broker；与 `--relay` 同用是用法错误。地址写法与配置键相同，例如 `:17443` 或 `127.0.0.1:17443`。空值作为用法错误拒绝；要停止监听，把配置文件里的 `broker.listen` 设为空值。
 - `--allow-degraded` 让 Broker 在某些启动失败后继续运行，而不是退出。它只适用于 Broker；与 `--relay` 同用是用法错误。监听地址无法绑定，包括被低端口规则拒绝时，它进入仅本机降级，继续服务本机会话；数据目录或审计日志不可用时，它进入仅诊断降级。两种情况下它都在本机 socket 上应答并报告故障。不带该参数时，任何启动失败都在标准错误写明原因并退出，其中监听地址不可用以退出码 4 结束。配置错误、`broker.local_socket_group` 指向不存在的组，以及取得账户锁之前的失败，带不带该参数都会退出。服务定义总会带上该参数，前台运行不带。仅本机降级时，地址变为可用或改动 `broker.listen` 后会自动开始监听。仅诊断降级时，配置文件变化时重试，并每分钟重试一次；修好后也可以执行 `peers service restart`。两档恢复都不重启进程。
-- `--relay` 在前台运行执行者所在级别的中继服务，而不是 Broker：root 运行系统级中继，其他账户运行自己的用户级中继。它的配置文件、用户与密钥文件、数据目录、锁文件和状态记录见[文件与路径]({{< relref "docs/reference/files" >}})。
+- `--relay` 在前台运行执行者所在级别的中继服务，而不是 Broker：中继账户运行系统级中继，中继配置设置了 `relay.address` 时 root 会被拒绝，并输出 `a system-level relay runs as account peers-relay; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u peers-relay peers service run --relay`，其他账户运行自己的用户级中继。它的配置文件、用户与密钥文件、数据目录、锁文件和状态记录见[文件与路径]({{< relref "docs/reference/files" >}})。
 
 不给 `--listen` 时使用配置的 `broker.listen`。用法错误以退出码 2 结束。启动失败按原因使用对应退出码：本账户已有另一个 Broker 在运行并持有账户锁时为 3，监听地址不可用时为 4，配置无效时为 5，运行时目录不可用时为 8。其余失败以退出码 1 结束。带 `--relay` 时，启动失败以退出码 1 结束并写明出错的配置项或文件，正常停止以退出码 0 结束。
 
@@ -576,7 +576,7 @@ peers relay [flags]
 peers relay [command]
 ```
 
-管理本主机中继的用户与密钥文件中的中继用户和中继 API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：以 root 运行时作用于系统级文件 `/etc/peers/relay-users.yaml`，以其他账户运行时作用于该账户的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的中继通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。`peers relay key issue`、`peers relay key revoke`、`peers relay user disable`、`peers relay user enable`、`peers relay user remove` 与 `peers relay user add --issue-key` 还会等到同一级别正在运行的中继采用该改动之后才返回，因此命令返回时改动已经生效；中继在 10 秒内没有确认时，命令以退出码 1 结束。
+管理本主机中继的用户与密钥文件中的中继用户和中继 API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：root 与中继账户作用于系统级文件 `/etc/peers/relay-users.yaml`，其中只有 root 能改它；其他账户作用于自己的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的中继通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。`peers relay key issue`、`peers relay key revoke`、`peers relay user disable`、`peers relay user enable`、`peers relay user remove` 与 `peers relay user add --issue-key` 还会等到同一级别正在运行的中继采用该改动之后才返回，因此命令返回时改动已经生效；中继在 10 秒内没有确认时，命令以退出码 1 结束。
 
 命令有 `user add`、`user list`、`user disable`、`user enable`、`user remove`、`key issue`、`key list` 与 `key revoke`。其中没有任何命令启动、停止或监督中继，这些由 `peers service … --relay` 负责。
 
@@ -798,7 +798,7 @@ peers uninstall [flags]
 
 级别确定后，命令先输出 `Removing the <level>-level installation.`。卸载服务的步骤输出与 [peers service remove](#peers-service-remove) 相同的一行：`Removed the <level>-level Broker service (<name>).`，`<name>` 在 Linux 上是 `peers.service`，在 macOS 上是 `io.github.wangzw.peers`；该级别没有服务时输出 `No Broker service is installed at the <level> level; nothing was removed.`。
 
-命令先移除该级别的中继服务，再移除 Broker 服务；每个服务输出 [peers service remove](#peers-service-remove) 对该类服务给出的已移除那一行或无需移除那一行。`--purge` 还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录；中继 API 密钥在新安装后不再有效。不加 `--purge` 时中继的文件全部保留；`peers service remove --relay` 只移除中继服务。
+命令先移除该级别的中继服务，再移除 Broker 服务；每个服务输出 [peers service remove](#peers-service-remove) 对该类服务给出的已移除那一行或无需移除那一行。`--purge` 还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录；中继 API 密钥在新安装后不再有效。系统级下，`--purge` 还会删除 `/var/lib/peers-relay/`，macOS 上还有 `/var/log/peers-relay/`，并在中继账户和组由本次安装创建时一并删除它们，输出 `removed account peers-relay` 与 `removed group peers-relay`；安装之前就存在的账户和组会保留。不加 `--purge` 时中继的文件全部保留；`peers service remove --relay` 只移除中继服务。
 
 - 以 root 执行时，卸载系统级安装。其他账户卸载自己的用户级安装；主机上同时有系统级安装时，命令先卸载用户级安装，结束后输出 `A system installation is still present; run: sudo peers uninstall --yes`；给过 `--purge` 时命令里也带 `--purge`。
 - 主机上只有系统级安装时，命令询问 `Remove the system installation through sudo? [y/N]`。回答 `y` 时命令经 `sudo` 重新执行；给出 `--yes` 时跳过询问，直接经 `sudo` 执行。回答其他内容时输出 `Run: sudo peers uninstall --yes`，以退出码 0 结束。没有终端又没有 `--yes` 时命令失败，输出可以直接重跑的完整 `sudo peers uninstall --yes` 命令，以退出码 1 结束。给过 `--purge` 时，这两处给出的命令都带 `--purge`，即 `sudo peers uninstall --purge --yes`。

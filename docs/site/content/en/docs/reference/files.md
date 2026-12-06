@@ -66,19 +66,21 @@ The relay service keeps its own files, with no path shared with the Broker servi
 
 | File | User level | System level | Owner and mode |
 |---|---|---|---|
-| Configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | The account that runs the user-level relay, or root at the system level; `0600`. |
+| Configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | The account that runs the user-level relay, with `0600`; at system level root with group `peers-relay`, with `0640`. |
 | Users and keys file | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | As the configuration file. |
-| Data directory | `~/.peers/relay/` | `/var/lib/peers/relay/` | As the configuration file; `0700`. |
+| Data directory | `~/.peers/relay/` | `/var/lib/peers-relay/` | The account that runs the user-level relay, and the relay account at the system level; `0700`. |
 | Generated certificate | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | The relay's account; `0600`; `self_signed` mode only. |
 | Generated private key | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | The relay's account; `0600`; `self_signed` mode only. |
 | Dialer tag key | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | The relay's account; `0600`; 32 bytes. |
-| Usage file | `~/.peers/relay/usage.json` | `/var/lib/peers/relay/usage.json` | As the configuration file; `0600`. |
-| Usage file backup | `~/.peers/relay/usage.json.bak` | `/var/lib/peers/relay/usage.json.bak` | As the usage file. |
-| Set-aside usage file | `~/.peers/relay/usage.json.unreadable-<UTC time>` | `/var/lib/peers/relay/usage.json.unreadable-<UTC time>` | As the usage file. |
-| Lock file | `<runtime dir>/relay.lock` | `/run/peers/relay.lock` (`/var/run/peers/relay.lock` on macOS) | The service's account; `0600`. |
-| Status record file | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS) | The service's account; `0600`. |
+| Usage file | `~/.peers/relay/usage.json` | `/var/lib/peers-relay/usage.json` | The relay's account; `0600`. |
+| Usage file backup | `~/.peers/relay/usage.json.bak` | `/var/lib/peers-relay/usage.json.bak` | As the usage file. |
+| Set-aside usage file | `~/.peers/relay/usage.json.unreadable-<UTC time>` | `/var/lib/peers-relay/usage.json.unreadable-<UTC time>` | As the usage file. |
+| Lock file | `<runtime dir>/relay.lock` | `/run/peers-relay/relay.lock` on Linux, `/var/lib/peers-relay/run/relay.lock` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
+| Status record file | `<runtime dir>/relay-status.json` | `/run/peers-relay/relay-status.json` on Linux, `/var/lib/peers-relay/run/relay-status.json` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
+| Relay account record | - | `/var/lib/peers/relay-account` | root; `0600`. |
+| Run log (macOS) | `~/Library/Logs/peers/relay.log` | `/var/log/peers-relay/relay.log` | The account that runs the user-level relay, and the relay account at the system level; `0600`, in `/var/log/peers-relay/` (relay account, `0700`). |
 
-`<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. No admin group is created for the relay, and none is given access to its files. The data directory is the service's own: it holds the certificate and key the relay generates in `self_signed` mode and the secret from which it computes dialer tags; `peers uninstall --purge` removes it with its data. Removing `dialer-tag.key` makes the relay compute different dialer tags, so a target Broker sees every dialer as a new one until it learns the new tags.
+`<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. Installing the relay service creates only the relay group, and the admin group gets no access to the relay's files. The data directory is the service's own: it holds the certificate and key the relay generates in `self_signed` mode and the secret from which it computes dialer tags; `peers uninstall --purge` removes it with its data. Removing `dialer-tag.key` makes the relay compute different dialer tags, so a target Broker sees every dialer as a new one until it learns the new tags.
 
 The lock file allows one relay at a level to run; the running relay holds it and leaves it in place when it exits.
 
@@ -200,12 +202,14 @@ The Broker writes its run log to standard error and the audit log to the audit f
 - A Linux service logs to the systemd journal: `journalctl --user -u peers.service` for the user service, or `journalctl -u peers.service` for the system service.
 - The macOS user service writes to `~/Library/Logs/peers/broker.log`; the system daemon writes to `/var/log/peers/broker.log`.
 - A Broker started in a terminal writes its run log to that terminal.
-- The relay service logs the same way: `journalctl --user -u peers-relay.service` for the user service, or `journalctl -u peers-relay.service` for the system service on Linux; `~/Library/Logs/peers/relay.log` for the macOS user service, or `/var/log/peers/relay.log` for the system daemon.
+- The relay service logs the same way: `journalctl --user -u peers-relay.service` for the user service, or `journalctl -u peers-relay.service` for the system service on Linux; `~/Library/Logs/peers/relay.log` for the macOS user service, or `/var/log/peers-relay/relay.log` for the system daemon.
 
 ## Permissions
 
 A user Broker runs as its account. The Broker creates the data directory with mode `0700` when it does not exist, creates its files with mode `0600` and binds the local socket with mode `0600`, so only that account can reach them.
 
 A system Broker runs as root. The configuration file's permissions decide what other accounts may do with the management tools and the terminal commands: read access allows reading the configuration, the full status and the audit log; write access allows changing the configuration and managing pairings. The system installation already makes the default `peers` group own a new configuration file and gives the group write access; for an existing file, `chgrp` and `chmod` assign it to the group, as [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group) describes. When the file does not exist and the system Broker creates it through `set_config` or `peers config set`, it writes the file as root with mode `0600` instead: the Broker does not know the admin group, and `0600` keeps `pairing.static_key` away from other accounts. A file created that way has no group write access until an administrator assigns it to the group with the commands in [the admin group]({{< relref "management-permissions.md" >}}#the-admin-group) section. Do not assign the file to the group when `broker.listen` uses a port below 1024; [Configuration keys]({{< relref "docs/reference/configuration" >}}#types-and-constraints) gives the rule and the fix. The Broker checks the caller's access to the actual file, so the tools and the terminal commands never let an account do more than editing the file directly would.
+
+A system-level relay runs as the relay account. It reads its configuration file and its users and keys file through the relay group and can change neither, and its data and runtime directories belong to it.
 
 The socket and its mode are described under [Configuration keys]({{< relref "docs/reference/configuration" >}}). The project configuration file is described separately under [Project configuration file]({{< relref "docs/reference/project-config" >}}), and [Guides]({{< relref "docs/guides" >}}) covers installing the service.
