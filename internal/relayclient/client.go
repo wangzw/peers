@@ -28,16 +28,16 @@ type Client struct {
 	onRegistered func(relay string)
 	version      string
 
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu      sync.Mutex
+	rndMu   sync.Mutex
 	rnd     *rand.Rand
 	records []*record
+	wg      sync.WaitGroup
 	started bool
 	closed  bool
-}
-
-type record struct {
-	entry config.RelayEntry
-	state State
 }
 
 // New constructs a client that has not started; it opens no connection. It
@@ -71,6 +71,7 @@ func New(opts Options) (*Client, error) {
 			binary.LittleEndian.Uint64(seed[8:]),
 		))
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		settings:     opts.Settings,
 		identity:     opts.Identity,
@@ -80,10 +81,12 @@ func New(opts Options) (*Client, error) {
 		onAccepted:   opts.OnAccepted,
 		onRegistered: opts.OnRegistered,
 		version:      opts.Version,
+		ctx:          ctx,
+		cancel:       cancel,
 		rnd:          rnd,
 	}
 	for _, e := range opts.Settings.Relays() {
-		c.records = append(c.records, c.newRecord(e))
+		c.records = append(c.records, c.newRecord(e, genID()))
 	}
 	return c, nil
 }
@@ -96,17 +99,24 @@ func (realClock) AfterFunc(d time.Duration, f func()) func() bool {
 	return time.AfterFunc(d, f).Stop
 }
 
-// newRecord returns a record for the entry, its state set from the entry's
-// registration setting.
-func (c *Client) newRecord(e config.RelayEntry) *record {
-	return &record{entry: e, state: stateFor(e)}
+// genID returns a fresh generation number.
+var genCounter struct {
+	mu sync.Mutex
+	n  uint64
 }
 
-func stateFor(e config.RelayEntry) State {
-	if e.Register {
-		return Registering
-	}
-	return RegistrationOff
+func genID() uint64 {
+	genCounter.mu.Lock()
+	defer genCounter.mu.Unlock()
+	genCounter.n++
+	return genCounter.n
+}
+
+// computeWait runs one wait computation under the random source's lock.
+func (c *Client) computeWait(in waitInput) waitOutcome {
+	c.rndMu.Lock()
+	defer c.rndMu.Unlock()
+	return nextWait(in, c.rnd)
 }
 
 // Start makes the records run their loops. A second call and a call after Close
@@ -114,10 +124,22 @@ func stateFor(e config.RelayEntry) State {
 func (c *Client) Start() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed || c.started {
 		return
 	}
 	c.started = true
+	for _, rec := range c.records {
+		c.startRecordLocked(rec)
+	}
+}
+
+// startRecordLocked starts rec's loop; c.mu must be held.
+func (c *Client) startRecordLocked(rec *record) {
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		rec.run()
+	}()
 }
 
 // Reconfigure replaces the records with the entries, keeping the record of an
@@ -140,33 +162,42 @@ func (c *Client) Reconfigure(entries []config.RelayEntry) {
 			delete(previous, e.Name)
 			continue
 		}
-		next = append(next, c.newRecord(e))
+		rec := c.newRecord(e, genID())
+		next = append(next, rec)
+		if c.started {
+			c.startRecordLocked(rec)
+		}
+	}
+	for _, rec := range previous {
+		rec.cancelRun()
 	}
 	c.records = next
 }
 
-// Usable reports whether relay has an entry and is not stopped. It is false
-// after Close.
+// Usable reports whether relay has an entry that is not stopped. It is false
+// after Close. A registration stop leaves the record usable.
 func (c *Client) Usable(relay string) bool {
 	canonical, err := relayaddr.Canonical(relay)
 	if err != nil {
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
+	rec := c.find(canonical)
+	if rec == nil {
 		return false
 	}
-	return c.findByAddressLocked(canonical) != nil
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.stop == NotStopped
 }
 
 // AnyRegistered reports whether some relay is in the registered state; it is
 // false after Close.
 func (c *Client) AnyRegistered() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, rec := range c.records {
-		if rec.state == Registered {
+	for _, rec := range c.snapshotRecords() {
+		rec.mu.Lock()
+		live := rec.phase == phaseLive
+		rec.mu.Unlock()
+		if live {
 			return true
 		}
 	}
@@ -175,40 +206,80 @@ func (c *Client) AnyRegistered() bool {
 
 // RegisteredSince returns when the record's current registration began; it is
 // zero unless the record is registered.
-func (c *Client) RegisteredSince(relay string) time.Time { return time.Time{} }
+func (c *Client) RegisteredSince(relay string) time.Time {
+	canonical, err := relayaddr.Canonical(relay)
+	if err != nil {
+		return time.Time{}
+	}
+	rec := c.find(canonical)
+	if rec == nil {
+		return time.Time{}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.phase != phaseLive {
+		return time.Time{}
+	}
+	return rec.registeredAt
+}
 
 // States returns every configured relay's name, address, state and detail, in
 // file order; after Close it returns nothing.
 func (c *Client) States() []Status {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	states := make([]Status, 0, len(c.records))
-	for _, rec := range c.records {
-		states = append(states, Status{
-			Name:    rec.entry.Name,
-			Address: rec.entry.Address,
-			State:   rec.state,
-		})
+	records := c.snapshotRecords()
+	states := make([]Status, 0, len(records))
+	for _, rec := range records {
+		states = append(states, rec.status())
 	}
 	return states
 }
 
-// Dial opens a connection to the rendezvous id through the relay. A dialed
-// connection's remote address is relay://<relay>.
+// Dial opens a connection to the rendezvous id through the relay.
 func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
-	return nil, &Error{Reason: Unreachable, Relay: relay}
+	e := &Error{Reason: Unreachable, Relay: relay}
+	if record := c.find(relay); record != nil {
+		e.Name = record.entry.Name
+	}
+	return nil, e
 }
 
 // Close drops every record; it returns after the client's goroutines have
 // exited. Data connections already handed out are not closed.
 func (c *Client) Close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return
 	}
 	c.closed = true
+	c.cancel()
+	for _, rec := range c.records {
+		rec.cancelRun()
+	}
+	c.mu.Unlock()
+	c.wg.Wait()
+	c.mu.Lock()
 	c.records = nil
+	c.mu.Unlock()
+}
+
+// snapshotRecords returns a copy of the record slice.
+func (c *Client) snapshotRecords() []*record {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	out := make([]*record, len(c.records))
+	copy(out, c.records)
+	return out
+}
+
+// find returns the record whose entry address is address, or nil.
+func (c *Client) find(address string) *record {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.findByAddressLocked(address)
 }
 
 func (c *Client) findByAddressLocked(address string) *record {

@@ -72,6 +72,7 @@ func refusalError(entry config.RelayEntry, obj relayproto.ErrorObject, facts *Re
 		Relay:      entry.Address,
 		Code:       string(obj.Code),
 		RetryAfter: retryWait(obj),
+		statedRaw:  rawStatedWait(obj),
 	}
 	if facts != nil && facts.Canonical != "" && facts.Canonical != entry.Address {
 		e.Canonical = facts.Canonical
@@ -207,11 +208,13 @@ func limitValue(limit relayproto.Limit, facts *RelayFacts) int64 {
 // retryWait returns the wait a refusal states, capped at statedWaitCap, or
 // zero when it states none.
 func retryWait(obj relayproto.ErrorObject) time.Duration {
+	return cappedWait(rawStatedWait(obj))
+}
+
+// rawStatedWait returns the wait a refusal states, uncapped, or zero.
+func rawStatedWait(obj relayproto.ErrorObject) time.Duration {
 	if obj.RetryAfterMS == nil || *obj.RetryAfterMS <= 0 {
 		return 0
-	}
-	if *obj.RetryAfterMS >= int64(statedWaitCap/time.Millisecond) {
-		return statedWaitCap
 	}
 	return time.Duration(*obj.RetryAfterMS) * time.Millisecond
 }
