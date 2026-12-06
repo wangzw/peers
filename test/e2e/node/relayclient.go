@@ -123,12 +123,18 @@ type RelayClientEvent struct {
 	// Limit is the limit a "dial_refused" carries.
 	Limit string
 	// AcceptLeg is the leg opened to answer a "dial" under AutoAccept; empty
-	// when the answer failed.
+	// when the answer failed. An auto-accepted dial event is reported only
+	// once its accept leg holds or has failed, never while it is still being
+	// opened.
 	AcceptLeg string
 	// AcceptAt is when that accept leg joined.
 	AcceptAt time.Time
 	// AcceptErr is why no accept leg was opened or joined.
 	AcceptErr string
+
+	// pending holds an auto-accepted dial event out of eventsResult until
+	// autoAccept records its outcome.
+	pending bool
 }
 
 // RelayClientEventsResult reports a leg's events and its closure.
@@ -616,9 +622,12 @@ func (l *relayClientLeg) readRegistrationStream(conn net.Conn, resp *http.Respon
 			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now()})
 		case relayproto.Dial:
 			dial := &RelayClientEvent{Kind: ev.EventName(), At: time.Now(), DialID: ev.DialID, DialerTag: ev.DialerTag}
-			l.recordEvent(dial)
 			if l.spec.AutoAccept {
+				dial.pending = true
+				l.recordEvent(dial)
 				go l.autoAccept(dial, ev.DialID)
+			} else {
+				l.recordEvent(dial)
 			}
 		case relayproto.DialCancelled:
 			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now(), DialID: ev.DialID, Reason: ev.Reason})
@@ -702,6 +711,7 @@ func (l *relayClientLeg) autoAccept(event *RelayClientEvent, dialID string) {
 	})
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	event.pending = false
 	if err != nil {
 		event.AcceptErr = err.Error()
 		return
@@ -1096,6 +1106,9 @@ func (l *relayClientLeg) eventsResult() RelayClientEventsResult {
 	defer l.mu.Unlock()
 	events := make([]RelayClientEvent, 0, len(l.events))
 	for _, event := range l.events {
+		if event.pending {
+			continue
+		}
 		events = append(events, RelayClientEvent{
 			Kind:      event.Kind,
 			At:        event.At,

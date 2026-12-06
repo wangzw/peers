@@ -544,6 +544,94 @@ func TestRelayClientAutoAcceptJoinsAndPumps(t *testing.T) {
 	}
 }
 
+// TestRelayClientAutoAcceptReportsOnlyJoinedDial checks that an auto-accepted
+// dial event is reported only once its accept leg holds: while the accept leg
+// is still connecting, the registration lists no dial event, and the event
+// that follows carries the accept leg's error.
+func TestRelayClientAutoAcceptReportsOnlyJoinedDial(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	fingerprint, err := agent.RelayClientIdentity("held")
+	if err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	targetID := relayClientRendezvousID(t, fingerprint, relay.Addr())
+
+	// A listener that accepts connections and never answers holds each data
+	// connection at its handshake until the leg's bound.
+	hang, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("node: listening on the hanging endpoint: %v", err)
+	}
+	t.Cleanup(func() { _ = hang.Close() })
+	hung := make(chan net.Conn, 4)
+	go func() {
+		for {
+			conn, err := hang.Accept()
+			if err != nil {
+				return
+			}
+			hung <- conn
+		}
+	}()
+	relay.Endpoints([]FaultyEndpoint{{Protocol: relayproto.ProtocolWebSocket, URL: "wss://" + hang.Addr().String() + relayproto.PathConnect}})
+
+	registration, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity:   "held",
+		Addr:       relay.Addr(),
+		Kind:       "register",
+		APIKey:     relayClientTestAPIKey,
+		AutoAccept: true,
+		Bound:      3 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if registration.Answer.Kind != "registered" {
+		t.Fatalf("node: registration answer = %+v, want registered", registration.Answer)
+	}
+	go func() {
+		_, _ = agent.RelayClientOpen(RelayClientOpenSpec{
+			Addr:   relay.Addr(),
+			Kind:   "dial",
+			APIKey: relayClientTestAPIKey,
+			DialID: targetID,
+			Bound:  3 * time.Second,
+		})
+	}()
+
+	// Both data connections reach the hanging endpoint only after the relay
+	// sent the dial event and the automatic accept leg answered it.
+	for i := 0; i < 2; i++ {
+		select {
+		case conn := <-hung:
+			t.Cleanup(func() { _ = conn.Close() })
+		case <-time.After(5 * time.Second):
+			t.Fatalf("node: %d data connections reached the hanging endpoint, want 2", i)
+		}
+	}
+
+	// The accept leg cannot join against the hanging endpoint, so the event
+	// must stay out of the registration's events.
+	for i := 0; i < 20; i++ {
+		events, err := agent.RelayClientEvents(registration.Leg)
+		if err != nil {
+			t.Fatalf("node: reading the registration leg's events: %v", err)
+		}
+		for _, event := range events.Events {
+			if event.Kind == "dial" {
+				t.Fatalf("node: a dial event was reported before its accept leg held: %+v", event)
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	event := waitRelayClientEvent(t, agent, registration.Leg, "dial", 5*time.Second)
+	if event.AcceptErr == "" {
+		t.Fatalf("node: dial event = %+v, want the accept leg's error", event)
+	}
+}
+
 // TestRelayClientAcceptJoins checks that the accept kind answers a dial by its
 // id and joins the pair.
 func TestRelayClientAcceptJoins(t *testing.T) {

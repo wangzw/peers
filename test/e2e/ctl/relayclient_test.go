@@ -53,12 +53,9 @@ func TestCtlRelayClient(t *testing.T) {
 	if dial.Answer.Kind != "joined" || dial.Answer.Status != 101 {
 		t.Fatalf("dial answer = %+v, want joined 101", dial.Answer)
 	}
-	event := waitCtlEvent(t, client, target.Leg, "dial")
+	event := waitCtlAcceptedDial(t, client, target.Leg)
 	if event.DialID == "" || event.DialerTag == "" {
 		t.Fatalf("dial event = %+v, want a dial id and a dialer tag", event)
-	}
-	if event.AcceptLeg == "" || event.AcceptErr != "" {
-		t.Fatalf("dial event = %+v, want an accepted leg", event)
 	}
 
 	if err := client.RelayClientPump(ctx, ctl.RelayClientPumpRequest{Leg: dial.Leg, DurationMS: 50}); err != nil {

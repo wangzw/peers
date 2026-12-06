@@ -706,13 +706,16 @@ func TestCtlFaultyRelayInvalidateKey(t *testing.T) {
 func TestCtlFaultyRelayCloseRelayed(t *testing.T) {
 	_, client := newTestAgent(t)
 	addr := startCtlFaultyRelayTLS(t, client)
-	openCtlRegister(t, client, addr, ctlTargetID)
+	target := openCtlRegister(t, client, addr, ctlTargetID)
 	dial := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
 		Addr: addr, Kind: "dial", APIKey: ctlKeyB, DialID: ctlTargetID, BoundMS: 5000,
 	})
 	if dial.Answer.Kind != "joined" {
 		t.Fatalf("dial answer = %+v, want joined", dial.Answer)
 	}
+	// The relay registers the relayed connection only once the registration's
+	// automatic accept leg holds.
+	waitCtlAcceptedDial(t, client, target.Leg)
 	result := ctlControl(t, client, ctl.FaultyRelayControlRequest{
 		Op: "close_relayed", ID: ctlTargetID, CloseCode: uint16(relayproto.CloseRelayStopping),
 	})
@@ -772,6 +775,30 @@ func ctlLegEvents(t *testing.T, client *ctl.Client, leg string) ctl.RelayClientE
 		t.Fatalf("RelayClientEvents(%s): %v", leg, err)
 	}
 	return events
+}
+
+// waitCtlAcceptedDial waits for the first dial event on leg that reports its
+// accept leg, and returns it.
+func waitCtlAcceptedDial(t *testing.T, client *ctl.Client, leg string) ctl.RelayClientEvent {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		for _, event := range ctlLegEvents(t, client, leg).Events {
+			if event.Kind != "dial" {
+				continue
+			}
+			if event.AcceptErr != "" {
+				t.Fatalf("dial event = %+v, want an accepted leg", event)
+			}
+			if event.AcceptLeg != "" {
+				return event
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leg %s received no accepted dial event within 5s", leg)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // waitCtlEvent waits for the first event of the wanted kind on leg.
