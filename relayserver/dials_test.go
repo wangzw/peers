@@ -53,6 +53,19 @@ func startDialPerforming(ctx context.Context, ts *httptest.Server, key, rid stri
 	return ch
 }
 
+// awaitDialCall reads a dial result, failing the test when it does not arrive
+// within sseReadTimeout.
+func awaitDialCall(t *testing.T, ch <-chan dialCall) dialCall {
+	t.Helper()
+	select {
+	case call := <-ch:
+		return call
+	case <-time.After(sseReadTimeout):
+		t.Fatalf("the dial did not finish within %v", sseReadTimeout)
+		return dialCall{}
+	}
+}
+
 // openTargetRegistration registers the fixture under key and returns its reader.
 func openTargetRegistration(t *testing.T, srv *Server, ts *httptest.Server, key string, f regFixture) (*http.Response, *bufio.Reader) {
 	t.Helper()
@@ -133,6 +146,130 @@ func TestDialNotRegistered(t *testing.T) {
 	_ = json.Unmarshal(call.body, &body)
 	if body.Error.Code != relayproto.CodeTargetNotRegistered {
 		t.Fatalf("code = %q", body.Error.Code)
+	}
+}
+
+// TestDialEndpointUsesWSS checks that the endpoint list of a dial names the
+// connect path over wss at the relay's canonical address.
+func TestDialEndpointUsesWSS(t *testing.T) {
+	srv, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	target := newRegFixture(t, cfg.Address, 85)
+	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+	defer func() { _ = resp.Body.Close() }()
+	readSSEEvent(t, reader, relayproto.EventRegistered)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startDialPerforming(ctx, ts, routingKey, target.rid)
+	data := readSSEEvent(t, reader, relayproto.EventDial)
+	event, err := relayproto.DecodeEvent(relayproto.EventDial, data)
+	if err != nil {
+		t.Fatalf("decode dial: %v", err)
+	}
+	endpoints := event.(relayproto.Dial).Endpoints
+	if len(endpoints) != 1 {
+		t.Fatalf("endpoints = %+v", endpoints)
+	}
+	want := "wss://" + cfg.Address + relayproto.PathConnect
+	if endpoints[0].URL != want {
+		t.Fatalf("endpoint URL = %q, want %q", endpoints[0].URL, want)
+	}
+}
+
+// countRemainingEvents reads SSE events until the stream ends and returns how
+// many of each it saw.
+func countRemainingEvents(t *testing.T, reader *bufio.Reader) map[string]int {
+	t.Helper()
+	done := make(chan map[string]int, 1)
+	go func() {
+		counts := map[string]int{}
+		name := ""
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				done <- counts
+				return
+			}
+			line = strings.TrimRight(line, "\r\n")
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+			case line == "":
+				if name != "" {
+					counts[name]++
+					name = ""
+				}
+			}
+		}
+	}()
+	select {
+	case counts := <-done:
+		return counts
+	case <-time.After(sseReadTimeout):
+		t.Fatalf("the registration stream did not end within %v", sseReadTimeout)
+		return nil
+	}
+}
+
+// TestDialRefusedNotifiesRegistrationOncePerMinute checks that a dial refused
+// at the target's limit writes dial_refused at most once per minute per limit.
+func TestDialRefusedNotifiesRegistrationOncePerMinute(t *testing.T) {
+	srv, ts, _, clock, _ := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	// A long registration timeout keeps the registration alive across the minute
+	// below without keepalives.
+	cfg.RegistrationTimeout = 5 * time.Minute
+	cfg.IdleTimeout = 10 * time.Minute
+	if err := srv.Reconfigure(cfg); err != nil {
+		t.Fatalf("Reconfigure: %v", err)
+	}
+	limits := newUserLimits()
+	srv.ledger.setLimits(limits)
+	target := newRegFixture(t, cfg.Address, 86)
+	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+	defer func() { _ = resp.Body.Close() }()
+	readSSEEvent(t, reader, relayproto.EventRegistered)
+
+	// Hold one relayed connection so a later dial is refused at the target's
+	// limit, then let the handshake share expire so the refusal is the limit's.
+	dialerToken, targetToken := dialAcceptOn(t, srv, ts, reader, target.rid)
+	first, second := openBoth(t, ts, dialerToken, targetToken)
+	defer func() { _ = first.Close() }()
+	defer func() { _ = second.Close() }()
+	clock.Advance(handshakeWindow + time.Second)
+	limits.set("bob", Limits{RelayedConnections: 1})
+
+	// The first refusal is written.
+	if call := awaitDialCall(t, startDialPerforming(context.Background(), ts, routingKey, target.rid)); call.status != http.StatusServiceUnavailable {
+		t.Fatalf("first refused dial status = %d", call.status)
+	}
+	readSSEEvent(t, reader, relayproto.EventDialRefused)
+
+	// Just under a minute later, a second refusal is still suppressed.
+	clock.Advance(time.Minute - time.Second)
+	if call := awaitDialCall(t, startDialPerforming(context.Background(), ts, routingKey, target.rid)); call.status != http.StatusServiceUnavailable {
+		t.Fatalf("second refused dial status = %d", call.status)
+	}
+
+	// Past the minute a refusal is written again.
+	clock.Advance(2 * time.Second)
+	if call := awaitDialCall(t, startDialPerforming(context.Background(), ts, routingKey, target.rid)); call.status != http.StatusServiceUnavailable {
+		t.Fatalf("third refused dial status = %d", call.status)
+	}
+
+	// Replace the registration so its stream ends after its queued events, then
+	// count the dial_refused events written after the first was read: exactly
+	// one, from the third dial.
+	body := target.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), bobKey), target.rid)
+	secondResp, secondReader := openRegistration(t, ts, bobKey, body)
+	defer func() { _ = secondResp.Body.Close() }()
+	readSSEEvent(t, secondReader, relayproto.EventRegistered)
+	if counts := countRemainingEvents(t, reader); counts[relayproto.EventDialRefused] != 1 {
+		t.Fatalf("dial_refused events after the first = %d, want 1; the second refusal was not suppressed", counts[relayproto.EventDialRefused])
 	}
 }
 

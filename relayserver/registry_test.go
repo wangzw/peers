@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -249,6 +251,114 @@ func TestRegistrationServesImmediateDial(t *testing.T) {
 		t.Fatal("the dial event carries no dial id")
 	}
 	<-dialCh
+}
+
+// postRegistrationStatus posts a registration over a served listener and
+// returns its status and, for a refusal, its error body. An accepted
+// registration is closed at once and reported as a zero body.
+func postRegistrationStatus(t *testing.T, ts *httptest.Server, key string, body []byte) (int, relayproto.ErrorBody) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, ts.URL+relayproto.PathRegistrations, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		_ = resp.Body.Close()
+		return resp.StatusCode, relayproto.ErrorBody{}
+	}
+	data, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	decoded, err := relayproto.DecodeErrorBody(data)
+	if err != nil {
+		t.Fatalf("decode error body %q: %v", data, err)
+	}
+	return resp.StatusCode, decoded
+}
+
+// TestRegistrationRejectsInvalidPublicKeyPoints checks that a public key of the
+// right length that is a small-order point or not canonically encoded is refused
+// at the public-key check, before the rendezvous id is compared.
+func TestRegistrationRejectsInvalidPublicKeyPoints(t *testing.T) {
+	srv, _, _, _, _ := newRoutingServer(t)
+	h := srv.Handler()
+	cfg := srv.config()
+	f := newRegFixture(t, cfg.Address, 70)
+	keys := []string{
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"ed" + strings.Repeat("ff", 30) + "7f",
+	}
+	for i, text := range keys {
+		raw, err := hex.DecodeString(text)
+		if err != nil {
+			t.Fatalf("decode key %d: %v", i, err)
+		}
+		nonce := obtainNonce(t, h, routingKey)
+		body := mustJSON(t, relayproto.RegistrationRequest{
+			PublicKey:    base64.RawURLEncoding.EncodeToString(raw),
+			Address:      cfg.Address,
+			RendezvousID: f.rid,
+			Nonce:        nonce,
+			Signature:    strings.Repeat("A", 86),
+		})
+		rec := postRegistration(h, routingKey, body)
+		got := decodeError(t, rec)
+		if rec.Code != http.StatusBadRequest || got.Error.Code != relayproto.CodeBadRegistration || got.Error.Detail != relayproto.DetailPublicKey {
+			t.Fatalf("key %d: status %d code %q detail %q, want 400 bad_registration public_key", i, rec.Code, got.Error.Code, got.Error.Detail)
+		}
+	}
+}
+
+// TestRegistrationKeepsNonceAcrossAnAddressRefusal checks that a registration
+// refused before the nonce check leaves the nonce unused, so the same nonce
+// still registers with the right address.
+func TestRegistrationKeepsNonceAcrossAnAddressRefusal(t *testing.T) {
+	srv, _, _, _, _ := newRoutingServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	cfg := srv.config()
+	f := newRegFixture(t, cfg.Address, 71)
+	nonce := obtainNonce(t, srv.Handler(), routingKey)
+
+	rec := postRegistration(srv.Handler(), routingKey, f.registrationBody(t, "other.example:443", nonce, f.rid))
+	if got := decodeError(t, rec); rec.Code != http.StatusConflict || got.Error.Code != relayproto.CodeAddressMismatch {
+		t.Fatalf("wrong-address registration: status %d code %q", rec.Code, got.Error.Code)
+	}
+	status, body := postRegistrationStatus(t, ts, routingKey, f.registrationBody(t, cfg.Address, nonce, f.rid))
+	if status != http.StatusOK {
+		t.Fatalf("the refused attempt consumed the nonce: status %d code %q", status, body.Error.Code)
+	}
+}
+
+// TestRegistrationRefusesExpiredAndForeignNonces checks that a nonce that has
+// expired, or that was issued to another relay user, is refused nonce_invalid.
+func TestRegistrationRefusesExpiredAndForeignNonces(t *testing.T) {
+	srv, users, clock, _, _ := newRoutingServer(t)
+	users.add(keyHash(bobKey), KeyInfo{User: "bob", KeyID: "wxyz2345", State: KeyValid})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	h := srv.Handler()
+	cfg := srv.config()
+	f := newRegFixture(t, cfg.Address, 72)
+
+	nonce := obtainNonce(t, h, routingKey)
+	clock.Advance(nonceLifetime + time.Second)
+	status, body := postRegistrationStatus(t, ts, routingKey, f.registrationBody(t, cfg.Address, nonce, f.rid))
+	if status != http.StatusBadRequest || body.Error.Code != relayproto.CodeNonceInvalid {
+		t.Fatalf("expired nonce: status %d code %q, want 400 nonce_invalid", status, body.Error.Code)
+	}
+
+	nonce = obtainNonce(t, h, bobKey)
+	status, body = postRegistrationStatus(t, ts, routingKey, f.registrationBody(t, cfg.Address, nonce, f.rid))
+	if status != http.StatusBadRequest || body.Error.Code != relayproto.CodeNonceInvalid {
+		t.Fatalf("foreign nonce: status %d code %q, want 400 nonce_invalid", status, body.Error.Code)
+	}
 }
 
 func mustJSON(t *testing.T, value any) []byte {

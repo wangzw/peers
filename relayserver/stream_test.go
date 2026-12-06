@@ -2,10 +2,13 @@ package relayserver
 
 import (
 	"bufio"
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -122,6 +125,125 @@ func TestKeepalive(t *testing.T) {
 	rec = doRequest(srv.Handler(), http.MethodPost, relayproto.PathRegistrations+"/"+regID+"/keepalive", routingKey, "", nil)
 	if rec.Code != 404 {
 		t.Fatalf("keepalive after the timeout status = %d", rec.Code)
+	}
+}
+
+// TestKeepaliveWithinSpacingIgnored checks that a keepalive sent within the
+// five-second spacing does not restart the registration timeout, so the
+// registration still ends at its original deadline.
+func TestKeepaliveWithinSpacingIgnored(t *testing.T) {
+	srv, _, clock, _, _ := newRoutingServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	cfg := srv.config()
+	f := newRegFixture(t, cfg.Address, 80)
+	body := f.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), f.rid)
+	resp, reader := openRegistration(t, ts, routingKey, body)
+	defer func() { _ = resp.Body.Close() }()
+	data := readSSEEvent(t, reader, relayproto.EventRegistered)
+	event, err := relayproto.DecodeEvent(relayproto.EventRegistered, data)
+	if err != nil {
+		t.Fatalf("decode registered: %v", err)
+	}
+	regID := event.(relayproto.Registered).RegistrationID
+
+	clock.WaitArmedFor(t, cfg.RegistrationTimeout)
+	// Four seconds is within the five-second spacing the design states, so this
+	// keepalive must not restart the registration timeout.
+	clock.Advance(4 * time.Second)
+	if rec := doRequest(srv.Handler(), http.MethodPost, relayproto.PathRegistrations+"/"+regID+"/keepalive", routingKey, "", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("keepalive within the spacing status = %d", rec.Code)
+	}
+	// Go past the original deadline: an ignored keepalive leaves it in place,
+	// so the registration must have ended.
+	clock.Advance(cfg.RegistrationTimeout - 4*time.Second + time.Second)
+	waitFor(t, func() bool { return srv.Snapshot().Registrations == 0 })
+	rec := doRequest(srv.Handler(), http.MethodPost, relayproto.PathRegistrations+"/"+regID+"/keepalive", routingKey, "", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("keepalive after the original deadline status = %d: the keepalive within the spacing moved the deadline", rec.Code)
+	}
+}
+
+// stallingWriter is a ResponseWriter whose first write (the registered event)
+// succeeds and whose later writes block until the write deadline and then fail,
+// as a client that stopped reading makes the connection do. A write with no
+// deadline blocks until the test releases it, as a real connection would.
+type stallingWriter struct {
+	mu       sync.Mutex
+	header   http.Header
+	deadline time.Time
+	writes   int
+	released chan struct{}
+}
+
+func (w *stallingWriter) Header() http.Header { return w.header }
+func (w *stallingWriter) WriteHeader(int)     {}
+func (w *stallingWriter) Flush()              {}
+func (w *stallingWriter) SetWriteDeadline(t time.Time) error {
+	w.mu.Lock()
+	w.deadline = t
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *stallingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n := w.writes
+	w.writes++
+	deadline := w.deadline
+	w.mu.Unlock()
+	if n == 0 {
+		return len(p), nil
+	}
+	if deadline.IsZero() {
+		<-w.released
+		return 0, os.ErrDeadlineExceeded
+	}
+	for time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	return 0, os.ErrDeadlineExceeded
+}
+
+// TestRegistrationStreamWriteTimeout checks that a registration stream whose
+// client stops reading ends with write_timeout once a write passes
+// StreamWriteTimeout.
+func TestRegistrationStreamWriteTimeout(t *testing.T) {
+	srv, _, clock, sink, _ := newRoutingServer(t)
+	cfg := srv.config()
+	cfg.StreamWriteTimeout = 50 * time.Millisecond
+	if err := srv.Reconfigure(cfg); err != nil {
+		t.Fatalf("Reconfigure: %v", err)
+	}
+	f := newRegFixture(t, cfg.Address, 81)
+	body := f.registrationBody(t, cfg.Address, obtainNonce(t, srv.Handler(), routingKey), f.rid)
+	req := httptest.NewRequest(http.MethodPost, relayproto.PathRegistrations, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+routingKey)
+	w := &stallingWriter{header: http.Header{}, released: make(chan struct{})}
+	t.Cleanup(func() { close(w.released) })
+	handler := srv.Handler()
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(w, req)
+		close(done)
+	}()
+
+	clock.WaitArmedFor(t, cfg.HeartbeatInterval)
+	clock.Advance(cfg.HeartbeatInterval)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the registration did not end after the write deadline")
+	}
+	found := false
+	for _, event := range sink.recorded() {
+		if closed, ok := event.(RegistrationClosed); ok && closed.CloseReason == regWriteTimeout {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no RegistrationClosed with write_timeout was reported")
 	}
 }
 
