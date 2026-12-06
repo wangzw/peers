@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
-	"github.com/wangzw/peers/test/e2e/node"
 )
 
 const (
@@ -108,8 +107,8 @@ func exerciseRelayService(t *testing.T) {
 		t.Errorf("the relay runs with pid %d after an install without a certificate", pid)
 	}
 
-	certFile, keyFile, fingerprint := writeRelayCertificate(t)
-	setRelayConfigCertificate(t, certFile, keyFile)
+	fingerprint := ""
+	setRelayConfigV2(t, "127.0.0.1:17444")
 
 	started := runRelayUser(t, "service", "start", "--relay")
 	if started.ExitCode != 0 {
@@ -291,31 +290,12 @@ func relayDisabled(t *testing.T, domain string) bool {
 	return strings.Contains(string(out), `"`+relayServiceLabel+`" => disabled`)
 }
 
-func writeRelayCertificate(t *testing.T) (certFile, keyFile, fingerprint string) {
+// setRelayConfigV2 writes a version 2 relay configuration: the address Brokers
+// use and the self-signed TLS mode, for which the relay generates its
+// certificate in its data directory.
+func setRelayConfigV2(t *testing.T, address string) {
 	t.Helper()
-	ca, err := node.NewTestCA()
-	if err != nil {
-		t.Fatalf("creating the test certificate authority: %v", err)
-	}
-	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{"127.0.0.1", "localhost"}})
-	if err != nil {
-		t.Fatalf("issuing the relay certificate: %v", err)
-	}
-	dir := t.TempDir()
-	certFile = filepath.Join(dir, "relay-cert.pem")
-	keyFile = filepath.Join(dir, "relay-key.pem")
-	if err := os.WriteFile(certFile, leaf.CertPEM, 0o600); err != nil {
-		t.Fatalf("writing %s: %v", certFile, err)
-	}
-	if err := os.WriteFile(keyFile, leaf.KeyPEM, 0o600); err != nil {
-		t.Fatalf("writing %s: %v", keyFile, err)
-	}
-	return certFile, keyFile, leaf.Fingerprint
-}
-
-func setRelayConfigCertificate(t *testing.T, certFile, keyFile string) {
-	t.Helper()
-	content := fmt.Sprintf("relay:\n  tls_cert_file: %q\n  tls_key_file: %q\n", certFile, keyFile)
+	content := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n", address)
 	path := relayConfigPath()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("writing %s: %v", path, err)

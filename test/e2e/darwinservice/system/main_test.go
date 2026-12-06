@@ -3,9 +3,11 @@
 // Package system exercises the system-level launchd installation on macOS. The
 // suite starts as root, because the requirements it checks say the system level
 // runs as root: REQ-broker-config-096 (the system level runs as root),
-// REQ-broker-config-089 (a system-level relay service runs as root),
-// REQ-update-038 (peers update run as root updates the system installation) and
-// REQ-broker-config-129 (the system Broker's access check runs as root). Steps
+// REQ-broker-config-088 (the system-level relay service is installed and
+// controlled as root), REQ-broker-config-135 (installing the relay service as
+// root creates the relay account and group), REQ-update-038 (peers update run
+// as root updates the system installation) and REQ-broker-config-129 (the
+// system Broker's access check runs as root). Steps
 // that must run as an ordinary account drop privileges to the account
 // PEERS_TEST_ACCOUNT names.
 package system
@@ -42,7 +44,7 @@ const (
 	// rootSkipLine is the one line a non-root start prints before exiting 0.
 	// The example command uses placeholders, not the running account,
 	// directory or binary path.
-	rootSkipLine = "skip: github.com/wangzw/peers/test/e2e/darwinservice/system needs root to exercise REQ-broker-config-096, REQ-broker-config-089, REQ-update-038, REQ-broker-config-129; start it as root, for example: sudo env PEERS_TEST_ACCOUNT=<account> PEERS_E2E_DARWIN_BIN_DIR=<dir> <dir>/system.test -test.v"
+	rootSkipLine = "skip: github.com/wangzw/peers/test/e2e/darwinservice/system needs root to exercise REQ-broker-config-096, REQ-broker-config-088, REQ-broker-config-135, REQ-update-038, REQ-broker-config-129; start it as root, for example: sudo env PEERS_TEST_ACCOUNT=<account> PEERS_E2E_DARWIN_BIN_DIR=<dir> <dir>/system.test -test.v"
 
 	// serviceStartBound covers launchd's RunAtLoad start after install, with
 	// room for a loaded runner.
@@ -76,6 +78,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
+	cleanupRelayAccount()
 	removeInstalledBinaries()
 	os.Exit(code)
 }

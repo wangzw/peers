@@ -12,14 +12,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 	"github.com/wangzw/peers/test/e2e/harness"
-	"github.com/wangzw/peers/test/e2e/node"
 )
 
 const (
@@ -48,11 +49,11 @@ func relayUsersPath() string {
 }
 
 func relayStatusPath() string {
-	return "/var/run/peers/relay-status.json"
+	return "/var/lib/peers-relay/run/relay-status.json"
 }
 
 // TestRelayServiceLaunchDaemon checks the relay service at the system level
-// under root, where the daemon plist names UserName root.
+// under root, where the daemon plist names UserName _peers-relay.
 func TestRelayServiceLaunchDaemon(t *testing.T) {
 	exerciseRelayService(t)
 }
@@ -102,8 +103,11 @@ func exerciseRelayService(t *testing.T) {
 			t.Errorf("the relay start command carries the level flag %s: %q", flag, args)
 		}
 	}
-	if got := dsutil.PlistKeyString(t, plist, readRelayFile(t, plist), "UserName"); got != "root" {
-		t.Errorf("UserName of %s = %q, want %q", plist, got, "root")
+	if got := dsutil.PlistKeyString(t, plist, readRelayFile(t, plist), "UserName"); got != "_peers-relay" {
+		t.Errorf("UserName of %s = %q, want %q", plist, got, "_peers-relay")
+	}
+	if got := dsutil.PlistKeyString(t, plist, readRelayFile(t, plist), "GroupName"); got != "_peers-relay" {
+		t.Errorf("GroupName of %s = %q, want %q", plist, got, "_peers-relay")
 	}
 
 	if _, loaded := relayLaunchctlPrint(domain); loaded {
@@ -116,8 +120,8 @@ func exerciseRelayService(t *testing.T) {
 		t.Errorf("the relay runs with pid %d after an install without a certificate", pid)
 	}
 
-	certFile, keyFile, fingerprint := writeRelayCertificate(t)
-	setRelayConfigCertificate(t, certFile, keyFile)
+	fingerprint := ""
+	setRelayConfigV2(t, "127.0.0.1:17444")
 
 	started := runRelayService(t, "service", "start", "--relay")
 	if started.ExitCode != 0 {
@@ -137,6 +141,16 @@ func exerciseRelayService(t *testing.T) {
 	}
 	relayBeforeBroker := relayPID(domain)
 	assertRelayStatusRunning(t, level, relayBeforeBroker, version)
+
+	refused := dsutil.RunWithin(t, serviceStartBound, installedBinary, "service", "run", "--relay")
+	if refused.ExitCode == 0 {
+		t.Errorf("a foreground run as root served the system-level relay")
+	}
+	if want := "a system-level relay runs as account _peers-relay"; !strings.Contains(refused.Stdout+refused.Stderr, want) {
+		t.Errorf("the root refusal does not name %q:\n%s%s", want, refused.Stdout, refused.Stderr)
+	}
+
+	assertRelaySystemAccountAndFiles(t, relayBeforeBroker)
 
 	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("installing the %s-level Broker service: exit %d\nstdout: %s\nstderr: %s",
@@ -158,6 +172,7 @@ func exerciseRelayService(t *testing.T) {
 	}
 	relayAfterRestart := waitForNewRelayPID(t, domain, relayBeforeBroker, restartBound)
 	assertRelayStatusRunning(t, level, relayAfterRestart, version)
+	assertRelaySystemAccountAndFiles(t, relayAfterRestart)
 	if got := launchdPID(domain); got != brokerPID {
 		t.Errorf("restarting the relay changed the Broker pid from %d to %d", brokerPID, got)
 	}
@@ -383,6 +398,96 @@ func resetRelayService(t *testing.T) {
 	_ = os.RemoveAll("/var/lib/peers/relay")
 }
 
+// cleanupRelayAccount removes what the suite's installations created once the
+// tests have run: the relay's data directory and run log and the _peers-relay
+// account and group, deleting the account and group only when they carry the
+// peers relay real name.
+func cleanupRelayAccount() {
+	_ = exec.Command("launchctl", "bootout", "system/"+relayServiceLabel).Run()
+	_ = os.Remove(relayDaemonPlistPath)
+	_ = os.RemoveAll("/var/lib/peers-relay")
+	_ = os.RemoveAll("/var/log/peers-relay")
+	for _, path := range []string{"/Users/_peers-relay", "/Groups/_peers-relay"} {
+		out, err := exec.Command("dscl", ".", "-read", path, "RealName").Output()
+		if err == nil && strings.Contains(string(out), "peers relay") {
+			_ = exec.Command("dscl", ".", "-delete", path).Run()
+		}
+	}
+}
+
+// dsclID reads the numeric attribute at path, such as UniqueID.
+func dsclID(t *testing.T, path, attr string) int {
+	t.Helper()
+	out, err := exec.Command("dscl", ".", "-read", path, attr).Output()
+	if err != nil {
+		t.Fatalf("dscl -read %s %s: %v", path, attr, err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 2 {
+		t.Fatalf("dscl -read %s %s = %q", path, attr, out)
+	}
+	id, err := strconv.Atoi(fields[len(fields)-1])
+	if err != nil {
+		t.Fatalf("dscl -read %s %s = %q", path, attr, out)
+	}
+	return id
+}
+
+// processUID returns the user id a process runs as.
+func processUID(t *testing.T, pid int) int {
+	t.Helper()
+	out, err := exec.Command("ps", "-o", "uid=", "-p", fmt.Sprintf("%d", pid)).Output()
+	if err != nil {
+		t.Fatalf("ps -o uid= -p %d: %v", pid, err)
+	}
+	uid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatalf("ps -o uid= -p %d = %q", pid, out)
+	}
+	return uid
+}
+
+// assertOwned checks the owner, group and mode of path.
+func assertOwned(t *testing.T, path string, uid, gid int, mode os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Errorf("stat %s: %v", path, err)
+		return
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Errorf("no owner information for %s", path)
+		return
+	}
+	if int(st.Uid) != uid || int(st.Gid) != gid || info.Mode().Perm() != mode {
+		t.Errorf("%s is %d:%d with mode %04o, want %d:%d with mode %04o",
+			path, st.Uid, st.Gid, info.Mode().Perm(), uid, gid, mode)
+	}
+}
+
+// assertRelaySystemAccountAndFiles checks the relay account and group and the
+// owners and modes of the relay's files and directories at the system level.
+func assertRelaySystemAccountAndFiles(t *testing.T, pid int) {
+	t.Helper()
+	uid := dsclID(t, "/Users/_peers-relay", "UniqueID")
+	gid := dsclID(t, "/Groups/_peers-relay", "PrimaryGroupID")
+	if uid == 0 {
+		t.Errorf("the relay account's user id is 0")
+	}
+	if got := processUID(t, pid); got != uid {
+		t.Errorf("the relay process runs as uid %d, want _peers-relay's %d", got, uid)
+	}
+	for _, path := range []string{relayConfigPath(), relayUsersPath()} {
+		assertOwned(t, path, 0, gid, 0o640)
+	}
+	for _, path := range []string{"/var/lib/peers-relay", "/var/lib/peers-relay/run"} {
+		assertOwned(t, path, uid, gid, 0o700)
+	}
+	assertOwned(t, "/var/log/peers-relay", uid, gid, 0o700)
+	assertOwned(t, "/var/log/peers-relay/relay.log", uid, gid, 0o600)
+}
+
 func relayLaunchctlPrint(domain string) (string, bool) {
 	return systemQuery(domain, relayServiceLabel)
 }
@@ -418,37 +523,19 @@ func relayDisabled(t *testing.T, domain string) bool {
 	return strings.Contains(string(out), `"`+relayServiceLabel+`" => disabled`)
 }
 
-func writeRelayCertificate(t *testing.T) (certFile, keyFile, fingerprint string) {
+// setRelayConfigV2 writes a version 2 relay configuration: the address Brokers
+// use and the self-signed TLS mode, for which the relay generates its
+// certificate in its data directory. The file belongs to root with the relay
+// group and mode 0640, as a system-level relay requires.
+func setRelayConfigV2(t *testing.T, address string) {
 	t.Helper()
-	ca, err := node.NewTestCA()
-	if err != nil {
-		t.Fatalf("creating the test certificate authority: %v", err)
-	}
-	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{"127.0.0.1", "localhost"}})
-	if err != nil {
-		t.Fatalf("issuing the relay certificate: %v", err)
-	}
-	dir := t.TempDir()
-	certFile = filepath.Join(dir, "relay-cert.pem")
-	keyFile = filepath.Join(dir, "relay-key.pem")
-	if err := os.WriteFile(certFile, leaf.CertPEM, 0o600); err != nil {
-		t.Fatalf("writing %s: %v", certFile, err)
-	}
-	if err := os.WriteFile(keyFile, leaf.KeyPEM, 0o600); err != nil {
-		t.Fatalf("writing %s: %v", keyFile, err)
-	}
-	return certFile, keyFile, leaf.Fingerprint
-}
-
-func setRelayConfigCertificate(t *testing.T, certFile, keyFile string) {
-	t.Helper()
-	content := fmt.Sprintf("relay:\n  tls_cert_file: %q\n  tls_key_file: %q\n", certFile, keyFile)
+	content := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n", address)
 	path := relayConfigPath()
 	tmp := filepath.Join(t.TempDir(), "relay.yaml")
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		t.Fatalf("writing %s: %v", tmp, err)
 	}
-	mustRun(t, "install", "-o", "root", "-g", "wheel", "-m", "0600", tmp, path)
+	mustRun(t, "install", "-o", "root", "-g", "_peers-relay", "-m", "0640", tmp, path)
 }
 
 func readRelayFile(t *testing.T, path string) []byte {
@@ -549,14 +636,15 @@ func installRunningSystemRelay(t *testing.T) string {
 	resetRelayService(t)
 	t.Cleanup(func() { resetRelayService(t) })
 
-	// Write the certificate configuration first, so the install starts the
-	// relay instead of leaving it installed and disabled. The configuration
-	// directory does not exist before the first system installation.
-	certFile, keyFile, fingerprint := writeRelayCertificate(t)
-	if err := os.MkdirAll("/etc/peers", 0o755); err != nil {
-		t.Fatalf("creating /etc/peers: %v", err)
+	// The first install creates the relay account and group and leaves the
+	// service not started; the configuration then names the account's group, and
+	// the second install starts the relay. Installing first keeps the order of
+	// the account creation and the configuration file from mattering.
+	fingerprint := ""
+	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
+		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	setRelayConfigCertificate(t, certFile, keyFile)
+	setRelayConfigV2(t, "127.0.0.1:17444")
 	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
 		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
