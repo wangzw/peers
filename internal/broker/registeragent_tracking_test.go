@@ -2,6 +2,7 @@ package broker
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,6 +186,132 @@ func TestRegisterAgentIDAndRefStableAcrossRename(t *testing.T) {
 	}
 	if topics := tb.topics.TopicsOf(a.id); len(topics) != 1 || topics[0] != "t1" {
 		t.Fatalf("topics = %v, want [t1]", topics)
+	}
+}
+
+// TestRegisterAgentRenameNotifiesTopicOnce checks that a rename reaches the
+// topic table exactly once. A second notification would arrive after the
+// agent_changed event that announces the same rename, so a reader that waits for
+// the next notification could take the rename for a later status change.
+func TestRegisterAgentRenameNotifiesTopicOnce(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "worker", withStableID("api-1"))
+	tb.topics.ResetCalls()
+
+	a.rename("worker2")
+	a.changed(eventTimeout)
+
+	// One stream handles its reports in order, so once this status change
+	// reaches the table every notification of the earlier rename has been
+	// recorded.
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	waitForReg(t, "the status change to reach the topic table", func() bool {
+		call, ok := tb.topics.LastAgentChanged(a.id)
+		return ok && call.Status == "busy"
+	})
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 2 {
+		t.Fatalf("a rename and a status change made %d AgentChanged calls, want 2: %+v", len(calls), calls)
+	}
+	if calls[0].Name != "worker2" || calls[0].PrevName != "worker" {
+		t.Fatalf("rename AgentChanged = %+v, want name worker2 and previous name worker", calls[0])
+	}
+	if calls[1].Status != "busy" {
+		t.Fatalf("status AgentChanged = %+v, want status busy", calls[1])
+	}
+}
+
+// TestRegisterAgentRenameAndStatusChangeNotifyOnce checks that one update that
+// changes both the name and the status reaches the topic table once, carrying
+// the new name and the new status.
+func TestRegisterAgentRenameAndStatusChangeNotifyOnce(t *testing.T) {
+	tb := newTestBroker(t)
+	registerAgentAs(t, tb, nil, "worker", withStableID("api-1"))
+	tb.topics.ResetCalls()
+
+	// Re-registering the same stable identifier attaches to the same agent and
+	// applies the stated name and status as one update.
+	registerAgentAs(t, tb, nil, "worker2",
+		withStableID("api-1"), withStatus(localpb.AgentStatus_AGENT_STATUS_BUSY))
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 1 {
+		t.Fatalf("one update changing name and status made %d AgentChanged calls, want 1: %+v", len(calls), calls)
+	}
+	if calls[0].Name != "worker2" || calls[0].PrevName != "worker" || calls[0].Status != "busy" {
+		t.Fatalf("AgentChanged = %+v, want name worker2, previous name worker, status busy", calls[0])
+	}
+}
+
+// TestRegisterAgentRenameWithUnchangedAddressNotifiesTopic checks that a rename
+// whose rendered display address is unchanged, because two long names shorten
+// to the same address, still reaches the topic table once with the full new name
+// and the previous name.
+func TestRegisterAgentRenameWithUnchangedAddressNotifiesTopic(t *testing.T) {
+	tb := newTestBroker(t)
+	prefix := strings.Repeat("a", 60)
+	oldName := prefix + "-one"
+	newName := prefix + "-two"
+	a := registerAgentAs(t, tb, nil, oldName, withStableID("api-1"))
+
+	before, ok := tb.b.lookupAgent(a.id)
+	if !ok {
+		t.Fatal("the agent is not in the table")
+	}
+	tb.topics.ResetCalls()
+
+	a.rename(newName)
+	a.changed(eventTimeout)
+
+	// One stream handles its reports in order, so once this status change
+	// reaches the table every notification of the earlier rename has been
+	// recorded.
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	waitForReg(t, "the status change to reach the topic table", func() bool {
+		call, ok := tb.topics.LastAgentChanged(a.id)
+		return ok && call.Status == "busy"
+	})
+
+	after, ok := tb.b.lookupAgent(a.id)
+	if !ok {
+		t.Fatal("the agent left the table")
+	}
+	if after.Address != before.Address {
+		t.Fatalf("address after the rename = %q, want the unchanged %q", after.Address, before.Address)
+	}
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 2 {
+		t.Fatalf("the rename and the status change made %d AgentChanged calls, want 2: %+v", len(calls), calls)
+	}
+	if calls[0].Name != newName || calls[0].PrevName != oldName {
+		t.Fatalf("rename AgentChanged = %+v, want name %q and previous name %q", calls[0], newName, oldName)
+	}
+	if calls[1].Status != "busy" {
+		t.Fatalf("status AgentChanged = %+v, want status busy", calls[1])
+	}
+}
+
+// TestRegisterAgentStatusChangeNotifiesTopicOnce checks that a status change
+// alone reaches the topic table once.
+func TestRegisterAgentStatusChangeNotifiesTopicOnce(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "worker", withStableID("api-1"))
+	tb.topics.ResetCalls()
+
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	waitForReg(t, "the status change to reach the topic table", func() bool {
+		call, ok := tb.topics.LastAgentChanged(a.id)
+		return ok && call.Status == "busy"
+	})
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 1 {
+		t.Fatalf("a status change made %d AgentChanged calls, want 1: %+v", len(calls), calls)
+	}
+	if calls[0].Status != "busy" {
+		t.Fatalf("AgentChanged = %+v, want status busy", calls[0])
 	}
 }
 
