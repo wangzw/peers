@@ -106,14 +106,68 @@ func TestREQUpdate034_IntervalChange(t *testing.T) {
 	relayUpdateCheckSpacings(t, "the 1h interval", relayUpdateRequestTimes(t, fake, 7*time.Second), 2*time.Second)
 }
 
+// relay032InfoFile carries the relay address and other's key; relay032PairFile
+// carries the pairing address and key; relay032PeerSelfFile and
+// relay032OtherSelfFile carry each role's agent address.
+const (
+	relay032InfoFile      = "relay-032-info"
+	relay032PairFile      = "relay-032-pair"
+	relay032PeerSelfFile  = "relay-032-peer-self"
+	relay032OtherSelfFile = "relay-032-other-self"
+	relay032BReadyFile    = "relay-032-b-ready"
+	relay032BDoneFile     = "relay-032-b-done"
+)
+
+const (
+	// relay032InfoBound bounds host B's wait for host A's relay info. Before host
+	// A writes it, the relay start waits at EventTimeout for its status record,
+	// then again at EventTimeout for the users file to be adopted, host A waits
+	// ten seconds for the failed check request, and the second key's adoption
+	// waits at EventTimeout; one EventTimeout is margin.
+	relay032InfoBound = 3*harness.EventTimeout + 10*time.Second + harness.EventTimeout
+	// relay032OtherSelfBound bounds host A's wait for host B's agent address.
+	// Host A writes the relay info and the pairing file before it waits, so host
+	// B reads both at once; before it writes its address it starts its Broker at
+	// EventTimeout, opens its session at EventTimeout, waits at EventTimeout for
+	// the relay states and once for the peer link, connects and joins the topic
+	// (single calls, each at most EventTimeout) and waits ListAgentsWaitBound for
+	// each of its two registrations and for its own address; one EventTimeout is
+	// margin.
+	relay032OtherSelfBound = 6*harness.EventTimeout + 3*harness.ListAgentsWaitBound + harness.EventTimeout
+	// relay032ReadyBound bounds host A's wait for host B's ready marker. After A
+	// sees B, B still runs its own visibility wait, bounded by ListAgentsWaitBound,
+	// before it writes the marker; one EventTimeout is margin.
+	relay032ReadyBound = harness.ListAgentsWaitBound + harness.EventTimeout
+	// relay032DoneBound bounds host A's wait for host B's done marker after the
+	// single send. It covers B's WaitFrame, bounded by EventTimeout, plus margin.
+	relay032DoneBound = harness.EventTimeout + harness.EventTimeout
+)
+
 // TestREQUpdate032_FailedCheckKeepsRelaying checks that a failing version check
-// does not affect registration at the relay or a relayed link.
+// does not affect registration at the relay or a relayed link. It runs as peer
+// on role A, which owns the relay and its Broker, and as other on role B, which
+// runs the paired Broker.
 func TestREQUpdate032_FailedCheckKeepsRelaying(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
-		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunAccountPair(t, syscontainer.Plain, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		relayUpdate032HostA(t)
+	case syscontainer.RoleB:
+		relayUpdate032HostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
+
+func relayUpdate032HostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
 	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))
 	fake.SetFailure(true)
 	r := relayStatusStartRelayAt(t, updateStagedOldBinary(), relayUpdateEnv(fake, "3600"),
@@ -124,11 +178,7 @@ func TestREQUpdate032_FailedCheckKeepsRelaying(t *testing.T) {
 
 	secondKey := relayStatusIssueKey(t, "alice")
 	relayStatusWaitAdopted(t, r.paths.StatusFile, 1, 2)
-	for _, broker := range []struct{ account, key string }{
-		{"peer", r.key},
-		{"other", secondKey},
-	} {
-		config := fmt.Sprintf(`broker:
+	config := fmt.Sprintf(`broker:
   listen: ""
 relays:
   home:
@@ -138,18 +188,14 @@ relays:
     register: true
 update:
   check: false
-`, r.addr, broker.key)
-		writeAccountFile(t, broker.account, "/home/"+broker.account+"/.peers/config.yaml", config)
-	}
+`, r.addr, r.key)
+	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", config)
+	syscontainer.PairWrite(t, relay032InfoFile, []byte(r.addr+"\n"+secondKey+"\n"))
 	syscontainer.StartUserBroker(t, "peer")
-	syscontainer.StartUserBroker(t, "other")
 
 	peerSess := syscontainer.NewSession(t, "peer", "upd032peer")
-	otherSess := syscontainer.NewSession(t, "other", "upd032other")
 	relayStatusWaitRelayStates(t, peerSess, map[string]string{"home": "registered"})
-	relayStatusWaitRelayStates(t, otherSess, map[string]string{"home": "registered"})
 	e2eSysWaitRegistered(t, peerSess)
-	e2eSysWaitRegistered(t, otherSess)
 
 	pairing, isError := peerSess.Call(t, "create_pairing_key", map[string]any{})
 	if isError {
@@ -160,29 +206,80 @@ update:
 		t.Fatalf("decoding create_pairing_key: %v", err)
 	}
 	address := relayStatusAddressIn(t, pair.Addresses, r.addr)
-	if text, isError := otherSess.Call(t, "connect_broker", map[string]any{"address": address, "key": pair.Key}); isError {
+	syscontainer.PairWrite(t, relay032PairFile, []byte(address+"\n"+pair.Key+"\n"))
+
+	const topic = "e2e/update-check-failure-relay"
+	e2eSysJoinTopic(t, peerSess, topic)
+	peerSelf := e2eSysSelfAddress(t, peerSess)
+	syscontainer.PairWrite(t, relay032PeerSelfFile, []byte(peerSelf+"\n"))
+	otherSelf := strings.TrimSpace(string(syscontainer.PairAwait(t, relay032OtherSelfFile, relay032OtherSelfBound)))
+	e2eSysWaitVisible(t, peerSess, topic, otherSelf)
+
+	// Send only once B has seen A, so the one send below happens after B is
+	// waiting for it on its own Broker across the relay; a send that errors fails
+	// the test at once, as the two-account split must not need a retry.
+	syscontainer.PairAwait(t, relay032BReadyFile, relay032ReadyBound)
+	if text, isError := peerSess.Call(t, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"}); isError {
+		t.Fatalf("relayed send_message: %s", text)
+	}
+
+	// Hold the relay until B received the message and recorded that it did, so
+	// cleanup does not stop the relay while B still waits.
+	syscontainer.PairAwait(t, relay032BDoneFile, relay032DoneBound)
+}
+
+func relayUpdate032HostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	info := strings.Split(strings.TrimRight(string(syscontainer.PairAwait(t, relay032InfoFile, relay032InfoBound)), "\n"), "\n")
+	if len(info) != 2 || info[0] == "" || info[1] == "" {
+		t.Fatalf("the relay info is %q, want an address line and a key line", info)
+	}
+	relayAddr, otherKey := info[0], info[1]
+	config := fmt.Sprintf(`broker:
+  listen: ""
+relays:
+  home:
+    address: %q
+    api_key: %q
+    trust_self_signed: true
+    register: true
+update:
+  check: false
+`, relayAddr, otherKey)
+	writeAccountFile(t, "other", "/home/other/.peers/config.yaml", config)
+	syscontainer.StartUserBroker(t, "other")
+
+	otherSess := syscontainer.NewSession(t, "other", "upd032other")
+	relayStatusWaitRelayStates(t, otherSess, map[string]string{"home": "registered"})
+	e2eSysWaitRegistered(t, otherSess)
+
+	pairing := strings.Split(strings.TrimRight(string(syscontainer.PairAwait(t, relay032PairFile, harness.EventTimeout)), "\n"), "\n")
+	if len(pairing) != 2 || pairing[0] == "" || pairing[1] == "" {
+		t.Fatalf("the pairing info is %q, want an address line and a key line", pairing)
+	}
+	if text, isError := otherSess.Call(t, "connect_broker", map[string]any{"address": pairing[0], "key": pairing[1]}); isError {
 		t.Fatalf("connect_broker through the relay: %s", text)
 	}
 	relayStatusWaitPeer(t, otherSess)
 
-	e2eSysWaitRegistered(t, peerSess)
 	e2eSysWaitRegistered(t, otherSess)
 	const topic = "e2e/update-check-failure-relay"
-	e2eSysJoinTopic(t, peerSess, topic)
 	e2eSysJoinTopic(t, otherSess, topic)
-	peerSelf := e2eSysSelfAddress(t, peerSess)
 	otherSelf := e2eSysSelfAddress(t, otherSess)
-	e2eSysWaitVisible(t, peerSess, topic, otherSelf)
+	syscontainer.PairWrite(t, relay032OtherSelfFile, []byte(otherSelf+"\n"))
+	peerSelf := strings.TrimSpace(string(syscontainer.PairAwait(t, relay032PeerSelfFile, harness.EventTimeout)))
 	e2eSysWaitVisible(t, otherSess, topic, peerSelf)
 
-	if text, isError := peerSess.Call(t, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"}); isError {
-		t.Fatalf("send_message after a failed check reported an error: %s", text)
-	}
+	// Tell A that B has seen it and is about to wait for the one send.
+	syscontainer.PairWrite(t, relay032BReadyFile, []byte("ready\n"))
+
 	if frame, ok := otherSess.Fake.WaitFrame(harness.EventTimeout); !ok {
 		t.Fatalf("the message did not reach the other agent within %s", harness.EventTimeout)
 	} else if !strings.Contains(frame.Content, "still-relaying") {
 		t.Fatalf("the other agent received %q, want the message sent after the failed check", frame.Content)
 	}
+	syscontainer.PairWrite(t, relay032BDoneFile, []byte("done\n"))
 }
 
 // relayUpdateEnv returns the relay's environment for the fake release server and

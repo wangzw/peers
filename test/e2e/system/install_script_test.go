@@ -41,10 +41,6 @@ const (
 	// as diruser can both build the release archive the install script reads.
 	installArchiveDir = "/tmp/peers-install-archive"
 
-	// installSudoersPath has no dot, which sudo requires of a file in
-	// /etc/sudoers.d.
-	installSudoersPath = "/etc/sudoers.d/peers-install-script"
-
 	// installPath includes /usr/local/bin, which syscontainer.Command's default
 	// account PATH omits.
 	installPath = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -131,7 +127,6 @@ func TestREQBrokerConfig041_SystemInstallScript(t *testing.T) {
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	t.Run("REQ-broker-config-041 root user install is refused", func(t *testing.T) {
 		assertInstallScriptRefusesRoot(t, archive)
@@ -211,7 +206,6 @@ func TestREQBrokerConfig083_SystemInstallRegistersAgentType(t *testing.T) {
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	t.Run("REQ-broker-config-083 system install registers the adapter", func(t *testing.T) {
 		runSystemInstallScript(t, archive)
@@ -258,7 +252,6 @@ func TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory(t *testing.T)
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	dir := filepath.Dir(installSystemPrefix)
 	mustRun(t, "root", nil, "chown", "2100:2100", dir)
@@ -299,7 +292,6 @@ func TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory(t *testing.T) {
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	// The fake claude lives in this directory; --no-mcp keeps the install from
 	// needing it after the removal.
@@ -340,7 +332,6 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoForeignCompletionDirectory(t 
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	// 65534 is neither root nor the account that ran sudo; the install writes the
 	// zsh completion there as root and leaves the directory's owner and mode alone.
@@ -354,7 +345,7 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoForeignCompletionDirectory(t 
 	shareDir := filepath.Dir(filepath.Dir(zshDir))
 	mustRun(t, "root", nil, "chmod", "g+w", shareDir)
 
-	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sudo", "-n", "sh", "./install.sh", "--system")
+	res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive, "sh", "./install.sh", "--system")
 	if res.ExitCode != 0 {
 		t.Fatalf("the install failed: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -403,7 +394,6 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoTheSudoUsersDirectory(t *test
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	for _, dir := range []string{
 		filepath.Dir(installSystemZshCompletion),
@@ -414,7 +404,7 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoTheSudoUsersDirectory(t *test
 		mustRun(t, "root", nil, "chmod", "0755", dir)
 	}
 
-	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sudo", "-n", "sh", "./install.sh", "--system")
+	res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive, "sh", "./install.sh", "--system")
 	if res.ExitCode != 0 {
 		t.Fatalf("the install failed: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -461,7 +451,6 @@ func TestREQBrokerConfig041_InstallScriptFilesRemovedByUninstall(t *testing.T) {
 
 	t.Run("REQ-broker-config-041 system files are removed", func(t *testing.T) {
 		removePreinstalledSystemBinary(t)
-		configureInstallSudo(t)
 		runSystemInstallScript(t, archive)
 		assertSystemInstallCompletionsAndMan(t)
 
@@ -488,7 +477,6 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	// The first run passes --prefix; the test creates that directory as root
 	// beforehand, and the second run without --prefix must keep the binary in it.
@@ -500,8 +488,8 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 	}
 
 	t.Run("REQ-broker-config-070 system install with a prefix", func(t *testing.T) {
-		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
-			"sudo", "-n", "sh", "./install.sh", "--system", "--prefix", installPrefixDir)
+		res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive,
+			"sh", "./install.sh", "--system", "--prefix", installPrefixDir)
 		if res.ExitCode != 0 {
 			t.Fatalf("sudo sh ./install.sh --system --prefix %s as %s: exit %d\nstdout: %s\nstderr: %s",
 				installPrefixDir, installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -511,8 +499,8 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-070 reinstall without a prefix keeps the directory", func(t *testing.T) {
-		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
-			"sudo", "-n", "sh", "./install.sh", "--system")
+		res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive,
+			"sh", "./install.sh", "--system")
 		if res.ExitCode != 0 {
 			t.Fatalf("sudo sh ./install.sh --system as %s after the prefix install: exit %d\nstdout: %s\nstderr: %s",
 				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -565,14 +553,13 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 func TestREQBrokerConfig044_InstallScriptLevelPromptAcceptsSystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-044"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	t.Run("REQ-broker-config-044 y installs for every account", func(t *testing.T) {
 		res := runInstallScriptWithTerminal(t, installAccount, installUserEnv(), archive, "y\n", "sh", "./install.sh")
@@ -706,7 +693,6 @@ func TestREQBrokerConfig047_InstallScriptUpgradePrompt(t *testing.T) {
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 	runSystemInstallScript(t, archive)
 	assertSystemInstall(t)
 
@@ -833,7 +819,6 @@ func TestREQBrokerConfig048_InstallScriptSystemFlag(t *testing.T) {
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	t.Run("REQ-broker-config-048 --system skips the question", func(t *testing.T) {
 		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
@@ -897,7 +882,6 @@ func TestREQBrokerConfig050_InstallScriptSystemSummary(t *testing.T) {
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 
 	t.Run("REQ-broker-config-050 system summary", func(t *testing.T) {
 		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
@@ -1083,23 +1067,6 @@ func removePreinstalledSystemBinary(t *testing.T) {
 	}
 }
 
-func configureInstallSudo(t *testing.T) {
-	t.Helper()
-
-	entry := "Defaults !use_pty\n" + installAccount + " ALL=(ALL) NOPASSWD: ALL\n"
-	if err := os.WriteFile(installSudoersPath, []byte(entry), 0o440); err != nil {
-		t.Fatalf("writing %s: %v", installSudoersPath, err)
-	}
-	if err := os.Chmod(installSudoersPath, 0o440); err != nil {
-		t.Fatalf("chmod %s: %v", installSudoersPath, err)
-	}
-	res := runWithEnv(t, "root", nil, "visudo", "-cf", installSudoersPath)
-	if res.ExitCode != 0 {
-		t.Fatalf("visudo -cf %s: exit %d\nstdout: %s\nstderr: %s",
-			installSudoersPath, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
-	}
-}
-
 func startInstallUserManager(t *testing.T) {
 	t.Helper()
 
@@ -1109,7 +1076,7 @@ func startInstallUserManager(t *testing.T) {
 func assertInstallScriptRefusesRoot(t *testing.T, archive string) {
 	t.Helper()
 
-	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sudo", "-n", "sh", "./install.sh", "--user")
+	res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive, "sh", "./install.sh", "--user")
 	if res.ExitCode == 0 {
 		t.Fatalf("sudo sh ./install.sh --user as %s exited 0, want a refusal\nstdout: %s\nstderr: %s",
 			installAccount, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -1150,7 +1117,7 @@ func assertInstallScriptRefusesRoot(t *testing.T, archive string) {
 func runSystemInstallScript(t *testing.T, archive string) {
 	t.Helper()
 
-	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sudo", "-n", "sh", "./install.sh", "--system")
+	res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive, "sh", "./install.sh", "--system")
 	if res.ExitCode != 0 {
 		t.Fatalf("sudo sh ./install.sh --system as %s: exit %d\nstdout: %s\nstderr: %s",
 			installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))

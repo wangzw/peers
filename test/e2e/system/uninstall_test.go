@@ -39,7 +39,6 @@ const (
 	uninstallUserDropIn  = uninstallPeerHome + "/.config/systemd/user/peers.service.d"
 	uninstallUserDataDir = uninstallPeerHome + "/.peers"
 
-	uninstallSudoersPath = "/etc/sudoers.d/peers-uninstall"
 	// uninstallPath includes /usr/local/bin, where the fake claude lives.
 	uninstallPath        = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	uninstallPromptBound = harness.EventTimeout
@@ -262,17 +261,6 @@ func uninstallGroupExists(t *testing.T) bool {
 	t.Helper()
 	res := runWithEnv(t, "root", nil, "getent", "group", systemAdminGroup)
 	return res.ExitCode == 0
-}
-
-func configureUninstallSudo(t *testing.T) {
-	t.Helper()
-	entry := "peer ALL=(ALL) NOPASSWD: ALL\nDefaults:peer !requiretty\n"
-	if err := os.WriteFile(uninstallSudoersPath, []byte(entry), 0o440); err != nil {
-		t.Fatalf("writing %s: %v", uninstallSudoersPath, err)
-	}
-	if err := os.Chmod(uninstallSudoersPath, 0o440); err != nil {
-		t.Fatalf("chmod %s: %v", uninstallSudoersPath, err)
-	}
 }
 
 // TestUninstallREQBrokerConfig051UserLevel checks that a user uninstall keeps the
@@ -544,7 +532,7 @@ func TestUninstallREQBrokerConfig051NoService(t *testing.T) {
 // command, and that the command then removes it.
 func TestUninstallREQBrokerConfig052NonRootSystemOnly(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-052"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -552,7 +540,6 @@ func TestUninstallREQBrokerConfig052NonRootSystemOnly(t *testing.T) {
 		// The service is installed from the binary the peer will run, so uninstall
 		// can prove it starts the same file before removing it.
 		installUninstallFakeClaude(t, releaseBinary)
-		configureUninstallSudo(t)
 		installUninstallSystemService(t, releaseBinary)
 
 		refused := runInstallScriptAs(t, "peer", nil, "/", releaseBinary, "uninstall", "--purge")
@@ -575,9 +562,9 @@ func TestUninstallREQBrokerConfig052NonRootSystemOnly(t *testing.T) {
 			t.Error("a refused uninstall removed the MCP registration")
 		}
 
-		accepted := runInstallScriptAs(t, "peer", nil, "/", "sudo", "-n", releaseBinary, "uninstall", "--purge", "--yes")
+		accepted := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, "peer"), "/", releaseBinary, "uninstall", "--purge", "--yes")
 		if accepted.ExitCode != 0 {
-			t.Fatalf("sudo uninstall: exit %d\nstdout:\n%s\nstderr:\n%s",
+			t.Fatalf("root uninstall for peer: exit %d\nstdout:\n%s\nstderr:\n%s",
 				accepted.ExitCode, accepted.Stdout, accepted.Stderr)
 		}
 		requireMissing(t, uninstallSystemUnit)

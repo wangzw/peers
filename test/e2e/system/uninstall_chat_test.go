@@ -291,64 +291,68 @@ func snapshotChatData(t *testing.T, dir string) map[string]chatDataEntry {
 	return snapshot
 }
 
-// TestUninstallREQBrokerConfig125 checks that a user-level uninstall removes
-// the account's chat sessions, both with --purge and by answering the data
-// question y.
-func TestUninstallREQBrokerConfig125(t *testing.T) {
+// TestUninstallREQBrokerConfig125Purge checks that a user-level uninstall with
+// --purge removes the account's chat sessions.
+func TestUninstallREQBrokerConfig125Purge(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"))
 		return
 	}
 
-	t.Run("REQ-broker-config-125: --purge removes the chat sessions", func(t *testing.T) {
-		peerUID := syscontainer.AccountUID(t, "peer")
-		_, peerGID := uninstallAccountIDs(t, "peer")
-		env := uninstallUserEnv(peerUID)
-		startUninstallUserManager(t, peerUID)
-		installUninstallFakeClaude(t, uninstallPeerBinary)
-		installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
-		installUninstallUserService(t, env, uninstallPeerBinary)
+	peerUID := syscontainer.AccountUID(t, "peer")
+	_, peerGID := uninstallAccountIDs(t, "peer")
+	env := uninstallUserEnv(peerUID)
+	startUninstallUserManager(t, peerUID)
+	installUninstallFakeClaude(t, uninstallPeerBinary)
+	installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
+	installUninstallUserService(t, env, uninstallPeerBinary)
 
-		alice, bob := createChatPair(t, "peer")
+	alice, bob := createChatPair(t, "peer")
 
-		res := runWithAnswer(t, "peer", env, "y\n", uninstallPeerBinary, "uninstall", "--purge")
-		if res.ExitCode != 0 {
-			t.Fatalf("uninstall --purge as peer: exit %d\n%s", res.ExitCode, res.Stdout)
+	res := runWithAnswer(t, "peer", env, "y\n", uninstallPeerBinary, "uninstall", "--purge")
+	if res.ExitCode != 0 {
+		t.Fatalf("uninstall --purge as peer: exit %d\n%s", res.ExitCode, res.Stdout)
+	}
+	for _, want := range []string{
+		"Remove /home/peer/.peers, including the chat sessions and their message records? [y/N]",
+		"removed /home/peer/.peers",
+	} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("output does not contain %q:\n%s", want, res.Stdout)
 		}
-		for _, want := range []string{
-			"Remove /home/peer/.peers, including the chat sessions and their message records? [y/N]",
-			"removed /home/peer/.peers",
-		} {
-			if !strings.Contains(res.Stdout, want) {
-				t.Errorf("output does not contain %q:\n%s", want, res.Stdout)
-			}
-		}
-		requireMissing(t, uninstallUserDataDir)
-		requireNoSessionFiles(t, alice, bob)
-	})
+	}
+	requireMissing(t, uninstallUserDataDir)
+	requireNoSessionFiles(t, alice, bob)
+}
 
-	t.Run("REQ-broker-config-125: answering the data question y removes the chat sessions", func(t *testing.T) {
-		otherUID := syscontainer.AccountUID(t, "other")
-		_, otherGID := uninstallAccountIDs(t, "other")
-		otherBinary := "/home/other/bin/peers"
-		env := uninstallUserEnv(otherUID)
-		startChatUserManager(t, "other")
-		installUninstallFakeClaude(t, otherBinary)
-		installUninstallBinary(t, releaseBinary, otherBinary, otherUID, otherGID)
-		installChatUserService(t, "other", env, otherBinary)
+// TestUninstallREQBrokerConfig125DataQuestion checks that answering the data
+// question y removes the account's chat sessions.
+func TestUninstallREQBrokerConfig125DataQuestion(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("other"))
+		return
+	}
 
-		alice, bob := createChatPair(t, "other")
+	otherUID := syscontainer.AccountUID(t, "other")
+	_, otherGID := uninstallAccountIDs(t, "other")
+	otherBinary := "/home/other/bin/peers"
+	env := uninstallUserEnv(otherUID)
+	startChatUserManager(t, "other")
+	installUninstallFakeClaude(t, otherBinary)
+	installUninstallBinary(t, releaseBinary, otherBinary, otherUID, otherGID)
+	installChatUserService(t, "other", env, otherBinary)
 
-		res := runWithAnswer(t, "other", env, "y\n", otherBinary, "uninstall")
-		if res.ExitCode != 0 {
-			t.Fatalf("uninstall as other: exit %d\n%s", res.ExitCode, res.Stdout)
-		}
-		if want := "Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in /home/other/.peers? [y/N]"; !strings.Contains(res.Stdout, want) {
-			t.Errorf("output does not contain the data question %q:\n%s", want, res.Stdout)
-		}
-		requireMissing(t, filepath.Join("/home/other", ".peers"))
-		requireNoSessionFiles(t, alice, bob)
-	})
+	alice, bob := createChatPair(t, "other")
+
+	res := runWithAnswer(t, "other", env, "y\n", otherBinary, "uninstall")
+	if res.ExitCode != 0 {
+		t.Fatalf("uninstall as other: exit %d\n%s", res.ExitCode, res.Stdout)
+	}
+	if want := "Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in /home/other/.peers? [y/N]"; !strings.Contains(res.Stdout, want) {
+		t.Errorf("output does not contain the data question %q:\n%s", want, res.Stdout)
+	}
+	requireMissing(t, filepath.Join("/home/other", ".peers"))
+	requireNoSessionFiles(t, alice, bob)
 }
 
 // TestUninstallREQBrokerConfig126 checks that the confirmations name the chat
@@ -438,21 +442,22 @@ func TestUninstallREQBrokerConfig127(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-127: --purge --yes purges before the sudo rerun", func(t *testing.T) {
-		peerUID := syscontainer.AccountUID(t, "peer")
-		env := uninstallUserEnv(peerUID)
+		// diruser is the account the image gives sudo, so it can purge its own
+		// data and then rerun through sudo to remove the system installation.
+		diruserUID := syscontainer.AccountUID(t, installAccount)
+		env := uninstallUserEnv(diruserUID)
 		installUninstallBinary(t, releaseBinary, uninstallSystemCopy, 0, 0)
 		installUninstallFakeClaude(t, releaseBinary)
 		installUninstallSystemService(t, uninstallSystemCopy)
-		configureUninstallSudo(t)
 
-		id := createChatSession(t, "peer", "alice")
+		id := createChatSession(t, installAccount, "alice")
 
-		res := runWithEnv(t, "peer", env, releaseBinary, "uninstall", "--purge", "--yes")
+		res := runWithEnv(t, installAccount, env, releaseBinary, "uninstall", "--purge", "--yes")
 		if res.ExitCode != 0 {
-			t.Fatalf("uninstall --purge --yes as peer: exit %d\nstdout: %s\nstderr: %s",
-				res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("uninstall --purge --yes as %s: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, res.Stdout, res.Stderr)
 		}
-		requireMissing(t, uninstallUserDataDir)
+		requireMissing(t, filepath.Join(installHome, ".peers"))
 		requireMissing(t, uninstallSystemUnit)
 		requireNoSessionFiles(t, id)
 	})

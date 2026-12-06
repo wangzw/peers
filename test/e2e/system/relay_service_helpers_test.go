@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -403,25 +402,21 @@ func relayDefinitionMarkerEdit() postUpdateSourceEdit {
 	}
 }
 
-// selfUpdateRunSudo runs the installed system binary as account through sudo,
-// pointed at the fake release server. The terminal-update suite updates the
-// system level as root, so the relay tests that update it from an ordinary
-// account carry this run helper.
+// selfUpdateRunSudo runs the installed system binary as root with the
+// environment sudo would give it for account, pointed at the fake release
+// server. The terminal-update suite updates the system level as root, so the
+// relay tests that update it from an ordinary account carry this run helper.
 func selfUpdateRunSudo(t *testing.T, account, apiURL string, args ...string) syscontainer.Result {
 	t.Helper()
 
-	argv := append([]string{"-n", "env", "PEERS_TEST_UPDATE_API=" + apiURL, selfUpdateBinary}, args...)
-	return runWithEnv(t, account, nil, "sudo", argv...)
+	env := append(syscontainer.SudoEnv(t, account), "PEERS_TEST_UPDATE_API="+apiURL)
+	return runWithEnv(t, "root", env, selfUpdateBinary, args...)
 }
 
 func accountHome(t *testing.T, account string) string {
 	t.Helper()
 
-	u, err := user.Lookup(account)
-	if err != nil {
-		t.Fatalf("looking up account %q: %v", account, err)
-	}
-	return u.HomeDir
+	return syscontainer.AccountHome(t, account)
 }
 
 func brokerConfigFile(t *testing.T, account string) string {

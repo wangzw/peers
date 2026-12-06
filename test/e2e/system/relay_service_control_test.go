@@ -290,7 +290,6 @@ func TestRelayServiceBothLevels(t *testing.T) {
 
 	t.Run("REQ-broker-config-088", func(t *testing.T) {
 		userEnv := relayUserEnv(t, relayControlUserAccount)
-		relayUpdateAllowSudo(t, relayControlUserAccount)
 
 		// The ordinary account's commands act on its user-level relay and leave
 		// the system-level relay alone.
@@ -342,7 +341,7 @@ func TestRelayServiceBothLevels(t *testing.T) {
 			}
 		}
 		systemCommand := func(args ...string) syscontainer.Result {
-			return runWithEnv(t, relayControlUserAccount, nil, "sudo", append([]string{"-n", releaseBinary}, args...)...)
+			return runWithEnv(t, "root", syscontainer.SudoEnv(t, relayControlUserAccount), releaseBinary, args...)
 		}
 
 		systemStopped := systemCommand("service", "stop", "--relay")
@@ -592,26 +591,53 @@ func TestRelayServiceStatusUsersWatchFailed(t *testing.T) {
 	})
 }
 
+// relayApartInfoFile carries the relay address and key from role A to role B;
+// relayApartAliasChangedFile tells role B the alias changed; and
+// relayApartRegisteredFile tells role A that role B's Broker registered.
+const (
+	relayApartInfoFile         = "relay-apart-info"
+	relayApartAliasChangedFile = "relay-apart-alias-changed"
+	relayApartRegisteredFile   = "relay-apart-registered"
+	relayApartRelayAddress     = "127.0.0.1:17444"
+)
+
 // TestRelayServiceConfigurationApart checks that changing one peers service's
 // configuration leaves the other service's configuration, running process and
-// relay registration as they were.
+// relay registration as they were. It runs as peer on role A, which owns the
+// relay and its Broker, and as other on role B, which runs the registering
+// Broker.
 func TestRelayServiceConfigurationApart(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		syscontainer.RunAccountPair(t, syscontainer.Systemd, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
-	relayControlStartUserManager(t)
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		relayApartHostA(t)
+	case syscontainer.RoleB:
+		relayApartHostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
 
+func relayApartHostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	relayControlStartUserManager(t)
 	relayControlInstallRelay(t, relayControlUserAccount, "", releaseBinary)
 	version := relayControlPeersVersion(t, releaseBinary)
 	waitRelayRunning(t, relayControlUserAccount, version)
 	key := issueRelayKey(t, relayControlUserAccount, "apart-broker")
+	syscontainer.PairWrite(t, relayApartInfoFile, []byte(relayApartRelayAddress+"\n"+key+"\n"))
 
 	writeAccountFile(t, relayControlUserAccount, brokerConfigFile(t, relayControlUserAccount),
 		fmt.Sprintf("broker:\n  listen: %q\n", relayControlUserListen))
 	setBrokerRelayEntries(t, relayControlUserAccount, relayEntry{
 		Name:            "home",
-		Address:         "127.0.0.1:17444",
+		Address:         relayApartRelayAddress,
 		APIKey:          key,
 		TrustSelfSigned: true,
 	})
@@ -627,6 +653,8 @@ func TestRelayServiceConfigurationApart(t *testing.T) {
 	auditBefore := readFile(t, auditPath)
 
 	t.Run("REQ-broker-config-091", func(t *testing.T) {
+		defer syscontainer.PairGuard(t)()
+
 		setRelayConfig(t, relayControlUserAccount, map[string]string{"update.check_interval": "2h"})
 		harness.Consistently(t, relayControlSettle, "the Broker to keep its configuration, audit log and process",
 			func() (bool, string) {
@@ -654,17 +682,33 @@ func TestRelayServiceConfigurationApart(t *testing.T) {
 			t.Errorf("the relay MainPID = %d after the Broker alias change, want the unchanged %d", pid, relayPID)
 		}
 
-		// A Broker registering after the alias change still reaches
-		// registered, so the relay kept accepting registrations.
-		startRegisteringBroker(t, "other", "127.0.0.1:17450", relayEntry{
-			Name:            "apart-new",
-			Address:         "127.0.0.1:17444",
-			APIKey:          key,
-			TrustSelfSigned: true,
-		})
-		waitRelayState(t, "other", "apart-new", "registered", "")
+		// A Broker registering after the alias change still reaches registered,
+		// so the relay kept accepting registrations. other's Broker does it.
+		syscontainer.PairWrite(t, relayApartAliasChangedFile, []byte("changed\n"))
+		syscontainer.PairAwait(t, relayApartRegisteredFile, harness.EventTimeout)
 		waitRelayState(t, relayControlUserAccount, "home", "registered", "")
 	})
+}
+
+func relayApartHostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	info := strings.Split(strings.TrimRight(string(syscontainer.PairAwait(t, relayApartInfoFile, harness.EventTimeout)), "\n"), "\n")
+	if len(info) != 2 || info[0] == "" || info[1] == "" {
+		t.Fatalf("the relay info is %q, want an address line and a key line", info)
+	}
+	relayAddr, key := info[0], info[1]
+	waitUserManager(t, syscontainer.AccountUID(t, "other"))
+
+	syscontainer.PairAwait(t, relayApartAliasChangedFile, harness.EventTimeout)
+	startRegisteringBroker(t, "other", "127.0.0.1:17450", relayEntry{
+		Name:            "apart-new",
+		Address:         relayAddr,
+		APIKey:          key,
+		TrustSelfSigned: true,
+	})
+	waitRelayState(t, "other", "apart-new", "registered", "")
+	syscontainer.PairWrite(t, relayApartRegisteredFile, []byte("registered\n"))
 }
 
 // relayControlStartUserManager waits for peer's systemd user manager, which
@@ -677,11 +721,12 @@ func relayControlStartUserManager(t *testing.T) {
 }
 
 // relayControlPeersVersion returns the version exe reports without the "peers "
-// prefix.
+// prefix, running it as the ordinary account so a root run and a pair run both
+// reach it.
 func relayControlPeersVersion(t *testing.T, exe string) string {
 	t.Helper()
 
-	res := mustRun(t, "root", nil, exe, "--version")
+	res := mustRun(t, relayControlUserAccount, nil, exe, "--version")
 	return strings.TrimPrefix(strings.TrimSpace(res.Stdout), "peers ")
 }
 

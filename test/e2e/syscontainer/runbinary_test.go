@@ -100,6 +100,11 @@ func TestResolveTestBinaryOptions(t *testing.T) {
 	if _, err := resolveTestBinaryOptions(AsRoot("REQ-broker-config-118"), RunEnv("X=1")); err != nil {
 		t.Fatalf("resolveTestBinaryOptions with AsRoot: %v", err)
 	}
+	if _, err := resolveTestBinaryOptions(AsRoot("REQ-broker-config-118"), RunHostname("hostA")); err == nil {
+		t.Fatal("resolveTestBinaryOptions accepted RunHostname, want an error")
+	} else if !strings.Contains(err.Error(), "RunHostname") {
+		t.Fatalf("resolveTestBinaryOptions error = %q, want it to name RunHostname", err)
+	}
 }
 
 // TestTestBinaryArgv checks that the inner command line selects only the

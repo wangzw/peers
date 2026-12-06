@@ -73,21 +73,19 @@ func selfUpdatePrepareArchive(t *testing.T, artifact string) string {
 func selfUpdateInstallSystemServiceFrom(t *testing.T, fake *harness.FakeGitHub, artifact, oldVersion string) {
 	t.Helper()
 
-	configureInstallSudo(t)
 	archive := selfUpdatePrepareArchive(t, artifact)
 
-	args := []string{"-n", "sh", "./install.sh", "--system", "--no-mcp"}
+	args := []string{"./install.sh", "--system", "--no-mcp"}
 	joinAdminGroup := selfUpdateInstallScriptJoinsAdminGroup(t)
 	if joinAdminGroup {
 		args = append(args, "--join-admin-group")
 	}
-	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sudo", args...)
+	res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive, "sh", args...)
 	if res.ExitCode != 0 {
-		t.Fatalf("sudo sh ./install.sh --system as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("sh ./install.sh --system as root for %s: exit %d\nstdout: %s\nstderr: %s",
 			installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	if !joinAdminGroup {
-		selfUpdateRunRoot(t, "usermod", "-aG", selfUpdateAdminGroup, installAccount)
 		selfUpdateRunRoot(t, "chgrp", selfUpdateAdminGroup, selfUpdateConfigPath)
 		selfUpdateRunRoot(t, "chmod", "0640", selfUpdateConfigPath)
 	}

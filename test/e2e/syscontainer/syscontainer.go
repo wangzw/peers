@@ -339,7 +339,7 @@ func Run(t *testing.T, svc Service, opts ...RunOption) {
 	if err := validateRunConfig(svc, cfg); err != nil {
 		t.Fatalf("syscontainer: %v", err)
 	}
-	c := newTestContainer(t, cfg.extraEnv...)
+	c := newTestContainer(t, cfg.hostname, svc, cfg.extraEnv...)
 
 	argv := []string{
 		testBinaryPath + "/" + filepath.Base(testBinary),
@@ -382,10 +382,12 @@ func Run(t *testing.T, svc Service, opts ...RunOption) {
 }
 
 // newTestContainer allocates a subnet and a compose project for one test and
-// returns the handle Run and RunPairTest drive; the project is torn down when
+// returns the handle Run and the pair runs drive; the project is torn down when
 // the test ends. extraEnv entries are added to the compose environment and
-// forwarded to the inner process.
-func newTestContainer(t *testing.T, extraEnv ...string) *container {
+// forwarded to the inner process. When hostname is non-empty the container of
+// service carries it, through a compose override written next to the compose
+// file in the test's temporary directory.
+func newTestContainer(t *testing.T, hostname string, service Service, extraEnv ...string) *container {
 	t.Helper()
 	if testBinary == "" {
 		t.Fatalf("syscontainer: Main was not called, so there is no test binary to run")
@@ -399,8 +401,8 @@ func newTestContainer(t *testing.T, extraEnv ...string) *container {
 	if err != nil {
 		t.Fatalf("syscontainer: %v", err)
 	}
-	// Copy the file into the test's temporary directory so the coverage
-	// override can sit next to it without touching the repository.
+	// Copy the file into the test's temporary directory so the coverage and
+	// hostname overrides can sit next to it without touching the repository.
 	composeData, err := os.ReadFile(filepath.Join(sourceDir, "compose.yaml"))
 	if err != nil {
 		t.Fatalf("syscontainer: reading the compose file: %v", err)
@@ -411,6 +413,10 @@ func newTestContainer(t *testing.T, extraEnv ...string) *container {
 		t.Fatalf("syscontainer: writing %s: %v", composePath, err)
 	}
 	composeFiles := []string{composePath}
+	composeFiles, err = appendHostnameComposeFile(composeFiles, dir, service, hostname)
+	if err != nil {
+		t.Fatalf("syscontainer: writing the hostname override: %v", err)
+	}
 
 	// Allocate the subnet before registering down: t.Cleanup runs in reverse,
 	// so the network is removed before its slot is handed to another project.
@@ -509,9 +515,10 @@ func RunPair(m *testing.M, opts PairOptions) int {
 
 // RunPairTest runs the current test on hostA and hostB at the same time and
 // fails t when either side fails; both come from one compose project and
-// exchange data through opts.SharedDir, mounted at the same path in both. The
-// run options apply to both hosts, which start as "peer" unless an option names
-// another account.
+// exchange data through opts.SharedDir, mounted at the same path in both. Each
+// host runs as its role's resolved account: hostA is RoleA and hostB is RoleB,
+// and each role's account comes from RoleOptions(RoleA, ...) or
+// RoleOptions(RoleB, ...), else the shared options, else "peer".
 func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 	t.Helper()
 	if InContainer() {
@@ -521,15 +528,23 @@ func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 		t.Fatalf("syscontainer: the pair shared directory is %q, but the compose file mounts it at %s",
 			opts.SharedDir, PairSharedMount)
 	}
-	cfg, err := resolveRunOptions(runOpts...)
+	cfg, err := resolvePairRunOptions(runOpts...)
 	if err != nil {
 		t.Fatalf("syscontainer: %v", err)
 	}
 	if err := validatePairRunConfig(cfg); err != nil {
 		t.Fatalf("syscontainer: %v", err)
 	}
+	roleACfg, err := roleRunConfig(cfg, RoleA)
+	if err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
+	roleBCfg, err := roleRunConfig(cfg, RoleB)
+	if err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
 
-	c := newTestContainer(t, cfg.extraEnv...)
+	c := newTestContainer(t, "", "", cfg.extraEnv...)
 	up := c.command(c.composeArgs("up", "-d", string(pairHostA), string(pairHostB))...)
 	if out, err := up.CombinedOutput(); err != nil {
 		t.Fatalf("syscontainer: starting the pair in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
@@ -553,20 +568,16 @@ func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 	hosts := []struct {
 		role    Role
 		service Service
+		cfg     runConfig
 	}{
-		{RoleA, pairHostA},
-		{RoleB, pairHostB},
+		{RoleA, pairHostA, roleACfg},
+		{RoleB, pairHostB, roleBCfg},
 	}
 	results := make(chan pairResult, len(hosts))
 	for _, host := range hosts {
 		host := host
 		go func() {
-			extra := []string{
-				PairRoleEnv + "=" + string(host.role),
-				pairSharedEnv + "=" + opts.SharedDir,
-			}
-			extra = append(extra, opts.ExtraEnv...)
-			args := c.runArgs(runKindExec, host.service, cfg, extra, argv)
+			args := pairRoleRunArgs(c.composeArgs(), host.service, host.role, host.cfg, opts.SharedDir, opts.ExtraEnv, c.forwardEntries(), argv)
 			out, err := c.command(args...).CombinedOutput()
 			results <- pairResult{role: host.role, out: out, err: err}
 		}()
@@ -593,6 +604,102 @@ func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 				t.Name(), strings.Join(failed, ", "), strings.Join(diagnostics, "\n"))
 		}
 		t.Fatalf("syscontainer: %s failed on host %s", t.Name(), strings.Join(failed, ", "))
+	}
+}
+
+// RunAccountPair starts one container of svc on the host, then runs the current
+// test twice in it at the same time, as RoleA and as RoleB, each as its role's
+// resolved account; it fails t naming the role or roles that failed. Each role's
+// account comes from RoleOptions(RoleA, ...) or RoleOptions(RoleB, ...), else the
+// shared options, else "peer", and the two must resolve to different accounts.
+// The roles exchange data through opts.SharedDir, mounted at PairSharedMount.
+// It calls t.Parallel, refuses WaitTCP and accepts RunHostname. Inside the
+// container a role uses PairRole, PairGuard, PairWrite and PairAwait unchanged.
+func RunAccountPair(t *testing.T, svc Service, opts PairOptions, runOpts ...RunOption) {
+	t.Helper()
+	t.Parallel()
+	if InContainer() {
+		t.Fatalf("syscontainer: RunAccountPair runs on the host")
+	}
+	if opts.SharedDir != PairSharedMount {
+		t.Fatalf("syscontainer: the pair shared directory is %q, but the compose file mounts it at %s",
+			opts.SharedDir, PairSharedMount)
+	}
+	if svc != Plain && svc != Systemd {
+		t.Fatalf("syscontainer: RunAccountPair needs the Plain or Systemd service, not %q", svc)
+	}
+	cfg, err := resolvePairRunOptions(runOpts...)
+	if err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
+	if cfg.waitTarget != "" {
+		t.Fatalf("syscontainer: RunAccountPair does not support WaitTCP")
+	}
+	roleACfg, roleBCfg, err := resolveAccountPairRoles(cfg)
+	if err != nil {
+		t.Fatalf("syscontainer: %v", err)
+	}
+
+	c := newTestContainer(t, cfg.hostname, svc, cfg.extraEnv...)
+	up := c.command(c.composeArgs("up", "-d", string(svc))...)
+	if out, err := up.CombinedOutput(); err != nil {
+		t.Fatalf("syscontainer: starting %s in %s: %v\n%s", svc, c.project, err, strings.TrimSpace(string(out)))
+	}
+	if svc == Systemd {
+		c.waitSystemd(string(svc))
+	}
+
+	argv := []string{
+		testBinaryPath + "/" + filepath.Base(testBinary),
+		"-test.run", runTestFlag(t.Name()),
+		"-test.v",
+		"-test.count=1",
+		"-test.timeout=" + pairInnerTestTimeout.String(),
+	}
+
+	type accountResult struct {
+		role Role
+		out  []byte
+		err  error
+	}
+	roles := []struct {
+		role Role
+		cfg  runConfig
+	}{
+		{RoleA, roleACfg},
+		{RoleB, roleBCfg},
+	}
+	results := make(chan accountResult, len(roles))
+	for _, r := range roles {
+		r := r
+		go func() {
+			args := pairRoleRunArgs(c.composeArgs(), svc, r.role, r.cfg, opts.SharedDir, opts.ExtraEnv, c.forwardEntries(), argv)
+			out, err := c.command(args...).CombinedOutput()
+			results <- accountResult{role: r.role, out: out, err: err}
+		}()
+	}
+
+	var failed []string
+	var diagnostics []string
+	for range roles {
+		result := <-results
+		if len(result.out) > 0 {
+			t.Logf("syscontainer: output of %s as role %s:\n%s",
+				t.Name(), result.role, strings.TrimSpace(string(result.out)))
+		}
+		if result.err != nil {
+			failed = append(failed, string(result.role))
+			if diagnostic := c.exitDiagnostic(result.err); diagnostic != "" {
+				diagnostics = append(diagnostics, fmt.Sprintf("role %s: %s", result.role, diagnostic))
+			}
+		}
+	}
+	if len(failed) > 0 {
+		if len(diagnostics) > 0 {
+			t.Fatalf("syscontainer: %s failed as role %s\n%s",
+				t.Name(), strings.Join(failed, ", "), strings.Join(diagnostics, "\n"))
+		}
+		t.Fatalf("syscontainer: %s failed as role %s", t.Name(), strings.Join(failed, ", "))
 	}
 }
 
@@ -753,7 +860,7 @@ func (c *container) probeSystemd(ctx context.Context, service string) systemdPro
 	probeCtx, cancel := context.WithTimeout(ctx, systemdProbeBound)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, "docker",
-		c.composeArgs("exec", "-T", service, "systemctl", "is-system-running", "--wait")...)
+		readinessExecArgs(c.composeArgs(), service, "is-system-running", "--wait")...)
 	cmd.Env = c.env
 	out, err := cmd.CombinedOutput()
 	timedOut := probeCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
@@ -764,7 +871,7 @@ func (c *container) systemdCurrentState(ctx context.Context, service string) str
 	probeCtx, cancel := context.WithTimeout(ctx, systemdProbeBound)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, "docker",
-		c.composeArgs("exec", "-T", service, "systemctl", "is-system-running")...)
+		readinessExecArgs(c.composeArgs(), service, "is-system-running")...)
 	cmd.Env = c.env
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))

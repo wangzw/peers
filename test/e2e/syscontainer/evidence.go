@@ -15,6 +15,10 @@ import (
 // of the test log.
 const evidenceTailLines = 40
 
+// evidenceAccount is the system account in systemd-journal the boot evidence
+// runs as, so the full journal stays readable without root.
+const evidenceAccount = "e2elog"
+
 type containerState struct {
 	Status     string `json:"Status"`
 	Running    bool   `json:"Running"`
@@ -112,14 +116,14 @@ func collectBootEvidence(project, composeFile, service string, run func(args ...
 		e.Processes = run("top", id)
 		// Without --wait is-system-running reports the current state instead
 		// of blocking, so a container that is still booting shows it.
-		e.SystemState = run("exec", id, "systemctl", "is-system-running")
-		e.Jobs = run("exec", id, "systemctl", "list-jobs", "--no-pager")
-		e.Activating = run("exec", id, "systemctl", "list-units", "--all",
+		e.SystemState = run("exec", "-u", evidenceAccount, id, "systemctl", "is-system-running")
+		e.Jobs = run("exec", "-u", evidenceAccount, id, "systemctl", "list-jobs", "--no-pager")
+		e.Activating = run("exec", "-u", evidenceAccount, id, "systemctl", "list-units", "--all",
 			"--state=activating,activating-done", "--no-pager")
-		e.ProcessState = run("exec", id, "sh", "-c",
+		e.ProcessState = run("exec", "-u", evidenceAccount, id, "sh", "-c",
 			"cat /proc/1/wchan; echo; grep -E '^(State|Threads)' /proc/1/status")
-		e.Journal = run("exec", id, "journalctl", "-b", "--no-pager", "-n", "200")
-		e.JournalSystemd = run("exec", id, "journalctl", "-b", "--no-pager", "-n", "200", "_PID=1")
+		e.Journal = run("exec", "-u", evidenceAccount, id, "journalctl", "-b", "--no-pager", "-n", "200")
+		e.JournalSystemd = run("exec", "-u", evidenceAccount, id, "journalctl", "-b", "--no-pager", "-n", "200", "_PID=1")
 	}
 
 	e.HostMemory = hostMemory()

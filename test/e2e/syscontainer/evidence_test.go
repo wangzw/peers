@@ -109,12 +109,12 @@ func TestCollectBootEvidence(t *testing.T) {
 		"inspect --format {{json .State}} abc123",
 		"logs --tail 40 abc123",
 		"top abc123",
-		"exec abc123 systemctl is-system-running",
-		"exec abc123 systemctl list-jobs --no-pager",
-		"exec abc123 systemctl list-units --all --state=activating,activating-done --no-pager",
-		"exec abc123 sh -c cat /proc/1/wchan; echo; grep -E '^(State|Threads)' /proc/1/status",
-		"exec abc123 journalctl -b --no-pager -n 200",
-		"exec abc123 journalctl -b --no-pager -n 200 _PID=1",
+		"exec -u e2elog abc123 systemctl is-system-running",
+		"exec -u e2elog abc123 systemctl list-jobs --no-pager",
+		"exec -u e2elog abc123 systemctl list-units --all --state=activating,activating-done --no-pager",
+		"exec -u e2elog abc123 sh -c cat /proc/1/wchan; echo; grep -E '^(State|Threads)' /proc/1/status",
+		"exec -u e2elog abc123 journalctl -b --no-pager -n 200",
+		"exec -u e2elog abc123 journalctl -b --no-pager -n 200 _PID=1",
 		"ps -q",
 	}
 	for _, want := range wantCommands {
@@ -127,6 +127,11 @@ func TestCollectBootEvidence(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("collectBootEvidence did not run %q; ran:\n%s", want, strings.Join(commands, "\n"))
+		}
+	}
+	for _, command := range commands {
+		if strings.HasPrefix(command, "exec ") && !strings.Contains(command, "-u e2elog") {
+			t.Errorf("collectBootEvidence ran %q without -u e2elog", command)
 		}
 	}
 

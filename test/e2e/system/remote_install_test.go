@@ -101,7 +101,7 @@ func TestREQBrokerConfig042_RemoteInstallUser(t *testing.T) {
 		return err == nil
 	})
 
-	remoteInstallRequireMCPAdd(t, binary)
+	remoteInstallRequireMCPAdd(t, remoteInstallAccount, binary)
 }
 
 // TestREQBrokerConfig042_RemoteInstallSystem checks that a system install through
@@ -116,14 +116,15 @@ func TestREQBrokerConfig042_RemoteInstallSystem(t *testing.T) {
 
 	base := remoteInstallBaseURL(t)
 	remoteInstallWriteFakeClaude(t)
-	remoteInstallGrantSudo(t)
 	env := []string{
 		"PEERS_TEST_RELEASE_BASE=" + base,
 		"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 	}
 	script := remoteInstallDownloadScript(t, base)
 
-	res := runInstallScriptWithTerminal(t, remoteInstallAccount, env, remoteInstallHome(t), "y\n", "sh", script)
+	// diruser is the account the image gives sudo, so the remote script can rerun
+	// itself through sudo to install the system level.
+	res := runInstallScriptWithTerminal(t, installAccount, env, accountHome(t, installAccount), "y\n", "sh", script)
 	if res.ExitCode != 0 {
 		t.Fatalf("system remote install: exit %d\n%s", res.ExitCode, res.Output)
 	}
@@ -147,7 +148,7 @@ func TestREQBrokerConfig042_RemoteInstallSystem(t *testing.T) {
 		return err == nil
 	})
 
-	remoteInstallRequireMCPAdd(t, releaseBinary)
+	remoteInstallRequireMCPAdd(t, installAccount, releaseBinary)
 }
 
 // TestREQBrokerConfig042_RemoteInstallPinnedVersion checks that --version installs
@@ -695,24 +696,6 @@ func remoteInstallWriteFakeClaude(t *testing.T) {
 	resetImageClaudeState(t)
 }
 
-// remoteInstallGrantSudo keeps PEERS_TEST_RELEASE_BASE across sudo so the system
-// case reaches the fake release service.
-func remoteInstallGrantSudo(t *testing.T) {
-	t.Helper()
-	path := "/etc/sudoers.d/peers-e2e"
-	content := strings.Join([]string{
-		`Defaults env_keep += "PEERS_TEST_RELEASE_BASE"`,
-		"Defaults !use_pty",
-		remoteInstallAccount + " ALL=(ALL:ALL) NOPASSWD: ALL",
-		"",
-	}, "\n")
-	if err := os.WriteFile(path, []byte(content), 0o440); err != nil {
-		t.Fatalf("writing %s: %v", path, err)
-	}
-	mustRun(t, "root", nil, "visudo", "-c")
-	mustRun(t, remoteInstallAccount, nil, "sudo", "-n", "true")
-}
-
 func remoteInstallDownloadScript(t *testing.T, base string) string {
 	t.Helper()
 	res := runWithEnv(t, remoteInstallAccount, nil, "curl", "-fsSL",
@@ -876,7 +859,7 @@ func remoteInstallRequireActive(t *testing.T, account string, env []string, name
 	})
 }
 
-func remoteInstallRequireMCPAdd(t *testing.T, binary string) {
+func remoteInstallRequireMCPAdd(t *testing.T, account, binary string) {
 	t.Helper()
 	calls := remoteInstallMCPCalls(t)
 	adds, gets := 0, 0
@@ -887,10 +870,12 @@ func remoteInstallRequireMCPAdd(t *testing.T, binary string) {
 		switch call[2] {
 		case "add":
 			adds++
-			if call[0] != remoteInstallAccount {
-				t.Errorf("mcp add ran as %q, want %q: %v", call[0], remoteInstallAccount, call)
+			if call[0] != account {
+				t.Errorf("mcp add ran as %q, want %q: %v", call[0], account, call)
 			}
-			want := "--scope user " + remoteInstallAccount + " -- " + binary + " mcp --agent-type claude-code"
+			// The MCP server is always named peer; account is the SUDO_USER the
+			// install registers it for.
+			want := "--scope user peer -- " + binary + " mcp --agent-type claude-code"
 			if joined := strings.Join(call, " "); !strings.Contains(joined, want) {
 				t.Errorf("mcp add is %q, want it to contain %q", joined, want)
 			}
