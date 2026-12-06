@@ -6,11 +6,11 @@
 JOBS ?= 4
 
 # Statement coverage for the two test rounds, off by default. When COVER_DIR
-# names an absolute directory, each round wipes its own subdirectory (unit,
-# testenv) and has the instrumented test binaries write Go's covdata files
-# there, which cover-report merges. An empty value runs exactly the plain
-# commands, so a developer's make test neither pays for instrumentation nor
-# needs a coverage directory.
+# names an absolute directory, each round moves the previous round aside into a
+# fresh <round>.old.XXXXXX directory under COVER_DIR and has the instrumented
+# test binaries write Go's covdata files there, which cover-report merges. An
+# empty value runs exactly the plain commands, so a developer's make test
+# neither pays for instrumentation nor needs a coverage directory.
 #
 # make check collects into CHECK_COVER_DIR: $(CURDIR)/.cover unless the caller
 # set COVER_DIR at all. $(origin ...) is read here, before the default below
@@ -37,11 +37,14 @@ CHECK_COVER_TOTAL := $(if $(filter command line,$(origin COVER_TOTAL)),$(COVER_T
 CHECK_COVER_PACKAGE := $(if $(filter command line,$(origin COVER_PACKAGE)),$(COVER_PACKAGE),80)
 CHECK_COVER_INPUTS := $(if $(filter command line,$(origin COVER_INPUTS)),$(COVER_INPUTS),unit testenv e2e)
 
-# Guard and prepare one coverage round: refuse a relative directory, then
-# recreate the round's own subdirectory empty so no stale data survives. The
-# shell body is a separate variable so the $(if) below never parses the ')' in
-# its case patterns; both expand to nothing when coverage is off.
-COVER_ROUND_PREP_ON = case "$(COVER_DIR)" in /*) ;; *) echo "test: COVER_DIR must name an absolute path (got '$(COVER_DIR)')" >&2; exit 2 ;; esac; rm -rf "$(COVER_DIR)/$(1)" && mkdir -p "$(COVER_DIR)/$(1)";
+# Guard and prepare one coverage round: refuse a relative directory, then move
+# the round's previous directory aside into a fresh <round>.old.XXXXXX directory
+# under COVER_DIR and make the round with mkdir, so no stale data survives and a
+# round that reappeared in between fails loudly. Nothing removes the moved-aside
+# directories; the owner of COVER_DIR does. The shell body is a separate
+# variable so the $(if) below never parses the ')' in its case patterns; both
+# expand to nothing when coverage is off.
+COVER_ROUND_PREP_ON = case "$(COVER_DIR)" in /*) ;; *) echo "test: COVER_DIR must name an absolute path (got '$(COVER_DIR)')" >&2; exit 2 ;; esac; mkdir -p "$(COVER_DIR)"; if [ -e "$(COVER_DIR)/$(1)" ]; then old="$$(mktemp -d "$(COVER_DIR)/$(1).old.XXXXXX")" || exit 1; mv "$(COVER_DIR)/$(1)" "$$old" || exit 1; fi; mkdir "$(COVER_DIR)/$(1)" || exit 1;
 COVER_ROUND_PREP = $(if $(COVER_DIR),$(COVER_ROUND_PREP_ON))
 
 # Instrumentation flags for a test round, and the trailing -args that sends the
@@ -194,15 +197,13 @@ third-party-check:
 
 # Scan the module graph for known vulnerabilities for both platforms the
 # project supports. The vulnerability database is remote, so this target is
-# not part of make check and runs as its own CI job. govulncheck is installed
-# into a temporary directory first: GOOS must reach the go list it runs, not
-# the build of govulncheck itself, or the scan would try to execute a darwin
-# binary on the host.
+# not part of make check and runs as its own CI job. govulncheck runs through
+# go run, so the target creates no directory. The darwin scan runs the host
+# binary through go run -exec, which sets GOOS for the go list govulncheck
+# runs; setting it on the build would try to execute a darwin binary here.
 vulncheck:
-	@bin="$$(mktemp -d)"; trap 'rm -rf "$$bin"' EXIT HUP INT TERM; \
-	GOBIN="$$bin" go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) || exit $$?; \
-	"$$bin/govulncheck" ./... || exit $$?; \
-	GOOS=darwin "$$bin/govulncheck" ./...
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+	go run -exec 'env GOOS=darwin' golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 proto-lint:
 	buf lint
@@ -215,10 +216,15 @@ proto-lint:
 #
 # go vet runs concurrently with the race-enabled tests, writing to its own
 # temporary file so the two outputs do not interleave; vet's output is printed
-# after the tests finish. A failure in either one fails the target.
+# after the tests finish. A failure in either one fails the target. The unit
+# round removes its vet log and report binary by name; the testenv round runs
+# go test under scripts/tempdir-run, which owns the runtime root and home the
+# tests write, and removes its scratch files by name.
 test:
 	go build ./...
-	@$(call COVER_ROUND_PREP,unit)tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT HUP INT TERM; \
+	@$(call COVER_ROUND_PREP,unit)tmp="$$(mktemp -d)"; \
+	cleanup() { rm -f "$${tmp:?}/vet.log" "$${tmp:?}/testreport"; rmdir "$$tmp" || true; }; \
+	trap cleanup EXIT HUP INT TERM; \
 	go vet ./... > "$$tmp/vet.log" 2>&1 & \
 	vetpid=$$!; \
 	status=0; \
@@ -230,8 +236,8 @@ test:
 	cat "$$tmp/vet.log"; \
 	if [ $$vetstatus -ne 0 ]; then echo "test: go vet failed" >&2; status=1; fi; \
 	exit $$status
-	@$(call COVER_ROUND_PREP,testenv)root="$$(mktemp -d)"; home="$$(mktemp -d)"; scratch="$$(mktemp -d)"; \
-	cleanup() { status=$$1; rm -rf "$$root" "$$home" "$$scratch"; exit $$status; }; \
+	@$(call COVER_ROUND_PREP,testenv)scratch="$$(mktemp -d)"; \
+	cleanup() { status=$$1; rm -f "$${scratch:?}/plain" "$${scratch:?}/tagged" "$${scratch:?}/files" "$${scratch:?}/testenv.json"; rmdir "$$scratch" || true; exit $$status; }; \
 	go list -e -f '{{.ImportPath}}|{{join .GoFiles " "}}|{{join .TestGoFiles " "}}' ./... > "$$scratch/plain" || cleanup $$?; \
 	go list -e -tags peers_testenv -f '{{.ImportPath}}|{{join .GoFiles " "}}|{{join .TestGoFiles " "}}' ./... > "$$scratch/tagged" || cleanup $$?; \
 	pkgs="$$(diff "$$scratch/plain" "$$scratch/tagged" | sed -n 's/^[<>] \([^|]*\)|.*/\1/p' | sort -u)"; \
@@ -250,7 +256,7 @@ test:
 	fi; \
 	echo "test: peers_testenv packages:$$pkgs"; \
 	echo "test: peers_testenv tests:^($$tests)$$"; \
-	PEERS_TEST_RUNTIME_ROOT="$$root" PEERS_TEST_HOME="$$home" \
+	go run ./scripts/tempdir-run -env PEERS_TEST_RUNTIME_ROOT -env PEERS_TEST_HOME -- \
 		go test -race -count=1 -json -tags peers_testenv -p $(JOBS) -parallel $(JOBS)$(COVER_GO_FLAGS) \
 			-run "^($$tests)$$" $$pkgs$(call COVER_GO_ARGS,testenv) > "$$scratch/testenv.json"; \
 	status=$$?; \
@@ -283,15 +289,18 @@ SYSTEMD_REBUILD_LEDGER ?= /tmp/ape2e-systemd-rebuilds.log
 # and E2E_COVER_DIR is cleared so a value inherited from the environment cannot
 # turn it back on; make check rejects COVER_DIR= at its own guard instead.
 # The directory starts at 0700 and is widened to 0777 only after setfacl
-# succeeds, and a failed preparation removes it, so a failure leaves no
-# world-writable directory behind. When the round ends, success or failure, the
-# directory loses group and other write before cover-check reads it, and the
-# exit trap does the same if the run is interrupted.
+# succeeds, and a failed preparation removes the still empty round with rmdir,
+# so a failure leaves no world-writable directory behind. A previous round is
+# moved aside into a fresh e2e.old.XXXXXX directory under COVER_DIR, never
+# deleted. When the round ends, success or failure, the directory loses group
+# and other write before cover-check reads it, and the exit trap does the same
+# if the run is interrupted. The report binary comes from
+# go run ./scripts/testreport in the pipeline, so the recipe creates no
+# temporary directory.
 e2e:
-	@tmp="$$(mktemp -d)"; \
-	status=0; \
+	@status=0; \
 	coverdir='$(COVER_DIR)'; \
-	cleanup() { rm -rf "$$tmp"; case "$$coverdir" in /*) if [ -d "$$coverdir/e2e" ]; then chmod go-w "$$coverdir/e2e" 2>/dev/null || true; fi ;; esac; }; \
+	cleanup() { case "$$coverdir" in /*) if [ -d "$$coverdir/e2e" ]; then chmod go-w "$$coverdir/e2e" 2>/dev/null || true; fi ;; esac; }; \
 	trap cleanup EXIT HUP INT TERM; \
 	if [ -n '$(COVER_DIR)' ]; then \
 		case '$(COVER_DIR)' in /*) ;; *) echo "e2e: COVER_DIR must name an absolute path (got '$(COVER_DIR)')" >&2; exit 2 ;; esac; \
@@ -299,19 +308,17 @@ e2e:
 			echo "e2e: COVER_DIR is set but setfacl is missing; install the acl package (for example sudo apt-get install -y acl). make check collects coverage and needs setfacl; to run the e2e suite alone without coverage, run make e2e with COVER_DIR unset." >&2; \
 			exit 1; \
 		fi; \
-		rm -rf '$(COVER_DIR)/e2e' && mkdir -p '$(COVER_DIR)/e2e' && chmod 0700 '$(COVER_DIR)/e2e' && setfacl -d -m u:$$(id -u):rwX '$(COVER_DIR)/e2e' && chmod 0777 '$(COVER_DIR)/e2e' \
-			|| { rm -rf '$(COVER_DIR)/e2e'; echo "e2e: preparing '$(COVER_DIR)/e2e' failed" >&2; exit 1; }; \
+		mkdir -p '$(COVER_DIR)'; \
+		if [ -e '$(COVER_DIR)/e2e' ]; then old="$$(mktemp -d '$(COVER_DIR)/e2e.old.XXXXXX')" || exit 1; mv '$(COVER_DIR)/e2e' "$$old" || exit 1; fi; \
+		mkdir '$(COVER_DIR)/e2e' && chmod 0700 '$(COVER_DIR)/e2e' && setfacl -d -m u:$$(id -u):rwX '$(COVER_DIR)/e2e' && chmod 0777 '$(COVER_DIR)/e2e' \
+			|| { rmdir '$(COVER_DIR)/e2e' 2>/dev/null || true; echo "e2e: preparing '$(COVER_DIR)/e2e' failed" >&2; exit 1; }; \
 		export E2E_COVER_DIR='$(COVER_DIR)/e2e'; \
 	else \
 		unset E2E_COVER_DIR; \
 	fi; \
 	runarg=""; \
 	if [ -n '$(E2E_RUN)' ]; then runarg="-run '$(E2E_RUN)'"; fi; \
-	if go build -o "$$tmp/testreport" ./scripts/testreport; then \
-		bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(JOBS) -parallel $(JOBS) '"$$runarg"' $(E2E_PKGS) | '"$$tmp"'/testreport -label e2e -progress -' || status=$$?; \
-	else \
-		status=$$?; \
-	fi; \
+	bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(JOBS) -parallel $(JOBS) '"$$runarg"' $(E2E_PKGS) | go run ./scripts/testreport -label e2e -progress -' || status=$$?; \
 	if [ -s $(SYSTEMD_REBUILD_LEDGER) ]; then \
 		echo "e2e: systemd container rebuilds:"; \
 		cat $(SYSTEMD_REBUILD_LEDGER); \
