@@ -157,7 +157,12 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 	}
 	statusDetail := noLinkRecordDetail
 	if st.Phase != LinkNone {
-		statusDetail = peerStatusDetail(st, b.peerAddressListRefused(peer.Fingerprint))
+		var rec Reachability
+		var reachOK bool
+		if b.deps.Reachability != nil {
+			rec, reachOK = b.deps.Reachability.Reachability(peer.Fingerprint)
+		}
+		statusDetail = peerStatusDetailWithReachability(st, b.peerAddressListRefused(peer.Fingerprint), rec, reachOK)
 	}
 
 	return &localpb.ConnectResponse{

@@ -11,9 +11,14 @@ import (
 )
 
 func (b *Broker) peerInfos() []*localpb.BrokerInfo {
+	var reach peerReachability
+	if b.deps.Reachability != nil {
+		reach = b.deps.Reachability
+	}
 	return peerView{
 		p:       b.deps.Pairing,
 		l:       b.deps.PeerLinks,
+		reach:   reach,
 		catalog: func() BrokerCatalog { return b.deps.Catalog },
 	}.infos()
 }
@@ -36,6 +41,8 @@ func (b *Broker) ListBrokers(_ context.Context, _ *localpb.ListBrokersRequest) (
 			entry.LinkState = localpb.LinkState_LINK_STATE_UNSPECIFIED
 			entry.LinkPath = localpb.LinkPath_LINK_PATH_UNSPECIFIED
 			entry.RelayAddress = ""
+			entry.Reachability = localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED
+			entry.ReachabilitySince = nil
 			out = append(out, entry)
 		}
 	}

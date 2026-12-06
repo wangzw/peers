@@ -3,8 +3,10 @@ package broker
 import (
 	"context"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
@@ -460,5 +462,162 @@ func TestListBrokersWithoutPairing(t *testing.T) {
 	}
 	if got.GetRole() != localpb.PeerRole_PEER_ROLE_UNSPECIFIED {
 		t.Fatalf("role = %v, want UNSPECIFIED", got.GetRole())
+	}
+}
+
+func brokerInfosByAlias(t *testing.T, infos []*localpb.BrokerInfo) map[string]*localpb.BrokerInfo {
+	t.Helper()
+	out := make(map[string]*localpb.BrokerInfo, len(infos))
+	for _, info := range infos {
+		out[info.GetAlias()] = info
+	}
+	return out
+}
+
+// TestListBrokersReachability checks that ListBrokers maps each peer's
+// reachability record to the local interface, leaves a peer with no record
+// unspecified, and clears a non-peer's fields.
+func TestListBrokersReachability(t *testing.T) {
+	catalogSince := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reconnectingSince := time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC)
+	unreachableSince := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer},
+		{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleDialer},
+		{Fingerprint: fp(4), Alias: "hostD", Role: pairing.RoleDialer},
+		{Fingerprint: fp(5), Alias: "hostE", Role: pairing.RoleDialer},
+	}}
+	l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		fp(2): {Phase: LinkEstablished},
+		fp(5): {Phase: LinkBackoff, Failure: FailureRoleMismatch},
+	}}
+	reach := newFakeReachabilityOps()
+	reach.records[fp(2)] = Reachability{State: ReachConnected}
+	reach.records[fp(3)] = Reachability{State: ReachReconnecting, Since: reconnectingSince, Reason: "the connection was lost"}
+	reach.records[fp(4)] = Reachability{State: ReachUnreachable, Since: unreachableSince, Reason: "none of its addresses could be reached"}
+	catalog := &fakeCatalog{nonPeers: []*localpb.BrokerInfo{{
+		Alias:             "hostF",
+		Fingerprint:       fingerprintBytes(6),
+		Reachability:      localpb.PeerReachability_PEER_REACHABILITY_CONNECTED,
+		ReachabilitySince: timestamppb.New(catalogSince),
+	}}}
+	tb := newTestBroker(t, withPeers(p, l), func(d *Deps) {
+		d.Reachability = reach
+		d.Catalog = catalog
+	})
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	byAlias := brokerInfosByAlias(t, resp.GetBrokers())
+
+	connected := byAlias["hostB"]
+	if got := connected.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_CONNECTED {
+		t.Fatalf("hostB reachability = %v, want CONNECTED", got)
+	}
+	if got := connected.GetReachabilitySince(); got != nil {
+		t.Fatalf("hostB reachability_since = %v, want unset for a connected peer", got)
+	}
+
+	reconnecting := byAlias["hostC"]
+	if got := reconnecting.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING {
+		t.Fatalf("hostC reachability = %v, want RECONNECTING", got)
+	}
+	if got := reconnecting.GetReachabilitySince(); got == nil || !got.AsTime().Equal(reconnectingSince) {
+		t.Fatalf("hostC reachability_since = %v, want %v", got, reconnectingSince)
+	}
+
+	unreachable := byAlias["hostD"]
+	if got := unreachable.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE {
+		t.Fatalf("hostD reachability = %v, want UNREACHABLE", got)
+	}
+	if got := unreachable.GetReachabilitySince(); got == nil || !got.AsTime().Equal(unreachableSince) {
+		t.Fatalf("hostD reachability_since = %v, want %v", got, unreachableSince)
+	}
+
+	noRecord := byAlias["hostE"]
+	if got := noRecord.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED {
+		t.Fatalf("hostE reachability = %v, want UNSPECIFIED without a record", got)
+	}
+	if got := noRecord.GetReachabilitySince(); got != nil {
+		t.Fatalf("hostE reachability_since = %v, want unset without a record", got)
+	}
+	wantDetail := "both Brokers consider themselves the dialer for this pair; pair again to fix the roles"
+	if got := noRecord.GetStatusDetail(); got != wantDetail {
+		t.Fatalf("hostE status_detail = %q, want today's text %q without a record", got, wantDetail)
+	}
+
+	nonPeer := byAlias["hostF"]
+	if got := nonPeer.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED {
+		t.Fatalf("hostF reachability = %v, want it cleared for a non-peer", got)
+	}
+	if got := nonPeer.GetReachabilitySince(); got != nil {
+		t.Fatalf("hostF reachability_since = %v, want it cleared for a non-peer", got)
+	}
+}
+
+// TestListBrokersReasonFirstDetail checks that a reconnecting or unreachable
+// peer's status detail starts with its reachability reason, adds today's texts
+// after it, and lists a text equal to the reason once.
+func TestListBrokersReasonFirstDetail(t *testing.T) {
+	const (
+		roleMismatch     = "both Brokers consider themselves the dialer for this pair; pair again to fix the roles"
+		relayWrongEnd    = "the endpoint reached through relay relay.example.net:17444 is not the Broker the address names"
+		refusedAddresses = "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
+	)
+
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer, AddressListRefused: true},
+		{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleDialer},
+		{Fingerprint: fp(4), Alias: "hostD", Role: pairing.RoleDialer},
+		{Fingerprint: fp(5), Alias: "hostE", Role: pairing.RoleDialer, AddressListRefused: true},
+		{Fingerprint: fp(6), Alias: "hostF", Role: pairing.RoleDialer},
+		{Fingerprint: fp(7), Alias: "hostG", Role: pairing.RoleDialer, AddressListRefused: true},
+	}}
+	l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		fp(2): {Phase: LinkBackoff},
+		fp(3): {Phase: LinkBackoff, Failure: FailureRoleMismatch},
+		fp(4): {Phase: LinkBackoff, RelayFailure: RelayFailure{
+			Reason: RelayFailureWrongEndpoint,
+			Relay:  "relay.example.net:17444",
+		}},
+		fp(5): {Phase: LinkEstablished},
+		fp(6): {Phase: LinkBackoff, Failure: FailureRoleMismatch},
+		fp(7): {Phase: LinkBackoff, Failure: FailureRoleMismatch},
+	}}
+	reach := newFakeReachabilityOps()
+	reach.records[fp(2)] = Reachability{State: ReachReconnecting, Reason: "the connection was lost"}
+	reach.records[fp(3)] = Reachability{State: ReachUnreachable, Reason: roleMismatch}
+	reach.records[fp(4)] = Reachability{State: ReachUnreachable, Reason: relayWrongEnd}
+	reach.records[fp(5)] = Reachability{State: ReachConnected}
+	reach.records[fp(6)] = Reachability{State: ReachReconnecting}
+	reach.records[fp(7)] = Reachability{State: ReachUnreachable, Reason: roleMismatch}
+	tb := newTestBroker(t, withPeers(p, l), func(d *Deps) { d.Reachability = reach })
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	byAlias := brokerInfosByAlias(t, resp.GetBrokers())
+
+	cases := []struct {
+		alias string
+		want  string
+	}{
+		{"hostB", "the connection was lost; " + refusedAddresses},
+		{"hostC", roleMismatch},
+		{"hostD", relayWrongEnd},
+		{"hostE", refusedAddresses},
+		{"hostF", roleMismatch},
+		// The reason equals the first of two texts: a joined-string comparison
+		// would drop both or repeat the reason, so the dedupe must be per text.
+		{"hostG", roleMismatch + "; " + refusedAddresses},
+	}
+	for _, tc := range cases {
+		if got := byAlias[tc.alias].GetStatusDetail(); got != tc.want {
+			t.Fatalf("%s status_detail = %q, want %q", tc.alias, got, tc.want)
+		}
 	}
 }

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"sort"
+	"strings"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
@@ -109,7 +112,14 @@ func relayFailureText(f RelayFailure) string {
 	}
 }
 
-func peerStatusDetail(st PeerLinkStatus, refused bool) string {
+// addressListRefusedDetail is the detail of a peer whose latest advertised
+// address list was refused.
+const addressListRefusedDetail = "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
+
+// peerStatusTexts returns the detail texts of a peer's link status, in the order
+// the detail lists them: the failure, the relay failure, then the refused
+// address list.
+func peerStatusTexts(st PeerLinkStatus, refused bool) []string {
 	var detail string
 	switch st.Failure {
 	case FailureNotAPeer:
@@ -124,19 +134,53 @@ func peerStatusDetail(st PeerLinkStatus, refused bool) string {
 	if detail != "" && st.Detail != "" {
 		detail += ": " + st.Detail
 	}
+	var texts []string
+	if detail != "" {
+		texts = append(texts, detail)
+	}
 	if text := relayFailureText(st.RelayFailure); text != "" {
-		if detail != "" {
-			detail += "; "
-		}
-		detail += text
+		texts = append(texts, text)
 	}
 	if refused {
-		if detail != "" {
-			detail += "; "
-		}
-		detail += "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
+		texts = append(texts, addressListRefusedDetail)
 	}
-	return detail
+	return texts
+}
+
+func peerStatusDetail(st PeerLinkStatus, refused bool) string {
+	return strings.Join(peerStatusTexts(st, refused), "; ")
+}
+
+// peerStatusDetailWithReachability composes the detail ListBrokers and the
+// Connect reply give a peer. For a reconnecting or unreachable peer with a
+// reason, the reason comes first, and a text equal to it is not repeated.
+func peerStatusDetailWithReachability(st PeerLinkStatus, refused bool, rec Reachability, ok bool) string {
+	texts := peerStatusTexts(st, refused)
+	if !ok || rec.State == ReachConnected || rec.Reason == "" {
+		return strings.Join(texts, "; ")
+	}
+	out := make([]string, 0, len(texts)+1)
+	out = append(out, rec.Reason)
+	for _, text := range texts {
+		if text != rec.Reason {
+			out = append(out, text)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+// reachStateToProto maps a reachability state to the local interface's value.
+func reachStateToProto(state ReachState) localpb.PeerReachability {
+	switch state {
+	case ReachConnected:
+		return localpb.PeerReachability_PEER_REACHABILITY_CONNECTED
+	case ReachReconnecting:
+		return localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING
+	case ReachUnreachable:
+		return localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE
+	default:
+		return localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED
+	}
 }
 
 // displayPeerAlias is the alias a peer is shown under: its reported alias, or
@@ -150,8 +194,9 @@ func displayPeerAlias(p pairing.Peer) string {
 
 // peerBrokerInfo builds a peer's entry. dirAddrs is the directory's list for
 // the peer, or nil when it does not list the peer; usable is nil without a
-// directory.
-func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool) *localpb.BrokerInfo {
+// directory. rec is the peer's reachability record, and reachOK is false when
+// there is none.
+func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool) *localpb.BrokerInfo {
 	alias := displayPeerAlias(p)
 	var addrs []*localpb.AdvertisedAddress
 	var reachable bool
@@ -193,18 +238,26 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		}
 	}
 
-	return &localpb.BrokerInfo{
+	info := &localpb.BrokerInfo{
 		Alias:               alias,
 		Fingerprint:         fp,
 		AdvertisedAddresses: addrs,
 		IsPeer:              true,
 		Status:              status,
 		Role:                role,
-		StatusDetail:        peerStatusDetail(st, p.AddressListRefused),
+		StatusDetail:        peerStatusDetailWithReachability(st, p.AddressListRefused, rec, reachOK),
 		LinkState:           linkStateToProto(st.Phase),
 		LinkPath:            linkPath,
 		RelayAddress:        relayAddress,
 	}
+	if reachOK {
+		info.Reachability = reachStateToProto(rec.State)
+		switch info.Reachability {
+		case localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING, localpb.PeerReachability_PEER_REACHABILITY_UNREACHABLE:
+			info.ReachabilitySince = timestamppb.New(rec.Since)
+		}
+	}
+	return info
 }
 
 func sortBrokerInfos(infos []*localpb.BrokerInfo) {
@@ -225,6 +278,7 @@ func sortBrokerInfos(infos []*localpb.BrokerInfo) {
 type peerView struct {
 	p       PairingOps
 	l       PeerLinks
+	reach   peerReachability
 	catalog func() BrokerCatalog
 }
 
@@ -245,7 +299,12 @@ func (v peerView) infos() []*localpb.BrokerInfo {
 			dirAddrs = catalog.CardAddresses(peer.Fingerprint)
 			usable = catalog.UsableAddress
 		}
-		out = append(out, peerBrokerInfo(peer, v.l.Status(peer.Fingerprint), dirAddrs, usable))
+		var rec Reachability
+		var reachOK bool
+		if v.reach != nil {
+			rec, reachOK = v.reach.Reachability(peer.Fingerprint)
+		}
+		out = append(out, peerBrokerInfo(peer, v.l.Status(peer.Fingerprint), dirAddrs, usable, rec, reachOK))
 	}
 	sortBrokerInfos(out)
 	return out
