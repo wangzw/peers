@@ -506,3 +506,28 @@ func TestConfigGatewayParsing(t *testing.T) {
 		}
 	}
 }
+
+// TestCrossKeyErrorOmitsAnUnsetKeyLine checks that a cross-key error for a key
+// the file does not set names no line, in the LoadConfig error and in the
+// holding warning.
+func TestCrossKeyErrorOmitsAnUnsetKeyLine(t *testing.T) {
+	path := writeRelayConfig(t, "relay:\n  max_connections: 1\n")
+	_, err := LoadConfig(path)
+	if err == nil {
+		t.Fatal("LoadConfig = nil, want a cross-key error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "line 0") {
+		t.Errorf("LoadConfig error = %q, want no line for the unset key", msg)
+	}
+	for _, want := range []string{"relay.max_connections", "relay.max_unauthenticated", "does not set", "must not exceed"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("LoadConfig error %q does not name %q", msg, want)
+		}
+	}
+
+	warning := addressNotSetMessage(path, false, []error{err}, "")
+	if strings.Contains(warning, "line 0") {
+		t.Errorf("address_not_set warning = %q, want no line for the unset key", warning)
+	}
+}

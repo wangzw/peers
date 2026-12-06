@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -217,19 +218,33 @@ func (p *program) selfSignedNotAfter() *time.Time {
 	return p.notAfter.Load()
 }
 
-// Run runs the relay of the level opts.Paths describes until ctx ends. It
-// returns an error, without listening, when the configuration or the users and
-// keys file is invalid, a file or the data directory fails its owner and mode
-// check, or the listen address cannot be bound.
+// Run runs the relay of the level opts.Paths describes until ctx ends. A
+// configuration without relay.address holds: it takes the lock, writes a status
+// record, binds nothing and serves nothing until ctx ends. Otherwise Run returns
+// an error, without listening, when the configuration or the users and keys
+// file is invalid, a file or the data directory fails its owner and mode check,
+// or the listen address cannot be bound.
 func Run(ctx context.Context, opts Options) error {
 	levelVar := new(slog.LevelVar)
 	levelVar.Set(slog.LevelInfo)
 	log := runLogger(opts.Logger, levelVar)
 
-	prog, listener, err := startProgram(opts, log, levelVar)
+	sc, err := prepareConfig(opts.Paths, levelVar)
 	if err != nil {
 		return failStart(log, err)
 	}
+	if sc.hold {
+		return runHolding(ctx, opts, sc, log)
+	}
+	if len(sc.errs) > 0 {
+		return failStart(log, sc.errs[0])
+	}
+
+	prog, listener, err := startProgram(opts, sc.cfg, log)
+	if err != nil {
+		return failStart(log, err)
+	}
+	prog.startCfgDigest = sc.digest
 	defer func() { _ = listener.Close() }()
 	if opts.onProgram != nil {
 		opts.onProgram(prog)
@@ -294,24 +309,54 @@ func failStart(log *slog.Logger, err error) error {
 	return err
 }
 
-// startProgram performs the start order up to binding the listener: configuration,
-// owner and mode checks, lock, users file, dialer tag key, certificate and bind.
-func startProgram(opts Options, log *slog.Logger, levelVar *slog.LevelVar) (*program, net.Listener, error) {
-	paths := opts.Paths
-	euid := geteuid()
-	level := paths.Level
-	if euid == 0 {
-		level = LevelSystem
-	}
+// startConfig is the configuration a run starts from: the applied file, the
+// validation errors in file order, and whether the file sets relay.address.
+type startConfig struct {
+	cfg    Config
+	digest string
+	errs   []error
+	hold   bool
+}
 
-	cfg, err := loadConfigChecked(paths.ConfigFile, fileRuleFor(level, euid))
+// prepareConfig opens and parses the configuration file, checks the owner of
+// the file only, applies every key, and decides whether the run holds. The log
+// level the file sets is applied at once.
+func prepareConfig(paths Paths, levelVar *slog.LevelVar) (startConfig, error) {
+	euid := geteuid()
+	level := levelFor(paths, euid)
+	cfg, digest, errs, err := loadConfigForStart(paths.ConfigFile, ownerOnlyFileRule(level, euid))
 	if err != nil {
-		return nil, nil, err
+		return startConfig{}, err
 	}
 	levelVar.Set(logLevelValue(cfg.logLevel))
-	if !cfg.AddressSet() {
-		return nil, nil, fmt.Errorf("relay.address is not set in %s; set it to the host:port Brokers use to reach this relay, then start the relay", paths.ConfigFile)
+	return startConfig{cfg: cfg, digest: digest, errs: errs, hold: !cfg.AddressSet()}, nil
+}
+
+// levelFor returns the service level the effective user id selects: system for
+// root, otherwise the level the paths belong to.
+func levelFor(paths Paths, euid int) Level {
+	if euid == 0 {
+		return LevelSystem
 	}
+	return paths.Level
+}
+
+// ownerOnlyFileRule returns the rule the holding state checks the configuration
+// file against: the required owner of a regular file, no symbolic link, and no
+// group or mode rule.
+func ownerOnlyFileRule(level Level, euid int) fileRule {
+	if level == LevelSystem {
+		return fileRule{Level: LevelSystem, UID: 0, User: "root", OwnerOnly: true}
+	}
+	return fileRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid), OwnerOnly: true}
+}
+
+// startProgram performs the start order up to binding the listener: owner and
+// mode checks, lock, users file, dialer tag key, certificate and bind.
+func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Listener, error) {
+	paths := opts.Paths
+	euid := geteuid()
+	level := levelFor(paths, euid)
 
 	if err := checkPaths(level, euid, paths); err != nil {
 		return nil, nil, err
@@ -390,6 +435,96 @@ func startProgram(opts Options, log *slog.Logger, levelVar *slog.LevelVar) (*pro
 	// holds users_checked_at rather than writing it as null.
 	prog.setUsersCheckedAt(usersWatchNow())
 	return prog, listener, nil
+}
+
+// runHolding runs the relay in the holding state until ctx ends: it takes the
+// lock, writes a status record naming relay.address and everything that would
+// stop it once the address is set, and serves nothing.
+func runHolding(ctx context.Context, opts Options, sc startConfig, log *slog.Logger) error {
+	paths := opts.Paths
+	euid := geteuid()
+	level := levelFor(paths, euid)
+
+	lockPath, statusPath := paths.LockFile, paths.StatusFile
+	if level == LevelSystem {
+		lockPath, statusPath = v1SystemLockFile(), V1SystemStatusFile()
+	}
+	lock, err := acquireRelayLock(lockPath)
+	if err != nil {
+		return failStart(log, err)
+	}
+	defer lock.release()
+
+	warnings := holdingWarnings(sc, paths, level, euid)
+	// The obsolete-key lines and the address_not_set line come before the
+	// status record carries what they report, as at a start that serves.
+	logObsoleteKeys(sc.cfg.obsolete, paths.ConfigFile, log)
+	for _, warning := range warnings {
+		if warning.Code == "address_not_set" {
+			log.Warn("relay: warning", "code", warning.Code, "message", warning.Message)
+		}
+	}
+	w, err := startHoldingStatus(ctx, statusPath, opts.Version, levelName(level), sc.cfg.obsolete, warnings, log)
+	if err != nil {
+		return failStart(log, err)
+	}
+	defer w.stop()
+
+	<-ctx.Done()
+	return nil
+}
+
+// holdingWarnings returns the status record's warnings for the holding state:
+// address_not_set naming every key and the group or mode that would stop the
+// relay once relay.address is set, and obsolete_keys when the file sets one.
+func holdingWarnings(sc startConfig, paths Paths, level Level, euid int) []Warning {
+	groupMode := ""
+	if level == LevelUser {
+		if f, err := openAndCheck(paths.ConfigFile, fileRuleFor(LevelUser, euid)); err != nil {
+			groupMode = err.Error()
+		} else {
+			_ = f.Close()
+		}
+	}
+	warnings := []Warning{{
+		Code:    "address_not_set",
+		Message: addressNotSetMessage(paths.ConfigFile, level == LevelSystem, sc.errs, groupMode),
+	}}
+	if len(sc.cfg.obsolete) > 0 {
+		warnings = append(warnings, Warning{
+			Code:    "obsolete_keys",
+			Message: obsoleteKeysMessage(sc.cfg.obsolete, paths.ConfigFile),
+		})
+	}
+	return warnings
+}
+
+// addressNotSetMessage returns the text of the address_not_set warning. A
+// group or mode of the configuration file that the full rules refuse, and the
+// keys the relay would refuse once relay.address is set, are named before the
+// command that makes it serve.
+func addressNotSetMessage(configPath string, systemLevel bool, keyErrors []error, groupMode string) string {
+	msg := "relay.address is not set in " + configPath + ", so the relay serves nothing: set it to the host:port Brokers use to reach this relay"
+	var items []string
+	if len(keyErrors) > 0 {
+		texts := make([]string, len(keyErrors))
+		for i, err := range keyErrors {
+			texts[i] = err.Error()
+		}
+		items = append(items, "the keys the relay would refuse once it is set ("+strings.Join(texts, "; ")+")")
+	}
+	if groupMode != "" {
+		items = append(items, "the group or mode of "+configPath+" ("+groupMode+")")
+	}
+	if len(items) > 0 {
+		msg += " and correct " + strings.Join(items, " and ")
+	}
+	sudo := ""
+	if systemLevel {
+		sudo = "sudo "
+	}
+	msg += ", update the Brokers that use this relay to this release, then run " + sudo + "peers service install --relay"
+	return msg
 }
 
 // releaseLockFunc releases the lock startProgram took.

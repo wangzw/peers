@@ -681,3 +681,72 @@ func TestReadStatusDecodesRelease080(t *testing.T) {
 		t.Errorf("release 0.8.0's type reads %+v, want the record's shared fields from %+v", old, got)
 	}
 }
+
+// asOwner returns a fileOwner replacement that reports every file as owned by
+// uid, keeping the group and mode the file really has.
+func asOwner(uid uint32) func(os.FileInfo) (uint32, uint32, os.FileMode, error) {
+	return func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+		_, gid, mode, err := statOwner(info)
+		return uid, gid, mode, err
+	}
+}
+
+// TestReadV1SystemStatus checks that the version 1 system reader accepts a
+// root-owned record and refuses one owned by another account, a symbolic link
+// and a file with group write, naming the path and the condition and never the
+// content.
+func TestReadV1SystemStatus(t *testing.T) {
+	const secret = "v1-status-secret-4c1d"
+
+	t.Run("root-owned", func(t *testing.T) {
+		path := writeStatusRecord(t, `{"pid":7,"version":"0.8.0","level":"system"}`)
+		previous := fileOwner
+		fileOwner = asOwner(0)
+		t.Cleanup(func() { fileOwner = previous })
+		st, err := ReadV1SystemStatus(path)
+		if err != nil {
+			t.Fatalf("ReadV1SystemStatus(root-owned) = %v, want nil", err)
+		}
+		if st.PID != 7 || st.Level != "system" {
+			t.Errorf("ReadV1SystemStatus = %+v, want pid 7 level system", st)
+		}
+	})
+
+	t.Run("owned by another account", func(t *testing.T) {
+		path := writeStatusRecord(t, `{"pid":1,"version":"`+secret+`"}`)
+		previous := fileOwner
+		fileOwner = asOwner(4242)
+		t.Cleanup(func() { fileOwner = previous })
+		_, err := ReadV1SystemStatus(path)
+		assertStatusErrorRefused(t, path, err, "owned by", secret)
+	})
+
+	t.Run("symbolic link", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target.json")
+		if err := os.WriteFile(target, []byte(`{"pid":1,"version":"`+secret+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "relay-status.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		previous := fileOwner
+		fileOwner = asOwner(0)
+		t.Cleanup(func() { fileOwner = previous })
+		_, err := ReadV1SystemStatus(link)
+		assertStatusErrorRefused(t, link, err, "symbolic link", secret)
+	})
+
+	t.Run("writable by group", func(t *testing.T) {
+		path := writeStatusRecord(t, `{"pid":1,"version":"`+secret+`"}`)
+		if err := os.Chmod(path, 0o660); err != nil {
+			t.Fatal(err)
+		}
+		previous := fileOwner
+		fileOwner = asOwner(0)
+		t.Cleanup(func() { fileOwner = previous })
+		_, err := ReadV1SystemStatus(path)
+		assertStatusErrorRefused(t, path, err, "write permission", secret)
+	})
+}

@@ -520,3 +520,36 @@ func TestWaitAdoptedRealRelay(t *testing.T) {
 		t.Error("the relay reported adopting the file but the issued key does not authenticate")
 	}
 }
+
+// TestWaitAdoptedHoldingRecord checks that a record of a relay holding without
+// relay.address, whose pid is alive, means NotRunning at once.
+func TestWaitAdoptedHoldingRecord(t *testing.T) {
+	setAdoptionSeams(t, adoptionAliveTrue)
+	dir := t.TempDir()
+	statusPath := filepath.Join(dir, "relay-status.json")
+	if err := writeStatusFile(statusPath, Status{
+		PID:              100,
+		Level:            "user",
+		ProtocolVersions: []int{2},
+		Warnings:         []Warning{{Code: "address_not_set", Message: "relay.address is not set in /p/relay.yaml"}},
+	}); err != nil {
+		t.Fatalf("write status record: %v", err)
+	}
+
+	start := time.Now()
+	res, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		Digest:     relayusers.Digest([]byte("written content")),
+		Bound:      time.Second,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("WaitAdopted = %v, want nil", err)
+	}
+	if res.Adoption != NotRunning {
+		t.Errorf("result = %+v, want NotRunning", res)
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Errorf("WaitAdopted took %s, want it to return at once", elapsed)
+	}
+}

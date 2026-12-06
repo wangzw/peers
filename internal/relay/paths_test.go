@@ -25,9 +25,42 @@ func TestPathsForUserLevel(t *testing.T) {
 	}
 }
 
-// TestPathsForSystemLevel checks that euid 0 selects the system level, uses
-// the fixed system paths, ignores both arguments, and spells the runtime
-// directory as Linux or macOS does.
+// TestV1SystemStatusFile checks that the version 1 system status record path
+// follows the platform and, when a test sets the override, the test's root.
+func TestV1SystemStatusFile(t *testing.T) {
+	old := goos
+	oldOverride := v1SystemDirOverride
+	t.Cleanup(func() {
+		goos = old
+		v1SystemDirOverride = oldOverride
+	})
+	v1SystemDirOverride = ""
+
+	cases := []struct {
+		name string
+		goos string
+		want string
+	}{
+		{"linux", "linux", "/run/peers/relay-status.json"},
+		{"darwin", "darwin", "/var/run/peers/relay-status.json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			goos = tc.goos
+			if got := V1SystemStatusFile(); got != tc.want {
+				t.Errorf("V1SystemStatusFile() on %s = %q, want %q", tc.goos, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("override", func(t *testing.T) {
+		v1SystemDirOverride = "/tmp/root/peers"
+		if got, want := V1SystemStatusFile(), "/tmp/root/peers/relay-status.json"; got != want {
+			t.Errorf("V1SystemStatusFile() with the override = %q, want %q", got, want)
+		}
+	})
+}
+
 func TestPathsForSystemLevel(t *testing.T) {
 	old := goos
 	t.Cleanup(func() { goos = old })

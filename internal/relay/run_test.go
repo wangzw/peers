@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -375,14 +377,13 @@ func TestRunOwnerAndModeChecks(t *testing.T) {
 // TestRunStartErrors checks each start failure returns an error naming the item
 // or file at fault.
 func TestRunStartErrors(t *testing.T) {
-	t.Run("no address", func(t *testing.T) {
+	t.Run("invalid address", func(t *testing.T) {
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
-		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n")
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.example.test\"\n")
 		err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
-		want := fmt.Sprintf("relay.address is not set in %s; set it to the host:port Brokers use to reach this relay, then start the relay", configPath)
-		if err == nil || err.Error() != want {
-			t.Fatalf("Run = %v, want %q", err, want)
+		if err == nil || !strings.Contains(err.Error(), "relay.address") {
+			t.Fatalf("Run = %v, want an error naming relay.address", err)
 		}
 	})
 	t.Run("missing configuration file", func(t *testing.T) {
@@ -396,7 +397,7 @@ func TestRunStartErrors(t *testing.T) {
 	t.Run("invalid configuration", func(t *testing.T) {
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
-		configPath := writeRelayFile(t, dir, "relay.yaml", "bogus: 1\n")
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  bogus: 1\n")
 		err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), configPath) {
 			t.Fatalf("Run = %v, want the configuration path", err)
@@ -492,4 +493,565 @@ func chmod(t *testing.T, path string, mode os.FileMode) {
 	if err := os.Chmod(path, mode); err != nil {
 		t.Fatalf("chmod %s: %v", path, err)
 	}
+}
+
+// holdingRun is one Run in the holding state driven by a test.
+type holdingRun struct {
+	cancel context.CancelFunc
+	errs   chan error
+	done   chan struct{}
+}
+
+// startHoldingRun starts Run and waits for its status record at statusPath with
+// ReadStatus. It fails the test when Run returns before writing the record.
+func startHoldingRun(t *testing.T, opts Options, statusPath string) *holdingRun {
+	t.Helper()
+	return startHoldingRunRead(t, opts, statusPath, ReadStatus)
+}
+
+// startHoldingRunRead is startHoldingRun with the reader the test needs to see
+// the record, such as ReadV1SystemStatus for a hold as root.
+func startHoldingRunRead(t *testing.T, opts Options, statusPath string, read func(string) (Status, error)) *holdingRun {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	errs := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		errs <- Run(ctx, opts)
+		close(done)
+	}()
+	h := &holdingRun{cancel: cancel, errs: errs, done: done}
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := read(statusPath); err == nil {
+			return h
+		}
+		select {
+		case <-done:
+			t.Fatalf("Run returned %v before writing the holding status record", <-errs)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no holding status record at %s within 5s", statusPath)
+		}
+	}
+}
+
+// stop cancels the context and checks that Run returned nil.
+func (h *holdingRun) stop(t *testing.T) {
+	t.Helper()
+	h.cancel()
+	if err := <-h.errs; err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// warningMessage returns the message of the warning with code.
+func warningMessage(warnings []Warning, code string) (string, bool) {
+	for _, warning := range warnings {
+		if warning.Code == code {
+			return warning.Message, true
+		}
+	}
+	return "", false
+}
+
+// TestRunHoldsWithoutAddress checks that a relay whose configuration sets no
+// relay.address binds nothing, writes the holding record naming relay.address
+// and the command that makes it serve, logs the warning once, and runs until
+// its context ends and then removes the record.
+func TestRunHoldsWithoutAddress(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
+	paths := testPaths(dir, configPath, usersPath)
+	logs := new(syncBuffer)
+
+	h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test", Logger: testRelayLog(logs)}, paths.StatusFile)
+
+	st, err := ReadStatus(paths.StatusFile)
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	if st.PID != os.Getpid() {
+		t.Errorf("pid = %d, want %d", st.PID, os.Getpid())
+	}
+	if st.Version != "0.9.0-test" {
+		t.Errorf("version = %q, want 0.9.0-test", st.Version)
+	}
+	if st.Level != "user" {
+		t.Errorf("level = %q, want user", st.Level)
+	}
+	if len(st.ProtocolVersions) != 1 || st.ProtocolVersions[0] != 2 {
+		t.Errorf("protocol_versions = %v, want [2]", st.ProtocolVersions)
+	}
+	if st.Listen != "" {
+		t.Errorf("listen = %q, want empty: a holding relay binds nothing", st.Listen)
+	}
+	if st.StartedAt.IsZero() || st.UpdatedAt.IsZero() {
+		t.Errorf("started_at, updated_at = %v, %v; want both set", st.StartedAt, st.UpdatedAt)
+	}
+	msg, ok := warningMessage(st.Warnings, "address_not_set")
+	if !ok {
+		t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
+	}
+	for _, want := range []string{configPath, "relay serves nothing", "peers service install --relay"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("warning %q does not name %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "sudo ") {
+		t.Errorf("the user-level warning names sudo: %q", msg)
+	}
+
+	waitFor(t, 5*time.Second, "the address_not_set warning line", func() bool {
+		lines := decodedLines([]byte(logs.String()))
+		return countLines(lines, "relay: warning", map[string]string{"code": "address_not_set"}) == 1
+	})
+	if got := countLines(decodedLines([]byte(logs.String())), "relay: warning", map[string]string{"code": "address_not_set"}); got != 1 {
+		t.Errorf("address_not_set warning lines = %d, want 1", got)
+	}
+
+	// The holding record decodes into release 0.8.0's status type.
+	data, err := os.ReadFile(paths.StatusFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old statusRelease080
+	if err := json.Unmarshal(data, &old); err != nil {
+		t.Fatalf("the holding record does not decode into release 0.8.0's type: %v", err)
+	}
+	if old.PID != st.PID || old.Level != st.Level || old.Version != st.Version {
+		t.Errorf("release 0.8.0's type reads %+v, want pid %d level %q version %q", old, st.PID, st.Level, st.Version)
+	}
+
+	h.stop(t)
+	if _, err := os.Stat(paths.StatusFile); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the status record survived an orderly stop: %v", err)
+	}
+}
+
+// TestRunHoldsInvalidKeys checks that a file that sets no relay.address but
+// holds keys the relay would refuse once the address is set still holds, and
+// that the warning names each failing key and its reason and the command.
+func TestRunHoldsInvalidKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "cross-key rule",
+			body: "relay:\n  max_connections: 100\n  max_unauthenticated: 200\n",
+			want: []string{"relay.max_connections", "relay.max_unauthenticated", "must not exceed"},
+		},
+		{
+			name: "value outside its rule",
+			body: "relay:\n  max_connections: 0\n",
+			want: []string{"relay.max_connections", "must be greater than 0"},
+		},
+		{
+			name: "unknown key",
+			body: "relay:\n  example: 1\n",
+			want: []string{"relay.example", "unknown key"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			usersPath := writeTestUsers(t, dir)
+			configPath := writeRelayFile(t, dir, "relay.yaml", tc.body)
+			paths := testPaths(dir, configPath, usersPath)
+
+			h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test"}, paths.StatusFile)
+			st, err := ReadStatus(paths.StatusFile)
+			if err != nil {
+				t.Fatalf("ReadStatus: %v", err)
+			}
+			msg, ok := warningMessage(st.Warnings, "address_not_set")
+			if !ok {
+				t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(msg, want) {
+					t.Errorf("warning %q does not name %q", msg, want)
+				}
+			}
+			if !strings.Contains(msg, "peers service install --relay") {
+				t.Errorf("warning %q does not name the command", msg)
+			}
+			h.stop(t)
+		})
+	}
+}
+
+// TestRunHoldsObsoleteKeys checks that a holding relay whose configuration sets
+// an obsolete key lists it in obsolete_keys and carries the obsolete_keys
+// warning beside address_not_set.
+func TestRunHoldsObsoleteKeys(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls_cert_file: /etc/peers/relay.crt\n")
+	paths := testPaths(dir, configPath, usersPath)
+
+	h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test"}, paths.StatusFile)
+	st, err := ReadStatus(paths.StatusFile)
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	if len(st.ObsoleteKeys) != 1 || st.ObsoleteKeys[0] != "relay.tls_cert_file" {
+		t.Errorf("obsolete_keys = %v, want [relay.tls_cert_file]", st.ObsoleteKeys)
+	}
+	if _, ok := warningMessage(st.Warnings, "obsolete_keys"); !ok {
+		t.Errorf("warnings = %v, want obsolete_keys", st.Warnings)
+	}
+	if _, ok := warningMessage(st.Warnings, "address_not_set"); !ok {
+		t.Errorf("warnings = %v, want address_not_set", st.Warnings)
+	}
+	h.stop(t)
+}
+
+// statusFileAtLogHook is a run-log sink that reads the status record each time
+// a line containing marker is written, so a test can check that a line comes
+// before the record carries what the line reports.
+type statusFileAtLogHook struct {
+	marker     string
+	statusPath string
+
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	obsolete [][]string
+	warnings [][]Warning
+}
+
+func (h *statusFileAtLogHook) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if bytes.Contains(p, []byte(h.marker)) {
+		var keys []string
+		var ws []Warning
+		if st, err := ReadStatus(h.statusPath); err == nil {
+			keys = st.ObsoleteKeys
+			ws = st.Warnings
+		}
+		h.obsolete = append(h.obsolete, append([]string(nil), keys...))
+		h.warnings = append(h.warnings, append([]Warning(nil), ws...))
+	}
+	return h.buf.Write(p)
+}
+
+func (h *statusFileAtLogHook) statuses() [][]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([][]string(nil), h.obsolete...)
+}
+
+func (h *statusFileAtLogHook) warningsAt() [][]Warning {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([][]Warning(nil), h.warnings...)
+}
+
+// TestHoldingStartLogsObsoleteKeysBeforeRecording checks that the holding start
+// writes the obsolete-key line before the status record carries the key, so a
+// reader that sees the key finds its line.
+func TestHoldingStartLogsObsoleteKeysBeforeRecording(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls_cert_file: /etc/peers/relay.crt\n")
+	paths := testPaths(dir, configPath, usersPath)
+	hook := &statusFileAtLogHook{marker: "relay: configuration key no longer used and ignored", statusPath: paths.StatusFile}
+	h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test", Logger: testRelayLog(hook)}, paths.StatusFile)
+
+	waitFor(t, 5*time.Second, "the holding start's obsolete-key line", func() bool {
+		return len(hook.statuses()) > 0
+	})
+	for _, keys := range hook.statuses() {
+		if contains(keys, "relay.tls_cert_file") {
+			t.Errorf("obsolete_keys already held the key when the holding start's line was written; the line must come first")
+		}
+	}
+	h.stop(t)
+}
+
+// TestHoldingStartLogsAddressNotSetBeforeRecording checks that the holding start
+// writes the address_not_set line before the status record carries the warning,
+// so a reader that sees the warning finds its line.
+func TestHoldingStartLogsAddressNotSetBeforeRecording(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
+	paths := testPaths(dir, configPath, usersPath)
+	hook := &statusFileAtLogHook{marker: "address_not_set", statusPath: paths.StatusFile}
+	h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test", Logger: testRelayLog(hook)}, paths.StatusFile)
+
+	waitFor(t, 5*time.Second, "the holding start's address_not_set line", func() bool {
+		return len(hook.warningsAt()) > 0
+	})
+	for _, warnings := range hook.warningsAt() {
+		if hasWarning(warnings, "address_not_set") {
+			t.Errorf("the status record already held the address_not_set warning when the holding start's line was written; the line must come first")
+		}
+	}
+	h.stop(t)
+}
+
+// TestRunRefusesUnparseable checks that a configuration file that does not
+// parse refuses the start even without relay.address.
+func TestRunRefusesUnparseable(t *testing.T) {
+	cases := map[string]string{
+		"an alias":      "relay:\n  tls: &t off\nlog:\n  level: *t\n",
+		"two documents": "relay:\n  tls: off\n---\nrelay:\n  tls: on\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			usersPath := writeTestUsers(t, dir)
+			configPath := writeRelayFile(t, dir, "relay.yaml", body)
+			err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
+			if err == nil {
+				t.Fatal("Run = nil, want a parse refusal")
+			}
+			if !strings.Contains(err.Error(), configPath) {
+				t.Errorf("error %q does not name the configuration path", err)
+			}
+		})
+	}
+}
+
+// TestRunRefusesInvalidKeysWithAddress checks that the invalid files of
+// TestRunHoldsInvalidKeys refuse the start, naming the keys, once relay.address
+// is set.
+func TestRunRefusesInvalidKeysWithAddress(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "cross-key rule",
+			body: "relay:\n  address: \"relay.test:17444\"\n  max_connections: 100\n  max_unauthenticated: 200\n",
+			want: []string{"relay.max_connections", "relay.max_unauthenticated", "must not exceed"},
+		},
+		{
+			name: "value outside its rule",
+			body: "relay:\n  address: \"relay.test:17444\"\n  max_connections: 0\n",
+			want: []string{"relay.max_connections", "must be greater than 0"},
+		},
+		{
+			name: "unknown key",
+			body: "relay:\n  address: \"relay.test:17444\"\n  example: 1\n",
+			want: []string{"relay.example", "unknown key"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			usersPath := writeTestUsers(t, dir)
+			configPath := writeRelayFile(t, dir, "relay.yaml", tc.body)
+			err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
+			if err == nil {
+				t.Fatal("Run = nil, want a validation refusal")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestRunHoldsUserFileModes checks that, without relay.address, a configuration
+// file with group or other permission holds and its warning carries the check
+// text beside any key that fails validation, while the same file with
+// relay.address set refuses the start.
+func TestRunHoldsUserFileModes(t *testing.T) {
+	for _, mode := range []os.FileMode{0o644, 0o640} {
+		t.Run("holds "+modeText(mode), func(t *testing.T) {
+			dir := t.TempDir()
+			usersPath := writeTestUsers(t, dir)
+			configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n")
+			chmod(t, configPath, mode)
+			paths := testPaths(dir, configPath, usersPath)
+
+			h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test"}, paths.StatusFile)
+			st, err := ReadStatus(paths.StatusFile)
+			if err != nil {
+				t.Fatalf("ReadStatus: %v", err)
+			}
+			msg, ok := warningMessage(st.Warnings, "address_not_set")
+			if !ok {
+				t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
+			}
+			for _, want := range []string{modeText(mode), "mode 0600", configPath} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("warning %q does not name %q", msg, want)
+				}
+			}
+			h.stop(t)
+		})
+	}
+
+	t.Run("group mode beside a key error", func(t *testing.T) {
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  example: 1\n")
+		chmod(t, configPath, 0o644)
+		paths := testPaths(dir, configPath, usersPath)
+
+		h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test"}, paths.StatusFile)
+		st, err := ReadStatus(paths.StatusFile)
+		if err != nil {
+			t.Fatalf("ReadStatus: %v", err)
+		}
+		msg, ok := warningMessage(st.Warnings, "address_not_set")
+		if !ok {
+			t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
+		}
+		for _, want := range []string{"relay.example", "0644", "mode 0600"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not name %q", msg, want)
+			}
+		}
+		h.stop(t)
+	})
+
+	t.Run("refuses another account's file", func(t *testing.T) {
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n")
+		previous := fileOwner
+		fileOwner = asOwner(uint32(os.Geteuid()) + 1)
+		t.Cleanup(func() { fileOwner = previous })
+		err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
+		if err == nil {
+			t.Fatal("Run = nil, want an owner refusal")
+		}
+		if want := fmt.Sprint(os.Geteuid() + 1); !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name the actual owner %s", err, want)
+		}
+	})
+
+	t.Run("refuses with relay.address set", func(t *testing.T) {
+		for _, mode := range []os.FileMode{0o644, 0o640} {
+			t.Run(modeText(mode), func(t *testing.T) {
+				dir := t.TempDir()
+				usersPath := writeTestUsers(t, dir)
+				configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
+				chmod(t, configPath, mode)
+				err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
+				if err == nil {
+					t.Fatal("Run = nil, want an owner and mode refusal")
+				}
+				for _, want := range []string{modeText(mode), "mode 0600"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q does not name %q", err, want)
+					}
+				}
+			})
+		}
+	})
+}
+
+// TestRunHoldsAsRoot checks that a run as effective user id 0 holds at the
+// version 1 system paths under the test's root, accepts a root-owned
+// configuration file whatever its group and mode, and refuses a file not owned
+// by root and a symbolic link.
+func TestRunHoldsAsRoot(t *testing.T) {
+	// setRootSeams simulates effective user id 0, places the version 1 system
+	// runtime directory under the test's root, and reports every file as owned
+	// by ownerUID.
+	setRootSeams := func(t *testing.T, ownerUID uint32) (Paths, string) {
+		t.Helper()
+		previousEuid := geteuid
+		geteuid = func() int { return 0 }
+		t.Cleanup(func() { geteuid = previousEuid })
+
+		previousDir := v1SystemDirOverride
+		v1SystemDirOverride = filepath.Join(t.TempDir(), "peers")
+		t.Cleanup(func() { v1SystemDirOverride = previousDir })
+		if err := os.MkdirAll(v1SystemDirOverride, 0o700); err != nil {
+			t.Fatalf("create the version 1 runtime directory: %v", err)
+		}
+
+		previousOwner := fileOwner
+		fileOwner = asOwner(ownerUID)
+		t.Cleanup(func() { fileOwner = previousOwner })
+
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n")
+		return testPaths(dir, configPath, usersPath), configPath
+	}
+
+	t.Run("holds at the version 1 system paths", func(t *testing.T) {
+		paths, _ := setRootSeams(t, 0)
+		h := startHoldingRunRead(t, Options{Paths: paths, Version: "0.9.0-test"}, V1SystemStatusFile(), ReadV1SystemStatus)
+
+		st, err := ReadV1SystemStatus(V1SystemStatusFile())
+		if err != nil {
+			t.Fatalf("ReadV1SystemStatus: %v", err)
+		}
+		if st.Level != "system" {
+			t.Errorf("level = %q, want system", st.Level)
+		}
+		if st.PID != os.Getpid() {
+			t.Errorf("pid = %d, want %d", st.PID, os.Getpid())
+		}
+		if _, err := os.Stat(paths.StatusFile); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the holding relay wrote the user-level status record: %v", err)
+		}
+		h.stop(t)
+		if _, err := os.Stat(V1SystemStatusFile()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the version 1 status record survived an orderly stop: %v", err)
+		}
+	})
+
+	t.Run("accepts a root-owned file whatever its group and mode", func(t *testing.T) {
+		paths, configPath := setRootSeams(t, 0)
+		chmod(t, configPath, 0o644)
+		h := startHoldingRunRead(t, Options{Paths: paths, Version: "0.9.0-test"}, V1SystemStatusFile(), ReadV1SystemStatus)
+		st, err := ReadV1SystemStatus(V1SystemStatusFile())
+		if err != nil {
+			t.Fatalf("ReadV1SystemStatus: %v", err)
+		}
+		msg, ok := warningMessage(st.Warnings, "address_not_set")
+		if !ok {
+			t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
+		}
+		if strings.Contains(msg, "group or mode") {
+			t.Errorf("the system-level warning applies a group or mode rule: %q", msg)
+		}
+		h.stop(t)
+	})
+
+	t.Run("refuses a file not owned by root", func(t *testing.T) {
+		paths, _ := setRootSeams(t, 1000)
+		err := Run(context.Background(), Options{Paths: paths})
+		if err == nil {
+			t.Fatal("Run = nil, want an owner refusal")
+		}
+		if !strings.Contains(err.Error(), "1000") {
+			t.Errorf("error %q does not name the actual owner 1000", err)
+		}
+	})
+
+	t.Run("refuses a symbolic link", func(t *testing.T) {
+		paths, configPath := setRootSeams(t, 0)
+		link := filepath.Join(filepath.Dir(configPath), "relay-link.yaml")
+		if err := os.Symlink(configPath, link); err != nil {
+			t.Fatal(err)
+		}
+		paths.ConfigFile = link
+		err := Run(context.Background(), Options{Paths: paths})
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Run = %v, want a symbolic link refusal", err)
+		}
+	})
 }

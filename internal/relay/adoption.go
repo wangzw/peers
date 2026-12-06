@@ -84,10 +84,11 @@ func (e *NotAdoptedError) Error() string {
 // adopted the content, polling its status record every 100 ms. It returns
 // Adopted once the record's users_digest matches the written digest, or the
 // digest of the users file as it is now while req.Holds reports that the file
-// holds the change. A missing record, or a record whose pid is no longer alive,
-// returns NotRunning at once. The wait is bounded by req.Bound (AdoptionBound
-// when zero); a bound reached, a cancelled context or a status read error that
-// persists returns a *NotAdoptedError.
+// holds the change. A missing record, a record whose pid is no longer alive, or
+// a record of a relay holding without relay.address returns NotRunning at once.
+// The wait is bounded by req.Bound (AdoptionBound when zero); a bound reached,
+// a cancelled context or a status read error that persists returns a
+// *NotAdoptedError.
 func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, error) {
 	bound := req.Bound
 	if bound <= 0 {
@@ -168,6 +169,9 @@ func adoptionPoll(req AdoptionRequest) (AdoptionResult, string, bool, error) {
 	if !adoptionAlive(st.PID) {
 		return AdoptionResult{Adoption: NotRunning}, st.UsersError, true, nil
 	}
+	if holdsWithoutAddress(st) {
+		return AdoptionResult{Adoption: NotRunning}, st.UsersError, true, nil
+	}
 	if recordDigestMatches(st.UsersDigest, req.Digest) {
 		return AdoptionResult{Adoption: Adopted, PID: st.PID}, st.UsersError, true, nil
 	}
@@ -181,6 +185,18 @@ func adoptionPoll(req AdoptionRequest) (AdoptionResult, string, bool, error) {
 // equals the written one; an empty users_digest never matches.
 func recordDigestMatches(recordDigest, written string) bool {
 	return recordDigest != "" && recordDigest == written
+}
+
+// holdsWithoutAddress reports whether the record belongs to a relay holding
+// without relay.address. Such a relay adopts nothing, so a users and keys
+// change takes effect only when the relay starts.
+func holdsWithoutAddress(st Status) bool {
+	for _, warning := range st.Warnings {
+		if warning.Code == "address_not_set" {
+			return true
+		}
+	}
+	return false
 }
 
 // usersFileHoldsAdopted reports whether the users file on disk has the record's
