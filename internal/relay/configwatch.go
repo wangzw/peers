@@ -2,15 +2,18 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/wangzw/peers/internal/relay/relayusers"
 )
 
 const (
@@ -90,6 +93,20 @@ type configWatcher struct {
 
 	fsw configFileWatcher
 
+	// adoptedDigest is the digest of the configuration content last adopted.
+	adoptedDigest string
+	// startDigest is the digest of the content read at start. The start logged
+	// that content's obsolete keys before the watch began, so the first adoption
+	// of the same content does not log them again; content that changed skips
+	// no line.
+	startDigest string
+	// firstAdopt marks that no adoption has installed a configuration yet.
+	firstAdopt bool
+	// compareErr is the error of the last comparison that found the file not
+	// adoptable, so an unchanged failure is logged once rather than every 2
+	// seconds.
+	compareErr string
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
@@ -99,31 +116,60 @@ type configWatcher struct {
 // changes until ctx ends or stop is called.
 func startConfigWatch(ctx context.Context, prog *program, paths Paths, log *slog.Logger, level *slog.LevelVar) *configWatcher {
 	levelName := paths.Level
-	if os.Geteuid() == 0 {
+	euid := geteuid()
+	if euid == 0 {
 		levelName = LevelSystem
 	}
 	w := &configWatcher{
-		ctx:    ctx,
-		prog:   prog,
-		paths:  paths,
-		rule:   fileRuleFor(levelName, os.Geteuid()),
-		log:    log,
-		level:  level,
-		stopCh: make(chan struct{}),
-		done:   make(chan struct{}),
+		ctx:         ctx,
+		prog:        prog,
+		paths:       paths,
+		rule:        fileRuleFor(levelName, euid),
+		log:         log,
+		level:       level,
+		stopCh:      make(chan struct{}),
+		done:        make(chan struct{}),
+		startDigest: prog.startCfgDigest,
+		firstAdopt:  true,
 	}
-	fsw, err := newConfigFileWatcher()
-	if err != nil {
-		log.Warn("relay: cannot create the file watcher; configuration changes will not be noticed", "error", err)
-	} else {
-		w.fsw = fsw
-		if err := fsw.Add(filepath.Dir(paths.ConfigFile)); err != nil {
-			log.Warn("relay: cannot watch the configuration directory", "dir", filepath.Dir(paths.ConfigFile), "error", err)
-		}
+	if err := w.setUp(); err != nil {
+		w.fail(err)
 	}
 	w.applyConfig()
 	go w.run()
 	return w
+}
+
+// setUp creates the watcher and adds the configuration file's directory.
+func (w *configWatcher) setUp() error {
+	fsw, err := newConfigFileWatcher()
+	if err != nil {
+		return err
+	}
+	if err := fsw.Add(filepath.Dir(w.paths.ConfigFile)); err != nil {
+		_ = fsw.Close()
+		return err
+	}
+	w.fsw = fsw
+	return nil
+}
+
+// fail records a watch that has failed and switches to the 2-second reading.
+func (w *configWatcher) fail(cause error) {
+	if w.fsw != nil {
+		_ = w.fsw.Close()
+		w.fsw = nil
+	}
+	w.log.Warn("relay: configuration file watch failed; reading the file every 2 seconds", "error", cause)
+}
+
+// retry tries to restore the watch and reports whether it works again.
+func (w *configWatcher) retry() bool {
+	if err := w.setUp(); err != nil {
+		return false
+	}
+	w.log.Info("relay: configuration file watch restored")
+	return true
 }
 
 // stop ends the watcher and waits until its goroutine has returned. It is safe
@@ -133,17 +179,31 @@ func (w *configWatcher) stop() {
 	<-w.done
 }
 
-// run serves filesystem events until the context or the watcher ends.
+// run serves filesystem events, compares the file's digest, and reads the file
+// every 2 seconds while the watch has failed.
 func (w *configWatcher) run() {
 	defer close(w.done)
-	var events <-chan fsnotify.Event
-	var errs <-chan error
-	if w.fsw != nil {
-		events = w.fsw.Events()
-		errs = w.fsw.Errors()
-	}
+	digestTicker := newConfigWatchTicker(configWatchDigestInterval)
+	failureTicker := newConfigWatchTicker(configWatchFailureInterval)
+	retryTicker := newConfigWatchTicker(configWatchRetryInterval)
+	defer digestTicker.Stop()
+	defer failureTicker.Stop()
+	defer retryTicker.Stop()
 	deb := newRelayDebounce()
+	failed := w.fsw == nil
 	for {
+		var events <-chan fsnotify.Event
+		var errs <-chan error
+		if w.fsw != nil {
+			events = w.fsw.Events()
+			errs = w.fsw.Errors()
+		}
+		var digestCh, failureCh <-chan time.Time
+		if failed {
+			failureCh = failureTicker.C()
+		} else {
+			digestCh = digestTicker.C()
+		}
 		select {
 		case <-w.ctx.Done():
 			deb.stop()
@@ -155,7 +215,8 @@ func (w *configWatcher) run() {
 			return
 		case ev, ok := <-events:
 			if !ok {
-				events = nil
+				w.fail(errors.New("the configuration file watcher stopped"))
+				failed = true
 				continue
 			}
 			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
@@ -169,10 +230,20 @@ func (w *configWatcher) run() {
 			w.applyConfig()
 		case err, ok := <-errs:
 			if !ok {
-				errs = nil
+				w.fail(errors.New("the configuration file watcher stopped"))
+				failed = true
 				continue
 			}
-			w.log.Warn("relay: file watcher error", "error", err)
+			w.fail(err)
+			failed = true
+		case <-digestCh:
+			w.compare()
+		case <-failureCh:
+			w.compare()
+		case <-retryTicker.C():
+			if failed {
+				failed = !w.retry()
+			}
 		}
 	}
 }
@@ -180,18 +251,70 @@ func (w *configWatcher) run() {
 func (w *configWatcher) close() {
 	if w.fsw != nil {
 		_ = w.fsw.Close()
+		w.fsw = nil
 	}
+}
+
+// compare reads the configuration file and adopts a content whose digest
+// differs from the adopted one. A read or validation failure is recorded as
+// config_error and changes nothing.
+func (w *configWatcher) compare() {
+	cfg, digest, err := loadConfigForWatch(w.paths.ConfigFile, w.rule)
+	if err != nil {
+		reason := err.Error()
+		// The same failure is logged once, not on every tick.
+		if reason != w.compareErr {
+			w.log.Error("relay: configuration file not adopted", "file", w.paths.ConfigFile, "error", err)
+			w.compareErr = reason
+		}
+		w.prog.setConfigError(reason)
+		return
+	}
+	w.compareErr = ""
+	if digest == w.adoptedDigest {
+		w.prog.setConfigError("")
+		return
+	}
+	w.log.Warn("relay: configuration file change found by the digest check", "file", w.paths.ConfigFile)
+	w.adopt(cfg, digest)
+}
+
+// loadConfigForWatch opens path without following a symbolic link, checks it
+// against rule, decodes it, and returns the digest of the bytes it read.
+func loadConfigForWatch(path string, rule fileRule) (Config, string, error) {
+	f, err := openAndCheck(path, rule)
+	if err != nil {
+		return Config{}, "", err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxRelayConfigFileBytes+1))
+	if err != nil {
+		return Config{}, "", fmt.Errorf("cannot read the relay configuration %s: %w", path, err)
+	}
+	if len(data) > maxRelayConfigFileBytes {
+		return Config{}, "", fmt.Errorf("%s: the file is larger than 1 MiB", path)
+	}
+	cfg, err := decodeRelayConfig(path, data)
+	if err != nil {
+		return Config{}, "", err
+	}
+	return cfg, relayusers.Digest(data), nil
 }
 
 // applyConfig rereads the configuration file and applies a valid one; an
 // invalid one is logged and changes nothing.
 func (w *configWatcher) applyConfig() {
-	cfg, err := loadConfigChecked(w.paths.ConfigFile, w.rule)
+	cfg, digest, err := loadConfigForWatch(w.paths.ConfigFile, w.rule)
 	if err != nil {
-		w.prog.setConfigError(err.Error())
 		w.log.Error("relay: configuration file not adopted", "file", w.paths.ConfigFile, "error", err)
+		w.prog.setConfigError(err.Error())
 		return
 	}
+	w.adopt(cfg, digest)
+}
+
+// adopt installs cfg and records digest as the digest of the adopted content.
+func (w *configWatcher) adopt(cfg Config, digest string) {
 	old := w.prog.cfg.Load()
 
 	engineCfg := cfg.engineConfig(nil)
@@ -212,11 +335,18 @@ func (w *configWatcher) applyConfig() {
 	for _, key := range changedNextStartKeys(*old, cfg) {
 		w.log.Info("relay: configuration change applies at the next start", "key", key, "file", w.paths.ConfigFile)
 	}
+	// The start logged the obsolete keys of the content it read; only an adoption
+	// of that same content, as the first adoption, does not log them again. Any
+	// other adoption logs them once more.
+	if !w.firstAdopt || digest != w.startDigest {
+		logObsoleteKeys(cfg.obsolete, w.paths.ConfigFile, w.log)
+	}
+	w.log.Debug("relay: configuration reloaded", "file", w.paths.ConfigFile)
 	pending := pendingRestartKeys(w.prog.startCfg, cfg)
 	w.prog.cfg.Store(&cfg)
 	w.prog.setConfigState("", pending, cfg.obsolete)
-	logObsoleteKeys(cfg.obsolete, w.paths.ConfigFile, w.log)
-	w.log.Debug("relay: configuration reloaded", "file", w.paths.ConfigFile)
+	w.adoptedDigest = digest
+	w.firstAdopt = false
 }
 
 // changedNextStartKeys returns the next-start keys whose effective value differs
