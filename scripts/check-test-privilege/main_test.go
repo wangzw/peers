@@ -114,7 +114,14 @@ func withMarker(content, form string, hashComment bool) (string, bool) {
 		content = strings.Replace(content, "@@MARKER@@", "", 1)
 		return linePrefix + "rootreq:file " + testReq + " " + testReason + "\n" + content, false
 	case "dir":
-		return strings.Replace(content, "@@MARKER@@", "", 1), true
+		// A .rootreq line exempts a file only when the file names its
+		// requirement id, so the fixture names it in a comment.
+		comment := "// "
+		if hashComment {
+			comment = "# "
+		}
+		content = strings.Replace(content, "@@MARKER@@", "", 1)
+		return comment + "exercises " + testReq + "\n" + content, true
 	default:
 		return strings.Replace(content, "@@MARKER@@", "", 1), false
 	}
@@ -981,7 +988,7 @@ func TestMarkerEdges(t *testing.T) {
 		f := newFixture(t)
 		f.write("test/e2e/system/.rootreq", testReq+" "+testReason+"\n")
 		f.write("go.mod", "module github.com/wangzw/peers\n")
-		f.write("test/e2e/system/a_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
+		f.write("test/e2e/system/a_test.go", goFixture("\t_ = \"REQ-test-001\"\n\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 		f.write("test/e2e/systemx/b_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 		out, _ := f.report()
 		lines := ruleLines(out, "root-user-flag")
@@ -1531,7 +1538,7 @@ func TestReportExitCode(t *testing.T) {
 func TestDirMarkerSubdirectory(t *testing.T) {
 	f := newFixture(t)
 	f.write("test/e2e/system/.rootreq", testReq+" "+testReason+"\n")
-	f.write("test/e2e/system/sub/x_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
+	f.write("test/e2e/system/sub/x_test.go", goFixture("\t_ = \"REQ-test-001\"\n\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 	out, _ := f.report()
 	if hasRule(out, "root-user-flag") {
 		t.Fatalf("a directory marker did not cover its subdirectory:\n%s", out)
@@ -2120,7 +2127,7 @@ func TestFinalLineStatesSudoBan(t *testing.T) {
 	f.write("test/e2e/case/root_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
 	out, _ := f.check()
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	want := "check-test-privilege: 1 finding(s); a network change, a packet capture or a call of sudo, su, doas, runuser, pkexec, setpriv, gosu, su-exec or nsenter has no exemption: a suite that needs root is started as root from outside and skips when it is not (CLAUDE.md, \"Tests\"). Any other root use needs //rootreq:allow REQ-<id> <reason> (or rootreq:file / .rootreq) citing a requirement whose statement says root. Run with -report to list findings without failing."
+	want := "check-test-privilege: 1 finding(s); a network change, a packet capture or a call of sudo, su, doas, runuser, pkexec, setpriv, gosu, su-exec or nsenter has no exemption: a suite that needs root is started as root from outside and skips when it is not (CLAUDE.md, \"Tests\"). Any other root use needs //rootreq:allow REQ-<id> <reason> (or rootreq:file / .rootreq) citing a requirement whose statement says the behaviour runs as root. A file under a .rootreq must name the requirement it exercises. Run with -report to list findings without failing."
 	if got := lines[len(lines)-1]; got != want {
 		t.Fatalf("final line = %q\nwant %q", got, want)
 	}
@@ -2452,9 +2459,6 @@ func TestRootSuiteUnmarked(t *testing.T) {
 			if !hasRule(out, "root-suite-unmarked") {
 				t.Fatalf("root-suite-unmarked missing:\n%s", out)
 			}
-			if hasRule(out, "root-guard") {
-				t.Fatalf("the guard itself was a root-guard finding:\n%s", out)
-			}
 		})
 	}
 }
@@ -2710,4 +2714,326 @@ func TestNonRootRequirementReported(t *testing.T) {
 	if !hasRule(out, "asroot-req-not-root") {
 		t.Fatalf("asroot-req-not-root missing:\n%s", out)
 	}
+}
+
+// writeRootReqs writes requirement documents whose statements say the helper
+// runs as root.
+func writeRootReqs(f *fixture, ids ...string) {
+	f.write("go.mod", "module github.com/wangzw/peers\n")
+	var b strings.Builder
+	for _, id := range ids {
+		b.WriteString("### " + id + "\n\nThis helper runs as root.\n\n- **Acceptance**: runs as root.\n\n")
+	}
+	f.writeAbsolute(filepath.Join(f.prd, "prd-roots.md"), b.String())
+}
+
+// TestDirMarkerPerLine checks that a .rootreq line is used only through a file
+// that names its requirement id.
+func TestDirMarkerPerLine(t *testing.T) {
+	t.Run("second-line-unused", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101", "REQ-root-102")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 first reason\nREQ-root-102 second reason\n")
+		f.write("test/e2e/system/x_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")\n\t_ = \"REQ-root-101\""))
+		out, _ := f.report()
+		if hasRule(out, "root-user-flag") {
+			t.Fatalf("a named .rootreq line did not exempt:\n%s", out)
+		}
+		unused := ruleLines(out, "marker-unused")
+		if len(unused) != 1 || !strings.Contains(unused[0], "second reason") {
+			t.Fatalf("marker-unused = %q, want the unnamed second line:\n%s", unused, out)
+		}
+	})
+
+	t.Run("both-lines-used", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101", "REQ-root-102")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 first reason\nREQ-root-102 second reason\n")
+		f.write("test/e2e/system/x_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")\n\t_ = \"REQ-root-101\""))
+		f.write("test/e2e/system/y_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")\n\t_ = \"REQ-root-102\""))
+		out, _ := f.report()
+		if hasRule(out, "root-user-flag") || hasRule(out, "marker-unused") {
+			t.Fatalf("a file naming each line did not use them:\n%s", out)
+		}
+	})
+
+	t.Run("one-file-names-both", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101", "REQ-root-102")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 first reason\nREQ-root-102 second reason\n")
+		f.write("test/e2e/system/x_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")\n\t_ = \"REQ-root-101 REQ-root-102\""))
+		out, _ := f.report()
+		if hasRule(out, "root-user-flag") || hasRule(out, "marker-unused") {
+			t.Fatalf("a file naming both ids did not use both lines:\n%s", out)
+		}
+	})
+
+	t.Run("unnamed-file-reported", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101", "REQ-root-102")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 first reason\nREQ-root-102 second reason\n")
+		f.write("test/e2e/system/x_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("a file naming no id under a .rootreq was exempted:\n%s", out)
+		}
+	})
+
+	t.Run("marker-comment-does-not-name", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 first reason\n")
+		f.write("test/e2e/system/x_test.go", goFixture("\tx := 1 //rootreq:allow REQ-root-101 because\n\t_ = x\n\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("an id in the file's own marker comment named it:\n%s", out)
+		}
+	})
+
+	t.Run("test-function-name-does-not-name", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-broker-config-118")
+		f.write("test/e2e/system/.rootreq", "REQ-broker-config-118 runs as root\n")
+		f.write("test/e2e/system/x_test.go", `package e2e
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestREQBrokerConfig118(t *testing.T) {}
+
+func use() {
+	_ = exec.Command("docker", "exec", "-u", "root", "n", "true")
+}
+`)
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("a test function name named the requirement id:\n%s", out)
+		}
+	})
+}
+
+// TestMarkerAttribution checks that only the most specific valid marker exempts
+// a finding, so the less specific ones are reported unused.
+func TestMarkerAttribution(t *testing.T) {
+	t.Run("file-marker-unused-under-line", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101")
+		f.write("test/e2e/system/x_test.go", `//rootreq:file REQ-root-101 file reason
+
+package e2e
+
+import "os/exec"
+
+func use() {
+	//rootreq:allow REQ-root-101 line reason
+	_ = exec.Command("docker", "exec", "-u", "root", "n", "true")
+}
+`)
+		out, _ := f.report()
+		if hasRule(out, "root-user-flag") {
+			t.Fatalf("the line marker did not exempt:\n%s", out)
+		}
+		unused := ruleLines(out, "marker-unused")
+		if len(unused) != 1 || !strings.Contains(unused[0], "file reason") {
+			t.Fatalf("marker-unused = %q, want the file marker:\n%s", unused, out)
+		}
+	})
+
+	t.Run("line-beats-file-and-dir", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101", "REQ-root-102")
+		f.write("test/e2e/system/.rootreq", "REQ-root-102 dir reason\n")
+		f.write("test/e2e/system/x_test.go", `//rootreq:file REQ-root-101 file reason
+
+package e2e
+
+import "os/exec"
+
+func use() {
+	_ = "REQ-root-102"
+	//rootreq:allow REQ-root-101 line reason
+	_ = exec.Command("docker", "exec", "-u", "root", "n", "true")
+}
+`)
+		out, _ := f.report()
+		if hasRule(out, "root-user-flag") {
+			t.Fatalf("the line marker did not exempt:\n%s", out)
+		}
+		unused := ruleLines(out, "marker-unused")
+		if len(unused) != 2 {
+			t.Fatalf("marker-unused = %q, want the file marker and the .rootreq line:\n%s", unused, out)
+		}
+	})
+
+	t.Run("nested-dir-markers", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101", "REQ-root-102")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 outer reason\n")
+		f.write("test/e2e/system/sub/.rootreq", "REQ-root-102 inner reason\n")
+		f.write("test/e2e/system/sub/x_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")\n\t_ = \"REQ-root-101 REQ-root-102\""))
+		out, _ := f.report()
+		if hasRule(out, "root-user-flag") || hasRule(out, "marker-unused") {
+			t.Fatalf("the nested .rootreq lines were not both used:\n%s", out)
+		}
+	})
+}
+
+// TestTestMainGuard checks that the D3 TestMain guard with os.Exit is a
+// root-guard finding, and that a .rootreq exempts it through the skip line's
+// ids.
+func TestTestMainGuard(t *testing.T) {
+	const guarded = `package e2e
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if os.Geteuid() != 0 {
+		fmt.Println("skip: test/e2e/system needs root to exercise REQ-root-101; start it as root")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+`
+	t.Run("exempted-by-rootreq", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 system needs root\n")
+		f.write("test/e2e/system/main_test.go", guarded)
+		out, _ := f.report()
+		if hasRule(out, "root-guard") {
+			t.Fatalf("the D3 guard was not exempted by its .rootreq:\n%s", out)
+		}
+		if hasRule(out, "marker-unused") {
+			t.Fatalf("the .rootreq line was reported unused:\n%s", out)
+		}
+	})
+
+	t.Run("message-constant-other-file", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 system needs root\n")
+		f.write("test/e2e/system/main_test.go", `package e2e
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if os.Geteuid() != 0 {
+		fmt.Println(skipMessage)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+`)
+		f.write("test/e2e/system/skip_test.go", `package e2e
+
+const skipMessage = "skip: test/e2e/system needs root to exercise REQ-root-101; start it as root"
+`)
+		out, _ := f.report()
+		if hasRule(out, "root-guard") {
+			t.Fatalf("the D3 guard with a constant message from another file was not exempted:\n%s", out)
+		}
+		if hasRule(out, "marker-unused") {
+			t.Fatalf("the .rootreq line was reported unused:\n%s", out)
+		}
+	})
+
+	t.Run("message-ids-credit-only-the-guard", func(t *testing.T) {
+		f := newFixture(t)
+		writeRootReqs(f, "REQ-root-101")
+		f.write("test/e2e/system/.rootreq", "REQ-root-101 system needs root\n")
+		f.write("test/e2e/system/main_test.go", `package e2e
+
+import (
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/wangzw/peers/test/e2e/syscontainer"
+)
+
+func TestMain(m *testing.M) {
+	if os.Geteuid() != 0 {
+		fmt.Println("skip: test/e2e/system needs root to exercise REQ-root-101; start it as root")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func helper(t *testing.T) {
+	syscontainer.RunAs(t, "root", nil, "service", "install")
+}
+`)
+		out, _ := f.report()
+		if hasRule(out, "root-guard") {
+			t.Fatalf("the D3 guard was not exempted by its message ids:\n%s", out)
+		}
+		// The guard message's id may not exempt another root use in the file.
+		if !hasRule(out, "run-as-root") {
+			t.Fatalf("a second root use was credited the guard message's ids:\n%s", out)
+		}
+	})
+
+	t.Run("unmarked", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/system/main_test.go", guarded)
+		out, _ := f.report()
+		if !hasRule(out, "root-guard") {
+			t.Fatalf("the D3 guard without a .rootreq was not reported:\n%s", out)
+		}
+	})
+
+	t.Run("outside-testmain", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/system/helper_test.go", `package e2e
+
+import (
+	"fmt"
+	"os"
+)
+
+func helper() {
+	if os.Geteuid() != 0 {
+		fmt.Println("x")
+		os.Exit(0)
+	}
+}
+`)
+		out, _ := f.report()
+		if hasRule(out, "root-guard") {
+			t.Fatalf("an os.Exit guard outside TestMain was reported:\n%s", out)
+		}
+	})
+
+	t.Run("no-exit-or-skip", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/system/main_test.go", `package e2e
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if os.Geteuid() != 0 {
+		ready := true
+		_ = ready
+	}
+	os.Exit(m.Run())
+}
+`)
+		out, _ := f.report()
+		if hasRule(out, "root-guard") {
+			t.Fatalf("a TestMain if without os.Exit or Skip was reported:\n%s", out)
+		}
+	})
 }

@@ -36,6 +36,14 @@
 // root", does not count. A marker that exempts nothing fails, so an exemption
 // left behind after the use is removed is reported.
 //
+// A finding is exempted by the most specific valid marker that covers it: the
+// line markers covering its line, else its file's file markers, else the
+// .rootreq lines above its file whose requirement id the file names. A file
+// names an id when the id is a whole token in its text outside a rootreq:
+// marker comment. Every marker a finding is attributed to counts as used, so a
+// .rootreq line whose id no file under it names is reported unused, as is a
+// file marker whose findings all sit under line markers.
+//
 // In a workflow a rootreq:suite marker on a step's - name: or run: line, or on
 // the line directly above either, covers the whole step; a rootreq:allow marker
 // covers the whole step on its start, name or run line. Elsewhere a line marker
@@ -237,6 +245,7 @@ var (
 	reqHeading = regexp.MustCompile(`^###\s+(REQ-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]{3,})\s*$`)
 	reqID      = regexp.MustCompile(`^REQ-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]{3,}$`)
 	rootPhrase = regexp.MustCompile(`(?i)\b(?:run|runs|running)\s+as\s+root\b`)
+	reqToken   = regexp.MustCompile(`\bREQ-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]{3,}\b`)
 	kFlag      = regexp.MustCompile(`^-[A-Za-z]*K[A-Za-z]*$`)
 	targetLine = regexp.MustCompile(`^([A-Za-z0-9_.-]+):`)
 )
@@ -358,6 +367,9 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 	var markers []marker
 	goFiles := make(map[string][]string)
 	dirMarkerFiles := make(map[string]string)
+	named := map[string]map[string]bool{}
+	guardNamed := map[string]map[string]bool{}
+	packageConsts := collectPackageStringConsts(root)
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -398,6 +410,23 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 		if !inScope(rel) && !isShebang(data) {
 			return nil
 		}
+		named[rel] = namedRequirements(data)
+		if strings.HasSuffix(rel, ".go") {
+			// The ids a TestMain guard's skip message names attribute that
+			// file's root-guard finding only; every other root use in the file
+			// still needs its own id named per file, so an id named only inside
+			// the message is removed from the file's named set.
+			consts := packageConsts[path.Dir(rel)]
+			if ids := testMainGuardMessageIDs(rel, data, consts); len(ids) > 0 {
+				guardNamed[rel] = ids
+				messages := testMainGuardMessages(rel, data, consts)
+				for id := range ids {
+					if countNamedToken(data, id) <= countMessageToken(messages, id) {
+						delete(named[rel], id)
+					}
+				}
+			}
+		}
 		fsFindings, fsMarkers, serr := scanFile(rel, data, reqs)
 		if serr != nil {
 			return serr
@@ -416,7 +445,7 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 	}
 	findings = append(findings, suiteFindings...)
 
-	kept, markerFindings := applyMarkers(findings, markers, reqs, suites)
+	kept, markerFindings := applyMarkers(findings, markers, reqs, suites, named, guardNamed)
 	all := dedupe(append(kept, markerFindings...))
 	sortFindings(all)
 
@@ -442,7 +471,7 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 	if len(all) == 0 {
 		return 0, nil
 	}
-	printf(out, "check-test-privilege: %d finding(s); a network change, a packet capture or a call of sudo, su, doas, runuser, pkexec, setpriv, gosu, su-exec or nsenter has no exemption: a suite that needs root is started as root from outside and skips when it is not (CLAUDE.md, \"Tests\"). Any other root use needs //rootreq:allow REQ-<id> <reason> (or rootreq:file / .rootreq) citing a requirement whose statement says root. Run with -report to list findings without failing.\n", len(all))
+	printf(out, "check-test-privilege: %d finding(s); a network change, a packet capture or a call of sudo, su, doas, runuser, pkexec, setpriv, gosu, su-exec or nsenter has no exemption: a suite that needs root is started as root from outside and skips when it is not (CLAUDE.md, \"Tests\"). Any other root use needs //rootreq:allow REQ-<id> <reason> (or rootreq:file / .rootreq) citing a requirement whose statement says the behaviour runs as root. A file under a .rootreq must name the requirement it exercises. Run with -report to list findings without failing.\n", len(all))
 	return len(all), nil
 }
 
@@ -625,6 +654,7 @@ func scanGo(rel string, data []byte, reqs map[string]bool) ([]finding, []marker,
 		}
 		return true
 	})
+	s.checkTestMainGuards(file)
 	s.checkSprintfScripts(file)
 	s.markers = goMarkers(fset, rel, file, splitLines(data))
 	return s.findings, s.markers, nil
@@ -1652,6 +1682,253 @@ func skipsOrSudoes(body *ast.BlockStmt) bool {
 		return true
 	})
 	return found
+}
+
+// checkTestMainGuards reports the D3 host root-suite guard: an if whose
+// condition is the root guard and whose body calls os.Exit, inside TestMain.
+// The condition says the whole suite needs root, so it is a root use like the
+// t.Skip form. #311 does not count it; this check does. A .rootreq exempts it
+// through the skip line's requirement ids.
+func (s *goScanner) checkTestMainGuards(file *ast.File) {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "TestMain" || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ifStmt, ok := n.(*ast.IfStmt)
+			if !ok {
+				return true
+			}
+			if isRootGuard(ifStmt.Cond) && callsOsExit(ifStmt.Body) {
+				s.add(ifStmt.If, "root-guard", "os.Geteuid() != 0")
+			}
+			return true
+		})
+	}
+}
+
+// callsOsExit reports whether a branch calls os.Exit.
+func callsOsExit(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "os" && sel.Sel.Name == "Exit" {
+				found = true
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// collectPackageStringConsts maps a directory to the package-level string
+// constants its Go files declare, so a D3 guard's skip message can be a
+// constant defined in another file of the package.
+func collectPackageStringConsts(root string) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if skipPath(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") {
+			return nil
+		}
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			return nil
+		}
+		file, perr := parser.ParseFile(token.NewFileSet(), rel, data, 0)
+		if perr != nil {
+			return nil
+		}
+		dir := path.Dir(rel)
+		consts := out[dir]
+		if consts == nil {
+			consts = map[string]string{}
+			out[dir] = consts
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Names) != len(vs.Values) {
+					continue
+				}
+				for i, name := range vs.Names {
+					if value, ok := resolveStringValue(vs.Values[i], consts); ok {
+						consts[name.Name] = value
+					}
+				}
+			}
+		}
+		return nil
+	})
+	return out
+}
+
+// testMainGuardMessageIDs returns the requirement ids the D3 guard of a
+// TestMain names in its skip message, resolving a constant the way the message
+// is written: a literal, a concatenation or a package-level constant.
+func testMainGuardMessageIDs(rel string, data []byte, consts map[string]string) map[string]bool {
+	ids := map[string]bool{}
+	for _, value := range testMainGuardMessages(rel, data, consts) {
+		for _, id := range reqToken.FindAllString(value, -1) {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+// testMainGuardMessages returns the resolved skip messages of a TestMain's D3
+// guard, so a caller can tell an id named only in the message from one the file
+// names elsewhere.
+func testMainGuardMessages(rel string, data []byte, consts map[string]string) []string {
+	file, err := parser.ParseFile(token.NewFileSet(), rel, data, 0)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "TestMain" || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ifStmt, ok := n.(*ast.IfStmt)
+			if !ok {
+				return true
+			}
+			if !isRootGuard(ifStmt.Cond) || !callsOsExit(ifStmt.Body) {
+				return true
+			}
+			msg, ok := guardMessageExpr(ifStmt.Body)
+			if !ok {
+				return true
+			}
+			if value, ok := resolveStringValue(msg, consts); ok {
+				out = append(out, value)
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// countNamedToken counts how often an id occurs in a file's text outside a
+// rootreq: marker comment, the way namedRequirements reads it.
+func countNamedToken(data []byte, id string) int {
+	n := 0
+	for _, line := range splitLines(data) {
+		if idx := strings.Index(line, "rootreq:"); idx >= 0 {
+			line = line[:idx]
+		}
+		for _, tok := range reqToken.FindAllString(line, -1) {
+			if tok == id {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// countMessageToken counts how often an id occurs across the guard messages.
+func countMessageToken(messages []string, id string) int {
+	n := 0
+	for _, message := range messages {
+		for _, tok := range reqToken.FindAllString(message, -1) {
+			if tok == id {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// guardMessageExpr returns the message argument of the guard's first
+// fmt.Println or fmt.Fprintln(os.Stdout, ...) statement.
+func guardMessageExpr(body *ast.BlockStmt) (ast.Expr, bool) {
+	for _, stmt := range body.List {
+		exprStmt, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		call, ok := exprStmt.X.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok || pkg.Name != "fmt" {
+			continue
+		}
+		switch sel.Sel.Name {
+		case "Println":
+			if len(call.Args) >= 1 {
+				return call.Args[0], true
+			}
+		case "Fprintln":
+			if len(call.Args) >= 2 {
+				return call.Args[1], true
+			}
+		}
+	}
+	return nil, false
+}
+
+// resolveStringValue resolves a string expression to its value: a literal, a
+// concatenation of them, or a package-level constant.
+func resolveStringValue(e ast.Expr, consts map[string]string) (string, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			value, err := strconv.Unquote(x.Value)
+			return value, err == nil
+		}
+	case *ast.ParenExpr:
+		return resolveStringValue(x.X, consts)
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			left, ok := resolveStringValue(x.X, consts)
+			if !ok {
+				return "", false
+			}
+			right, ok := resolveStringValue(x.Y, consts)
+			if !ok {
+				return "", false
+			}
+			return left + right, true
+		}
+	case *ast.Ident:
+		if value, ok := consts[x.Name]; ok {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 func stringLiterals(args []ast.Expr) []string {
@@ -3586,12 +3863,12 @@ func ruleClass(rule string) byte {
 	return 'R'
 }
 
-// applyMarkers drops the class R findings a valid marker covers and returns the
-// marker findings: a malformed marker, a marker whose requirement does not
-// exist or does not say root, a suite marker off a workflow step or naming a
-// package that is not a host root suite, and a valid marker that exempts
-// nothing.
-func applyMarkers(findings []finding, markers []marker, reqs map[string]bool, suites map[string][]string) ([]finding, []finding) {
+// applyMarkers drops the class R findings the most specific valid marker
+// exempts and returns the marker findings: a malformed marker, a marker whose
+// requirement does not exist or does not say the behaviour runs as root, a
+// suite marker off a workflow step or naming a package that is not a host root
+// suite, and a valid marker or .rootreq line that exempts nothing.
+func applyMarkers(findings []finding, markers []marker, reqs map[string]bool, suites map[string][]string, named, guardNamed map[string]map[string]bool) ([]finding, []finding) {
 	valid := make([]bool, len(markers))
 	var problems []finding
 	for i, m := range markers {
@@ -3608,15 +3885,19 @@ func applyMarkers(findings []finding, markers []marker, reqs map[string]bool, su
 			kept = append(kept, f)
 			continue
 		}
-		exempted := false
-		for i, m := range markers {
-			if valid[i] && m.covers(f) {
-				used[i] = true
-				exempted = true
-			}
+		names := named[f.File]
+		// A TestMain guard's root-guard finding may use the ids its skip message
+		// names; no other finding in that file may.
+		if f.Rule == "root-guard" && guardNamed[f.File] != nil {
+			names = unionNames(names, guardNamed[f.File])
 		}
-		if !exempted {
+		tier := attributingMarkers(markers, valid, f, names)
+		if len(tier) == 0 {
 			kept = append(kept, f)
+			continue
+		}
+		for _, i := range tier {
+			used[i] = true
 		}
 	}
 	for i, m := range markers {
@@ -3625,6 +3906,79 @@ func applyMarkers(findings []finding, markers []marker, reqs map[string]bool, su
 		}
 	}
 	return kept, problems
+}
+
+// unionNames returns a set holding every id of both maps.
+func unionNames(a, b map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(a)+len(b))
+	for id := range a {
+		out[id] = true
+	}
+	for id := range b {
+		out[id] = true
+	}
+	return out
+}
+
+// attributingMarkers returns the markers that exempt f, taking only the most
+// specific tier that has a valid marker: the line markers (a workflow step
+// marker is one) covering f's line, else its file's file markers, else the
+// .rootreq lines above its file whose requirement id the file names outside a
+// marker.
+func attributingMarkers(markers []marker, valid []bool, f finding, names map[string]bool) []int {
+	var line, file, dir []int
+	for i, m := range markers {
+		if !valid[i] {
+			continue
+		}
+		switch m.Kind {
+		case 'L', 'S':
+			if m.covers(f) {
+				line = append(line, i)
+			}
+		case 'F':
+			if m.File == f.File {
+				file = append(file, i)
+			}
+		case 'D':
+			if m.covers(f) && namesAnyRequirement(m.ReqIDs, names) {
+				dir = append(dir, i)
+			}
+		}
+	}
+	switch {
+	case len(line) > 0:
+		return line
+	case len(file) > 0:
+		return file
+	default:
+		return dir
+	}
+}
+
+// namesAnyRequirement reports whether the file names any of the ids.
+func namesAnyRequirement(ids []string, names map[string]bool) bool {
+	for _, id := range ids {
+		if names[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// namedRequirements returns the requirement ids the file names as whole tokens
+// outside its own rootreq: marker comments.
+func namedRequirements(data []byte) map[string]bool {
+	out := map[string]bool{}
+	for _, line := range splitLines(data) {
+		if idx := strings.Index(line, "rootreq:"); idx >= 0 {
+			line = line[:idx]
+		}
+		for _, id := range reqToken.FindAllString(line, -1) {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 // markerProblemText describes a marker problem. A requirement whose statement
