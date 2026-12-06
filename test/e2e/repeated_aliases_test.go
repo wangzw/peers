@@ -398,6 +398,52 @@ func TestRepeatedAliases(t *testing.T) {
 			t.Fatalf("v0.6.3 refused the table with %q, want a retires-alias error", strings.TrimSpace(start.StderrLast))
 		}
 	})
+
+	t.Run("REQ-agent-messaging-106 an unreachable Broker behind a shared alias", func(t *testing.T) {
+		c := harness.Up(t, harness.TopoFlat(3))
+		aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
+		shared := alConfig("broker:\n  alias: hostB\n", "link:\n  reconnect_grace: 5s\n")
+		raStartBroker(t, aNode, harness.BrokerSpec{ConfigYAML: alConfig("link:\n  reconnect_grace: 5s\n")})
+		raStartBroker(t, bNode, harness.BrokerSpec{ConfigYAML: shared})
+		raStartBroker(t, cNode, harness.BrokerSpec{ConfigYAML: shared})
+		aOp, bOp, cOp := alOperator(t, aNode), alOperator(t, bNode), alOperator(t, cNode)
+
+		// A initiates with B and with C; both report the alias hostB.
+		keyB := alCreateKey(t, bOp)
+		alConnect(t, aOp, alShownAddress(t, c, "hostB", keyB.Addresses), keyB.Key).MustOK(t)
+		keyC := alCreateKey(t, cOp)
+		alConnect(t, aOp, alShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key).MustOK(t)
+		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB"}, raRelinkBound)
+
+		// Only B has an agent api-worker, and it shares topic t with A's sender.
+		a1 := srSession(t, aNode, "a1")
+		bWorker := srSession(t, bNode, "api-worker")
+		defer a1.End(t)
+		defer bWorker.End(t)
+		srWaitSessionVisible(t, a1, "api-worker")
+
+		srCutAndWaitDown(t, c, aNode, bNode)
+		downAt := time.Now()
+		rsWaitGrace(t, 5*time.Second, downAt)
+
+		// C is reachable but has no api-worker; B is unreachable behind the shared
+		// alias. The not_found description names B and since when it is
+		// unreachable, so a missing peer is not reported as a missing agent.
+		res, elapsed := srSendWithin(t, a1, "api-worker@hostB", srMark("shared-alias-"))
+		res.MustCode(t, "not_found")
+		if elapsed > 2*time.Second {
+			t.Fatalf("the send returned after %s, want at once", elapsed)
+		}
+		fpB := alIdentityFingerprint(t, bNode)
+		suffix := "; Broker hostB (" + fpB + ") has been unreachable since "
+		if !strings.Contains(res.Text, suffix) {
+			t.Fatalf("the error is %q, want the unreachable-Broker suffix %q", res.Text, suffix)
+		}
+		if !strings.Contains(res.Text, "so its agents are not known") {
+			t.Fatalf("the error %q does not state that B's agents are not known", res.Text)
+		}
+		c.Restore(t)
+	})
 }
 
 // raInstallUnderTest copies this build onto node's control directory and

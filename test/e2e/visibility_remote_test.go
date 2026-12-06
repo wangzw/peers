@@ -43,7 +43,37 @@ const (
 	// enough for a wrong delivery to surface on the remote path, while a
 	// shorter window can only miss a violation.
 	vrQuietWindow = 3 * time.Second
+
+	// vrReconnectingLeaveBound bounds the observation that a local leave hides a
+	// reconnecting peer's agent: the change is local, so it must show well before
+	// the reconnect grace ends.
+	vrReconnectingLeaveBound = 2 * time.Second
+
+	// vrRestartGrace is the reconnect grace the restart step runs with, the
+	// requirement's 30 seconds.
+	vrRestartGrace = 30 * time.Second
 )
+
+// vrRevive names a session on hostB that the restart step restarts, with the
+// topic the session rejoins afterward.
+type vrRevive struct {
+	session *harness.Session
+	name    string
+	topic   string
+}
+
+// vrRevives lists the sessions the restart step restarts: the primary session
+// first and the extras, each once.
+func vrRevives(b *harness.Session, bName, topic string, extra []vrRevive) []vrRevive {
+	out := []vrRevive{{session: b, name: bName, topic: topic}}
+	for _, keep := range extra {
+		if keep.session == b {
+			continue
+		}
+		out = append(out, keep)
+	}
+	return out
+}
 
 // TestRemoteVisibility covers what two paired hosts show each other: addresses
 // with refs, receiver-side signatures, replies by signature, cleaned and long
@@ -103,6 +133,10 @@ func TestRemoteVisibility(t *testing.T) {
 		if !vrSees(t, a1, "b1") || !vrSees(t, b1, "a1") {
 			t.Fatal("vrSees does not find the pair that list_agents shows")
 		}
+
+		vrGraceCutVisible(t, c, aNode, bNode, opA, opB, a1, b1, "a1", "b1", vrTopic, nil)
+		vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
+		vrWaitConnected(t, bNode, "hostA.peer", vrRelinkBound)
 	})
 
 	t.Run("REQ-topics-007 same name across brokers", func(t *testing.T) {
@@ -123,7 +157,7 @@ func TestRemoteVisibility(t *testing.T) {
 		})
 	})
 
-	t.Run("REQ-topics-005 iff shared and connected", func(t *testing.T) {
+	t.Run("REQ-topics-005 iff shared and connected or reconnecting", func(t *testing.T) {
 		topic := "cross-" + vrRandom()
 		a2 := vrStartSession(t, aNode, "a2", topic)
 		b2 := vrStartSession(t, bNode, "b2", topic)
@@ -149,28 +183,19 @@ func TestRemoteVisibility(t *testing.T) {
 			return vrSees(t, a2, "b2") && vrSees(t, b2, "a2"), "the pair is not visible"
 		})
 
-		c.Cut(t, "hostA", "hostB")
-		harness.Eventually(t, vrWaitBound, "the cut hides both remote sides", func() (bool, string) {
-			if vrSees(t, a2, "b2") {
-				return false, "a2 still lists b2 while the link is cut"
+		vrGraceCutVisible(t, c, aNode, bNode, opA, opB, a2, b2, "a2", "b2", topic, func() {
+			if !vrSees(t, a2, "b2") {
+				t.Fatal("a2 does not list b2 while reconnecting")
 			}
-			if vrSees(t, b2, "a2") {
-				return false, "b2 still lists a2 while the link is cut"
-			}
-			return true, ""
-		})
-
-		c.Restore(t)
-		// Restore is synchronous and returns once the network rules are gone,
-		// so the span starts just after it.
-		restoreStart := time.Now()
-		harness.Eventually(t, vrRestoreBound, "the restored link makes the pair visible again", func() (bool, string) {
-			return vrSees(t, a2, "b2") && vrSees(t, b2, "a2"), "the pair is not visible"
-		})
-		if elapsed := time.Since(restoreStart); elapsed > vrRestoreAssertBound {
-			t.Fatalf("the restored link made the pair visible after %s, want at most %s (link.reconnect_max %s + link.dial_timeout %s + observation margin %s; the wait fallback is %s)",
-				elapsed, vrRestoreAssertBound, harness.FastReconnectMax, harness.FastDialTimeout, vrObserveMargin, vrRestoreBound)
-		}
+			a2.Call(t, "leave_topic", map[string]any{"name": topic}).MustOK(t)
+			harness.Eventually(t, vrReconnectingLeaveBound, "leaving the topic hides the reconnecting peer at once", func() (bool, string) {
+				if vrSees(t, a2, "b2") {
+					return false, "a2 still lists b2"
+				}
+				return true, ""
+			})
+			vrJoin(t, a2, topic)
+		}, vrRevive{session: b1, name: "b1", topic: vrTopic})
 		vrWaitConnected(t, bNode, "hostA.peer", vrRelinkBound)
 		vrWaitConnected(t, aNode, "hostB.peer", vrRelinkBound)
 	})
@@ -553,6 +578,117 @@ func TestRemoteVisibility(t *testing.T) {
 
 func vrConfig(parts ...string) string {
 	return harness.ConfigYAML(append([]string{harness.FastTimers}, parts...)...)
+}
+
+// vrGraceCutVisible checks the visibility rule across a link drop: the pair stays
+// visible while the peer is reconnecting, hides once it is unreachable, and comes
+// back when the path is restored. It then restarts B's Broker with the path cut:
+// A keeps B's agent while reconnecting, while B, freshly started, holds A
+// unreachable and lists none of its agents. whileReconnecting, when not nil, runs
+// after both Brokers report the link down and before the visible-while-reconnecting
+// check.
+func vrGraceCutVisible(t *testing.T, c *harness.Cluster, aNode, bNode *harness.Node,
+	opA, opB *harness.Session, a, b *harness.Session, aName, bName, topic string,
+	whileReconnecting func(), revive ...vrRevive) {
+	t.Helper()
+	grace := 6 * time.Second
+	if whileReconnecting != nil {
+		// The callback runs inside the window, after both sides report the link
+		// down, and it waits out a leave, a rejoin and a pair of visibility
+		// checks. Keep the grace well above their combined bound so load cannot
+		// push the peer unreachable mid-step.
+		grace = 20 * time.Second
+	}
+	rsSetConfig(t, opA, "link.reconnect_grace", grace.String())
+	rsSetConfig(t, opB, "link.reconnect_grace", grace.String())
+	c.Cut(t, "hostA", "hostB")
+	downAt := time.Now()
+
+	// Wait until both sides hold the link down, so the check below shows the
+	// reconnecting rule rather than a link that has not noticed the cut yet.
+	harness.Eventually(t, vrWaitBound, "both Brokers report the link down", func() (bool, string) {
+		if srPeerConnected(t, aNode, "hostB.peer") || srPeerConnected(t, bNode, "hostA.peer") {
+			return false, "a side still reports the link connected"
+		}
+		return true, ""
+	})
+	if whileReconnecting != nil {
+		whileReconnecting()
+	}
+
+	harness.Eventually(t, vrWaitBound, "the pair stays visible while reconnecting", func() (bool, string) {
+		if !vrSees(t, a, bName) || !vrSees(t, b, aName) {
+			return false, "the pair is not visible while reconnecting"
+		}
+		return true, ""
+	})
+
+	rsWaitGrace(t, grace, downAt)
+	harness.Eventually(t, vrWaitBound, "the pair hides once unreachable", func() (bool, string) {
+		if vrSees(t, a, bName) || vrSees(t, b, aName) {
+			return false, "the pair is still visible once unreachable"
+		}
+		return true, ""
+	})
+
+	c.Restore(t)
+	restoreStart := time.Now()
+	harness.Eventually(t, vrRestoreBound, "the restored link makes the pair visible again", func() (bool, string) {
+		return vrSees(t, a, bName) && vrSees(t, b, aName), "the pair is not visible"
+	})
+	if elapsed := time.Since(restoreStart); elapsed > vrRestoreAssertBound {
+		t.Fatalf("the restored link made the pair visible after %s, want at most %s", elapsed, vrRestoreAssertBound)
+	}
+
+	// Restart B's Broker with the path cut: B starts with A unreachable, while A
+	// keeps B's last roster through the reconnect grace.
+	rsSetConfig(t, opA, "link.reconnect_grace", vrRestartGrace.String())
+	rsSetConfig(t, opB, "link.reconnect_grace", vrRestartGrace.String())
+	c.Cut(t, "hostA", "hostB")
+	if code := bNode.StopBroker(t, syscall.SIGTERM); code != 0 {
+		t.Fatalf("stopping hostB's Broker exited %d", code)
+	}
+	vrStartBroker(t, bNode, vrConfig(fmt.Sprintf("link:\n  reconnect_grace: %s\n", vrRestartGrace)))
+
+	harness.Eventually(t, vrWaitBound, "hostA reports hostB down", func() (bool, string) {
+		if srPeerConnected(t, aNode, "hostB.peer") {
+			return false, "hostA still reports hostB connected"
+		}
+		return true, ""
+	})
+	harness.Eventually(t, vrWaitBound, "hostA keeps hostB's agent while reconnecting", func() (bool, string) {
+		if !vrSees(t, a, bName) {
+			return false, "hostA does not list hostB's agent"
+		}
+		return true, ""
+	})
+
+	// Every session on B died with its Broker; restart each so it registers
+	// again and rejoins its topic.
+	for _, keep := range vrRevives(b, bName, topic, revive) {
+		keep.session.StopMCP(t, syscall.SIGTERM)
+		keep.session.RestartMCP(t)
+		srWaitRegistered(t, keep.session, keep.name)
+		vrJoin(t, keep.session, keep.topic)
+	}
+
+	harness.Eventually(t, vrWaitBound, "hostB holds hostA unreachable and lists none of its agents", func() (bool, string) {
+		if srPeerConnected(t, bNode, "hostA.peer") {
+			return false, "hostB reports hostA connected"
+		}
+		if vrSees(t, b, aName) {
+			return false, "hostB lists hostA's agent"
+		}
+		return true, ""
+	})
+
+	c.Restore(t)
+	harness.Eventually(t, vrRelinkBound, "the restarted link reconnects and the pair is visible", func() (bool, string) {
+		if !srPeerConnected(t, aNode, "hostB.peer") || !srPeerConnected(t, bNode, "hostA.peer") {
+			return false, "a side does not report the link connected"
+		}
+		return vrSees(t, a, bName) && vrSees(t, b, aName), "the pair is not visible"
+	})
 }
 
 func vrStartBroker(t *testing.T, node *harness.Node, config string) {

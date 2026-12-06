@@ -599,6 +599,21 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 3, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "rsWaitReconnected", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "rsWaitReconnected", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 3, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 4, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 9, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("reachability_send_test.go", "TestReachabilitySends", "srWaitConnected", 10, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 20, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 5, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 6, "the callback polls no statically resolvable tool"),
 }
 
 // boundGuardNotStaticReason is the reason the walk records for a wait whose
