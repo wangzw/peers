@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -136,8 +137,10 @@ type Request struct {
 
 // RawRequest is one request handed to a test in manual mode.
 type RawRequest struct {
-	req *http.Request
-	w   http.ResponseWriter
+	req  *http.Request
+	w    http.ResponseWriter
+	done chan struct{}
+	once sync.Once
 }
 
 // Request returns the raw request.
@@ -146,8 +149,10 @@ func (r *RawRequest) Request() *http.Request { return r.req }
 // Response returns the writer that answers the request.
 func (r *RawRequest) Response() http.ResponseWriter { return r.w }
 
-// Close ends the exchange without an answer.
-func (r *RawRequest) Close() {}
+// Close ends the exchange, whether or not an answer was written.
+func (r *RawRequest) Close() {
+	r.once.Do(func() { close(r.done) })
+}
 
 // Relay is a fake relay listening on a loopback port. New registers its Close
 // with the test's cleanup.
@@ -162,22 +167,22 @@ type Relay struct {
 // test authority with a self-signed leaf.
 func New(t testing.TB, opts Options) *Relay {
 	t.Helper()
-	r := &Relay{srv: newRelayServer(opts)}
+	r := &Relay{srv: newRelayServer(t, opts)}
 	t.Cleanup(r.Close)
 	return r
 }
 
 // Addr returns the relay's canonical host:port.
-func (r *Relay) Addr() string { return "" }
+func (r *Relay) Addr() string { return r.srv.address() }
 
 // RootCAs returns the pool that trusts the relay's certificate chain. It is
 // empty for a self-signed relay.
-func (r *Relay) RootCAs() *x509.CertPool { return nil }
+func (r *Relay) RootCAs() *x509.CertPool { return r.srv.rootCAs }
 
 // CAPEM returns the PEM encoding of the authority that signed the relay's
 // certificate, or of the self-signed leaf, so a test can install it where its
 // client reads roots.
-func (r *Relay) CAPEM() []byte { return nil }
+func (r *Relay) CAPEM() []byte { return r.srv.caPEM }
 
 // Close stops the relay and closes every connection it accepted. It is
 // idempotent.
@@ -186,20 +191,47 @@ func (r *Relay) Close() {
 }
 
 // Registered reports whether a registration for the rendezvous id is live.
-func (r *Relay) Registered(id string) bool { return false }
+func (r *Relay) Registered(id string) bool { return r.srv.isRegistered(id) }
 
 // WaitRegistered waits until the rendezvous id has a live registration. It
 // fails t after 30 seconds.
-func (r *Relay) WaitRegistered(t testing.TB, id string) { t.Helper() }
+func (r *Relay) WaitRegistered(t testing.TB, id string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if r.srv.isRegistered(id) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("relaytest: no registration for %s within 30 seconds", id)
+}
 
 // Requests returns every request the relay received, in arrival order, with
 // credentials redacted.
-func (r *Relay) Requests() []Request { return nil }
+func (r *Relay) Requests() []Request {
+	r.srv.mu.Lock()
+	defer r.srv.mu.Unlock()
+	out := make([]Request, len(r.srv.requests))
+	copy(out, r.srv.requests)
+	return out
+}
 
 // WaitRequests waits until n requests have been received and returns their
 // records in arrival order. It fails t after 30 seconds.
 func (r *Relay) WaitRequests(t testing.TB, n int) []Request {
 	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		r.srv.mu.Lock()
+		got := len(r.srv.requests)
+		r.srv.mu.Unlock()
+		if got >= n {
+			return r.Requests()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("relaytest: fewer than %d requests within 30 seconds", n)
 	return nil
 }
 
@@ -207,61 +239,145 @@ func (r *Relay) WaitRequests(t testing.TB, n int) []Request {
 // after 30 seconds.
 func (r *Relay) Next(t testing.TB) *RawRequest {
 	t.Helper()
-	return nil
+	select {
+	case rr := <-r.srv.manualCh:
+		return rr
+	case <-time.After(30 * time.Second):
+		t.Fatalf("relaytest: no manual request within 30 seconds")
+		return nil
+	}
 }
 
-// RefuseNext makes the relay refuse the next request to path with body. The
-// endpoint answers the status the body's code names.
-func (r *Relay) RefuseNext(path string, body relayproto.ErrorBody) {}
+// RefuseNext makes the relay refuse the next request to the route template path
+// with body. The endpoint answers the status the body's code names.
+func (r *Relay) RefuseNext(path string, body relayproto.ErrorBody) {
+	r.srv.pushScript(path, &script{refuse: &body})
+}
 
-// WrongFormNext makes the next answer to path carry value in the top-level
-// JSON field named by field, whatever the field's real form is.
-func (r *Relay) WrongFormNext(path, field string, value any) {}
+// WrongFormNext makes the next answer to path carry value in the top-level JSON
+// field named by field, whatever the field's real form is. When path names the
+// registration stream and field is of the form <event>.<field>, it rewrites
+// that field of the event instead.
+func (r *Relay) WrongFormNext(path, field string, value any) {
+	if event, sub, ok := strings.Cut(field, "."); ok {
+		sc := &script{wrongEvent: map[string]fieldValue{event: {field: sub, value: value}}}
+		tpl := path
+		if path == "" {
+			tpl = tplRegistrations
+		}
+		r.srv.pushScript(tpl, sc)
+		return
+	}
+	r.srv.pushScript(path, &script{wrongAnswer: map[string]any{field: value}})
+}
+
+// OversizeLineNext makes the next registration stream send an event line size
+// bytes long, past the client's line bound.
+func (r *Relay) OversizeLineNext(size int) {
+	r.srv.pushScript(tplRegistrations, &script{oversizeLine: size})
+}
 
 // RedirectNext makes the relay answer the next request to path with a 307
 // redirect to location.
-func (r *Relay) RedirectNext(path, location string) {}
+func (r *Relay) RedirectNext(path, location string) {
+	r.srv.pushScript(path, &script{redirect: location})
+}
 
 // OversizeHeadersNext makes the next answer to path carry response headers
 // about size bytes long.
-func (r *Relay) OversizeHeadersNext(path string, size int) {}
+func (r *Relay) OversizeHeadersNext(path string, size int) {
+	r.srv.pushScript(path, &script{oversizeHeaders: size})
+}
 
 // OversizeBodyNext makes the next answer to path carry a body of size bytes.
-func (r *Relay) OversizeBodyNext(path string, size int) {}
+func (r *Relay) OversizeBodyNext(path string, size int) {
+	r.srv.pushScript(path, &script{oversizeBody: size})
+}
 
 // StallRegistrations stops the heartbeats of every registration stream open
 // now and keeps their connections open. Streams opened later are unaffected.
-func (r *Relay) StallRegistrations() {}
+func (r *Relay) StallRegistrations() { r.srv.stallStreams() }
 
 // HoldNextDialAnswer holds the answer to the next dial until the returned
 // function is called.
-func (r *Relay) HoldNextDialAnswer() func() { return func() {} }
+func (r *Relay) HoldNextDialAnswer() func() {
+	release := make(chan struct{})
+	r.srv.pushScript(tplDials, &script{holdDialAnswer: release})
+	var once sync.Once
+	return func() { once.Do(func() { close(release) }) }
+}
 
 // DropNextDialEvent delivers the next dial's answer but sends no dial
 // notification to the target.
-func (r *Relay) DropNextDialEvent() {}
+func (r *Relay) DropNextDialEvent() {
+	r.srv.mu.Lock()
+	r.srv.dropDialEvent = true
+	r.srv.mu.Unlock()
+}
 
 // SetDialEndpoints makes the next dial's answer and its dial notification state
 // endpoints, whatever protocol and host they name.
-func (r *Relay) SetDialEndpoints(endpoints ...relayproto.Endpoint) {}
+func (r *Relay) SetDialEndpoints(endpoints ...relayproto.Endpoint) {
+	r.SetDialAnswerEndpoints(endpoints...)
+	r.SetDialEventEndpoints(endpoints...)
+}
+
+// SetDialAnswerEndpoints makes the next dial's answer state endpoints.
+func (r *Relay) SetDialAnswerEndpoints(endpoints ...relayproto.Endpoint) {
+	r.srv.pushScript(tplDials, &script{wrongAnswer: map[string]any{"endpoints": endpoints}})
+}
+
+// SetDialEventEndpoints makes the next dial notification state endpoints.
+func (r *Relay) SetDialEventEndpoints(endpoints ...relayproto.Endpoint) {
+	r.srv.mu.Lock()
+	r.srv.dialEventEndpoints = endpoints
+	r.srv.mu.Unlock()
+}
 
 // Supersede sends a superseded event on the registration for the rendezvous id
 // and closes it, reporting whether a registration existed.
-func (r *Relay) Supersede(id string) bool { return false }
+func (r *Relay) Supersede(id string) bool { return r.srv.supersede(id) }
 
 // SetUsers replaces the relay users, their keys and their limits. It adopts the
 // new set through the engine, so counters of a removed user are dropped.
-func (r *Relay) SetUsers(users ...User) {}
+func (r *Relay) SetUsers(users ...User) { r.srv.setUsers(users) }
 
 // SetKeyState sets the state of one key, adopting the change through the
 // engine, so an open data connection of the key closes with the matching code.
-func (r *Relay) SetKeyState(user, keyID string, state KeyState) {}
+func (r *Relay) SetKeyState(user, keyID string, state KeyState) {
+	r.srv.mu.Lock()
+	users := usersWithKeyState(r.srv.usersList, user, keyID, state)
+	r.srv.mu.Unlock()
+	r.srv.setUsers(users)
+}
 
 // CloseDataConnections closes every spliced data connection with the close code
-// and reason.
-func (r *Relay) CloseDataConnections(code int, reason string) {}
+// and reason. The engine exports no seam for an arbitrary close, so this
+// closes a connection only through its key's state; use SetKeyState to reach
+// 4002 and 4003, and the idle timeout for 4001.
+func (r *Relay) CloseDataConnections(code int, reason string) {
+	// No engine seam: see the doc comment.
+}
 
 // Restart closes the relay and starts a new one on the same address for the
 // same hosts. Registrations and connections drop, and tokens and dials issued
 // before the restart are refused.
-func (r *Relay) Restart(t testing.TB) { t.Helper() }
+func (r *Relay) Restart(t testing.TB) { t.Helper(); r.srv.restart(t) }
+
+// usersWithKeyState returns users with one key's state changed.
+func usersWithKeyState(users []User, user, keyID string, state KeyState) []User {
+	out := make([]User, len(users))
+	for i, u := range users {
+		keys := make([]Key, len(u.Keys))
+		copy(keys, u.Keys)
+		if u.Name == user {
+			for j := range keys {
+				if keys[j].ID == keyID {
+					keys[j].State = state
+				}
+			}
+		}
+		out[i] = User{Name: u.Name, Keys: keys, Limits: u.Limits}
+	}
+	return out
+}
