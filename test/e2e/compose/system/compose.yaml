@@ -21,6 +21,8 @@ services:
   # dials it as hostA.
   systemd:
     image: ${PEERS_E2E_SYSTEM_IMAGE:?}
+    # REQ-broker-config-096: the system-level services run as root in a
+    # privileged container.
     privileged: true
     cgroup: host
     depends_on:
@@ -70,6 +72,8 @@ services:
   # user Broker; only syscontainer.RunPairTest starts it.
   hostB:
     image: ${PEERS_E2E_SYSTEM_IMAGE:?}
+    # REQ-broker-config-096: the system-level services run as root in a
+    # privileged container.
     privileged: true
     cgroup: host
     labels:

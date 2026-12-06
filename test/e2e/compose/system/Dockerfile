@@ -7,6 +7,8 @@
 ARG BASE
 FROM ${BASE}
 
+# REQ-broker-config-096: the systemd image runs systemd and the system-level
+# services as root.
 USER root
 
 ENV LANG=C.UTF-8

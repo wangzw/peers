@@ -20,6 +20,8 @@ import (
 // and primary gid with the primary gid alone as groups: the system Broker reads
 // only the uid and gid of a caller, the helper resolves the account's groups
 // itself, and macOS refuses more than 16 groups in setgroups.
+// REQ-broker-config-096: the system-level macOS service runs as root; this
+// helper drops to the account it serves.
 func runAs(t *testing.T, acct sysfixture.Account, name string, args ...string) dsutil.Result {
 	t.Helper()
 	cmd := exec.Command(name, args...)

@@ -91,6 +91,8 @@ func StartSystemBrokerEnv(t *testing.T, configYAML string, env []string) *Proc {
 	if configYAML != "" {
 		writeSystemConfig(t, configYAML)
 	}
+	// REQ-broker-config-096: the system container's test process runs as root
+	// to install and run the system-level service.
 	cmd := Command("root", env, peersBinary, "service", "run")
 	return startAndWait(t, cmd, systemSocketPath, "the system Broker")
 }

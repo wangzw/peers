@@ -26,6 +26,8 @@ func StartSystemService(t *testing.T, configYAML string) {
 		writeSystemConfig(t, configYAML)
 	}
 
+	// REQ-broker-config-096: the system container's test process runs as root
+	// to install and run the system-level service.
 	install := RunAs(t, "root", nil, "service", "install")
 	if install.ExitCode != 0 {
 		t.Fatalf("syscontainer: service install: exit %d\n%s\n%s",
