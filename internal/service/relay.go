@@ -35,6 +35,8 @@ func (h RelayHooks) relayStatusHooksError() error {
 		return errors.New("the Paths relay hook is not set")
 	case h.ReadStatus == nil:
 		return errors.New("the ReadStatus relay hook is not set")
+	case h.V1StatusFiles == nil:
+		return errors.New("the V1StatusFiles relay hook is not set")
 	}
 	return nil
 }
@@ -160,28 +162,35 @@ func DescribeRelay(opts Options) (RelayView, error) {
 		return RelayView{Condition: RelayNotRunning}, nil
 	}
 
-	if hookErr := opts.Relay.relayStatusHooksError(); hookErr != nil {
-		return RelayView{}, fmt.Errorf("cannot show the relay service status: %w", hookErr)
+	sources, err := relayStatusSources(opts)
+	if err != nil {
+		return RelayView{}, fmt.Errorf("cannot show the relay service status: %w", err)
 	}
 	view := RelayView{Condition: RelayStarting, PID: pid}
-	record, _, err := readRelayStatus(opts)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return view, nil
+	var readErr error
+	for _, source := range sources {
+		record, err := source.read(source.file)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && readErr == nil {
+				readErr = err
+			}
+			continue
 		}
+		if !relayRecordDescribes(record, pid) {
+			continue
+		}
+		if record.Listen == "" {
+			view.Condition = RelayHolding
+		} else {
+			view.Condition = RelayRunning
+		}
+		view.Record = record
+		view.Stale = record.UpdatedAt.Before(nowOf(opts).Add(-relayStaleAfter))
+		return view, nil
+	}
+	if readErr != nil {
 		view.Condition = RelayRecordUnreadable
-		view.ReadError = err
-		return view, nil
+		view.ReadError = readErr
 	}
-	if !relayRecordDescribes(record, pid) {
-		return view, nil
-	}
-	if record.Listen == "" {
-		view.Condition = RelayHolding
-	} else {
-		view.Condition = RelayRunning
-	}
-	view.Record = record
-	view.Stale = record.UpdatedAt.Before(nowOf(opts).Add(-relayStaleAfter))
 	return view, nil
 }

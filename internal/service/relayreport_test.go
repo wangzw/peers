@@ -53,7 +53,8 @@ func TestReadRelayReport(t *testing.T) {
 			opts := baseOptions(t)
 			opts.Kind = KindRelay
 			opts.Relay = RelayHooks{
-				Paths: relayPathsForTest,
+				Paths:         relayPathsForTest,
+				V1StatusFiles: noV1StatusFiles,
 				ReadStatus: func(string) (RelayStatus, error) {
 					return tc.record, tc.readErr
 				},
@@ -97,6 +98,7 @@ func TestReadRelayReportReadsTheRootedStatusFile(t *testing.T) {
 			}
 			return paths
 		},
+		V1StatusFiles: noV1StatusFiles,
 		ReadStatus: func(statusFile string) (RelayStatus, error) {
 			gotPath = statusFile
 			return RelayStatus{PID: os.Getpid(), Version: "0.8.0"}, nil
@@ -124,14 +126,22 @@ func TestReadRelayReportRefusesMissingHooks(t *testing.T) {
 			hooks: RelayHooks{
 				ReadStatus: func(string) (RelayStatus, error) { return RelayStatus{}, nil },
 			},
-			want: "no relay paths hook was given",
+			want: "the Paths relay hook is not set",
 		},
 		{
 			name: "no status reader",
 			hooks: RelayHooks{
 				Paths: relayPathsForTest,
 			},
-			want: "no relay status reader was given",
+			want: "the ReadStatus relay hook is not set",
+		},
+		{
+			name: "no version 1 files hook",
+			hooks: RelayHooks{
+				Paths:      relayPathsForTest,
+				ReadStatus: func(string) (RelayStatus, error) { return RelayStatus{}, nil },
+			},
+			want: "the V1StatusFiles relay hook is not set",
 		},
 	}
 	for _, tc := range cases {
@@ -154,8 +164,9 @@ func TestReadRelayReportKeepsTheVersion(t *testing.T) {
 	opts := baseOptions(t)
 	opts.Kind = KindRelay
 	opts.Relay = RelayHooks{
-		Paths:      relayPathsForTest,
-		ReadStatus: relayRecordReader(RelayStatus{PID: os.Getpid(), Version: "0.8.0"}, nil),
+		Paths:         relayPathsForTest,
+		V1StatusFiles: noV1StatusFiles,
+		ReadStatus:    relayRecordReader(RelayStatus{PID: os.Getpid(), Version: "0.8.0"}, nil),
 	}
 
 	got, err := ReadRelayReport(opts)
@@ -165,4 +176,87 @@ func TestReadRelayReportKeepsTheVersion(t *testing.T) {
 	if got.Version != "0.8.0" {
 		t.Errorf("Version = %q, want %q", got.Version, "0.8.0")
 	}
+}
+
+// TestReadRelayReportFindsAVersion1Record checks that the report reads a relay
+// holding under a version 1 definition, that the level's record wins over it,
+// and that without a live process the report keeps reporting the level's path.
+func TestReadRelayReportFindsAVersion1Record(t *testing.T) {
+	livePID := os.Getpid()
+	deadPID := exitedPID(t)
+	const v1Path = "/run/peers/v1-relay-status.json"
+
+	t.Run("live process at a version 1 path", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Kind = KindRelay
+		var asked string
+		opts.Relay = RelayHooks{
+			Paths:      relayPathsForTest,
+			ReadStatus: relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+			V1StatusFiles: func(Level) []V1StatusFile {
+				return []V1StatusFile{v1StatusFile(v1Path, RelayStatus{PID: livePID, Version: "v0.9.0"}, nil, &asked)}
+			},
+		}
+
+		got, err := ReadRelayReport(opts)
+		if err != nil {
+			t.Fatalf("ReadRelayReport: %v", err)
+		}
+		if want := (RelayReport{PID: livePID, Version: "0.9.0"}); got != want {
+			t.Errorf("ReadRelayReport = %+v, want %+v", got, want)
+		}
+		if want := rooted(opts, v1Path); asked != want {
+			t.Errorf("version 1 record read = %q, want %q", asked, want)
+		}
+	})
+
+	t.Run("level record wins", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Kind = KindRelay
+		v1Reads := 0
+		opts.Relay = RelayHooks{
+			Paths:      relayPathsForTest,
+			ReadStatus: relayRecordReader(RelayStatus{PID: livePID, Version: "v0.8.0"}, nil),
+			V1StatusFiles: func(Level) []V1StatusFile {
+				return []V1StatusFile{{
+					Path: v1Path,
+					Read: func(string) (RelayStatus, error) {
+						v1Reads++
+						return RelayStatus{PID: livePID, Version: "v0.9.0"}, nil
+					},
+				}}
+			},
+		}
+
+		got, err := ReadRelayReport(opts)
+		if err != nil {
+			t.Fatalf("ReadRelayReport: %v", err)
+		}
+		if want := (RelayReport{PID: livePID, Version: "0.8.0"}); got != want {
+			t.Errorf("ReadRelayReport = %+v, want the level's %+v", got, want)
+		}
+		if v1Reads != 0 {
+			t.Errorf("version 1 record read %d times, want none once the level's record named a live process", v1Reads)
+		}
+	})
+
+	t.Run("no live process reports the level's path failure", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Kind = KindRelay
+		opts.Relay = RelayHooks{
+			Paths:      relayPathsForTest,
+			ReadStatus: relayRecordReader(RelayStatus{}, &fs.PathError{Op: "open", Path: "status", Err: fs.ErrNotExist}),
+			V1StatusFiles: func(Level) []V1StatusFile {
+				return []V1StatusFile{v1StatusFile(v1Path, RelayStatus{PID: deadPID, Version: "v0.9.0"}, nil, nil)}
+			},
+		}
+
+		_, err := ReadRelayReport(opts)
+		if err == nil {
+			t.Fatal("ReadRelayReport succeeded without a live process")
+		}
+		if !strings.Contains(err.Error(), "cannot read the relay status record /run/peers/relay-status.json") {
+			t.Errorf("error = %q, want the level's path in it", err)
+		}
+	})
 }
