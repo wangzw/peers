@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -149,5 +150,62 @@ func TestREQRelay104_RemovedKeysInServiceStatus(t *testing.T) {
 		if !strings.Contains(status.Stdout, key) {
 			t.Errorf("status does not warn about the removed key %q:\n%s", key, status.Stdout)
 		}
+	}
+}
+
+// relayScenarioMemory returns the status record's memory per relayed connection.
+func relayScenarioMemory(t *testing.T, account string) int64 {
+	t.Helper()
+	data, err := os.ReadFile(relayFilesFor(t, account).Status)
+	if err != nil {
+		t.Fatalf("reading the relay status record: %v", err)
+	}
+	var rec struct {
+		Memory struct {
+			PerRelayedConnection int64 `json:"per_relayed_connection"`
+		} `json:"memory"`
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("decoding the relay status record: %v", err)
+	}
+	return rec.Memory.PerRelayedConnection
+}
+
+// TestREQRelay095_MemoryInServiceStatus checks that peers service status --relay
+// shows the status record's memory per relayed connection for the mode. The
+// transfer through one relayed connection and the Run a relay pages run in
+// relayreg.
+func TestREQRelay095_MemoryInServiceStatus(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"))
+		return
+	}
+
+	const account = "peer"
+	env := relayInstallStartUserManager(t, account)
+	version := relayInstallVersion(t, account, env)
+
+	configureRelayV2(t, account, "127.0.0.1:17444")
+	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	if installed.ExitCode != 0 {
+		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+	}
+	waitRelayRunning(t, account, version)
+
+	perConn := relayScenarioMemory(t, account)
+	if perConn <= 0 {
+		t.Fatalf("the status record's memory per relayed connection = %d, want a positive figure", perConn)
+	}
+	status := relayScenarioStatus(t, account, env)
+	if status.ExitCode != 0 {
+		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
+	}
+	if !strings.Contains(status.Stdout, "per relayed connection") {
+		t.Errorf("status does not show the memory per relayed connection:\n%s", status.Stdout)
+	}
+	if strings.Contains(status.Stdout, "0 B per relayed connection") {
+		t.Errorf("status shows zero memory per relayed connection:\n%s", status.Stdout)
 	}
 }
