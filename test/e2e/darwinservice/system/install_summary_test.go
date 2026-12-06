@@ -3,8 +3,7 @@
 package system
 
 import (
-	"errors"
-	"os/exec"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +21,11 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 	t.Cleanup(func() { resetSystemService(t) })
 	preserveSystemFile(t, systemConfigPath)
 
-	if err := sudo("rm", "-f", systemConfigPath); err != nil {
+	if err := os.Remove(systemConfigPath); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("removing %s: %v", systemConfigPath, err)
 	}
 
-	res := runSudo(t, installedBinary, "service", "install")
+	res := dsutil.Run(t, installedBinary, "service", "install")
 	if res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -44,12 +43,12 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 	waitForRootFile(t, systemAuditPath, serviceStartBound)
 	waitForRootFile(t, "/var/log/peers/broker.log", serviceStartBound)
 	for _, path := range []string{installedBinary, systemConfigPath, systemAuditPath} {
-		if err := sudo("test", "-e", path); err != nil {
+		if _, err := os.Stat(path); err != nil {
 			t.Errorf("the summary prints %s, but it does not exist: %v", path, err)
 		}
 	}
 
-	again := runSudo(t, installedBinary, "service", "install")
+	again := dsutil.Run(t, installedBinary, "service", "install")
 	if again.ExitCode != 0 {
 		t.Fatalf("reinstalling the system service: exit %d\nstdout: %s\nstderr: %s", again.ExitCode, again.Stdout, again.Stderr)
 	}
@@ -67,7 +66,7 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 				args = append(args, "--yes")
 				note = " (with --yes, since the test has no terminal)"
 			}
-			res := runSudo(t, installedBinary, args...)
+			res := dsutil.Run(t, installedBinary, args...)
 			if res.ExitCode != 0 {
 				t.Fatalf("%s command from the summary%s: exit %d\nstdout: %s\nstderr: %s",
 					strings.TrimSuffix(label, ":"), note, res.ExitCode, res.Stdout, res.Stderr)
@@ -84,7 +83,7 @@ func TestREQBrokerConfig064_SystemReinstallReportsDegradedAuditLog(t *testing.T)
 	preserveSystemFile(t, systemAuditPath)
 	t.Cleanup(func() { resetSystemService(t) })
 
-	install := runSudo(t, installedBinary, "service", "install")
+	install := dsutil.Run(t, installedBinary, "service", "install")
 	if install.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", install.ExitCode, install.Stdout, install.Stderr)
 	}
@@ -92,7 +91,7 @@ func TestREQBrokerConfig064_SystemReinstallReportsDegradedAuditLog(t *testing.T)
 
 	breakAuditPath(t, systemAuditPath)
 
-	res := runSudo(t, installedBinary, "service", "install")
+	res := dsutil.Run(t, installedBinary, "service", "install")
 	if res.ExitCode != 3 {
 		t.Fatalf("reinstalling the system service with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
@@ -108,7 +107,7 @@ func TestREQBrokerConfig064_SystemReinstallReportsDegradedAuditLog(t *testing.T)
 		t.Errorf("the system service did not survive the degraded reinstall; pid before %d, after %d", beforePID, afterPID)
 	}
 
-	status := runSudo(t, installedBinary, "service", "status")
+	status := dsutil.Run(t, installedBinary, "service", "status")
 	if status.ExitCode == 0 {
 		t.Errorf("peers service status as root exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s", status.Stdout, status.Stderr)
 	}
@@ -139,30 +138,40 @@ func assertDegradedOutput(t *testing.T, stderr, reason string) {
 func breakAuditPath(t *testing.T, path string) {
 	t.Helper()
 
-	if err := sudo("rm", "-f", path); err != nil {
+	if err := os.Remove(path); err != nil {
 		t.Fatalf("removing %s: %v", path, err)
 	}
-	if err := sudo("mkdir", "-m", "0755", path); err != nil {
+	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatalf("replacing %s with a directory: %v", path, err)
 	}
-	t.Cleanup(func() { _ = sudo("rmdir", path) })
+	t.Cleanup(func() { _ = os.Remove(path) })
 }
 
 func preserveSystemFile(t *testing.T, path string) {
 	t.Helper()
 
 	backup := path + ".e2e-backup"
-	if err := sudo("cp", "-p", path, backup); err != nil {
-		t.Cleanup(func() { _ = sudo("rm", "-f", path) })
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Cleanup(func() { _ = os.Remove(path) })
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Cleanup(func() { _ = os.Remove(path) })
+		return
+	}
+	if err := os.WriteFile(backup, data, info.Mode().Perm()); err != nil {
+		t.Cleanup(func() { _ = os.Remove(path) })
 		return
 	}
 	t.Cleanup(func() {
-		_ = sudo("rm", "-f", path)
-		if err := sudo("test", "-d", path); err == nil {
+		_ = os.Remove(path)
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			t.Errorf("%s is still a directory at restore time; left the backup at %s", path, backup)
 			return
 		}
-		if err := sudo("mv", backup, path); err != nil {
+		if err := os.Rename(backup, path); err != nil {
 			t.Errorf("restoring %s: %v", path, err)
 		}
 	})
@@ -221,7 +230,7 @@ func waitForRootFile(t *testing.T, path string, bound time.Duration) {
 	t.Helper()
 
 	dsutil.WaitFor(t, bound, path, func() (bool, string) {
-		err := sudo("test", "-e", path)
+		_, err := os.Stat(path)
 		return err == nil, errDetail(err)
 	})
 }
@@ -231,22 +240,4 @@ func errDetail(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-func runSudo(t *testing.T, name string, args ...string) dsutil.Result {
-	t.Helper()
-
-	cmd := exec.Command("sudo", append([]string{"-n", name}, args...)...)
-	out, err := cmd.Output()
-	res := dsutil.Result{Stdout: string(out)}
-	if err == nil {
-		return res
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("running sudo %s %v: %v", name, args, err)
-	}
-	res.ExitCode = exitErr.ExitCode()
-	res.Stderr = string(exitErr.Stderr)
-	return res
 }

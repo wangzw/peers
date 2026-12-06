@@ -16,7 +16,7 @@ func TestSystemService(t *testing.T) {
 	resetSystemService(t)
 	t.Cleanup(func() { resetSystemService(t) })
 
-	res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install")
+	res := dsutil.Run(t, installedBinary, "service", "install")
 	if res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
@@ -33,7 +33,7 @@ func TestSystemService(t *testing.T) {
 	restarted := waitForNewPID(t, "system", pid, restartBound)
 	t.Logf("launchd restarted the system Broker with pid %d", restarted)
 
-	res = dsutil.Run(t, "sudo", "-n", installedBinary, "service", "remove")
+	res = dsutil.Run(t, installedBinary, "service", "remove")
 	if res.ExitCode != 0 {
 		t.Fatalf("service remove as root: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)

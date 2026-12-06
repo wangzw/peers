@@ -3,9 +3,6 @@
 package system
 
 import (
-	"bufio"
-	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,13 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protodelim"
-
-	"github.com/wangzw/peers/internal/broker/helper"
-	"github.com/wangzw/peers/internal/broker/helperpb"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
-	"github.com/wangzw/peers/test/e2e/node"
+	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 )
 
 const (
@@ -35,7 +27,6 @@ const (
 	manyGroupDir   = "/tmp/peers-manygroups"
 
 	manyGroupsWaitBound = 30 * time.Second
-	getConfigTimeout    = 15 * time.Second
 
 	accessCheckUIDEnv    = "PEERS_ACCESS_CHECK_UID"
 	accessCheckGIDEnv    = "PEERS_ACCESS_CHECK_GID"
@@ -49,6 +40,7 @@ type manyGroupFixture struct {
 	group18 string
 	allow   string
 	deny    string
+	account sysfixture.Account
 }
 
 // TestAccessCheckManyGroups checks that the access check allows a path granted
@@ -105,14 +97,14 @@ func TestSystemServiceManyGroups(t *testing.T) {
 	ensureSystemConfig(t)
 	grantSystemConfigRead(t, f.group18)
 
-	res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install")
+	res := dsutil.Run(t, installedBinary, "service", "install")
 	if res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)
 
-	out := runRoleAsUser(t, manyGroupUser, getConfigRole)
+	out := runRoleAsUser(t, f.account, getConfigRole)
 	if out.ExitCode != 0 {
 		t.Fatalf("get_config as the %d-group account: exit %d\nstdout: %s\nstderr: %s",
 			len(f.groups), out.ExitCode, out.Stdout, out.Stderr)
@@ -121,62 +113,16 @@ func TestSystemServiceManyGroups(t *testing.T) {
 		t.Errorf("get_config as the %d-group account: %s, want a successful response", len(f.groups), out.Stdout)
 	}
 
-	mustSudo(t, "chmod", "0600", systemConfigPath)
-	out = runRoleAsUser(t, manyGroupUser, getConfigRole)
+	if err := os.Chmod(systemConfigPath, 0o600); err != nil {
+		t.Fatalf("revoking read of %s: %v", systemConfigPath, err)
+	}
+	out = runRoleAsUser(t, f.account, getConfigRole)
 	if out.ExitCode == 0 {
 		t.Fatalf("get_config after revoking read: got success, want permission_denied\nstdout: %s", out.Stdout)
 	}
 	if !strings.Contains(out.Stdout, "code=PermissionDenied") {
 		t.Errorf("get_config after revoking read: %s, want code=PermissionDenied", out.Stdout)
 	}
-}
-
-func runAccessCheckRole() int {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "access-check-many-groups: missing path")
-		return 2
-	}
-	var in bytes.Buffer
-	req := &helperpb.AccessCheckRequest{
-		ProtocolVersion: helperpb.ProtocolVersion,
-		Path:            os.Args[1],
-		Access:          helperpb.Access_ACCESS_READ,
-	}
-	if _, err := protodelim.MarshalTo(&in, req); err != nil {
-		fmt.Printf("RESULT error=%q\n", err.Error())
-		return 1
-	}
-	var out bytes.Buffer
-	if err := helper.RunAccessCheck(&in, &out); err != nil {
-		fmt.Printf("RESULT error=%q\n", err.Error())
-		return 1
-	}
-	var resp helperpb.AccessCheckResponse
-	if err := (protodelim.UnmarshalOptions{MaxSize: 4 << 20}).UnmarshalFrom(bufio.NewReader(&out), &resp); err != nil {
-		fmt.Printf("RESULT error=%q\n", err.Error())
-		return 1
-	}
-	fmt.Printf("RESULT allowed=%t uid=%d error=%q\n", resp.GetAllowed(), resp.GetUid(), resp.GetError())
-	return 0
-}
-
-func runGetConfigRole() int {
-	oracle, err := node.DialOracle(systemSocketPath)
-	if err != nil {
-		fmt.Printf("RESULT error=%q\n", err.Error())
-		return 1
-	}
-	defer func() { _ = oracle.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), getConfigTimeout)
-	defer cancel()
-	resp, err := oracle.GetConfig(ctx, "")
-	if err != nil {
-		fmt.Printf("RESULT code=%s error=%q\n", status.Code(err), err.Error())
-		return 1
-	}
-	fmt.Printf("RESULT entries=%d\n", len(resp.GetEntries()))
-	return 0
 }
 
 func setupManyGroups(t *testing.T) *manyGroupFixture {
@@ -188,25 +134,25 @@ func setupManyGroups(t *testing.T) *manyGroupFixture {
 	for i := 1; i <= manyGroupCount; i++ {
 		name := fmt.Sprintf("apg%02d", i)
 		gid := 6100 + i
-		sudoIgnore("dscl", ".", "-create", "/Groups/"+name)
-		mustSudo(t, "dscl", ".", "-create", "/Groups/"+name, "PrimaryGroupID", strconv.Itoa(gid))
-		sudoIgnore("dscl", ".", "-create", "/Groups/"+name, "RealName", "peers e2e group")
+		ignoreRun("dscl", ".", "-create", "/Groups/"+name)
+		mustRun(t, "dscl", ".", "-create", "/Groups/"+name, "PrimaryGroupID", strconv.Itoa(gid))
+		ignoreRun("dscl", ".", "-create", "/Groups/"+name, "RealName", "peers e2e group")
 	}
-	sudoIgnore("dscl", ".", "-create", "/Groups/"+negativeGroup)
-	mustSudo(t, "dscl", ".", "-create", "/Groups/"+negativeGroup, "PrimaryGroupID", strconv.Itoa(negativeGID))
+	ignoreRun("dscl", ".", "-create", "/Groups/"+negativeGroup)
+	mustRun(t, "dscl", ".", "-create", "/Groups/"+negativeGroup, "PrimaryGroupID", strconv.Itoa(negativeGID))
 
-	sudoIgnore("dscl", ".", "-create", "/Users/"+manyGroupUser)
-	mustSudo(t, "dscl", ".", "-create", "/Users/"+manyGroupUser, "UniqueID", strconv.Itoa(manyGroupUID))
-	mustSudo(t, "dscl", ".", "-create", "/Users/"+manyGroupUser, "PrimaryGroupID", strconv.Itoa(manyGroupGID))
-	sudoIgnore("dscl", ".", "-create", "/Users/"+manyGroupUser, "UserShell", "/bin/bash")
-	sudoIgnore("dscl", ".", "-create", "/Users/"+manyGroupUser, "NFSHomeDirectory", "/var/empty")
+	ignoreRun("dscl", ".", "-create", "/Users/"+manyGroupUser)
+	mustRun(t, "dscl", ".", "-create", "/Users/"+manyGroupUser, "UniqueID", strconv.Itoa(manyGroupUID))
+	mustRun(t, "dscl", ".", "-create", "/Users/"+manyGroupUser, "PrimaryGroupID", strconv.Itoa(manyGroupGID))
+	ignoreRun("dscl", ".", "-create", "/Users/"+manyGroupUser, "UserShell", "/bin/bash")
+	ignoreRun("dscl", ".", "-create", "/Users/"+manyGroupUser, "NFSHomeDirectory", "/var/empty")
 
 	for i := 1; i <= manyGroupCount; i++ {
 		name := fmt.Sprintf("apg%02d", i)
-		sudoIgnore("dscl", ".", "-delete", "/Groups/"+name, "GroupMembership", manyGroupUser)
-		mustSudo(t, "dscl", ".", "-append", "/Groups/"+name, "GroupMembership", manyGroupUser)
+		ignoreRun("dscl", ".", "-delete", "/Groups/"+name, "GroupMembership", manyGroupUser)
+		mustRun(t, "dscl", ".", "-append", "/Groups/"+name, "GroupMembership", manyGroupUser)
 	}
-	sudoIgnore("dscacheutil", "-flushcache")
+	ignoreRun("dscacheutil", "-flushcache")
 
 	groups := waitForGroups(t, manyGroupUser, manyGroupCount)
 	sort.Slice(groups, func(i, j int) bool { return groups[i] < groups[j] })
@@ -222,6 +168,7 @@ func setupManyGroups(t *testing.T) *manyGroupFixture {
 		group18: group18,
 		allow:   filepath.Join(manyGroupDir, "allow.txt"),
 		deny:    filepath.Join(manyGroupDir, "deny.txt"),
+		account: sysfixture.Account{Name: manyGroupUser, UID: manyGroupUID, GID: manyGroupGID, Home: "/var/empty"},
 	}
 	f.writeFiles(t)
 	t.Logf("account %s uid=%d gid=%d groups=%v; eighteenth group %s",
@@ -231,7 +178,7 @@ func setupManyGroups(t *testing.T) *manyGroupFixture {
 
 func (f *manyGroupFixture) writeFiles(t *testing.T) {
 	t.Helper()
-	mustSudo(t, "install", "-d", "-o", "root", "-g", "wheel", "-m", "0755", manyGroupDir)
+	mustRun(t, "install", "-d", "-o", "root", "-g", "wheel", "-m", "0755", manyGroupDir)
 	writeFixtureFile(t, "allowed through the eighteenth group", f.allow, f.group18)
 	writeFixtureFile(t, "denied through a foreign group", f.deny, negativeGroup)
 }
@@ -250,21 +197,21 @@ func writeFixtureFile(t *testing.T, content, dest, group string) {
 	if err := tmp.Close(); err != nil {
 		t.Fatalf("closing a fixture source: %v", err)
 	}
-	mustSudo(t, "install", "-o", "root", "-g", group, "-m", "0640", tmp.Name(), dest)
+	mustRun(t, "install", "-o", "root", "-g", group, "-m", "0640", tmp.Name(), dest)
 }
 
 func cleanupManyGroups(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"allow.txt", "deny.txt"} {
-		sudoIgnore("rm", "-f", filepath.Join(manyGroupDir, name))
+		_ = os.Remove(filepath.Join(manyGroupDir, name))
 	}
-	sudoIgnore("rmdir", manyGroupDir)
-	sudoIgnore("dscl", ".", "-delete", "/Users/"+manyGroupUser)
+	_ = os.Remove(manyGroupDir)
+	ignoreRun("dscl", ".", "-delete", "/Users/"+manyGroupUser)
 	for i := 1; i <= manyGroupCount; i++ {
-		sudoIgnore("dscl", ".", "-delete", fmt.Sprintf("/Groups/apg%02d", i))
+		ignoreRun("dscl", ".", "-delete", fmt.Sprintf("/Groups/apg%02d", i))
 	}
-	sudoIgnore("dscl", ".", "-delete", "/Groups/"+negativeGroup)
-	sudoIgnore("dscacheutil", "-flushcache")
+	ignoreRun("dscl", ".", "-delete", "/Groups/"+negativeGroup)
+	ignoreRun("dscacheutil", "-flushcache")
 }
 
 func preflightManyGroupIDs(t *testing.T) {
@@ -280,7 +227,7 @@ func preflightManyGroupIDs(t *testing.T) {
 
 func dsclList(t *testing.T, record, attr string) map[string]uint32 {
 	t.Helper()
-	out, err := exec.Command("sudo", "-n", "dscl", ".", "-list", record, attr).Output()
+	out, err := exec.Command("dscl", ".", "-list", record, attr).Output()
 	if err != nil {
 		t.Fatalf("listing %s %s: %v", record, attr, err)
 	}
@@ -344,7 +291,7 @@ func parseGroupIDs(s string) ([]uint32, error) {
 
 func groupNameForGID(t *testing.T, gid uint32) string {
 	t.Helper()
-	out, err := exec.Command("sudo", "-n", "dscl", ".", "-list", "/Groups", "PrimaryGroupID").Output()
+	out, err := exec.Command("dscl", ".", "-list", "/Groups", "PrimaryGroupID").Output()
 	if err != nil {
 		t.Fatalf("listing groups: %v", err)
 	}
@@ -364,16 +311,18 @@ func groupNameForGID(t *testing.T, gid uint32) string {
 
 func grantSystemConfigRead(t *testing.T, group string) {
 	t.Helper()
-	mustSudo(t, "chgrp", group, systemConfigPath)
-	mustSudo(t, "chmod", "0640", systemConfigPath)
+	mustRun(t, "chgrp", group, systemConfigPath)
+	if err := os.Chmod(systemConfigPath, 0o640); err != nil {
+		t.Fatalf("chmod %s: %v", systemConfigPath, err)
+	}
 }
 
 func restoreSystemConfig(t *testing.T) {
 	t.Helper()
-	if err := sudo("chown", "root:wheel", systemConfigPath); err != nil {
-		t.Logf("restoring the system configuration owner: %v", err)
+	if out, err := exec.Command("chown", "root:wheel", systemConfigPath).CombinedOutput(); err != nil {
+		t.Logf("restoring the system configuration owner: %v: %s", err, out)
 	}
-	if err := sudo("chmod", "0600", systemConfigPath); err != nil {
+	if err := os.Chmod(systemConfigPath, 0o600); err != nil {
 		t.Logf("restoring the system configuration mode: %v", err)
 	}
 }
@@ -385,7 +334,7 @@ func ensureSystemConfig(t *testing.T) {
 	if _, err := os.Stat(systemConfigPath); err == nil {
 		return
 	}
-	if err := sudo("mkdir", "-p", filepath.Dir(systemConfigPath)); err != nil {
+	if err := os.MkdirAll(filepath.Dir(systemConfigPath), 0o755); err != nil {
 		t.Fatalf("creating the system configuration directory: %v", err)
 	}
 	tmp, err := os.CreateTemp("", "peers-system-config-*")
@@ -400,25 +349,17 @@ func ensureSystemConfig(t *testing.T) {
 	if err := tmp.Close(); err != nil {
 		t.Fatalf("closing the system configuration: %v", err)
 	}
-	if err := sudo("install", "-o", "root", "-g", "wheel", "-m", "0600", tmp.Name(), systemConfigPath); err != nil {
-		t.Fatalf("installing the system configuration: %v", err)
-	}
+	mustRun(t, "install", "-o", "root", "-g", "wheel", "-m", "0600", tmp.Name(), systemConfigPath)
 }
 
 func runRoleAsRoot(t *testing.T, role string, env []string, args ...string) dsutil.Result {
 	t.Helper()
-	cmdArgs := []string{"-n", "env", roleEnv + "=" + role}
-	cmdArgs = append(cmdArgs, env...)
-	cmdArgs = append(cmdArgs, e2eBinary)
-	cmdArgs = append(cmdArgs, args...)
-	return dsutil.Run(t, "sudo", cmdArgs...)
+	return dsutil.RunWithinEnv(t, manyGroupsWaitBound, env, e2eBinary, append([]string{role}, args...)...)
 }
 
-func runRoleAsUser(t *testing.T, user, role string, args ...string) dsutil.Result {
+func runRoleAsUser(t *testing.T, acct sysfixture.Account, role string, args ...string) dsutil.Result {
 	t.Helper()
-	cmdArgs := []string{"-n", "-u", user, "env", roleEnv + "=" + role, e2eBinary}
-	cmdArgs = append(cmdArgs, args...)
-	return dsutil.Run(t, "sudo", cmdArgs...)
+	return runAs(t, acct, e2eBinary, append([]string{role}, args...)...)
 }
 
 func joinGroupIDs(ids []uint32) string {
@@ -427,15 +368,4 @@ func joinGroupIDs(ids []uint32) string {
 		parts[i] = strconv.FormatUint(uint64(id), 10)
 	}
 	return strings.Join(parts, ",")
-}
-
-func mustSudo(t *testing.T, args ...string) {
-	t.Helper()
-	if err := sudo(args...); err != nil {
-		t.Fatalf("%v", err)
-	}
-}
-
-func sudoIgnore(args ...string) {
-	_ = sudo(args...)
 }
