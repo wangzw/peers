@@ -477,11 +477,6 @@ func relayUpdateRelayExitEdits() []postUpdateSourceEdit {
 		relayDefinitionMarkerEdit(),
 		{
 			path:        "internal/relay/run.go",
-			original:    "\t\"strings\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
-			replacement: "\t\"strings\"\n\t\"time\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
-		},
-		{
-			path:        "internal/relay/run.go",
 			original:    "func Run(ctx context.Context, opts Options) error {\n",
 			replacement: "func Run(ctx context.Context, opts Options) error {\n\ttime.Sleep(time.Second)\n\tos.Exit(1)\n",
 		},
@@ -506,11 +501,6 @@ func relayUpdateRelayVersionEdits() []postUpdateSourceEdit {
 func relayUpdateSlowStatusEdits() []postUpdateSourceEdit {
 	return []postUpdateSourceEdit{
 		relayDefinitionMarkerEdit(),
-		{
-			path:        "internal/relay/run.go",
-			original:    "import (\n\t\"context\"\n",
-			replacement: "import (\n\t\"context\"\n\t\"time\"\n",
-		},
 		{
 			path:     "internal/relay/run.go",
 			original: "func Run(ctx context.Context, opts Options) error {\n",
@@ -541,11 +531,6 @@ func relayUpdateLinkDeletedEdits() []postUpdateSourceEdit {
 				"\t\t}\n" +
 				"\t}\n" +
 				"\treturn nil\n}",
-		},
-		{
-			path:        "internal/relay/run.go",
-			original:    "\t\"strings\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
-			replacement: "\t\"strings\"\n\t\"time\"\n\n\t\"github.com/wangzw/peers/internal/relay/relayusers\"",
 		},
 		{
 			path:        "internal/relay/run.go",
@@ -631,8 +616,8 @@ func relayUpdateFake(t *testing.T, archive, checksums string) *harness.FakeGitHu
 }
 
 // relayUpdateInstallSystem installs the old release as the system installation
-// with the Broker and relay services running, and returns the relay
-// certificate's fingerprint.
+// with the Broker and relay services running, and returns the relay's
+// certificate fingerprint.
 func relayUpdateInstallSystem(t *testing.T, fake *harness.FakeGitHub) string {
 	t.Helper()
 
@@ -648,10 +633,8 @@ func relayUpdateInstallSystem(t *testing.T, fake *harness.FakeGitHub) string {
 
 	syscontainer.CopyReleaseArtifact(t, relayUpdateOldArtifact, selfUpdateBinary, 0o755)
 
-	certFile, keyFile, fingerprint := writeRelayCertificate(t, "root", "/etc/peers/tls")
+	configureRelayV2(t, "root", relayInstallDefaultAddress)
 	setRelayConfig(t, "root", map[string]string{
-		"relay.tls_cert_file":   certFile,
-		"relay.tls_key_file":    keyFile,
 		"update.check_interval": "1h",
 	})
 	setRelayUnitEnv(t, "root",
@@ -663,7 +646,8 @@ func relayUpdateInstallSystem(t *testing.T, fake *harness.FakeGitHub) string {
 
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, relayUpdateOldVersion)
 	waitRelayRunning(t, "root", relayUpdateOldVersion)
-	return fingerprint
+	status, _ := readRelayStatus(t, "root")
+	return status.CertificateFingerprint
 }
 
 // relayUpdateInstallUser installs the old release as account's user
@@ -673,11 +657,9 @@ func relayUpdateInstallUser(t *testing.T, account string, fake *harness.FakeGitH
 	t.Helper()
 
 	target, userEnv := selfUpdateSetupUserServiceFrom(t, account, relayUpdateOldArtifact)
-	home := accountHome(t, account)
-	certFile, keyFile, _ := writeRelayCertificate(t, account, filepath.Join(home, ".peers", "tls"))
 	setRelayConfig(t, account, map[string]string{
-		"relay.tls_cert_file":   certFile,
-		"relay.tls_key_file":    keyFile,
+		"relay.address":         relayUpdateUserRelayListen,
+		"relay.tls":             "self_signed",
 		"relay.listen":          relayUpdateUserRelayListen,
 		"update.check_interval": "1h",
 	})

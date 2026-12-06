@@ -464,8 +464,8 @@ A tool, and `peers config set`, MUST NOT be able to add or remove a relay entry 
 When run as root, `peers service install` with the parameter that selects the relay service MUST create the relay account if it does not exist: an operating-system account with a user id other than 0, no password and a login shell that refuses logins, whose primary group is a group of the same name created with it. Installation MUST use an account and a group of that name that already exist only when the account's user id is not 0 and the group has no member other than that account; otherwise it MUST fail before writing anything, naming the account or the group at fault and why. `peers uninstall --purge` run as root MUST remove the relay account and its group together with the relay's files only when peers created them; `peers uninstall` without `--purge` MUST leave them.
 
 - **Acceptance**: On a host without the relay account, run `sudo peers service install` with the parameter that selects the relay service: the account exists with a user id other than 0, has no usable password, has a login shell that refuses logins, and has as primary group the new group of the same name (`REQ-broker-config-124`); the relay runs as it (`REQ-broker-config-089`). Run `sudo peers uninstall` and answer the data prompt with a blank line: the account and its group still exist. Install again and run `sudo peers uninstall --purge`: neither exists. On a host where an account of that name, with its group, exists before the installation, install and run `sudo peers uninstall --purge`: the account and its group still exist. On a host where an account of that name has user id 0, the installation fails, names the account and changes nothing. On a host where the account and its group exist and another account is a member of that group, the installation fails, names the group and its other member, and changes nothing.
-- **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_account_test.go` `TestRelayAccountCreatedAndPurged`, `TestRelayAccountReuseRefused`
 
 ### REQ-broker-config-049
 
@@ -801,15 +801,15 @@ A system-level relay MUST run as the relay account and never as root, except a r
 
 - **Acceptance**: After a system-level relay service is installed and started, its process runs with the relay account's user id, which is not 0, and the relay account's group, and it accepts relay registrations; on Linux its effective and permitted capability sets hold the capability to bind ports below 1024 and no other. Set `relay.listen` to `:443` and restart the service: the relay listens on port 443 and its process still runs as the relay account. Remove the relay account and run `sudo peers service start` with the parameter that selects the relay service: the command fails, stating that the relay account is missing and that installing the relay service creates it, and no relay process runs.
 - **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel/REQ-broker-config-089`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon`; the capability sets, the :443 restart and the start without the account have no test yet, which keeps the status at Not implemented.
 
 ### REQ-broker-config-090
 
 The relay service of a level MUST have its own configuration file, users and keys file and data directory, apart from the configuration file and data directory of the Broker service, with its configuration file and users and keys file in that level's peers configuration directory. At user level its data directory MUST lie in the account's peers data directory; at system level its data directory and its runtime directory MUST belong to the relay account, lie outside the Broker service's data and runtime directories, and exist when the service manager starts the relay after a host restart, with no action by root.
 
 - **Acceptance**: Install both services at user level: the relay's configuration file, users and keys file and data directory are paths different from the Broker's configuration file and data directory, and lie in the account's peers configuration and data directories. On another host install both at system level: the relay's two files are different paths in the system peers configuration directory; the relay's data directory and runtime directory are owned by the relay account and lie outside the Broker's data and runtime directories, and a process running as the relay account cannot list the Broker's data directory. On macOS the relay's runtime directory lies under its data directory and not under `/var/run`, which the system clears at boot; on Linux the relay service's unit has the service manager create the runtime directory at every start.
-- **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon`
 
 ### REQ-broker-config-091
 
@@ -1008,8 +1008,8 @@ The output of `peers service install`, `start` and `restart` MUST NOT state whet
 `peers service run` with the parameter that selects the relay service MUST run the relay as the system-level relay service when run as the relay account, MUST refuse to run when run as root, stating how to start the system-level relay service and how to run it in the foreground as the relay account, and, run as any other account, MUST run that account's user-level relay service.
 
 - **Acceptance**: On a host where relay API key K1 is issued in the system level's users and keys file and K2 in account A's, run `peers service run` with the parameter that selects the relay service as the relay account: a Broker registers at the relay with K1, and a Broker using K2 is refused with "relay rejected the API key" (`REQ-relay-016`). Stop it and run the same command as root: it exits nonzero, no process listens on the relay's port, and the output names `sudo peers service start` with the parameter that selects the relay service and the foreground command run as the relay account. Run the same command as A: a Broker registers with K2, and a Broker using K1 is refused the same way.
-- **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_admin_test.go` `TestRelayServiceRunByAccount/REQ-broker-config-119`
 
 ### REQ-broker-config-120
 
@@ -1048,8 +1048,8 @@ When the relay's configuration does not set `relay.address`, `peers service inst
 Installing the system-level relay service MUST NOT create a group other than the relay account's own group.
 
 - **Acceptance**: On a host with no peers service installed, no group named `peers` and no relay account, run `sudo peers service install` with the parameter that selects the relay service: the host's group list differs from the one before the installation only by the relay account's group, which is the relay account's primary group and has no other member, and the relay's configuration file and users and keys file grant that group read permission only and grant no other group any permission (`REQ-relay-062`).
-- **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_account_test.go` `TestRelayAccountCreatedAndPurged`
 
 ### REQ-broker-config-125
 

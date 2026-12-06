@@ -35,7 +35,7 @@ func RunTestBinary(t *testing.T, svc Service, binary, run string, wantPass []str
 	}
 	staged := StageArtifact(t, filepath.Join("runbinary", filepath.Base(binary)), data, 0o755)
 
-	c := newTestContainer(t, "", svc, cfg.extraEnv...)
+	c := newTestContainer(t, "", svc, cfg.noRelayAccount, cfg.extraEnv...)
 	out, err := c.command(c.runArgs(runKindRun, svc, cfg, nil, testBinaryArgv(staged, run))...).CombinedOutput()
 
 	if len(out) > 0 {

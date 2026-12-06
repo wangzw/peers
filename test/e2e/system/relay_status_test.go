@@ -22,16 +22,15 @@ import (
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/test/e2e/harness"
-	"github.com/wangzw/peers/test/e2e/node"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
 
 // relayStatusRelay is a product relay a system test started as account peer.
 type relayStatusRelay struct {
-	addr        string
-	fingerprint string
-	key         string
-	paths       relay.Paths
+	addr  string
+	tls   string
+	key   string
+	paths relay.Paths
 	// start and stop restart the relay on the files it reads.
 	start func()
 	stop  func()
@@ -489,9 +488,9 @@ update:
 }
 
 // relayStatusStartRelay starts a product relay as account peer on a free
-// loopback port with a certificate the test issues, writes its configuration
-// and users file, and returns the key issued to alice. extraConfig is merged
-// into the relay configuration.
+// loopback port with the certificate it generates itself in self-signed mode,
+// writes its configuration and users file, and returns the key issued to alice.
+// extraConfig is merged into the relay configuration.
 func relayStatusStartRelay(t *testing.T, extraConfig string) *relayStatusRelay {
 	t.Helper()
 	return relayStatusStartRelayAt(t, syscontainer.PeersBinary(), nil, extraConfig)
@@ -515,24 +514,23 @@ func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig
 	}
 	relayStatusChown(t, "peer", runtimeDir)
 
-	leaf, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: []string{"127.0.0.1"}})
-	if err != nil {
-		t.Fatalf("creating the relay certificate: %v", err)
-	}
-	certPath := filepath.Join(home, ".peers", "relay.crt")
-	keyPath := filepath.Join(home, ".peers", "relay.key")
-	relayStatusWrite(t, "peer", certPath, leaf.CertPEM, 0o644)
-	relayStatusWrite(t, "peer", keyPath, leaf.KeyPEM, 0o600)
 	relayStatusWrite(t, "peer", paths.UsersFile, relayusers.Template(), 0o600)
 
 	port := relayStatusFreePort(t)
-	config := fmt.Sprintf("relay:\n  listen: \"127.0.0.1:%s\"\n  tls_cert_file: %q\n  tls_key_file: %q\n", port, certPath, keyPath)
+	config := fmt.Sprintf("relay:\n  address: \"127.0.0.1:%s\"\n  listen: \"127.0.0.1:%s\"\n  tls: self_signed\n", port, port)
 	config = harness.ConfigYAML(config, extraConfig)
 	relayStatusWrite(t, "peer", paths.ConfigFile, []byte(config), 0o600)
 
 	start, stop := relayStatusRelayProcess(t, exe, env)
 	start()
 	relayStatusWaitStatusRecord(t, paths.StatusFile)
+	status, err := relayStatusRead(t, paths.StatusFile)
+	if err != nil {
+		t.Fatalf("reading the relay status record: %v", err)
+	}
+	if status.TLS != "self_signed" {
+		t.Fatalf("the relay status record's tls = %q, want self_signed", status.TLS)
+	}
 
 	if res := syscontainer.RunAs(t, "peer", nil, "relay", "user", "add", "alice"); res.ExitCode != 0 {
 		t.Fatalf("peers relay user add alice as peer: exit %d\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
@@ -540,12 +538,12 @@ func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig
 	key := relayStatusIssueKey(t, "alice")
 	relayStatusWaitAdopted(t, paths.StatusFile, 1, 1)
 	return &relayStatusRelay{
-		addr:        "127.0.0.1:" + port,
-		fingerprint: leaf.Fingerprint,
-		key:         key,
-		paths:       paths,
-		start:       start,
-		stop:        stop,
+		addr:  "127.0.0.1:" + port,
+		tls:   status.TLS,
+		key:   key,
+		paths: paths,
+		start: start,
+		stop:  stop,
 	}
 }
 
@@ -593,13 +591,37 @@ func relayStatusRelayProcess(t *testing.T, exe string, env []string) (start func
 func relayStatusWaitAdopted(t *testing.T, statusFile string, wantUsers, wantKeys int) {
 	t.Helper()
 	harness.Eventually(t, harness.EventTimeout, "the relay to adopt the users file", func() (bool, string) {
-		status, err := relay.ReadStatus(statusFile)
+		status, err := relayStatusRead(t, statusFile)
 		if err != nil {
 			return false, err.Error()
 		}
 		return status.Users == wantUsers && status.Keys == wantKeys,
 			fmt.Sprintf("users = %d, keys = %d", status.Users, status.Keys)
 	})
+}
+
+// relayStatusRead reads the relay status record at path. When the test process
+// owns the record it reads it through the product, which refuses a record
+// owned by another account; a root test process reading a record the relay
+// account owns reads the file directly.
+func relayStatusRead(t *testing.T, path string) (relay.Status, error) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		return relay.Status{}, err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) == os.Geteuid() {
+		return relay.ReadStatus(path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return relay.Status{}, err
+	}
+	var status relay.Status
+	if err := json.Unmarshal(data, &status); err != nil {
+		return relay.Status{}, fmt.Errorf("decoding %s: %w", path, err)
+	}
+	return status, nil
 }
 
 // relayStatusWaitStatusRecord waits until the relay wrote its status record.

@@ -6,9 +6,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -69,6 +69,25 @@ func TestRelayAdminByLevel(t *testing.T) {
 		}
 		if relayAdminListsUser(userList.Stdout, "admin-one") {
 			t.Errorf("the user-level listing shows the system-level user admin-one:\n%s", userList.Stdout)
+		}
+
+		// The relay account acts on the system-level file too: its group
+		// permission lets it list the users, and it cannot change the file.
+		relayList := mustRun(t, "peers-relay", nil, exe, "relay", "user", "list")
+		if !relayAdminListsUser(relayList.Stdout, "admin-one") {
+			t.Errorf("the relay account's listing does not show admin-one:\n%s", relayList.Stdout)
+		}
+		if relayAdminListsUser(relayList.Stdout, "admin-two") {
+			t.Errorf("the relay account's listing shows the user-level user admin-two:\n%s", relayList.Stdout)
+		}
+		relayUsers := relayFilesFor(t, "root").Users
+		relayBefore := relayAdminRead(t, relayUsers)
+		if res := runWithEnv(t, "peers-relay", nil, exe, "relay", "user", "add", "relay-account"); res.ExitCode == 0 {
+			t.Errorf("relay user add as the relay account succeeded:\nstdout: %s\nstderr: %s",
+				strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		if relayAfter := relayAdminRead(t, relayUsers); relayAfter != relayBefore {
+			t.Errorf("the refused change as the relay account rewrote the system-level users file:\nbefore:\n%s\nafter:\n%s", relayBefore, relayAfter)
 		}
 
 		key1Broker := startRegisteringBroker(t, relayAdminAccount, "127.0.0.1:17501",
@@ -172,9 +191,31 @@ func TestRelayServiceRunByAccount(t *testing.T) {
 	key1 := issueRelayKey(t, "root", "system-key")
 	key2 := issueRelayKey(t, relayAdminAccount, "user-key")
 
+	t.Run("REQ-broker-config-119: a foreground run as root is refused", func(t *testing.T) {
+		refused := relayAdminBoundedRun(t, "root", nil, "service", "run", "--relay")
+		if refused.ExitCode == 0 {
+			t.Fatalf("a foreground run as root served the system-level relay")
+		}
+		for _, want := range []string{
+			"a system-level relay runs as account peers-relay",
+			"sudo peers service start --relay",
+			"sudo -u peers-relay peers service run --relay",
+		} {
+			if !strings.Contains(refused.Stdout+refused.Stderr, want) {
+				t.Errorf("the root refusal does not name %q:\n%s%s", want, refused.Stdout, refused.Stderr)
+			}
+		}
+		conn, err := net.DialTimeout("tcp", relayAdminSystemListen, 300*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			t.Errorf("something accepts on %s after the refused root run", relayAdminSystemListen)
+		}
+	})
+
 	t.Run("REQ-broker-config-119", func(t *testing.T) {
-		systemRelay := relayAdminStartForeground(t, "root")
-		relayAdminWaitForeground(t, "root", systemRelay, "system", relayAdminSystemListen)
+		const relayAccount = "peers-relay"
+		systemRelay := relayAdminStartForeground(t, relayAccount)
+		relayAdminWaitForeground(t, relayAccount, systemRelay, "system", relayAdminSystemListen)
 
 		key1Broker := startRegisteringBroker(t, relayAdminAccount, "127.0.0.1:17511",
 			relayEntry{Name: "system", Address: systemAddress, APIKey: key1, TrustSelfSigned: true})
@@ -294,9 +335,8 @@ func relayAdminStartUserManager(t *testing.T) {
 	})
 }
 
-// relayAdminPrepareLevel installs the relay service of account's level,
-// configures its self-signed certificate and listen address, and returns the
-// address and the certificate's SPKI fingerprint.
+// relayAdminPrepareLevel installs the relay service of account's level and
+// configures its address and listen address for the self-signed TLS mode.
 func relayAdminPrepareLevel(t *testing.T, account, listen string) (address, fingerprint string) {
 	t.Helper()
 
@@ -304,25 +344,12 @@ func relayAdminPrepareLevel(t *testing.T, account, listen string) (address, fing
 	env := relayUserEnv(t, account)
 	mustRun(t, account, env, exe, "service", "install", "--relay")
 
-	certDir := relayAdminCertificateDir(t, account)
-	certFile, keyFile, fingerprint := writeRelayCertificate(t, account, certDir)
 	setRelayConfig(t, account, map[string]string{
-		"relay.listen":        listen,
-		"relay.tls_cert_file": certFile,
-		"relay.tls_key_file":  keyFile,
+		"relay.address": listen,
+		"relay.listen":  listen,
+		"relay.tls":     "self_signed",
 	})
-	return listen, fingerprint
-}
-
-// relayAdminCertificateDir is where a level's relay certificate and key are
-// written: root's under /etc, an account's under its home.
-func relayAdminCertificateDir(t *testing.T, account string) string {
-	t.Helper()
-
-	if account == "root" {
-		return "/etc/peers/tls"
-	}
-	return filepath.Join(accountHome(t, account), ".peers", "tls")
+	return listen, ""
 }
 
 // relayAdminStartRelay starts the installed relay service of account's level.
