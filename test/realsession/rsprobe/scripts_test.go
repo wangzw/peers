@@ -2551,6 +2551,9 @@ rs_adapter_mcp_config "$5" without-token "$6"`
 // TestRsWaitAgent checks that both address forms are matched and that a session
 // that never appears times out.
 func TestRsWaitAgent(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_wait_agent reads the agent list with jq")
+	}
 	for _, tc := range []struct {
 		name  string
 		agent map[string]any
@@ -2605,6 +2608,9 @@ func TestRsWaitAgent(t *testing.T) {
 // TestRsAgentStatus checks a listed status, an entry without one, an explicit
 // empty status and an address that is not listed.
 func TestRsAgentStatus(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_agent_status reads the agent list with jq")
+	}
 	root := t.TempDir()
 	writeRunStub(t, root)
 	probeOutDir(t, root)
@@ -2645,6 +2651,9 @@ func TestRsAgentStatus(t *testing.T) {
 // TestRsWaitAgentGone checks the elapsed measurement when the address leaves,
 // when it was never listed, and on timeout.
 func TestRsWaitAgentGone(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_wait_agent_gone reads the agent list with jq")
+	}
 	numeric := regexp.MustCompile(`^[0-9]+\nrc=0\n$`)
 	cases := []struct {
 		name        string
@@ -2693,6 +2702,9 @@ func TestRsWaitAgentGone(t *testing.T) {
 // TestRsSend checks each reply class, the raw reply file and the arguments the
 // helper sends to send_message.
 func TestRsSend(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("rs_send builds the call with jq")
+	}
 	cases := []struct {
 		name   string
 		ok     bool
