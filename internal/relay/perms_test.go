@@ -215,6 +215,9 @@ func TestOpenAndCheckOwnerOnlyNonRegular(t *testing.T) {
 // TestOpenAndCheckOwnerOnlyPermissionError checks that a file the account
 // cannot open keeps the permission error when the owner is right.
 func TestOpenAndCheckOwnerOnlyPermissionError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permissions, so a file it cannot open cannot be produced as root")
+	}
 	dir := t.TempDir()
 	path := permsFile(t, dir, "closed", 0o600)
 	if err := os.Chmod(path, 0o000); err != nil {
