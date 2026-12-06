@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -50,7 +49,7 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 	if out := rn.Command(t, "user", "list").Stdout; !strings.Contains(rowWithField(out, "alice"), "disabled") {
 		t.Errorf("the user listing does not show alice disabled:\n%s", out)
 	}
-	probeRefused(t, rc, rn, key)
+	probeRefused(t, rc, rn, key, "user_disabled")
 
 	mustCommand(t, rn.Command(t, "user", "enable", "alice"), "user enable alice")
 	if out := rn.Command(t, "user", "list").Stdout; !strings.Contains(rowWithField(out, "alice"), "enabled") {
@@ -62,7 +61,7 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 	if line := rowWithField(rn.Command(t, "key", "list", "alice").Stdout, id); !strings.Contains(line, "revoked ") {
 		t.Errorf("the key listing does not show the revoked key %s with its state:\n%s", id, line)
 	}
-	probeRefused(t, rc, rn, key)
+	probeRefused(t, rc, rn, key, "key_revoked")
 
 	newKey, _ := rn.IssueKey(t, "alice")
 	setRelayEntry(t, hostA, rn.Entry("home", newKey, true))
@@ -73,7 +72,7 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 	if out := rn.Command(t, "user", "list").Stdout; strings.Contains(out, "alice") {
 		t.Errorf("the user listing still shows the removed user:\n%s", out)
 	}
-	probeRefused(t, rc, rn, newKey)
+	probeRefused(t, rc, rn, newKey, "key_unknown")
 	harness.Eventually(t, relayStatusRewriteBound, "the status record to count no users or keys", func() (bool, string) {
 		status, ok := rn.Status(t)
 		if !ok {
@@ -121,7 +120,7 @@ func TestREQRelay039_UsersFileEditDisablesWithoutRestart(t *testing.T) {
 	waitLinkNotConnected(t, dialer.node, peerAlias)
 	waitCloseReason(t, rn, "registration", "key_invalid")
 	waitCloseReason(t, rn, "relayed", "key_invalid")
-	probeRefused(t, rc, rn, key)
+	probeRefused(t, rc, rn, key, "user_disabled")
 
 	after, ok := rn.Status(t)
 	if !ok {
@@ -165,7 +164,7 @@ func TestREQRelay039_ChangesWaitForAdoption(t *testing.T) {
 	probeKeyAcceptedAtOnce(t, rc, rn, bobKey)
 
 	mustCommand(t, rn.Command(t, "key", "revoke", bobID), "key revoke")
-	probeRefusedAtOnce(t, rc, rn, bobKey)
+	probeRefusedAtOnce(t, rc, rn, bobKey, "key_revoked")
 
 	res := rn.Command(t, "user", "add", "carol", "--issue-key", "--key-note", "laptop")
 	if res.ExitCode != 0 {
@@ -178,11 +177,11 @@ func TestREQRelay039_ChangesWaitForAdoption(t *testing.T) {
 	}
 
 	mustCommand(t, rn.Command(t, "user", "disable", "carol"), "user disable carol")
-	probeRefusedAtOnce(t, rc, rn, carolKey)
+	probeRefusedAtOnce(t, rc, rn, carolKey, "user_disabled")
 	mustCommand(t, rn.Command(t, "user", "enable", "carol"), "user enable carol")
 	probeAuthenticatesAtOnce(t, rc, rn, carolKey)
 	mustCommand(t, rn.Command(t, "user", "remove", "carol"), "user remove carol")
-	probeRefusedAtOnce(t, rc, rn, carolKey)
+	probeRefusedAtOnce(t, rc, rn, carolKey, "key_unknown")
 
 	after, ok := rn.Status(t)
 	if !ok {
@@ -251,7 +250,7 @@ func TestREQRelay039_AdoptionNotConfirmed(t *testing.T) {
 	if !strings.Contains(string(data), "revoked:") {
 		t.Errorf("the users file does not hold the revocation:\n%s", data)
 	}
-	probeRefused(t, rc, rn, key)
+	probeRefused(t, rc, rn, key, "key_revoked")
 }
 
 // TestREQRelay101_DigestCheckFindsSilentChange checks that a change the watch
@@ -283,7 +282,7 @@ func TestREQRelay101_DigestCheckFindsSilentChange(t *testing.T) {
 		res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 			Addr: rn.Address(), APIKey: key, DialID: "digest101", Timeout: harness.EventTimeout,
 		})
-		return res.Answer == relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String(), res.Answer
+		return res.Answer == "user_disabled", res.Answer
 	})
 	// The silent injection reports a working watch that delivers no event, so a
 	// refusal can only follow the digest comparison; its Warn line proves that
@@ -324,7 +323,7 @@ func TestREQRelay101_WatchFailureFallsBack(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("peers relay key revoke while the watch fails: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	probeRefusedAtOnce(t, rc, rn, key)
+	probeRefusedAtOnce(t, rc, rn, key, "key_revoked")
 	status, ok := rn.Status(t)
 	if !ok {
 		t.Fatal("the relay has no status record")
@@ -344,7 +343,7 @@ func TestREQRelay101_WatchFailureFallsBack(t *testing.T) {
 		probe := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 			Addr: rn.Address(), APIKey: bobKey, DialID: "failedwatch101", Timeout: harness.EventTimeout,
 		})
-		return probe.Answer == relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String(), probe.Answer
+		return probe.Answer == "user_disabled", probe.Answer
 	})
 }
 
@@ -357,9 +356,11 @@ func TestREQRelay102_ReplacementUnderLoad(t *testing.T) {
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice"}},
-		// The loop makes 200 registration attempts within a minute; the default
-		// attempts_per_minute would refuse some of them.
-		RelayConfig: map[string]string{"relay1": "user_limits:\n  alice:\n    attempts_per_minute: 1000\n"},
+		// The loop makes 200 registration attempts within a minute, each fetching
+		// a nonce: the default attempts_per_minute refuses some attempts and the
+		// per-key nonce rate, registrations plus a small extra, refuses some
+		// nonces.
+		RelayConfig: map[string]string{"relay1": "limits:\n  registrations: 1000\nuser_limits:\n  alice:\n    registrations: 1000\n    attempts_per_minute: 1000\n"},
 	})
 	rn := rc.relay(t, "relay1")
 	key := rc.key(t, "relay1", "alice")
@@ -370,33 +371,32 @@ func TestREQRelay102_ReplacementUnderLoad(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		rn.AddUser(t, fmt.Sprintf("load%03d", i))
 		leg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
-			Identity: "load102", Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "register", APIKey: key,
+			Identity: "load102", Addr: rn.Address(), Kind: "register", APIKey: key,
 		})
 		if leg.Answer.Kind != "registered" {
 			t.Fatalf("registration after change %d answered %q %q, want registered", i, leg.Answer.Kind, leg.Answer.Reason)
 		}
 		rc.c.RelayClientClose(t, "hostA", leg.Leg)
 	}
-	if log := string(rn.Log(t)); strings.Contains(log, "users and keys reload failed") {
-		t.Errorf("the relay log holds a users file read failure:\n%s", log)
-	}
 	afterMode, afterUID, afterGID := fileModeOwnerGroup(t, rc.c.Node(rn.Node()), path)
 	if afterMode != beforeMode || afterUID != beforeUID || afterGID != beforeGID {
 		t.Errorf("the users file's mode, owner and group changed from %s %s:%s to %s %s:%s",
 			beforeMode, beforeUID, beforeGID, afterMode, afterUID, afterGID)
 	}
+	if log := string(rn.Log(t)); strings.Contains(log, "users and keys file not adopted; keeping the previous file") {
+		t.Errorf("the relay log holds a users file read failure:\n%s", log)
+	}
 }
 
-// probeRefusedAtOnce checks that a dial with key is refused as a rejected key
-// at the first probe, without retrying.
-func probeRefusedAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key string) {
+// probeRefusedAtOnce checks that a dial with key is refused with code at the
+// first probe, without retrying.
+func probeRefusedAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key, code string) {
 	t.Helper()
-	want := relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String()
 	res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 		Addr: rn.Address(), APIKey: key, DialID: "adminprobe", Timeout: harness.EventTimeout,
 	})
-	if res.Answer != want {
-		t.Fatalf("a dial with key after the command returned answered %q, want %q", res.Answer, want)
+	if res.Answer != code {
+		t.Fatalf("a dial with key after the command returned answered %q, want %q", res.Answer, code)
 	}
 }
 
@@ -405,40 +405,39 @@ func probeRefusedAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayNode, k
 // acceptance nor rejection.
 func probeKeyAcceptedAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key string) {
 	t.Helper()
-	accepted := relaypb.RefuseReason_REFUSE_REASON_BAD_REQUEST.String()
-	rejected := relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String()
+	accepted := "ok"
+	rejected := []string{"key_unknown", "key_revoked", "user_disabled"}
 	harness.Eventually(t, harness.EventTimeout, "the key the command reported in effect to be accepted", func() (bool, string) {
 		res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
-			Addr:        rn.Address(),
-			Fingerprint: rn.Fingerprint(),
-			KeyOnly:     true,
-			APIKey:      key,
-			Timeout:     harness.EventTimeout,
+			Addr:    rn.Address(),
+			KeyOnly: true,
+			APIKey:  key,
+			Timeout: harness.EventTimeout,
 		})
 		if res.HandshakeErr != "" {
 			return false, res.HandshakeErr
 		}
-		switch res.Answer {
-		case accepted:
+		if res.Answer == accepted {
 			return true, ""
-		case rejected:
-			t.Fatalf("the relay rejected a key the command reported in effect: %s", res.Answer)
-			return false, res.Answer
-		default:
-			return false, "the relay did not authenticate or reject the key: " + res.Answer
 		}
+		for _, code := range rejected {
+			if res.Answer == code {
+				t.Fatalf("the relay rejected a key the command reported in effect: %s", res.Answer)
+				return false, res.Answer
+			}
+		}
+		return false, "the relay did not authenticate or reject the key: " + res.Answer
 	})
 }
 
-// probeRefused checks that a dial with key is refused as a rejected key.
-func probeRefused(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key string) {
+// probeRefused checks that a dial with key is refused with code.
+func probeRefused(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key, code string) {
 	t.Helper()
-	want := relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String()
 	harness.Eventually(t, harness.EventTimeout, "a dial with the rejected key to be refused", func() (bool, string) {
 		res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 			Addr: rn.Address(), APIKey: key, DialID: "adminprobe", Timeout: harness.EventTimeout,
 		})
-		return res.Answer == want, res.Answer
+		return res.Answer == code, res.Answer
 	})
 }
 
@@ -449,7 +448,7 @@ func probeAuthenticates(t *testing.T, rc *relayCluster, rn *harness.RelayNode, k
 	rc.c.RelayClientIdentity(t, "hostA", "adminenabled")
 	harness.Eventually(t, harness.EventTimeout, "the enabled key to authenticate", func() (bool, string) {
 		leg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
-			Identity: "adminenabled", Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "register", APIKey: key,
+			Identity: "adminenabled", Addr: rn.Address(), Kind: "register", APIKey: key,
 		})
 		if leg.Answer.Kind == "registered" {
 			rc.c.RelayClientClose(t, "hostA", leg.Leg)
@@ -467,7 +466,7 @@ func probeAuthenticatesAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayN
 	rc.c.RelayClientIdentity(t, "hostA", "adminenabled")
 	harness.Eventually(t, harness.EventTimeout, "the enabled key to authenticate at once", func() (bool, string) {
 		leg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
-			Identity: "adminenabled", Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "register", APIKey: key,
+			Identity: "adminenabled", Addr: rn.Address(), Kind: "register", APIKey: key,
 		})
 		switch leg.Answer.Kind {
 		case "registered":

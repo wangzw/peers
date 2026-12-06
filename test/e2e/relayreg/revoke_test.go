@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"gopkg.in/yaml.v3"
@@ -53,9 +52,81 @@ func TestREQRelay018_RevokingKeyClosesRegistrationAndLink(t *testing.T) {
 	res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 		Addr: rn.Address(), APIKey: key, DialID: "revoke18dial", Timeout: harness.EventTimeout,
 	})
-	if res.Answer != relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String() {
-		t.Errorf("a dial with the revoked key answered %q, want %q", res.Answer, relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED)
+	if res.Answer != "key_revoked" {
+		t.Errorf("a dial with the revoked key answered %q, want key_revoked", res.Answer)
 	}
+}
+
+// TestREQRelay018_AcceptingKeyRevoked checks that revoking the key that
+// accepted a dial closes the relayed connection on both sides although the
+// target registered under another key of the same user.
+func TestREQRelay018_AcceptingKeyRevoked(t *testing.T) {
+	rc := startRelayCluster(t, relayClusterSpec{
+		Brokers: 2,
+		Relays:  1,
+		Users:   map[string][]string{"relay1": {"alice", "bob"}},
+	})
+	rn := rc.relay(t, "relay1")
+	registerKey, _ := rn.IssueKey(t, "alice")
+	acceptKey, acceptID := rn.IssueKey(t, "alice")
+	dialerKey := rc.key(t, "relay1", "bob")
+
+	id := rcRendezvousID(t, rc.c, "hostA", "revoke18btarget", rn.Address())
+	target := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "revoke18btarget", Addr: rn.Address(), Kind: "register", APIKey: registerKey,
+		Bound: harness.EventTimeout,
+	})
+	if target.Answer.Kind != "registered" {
+		t.Fatalf("the registration answered %q (%s), want registered", target.Answer.Kind, target.Answer.Reason)
+	}
+	// The relay answers the dialer only once the target has accepted, so the
+	// dial is opened in a goroutine while the target answers with the key whose
+	// revocation the test checks.
+	dialerCh := make(chan harness.RelayClientLeg, 1)
+	go func() {
+		dialerCh <- rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+			Addr: rn.Address(), Kind: "dial", APIKey: dialerKey, DialID: id,
+			Bound: harness.EventTimeout,
+		})
+	}()
+	var dialID string
+	harness.Eventually(t, harness.EventTimeout, "the target to receive the dial notification", func() (bool, string) {
+		for _, event := range rc.c.RelayClientEvents(t, "hostA", target.Leg).Events {
+			if event.Kind == "dial" && event.DialID != "" {
+				dialID = event.DialID
+				return true, ""
+			}
+		}
+		return false, "no dial notification"
+	})
+	accepted := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "accept", APIKey: acceptKey, AcceptID: dialID,
+		Bound: harness.EventTimeout,
+	})
+	if accepted.Answer.Kind != "joined" {
+		t.Fatalf("the accept leg answered %q (%s), want joined", accepted.Answer.Kind, accepted.Answer.Reason)
+	}
+	dialer := <-dialerCh
+	if dialer.Answer.Kind != "joined" {
+		t.Fatalf("the dialer's leg answered %q (%s), want joined", dialer.Answer.Kind, dialer.Answer.Reason)
+	}
+	payload := []byte("carried before the revocation")
+	rc.c.RelayClientWrite(t, "hostA", dialer.Leg, payload)
+	harness.Eventually(t, harness.EventTimeout, "the target to read the dialer's bytes", func() (bool, string) {
+		stats := rc.c.RelayClientStats(t, "hostA", accepted.Leg)
+		return stats.BytesRead >= int64(len(payload)), "the accept leg read no bytes"
+	})
+
+	revoke := rn.Command(t, "key", "revoke", acceptID)
+	if revoke.ExitCode != 0 {
+		t.Fatalf("peers relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+	}
+	for _, leg := range []string{dialer.Leg, accepted.Leg} {
+		harness.Eventually(t, harness.EventTimeout, "the relayed connection to close on both sides", func() (bool, string) {
+			return rc.c.RelayClientEvents(t, "hostA", leg).Closed, "the leg is open"
+		})
+	}
+	waitCloseReason(t, rn, "relayed", "key_invalid")
 }
 
 // TestREQRelay019_DisablingUserClosesBothKeys checks that disabling a relay
@@ -97,13 +168,19 @@ func TestREQRelay019_DisablingUserClosesBothKeys(t *testing.T) {
 		t.Fatalf("deriving the rendezvous id: %v", err)
 	}
 	secondTarget := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
-		Identity: "disable19secondtarget", Addr: rn.Address(), Fingerprint: rn.Fingerprint(),
+		Identity: "disable19secondtarget", Addr: rn.Address(),
 		Kind: "register", APIKey: aliceSecond, AutoAccept: true, Bound: harness.EventTimeout,
 	})
 	if secondTarget.Answer.Kind != "registered" {
 		t.Fatalf("the second key's registration answered %q (%s), want registered", secondTarget.Answer.Kind, secondTarget.Answer.Reason)
 	}
-	secondDial := openScriptedDial(t, rc.c, "hostA", rn, aliceSecond, secondID)
+	secondDial := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "dial", APIKey: aliceSecond, DialID: secondID, Bound: harness.EventTimeout,
+	})
+	if secondDial.Answer.Kind != "joined" {
+		t.Fatalf("the second key's dial answered %q (%s), want joined", secondDial.Answer.Kind, secondDial.Answer.Reason)
+	}
+	secondDialLeg := secondDial.Leg
 
 	bobDialer := rc.peer(t, "hostC", "disable19bdialer")
 	bobTarget := rc.peer(t, "hostD", "disable19btarget")
@@ -119,7 +196,7 @@ func TestREQRelay019_DisablingUserClosesBothKeys(t *testing.T) {
 		waitRelayState(t, rc.broker(t, node), "home", "registration failed", "relay rejected the API key")
 	}
 	waitLinkNotConnected(t, aliceDialer.node, alicePeer)
-	for _, leg := range []string{secondDial, secondTarget.Leg} {
+	for _, leg := range []string{secondDialLeg, secondTarget.Leg} {
 		harness.Eventually(t, harness.EventTimeout, "the link dialed by alice's second key to close", func() (bool, string) {
 			return rc.c.RelayClientEvents(t, "hostA", leg).Closed, "the leg is open"
 		})
@@ -128,8 +205,8 @@ func TestREQRelay019_DisablingUserClosesBothKeys(t *testing.T) {
 		res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 			Addr: rn.Address(), APIKey: key, DialID: "disable19dial", Timeout: harness.EventTimeout,
 		})
-		if res.Answer != relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String() {
-			t.Errorf("a dial with a disabled user's key answered %q, want %q", res.Answer, relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED)
+		if res.Answer != "user_disabled" {
+			t.Errorf("a dial with a disabled user's key answered %q, want user_disabled", res.Answer)
 		}
 	}
 

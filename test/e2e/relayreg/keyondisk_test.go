@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -133,8 +132,8 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 	probe := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 		Addr: rn.Address(), APIKey: key, DialID: "relay44revoked", Timeout: harness.EventTimeout,
 	})
-	if probe.Answer != relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED.String() {
-		t.Errorf("a dial with the revoked key answered %q, want %q", probe.Answer, relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED)
+	if probe.Answer != "key_revoked" {
+		t.Errorf("a dial with the revoked key answered %q, want key_revoked", probe.Answer)
 	}
 	harness.Consistently(t, time.Second, "the relay log to hold no key value", func() (bool, string) {
 		if strings.Contains(string(rn.Log(t)), key) {

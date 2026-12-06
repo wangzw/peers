@@ -174,16 +174,16 @@ The relay administrator MUST be able to create a relay user and issue a relay AP
 Revoking a relay API key MUST end the relay registrations authenticated with it, close every relayed connection in which it was the dialer's key, the key of the registration the dial reached or the key that accepted the dial, and make every relay token issued under it unusable.
 
 - **Acceptance**: A Broker holds a relay registration and a relayed link under key K, and a test client holds a relay token obtained under K for a dial whose data connection it has not opened. Revoke K through `peers relay key revoke`: when the command returns, the registration stream has received a statement that the key is no longer valid and is closed, the link is closed, the test client's data connection with its token is refused, and reconnecting with K is refused with "relay rejected the API key", stating that the key was revoked (`REQ-relay-016`). Separately, a test client of relay user V holds keys K1 and K2, registers with K1 and accepts a dial with K2, and the relayed connection carries data; revoke K2: the relayed connection closes on both sides.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/revoke_test.go` `TestREQRelay018_RevokingKeyClosesRegistrationAndLink`, `TestREQRelay018_AcceptingKeyRevoked`
 
 ### REQ-relay-019
 
 Disabling a relay user MUST close all of that user's live connections.
 
 - **Acceptance**: A relay user holds two keys, each with a relay registration and a relayed link. Disable the user: both registrations and both links close, and reconnecting with either key is refused with "relay rejected the API key", stating that the relay user of the key is disabled (`REQ-relay-016`). Another relay user's registrations and links stay up.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/revoke_test.go` `TestREQRelay019_DisablingUserClosesBothKeys`
 
 ### REQ-relay-023
 
@@ -222,8 +222,8 @@ A relay MUST limit the number of open connections and the number of unauthentica
 A relay MUST log one line per relayed connection giving the relay user of each side, the rendezvous id, the bytes each side sent, the duration and the reason the connection closed, and MUST NOT write a relay token or a relay API key in it.
 
 - **Acceptance**: After two Brokers exchange a message over a relayed link and the link closes, the relay's log has one line for that relayed connection with each of these fields filled, no message content, no relay token and no relay API key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay027_ConnectionLogRecord`
 
 ### REQ-relay-028
 
@@ -342,8 +342,8 @@ A Broker's rendezvous id at a relay MUST stay the same across Broker restarts.
 A relay API key's value MUST NOT appear in the relay's log or in any output of `peers relay` other than that of the command that issues it without writing it to a file. No relay token or nonce the relay issues may appear in the relay's log.
 
 - **Acceptance**: Issue a key. Run every `peers relay` command that lists users or keys, let a Broker register with the key and relay a link, then revoke the key: the key's value appears in none of these outputs and nowhere in the relay's log, and none of the relay tokens and nonces the test client recorded during these steps appears in the relay's log, at log level `debug` as well.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/keyondisk_test.go` `TestREQRelay044_KeyNeverListed`
 
 ### REQ-relay-045
 
@@ -806,16 +806,16 @@ A relayed connection whose dialer and target authenticated as the same relay use
 A relay MUST check, at start and before adopting a changed file, its configuration file and its users and keys file: at user level each MUST be a regular file owned by the account the relay runs as and granting group and others no permission (mode 0600); at system level each MUST be a regular file owned by root, with the relay account's group as its group, writable by root only and granting others no permission. At start it MUST also check that its data directory is owned by the account it runs as and grants group and others no permission. A failing check at start MUST stop the relay from starting (`REQ-relay-060`), naming the file, its owner, group and mode, and the owner, group and mode required; at a reload the relay MUST keep the content it adopted before and show the failure in its status and its log. While `relay.address` is not set, the relay checks only the owner of its configuration file, and states a group or mode of that file that it would refuse once `relay.address` is set (`REQ-relay-060`).
 
 - **Acceptance**: At user level, with `relay.address` set, with the users and keys file at mode 0664, and separately with the configuration file at mode 0640, the relay does not start, and the error names the file, its owner, group and mode and the mode required. While the relay runs, set the file to mode 0620 and issue a key by editing the file: the key is refused, and the status and the log state the file, its mode and that the change was not adopted. Restore mode 0600: the key is accepted. At system level, with the users and keys file at mode 0644, or with its group other than the relay account's group, the relay does not start, and the error names the required owner, group and mode. A users and keys file that is a symbolic link is refused at either level.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/system/relay_file_permissions_test.go` `TestRelayFilePermissionsSystemLevel`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay103_FilePermissionsChecked`, `test/e2e/system/relay_file_permissions_test.go` `TestRelayFilePermissionsSystemLevel`
 
 ### REQ-relay-104
 
 A relay whose configuration file sets `relay.tls_cert_file` or `relay.tls_key_file` MUST start, treat those keys as no longer used and ignore them, and warn at every start and every adoption of the file, in its log and in its status, naming each such key. Any other key the relay does not know MUST still make the file invalid.
 
 - **Acceptance**: Add `relay.tls_cert_file` and `relay.tls_key_file` to a valid relay configuration file and start the relay: it starts, and its log and `peers service status` with the parameter that selects the relay service carry a warning for each key that names it and states that it is no longer used and ignored. Add an unknown key `relay.example`: the relay does not start, naming that key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay104_RemovedKeysTolerated`
 
 ## Data Requirements
 
