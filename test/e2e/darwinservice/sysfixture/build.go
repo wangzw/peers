@@ -10,11 +10,14 @@ import (
 	"strings"
 )
 
-// Build builds every fixture except TestBinary into out as the calling
-// account, from the module whose go.mod the working directory lies in. Every
-// source edit of a next release must match exactly once; the error names the
-// fixture and, for a failed edit, the file.
+// Build builds every fixture except TestBinary into out, which must be an
+// absolute path, as the calling account, from the module whose go.mod the
+// working directory lies in. Every source edit of a next release must match
+// exactly once; the error names the fixture and, for a failed edit, the file.
 func Build(out, goos, goarch string) error {
+	if !filepath.IsAbs(out) {
+		return fmt.Errorf("fixture directory %q is not an absolute path", out)
+	}
 	info, err := os.Stat(out)
 	if err != nil {
 		return fmt.Errorf("fixture directory: %w", err)

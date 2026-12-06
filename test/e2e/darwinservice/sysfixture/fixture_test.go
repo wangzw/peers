@@ -28,18 +28,40 @@ func TestEveryReleaseEditMatchesExactlyOnce(t *testing.T) {
 	}
 }
 
+// TestBuildRejectsRelativeOut checks that Build refuses a relative output
+// directory, which would otherwise be resolved against the caller's directory
+// here but against the module root by the go build that writes into it.
+func TestBuildRejectsRelativeOut(t *testing.T) {
+	err := Build("relative/dir", "", "")
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Fatalf("Build with a relative out: err = %v, want an error saying the directory must be absolute", err)
+	}
+}
+
 func TestPath(t *testing.T) {
 	t.Run("unset directory", func(t *testing.T) {
 		t.Setenv(BinDirEnv, "")
-		if _, err := Path(Product); err == nil {
-			t.Fatalf("Path succeeded with %s unset", BinDirEnv)
+		_, err := Path(Product)
+		if err == nil || !strings.Contains(err.Error(), "is not set") {
+			t.Fatalf("Path with %s unset: err = %v, want an error saying the variable is not set", BinDirEnv, err)
 		}
 	})
 
 	t.Run("relative directory", func(t *testing.T) {
+		// Without the absolute check Path would find this file relative to the
+		// test's directory and succeed, so only that check rejects the call.
+		dir := t.TempDir()
+		t.Chdir(dir)
+		if err := os.MkdirAll(filepath.Join(dir, "relative", "dir"), 0o755); err != nil {
+			t.Fatalf("creating the relative fixture directory: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "relative", "dir", Product), []byte("fixture"), 0o755); err != nil {
+			t.Fatalf("writing the relative fixture: %v", err)
+		}
 		t.Setenv(BinDirEnv, "relative/dir")
-		if _, err := Path(Product); err == nil {
-			t.Fatalf("Path succeeded with a relative %s", BinDirEnv)
+		_, err := Path(Product)
+		if err == nil || !strings.Contains(err.Error(), "is not an absolute path") {
+			t.Fatalf("Path with a relative %s: err = %v, want an error saying the path is not absolute", BinDirEnv, err)
 		}
 	})
 
