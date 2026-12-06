@@ -113,30 +113,152 @@ func TestFiveDialOneTagDeclinesBusy(t *testing.T) {
 }
 
 // TestDialCancelledThroughStreamCancelsHeldAccept checks that a dial_cancelled
-// event on the registration stream cancels a held accept.
+// event on the registration stream ends a held accept: after the held answer is
+// released the accept must not open a data connection or keep its budget, and
+// the test fails if the dial_cancelled handling is removed.
 func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
-	accepted := make(chan net.Conn, 1)
-	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, relaytest.NewIdentity(t),
-		func(c net.Conn) { accepted <- c }, nil)
+	targetIdentity := relaytest.NewIdentity(t)
+	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
+		func(c net.Conn) { _ = c.Close() }, nil)
+	startTarget(t, target)
+	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+	dialer := newTestClient(t, r, config.RelayEntry{Name: "dialer", Address: r.Addr(), APIKey: validKey("c"), Register: false}, relaytest.NewIdentity(t), nil)
+	dialer.Start()
+	waitFor(t, 5*time.Second, "dialer facts", func() bool {
+		st := dialer.States()
+		return len(st) == 1 && st[0].Facts != nil
+	})
+	release := r.HoldNextAcceptAnswer()
+	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+	waitFor(t, 5*time.Second, "the held accept request", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
+	rec := target.find(r.Addr())
+	if rec == nil {
+		t.Fatal("no record for the target")
+	}
+	rec.mu.Lock()
+	dialID := ""
+	for k := range rec.pendingAccepts {
+		dialID = k
+	}
+	rec.mu.Unlock()
+	if dialID == "" {
+		t.Fatal("no pending accept to cancel")
+	}
+	if !r.CancelDial(dialID) {
+		t.Fatal("no open stream to inject dial_cancelled on")
+	}
+	// Release the answer: with the cancellation handled the accept ends without a
+	// data connection. Without the dial_cancelled handling the accept proceeds with
+	// the engine's real token and dials /v2/connect, which this test would see.
+	release()
+	waitFor(t, 4*time.Second, "the accept budget released", func() bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return rec.accepts == 0 && len(rec.pendingAccepts) == 0
+	})
+	if got := countSuffix(r, "GET", "/v2/connect"); got != 0 {
+		t.Fatalf("a cancelled accept opened %d data connections", got)
+	}
+}
+
+// TestAcceptContextCancelledAfterHandoffs hands off several accepts through
+// relaytest and checks that each accept's context is cancelled afterwards, so a
+// releaseAccept that stops cancelling fails it.
+func TestAcceptContextCancelledAfterHandoffs(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	targetIdentity := relaytest.NewIdentity(t)
+	handed := make(chan struct{}, 4)
+	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
+		func(c net.Conn) { _ = c.Close(); handed <- struct{}{} }, nil)
+	startTarget(t, target)
+	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+	dialer := newTestClient(t, r, config.RelayEntry{Name: "dialer", Address: r.Addr(), APIKey: validKey("c"), Register: false}, relaytest.NewIdentity(t), nil)
+	dialer.Start()
+	waitFor(t, 5*time.Second, "dialer facts", func() bool {
+		st := dialer.States()
+		return len(st) == 1 && st[0].Facts != nil
+	})
+	const n = 2
+	var releases []func()
+	for i := 0; i < n; i++ {
+		releases = append(releases, r.HoldNextAcceptAnswer())
+	}
+	for i := 0; i < n; i++ {
+		go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+	}
+	waitFor(t, 6*time.Second, "the held accept requests", func() bool { return countSuffix(r, "POST", "/accept") >= n })
+	rec := target.find(r.Addr())
+	if rec == nil {
+		t.Fatal("no record for the target")
+	}
+	rec.mu.Lock()
+	dones := make([]<-chan struct{}, 0, n)
+	for _, p := range rec.pendingAccepts {
+		dones = append(dones, p.ctx.Done())
+	}
+	rec.mu.Unlock()
+	if len(dones) != n {
+		t.Fatalf("pending accepts = %d, want %d", len(dones), n)
+	}
+	for _, release := range releases {
+		release()
+	}
+	for i := 0; i < n; i++ {
+		select {
+		case <-handed:
+		case <-time.After(8 * time.Second):
+			t.Fatal("OnAccepted was not called for every handoff")
+		}
+	}
+	for _, done := range dones {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("an accept context was not cancelled after its handoff")
+		}
+	}
+}
+
+// TestSeventeenthAcceptDeclinesBusy fills the record-wide budget with sixteen
+// real accepts held open (four per tag over four tags) and checks that the
+// seventeenth dial is declined busy.
+func TestSeventeenthAcceptDeclinesBusy(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, relaytest.NewIdentity(t), nil, nil)
 	startTarget(t, target)
 	rec := target.find(r.Addr())
 	if rec == nil {
 		t.Fatal("no record for the target")
 	}
-	release := r.HoldNextAcceptAnswer()
-	rec.onDial(usableDialEvent(t, r.Addr(), "cancelme", "tag"))
-	waitFor(t, 5*time.Second, "the held accept request", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
-	if !r.CancelDial("cancelme") {
-		t.Fatal("no open stream to inject dial_cancelled on")
+	var releases []func()
+	for i := 0; i < 16; i++ {
+		releases = append(releases, r.HoldNextAcceptAnswer())
 	}
-	select {
-	case c := <-accepted:
-		_ = c.Close()
-		t.Fatal("a cancelled accept was handed off")
-	case <-time.After(time.Second):
+	for tag := 0; tag < 4; tag++ {
+		for j := 0; j < 4; j++ {
+			id := "d" + string(rune('a'+tag)) + string(rune('a'+j))
+			rec.onDial(usableDialEvent(t, r.Addr(), id, "t"+string(rune('a'+tag))))
+		}
 	}
-	release()
+	waitFor(t, 8*time.Second, "sixteen held accepts", func() bool { return countSuffix(r, "POST", "/accept") >= 16 })
+	rec.onDial(usableDialEvent(t, r.Addr(), "seventeenth", "te"))
+	waitFor(t, 4*time.Second, "a busy decline for the seventeenth dial", func() bool { return len(declineReasons(r)) > 0 })
+	if reasons := declineReasons(r); len(reasons) != 1 || reasons[0] != relayproto.DeclineBusy {
+		t.Fatalf("decline reasons = %v, want [busy]", reasons)
+	}
+	if got := countSuffix(r, "POST", "/accept"); got != 16 {
+		t.Fatalf("accept requests = %d, want the sixteen held ones only", got)
+	}
+	for _, release := range releases {
+		release()
+	}
 }
 
 // TestDataConn4003CloseProbesRecord checks that a data connection closed with

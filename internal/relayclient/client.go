@@ -20,14 +20,19 @@ import (
 
 // Client keeps one record per configured relay.
 type Client struct {
-	settings     Settings
-	identity     Identity
-	clock        Clock
-	rootCAs      *x509.CertPool
-	logger       *slog.Logger
-	onAccepted   func(net.Conn)
-	onRegistered func(relay string)
-	version      string
+	settings      Settings
+	identity      Identity
+	clock         Clock
+	rootCAs       *x509.CertPool
+	logger        *slog.Logger
+	onAccepted    func(net.Conn)
+	onRegistered  func(relay string)
+	onAttemptWait func(when time.Time)
+	version       string
+
+	// attemptCh buffers the attempt times handed to onAttemptWait, so the
+	// record's loop never waits for the hook.
+	attemptCh chan time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -81,22 +86,54 @@ func New(opts Options) (*Client, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		settings:     opts.Settings,
-		identity:     opts.Identity,
-		clock:        clock,
-		rootCAs:      opts.RootCAs,
-		logger:       logger,
-		onAccepted:   opts.OnAccepted,
-		onRegistered: opts.OnRegistered,
-		version:      opts.Version,
-		ctx:          ctx,
-		cancel:       cancel,
-		rnd:          rnd,
+		settings:      opts.Settings,
+		identity:      opts.Identity,
+		clock:         clock,
+		rootCAs:       opts.RootCAs,
+		logger:        logger,
+		onAccepted:    opts.OnAccepted,
+		onRegistered:  opts.OnRegistered,
+		onAttemptWait: opts.OnAttemptWait,
+		version:       opts.Version,
+		ctx:           ctx,
+		cancel:        cancel,
+		rnd:           rnd,
 	}
 	for _, e := range opts.Settings.Relays() {
 		c.records = append(c.records, c.newRecord(e, genID()))
 	}
+	if c.onAttemptWait != nil {
+		c.attemptCh = make(chan time.Time, attemptChanCap)
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			for {
+				select {
+				case <-c.ctx.Done():
+					return
+				case when := <-c.attemptCh:
+					c.onAttemptWait(when)
+				}
+			}
+		}()
+	}
 	return c, nil
+}
+
+// attemptChanCap is the number of attempt times buffered before the oldest is
+// dropped; the record's loop reports at most one per backoff wait.
+const attemptChanCap = 64
+
+// reportAttempt hands an attempt time to onAttemptWait without blocking the
+// record's loop; a full buffer drops it.
+func (c *Client) reportAttempt(when time.Time) {
+	if c.attemptCh == nil {
+		return
+	}
+	select {
+	case c.attemptCh <- when:
+	default:
+	}
 }
 
 type realClock struct{}

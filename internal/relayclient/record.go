@@ -72,7 +72,6 @@ type record struct {
 	learnedCanonical  string
 	acceptsByTag      map[string]int
 	accepts           int
-	acceptContexts    int
 	pendingAccepts    map[string]*pendingAccept
 	stopping          bool
 	acceptWG          sync.WaitGroup
@@ -205,6 +204,9 @@ func (r *record) runRegistering() {
 				r.waitAfter(err, false)
 				continue
 			}
+		}
+		if r.client.onAttemptWait != nil {
+			r.client.reportAttempt(r.client.clock.Now())
 		}
 		res := r.registerAndStay()
 		if r.ctx.Err() != nil || r.isHalted() {
