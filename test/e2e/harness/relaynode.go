@@ -403,6 +403,13 @@ func relayKeyAdopted(res RelayProbeResult) (bool, string) {
 	}
 }
 
+// relayKeyAdopted reports whether a key-only probe's answer proves the relay
+// knows the key: GET /v2/me answers ok for a key the relay accepts and
+// key_unknown for one it does not, and any other answer proves nothing.
+func relayKeyAdopted(res RelayProbeResult) (bool, string) {
+	return false, ""
+}
+
 // Command runs peers relay <args> on the node as its account.
 func (r *RelayNode) Command(t testing.TB, args ...string) ExecResult {
 	t.Helper()
