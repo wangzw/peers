@@ -117,27 +117,38 @@ func (g *TestGateway) RequestLines(t testing.TB) []string {
 	return lines
 }
 
-// UpstreamScan returns the bytes the gateway wrote to its upstream and, for
-// each needle, whether the recorded prefix holds it.
-func (g *TestGateway) UpstreamScan(t testing.TB, needles []string) (int64, []bool) {
+// UpstreamScan returns the bytes the gateway exchanged with its upstream, both
+// directions, whether the recording dropped bytes at its limit, and, for each
+// needle, whether the recorded prefix holds it.
+func (g *TestGateway) UpstreamScan(t testing.TB, needles []string) (int64, bool, []bool) {
 	t.Helper()
 	return g.upstreamScan(t, needles, false)
 }
 
 // UpstreamWebSocketScan is UpstreamScan, also decoding every WebSocket frame
 // payload before searching.
-func (g *TestGateway) UpstreamWebSocketScan(t testing.TB, needles []string) (int64, []bool) {
+func (g *TestGateway) UpstreamWebSocketScan(t testing.TB, needles []string) (int64, bool, []bool) {
 	t.Helper()
 	return g.upstreamScan(t, needles, true)
 }
 
-func (g *TestGateway) upstreamScan(t testing.TB, needles []string, webSockets bool) (int64, []bool) {
+func (g *TestGateway) upstreamScan(t testing.TB, needles []string, webSockets bool) (int64, bool, []bool) {
 	t.Helper()
 	res, err := g.cluster.control(g.node).GatewayUpstream(context.Background(), ctl.GatewayUpstreamRequest{ID: g.id, Needles: needles, WebSockets: webSockets})
 	if err != nil {
 		t.Fatalf("harness: node %s: scanning gateway %q's upstream: %v", g.node, g.id, err)
 	}
-	return res.Bytes, res.Found
+	return res.Bytes, res.Truncated, res.Found
+}
+
+// Log returns the gateway's access log, failing the test on an error.
+func (g *TestGateway) Log(t testing.TB) []byte {
+	t.Helper()
+	res, err := g.cluster.control(g.node).GatewayLog(context.Background(), ctl.GatewayIDRequest{ID: g.id})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading gateway %q's log: %v", g.node, g.id, err)
+	}
+	return res.Log
 }
 
 // RequestLinesOK returns the request lines the gateway read, for waits that

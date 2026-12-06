@@ -1172,14 +1172,28 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		total, found, err := h.agent.GatewayUpstream(req.ID, req.Needles, req.WebSockets)
+		total, truncated, found, err := h.agent.GatewayUpstream(req.ID, req.Needles, req.WebSockets)
 		if err != nil {
 			return nil, err
 		}
 		if found == nil {
 			found = []bool{}
 		}
-		return GatewayUpstreamResult{Bytes: total, Found: found}, nil
+		return GatewayUpstreamResult{Bytes: total, Truncated: truncated, Found: found}, nil
+
+	case "/v1/gateway/log":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		log, err := h.agent.GatewayLog(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		if log == nil {
+			log = []byte{}
+		}
+		return GatewayLogResult{Log: log}, nil
 
 	case "/v1/gateway/buffer":
 		req, err := decode[GatewayBufferRequest](body)

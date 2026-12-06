@@ -147,6 +147,24 @@ func TestCtlGatewayRoundTripAndIDs(t *testing.T) {
 		}
 	}
 
+	gwLog, err := client.GatewayLog(ctx, ctl.GatewayIDRequest{ID: "g"})
+	if err != nil {
+		t.Fatalf("reading the gateway log: %v", err)
+	}
+	if !strings.Contains(string(gwLog.Log), "request GET /first HTTP/1.1") {
+		t.Fatalf("the gateway log %q holds no request line", gwLog.Log)
+	}
+	scan, err := client.GatewayUpstream(ctx, ctl.GatewayUpstreamRequest{ID: "g", Needles: []string{"GET /first HTTP/1.1"}})
+	if err != nil {
+		t.Fatalf("scanning the gateway upstream: %v", err)
+	}
+	if scan.Truncated {
+		t.Fatal("the gateway upstream recording reports truncation")
+	}
+	if scan.Bytes <= 0 || len(scan.Found) != 1 || !scan.Found[0] {
+		t.Fatalf("gateway upstream scan = %d bytes, %v, want the request line recorded", scan.Bytes, scan.Found)
+	}
+
 	if _, err := client.GatewayStart(ctx, ctl.GatewayStartRequest{
 		ID: "g", Listen: "127.0.0.1:0", Upstream: up.Listener.Addr().String(), CertPEM: certPEM, KeyPEM: keyPEM,
 	}); err == nil {

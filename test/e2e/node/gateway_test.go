@@ -617,6 +617,14 @@ func TestGatewayRecordsUpstream(t *testing.T) {
 			t.Fatalf("ScanUpstream[%d] = %v, want %v", i, found[i], want[i])
 		}
 	}
+
+	log := gw.Log()
+	if !strings.Contains(string(log), "request POST /v2/registrations HTTP/1.1") {
+		t.Fatalf("the gateway log %q holds no request line", log)
+	}
+	if strings.Contains(string(log), "plaintext-marker") {
+		t.Fatalf("the gateway log holds a request header value: %q", log)
+	}
 }
 
 // TestGatewayScanUpstreamWebSocket checks that a masked client frame's payload
@@ -641,6 +649,106 @@ func TestGatewayScanUpstreamWebSocket(t *testing.T) {
 	}
 	if found[1] {
 		t.Errorf("the decoded frame payload holds an absent marker")
+	}
+}
+
+// TestGatewayRecordsBothDirections checks the recording holds both what the
+// gateway writes to its upstream and what the upstream writes back: a server
+// frame is recorded in plaintext, while a masked client frame's payload is found
+// only once the frame is decoded.
+func TestGatewayRecordsBothDirections(t *testing.T) {
+	serverMarker := "relay-writes-back-marker"
+	serverFrame := []byte{0x82, byte(len(serverMarker))}
+	serverFrame = append(serverFrame, serverMarker...)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_, _ = rw.Write(serverFrame)
+		_ = rw.Flush()
+		_, _ = io.Copy(conn, rw)
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+	req := "GET /chat HTTP/1.1\r\nHost: upstream.test\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
+		t.Fatalf("writing the upgrade request: %v", err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("reading the upgrade answer: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+
+	clientMarker := []byte("client-writes-marker")
+	mask := []byte{0x11, 0x22, 0x33, 0x44}
+	frame := []byte{0x82, 0x80 | byte(len(clientMarker))}
+	frame = append(frame, mask...)
+	for i, b := range clientMarker {
+		frame = append(frame, b^mask[i%4])
+	}
+	if _, err := conn.Write(frame); err != nil {
+		t.Fatalf("writing the masked client frame: %v", err)
+	}
+
+	got := make([]byte, len(serverFrame))
+	if _, err := io.ReadFull(br, got); err != nil {
+		t.Fatalf("reading the server frame: %v", err)
+	}
+	if !bytes.Contains(got, []byte(serverMarker)) {
+		t.Fatalf("the client read %q, want the server frame", got)
+	}
+	// The upstream echoes the client frame, so reading it back proves the frame
+	// traveled through the gateway to the upstream before the scan.
+	echo := make([]byte, len(frame))
+	if _, err := io.ReadFull(br, echo); err != nil {
+		t.Fatalf("reading the echoed client frame: %v", err)
+	}
+	if !bytes.Equal(echo, frame) {
+		t.Fatalf("the client read %q, want its own frame %q", echo, frame)
+	}
+
+	if got := gw.UpstreamBytes(); got <= 0 {
+		t.Fatalf("UpstreamBytes = %d, want the bytes exchanged with the upstream", got)
+	}
+	if gw.UpstreamTruncated() {
+		t.Fatal("the recording dropped bytes at its limit")
+	}
+	raw := gw.ScanUpstream([][]byte{[]byte(serverMarker), clientMarker})
+	if !raw[0] {
+		t.Error("the raw recording does not hold the server-frame marker the upstream wrote")
+	}
+	if raw[1] {
+		t.Error("the raw recording holds the masked client frame's payload in plaintext")
+	}
+	decoded := gw.ScanUpstreamWebSocket([][]byte{[]byte(serverMarker), clientMarker})
+	if !decoded[0] || !decoded[1] {
+		t.Errorf("ScanUpstreamWebSocket = %v, want the server-frame marker and the decoded client marker", decoded)
+	}
+}
+
+// TestGatewayUpstreamRecordingLimit checks that the recording reports when it
+// drops bytes at its limit rather than truncating silently.
+func TestGatewayUpstreamRecordingLimit(t *testing.T) {
+	gw := &Gateway{}
+	half := bytes.Repeat([]byte("x"), gatewayRecordLimit/2)
+	gw.recordUpstream(half)
+	if gw.UpstreamTruncated() {
+		t.Fatal("the recording reports truncation below its limit")
+	}
+	gw.recordUpstream(half)
+	gw.recordUpstream([]byte("y"))
+	if !gw.UpstreamTruncated() {
+		t.Fatal("the recording reached its limit without reporting truncation")
+	}
+	if got := gw.UpstreamBytes(); got <= gatewayRecordLimit {
+		t.Fatalf("UpstreamBytes = %d, want more than the %d-byte limit", got, gatewayRecordLimit)
 	}
 }
 

@@ -666,11 +666,18 @@ func (c *Client) GatewayRequests(ctx context.Context, req GatewayIDRequest) (Gat
 	return out, err
 }
 
-// GatewayUpstream scans the bytes a test gateway wrote to its upstream for
-// markers.
+// GatewayUpstream scans the bytes a test gateway exchanged with its upstream
+// for markers.
 func (c *Client) GatewayUpstream(ctx context.Context, req GatewayUpstreamRequest) (GatewayUpstreamResult, error) {
 	var out GatewayUpstreamResult
 	err := c.do(ctx, "/v1/gateway/upstream", req, &out)
+	return out, err
+}
+
+// GatewayLog returns a test gateway's access log.
+func (c *Client) GatewayLog(ctx context.Context, req GatewayIDRequest) (GatewayLogResult, error) {
+	var out GatewayLogResult
+	err := c.do(ctx, "/v1/gateway/log", req, &out)
 	return out, err
 }
 
