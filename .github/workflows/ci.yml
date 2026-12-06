@@ -240,6 +240,9 @@ jobs:
       - name: Build the system-level macOS service tests
         id: build-system
         if: ${{ !cancelled() }}
+        # pipefail keeps make's exit status: without it the pipeline ends in
+        # tee and a build that fails still passes the step.
+        shell: bash
         run: |
           dir="$(mktemp -d "$RUNNER_TEMP/e2e-darwin-system.XXXXXX")"
           echo "PEERS_E2E_DARWIN_BIN_DIR=$dir" >> "$GITHUB_ENV"
