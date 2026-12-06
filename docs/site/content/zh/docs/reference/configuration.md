@@ -74,7 +74,7 @@ pairing:
 | `link.dial_timeout` | 时长 | `5s` | 拨号时对每个地址的连接期限。`connect_broker` 调用最多等 50 秒；把这项调到足以让一次配对超过 50 秒时，先结束的是工具自身的截止时间，这个截止时间同样作用于 Broker，工具放弃时 Broker 随之中止这次配对。调用返回 `Not connected`，进行中的配对可能已经完成，可用 `list_brokers` 核实。 | 可以 |
 | `link.reconnect_min` | 时长 | `1s` | 重建链路的初始退避间隔。 | 可以 |
 | `link.reconnect_max` | 时长 | `1m` | 重建链路的最大退避间隔。 | 可以 |
-| `link.reconnect_grace` | 时长 | `2m` | 链路断开后，拨号方在这段时间内大约每隔 `link.reconnect_min` 重拨一次，并先试链路上次使用的地址。超过这段时间后，两次尝试之间的等待逐渐变长，最长到 `link.reconnect_max`。修改只对此后断开的链路生效。 | 可以 |
+| `link.reconnect_grace` | 时长 | `2m` | 链路断开后对端保持重连中的时长：这段时间里，它的 Agent 仍会列出、仍可寻址，发给它的消息在 `send.request_timeout` 内等待链路恢复，拨号方每隔 `link.reconnect_min` 重拨一次。这段时间内，拨号方先试链路上次使用的地址。超过这段时间后，两次尝试之间的等待逐渐变长，最长到 `link.reconnect_max`。超过这段时间后，发给该对端的消息立即失败，直到链路重新建立。修改只对此后断开的链路生效。 | 可以 |
 | `link.keepalive_interval` | 时长 | `15s` | 保活探测的间隔。小于 10 秒的间隔会提高到 10 秒。 | 可以 |
 | `link.keepalive_timeout` | 时长 | `10s` | 保活探测的应答期限。 | 可以 |
 | `link.direct_probe_interval` | 时长 | `5m` | 中继链路的拨号方尝试对端直连地址的间隔。`0` 关闭直连探测；负值不合法。 | 可以 |
