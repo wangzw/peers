@@ -1115,6 +1115,8 @@ type RelayClientAnswer struct {
 	Cause            string `json:"cause,omitempty"`
 	CanonicalAddress string `json:"canonical_address,omitempty"`
 	Detail           string `json:"detail,omitempty"`
+	// Supported is the refusal's supported protocol versions.
+	Supported []int `json:"supported,omitempty"`
 	// Header and Body are the answer's headers and body.
 	Header map[string][]string `json:"header,omitempty"`
 	Body   []byte              `json:"body,omitempty"`

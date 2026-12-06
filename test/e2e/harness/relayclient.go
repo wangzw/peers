@@ -106,6 +106,8 @@ type RelayClientAnswer struct {
 	Close bool
 	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
 	Limit, Cause, CanonicalAddress, Detail string
+	// Supported is the refusal's supported protocol versions.
+	Supported []int
 	// Header and Body are the answer's headers and body.
 	Header map[string][]string
 	Body   []byte
@@ -256,6 +258,7 @@ func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLeg
 			Cause:            res.Answer.Cause,
 			CanonicalAddress: res.Answer.CanonicalAddress,
 			Detail:           res.Answer.Detail,
+			Supported:        res.Answer.Supported,
 			Header:           res.Answer.Header,
 			Body:             res.Answer.Body,
 			Token:            res.Answer.Token,

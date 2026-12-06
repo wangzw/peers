@@ -100,6 +100,8 @@ type Gateway struct {
 	stalls       map[string][]*gatewayClient
 	stallSeq     int
 	requestLines []string
+	// drop is the request rule DropUntil installs; nil when none is set.
+	drop *gatewayDropRule
 	// upstreamLocals is the local address of every upstream connection the
 	// gateway has dialed, in dial order.
 	upstreamLocals []string
@@ -600,13 +602,21 @@ func (g *Gateway) checkCuts(now time.Time) {
 func (g *Gateway) recordRequest(req *http.Request) (drop bool) {
 	line := req.Method + " " + req.RequestURI + " " + req.Proto
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.requestLines = append(g.requestLines, line)
 	if len(g.requestLines) > gatewayRequestLinesMax {
 		g.requestLines = g.requestLines[1:]
 	}
+	rule := g.drop
+	if rule != nil {
+		if req.Method == rule.untilMethod && req.URL.Path == rule.untilPath {
+			rule.ended = true
+		} else {
+			drop = !rule.ended && req.Method == rule.dropMethod && req.URL.Path == rule.dropPath
+		}
+	}
 	g.mu.Unlock()
 	g.logf("request %s %s %s", req.Method, req.URL.Path, req.Proto)
+	return drop
 }
 
 func (g *Gateway) headerFaults() (strip bool, forge string) {
