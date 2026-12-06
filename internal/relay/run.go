@@ -25,6 +25,10 @@ import (
 // module's 20-second stop bound.
 const shutdownTimeout = 10 * time.Second
 
+// geteuid returns the effective user id. Tests replace it to exercise the
+// system level without running as root; production code never replaces it.
+var geteuid = os.Geteuid
+
 // certificateCheckInterval is how often the relay checks its self-signed
 // certificate while running.
 const certificateCheckInterval = 24 * time.Hour
@@ -268,7 +272,7 @@ func failStart(log *slog.Logger, err error) error {
 // owner and mode checks, lock, users file, dialer tag key, certificate and bind.
 func startProgram(opts Options, log *slog.Logger, levelVar *slog.LevelVar) (*program, net.Listener, error) {
 	paths := opts.Paths
-	euid := os.Geteuid()
+	euid := geteuid()
 	level := paths.Level
 	if euid == 0 {
 		level = LevelSystem
