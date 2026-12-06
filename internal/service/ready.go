@@ -51,19 +51,28 @@ func BrokerReady(opts Options, status func(socketPath string) (DegradedState, bo
 // answered yet; any other read failure is returned as an error.
 func RelayReady(opts Options) func(ctx context.Context, mainPID int) (ReadyState, error) {
 	return func(_ context.Context, mainPID int) (ReadyState, error) {
-		if err := opts.Relay.relayStatusHooksError(); err != nil {
+		sources, err := relayStatusSources(opts)
+		if err != nil {
 			return ReadyState{}, fmt.Errorf("cannot read the relay status record: %w", err)
 		}
-		record, path, err := readRelayStatus(opts)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return ReadyState{}, nil
+		var readErr error
+		var readErrPath string
+		for _, source := range sources {
+			record, err := source.read(source.file)
+			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) && readErr == nil {
+					readErr, readErrPath = err, source.path
+				}
+				continue
 			}
-			return ReadyState{}, fmt.Errorf("cannot read the relay status record %s: %w", path, err)
+			if !relayRecordDescribes(record, mainPID) {
+				continue
+			}
+			return ReadyState{Ready: true}, nil
 		}
-		if !relayRecordDescribes(record, mainPID) {
-			return ReadyState{}, nil
+		if readErr != nil {
+			return ReadyState{}, fmt.Errorf("cannot read the relay status record %s: %w", readErrPath, readErr)
 		}
-		return ReadyState{Ready: true}, nil
+		return ReadyState{}, nil
 	}
 }

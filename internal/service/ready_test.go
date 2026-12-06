@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -330,8 +331,16 @@ func TestRelayReadyNilHooks(t *testing.T) {
 		hooks RelayHooks
 		want  string
 	}{
-		{name: "no hooks", want: "Paths"},
-		{name: "no status reader", hooks: RelayHooks{Paths: relayPathsForTest}, want: "ReadStatus"},
+		{name: "no hooks", want: "the Paths relay hook is not set"},
+		{name: "no status reader", hooks: RelayHooks{Paths: relayPathsForTest}, want: "the ReadStatus relay hook is not set"},
+		{
+			name: "no version 1 files",
+			hooks: RelayHooks{
+				Paths:      relayPathsForTest,
+				ReadStatus: relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+			},
+			want: "the V1StatusFiles relay hook is not set",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -348,6 +357,87 @@ func TestRelayReadyNilHooks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRelayReadyFindsAVersion1Record checks that the readiness probe reads a
+// relay holding under a version 1 definition, that the level's record wins over
+// it, and that a refused version 1 record is the probe's error.
+func TestRelayReadyFindsAVersion1Record(t *testing.T) {
+	livePID := os.Getpid()
+	const v1Path = "/run/peers/v1-relay-status.json"
+
+	t.Run("record at a version 1 path", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Kind = KindRelay
+		var asked string
+		opts.Relay = RelayHooks{
+			Paths:      relayPathsForTest,
+			ReadStatus: relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+			V1StatusFiles: func(Level) []V1StatusFile {
+				return []V1StatusFile{v1StatusFile(v1Path, RelayStatus{PID: livePID}, nil, &asked)}
+			},
+		}
+
+		state, err := RelayReady(opts)(context.Background(), livePID)
+		if err != nil {
+			t.Fatalf("RelayReady: %v", err)
+		}
+		if !state.Ready {
+			t.Errorf("Ready = false, want the version 1 record to describe the main process")
+		}
+		if want := rooted(opts, v1Path); asked != want {
+			t.Errorf("version 1 record read = %q, want %q", asked, want)
+		}
+	})
+
+	t.Run("level record wins", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Kind = KindRelay
+		v1Reads := 0
+		opts.Relay = RelayHooks{
+			Paths:      relayPathsForTest,
+			ReadStatus: relayRecordReader(RelayStatus{PID: livePID}, nil),
+			V1StatusFiles: func(Level) []V1StatusFile {
+				return []V1StatusFile{{
+					Path: v1Path,
+					Read: func(string) (RelayStatus, error) {
+						v1Reads++
+						return RelayStatus{PID: livePID}, nil
+					},
+				}}
+			},
+		}
+
+		state, err := RelayReady(opts)(context.Background(), livePID)
+		if err != nil {
+			t.Fatalf("RelayReady: %v", err)
+		}
+		if !state.Ready {
+			t.Errorf("Ready = false, want the level's record to describe the main process")
+		}
+		if v1Reads != 0 {
+			t.Errorf("version 1 record read %d times, want none once the level's record described the relay", v1Reads)
+		}
+	})
+
+	t.Run("refused version 1 record", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Kind = KindRelay
+		refused := &fs.PathError{Op: "open", Path: v1Path, Err: fs.ErrPermission}
+		opts.Relay = RelayHooks{
+			Paths:         relayPathsForTest,
+			ReadStatus:    relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+			V1StatusFiles: func(Level) []V1StatusFile { return []V1StatusFile{v1StatusFile(v1Path, RelayStatus{}, refused, nil)} },
+		}
+
+		_, err := RelayReady(opts)(context.Background(), livePID)
+		if err == nil {
+			t.Fatal("RelayReady succeeded although the version 1 record was refused")
+		}
+		if !strings.Contains(err.Error(), "cannot read the relay status record") || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("error = %q, want the reader's refusal", err)
+		}
+	})
 }
 
 // TestWaitReadyReportsTheStartupFailure checks that a timeout with no probe
