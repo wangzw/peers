@@ -171,6 +171,7 @@ func (r *record) becomeLive(reg relayproto.Registered) {
 	r.mu.Lock()
 	r.phase = phaseLive
 	r.registrationID = reg.RegistrationID
+	r.liveToken++
 	r.heartbeat = heartbeat
 	r.registeredAt = now
 	r.lastEvent = now
@@ -186,6 +187,7 @@ func (r *record) becomeLive(reg relayproto.Registered) {
 func (r *record) live(body io.ReadCloser, sse *sseStream) liveResult {
 	r.mu.Lock()
 	heartbeat := r.heartbeat
+	token := r.liveToken
 	r.mu.Unlock()
 	liveCtx, cancel := context.WithCancel(r.ctx)
 	lost := make(chan *Error, 1)
@@ -193,7 +195,7 @@ func (r *record) live(body io.ReadCloser, sse *sseStream) liveResult {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		r.readStream(liveCtx, sse, lost)
+		r.readStream(liveCtx, sse, token, lost)
 	}()
 	stop := func() {
 		cancel()
