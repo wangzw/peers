@@ -614,6 +614,7 @@ func (a *Agent) relayClientFlood(id string, payloadSize int, duration time.Durat
 	}
 	buffer := make([]byte, payloadSize)
 	deadline := time.Now().Add(duration)
+	var writeErr error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -621,8 +622,7 @@ func (a *Agent) relayClientFlood(id string, payloadSize int, duration time.Durat
 		defer target.writeMu.Unlock()
 		for time.Now().Before(deadline) {
 			if err := ws.WriteBinary(buffer); err != nil {
-				// The relay's backpressure can hold a write past the duration,
-				// and a peer that closes the connection ends the flood.
+				writeErr = err
 				return
 			}
 			target.recordWrite(len(buffer))
@@ -630,9 +630,23 @@ func (a *Agent) relayClientFlood(id string, payloadSize int, duration time.Durat
 	}()
 	timer := time.NewTimer(duration + relayClientPumpMargin)
 	defer timer.Stop()
+	endedByTimer := false
 	select {
 	case <-done:
 	case <-timer.C:
+		endedByTimer = true
+		// Backpressure can hold the write in flight past the duration. End it with
+		// a write deadline and wait for the writer to exit, so it releases the
+		// leg's write lock before the caller reuses or closes the leg.
+		_ = ws.SetWriteDeadline(time.Now())
+		<-done
+		_ = ws.SetWriteDeadline(time.Time{})
+	}
+	if !endedByTimer && writeErr != nil && !target.closed() {
+		// The relay's backpressure can hold a write past the duration, and a peer
+		// that closes the connection ends the flood. Any other write failure is
+		// reported to the caller.
+		return fmt.Errorf("node: flooding relay client leg %s: %w", id, writeErr)
 	}
 	return nil
 }
@@ -1185,7 +1199,7 @@ func (l *relayClientLeg) readRegistrationStream(conn net.Conn, resp *http.Respon
 		case relayproto.Registered:
 			l.setRegistrationID(ev.RegistrationID)
 			_ = conn.SetDeadline(time.Time{})
-			l.deliver(RelayClientAnswer{Kind: "registered", Status: http.StatusOK, At: time.Now()})
+			l.deliver(RelayClientAnswer{Kind: "registered", Status: http.StatusOK, At: time.Now(), Header: resp.Header, Body: data})
 			l.setKeepalive(l.spec.Keepalive)
 		case relayproto.Heartbeat:
 			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now()})
@@ -1443,6 +1457,7 @@ func (l *relayClientLeg) serveDial(ctx context.Context) {
 		Kind:      "joined",
 		Status:    http.StatusSwitchingProtocols,
 		At:        time.Now(),
+		Header:    resp.Header,
 		Token:     token,
 		Endpoints: endpoints,
 		DialID:    dialID,

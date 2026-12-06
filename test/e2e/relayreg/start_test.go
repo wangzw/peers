@@ -60,8 +60,13 @@ func TestREQRelay060_StartFailures(t *testing.T) {
 		}
 		log := string(c.RelayProcLog(t, "relay1"))
 		for _, mention := range mentions {
-			if !strings.Contains(warning.Message, mention) && !strings.Contains(log, mention) {
-				t.Errorf("neither the warning nor the log names %q: warning %q", mention, warning.Message)
+			// Both the status warning and the log carry each item; each is
+			// asserted on its own so a log that drops it fails.
+			if !strings.Contains(warning.Message, mention) {
+				t.Errorf("the status warning %q does not name %q", warning.Message, mention)
+			}
+			if !strings.Contains(log, mention) {
+				t.Errorf("the log does not name %q: %q", mention, log)
 			}
 		}
 	}
@@ -97,13 +102,13 @@ func TestREQRelay060_StartFailures(t *testing.T) {
 		startHolding(t, "relay: {}\n", 0o644, []string{"relay.address", paths.ConfigFile, "0644", "0600"})
 	})
 	t.Run("refuses relay.address without a port", func(t *testing.T) {
-		refuse(t, "relay:\n  address: \"relay.example.test\"\n", 0o600, 0o600, []string{"relay.address"})
+		refuse(t, "relay:\n  address: \"relay.example.test\"\n", 0o600, 0o600, []string{"relay.address", "missing port"})
 	})
 	t.Run("refuses a writable users file", func(t *testing.T) {
-		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o600, 0o664, []string{paths.UsersFile})
+		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o600, 0o664, []string{paths.UsersFile, "0664"})
 	})
 	t.Run("refuses a writable configuration file", func(t *testing.T) {
-		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o644, 0o600, []string{paths.ConfigFile})
+		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o644, 0o600, []string{paths.ConfigFile, "0644"})
 	})
 	// The held port makes the no-listener check meaningless, so this case runs
 	// last.
@@ -116,8 +121,13 @@ func TestREQRelay060_StartFailures(t *testing.T) {
 			stopHolding(t)
 			t.Fatalf("the relay started on a listen address another process holds")
 		}
-		if !strings.Contains(start.StderrLast, "relay.listen") {
-			t.Errorf("the failure %q does not name relay.listen", start.StderrLast)
+		if start.ExitCode == 0 {
+			t.Errorf("the relay exited with code 0, want nonzero")
+		}
+		for _, want := range []string{"relay.listen", "address already in use"} {
+			if !strings.Contains(start.StderrLast, want) {
+				t.Errorf("the failure %q does not name %q", start.StderrLast, want)
+			}
 		}
 	})
 }
@@ -132,6 +142,22 @@ func TestREQRelay067_ListenPort(t *testing.T) {
 		RelayMode: harness.RelayModeSelfSigned,
 	})
 	rn := rc.relay(t, "relay1")
+
+	// The relay listens on 17444 by default: start it on a configuration that
+	// does not set relay.listen, so the port is the product's default rather than
+	// one the harness wrote, and check the port and the listener.
+	rn.Stop(t, syscall.SIGTERM)
+	configPath := rc.paths["relay1"].ConfigFile
+	defaultConfig := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n", rn.Address())
+	replaceFileAsAccount(t, rc.c.Node("relay1").Exec, configPath, []byte(defaultConfig), 0o600)
+	if res := rc.c.Node("relay1").Exec(t, []string{"grep", "-q", "listen:", configPath}, nil); res.ExitCode == 0 {
+		t.Fatalf("the default listen configuration still sets relay.listen")
+	}
+	start := rn.Start(t)
+	if !start.Running {
+		t.Fatalf("the relay did not start on its default listen: exit code %d: %s", start.ExitCode, start.StderrLast)
+	}
+	waitRelayServing(t, rn)
 	status, ok := rn.Status(t)
 	if !ok {
 		t.Fatalf("the relay has no status record")
@@ -186,9 +212,11 @@ func TestREQRelay103_FilePermissionsChecked(t *testing.T) {
 	oldKey := usersFileKey("alice", "old")
 	newKey := usersFileKey("alice", "new")
 	writeRelayUsersContent(t, relayNode, paths.UsersFile, oldKey, 0o600)
+	owner, groupID := relayFileOwnerAndGID(t, relayNode, paths.UsersFile)
+	ownerGroup := owner + ":" + groupID
 
 	// A start with the users file writable by its group is refused, naming the
-	// file and the mode required.
+	// file, its owner and group, its current mode and the mode required.
 	replaceFileAsAccount(t, relayNode.Exec, paths.ConfigFile, []byte(config), 0o600)
 	writeRelayUsersContent(t, relayNode, paths.UsersFile, oldKey, 0o664)
 	start := c.StartRelayProc(t, "relay1", harness.RelayProcSpec{StatusFile: paths.StatusFile})
@@ -197,13 +225,14 @@ func TestREQRelay103_FilePermissionsChecked(t *testing.T) {
 		c.WaitRelayProc(t, "relay1", 0)
 		t.Fatalf("the relay started on a group-writable users file")
 	}
-	for _, want := range []string{paths.UsersFile, "0600"} {
+	for _, want := range []string{paths.UsersFile, "0664", "0600", ownerGroup} {
 		if !strings.Contains(start.StderrLast, want) {
 			t.Errorf("the failure %q does not name %q", start.StderrLast, want)
 		}
 	}
 
-	// A start with the configuration file at mode 0640 is refused.
+	// A start with the configuration file at mode 0640 is refused, naming the
+	// file, its owner and group, its current mode and the mode required.
 	writeRelayUsersContent(t, relayNode, paths.UsersFile, oldKey, 0o600)
 	replaceFileAsAccount(t, relayNode.Exec, paths.ConfigFile, []byte(config), 0o640)
 	start = c.StartRelayProc(t, "relay1", harness.RelayProcSpec{StatusFile: paths.StatusFile})
@@ -212,7 +241,7 @@ func TestREQRelay103_FilePermissionsChecked(t *testing.T) {
 		c.WaitRelayProc(t, "relay1", 0)
 		t.Fatalf("the relay started on a group-readable configuration file")
 	}
-	for _, want := range []string{paths.ConfigFile, "0600"} {
+	for _, want := range []string{paths.ConfigFile, "0640", "0600", ownerGroup} {
 		if !strings.Contains(start.StderrLast, want) {
 			t.Errorf("the failure %q does not name %q", start.StderrLast, want)
 		}
@@ -245,10 +274,22 @@ func TestREQRelay103_FilePermissionsChecked(t *testing.T) {
 		if !ok {
 			return false, "no status record"
 		}
-		return strings.Contains(status.UsersError, "0620"), status.UsersError
+		return strings.Contains(status.UsersError, paths.UsersFile) && strings.Contains(status.UsersError, "0620"), status.UsersError
 	})
-	if log := string(c.RelayProcLog(t, "relay1")); !strings.Contains(log, "0620") {
-		t.Errorf("the log does not name the mode it refused")
+	// The status record and the log both state that the file was not adopted and
+	// name it.
+	status, _ := relayStatusFile(t, relayNode, paths.StatusFile)
+	warning := warningOf(status, "users_not_adopted")
+	if warning == nil {
+		t.Errorf("the status record carries no users_not_adopted warning: %v", status.Warnings)
+	} else if !strings.Contains(warning.Message, paths.UsersFile) || !strings.Contains(warning.Message, "adopted before") {
+		t.Errorf("the users_not_adopted warning %q does not name %s and state it was not adopted", warning.Message, paths.UsersFile)
+	}
+	log := string(c.RelayProcLog(t, "relay1"))
+	for _, want := range []string{paths.UsersFile, "not adopted", "0620"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log does not state %q about the refused change", want)
+		}
 	}
 	probeRelayKey(t, c, relayAddr, newKey, "key_unknown")
 
@@ -387,6 +428,23 @@ func listenPort(t testing.TB, listen string) string {
 		t.Fatalf("the status record's listen %q is not host:port: %v", listen, err)
 	}
 	return port
+}
+
+// relayFileOwnerAndGID returns the decimal owner uid and group id of path, as
+// the relay's permission failure text names them.
+func relayFileOwnerAndGID(t testing.TB, node *harness.Node, path string) (owner, groupID string) {
+	t.Helper()
+	// The permission text names the owner by its decimal uid and the group by its
+	// decimal gid, because the user-level rule knows the uid, not the account name.
+	res := node.Exec(t, []string{"sh", "-c", `id -u; stat -c %g "$1"`, "sh", path}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("reading the owner and group of %s: %s%s", path, res.Stdout, res.Stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("the owner and group of %s read as %q", path, res.Stdout)
+	}
+	return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
 }
 
 // writeRelayUsers writes a users and keys file as the relay node's account.

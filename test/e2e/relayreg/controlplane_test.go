@@ -3,10 +3,10 @@
 package relayreg
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/wangzw/peers/test/e2e/harness"
 )
@@ -126,6 +126,10 @@ func TestREQRelay071_BrowserRequestsRefused(t *testing.T) {
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice"}},
+		// A low registration count lowers the per-key request rate to
+		// registrations+10, so the Origin refusals below would exhaust it if they
+		// were charged to the key.
+		RelayConfig: map[string]string{"relay1": "limits:\n  registrations: 5\n"},
 	})
 	rn := rc.relay(t, "relay1")
 	key := rc.key(t, "relay1", "alice")
@@ -149,31 +153,139 @@ func TestREQRelay071_BrowserRequestsRefused(t *testing.T) {
 		checkResponseHeaders(t, leg.Answer, req.name)
 	}
 
-	usage := userUsage(t, rn, "alice")
+	// The registration event stream response has no-store too.
+	regLeg, regID := openStreamRegistration(t, rc, rn, key, "cp071stream")
+	checkResponseHeaders(t, regLeg.Answer, "POST /v2/registrations")
+
+	// A keepalive answer is a 204 that carries no-store.
+	keep := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "request", Bound: harness.EventTimeout,
+		Request: &harness.RelayClientRequest{
+			Method: "POST", Path: "/v2/registrations/" + regID + "/keepalive",
+			Header: map[string]string{"Authorization": auth},
+		},
+	})
+	if keep.Answer.Status != 204 {
+		t.Errorf("POST .../keepalive answered %d, want 204", keep.Answer.Status)
+	}
+	checkResponseHeaders(t, keep.Answer, "POST .../keepalive")
+	rc.c.RelayClientClose(t, "hostA", regLeg.Leg)
+
+	// An accept answer carries no-store.
+	accept, acceptLegs := openScriptedAccept(t, rc, rn, key, "cp071accept")
+	checkResponseHeaders(t, accept.Answer, "POST .../accept")
+	for _, leg := range acceptLegs {
+		rc.c.RelayClientClose(t, "hostA", leg)
+	}
+
+	// A /v2/connect refusal carries no-store.
+	refused := openDataplaneConnect(t, rc.c, "hostA", "wss://"+rn.Address()+"/v2/connect", "prt_not-a-relay-token")
+	if refused.Answer.Kind != "refused" {
+		t.Errorf("GET /v2/connect with an unusable token answered %q (%s), want refused", refused.Answer.Kind, refused.Answer.Reason)
+	}
+	checkResponseHeaders(t, refused.Answer, "GET /v2/connect refusal")
+
+	// A request carrying an Origin header is refused before its credential is
+	// checked: an unissued key still answers bad_request, not key_unknown.
 	origin := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
 		Addr: rn.Address(), Kind: "request", Bound: harness.EventTimeout,
 		Request: &harness.RelayClientRequest{
 			Method: "GET", Path: "/v2/me", KeepOpen: true,
-			Header: map[string]string{"Authorization": auth, "Origin": "https://example.test"},
+			Header: map[string]string{"Authorization": "Bearer " + unissuedKey, "Origin": "https://example.test"},
 		},
 	})
 	if origin.Answer.Kind != "refused" || origin.Answer.Reason != "bad_request" {
-		t.Fatalf("a request with an Origin header answered %q (%s), want refused bad_request",
+		t.Fatalf("a request with an Origin header and an unissued key answered %q (%s), want refused bad_request",
 			origin.Answer.Kind, origin.Answer.Reason)
 	}
 	checkResponseHeaders(t, origin.Answer, "GET /v2/me with an Origin header")
 	if !origin.Answer.Close {
 		t.Errorf("the Origin refusal did not state that the connection closes")
 	}
+	harness.Eventually(t, harness.EventTimeout, "the Origin refusal to close the connection", func() (bool, string) {
+		return rc.c.RelayClientEvents(t, "hostA", origin.Leg).Closed, "the leg is open"
+	})
 
-	// The refusal came before the credential was checked, so the key's relay
-	// user is charged nothing.
-	time.Sleep(time.Second)
-	after := userUsage(t, rn, "alice")
-	if after.ControlConnections != usage.ControlConnections || after.BytesSent != usage.BytesSent {
-		t.Errorf("the Origin refusal charged %s: control connections %d then %d, bytes %d then %d",
-			"alice", usage.ControlConnections, after.ControlConnections, usage.BytesSent, after.BytesSent)
+	// The Origin refusals charged the key nothing. Their count exceeds the
+	// per-key rate the low registration count leaves, so a normal request under
+	// that key is still served only if the refusals were not charged to it.
+	rateKey, _ := rn.IssueKey(t, "alice")
+	rateAuth := "Bearer " + rateKey
+	for i := 0; i < 16; i++ {
+		o := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+			Addr: rn.Address(), Kind: "request", Bound: harness.EventTimeout,
+			Request: &harness.RelayClientRequest{
+				Method: "GET", Path: "/v2/me",
+				Header: map[string]string{"Authorization": rateAuth, "Origin": "https://example.test"},
+			},
+		})
+		if o.Answer.Kind != "refused" || o.Answer.Reason != "bad_request" {
+			t.Fatalf("Origin request %d answered %q (%s), want refused before its credential is checked", i+1, o.Answer.Kind, o.Answer.Reason)
+		}
 	}
+	me := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "request", Bound: harness.EventTimeout,
+		Request: &harness.RelayClientRequest{Method: "GET", Path: "/v2/me", Header: map[string]string{"Authorization": rateAuth}},
+	})
+	if me.Answer.Kind != "answered" || me.Answer.Status != 200 {
+		t.Errorf("the Origin refusals charged the key: a normal GET /v2/me answered %q (%s) with status %d",
+			me.Answer.Kind, me.Answer.Reason, me.Answer.Status)
+	}
+}
+
+// openStreamRegistration opens a scripted registration and returns its leg and
+// the registration id the relay assigned, decoded from the event stream's first
+// event.
+func openStreamRegistration(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key, identity string) (harness.RelayClientLeg, string) {
+	t.Helper()
+	leg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: identity, Addr: rn.Address(), Kind: "register", APIKey: key, Bound: harness.EventTimeout,
+	})
+	if leg.Answer.Kind != "registered" {
+		t.Fatalf("the scripted registration answered %q (%s), want registered", leg.Answer.Kind, leg.Answer.Reason)
+	}
+	var event struct {
+		RegistrationID string `json:"registration_id"`
+	}
+	if err := json.Unmarshal(leg.Answer.Body, &event); err != nil || event.RegistrationID == "" {
+		t.Fatalf("the registered event body %q names no registration id: %v", leg.Answer.Body, err)
+	}
+	return leg, event.RegistrationID
+}
+
+// openScriptedAccept opens a scripted target registration, dials it without a
+// data connection and opens the accept leg, returning that leg's answer and the
+// legs opened so the caller can close them.
+func openScriptedAccept(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key, identity string) (harness.RelayClientLeg, []string) {
+	t.Helper()
+	id := rcRendezvousID(t, rc.c, "hostA", identity, rn.Address())
+	target := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: identity, Addr: rn.Address(), Kind: "register", APIKey: key, Bound: harness.EventTimeout,
+	})
+	if target.Answer.Kind != "registered" {
+		t.Fatalf("the accept target's registration answered %q (%s), want registered", target.Answer.Kind, target.Answer.Reason)
+	}
+	dialCh := make(chan harness.RelayClientLeg, 1)
+	go func() {
+		dialCh <- rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+			Addr: rn.Address(), Kind: "dial", APIKey: key, DialID: id, NoData: true, Bound: harness.EventTimeout,
+		})
+	}()
+	var dialID string
+	harness.Eventually(t, harness.EventTimeout, "the target to receive the dial", func() (bool, string) {
+		for _, event := range rc.c.RelayClientEvents(t, "hostA", target.Leg).Events {
+			if event.Kind == "dial" && event.DialID != "" {
+				dialID = event.DialID
+				return true, ""
+			}
+		}
+		return false, "no dial notification"
+	})
+	accept := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "accept", APIKey: key, AcceptID: dialID, Bound: harness.EventTimeout,
+	})
+	dial := <-dialCh
+	return accept, []string{target.Leg, dial.Leg, accept.Leg}
 }
 
 // checkResponseHeaders requires answer to carry Cache-Control: no-store and no
