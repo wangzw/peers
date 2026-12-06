@@ -1,14 +1,19 @@
 package broker
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/relayproto"
 )
 
 func fingerprintBytes(b byte) []byte {
@@ -422,6 +427,58 @@ func TestPeerStatusDetailTable(t *testing.T) {
 			want: "relay relay.example.net:17444 cannot join the connection at this time",
 		},
 		{
+			name: "target not registered at a relay",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureTargetNotRegistered,
+				Relay:  "relay.example.net:17444",
+			}},
+			want: "target not registered at the relay relay.example.net:17444",
+		},
+		{
+			name: "relay full",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureRelayFull,
+				Relay:  "relay.example.net:17444",
+			}},
+			want: "relay relay.example.net:17444 is full",
+		},
+		{
+			name: "quota used up until a time",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureQuotaExhausted,
+				Relay:  "relay.example.net:17444",
+				Until:  time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
+			}},
+			want: "relay relay.example.net:17444 refused: this relay user's traffic quota is used up until 2026-12-07T00:00:00Z",
+		},
+		{
+			name: "quota used up without a reset time",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureQuotaExhausted,
+				Relay:  "relay.example.net:17444",
+			}},
+			want: "relay relay.example.net:17444 refused: this relay user's traffic quota is used up",
+		},
+		{
+			name: "user limit with limit and value",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason:     RelayFailureUserLimit,
+				Relay:      "relay.example.net:17444",
+				Limit:      "relayed connections",
+				LimitValue: 32,
+			}},
+			want: "relay relay.example.net:17444 refused: this relay user exceeded a limit: relayed connections (32)",
+		},
+		{
+			name: "user limit with limit only",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureUserLimit,
+				Relay:  "relay.example.net:17444",
+				Limit:  "relayed connections",
+			}},
+			want: "relay relay.example.net:17444 refused: this relay user exceeded a limit: relayed connections",
+		},
+		{
 			name: "version incompatible with peer version and wrong endpoint through a relay",
 			st: PeerLinkStatus{
 				Failure: FailureVersionIncompatible,
@@ -486,6 +543,50 @@ func TestPeerStatusDetailTable(t *testing.T) {
 				t.Fatalf("peerStatusDetail(%+v, %v) = %q, want %q", tt.st, tt.refused, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestPeerStatusDetailQuotaResetFromFacts checks that a quota failure with no
+// reset time of its own takes the reset time from the relay's latest facts.
+func TestPeerStatusDetailQuotaResetFromFacts(t *testing.T) {
+	const relay = "relay.example.net:17444"
+	resets := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	peer := pairing.Peer{Fingerprint: fp(8), Alias: "hostH", Role: pairing.RoleDialer}
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fakePairing{peers: []pairing.Peer{peer}}
+		d.PeerLinks = &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			peer.Fingerprint: {Phase: LinkBackoff, RelayFailure: RelayFailure{
+				Reason: RelayFailureQuotaExhausted,
+				Relay:  relay,
+			}},
+		}}
+		d.Relays = &fakeRelayStates{states: []relayclient.Status{{
+			Name:    "primary",
+			Address: relay,
+			State:   relayclient.Registered,
+			Facts: &relayclient.RelayFacts{
+				Canonical: relay,
+				Limits:    relayproto.MeLimits{Quota: 1},
+				Usage:     relayproto.MeUsage{QuotaResetsAt: &resets},
+			},
+		}}}
+	})
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	var entry *localpb.BrokerInfo
+	for _, info := range list.GetBrokers() {
+		if bytes.Equal(info.GetFingerprint(), peer.Fingerprint[:]) {
+			entry = info
+		}
+	}
+	if entry == nil {
+		t.Fatal("ListBrokers returned no entry for the peer")
+	}
+	if want := "relay " + relay + " refused: this relay user's traffic quota is used up until 2026-12-07T00:00:00Z"; entry.GetStatusDetail() != want {
+		t.Fatalf("status_detail = %q, want %q", entry.GetStatusDetail(), want)
 	}
 }
 

@@ -103,11 +103,17 @@ func mapRelayFailure(f link.RelayFailure) RelayFailure {
 		kind = RelayFailureUserLimit
 	case link.RelayFailCannotJoin:
 		kind = RelayFailureCannotJoin
+	case link.RelayFailTargetNotRegistered:
+		kind = RelayFailureTargetNotRegistered
+	case link.RelayFailRelayFull:
+		kind = RelayFailureRelayFull
+	case link.RelayFailQuotaExhausted:
+		kind = RelayFailureQuotaExhausted
 	}
 	if kind == RelayFailureNone {
 		return RelayFailure{}
 	}
-	return RelayFailure{Reason: kind, Relay: f.Relay}
+	return RelayFailure{Reason: kind, Relay: f.Relay, Limit: f.Limit, LimitValue: f.LimitValue, Until: f.Until}
 }
 
 // peerLinkStatus converts a link state. The detail carries the peer's version

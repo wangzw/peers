@@ -224,16 +224,16 @@ func TestConnectEventFailures(t *testing.T) {
 			wantDetail: "relay failed: cannot_join; address " + address,
 		},
 		{
-			name: "relay full is unspecified",
+			name: "relay full",
 			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
 				&relayclient.Error{Reason: relayclient.RelayFull, Name: "lab", Relay: "relay.example:17444"}),
-			wantDetail: "relay failed: unspecified; address " + address,
+			wantDetail: "relay failed: relay_full; address " + address,
 		},
 		{
-			name: "relay quota exhausted is unspecified",
+			name: "relay quota exhausted",
 			err: fmt.Errorf("%w: %w", pairing.ErrPeerUnreachable,
 				&relayclient.Error{Reason: relayclient.QuotaExhausted, Name: "lab", Relay: "relay.example:17444"}),
-			wantDetail: "relay failed: unspecified; address " + address,
+			wantDetail: "relay failed: quota_exhausted; address " + address,
 		},
 		{
 			name: "relay reason none is unspecified",

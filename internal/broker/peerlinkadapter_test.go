@@ -2,6 +2,7 @@ package broker
 
 import (
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
@@ -110,6 +111,50 @@ func TestPeerLinkStatusLinkPath(t *testing.T) {
 			want: PeerLinkStatus{
 				Phase:        LinkBackoff,
 				RelayFailure: RelayFailure{Reason: RelayFailureCannotJoin, Relay: "r.example:17444"},
+			},
+		},
+		{
+			name: "target not registered",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailTargetNotRegistered, Relay: "r.example:17444"},
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureTargetNotRegistered, Relay: "r.example:17444"},
+			},
+		},
+		{
+			name: "relay full",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailRelayFull, Relay: "r.example:17444"},
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureRelayFull, Relay: "r.example:17444"},
+			},
+		},
+		{
+			name: "quota used up",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailQuotaExhausted, Relay: "r.example:17444", Until: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)},
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureQuotaExhausted, Relay: "r.example:17444", Until: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)},
+			},
+		},
+		{
+			name: "user limit with the limit and its value",
+			in: link.LinkState{
+				Phase:            link.PhaseBackoff,
+				LastRelayFailure: link.RelayFailure{Reason: link.RelayFailUserLimit, Relay: "r.example:17444", Limit: "relayed connections", LimitValue: 32},
+			},
+			want: PeerLinkStatus{
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureUserLimit, Relay: "r.example:17444", Limit: "relayed connections", LimitValue: 32},
 			},
 		},
 		{
