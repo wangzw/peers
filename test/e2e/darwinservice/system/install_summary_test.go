@@ -145,6 +145,7 @@ func breakAuditPath(t *testing.T, path string) {
 	if err := sudo("mkdir", "-m", "0755", path); err != nil {
 		t.Fatalf("replacing %s with a directory: %v", path, err)
 	}
+	t.Cleanup(func() { _ = sudo("rmdir", path) })
 }
 
 func preserveSystemFile(t *testing.T, path string) {
@@ -152,11 +153,15 @@ func preserveSystemFile(t *testing.T, path string) {
 
 	backup := path + ".e2e-backup"
 	if err := sudo("cp", "-p", path, backup); err != nil {
-		t.Cleanup(func() { _ = sudo("rm", "-rf", path) })
+		t.Cleanup(func() { _ = sudo("rm", "-f", path) })
 		return
 	}
 	t.Cleanup(func() {
-		_ = sudo("rm", "-rf", path)
+		_ = sudo("rm", "-f", path)
+		if err := sudo("test", "-d", path); err == nil {
+			t.Errorf("%s is still a directory at restore time; left the backup at %s", path, backup)
+			return
+		}
 		if err := sudo("mv", backup, path); err != nil {
 			t.Errorf("restoring %s: %v", path, err)
 		}
