@@ -2,11 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/service"
 )
 
@@ -20,18 +26,25 @@ func setDescribeRelaySeam(t *testing.T, fn func(service.Options) (service.RelayV
 // relayStatusRecord is the record every running case prints.
 func relayStatusRecord() service.RelayStatus {
 	return service.RelayStatus{
-		PID:                    4242,
-		Version:                "0.8.0",
-		Listen:                 ":17444",
-		StartedAt:              time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
-		UpdatedAt:              time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
-		CertificateNotAfter:    time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),
-		CertificateFingerprint: "SHA256:abc",
-		Users:                  2,
-		Keys:                   3,
-		Registrations:          4,
-		RelayedConnections:     5,
-		ThrottledConnections:   6,
+		PID:                       4242,
+		Version:                   "0.8.0",
+		Listen:                    ":17444",
+		Address:                   "relay.example.com:17444",
+		TLS:                       "self_signed",
+		SelfSignedNotAfter:        time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),
+		StartedAt:                 time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:                 time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
+		Users:                     2,
+		Keys:                      3,
+		Connections:               5,
+		Unauthenticated:           1,
+		Evictions:                 0,
+		Registrations:             4,
+		PendingDials:              0,
+		RelayedConnections:        1,
+		MaxRelayedConnections:     512,
+		ThrottledConnections:      0,
+		RelayThrottledConnections: 0,
 	}
 }
 
@@ -82,12 +95,27 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 	userBlock := "Relay service, user level\n" +
 		"  state:        running (pid 4242)\n" +
 		"  version:      peers 0.8.0\n" +
+		"  address:      relay.example.com:17444\n" +
+		"  tls:          self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)\n" +
 		"  listen:       :17444\n" +
-		"  certificate:  SHA256:abc (expires 2027-03-03T00:00:00Z)\n" +
 		"  started:      2026-12-03T10:00:00Z\n" +
 		"  users:        2 (3 API keys)\n" +
+		"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
 		"  registrations: 4\n" +
-		"  relayed connections: 5 (6 held to a bandwidth limit)\n"
+		"  pending dials: 0\n" +
+		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n"
+	systemBlock := "Relay service, system level\n" +
+		"  state:        running (pid 4242)\n" +
+		"  version:      peers 0.8.0\n" +
+		"  address:      relay.example.com:17444\n" +
+		"  tls:          self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)\n" +
+		"  listen:       :17444\n" +
+		"  started:      2026-12-03T10:00:00Z\n" +
+		"  users:        2 (3 API keys)\n" +
+		"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
+		"  registrations: 4\n" +
+		"  pending dials: 0\n" +
+		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n"
 
 	stale := relayStatusRecord()
 	stale.AvailableVersion = "0.9.0"
@@ -114,31 +142,24 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 				"  state:        running (pid 4242)\n" +
 				"  note:         the relay has not updated its status since 2026-12-03T10:05:00Z\n" +
 				"  version:      peers 0.8.0\n" +
+				"  address:      relay.example.com:17444\n" +
+				"  tls:          self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)\n" +
 				"  listen:       :17444\n" +
-				"  certificate:  SHA256:abc (expires 2027-03-03T00:00:00Z)\n" +
 				"  started:      2026-12-03T10:00:00Z\n" +
 				"  users:        2 (3 API keys)\n" +
+				"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
 				"  registrations: 4\n" +
-				"  relayed connections: 5 (6 held to a bandwidth limit)\n" +
+				"  pending dials: 0\n" +
+				"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n" +
 				"\n" +
 				"Update: 0.9.0 available (running 0.8.0); run peers update\n",
 			wantOut: exitOK,
 		},
 		{
-			name: "system running with an update",
-			euid: 0,
-			view: service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: stale},
-			want: "Relay service, system level\n" +
-				"  state:        running (pid 4242)\n" +
-				"  version:      peers 0.8.0\n" +
-				"  listen:       :17444\n" +
-				"  certificate:  SHA256:abc (expires 2027-03-03T00:00:00Z)\n" +
-				"  started:      2026-12-03T10:00:00Z\n" +
-				"  users:        2 (3 API keys)\n" +
-				"  registrations: 4\n" +
-				"  relayed connections: 5 (6 held to a bandwidth limit)\n" +
-				"\n" +
-				"Update: 0.9.0 available (running 0.8.0); run sudo peers update\n",
+			name:    "system running with an update",
+			euid:    0,
+			view:    service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: stale},
+			want:    systemBlock + "\n" + "Update: 0.9.0 available (running 0.8.0); run sudo peers update\n",
 			wantOut: exitOK,
 		},
 	}
@@ -168,54 +189,251 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 	}
 }
 
-// TestRelayStatusPrintsUsersWatchWarning checks the Warnings block of a failed
-// users watch and its absence for a working or absent value.
-func TestRelayStatusPrintsUsersWatchWarning(t *testing.T) {
-	block := "Relay service, user level\n" +
+// runRelayStatus runs service status --relay over a view at euid, checks the
+// exit code, the printed block and an empty standard error, and returns the
+// printed block.
+func runRelayStatus(t *testing.T, view service.RelayView, euid, wantCode int, wantOut string) string {
+	t.Helper()
+	setServiceSeams(t,
+		func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
+		nil, nil)
+	setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) { return view, nil })
+	a, stdout, stderr, stub := newDispatchApp("dev")
+	stub.euid = func() int { return euid }
+	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != wantCode {
+		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, wantCode, stderr.String())
+	}
+	if stdout.String() != wantOut {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), wantOut)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	return stdout.String()
+}
+
+// servingLines builds the block of a serving relay with the given address, tls
+// line and pending-restart value; an empty address, tls line or pending-restart
+// value omits its line.
+func servingLines(address, tlsLine, pendingRestart string) string {
+	lines := "Relay service, user level\n" +
 		"  state:        running (pid 4242)\n" +
-		"  version:      peers 0.8.0\n" +
-		"  listen:       :17444\n" +
-		"  certificate:  SHA256:abc (expires 2027-03-03T00:00:00Z)\n" +
+		"  version:      peers 0.8.0\n"
+	if address != "" {
+		lines += "  address:      " + address + "\n"
+	}
+	if tlsLine != "" {
+		lines += "  tls:          " + tlsLine + "\n"
+	}
+	lines += "  listen:       :17444\n" +
 		"  started:      2026-12-03T10:00:00Z\n" +
 		"  users:        2 (3 API keys)\n" +
+		"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
 		"  registrations: 4\n" +
-		"  relayed connections: 5 (6 held to a bandwidth limit)\n"
-	failedSince := time.Date(2026, 12, 3, 10, 4, 0, 0, time.UTC)
+		"  pending dials: 0\n" +
+		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n"
+	if pendingRestart != "" {
+		lines += "  pending restart: " + pendingRestart + "\n"
+	}
+	return lines
+}
+
+// TestRelayStatusPrintsServingFields checks the address line, the tls line in
+// each deployment mode, its validity date, and the pending restart line.
+func TestRelayStatusPrintsServingFields(t *testing.T) {
+	const dateTLS = "self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)"
 	cases := []struct {
-		name  string
-		watch string
-		want  string
+		name           string
+		mutate         func(*service.RelayStatus)
+		address        string
+		tlsLine        string
+		pendingRestart string
 	}{
 		{
-			name:  "failed",
-			watch: "failed: injected by the test",
-			want: block + "\n" +
-				"Warnings:\n" +
-				"  watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected by the test; the relay reads the file every 2 seconds\n",
+			name:    "self_signed with a validity date",
+			mutate:  func(*service.RelayStatus) {},
+			address: "relay.example.com:17444",
+			tlsLine: dateTLS,
 		},
-		{name: "ok", watch: "ok", want: block},
-		{name: "absent", watch: "", want: block},
+		{
+			name:    "self_signed without a validity date",
+			mutate:  func(r *service.RelayStatus) { r.SelfSignedNotAfter = time.Time{} },
+			address: "relay.example.com:17444",
+			tlsLine: "self_signed",
+		},
+		{
+			name:    "off behind a gateway",
+			mutate:  func(r *service.RelayStatus) { r.TLS = "off"; r.SelfSignedNotAfter = time.Time{} },
+			address: "relay.example.com:17444",
+			tlsLine: "off",
+		},
+		{
+			name:    "no address",
+			mutate:  func(r *service.RelayStatus) { r.Address = "" },
+			address: "",
+			tlsLine: dateTLS,
+		},
+		{
+			name:    "no tls",
+			mutate:  func(r *service.RelayStatus) { r.TLS = "" },
+			address: "relay.example.com:17444",
+			tlsLine: "",
+		},
+		{
+			name: "pending restart",
+			mutate: func(r *service.RelayStatus) {
+				r.PendingRestart = []string{"relay.tls", "relay.listen"}
+			},
+			address:        "relay.example.com:17444",
+			tlsLine:        dateTLS,
+			pendingRestart: "relay.tls, relay.listen (take effect at the next start)",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			record := relayStatusRecord()
-			record.UsersWatch = tc.watch
-			record.UsersWatchFailedSince = failedSince
-			setServiceSeams(t,
-				func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
-				nil, nil)
-			setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) {
-				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}, nil
-			})
-			a, stdout, stderr, stub := newDispatchApp("dev")
-			stub.euid = func() int { return 1000 }
-			if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitOK {
-				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
-			}
-			if stdout.String() != tc.want {
-				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
-			}
+			tc.mutate(&record)
+			runRelayStatus(t,
+				service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record},
+				1000, exitOK, servingLines(tc.address, tc.tlsLine, tc.pendingRestart))
 		})
+	}
+}
+
+// TestRelayStatusPrintsWarnings checks that each warning is printed as its
+// message under Warnings in record order, and that no block appears without
+// warnings.
+func TestRelayStatusPrintsWarnings(t *testing.T) {
+	block := servingLines("relay.example.com:17444",
+		"self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)", "")
+	cases := []struct {
+		name     string
+		warnings []service.RelayWarning
+		want     string
+	}{
+		{name: "none", want: block},
+		{
+			name: "users watch failed",
+			warnings: []service.RelayWarning{
+				{Code: "users_watch_failed", Message: "watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds"},
+			},
+			want: block + "\n" +
+				"Warnings:\n" +
+				"  watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds\n",
+		},
+		{
+			name: "several in record order",
+			warnings: []service.RelayWarning{
+				{Code: "plain_http_exposed", Message: "relay.address is set without TLS"},
+				{Code: "address_not_set", Message: "relay.address is not set; the relay runs and serves nothing"},
+			},
+			want: block + "\n" +
+				"Warnings:\n" +
+				"  relay.address is set without TLS\n" +
+				"  relay.address is not set; the relay runs and serves nothing\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			record := relayStatusRecord()
+			record.Warnings = tc.warnings
+			runRelayStatus(t,
+				service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record},
+				1000, exitOK, tc.want)
+		})
+	}
+}
+
+// TestRelayStatusPrintsHolding checks the holding block and its exit code, with
+// the stale note and the update line.
+func TestRelayStatusPrintsHolding(t *testing.T) {
+	record := relayStatusRecord()
+	record.Listen = ""
+	record.Address = ""
+	record.Warnings = []service.RelayWarning{
+		{Code: "address_not_set", Message: "relay.address is not set; the relay runs and serves nothing"},
+	}
+	update := "\nUpdate: 0.9.0 available (running 0.8.0); run peers update\n"
+	warnings := "\nWarnings:\n  relay.address is not set; the relay runs and serves nothing\n"
+	record.AvailableVersion = "0.9.0"
+
+	runRelayStatus(t,
+		service.RelayView{Condition: service.RelayHolding, PID: 4242, Record: record},
+		1000, exitFailure,
+		"Relay service, user level\n"+
+			"  state:        running (pid 4242), not serving\n"+
+			"  version:      peers 0.8.0\n"+
+			"  started:      2026-12-03T10:00:00Z\n"+
+			warnings+update)
+
+	runRelayStatus(t,
+		service.RelayView{Condition: service.RelayHolding, PID: 4242, Record: record, Stale: true},
+		1000, exitFailure,
+		"Relay service, user level\n"+
+			"  state:        running (pid 4242), not serving\n"+
+			"  note:         the relay has not updated its status since 2026-12-03T10:05:00Z\n"+
+			"  version:      peers 0.8.0\n"+
+			"  started:      2026-12-03T10:00:00Z\n"+
+			warnings+update)
+
+	// A holding record may carry an address and pending-restart keys; neither
+	// line belongs to the holding block.
+	guarded := relayStatusRecord()
+	guarded.Listen = ""
+	guarded.Address = "relay.example.com:17444"
+	guarded.PendingRestart = []string{"relay.tls"}
+	guarded.AvailableVersion = "0.9.0"
+	runRelayStatus(t,
+		service.RelayView{Condition: service.RelayHolding, PID: 4242, Record: guarded},
+		1000, exitFailure,
+		"Relay service, user level\n"+
+			"  state:        running (pid 4242), not serving\n"+
+			"  version:      peers 0.8.0\n"+
+			"  started:      2026-12-03T10:00:00Z\n"+
+			update)
+}
+
+// TestRelayStatusPrintsRecordUnreadable checks the unreadable-record block, its
+// reader reason and its exit code, and that no other line is printed.
+func TestRelayStatusPrintsRecordUnreadable(t *testing.T) {
+	reason := "/run/peers/relay-status.json is owned by user 1000, not by the account reading it (0); the status record must be owned by the account that reads it"
+	runRelayStatus(t,
+		service.RelayView{Condition: service.RelayRecordUnreadable, PID: 4242, ReadError: errors.New(reason)},
+		1000, exitFailure,
+		"Relay service, user level\n"+
+			"  state:        running (pid 4242); its status record cannot be read: "+reason+"\n")
+}
+
+// TestRelayStatusEscapesRecordText checks that the address and a warning message
+// taken from the record are escaped, and that the output names no certificate
+// fingerprint.
+func TestRelayStatusEscapesRecordText(t *testing.T) {
+	record := relayStatusRecord()
+	record.Version = "0.8.0\tx"
+	record.Address = "relay.example.com\x1b[31m"
+	record.Warnings = []service.RelayWarning{
+		{Code: "w", Message: "line\nbreak sep"},
+	}
+	want := "Relay service, user level\n" +
+		"  state:        running (pid 4242)\n" +
+		"  version:      peers 0.8.0 x\n" +
+		"  address:      relay.example.com\\x1b[31m\n" +
+		"  tls:          self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)\n" +
+		"  listen:       :17444\n" +
+		"  started:      2026-12-03T10:00:00Z\n" +
+		"  users:        2 (3 API keys)\n" +
+		"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
+		"  registrations: 4\n" +
+		"  pending dials: 0\n" +
+		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n" +
+		"\n" +
+		"Warnings:\n" +
+		"  line break sep\n"
+	out := runRelayStatus(t,
+		service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record},
+		1000, exitOK, want)
+	if strings.Contains(out, "fingerprint") || strings.Contains(out, "certificate:") {
+		t.Errorf("the output names a certificate fingerprint:\n%s", out)
 	}
 }
 
@@ -386,6 +604,302 @@ func TestRelayStatusError(t *testing.T) {
 	}
 }
 
+// relayStatusOptionsForFile returns the options seam for a test that writes a
+// status record file: the relay paths name statusFile and the service manager
+// reports the test process as the installed, running main process, so
+// relayServiceOptions binds the real ReadStatus hook and DescribeRelay reads the
+// file through it.
+func relayStatusOptionsForFile(t *testing.T, root, statusFile string) func(service.Level) (service.Options, error) {
+	t.Helper()
+	return func(level service.Level) (service.Options, error) {
+		return service.Options{
+			Kind:  service.KindRelay,
+			Level: level,
+			GOOS:  "linux",
+			EUID:  0,
+			UID:   0,
+			Home:  t.TempDir(),
+			Root:  root,
+			Run: func(name string, args ...string) ([]byte, error) {
+				if name != "systemctl" {
+					return nil, errors.New("unexpected command " + name)
+				}
+				for _, arg := range args {
+					if arg == "--property" {
+						return []byte(strconv.Itoa(os.Getpid()) + "\n"), nil
+					}
+				}
+				return []byte("enabled"), nil
+			},
+			Relay: service.RelayHooks{
+				Paths: func(int) service.RelayPaths {
+					return service.RelayPaths{StatusFile: statusFile}
+				},
+			},
+		}, nil
+	}
+}
+
+// writeRelayStatusRecord writes a version 2 status record for the test process
+// under root at statusFile and returns the file's rooted path.
+func writeRelayStatusRecord(t *testing.T, root, statusFile string, mutate func(*relay.Status)) string {
+	t.Helper()
+	notAfter := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
+	record := relay.Status{
+		PID:                   os.Getpid(),
+		Version:               "0.9.0",
+		Level:                 "system",
+		StartedAt:             time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:             time.Now().UTC(),
+		Listen:                ":17444",
+		Address:               "relay.example.com:17444",
+		TLS:                   "self_signed",
+		SelfSignedNotAfter:    &notAfter,
+		Users:                 2,
+		Keys:                  3,
+		Connections:           5,
+		Unauthenticated:       1,
+		Registrations:         4,
+		RelayedConnections:    1,
+		MaxRelayedConnections: 512,
+	}
+	if mutate != nil {
+		mutate(&record)
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatalf("marshal the status record: %v", err)
+	}
+	path := filepath.Join(root, statusFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create the status record directory: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write the status record: %v", err)
+	}
+	return path
+}
+
+// runRelayStatusFile runs service status --relay without the DescribeRelay seam,
+// so the record is read from the file through relayServiceOptions' real
+// ReadStatus hook.
+func runRelayStatusFile(t *testing.T, root, statusFile string) (string, int) {
+	t.Helper()
+	setServiceSeams(t, relayStatusOptionsForFile(t, root, statusFile), nil, nil)
+	a, stdout, stderr, stub := newDispatchApp("dev")
+	stub.euid = func() int { return 0 }
+	code := a.run(context.Background(), []string{"service", "status", "--relay"})
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	return stdout.String(), code
+}
+
+// TestRelayStatusReadsTheRecordFile checks that a serving relay's block comes
+// from a version 2 status record file read through the real ReadStatus hook.
+func TestRelayStatusReadsTheRecordFile(t *testing.T) {
+	root := t.TempDir()
+	const statusFile = "/run/peers/relay-status.json"
+	writeRelayStatusRecord(t, root, statusFile, nil)
+
+	out, code := runRelayStatusFile(t, root, statusFile)
+	if code != exitOK {
+		t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+	}
+	wantLines := []string{
+		"Relay service, system level",
+		fmt.Sprintf("state:        running (pid %d)", os.Getpid()),
+		"version:      peers 0.9.0",
+		"address:      relay.example.com:17444",
+		"tls:          self_signed (self-signed certificate valid until 2027-03-03T00:00:00Z)",
+		"listen:       :17444",
+		"users:        2 (3 API keys)",
+		"connections:  5 (1 unauthenticated; 0 evicted since start)",
+		"registrations: 4",
+		"pending dials: 0",
+		"relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)",
+	}
+	for _, want := range wantLines {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("stdout = %q, want a line %q", out, want)
+		}
+	}
+}
+
+// TestRelayStatusReadsAnUnreadableRecordFile checks that a record file the
+// reader refuses is shown as unreadable, naming its path, and exits 1.
+func TestRelayStatusReadsAnUnreadableRecordFile(t *testing.T) {
+	root := t.TempDir()
+	const statusFile = "/run/peers/relay-status.json"
+	path := writeRelayStatusRecord(t, root, statusFile, nil)
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatalf("chmod the status record: %v", err)
+	}
+
+	out, code := runRelayStatusFile(t, root, statusFile)
+	if code != exitFailure {
+		t.Fatalf("run(service status --relay) = %d, want %d", code, exitFailure)
+	}
+	if !strings.Contains(out, fmt.Sprintf("state:        running (pid %d); its status record cannot be read:", os.Getpid())) {
+		t.Errorf("stdout = %q, want the unreadable-record state", out)
+	}
+	if !strings.Contains(out, path) {
+		t.Errorf("stdout = %q, want it to name the record's path %q", out, path)
+	}
+	if !strings.Contains(out, "has mode 0666") {
+		t.Errorf("stdout = %q, want it to name the refused permission", out)
+	}
+}
+
+// TestRelayStatusPrintsEveryWarningCode checks that each warning code of P4
+// section 7.2 and the holding warning prints its message as a line under
+// Warnings.
+func TestRelayStatusPrintsEveryWarningCode(t *testing.T) {
+	messages := []struct{ code, message string }{
+		{"memory_caps", "relay.max_relayed_connections 512 and relay.max_connections 2048 need about 184 MiB, more than half of the 320 MiB available to the relay (cgroup); lower relay.max_relayed_connections to 292 or give the relay more memory"},
+		{"connection_caps", "relay.max_relayed_connections 512 and relay.max_connections 2048 may refuse relayed connections as relay_full before relay.max_relayed_connections is reached"},
+		{"plain_http_exposed", "relay.listen :17444 is not a loopback address and relay.tls is off; the hop from the gateway must be the loopback interface or a network that encrypts it"},
+		{"untrusted_forwarding", "12 requests carried forwarding headers from an untrusted peer, the most recent from 203.0.113.9"},
+		{"obsolete_keys", "relay.tls_cert_file and relay.tls_key_file are no longer used and ignored"},
+		{"users_watch_failed", "watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds"},
+		{"users_not_adopted", "the users and keys file /etc/peers/relay-users.yaml could not be read; the relay keeps the users and keys file it adopted before"},
+		{"config_not_adopted", "the configuration file /etc/peers/relay.yaml could not be read; the relay keeps the configuration it adopted before"},
+		{"usage_restored", "the usage file was unreadable at start; counters continued from the backup saved at 2026-12-03T10:00:00Z"},
+		{"usage_reset", "the usage file and its backup were unreadable at start; counters restarted from zero"},
+	}
+	for _, tc := range messages {
+		t.Run(tc.code, func(t *testing.T) {
+			record := relayStatusRecord()
+			record.Warnings = []service.RelayWarning{{Code: tc.code, Message: tc.message}}
+			out := relayStatusOutput(t,
+				service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}, 1000)
+			if want := "Warnings:\n  " + tc.message + "\n"; !strings.Contains(out, want) {
+				t.Errorf("stdout = %q, want it to contain %q", out, want)
+			}
+		})
+	}
+
+	t.Run("holding address_not_set", func(t *testing.T) {
+		record := relayStatusRecord()
+		record.Listen = ""
+		record.Address = ""
+		message := "relay.address is not set in /etc/peers/relay.yaml, so the relay serves nothing: set it to the host:port Brokers use to reach this relay"
+		record.Warnings = []service.RelayWarning{{Code: "address_not_set", Message: message}}
+		out := relayStatusOutput(t,
+			service.RelayView{Condition: service.RelayHolding, PID: 4242, Record: record}, 1000)
+		if want := "  state:        running (pid 4242), not serving\n"; !strings.Contains(out, want) {
+			t.Errorf("stdout = %q, want it to contain %q", out, want)
+		}
+		if want := "Warnings:\n  " + message + "\n"; !strings.Contains(out, want) {
+			t.Errorf("stdout = %q, want it to contain %q", out, want)
+		}
+	})
+}
+
+// relayStatusOutput runs service status --relay over an injected view and
+// returns the printed block.
+func relayStatusOutput(t *testing.T, view service.RelayView, euid int) string {
+	t.Helper()
+	setServiceSeams(t,
+		func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
+		nil, nil)
+	setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) { return view, nil })
+	a, stdout, stderr, stub := newDispatchApp("dev")
+	stub.euid = func() int { return euid }
+	_ = a.run(context.Background(), []string{"service", "status", "--relay"})
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	return stdout.String()
+}
+
+// TestRelayStatusEscapesEachRecordField checks every field taken from the record
+// whose escaping the output relies on: listen, pending restart, available
+// version, the reader's error and the tls mode.
+func TestRelayStatusEscapesEachRecordField(t *testing.T) {
+	cases := []struct {
+		name string
+		view func() service.RelayView
+		want string
+		raw  string
+	}{
+		{
+			name: "listen",
+			view: func() service.RelayView {
+				record := relayStatusRecord()
+				record.Listen = ":17444\x1b]x"
+				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}
+			},
+			want: "  listen:       :17444\\x1b]x\n",
+			raw:  "\x1b",
+		},
+		{
+			name: "pending restart",
+			view: func() service.RelayView {
+				record := relayStatusRecord()
+				record.PendingRestart = []string{"relay.tls\x07"}
+				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}
+			},
+			want: "  pending restart: relay.tls\\x07 (take effect at the next start)\n",
+			raw:  "\x07",
+		},
+		{
+			name: "available version",
+			view: func() service.RelayView {
+				record := relayStatusRecord()
+				record.AvailableVersion = "0.9.0\x07"
+				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}
+			},
+			want: "Update: 0.9.0\\x07 available (running 0.8.0); run peers update\n",
+			raw:  "\x07",
+		},
+		{
+			name: "update running version",
+			view: func() service.RelayView {
+				record := relayStatusRecord()
+				record.AvailableVersion = "0.9.0"
+				record.Version = "0.8.0\x1b"
+				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}
+			},
+			want: "Update: 0.9.0 available (running 0.8.0\\x1b); run peers update\n",
+			raw:  "\x1b",
+		},
+		{
+			name: "tls mode",
+			view: func() service.RelayView {
+				record := relayStatusRecord()
+				record.TLS = "self_signed\x07"
+				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}
+			},
+			want: "  tls:          self_signed\\x07\n",
+			raw:  "\x07",
+		},
+		{
+			name: "reader error",
+			view: func() service.RelayView {
+				return service.RelayView{
+					Condition: service.RelayRecordUnreadable,
+					PID:       4242,
+					ReadError: errors.New("/run/peers/relay-status.json is \x1b damaged"),
+				}
+			},
+			want: "  state:        running (pid 4242); its status record cannot be read: /run/peers/relay-status.json is \\x1b damaged\n",
+			raw:  "\x1b",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := relayStatusOutput(t, tc.view(), 1000)
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("stdout = %q, want it to contain %q", out, tc.want)
+			}
+			if strings.Contains(out, tc.raw) {
+				t.Errorf("stdout = %q, want the raw control character escaped", out)
+			}
+		})
+	}
+}
+
 // TestRelayStatusDoesNotContactTheBroker checks that status --relay reads the
 // relay only and never the Broker.
 func TestRelayStatusDoesNotContactTheBroker(t *testing.T) {
@@ -411,4 +925,66 @@ func TestRelayStatusDoesNotContactTheBroker(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Relay service, user level") {
 		t.Fatalf("stdout = %q, want the relay header", stdout.String())
 	}
+}
+
+// TestRelayStatusReadsRecordsInEachState checks the output and exit code of
+// records read from files through the real ReadStatus hook: an off deployment
+// mode, a holding relay, a stale record and a missing record.
+func TestRelayStatusReadsRecordsInEachState(t *testing.T) {
+	const statusFile = "/run/peers/relay-status.json"
+
+	t.Run("off mode", func(t *testing.T) {
+		root := t.TempDir()
+		writeRelayStatusRecord(t, root, statusFile, func(r *relay.Status) {
+			r.TLS = "off"
+			r.SelfSignedNotAfter = nil
+		})
+		out, code := runRelayStatusFile(t, root, statusFile)
+		if code != exitOK {
+			t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+		}
+		if want := "  tls:          off\n"; !strings.Contains(out, want) {
+			t.Errorf("stdout = %q, want a line %q", out, want)
+		}
+	})
+
+	t.Run("holding", func(t *testing.T) {
+		root := t.TempDir()
+		writeRelayStatusRecord(t, root, statusFile, func(r *relay.Status) {
+			r.Listen = ""
+			r.Address = ""
+		})
+		out, code := runRelayStatusFile(t, root, statusFile)
+		if code != exitFailure {
+			t.Fatalf("run(service status --relay) = %d, want %d", code, exitFailure)
+		}
+		if want := fmt.Sprintf("state:        running (pid %d), not serving\n", os.Getpid()); !strings.Contains(out, want) {
+			t.Errorf("stdout = %q, want a line %q", out, want)
+		}
+	})
+
+	t.Run("stale record", func(t *testing.T) {
+		root := t.TempDir()
+		writeRelayStatusRecord(t, root, statusFile, func(r *relay.Status) {
+			r.UpdatedAt = time.Now().Add(-30 * time.Second)
+		})
+		out, code := runRelayStatusFile(t, root, statusFile)
+		if code != exitOK {
+			t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+		}
+		if want := "  note:         the relay has not updated its status since "; !strings.Contains(out, want) {
+			t.Errorf("stdout = %q, want a line %q", out, want)
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		root := t.TempDir()
+		out, code := runRelayStatusFile(t, root, statusFile)
+		if code != exitOK {
+			t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+		}
+		if want := "  state:        starting\n"; !strings.Contains(out, want) {
+			t.Errorf("stdout = %q, want a line %q", out, want)
+		}
+	})
 }

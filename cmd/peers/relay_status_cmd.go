@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
 )
 
@@ -37,35 +38,91 @@ func (a *app) relayServiceStatus() error {
 func (a *app) printRelayServiceStatus(view service.RelayView, level service.Level) {
 	_, _ = fmt.Fprintf(a.stdout, "Relay service, %s level\n", level)
 	switch view.Condition {
-	case service.RelayRunning:
+	case service.RelayRunning, service.RelayHolding:
 		record := view.Record
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", fmt.Sprintf("running (pid %d)", view.PID))
+		state := fmt.Sprintf("running (pid %d)", view.PID)
+		if view.Condition == service.RelayHolding {
+			state += ", not serving"
+		}
+		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", state)
 		if view.Stale {
 			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "note:", "the relay has not updated its status since "+formatRelayTime(record.UpdatedAt))
 		}
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "version:", "peers "+record.Version)
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "listen:", record.Listen)
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "certificate:", fmt.Sprintf("%s (expires %s)", record.CertificateFingerprint, formatRelayTime(record.CertificateNotAfter)))
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "started:", formatRelayTime(record.StartedAt))
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "users:", fmt.Sprintf("%d (%d API keys)", record.Users, record.Keys))
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "registrations:", fmt.Sprintf("%d", record.Registrations))
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "relayed connections:", fmt.Sprintf("%d (%d held to a bandwidth limit)", record.RelayedConnections, record.ThrottledConnections))
-		if record.UsersWatch != "" && record.UsersWatch != "ok" {
-			reason := strings.TrimPrefix(record.UsersWatch, "failed: ")
-			_, _ = fmt.Fprintln(a.stdout)
-			_, _ = fmt.Fprintln(a.stdout, "Warnings:")
-			_, _ = fmt.Fprintf(a.stdout, "  watching the users and keys file has failed since %s: %s; the relay reads the file every 2 seconds\n",
-				formatRelayTime(record.UsersWatchFailedSince), reason)
+		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "version:", "peers "+escapeRelayText(record.Version))
+		if view.Condition == service.RelayRunning {
+			if record.Address != "" {
+				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "address:", escapeRelayText(record.Address))
+			}
+			if record.TLS != "" {
+				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "tls:", relayTLSLine(record))
+			}
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "listen:", escapeRelayText(record.Listen))
 		}
+		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "started:", formatRelayTime(record.StartedAt))
+		if view.Condition == service.RelayRunning {
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "users:", fmt.Sprintf("%d (%d API keys)", record.Users, record.Keys))
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "connections:", fmt.Sprintf("%d (%d unauthenticated; %d evicted since start)", record.Connections, record.Unauthenticated, record.Evictions))
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "registrations:", fmt.Sprintf("%d", record.Registrations))
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "pending dials:", fmt.Sprintf("%d", record.PendingDials))
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "relayed connections:", fmt.Sprintf("%d of %d (%d waiting for bandwidth, %d of them for the relay-wide limit)", record.RelayedConnections, record.MaxRelayedConnections, record.ThrottledConnections, record.RelayThrottledConnections))
+			if len(record.PendingRestart) > 0 {
+				keys := make([]string, len(record.PendingRestart))
+				for i, key := range record.PendingRestart {
+					keys[i] = escapeRelayText(key)
+				}
+				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "pending restart:", strings.Join(keys, ", ")+" (take effect at the next start)")
+			}
+		}
+		a.printRelayWarnings(record.Warnings)
 		if record.AvailableVersion != "" {
 			_, _ = fmt.Fprintln(a.stdout)
-			_, _ = fmt.Fprintf(a.stdout, "Update: %s available (running %s); run %speers update\n", record.AvailableVersion, record.Version, sudoPrefix(level))
+			_, _ = fmt.Fprintf(a.stdout, "Update: %s available (running %s); run %speers update\n", escapeRelayText(record.AvailableVersion), escapeRelayText(record.Version), sudoPrefix(level))
 		}
+	case service.RelayRecordUnreadable:
+		reason := ""
+		if view.ReadError != nil {
+			reason = escapeRelayText(view.ReadError.Error())
+		}
+		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", fmt.Sprintf("running (pid %d); its status record cannot be read: %s", view.PID, reason))
 	case service.RelayStarting:
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", "starting")
 	case service.RelayNotRunning:
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", fmt.Sprintf("not running; start it with %speers service start --relay", sudoPrefix(level)))
 	}
+}
+
+// printRelayWarnings prints the Warnings block when the record carries warnings.
+func (a *app) printRelayWarnings(warnings []service.RelayWarning) {
+	if len(warnings) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(a.stdout)
+	_, _ = fmt.Fprintln(a.stdout, "Warnings:")
+	for _, warning := range warnings {
+		_, _ = fmt.Fprintf(a.stdout, "  %s\n", escapeRelayText(warning.Message))
+	}
+}
+
+// relayTLSLine renders the tls line: the deployment mode, with the validity of
+// the generated certificate only in self_signed mode when the record carries a
+// date.
+func relayTLSLine(record service.RelayStatus) string {
+	line := escapeRelayText(record.TLS)
+	if record.TLS == "self_signed" && !record.SelfSignedNotAfter.IsZero() {
+		return fmt.Sprintf("%s (self-signed certificate valid until %s)", line, formatRelayTime(record.SelfSignedNotAfter))
+	}
+	return line
+}
+
+// escapeRelayText renders text the relay supplies so it occupies one terminal
+// line, applying the rule reference/cli.md states for text the Broker supplies:
+// a tab, a line break, a line separator or a paragraph separator becomes a
+// space, and any other control or Unicode format character is shown as an escape
+// by its code point. At the system level the record is written by the relay
+// account and read by root, so a compromised relay process cannot write terminal
+// control sequences into root's terminal.
+func escapeRelayText(s string) string {
+	return termcmd.SanitizeText(s)
 }
 
 func formatRelayTime(t time.Time) string {

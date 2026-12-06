@@ -554,18 +554,16 @@ func TestDescribeRelayHoldingAndUnreadable(t *testing.T) {
 func relayStatusRecord(t *testing.T, pid int) RelayStatus {
 	t.Helper()
 	return RelayStatus{
-		PID:                    pid,
-		Version:                "0.8.0",
-		AvailableVersion:       "0.8.1",
-		Listen:                 ":17444",
-		StartedAt:              time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
-		UpdatedAt:              time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
-		CertificateNotAfter:    time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),
-		CertificateFingerprint: "SHA256:abc",
-		Users:                  2,
-		Keys:                   3,
-		Registrations:          4,
-		RelayedConnections:     5,
-		ThrottledConnections:   6,
+		PID:                  pid,
+		Version:              "0.8.0",
+		AvailableVersion:     "0.8.1",
+		Listen:               ":17444",
+		StartedAt:            time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:            time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
+		Users:                2,
+		Keys:                 3,
+		Registrations:        4,
+		RelayedConnections:   5,
+		ThrottledConnections: 6,
 	}
 }
