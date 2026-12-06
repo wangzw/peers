@@ -1,11 +1,13 @@
 package relay
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/relayserver"
 )
 
 const (
@@ -231,5 +233,91 @@ func TestKeySetConcurrentSwap(t *testing.T) {
 		if got != (keyedKey{}) {
 			t.Fatalf("iteration %d: refused key returned %+v", i, got)
 		}
+	}
+}
+
+// recordingAdopter records the calls the users-file adoption makes on it and
+// the source and file it was handed.
+type recordingAdopter struct {
+	calls  []string
+	source relayserver.UserSource
+	digest string
+}
+
+func (r *recordingAdopter) SetUsers(source relayserver.UserSource) (finish func()) {
+	r.calls = append(r.calls, "SetUsers")
+	r.source = source
+	return func() { r.calls = append(r.calls, "finish") }
+}
+
+func (r *recordingAdopter) setUsers(f *relayusers.File) {
+	r.calls = append(r.calls, "setUsers")
+	r.digest = f.Digest
+}
+
+// TestRelayUserSourceLookup checks that the source gives the user, key id and
+// state of a valid, a revoked and a disabled user's key, and not found for an
+// unknown hash.
+func TestRelayUserSourceLookup(t *testing.T) {
+	src := newRelayUserSource(testKeyFile())
+	cases := []struct {
+		key  string
+		want relayserver.KeyInfo
+	}{
+		{aliceKey, relayserver.KeyInfo{User: "alice", KeyID: aliceKeyID, State: relayserver.KeyValid}},
+		{revokedKey, relayserver.KeyInfo{User: "alice", KeyID: revokedKeyID, State: relayserver.KeyRevoked}},
+		{carolKey, relayserver.KeyInfo{User: "carol", KeyID: carolKeyID, State: relayserver.UserDisabled}},
+	}
+	for _, tc := range cases {
+		got, ok := src.Lookup(keyHash(tc.key))
+		if !ok {
+			t.Errorf("Lookup(%q) did not find the key", tc.key)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("Lookup(%q) = %+v, want %+v", tc.key, got, tc.want)
+		}
+	}
+	if _, ok := src.Lookup(keyHash(strangerKey)); ok {
+		t.Errorf("Lookup(%q) found a key the file does not hold", strangerKey)
+	}
+}
+
+// TestRelayUserSourceHasUser checks that a user whose keys are all revoked is
+// still held and that an absent user is not.
+func TestRelayUserSourceHasUser(t *testing.T) {
+	f := testKeyFile()
+	f.Users[0].Keys = []relayusers.Key{
+		{ID: aliceKeyID, Hash: relayusers.HashKey(aliceKey), Revoked: testRevokedTime()},
+	}
+	src := newRelayUserSource(f)
+	if !src.HasUser("alice") {
+		t.Error("HasUser(alice) = false, want true while all of alice's keys are revoked")
+	}
+	if src.HasUser("stranger") {
+		t.Error("HasUser(stranger) = true, want false for an absent user")
+	}
+}
+
+// TestAdoptUsersFileOrder checks that the adoption calls SetUsers before it
+// records the file and runs finish after, that it records the file's digest,
+// and that the source it hands the engine holds the file's keys.
+func TestAdoptUsersFileOrder(t *testing.T) {
+	f := testKeyFile()
+	f.Digest = "sha256:0123456789abcdef"
+	var rec recordingAdopter
+	adoptUsersFile(f, &rec)
+
+	if want := []string{"SetUsers", "setUsers", "finish"}; !reflect.DeepEqual(rec.calls, want) {
+		t.Fatalf("adoption calls = %v, want %v", rec.calls, want)
+	}
+	if rec.digest != f.Digest {
+		t.Errorf("recorded digest = %q, want %q", rec.digest, f.Digest)
+	}
+	if rec.source == nil {
+		t.Fatal("SetUsers was handed no source")
+	}
+	if _, ok := rec.source.Lookup(keyHash(aliceKey)); !ok {
+		t.Error("the source handed to SetUsers does not hold alice's key")
 	}
 }

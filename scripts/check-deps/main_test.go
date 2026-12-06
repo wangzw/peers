@@ -229,6 +229,10 @@ func TestCheckEdge(t *testing.T) {
 			from: project("internal/relay"), to: project("relayserver"),
 		},
 		{
+			name: "relay may import relayproto",
+			from: project("internal/relay"), to: project("relayproto"),
+		},
+		{
 			name: "relay may import relayaddr",
 			from: project("internal/relay"), to: project("relayaddr"),
 		},

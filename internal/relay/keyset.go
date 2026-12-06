@@ -101,27 +101,50 @@ func (e keyedEntry) allValid(next map[[32]byte]relayusers.KeyOwner) bool {
 	return true
 }
 
-// relayUserSource is the engine's UserSource over one users and keys file: the
-// state of every key the file holds and every relay user it names.
+// relayUserSource is the engine's UserSource over one users and keys file. Its
+// keys map holds the state of every key the file holds; its users map holds
+// every name the file names, whatever the state of that user's keys.
 type relayUserSource struct {
 	keys  map[[32]byte]relayserver.KeyInfo
 	users map[string]struct{}
 }
 
-// newRelayUserSource returns the engine's user source for f.
 func newRelayUserSource(f *relayusers.File) *relayUserSource {
-	return &relayUserSource{}
+	set := f.KeySet()
+	keys := make(map[[32]byte]relayserver.KeyInfo, len(set))
+	for hash, owner := range set {
+		keys[hash] = relayserver.KeyInfo{
+			User:  owner.User,
+			KeyID: owner.KeyID,
+			State: relayKeyState(owner.State),
+		}
+	}
+	users := make(map[string]struct{}, len(f.Users))
+	for _, u := range f.Users {
+		users[u.Name] = struct{}{}
+	}
+	return &relayUserSource{keys: keys, users: users}
 }
 
-// Lookup returns the key with the given SHA-256 hash and its state. A key the
-// file does not hold is not found.
+func relayKeyState(state relayusers.KeyState) relayserver.KeyState {
+	switch state {
+	case relayusers.KeyRevoked:
+		return relayserver.KeyRevoked
+	case relayusers.UserDisabled:
+		return relayserver.UserDisabled
+	default:
+		return relayserver.KeyValid
+	}
+}
+
 func (s *relayUserSource) Lookup(hash [32]byte) (relayserver.KeyInfo, bool) {
-	return relayserver.KeyInfo{}, false
+	info, ok := s.keys[hash]
+	return info, ok
 }
 
-// HasUser reports whether the file names user, whatever the state of its keys.
 func (s *relayUserSource) HasUser(user string) bool {
-	return false
+	_, ok := s.users[user]
+	return ok
 }
 
 // usersAdopter is what adopting a users and keys file needs from the relay
@@ -130,12 +153,18 @@ type usersAdopter interface {
 	// SetUsers adopts source in the engine and returns the function that ends
 	// what depends on a key the source no longer holds.
 	SetUsers(source relayserver.UserSource) (finish func())
-	// setUsers records f as the adopted users and keys file, whose digest the
-	// status writer reports.
+	// setUsers records f as the adopted file, whose digest the status writer
+	// reports.
 	setUsers(f *relayusers.File)
 }
 
 // adoptUsersFile adopts f as the engine's user source: SetUsers, then the
 // record of f, then finish. The record must follow SetUsers so the status
 // record never names a digest the engine does not authenticate against.
-func adoptUsersFile(f *relayusers.File, adopter usersAdopter) {}
+func adoptUsersFile(f *relayusers.File, adopter usersAdopter) {
+	finish := adopter.SetUsers(newRelayUserSource(f))
+	adopter.setUsers(f)
+	if finish != nil {
+		finish()
+	}
+}
