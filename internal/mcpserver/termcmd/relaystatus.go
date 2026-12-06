@@ -55,6 +55,7 @@ func ReadRelayStatus(ctx context.Context, sel Selector) (RelayStatus, error) {
 			Address: sanitizeText(r.GetAddress()),
 			State:   localpb.RelayStateName(r.GetState()),
 			Detail:  sanitizeText(r.GetDetail()),
+			User:    sanitizeText(r.GetRelayUser().GetName()),
 		})
 	}
 	return out, nil

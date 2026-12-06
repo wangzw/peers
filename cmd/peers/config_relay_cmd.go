@@ -348,8 +348,7 @@ func (a *app) finishRelayChange(ctx context.Context, target relayTarget, digest,
 		return err
 	}
 	if !register {
-		_, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registration off.\n", name)
-		return err
+		return a.waitRelayRegistrationOff(ctx, name, address)
 	}
 	return a.waitRelayOutcome(ctx, name, address)
 }
@@ -399,6 +398,40 @@ func (a *app) waitRelayOutcome(ctx context.Context, name, address string) error 
 						return err
 					}
 					return &exitError{code: exitFailure}
+				}
+			}
+		}
+		sleep(time.Second)
+	}
+}
+
+// waitRelayRegistrationOff reads Status for an entry with registration off at
+// most 30 more seconds, until the relay reports the entry's relay user or a
+// detail. The detail decides when one status shows both.
+func (a *app) waitRelayRegistrationOff(ctx context.Context, name, address string) error {
+	now, sleep := a.relayClock()
+	deadline := now().Add(30 * time.Second)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !now().Before(deadline) {
+			if _, err := fmt.Fprintf(a.stdout, "relay %s has not yet confirmed its key; peers service status shows the outcome\n", name); err != nil {
+				return err
+			}
+			return &exitError{code: exitFailure}
+		}
+		if status, err := a.relayStatusBefore(ctx, deadline); err == nil {
+			if entry := relayStatusNamed(status.Relays, name, address); entry != nil {
+				if entry.Detail != "" {
+					if _, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registration off: %s.\n", name, entry.Detail); err != nil {
+						return err
+					}
+					return &exitError{code: exitFailure}
+				}
+				if entry.User != "" {
+					_, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registration off and the relay accepted its key.\n", name)
+					return err
 				}
 			}
 		}

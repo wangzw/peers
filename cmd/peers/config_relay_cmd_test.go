@@ -233,19 +233,110 @@ func TestConfigRelayAddRegistered(t *testing.T) {
 	}
 }
 
-// TestConfigRelayAddRegistrationOff checks the outcome line of an entry added
-// with registration off.
+// relayRegistrationOffStatus answers with a registration-off entry that reports
+// neither the relay user nor a detail until settledFrom, so the wait's repeated
+// reads are exercised; from then on it reports user and detail.
+func relayRegistrationOffStatus(t *testing.T, path, name, address string, settledFrom int, user, detail string) func(int) (termcmd.RelayStatus, error) {
+	t.Helper()
+	return relayStatusFromFile(t, path, "user", func(call int) []termcmd.RelayEntryStatus {
+		entry := termcmd.RelayEntryStatus{Name: name, Address: address, State: "registration off"}
+		if call >= settledFrom {
+			entry.User = user
+			entry.Detail = detail
+		}
+		return []termcmd.RelayEntryStatus{entry}
+	})
+}
+
+// TestConfigRelayAddRegistrationOff checks that add with registration off reads
+// Status until the relay user appears and prints the accepted line.
 func TestConfigRelayAddRegistrationOff(t *testing.T) {
 	env := newRelayCmdEnv(t, relayCmdHome, nil)
-	env.status = relayStatusFromFile(t, env.path, "user", func(int) []termcmd.RelayEntryStatus {
-		return []termcmd.RelayEntryStatus{{Name: "office", Address: "office.example.net:17447", State: "registration off"}}
-	})
+	env.status = relayRegistrationOffStatus(t, env.path, "office", "office.example.net:17447", 4, "alice", "")
 	env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
 
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-", "--register=false"); code != exitOK {
 		t.Fatalf("add returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
-	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registration off.")
+	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registration off and the relay accepted its key.")
+	if env.statusCalls < 4 {
+		t.Errorf("status calls = %d, want the wait to read Status until the user appears", env.statusCalls)
+	}
+}
+
+// TestConfigRelayAddRegistrationOffDetail checks that add with registration off
+// reads Status until a detail appears, prints it and exits 1, the detail
+// deciding when the relay user is also reported.
+func TestConfigRelayAddRegistrationOffDetail(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	env.status = relayRegistrationOffStatus(t, env.path, "office", "office.example.net:17447", 4, "alice", "the relay rejected the key")
+	env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
+
+	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-", "--register=false"); code != exitFailure {
+		t.Fatalf("add returned %d, want %d", code, exitFailure)
+	}
+	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registration off: the relay rejected the key.")
+	if env.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", env.stderr.String())
+	}
+	if env.statusCalls < 4 {
+		t.Errorf("status calls = %d, want the wait to read Status until the detail appears", env.statusCalls)
+	}
+}
+
+// TestConfigRelayAddRegistrationOffNotConfirmed checks the thirty-second failure
+// when the relay reports neither its user nor a detail, after repeated reads.
+func TestConfigRelayAddRegistrationOffNotConfirmed(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	env.status = relayRegistrationOffStatus(t, env.path, "office", "office.example.net:17447", 1<<30, "", "")
+	env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
+
+	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-", "--register=false"); code != exitFailure {
+		t.Fatalf("add returned %d, want %d", code, exitFailure)
+	}
+	requireRelayCmdLine(t, env.stdout.String(), "relay office has not yet confirmed its key; peers service status shows the outcome")
+	if env.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", env.stderr.String())
+	}
+	if got := env.now.Sub(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)); got < 30*time.Second {
+		t.Errorf("the wait advanced %v, want at least 30s", got)
+	}
+	if env.statusCalls < 30 {
+		t.Errorf("status calls = %d, want the wait to keep reading Status", env.statusCalls)
+	}
+}
+
+// TestConfigRelayChangeRegistrationOff checks that change with registration off
+// reads Status until the relay user appears and prints the accepted line.
+func TestConfigRelayChangeRegistrationOff(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	env.status = relayRegistrationOffStatus(t, env.path, "home", "relay.example.net:17444", 4, "alice", "")
+
+	if code := env.run("change", "home", "--register=false"); code != exitOK {
+		t.Fatalf("change returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay home is registration off and the relay accepted its key.")
+	if env.statusCalls < 4 {
+		t.Errorf("status calls = %d, want the wait to read Status until the user appears", env.statusCalls)
+	}
+}
+
+// TestConfigRelayChangeRegistrationOffDetail checks that change with registration
+// off reads Status until a detail appears, prints it and exits 1.
+func TestConfigRelayChangeRegistrationOffDetail(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	env.status = relayRegistrationOffStatus(t, env.path, "home", "relay.example.net:17444", 4, "", "the relay rejected the key")
+
+	if code := env.run("change", "home", "--register=false"); code != exitFailure {
+		t.Fatalf("change returned %d, want %d", code, exitFailure)
+	}
+	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay home is registration off: the relay rejected the key.")
+	if env.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", env.stderr.String())
+	}
+	if env.statusCalls < 4 {
+		t.Errorf("status calls = %d, want the wait to read Status until the detail appears", env.statusCalls)
+	}
 }
 
 // TestConfigRelayAddFailureDetail checks the failure outcome line and exit 1,
@@ -562,6 +653,7 @@ func TestConfigRelayWaitStopsOnCancelledContext(t *testing.T) {
 	}{
 		{"adoption", func() error { return env.app.waitRelayAdoption(ctx, "sha256:unmatched") }},
 		{"outcome", func() error { return env.app.waitRelayOutcome(ctx, "home", "relay.example.net:17444") }},
+		{"registration off", func() error { return env.app.waitRelayRegistrationOff(ctx, "home", "relay.example.net:17444") }},
 	}
 	for _, tc := range waits {
 		t.Run(tc.name, func(t *testing.T) {
@@ -875,6 +967,9 @@ func TestConfigRelayWaitNeverUsesAnExpiredDeadline(t *testing.T) {
 	}{
 		{"adoption", func(a *app) error { return a.waitRelayAdoption(context.Background(), "sha256:unmatched") }},
 		{"outcome", func(a *app) error { return a.waitRelayOutcome(context.Background(), "home", "relay.example.net:17444") }},
+		{"registration off", func(a *app) error {
+			return a.waitRelayRegistrationOff(context.Background(), "home", "relay.example.net:17444")
+		}},
 	}
 	for _, tc := range waits {
 		t.Run(tc.name, func(t *testing.T) {
