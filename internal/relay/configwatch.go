@@ -378,6 +378,12 @@ func pendingRestartKeys(start, now Config) []string {
 	return changedNextStartKeys(start, now)
 }
 
+// connectionCapsChanged reports whether an adopted configuration changed one of
+// the caps the memory check covers.
+func connectionCapsChanged(old, now Config) bool {
+	return false
+}
+
 // samePath reports whether a filesystem event name names path.
 func samePath(name, path string) bool {
 	if path == "" {

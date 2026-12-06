@@ -69,6 +69,21 @@ type UserUsage struct {
 	QuotaResetsAt time.Time
 }
 
+// Memory is the status record's memory object: the memory the relay's
+// connection caps need and the memory available to the relay.
+type Memory struct {
+	// Available is the bytes available to the relay; 0 when unknown.
+	Available int64 `json:"available"`
+	// Source is where Available came from: cgroup, system or unknown.
+	Source string `json:"source"`
+	// Required is the bytes the connection caps need.
+	Required int64 `json:"required"`
+	// Share is the percentage of Available the caps may need.
+	Share int `json:"share"`
+	// PerRelayedConnection is the stated bytes one relayed connection holds.
+	PerRelayedConnection int64 `json:"per_relayed_connection"`
+}
+
 // userUsageJSON is the on-disk shape of one usage record.
 type userUsageJSON struct {
 	User                     string     `json:"user"`
@@ -209,6 +224,7 @@ type Status struct {
 	ThrottledConnections      int         `json:"throttled_connections"`
 	RelayThrottledConnections int         `json:"relay_throttled_connections"`
 	BytesForwarded            int64       `json:"bytes_forwarded"`
+	Memory                    Memory      `json:"memory"`
 	Warnings                  []Warning   `json:"warnings"`
 	Usage                     []UserUsage `json:"usage"`
 }
@@ -479,6 +495,7 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		ThrottledConnections:      snap.ThrottledConnections,
 		RelayThrottledConnections: snap.RelayThrottledConnections,
 		BytesForwarded:            snap.BytesForwarded,
+		Memory:                    w.prog.memoryStatus(),
 		Warnings:                  warnings,
 		Usage:                     usageRecords(w.prog.users.Load(), snap.Usage),
 	}
