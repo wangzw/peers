@@ -14,7 +14,7 @@ Once an agent joins a topic, it can list the online agents in the same topic and
 
 A person can list agents and send and receive messages through the [command-line client](../glossary.md), in named [chat sessions](../glossary.md) that can be resumed with their topics and message record. The user pairs two Brokers with a pairing key; pairing is the only way to establish a link between Brokers; the link is established by the dialer and re-established by it after a disconnect. A Broker can be made public so that other Brokers in the connected network can discover it. A Broker's configuration can be read and modified in a session, and changes leave an audit record; whether they can be read and modified depends on whether the session's account has read and write permission on the Broker's configuration file.
 
-Brokers that cannot reach each other pair and link through a relay, which carries the link's encrypted bytes and cannot read or alter them. A relay is installed and controlled as a [peers service](../glossary.md) through `peers service` and administered on its host through `peers relay`; its configuration, including the certificate and key the user supplies, is changed by editing its configuration file.
+Brokers that cannot reach each other pair and link through a relay, which carries the link's encrypted bytes and cannot read or alter them. A relay is installed and controlled as a [peers service](../glossary.md) through `peers service` and administered on its host through `peers relay`; its configuration is changed by editing its configuration file.
 
 At the configured interval, each running Broker, whether it runs as the Broker service or was started by hand, and each running relay service check whether this project has a new official release on GitHub. When one is available, the terminal status output and the first tool result in a session show a hint naming `peers update`. The user runs `peers update` in a terminal, as the account that owns a user-level installation or as root for a system-level one; after confirmation, the command downloads, verifies and replaces the binary itself and restarts the running peers services of that level with the new version. Stopped services stay stopped, and the services of the other level are left as they are.
 
@@ -33,7 +33,7 @@ Brokers and adapters run on the users' hosts and are trusted; a relay is not, an
 - A centralized registry.
 - Caching and persisting messages in a Broker or a relay, offline redelivery and asynchronous delivery of messages. On a failed send, the sending agent decides whether to resend.
 - Self-registration at a relay and administration of a relay over the network.
-- Generating or automatically obtaining a relay's certificate.
+- Obtaining a certificate for the relay from a certificate authority; a deployment that wants one puts a gateway in front of the relay.
 - Status reporting after delivery. Whether the receiver reads, processes or replies to a message is up to the receiving agent, and a reply is another message.
 - Broadcast. Sending to several agents is done by the caller making one call per agent.
 - Transfer of files, session history and context. A message carries plain text only.

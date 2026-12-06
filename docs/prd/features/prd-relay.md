@@ -6,7 +6,7 @@ Two [Brokers](../../glossary.md) that cannot connect to each other directly, for
 
 ## Scope
 
-This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's certificate and listen port, who owns the relay's files and which files `peers relay` acts on, and how the relay is provided. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
+This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers relay` acts on, and how the relay is provided. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
 
 ### Out of Scope
 
@@ -18,10 +18,14 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 - A command that makes a Broker resume, by hand, connecting to a relay it has stopped connecting to. A pairing initiated through such a relay does not resume it either.
 - Self-registration of relay users, invite codes and limits on self-registration attempts.
 - A relay user managing its own relay API keys.
-- An administration interface the relay exposes to the network, and an administrator account or password of the relay's own.
+- An administration interface the relay exposes to the network, and an administrator account or password of the relay's own. The relay control plane serves Brokers only and offers no administration.
 - A local administration socket of the relay. Who administers relay users and relay API keys through `peers relay` is decided by write permission on the users and keys file (`REQ-relay-042`).
 - A cap on the number of relay API keys a relay user holds, and expiry of relay API keys.
-- Generating the relay's certificate, or obtaining one automatically from a certificate authority. The user supplies the certificate and its key (`REQ-relay-059`).
+- Obtaining a certificate for the relay from a certificate authority; a deployment that wants one puts a gateway in front of the relay.
+- Pinning the relay's certificate, a certificate authority file per relay, and trust on first use.
+- A raw TCP data plane.
+- Interoperation with a relay or a Broker that speaks relay protocol version 1.
+- Reaching a relay through an HTTP proxy, including one named by environment variables.
 - Reading or modifying the relay's configuration through `peers config` or a tool, and modifying it through `peers relay`. The relay's configuration is changed by editing the relay's configuration file.
 - An admin group for the relay. Access to the relay's files is decided by their owner and mode (`REQ-relay-062`, `REQ-relay-063`).
 
@@ -29,10 +33,11 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 
 | Actor | Authority |
 |---|---|
-| Relay administrator | An operating-system account that can log in to the relay host: root for the system-level relay, the owning account for a user-level relay (`REQ-relay-064`). With write permission on the relay's users and keys file, creates, lists, disables, enables and removes relay users and issues, lists and revokes relay API keys through `peers relay`, and may edit that file directly for a change that issues no key. With write permission on the relay's configuration file, changes the relay's configuration by editing that file, including the certificate file and key file it names. Installs and controls the relay service through `peers service`, at the level that follows from the account running the command (`REQ-broker-config-088`), and updates a system-level installation as root through `peers update` (`REQ-update-028`). |
+| Relay administrator | An operating-system account that can log in to the relay host: root for the system-level relay, the owning account for a user-level relay (`REQ-relay-064`). With write permission on the relay's users and keys file, creates, lists, disables, enables and removes relay users and issues, lists and revokes relay API keys through `peers relay`, and may edit that file directly for a change that issues no key. With write permission on the relay's configuration file, changes the relay's configuration by editing that file. Installs and controls the relay service through `peers service`, at the level that follows from the account running the command (`REQ-broker-config-088`), and updates a system-level installation as root through `peers update` (`REQ-update-028`). |
 | relay user | Holds relay API keys issued by the relay administrator and configures a key into a Broker. |
 | Broker | Authenticates to a relay with a relay API key, keeps a relay registration at each relay it is set to register at, and dials [peers](../../glossary.md) through a relay. |
 | relay | Joins two authenticated Brokers and copies the bytes between them. It is not trusted: it cannot read or alter content or impersonate a Broker, and it sees connection metadata. |
+| Gateway | An optional HTTPS reverse proxy outside peers that terminates TLS in front of a relay. It is not trusted, and sees what the relay sees. |
 
 ## Functional Requirements
 
@@ -40,17 +45,17 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 
 A relay MUST NOT be able to read the content of a relayed link.
 
-- **Acceptance**: Two Brokers pair through a relay, and agents on them exchange a message. Record every byte, in both directions, of every connection to the relay's address, each dialed through the test's dial proxy, and read the relay's log: no plaintext of the message body, agent names, topic names or the [pairing key](../../glossary.md) appears in either.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relay_confidentiality_test.go` `TestRelayCannotRead`
+- **Acceptance**: Two Brokers pair through a relay that runs with `relay.tls` set to `off` behind a test gateway, and agents on them exchange a message. Record every byte, in both directions, of every connection between the gateway and the relay, which carries the relay control plane in plaintext, and of every connection from each Broker to the gateway, each dialed through the test's dial proxy; read the relay's log and the gateway's log: no plaintext of the message body, agent names, topic names or the [pairing key](../../glossary.md) appears in any of them.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-002
 
 A relay that alters the bytes of a relayed link MUST NOT cause either Broker to accept altered content.
 
-- **Acceptance**: A test relay changes bytes of the stream after it has joined two Brokers. No altered message is delivered to an agent on either side. A pairing attempted through the same test relay fails, and neither side stores the other's identity.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relay_confidentiality_test.go` `TestRelayCannotAlter`
+- **Acceptance**: A test relay changes payload bytes of the data connections after it has joined two Brokers. No altered message is delivered to an agent on either side. A pairing attempted through the same test relay fails, and neither side stores the other's identity.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-003
 
@@ -88,9 +93,9 @@ A Broker MUST verify the certificate of a relay, or of the gateway in front of i
 
 A relay MUST join two Brokers only when both have authenticated with a valid relay API key.
 
-- **Acceptance**: A dialer with an invalid relay API key is refused with the reason "relay rejected the API key" (`REQ-relay-016`) and is joined to no Broker. A Broker with an invalid relay API key obtains no relay registration. In both cases the relay forwards nothing.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay008_InvalidKeyForwardsNothing`
+- **Acceptance**: A dialer with an invalid relay API key is refused with the reason "relay rejected the API key" (`REQ-relay-016`) and is joined to no Broker. A Broker with an invalid relay API key obtains no relay registration. A data connection that presents no relay token, an expired one or one already used is joined to nothing. In every case the relay forwards nothing.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-009
 
@@ -166,19 +171,19 @@ The relay administrator MUST be able to create a relay user and issue a relay AP
 
 ### REQ-relay-018
 
-Revoking a relay API key MUST close the live connections authenticated with it.
+Revoking a relay API key MUST end the relay registrations authenticated with it, close every relayed connection in which it was the dialer's key, the key of the registration the dial reached or the key that accepted the dial, and make every relay token issued under it unusable.
 
-- **Acceptance**: A Broker holds a relay registration and a relayed link under key K. Revoke K: the registration and the link close, and reconnecting with K is refused with "relay rejected the API key" (`REQ-relay-016`).
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/revoke_test.go` `TestREQRelay018_RevokingKeyClosesRegistrationAndLink`
+- **Acceptance**: A Broker holds a relay registration and a relayed link under key K, and a test client holds a relay token obtained under K for a dial whose data connection it has not opened. Revoke K through `peers relay key revoke`: when the command returns, the registration stream has received a statement that the key is no longer valid and is closed, the link is closed, the test client's data connection with its token is refused, and reconnecting with K is refused with "relay rejected the API key", stating that the key was revoked (`REQ-relay-016`). Separately, a test client of relay user V holds keys K1 and K2, registers with K1 and accepts a dial with K2, and the relayed connection carries data; revoke K2: the relayed connection closes on both sides.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-019
 
 Disabling a relay user MUST close all of that user's live connections.
 
-- **Acceptance**: A relay user holds two keys, each with a relay registration and a relayed link. Disable the user: both registrations and both links close, and reconnecting with either key is refused with "relay rejected the API key" (`REQ-relay-016`). Another relay user's registrations and links stay up.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/revoke_test.go` `TestREQRelay019_DisablingUserClosesBothKeys`
+- **Acceptance**: A relay user holds two keys, each with a relay registration and a relayed link. Disable the user: both registrations and both links close, and reconnecting with either key is refused with "relay rejected the API key", stating that the relay user of the key is disabled (`REQ-relay-016`). Another relay user's registrations and links stay up.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-023
 
@@ -190,35 +195,35 @@ A relay MUST store only a hash of each relay API key, never the key itself.
 
 ### REQ-relay-024
 
-A relay MUST limit, per relay user, the number of relay registrations, the concurrent [relayed connections](../../glossary.md), the connection attempts per minute and the bandwidth, each limit set in the relay's configuration.
+A relay MUST limit, per relay user, the relay registrations it holds, its concurrent relayed connections, its control-plane connections (`REQ-relay-087`), its registration and dial attempts per minute, its dials to one rendezvous id per minute and the bytes per second it sends, each limit set in the relay's configuration.
 
-- **Acceptance**: For each limit, set a small value in the relay's configuration and exceed it with the keys of one relay user U; for the limits on relayed connections and on connection attempts, U's keys are used on the dialing side. Registrations beyond the limit are refused, and that Broker's relay state is registering with a detail stating that the relay refused because a limit was exceeded (`REQ-broker-discovery-022`). Relayed connections and connection attempts beyond the limit are refused with "relay refused: this relay user exceeded a limit" (`REQ-relay-016`). Traffic beyond the bandwidth limit is slowed to it, and the relayed connection stays open. Another relay user V is unaffected in each case: Brokers holding V's keys register at the relay, and a dial from a Broker holding V's keys to a Broker registered under V's keys is joined.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/userlimits_test.go` `TestREQRelay024_RegistrationLimit`, `TestREQRelay024_RelayedConnectionLimit`, `TestREQRelay024_AttemptsPerMinute`, `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen` and `internal/relay/splice_test.go` `TestSpliceBandwidthTargetLower`, `TestSpliceBandwidthDialerLower`, `TestSpliceBandwidthSharedTarget` (the rate the lower limit implies)
+- **Acceptance**: For each limit, set a small value in the relay's configuration and exceed it with the keys of one relay user U; for the limits on relayed connections, attempts and dials to one rendezvous id, U's keys are used on the dialing side. Registrations beyond the limit are refused, and that Broker's relay state is registering with a detail naming the limit (`REQ-broker-discovery-022`). Relayed connections, attempts and dials to one rendezvous id beyond the limit are refused with "relay refused: this relay user exceeded a limit", naming the limit and its value (`REQ-relay-016`); dials to one rendezvous id are refused beyond the limit also when nothing is registered under it. Control-plane connections beyond the limit are refused as `REQ-relay-087` specifies. Bytes U's Broker sends beyond the bandwidth limit are slowed to it, and the relayed connection stays open. Another relay user V is unaffected in each case: Brokers holding V's keys register at the relay, and a dial from a Broker holding V's keys to a Broker registered under V's keys is joined.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-025
 
-A relay MUST limit the handshake time and the idle time of each connection, each limit set in the relay's configuration.
+A relay MUST bound, each by an item of its configuration, the time from accepting a connection to receiving its first complete request, the time a relayed connection may carry no payload byte in either direction, and the time a relay registration may go without a keepalive.
 
-- **Acceptance**: A connection that does not complete its handshake within the configured handshake time is closed. A relayed connection that carries no bytes for longer than the configured idle time is closed.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay025_HandshakeAndIdleTimeouts`
+- **Acceptance**: A connection that sends no complete request within `relay.handshake_timeout` is closed. A relayed connection over which neither side sends a payload byte for `relay.idle_timeout` is closed on both sides, also while WebSocket pings flow on it. A test client registers and then sends no keepalive: after `relay.registration_timeout` its registration has ended, and a dial to its rendezvous id is refused with "target not registered at the relay".
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-026
 
-A relay MUST limit the total number of connections and the number of unauthenticated connections per source, each limit set in the relay's configuration.
+A relay MUST limit the number of open connections and the number of unauthenticated connections it holds, each set in the relay's configuration. When the limit on unauthenticated connections is reached, the relay MUST admit a new connection rather than refuse it, by closing, among the unauthenticated connections it has held for at least one second, one at the least progressed stage, the one that has stayed longest at that stage; it MUST close the new connection only when every unauthenticated connection it holds was accepted less than one second earlier. As a secondary measure, it MUST limit the unauthenticated connections per source.
 
-- **Acceptance**: With the total reached, a new connection is refused. With one source above its unauthenticated limit, that source's next connection is refused while another source still connects.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/connlimits_test.go` `TestREQRelay026_TotalConnections`, `TestREQRelay026_UnauthenticatedPerSource`
+- **Acceptance**: With `relay.max_connections` reached, a new connection is answered that the relay is full, or closed. Fill every unauthenticated slot with idle connections from many sources through the dial proxy: a Broker then registers and a dialer is joined to it, and the connections closed to make room for them are among the idle ones opened first; no connection is closed to make room within one second of being accepted. With one source above `relay.max_unauthenticated_per_source`, its next connection is closed at once while another source connects.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-027
 
-A relay MUST log one line per connection giving the relay user, the rendezvous id, the byte counts, the duration and the reason the connection closed.
+A relay MUST log one line per relayed connection giving the relay user of each side, the rendezvous id, the bytes each side sent, the duration and the reason the connection closed, and MUST NOT write a relay token or a relay API key in it.
 
-- **Acceptance**: After two Brokers exchange a message over a relayed link and the link closes, the relay's log has one line for that connection with each of these fields filled, and no message content.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay027_ConnectionLogRecord`
+- **Acceptance**: After two Brokers exchange a message over a relayed link and the link closes, the relay's log has one line for that relayed connection with each of these fields filled, no message content, no relay token and no relay API key.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-028
 
@@ -334,11 +339,11 @@ A Broker's rendezvous id at a relay MUST stay the same across Broker restarts.
 
 ### REQ-relay-044
 
-A relay API key's value MUST NOT appear in the relay's log or in any output of `peers relay` other than that of the command that issues it.
+A relay API key's value MUST NOT appear in the relay's log or in any output of `peers relay` other than that of the command that issues it without writing it to a file. No relay token or nonce the relay issues may appear in the relay's log.
 
-- **Acceptance**: Issue a key. Run every `peers relay` command that lists users or keys, let a Broker register with the key and relay a link, then revoke the key: the value appears in none of these outputs and nowhere in the relay's log.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/keyondisk_test.go` `TestREQRelay044_KeyNeverListed`
+- **Acceptance**: Issue a key. Run every `peers relay` command that lists users or keys, let a Broker register with the key and relay a link, then revoke the key: the key's value appears in none of these outputs and nowhere in the relay's log, and none of the relay tokens and nonces the test client recorded during these steps appears in the relay's log, at log level `debug` as well.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-045
 
@@ -358,11 +363,11 @@ When a relay registration made with a valid signature of a Broker identity arriv
 
 ### REQ-relay-048
 
-A relay that ends a relay registration because a registration under the same identity took its place (`REQ-relay-047`) MUST state on the old registration's connection that it was superseded.
+A relay that ends a relay registration because a registration under the same identity took its place (`REQ-relay-047`) MUST state on the old registration's registration stream that it was superseded.
 
-- **Acceptance**: In the setup of `REQ-relay-047`, the first connection receives from R a statement that its registration was superseded.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/supersede_test.go` `TestREQRelay047And048_SupersedingRegistration`
+- **Acceptance**: In the setup of `REQ-relay-047`, the first registration stream receives from R a statement that its registration was superseded.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-049
 
@@ -406,11 +411,11 @@ When a relay's refusal of a dial for a limit states a time to wait, the dialer r
 
 ### REQ-relay-054
 
-A relay MUST let each per-user limit of `REQ-relay-024` be set for a single relay user, in place of the value that applies to the other relay users.
+A relay MUST let each per-user limit of `REQ-relay-024`, and the traffic quota and its period (`REQ-relay-099`), be set for a single relay user, in place of the value that applies to the other relay users.
 
-- **Acceptance**: In the relay's configuration set the limit on relay registrations to 2 and, for relay user U, to 1: a second registration under U's keys is refused while two registrations under relay user V's keys succeed. Repeat for each other per-user limit: U is held to its own value and V to the value for the other relay users.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/userlimits_test.go` `TestREQRelay054_PerUserOverride`
+- **Acceptance**: In the relay's configuration set the limit on relay registrations to 2 and, for relay user U, to 1: a second registration under U's keys is refused while two registrations under relay user V's keys succeed. Repeat for each other per-user limit of `REQ-relay-024`: U is held to its own value and V to the value for the other relay users. Once the traffic quota is implemented, repeat for the quota.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-056
 
@@ -436,29 +441,13 @@ The result of a pairing that fails under `REQ-relay-057` MUST name the relay, st
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_stopped_test.go` `TestRelayStoppedPairing`
 
-### REQ-relay-059
-
-A relay MUST present to Brokers the certificate read from the certificate file that the relay's configuration names and prove possession of the private key read from the key file it names, one configuration item naming the certificate file and one naming the key file.
-
-- **Acceptance**: Name in the relay's configuration a certificate issued by a test certificate authority and its key, and start the relay: the certificate a connecting Broker receives has that certificate's fingerprint, and a Broker that trusts that test certificate authority registers at the relay.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay059_ProbeReportsCertificateFingerprint`
-
 ### REQ-relay-060
 
-A relay whose configuration does not name both a certificate file and a key file, or whose named files cannot be read as a certificate and its matching key, MUST NOT start, and MUST state why.
+A relay whose configuration does not set `relay.address` MUST keep running while its configuration file can be read, parses and is owned by the account `REQ-relay-103` requires, open no listener and serve nothing, and MUST state in its log and in its status that `relay.address` is not set, every other item of its configuration that it would refuse once `relay.address` is set, the group or mode of its configuration file that it would refuse once `relay.address` is set, and the command that makes it serve. A relay whose `relay.address` is not a valid relay address, whose listen address cannot be bound, or whose configuration file, users and keys file or data directory fails the owner and mode check (`REQ-relay-103`) MUST NOT start, and MUST state why; while `relay.address` is not set, the check covers the owner of the configuration file only.
 
-- **Acceptance**: Run `peers service run` with the parameter that selects the relay service in each case: no certificate file named; no key file named; a named certificate file that does not exist; a key that does not match the certificate. Each run exits nonzero, no process listens on the relay's port afterwards, and the error names the configuration item or file at fault and the reason.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay060_StartFailures`
-
-### REQ-relay-061
-
-When the certificate file or the key file that the relay's configuration names changes while the relay runs, the relay MUST present the new certificate on connections made afterwards, without restarting.
-
-- **Acceptance**: While the relay runs, replace both files with another valid certificate and its key: a Broker that connects afterwards receives the new certificate's fingerprint, and the relay's process id is unchanged.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay061_CertificateReplacedWhileRunning`
+- **Acceptance**: Run `peers service run` with the parameter that selects the relay service while `relay.address` is not set: the process keeps running, no process listens on the relay's port, and the relay's log and `peers service status` with the parameter that selects the relay service name `relay.address` and the `peers service install` command with the parameter that selects the relay service. Set `relay.max_connections` below `relay.max_unauthenticated` as well, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status also name both items. At user level, give the configuration file mode 0644, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status name the file, its mode and the mode required. Then, with `relay.address` set, run it in each of these cases: `relay.address` without a port; the listen port in use by another process; the users and keys file writable by its group (mode 0664); at user level, the configuration file at mode 0644. Each of these runs exits nonzero, no process listens on the relay's port afterwards, and the error names the configuration item or file at fault and the reason.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-062
 
@@ -474,7 +463,7 @@ A user-level relay's configuration file and users and keys file MUST be owned by
 
 - **Acceptance**: After an ordinary account A runs `peers service install` with the parameter that selects the relay service, both files are owned by A.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallWithoutCertificate`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`
 
 ### REQ-relay-064
 
@@ -494,19 +483,19 @@ Every `peers relay` command that changes relay users or relay API keys MUST stat
 
 ### REQ-relay-066
 
-Every byte a relayed connection carries MUST count against the bandwidth limit of both relay users, the dialer's and the dialed Broker's, and the relay MUST slow the connection when either is over its limit.
+Every payload byte a relayed connection carries MUST be charged to the relay user of the side that sent it, and only to that relay user: it counts against that user's bandwidth limit, its traffic quota and its usage. The relay MUST slow a side whose relay user is over its bandwidth limit and keep the connection open: while a side waits for bandwidth, that wait MUST NOT count toward any time limit after which the relay closes the connection.
 
-- **Acceptance**: Broker B, holding a key of relay user U, dials Broker A, registered under a key of relay user V, through the relay. With V's bandwidth limit set below U's, transfer over the relayed connection is slowed to V's limit; with U's below V's, to U's limit. With another relayed connection of V's already using V's whole bandwidth, the connection between B and A is slowed although U is below its limit. In each case the relayed connection stays open.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen` (all three connections stay open and the first two are slowed; the shared bucket alone cannot be attributed from the relay-wide count, so that case is proven by the unit tests) and `internal/relay/splice_test.go` `TestSpliceBandwidthTargetLower`, `TestSpliceBandwidthDialerLower`, `TestSpliceBandwidthSharedTarget` (the rate the lower limit implies and the shared bucket)
+- **Acceptance**: Broker B, holding a key of relay user U, dials Broker A, registered under a key of relay user V. With U's bandwidth limit at 256 KiB/s and V's at 1 MiB/s, a transfer from B to A is slowed to U's limit and a transfer from A to B is not slowed below V's limit. With another relayed connection of V's already sending at V's whole bandwidth, a transfer from B to A is not slowed below U's limit. After B sends N payload bytes and A sends M, U's cumulative bytes sent have grown by N and V's by M. With U's bandwidth limit at 512 bytes per second, a test client of U sends one message of 32 KiB: it is forwarded in full after about 64 seconds, and the data connection is not closed during the wait. In each case the relayed connection stays open.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-067
 
 The port the relay listens on MUST be an item of the relay's configuration.
 
-- **Acceptance**: With the item not set, a system-level relay service and a user-level relay service each listen on port 17444. Set the item in the relay's configuration file to another free port and restart the relay service: the relay listens on that port, and a Broker whose relay entry names that port registers at the relay.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceListenPortSystemLevel` (system level); `test/e2e/relayreg/start_test.go` `TestREQRelay067_ListenPort` (user level)
+- **Acceptance**: With the item not set, a system-level relay service and a user-level relay service each listen on port 17444. Set the item in the relay's configuration file to another free port and restart the relay service: the relay listens on that port, and a Broker whose relay entry names that port, with the self-signed trust control on, registers at the relay.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-relay-068
 
@@ -548,20 +537,205 @@ Besides watching its users and keys file, a relay MUST compare that file's diges
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay105_UserAddIssuesKey`
 
+### REQ-relay-069
+
+A relay MUST serve relay protocol version 2, an HTTP/1.1 API through which a Broker authenticates with its relay API key, registers, receives dial notifications, dials and accepts, and MUST offer no other HTTP version. A Broker MUST send every request to a relay over HTTPS, to the relay itself or to a gateway in front of it.
+
+- **Acceptance**: Run the relay once with `relay.tls` set to `off` behind a test gateway that terminates TLS, and once with `relay.tls` set to `self_signed` and no gateway. In both, two Brokers pair and exchange a message through the relay, and every byte recorded through the dial proxy between each Broker and the address of its relay entry belongs to TLS records: no HTTP request line, header or relay API key appears in plaintext. Against the relay in `self_signed` mode, a TLS client that offers ALPN `h2` and `http/1.1` negotiates `http/1.1`, and one that offers only `h2` completes no handshake.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-071
+
+A relay MUST refuse a request that carries an `Origin` header before it checks the request's credential, and close its connection, and MUST send `Cache-Control: no-store` and no CORS header on every response.
+
+- **Acceptance**: A test client sends `GET /v2/me` with a valid relay API key and an `Origin` header: the answer is a refusal, the connection is closed, and the relay counts no request against the key's relay user. Every response the test client receives in the acceptance of `REQ-relay-069` carries `Cache-Control: no-store` and no header beginning with `Access-Control-`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-073
+
+A relay registration and an idle relayed link MUST stay up through a gateway whose idle timeout on streamed responses and WebSocket connections is 30 seconds.
+
+- **Acceptance**: Behind a test gateway with a 30-second idle timeout, a registered Broker with no dial stays registered for 10 minutes without registering again, and a relayed link between two Brokers that exchange no message stays established for 10 minutes.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-074
+
+A relay MUST join a data connection to a relayed connection only when the data connection presents, as its first credential, a relay token the relay issued through its control plane for that dial and that side, within the token's lifetime and not used before. A relay token MUST be bound to the relay user and the relay API key that obtained it, to one dial and to its purpose, dial or accept, and MUST NOT be bound to a client address.
+
+- **Acceptance**: With a test client holding a valid key: a data connection presenting a relay token after `relay.token_lifetime` is refused as expired; presenting a token whose slot another data connection already took is refused as used; presenting a token with its purpose byte or dial id altered is refused as invalid; presenting a token obtained before a relay restart is refused as invalid. A token presented from a source address other than the one that obtained it, through the dial proxy, is accepted. In every refused case nothing is forwarded.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-076
+
+A relay MUST carry each side of a relayed connection as a WebSocket connection to the same host and port as its control plane, with the relay token in the upgrade request's `Authorization` header and never in the URL, and MUST forward the two Brokers' end-to-end TLS bytes unchanged.
+
+- **Acceptance**: Through a test gateway that logs request lines and forwards WebSocket upgrades, two Brokers pair and exchange messages: the gateway's log has upgrade requests to `/v2/connect` whose request lines carry no relay token, and the bytes the relay reads from one side equal the bytes the other side receives.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-077
+
+A relay whose configuration sets `relay.tls` to `self_signed` MUST listen with HTTPS using a certificate it generates itself, naming the host of `relay.address`, and MUST keep the same certificate across restarts until that host changes or the certificate files are missing.
+
+- **Acceptance**: Start a relay with `relay.tls` set to `self_signed`: it listens with HTTPS, and the certificate a client receives is self-signed and names the host of `relay.address`. Restart it: the certificate is the same. Change the host of `relay.address` and restart: the certificate is new and names the new host. The relay's configuration has no item naming a certificate file or a key file.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-079
+
+A relay whose configuration sets `relay.tls` to `off` MUST listen with plain HTTP, by default on the loopback interface, and, when its listen address is not a loopback address, MUST warn at every start, in its log and in its status, that the hop from the gateway must be the loopback interface or an encrypted network, naming `relay.listen`.
+
+- **Acceptance**: Start a relay with `relay.tls` set to `off` and `relay.listen` not set: it listens on `127.0.0.1:17444`, with no warning. Set `relay.listen` to `:17444` and restart: the log and `peers service status` with the parameter that selects the relay service carry the warning, naming `relay.listen`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-081
+
+A relay MUST refuse a rendezvous id that is not exactly 32 characters from the lowercase Crockford Base32 alphabet, before using it or writing it to its log.
+
+- **Acceptance**: A test client registers and dials with rendezvous ids of 31 and 33 characters, with uppercase letters, with a newline and with a 4 KiB string: each request is refused as malformed, and the relay's log, at level `debug`, contains none of these values.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-082
+
+A relay MUST accept a relay registration only with a statement signed by the Broker's identity key over a nonce the relay issued to the registering relay user and has not accepted before, the relay's canonical address and the rendezvous id. It MUST refuse a public key that is not the canonical encoding of an Ed25519 point or that is of small order.
+
+- **Acceptance**: A test client records a valid registration request. Sending it again at the same relay is refused; sending it to another relay is refused; a nonce relay user U obtained, presented in a registration under relay user V's key, is refused; a nonce presented after 30 seconds is refused; a registration with a small-order public key, and one with a non-canonical encoding, are refused. In each refused case the rendezvous id gains no registration.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-083
+
+A relay MUST give the target of each dial notification an opaque dialer tag that is the same for every dial from one relay user to registrations of one other relay user, differs for another dialer relay user or another target relay user, stays the same across relay restarts, and reveals neither relay user's name.
+
+- **Acceptance**: Test clients: U dials T's registration twice, and again after a relay restart: the three tags are equal. W dials T's registration: the tag differs. U dials X's registration: the tag differs from U's tag at T. No tag contains the bytes of a relay user's name.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-084
+
+A deadline that belongs to one relay user's request or connection MUST NOT end another relay user's registration, request or connection.
+
+- **Acceptance**: A test client of relay user U dials the Broker of relay user V repeatedly and never opens its data connection, each dial reaching `relay.accept_timeout` or `relay.pair_timeout`: V's Broker stays registered throughout, without registering again, and a dial from a Broker of relay user W to V's Broker is joined during that time.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-085
+
+A dial whose two data connections the relay has not yet joined MUST count against the dialer's relay user's limit on relayed connections and against an allowance of 8 such dials from the dialer's relay user to registrations of any one other relay user, and MUST NOT count against the target's relay user's limit on relayed connections.
+
+- **Acceptance**: (a) V's limit on relayed connections is 32, so the dialer's share of it is 16, and U's limit is 16. A test client of U dials registrations of V's Broker 8 times and opens none of its data connections: U's ninth such dial is refused with "relay refused: this relay user exceeded a limit", naming the pending dials. After the pending dials end, U's dial to V's Broker is joined. (b) V's limit on relayed connections is 4. Test clients of two relay users, U1 and U2, each hold 2 pending dials to V's Broker and open none of their data connections: a dial from a Broker of a third relay user W to V's Broker is still joined.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-086
+
+The dials from one dialer's relay user to registrations of one other relay user whose two data connections the relay has not yet joined, together with that dialer's relay user's relayed connections to them during the first 20 seconds after the relay joins their two data connections, MUST NOT exceed half of that other relay user's limit on relayed connections, rounded down and at least 1. The relay MUST check this share when it receives a dial, and MUST refuse a dial beyond it with "relay refused: this relay user exceeded a limit", naming the share of one relay user's relayed connections and stating no value; it MUST NOT refuse the join of a dial's two data connections for the share. Dials to registrations of the dialer's own relay user MUST NOT count toward the share.
+
+- **Acceptance**: V's limit on relayed connections is 8 and U's is 32. A test client of U dials registrations of V's Broker four times and opens none of the data connections: its fifth dial is refused with "relay refused: this relay user exceeded a limit", naming the share and no value. After those dials end, the test client dials V's Broker four times, opens both data connections through to the join each time and then sends nothing: a fifth dial made while the four are joined is refused the same way, while a Broker of relay user W dials V's Broker and is joined. A test client of U dials a registration of U's own Broker six times within 20 seconds and opens both data connections each time: all six are joined. Six Brokers holding U's keys pair with V's Broker through the relay, four of them at once and the other two more than 20 seconds after the fourth join, each end-to-end handshake completing: all six relayed connections are joined and stay up.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-087
+
+A relay MUST limit, per relay user, the connections whose latest request authenticated with one of that user's relay API keys, to a limit set in its configuration, refusing a request beyond it with the name of that limit. A connection from an address in `relay.trusted_gateways` MUST count against that limit only while it carries an open registration stream or a request in flight, so that idle connections a gateway keeps for reuse are charged to no relay user. The relay MUST close the connection after every answer that refuses a credential or a permission (401, 403), names nothing the caller may act on (404), refuses for a rate or connection limit (429), or is given before the request authenticated, and MUST count an accept or decline of a dial that does not exist or is not the caller's as an attempt of the caller's relay user.
+
+- **Acceptance**: With `limits.control_connections` 4 for relay user U, a test client of U opens five connections, each sending one `GET /v2/me` and staying open: the fifth request is refused, naming the limit on control-plane connections, and its connection is closed, while the other four stay open. A keepalive for a registration id that does not exist is answered and its connection closed. Accepts of random dial ids beyond `limits.attempts_per_minute` within one minute are refused as attempts. A request with an unsupported method sent before any credential is answered and its connection closed. Behind a test gateway listed in `relay.trusted_gateways` that spreads requests over a pool of 20 upstream connections and keeps them open, a Broker of U with one registration and `limits.control_connections` 4 sends its keepalives over many of these connections for 5 minutes: no request is refused for the limit on control-plane connections. Throughout, a Broker of relay user V registers at the relay and is joined by a dialer of V.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-088
+
+While more than half of the relay's unauthenticated slots are in use, the relay MUST shorten the time it allows an unauthenticated connection to send its first complete request, linearly with occupancy, down to one fifth of `relay.handshake_timeout`, and at least one second, when every slot is in use.
+
+- **Acceptance**: With `relay.handshake_timeout` 10 seconds and `relay.max_unauthenticated` 100: with 40 idle connections held, a further idle connection is closed 10 seconds after it opened; with 100 held, every idle connection is closed within 2 seconds of the moment all slots filled.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-089
+
+A relay MUST take the source of a connection from the header `relay.client_address_header` only when the connection comes from an address in `relay.trusted_gateways`, and from the connection's peer address otherwise.
+
+- **Acceptance**: A test gateway listed in `relay.trusted_gateways` forwards several clients, setting `X-Forwarded-For`: client A above `relay.max_unauthenticated_per_source` has its next connection closed while client B, through the same gateway, connects. Remove the gateway from the list: all its clients count as one source, and `peers service status` with the parameter that selects the relay service shows that forwarding headers arrived from a peer that is not trusted.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-090
+
+A relay MUST limit the relayed connections it carries in total, pending dials included, to `relay.max_relayed_connections`, and refuse a dial beyond it with the reason that the relay is full.
+
+- **Acceptance**: With `relay.max_relayed_connections` 2 and two relayed links up between Brokers of other relay users, a third pairing through the relay fails with "relay is full", naming no relay user, and both links stay up.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-091
+
+A relay MUST limit the bytes per second it forwards in total to `relay.bandwidth`, slowing every relayed connection when the total is reached and closing none.
+
+- **Acceptance**: With `relay.bandwidth` 1 MiB/s and every relay user's bandwidth limit above it, two relayed connections of different relay users transfer at once: their combined rate does not exceed 1 MiB/s over any 10-second window, each receives a share, and both stay open.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-092
+
+Against its bandwidth limits, a relay MUST charge each message a relayed connection carries at least 512 bytes, MUST close a data connection that sends a message with no payload, and MUST answer at most one WebSocket ping per data connection per second. It MUST close, as a protocol error, a data connection that sends a fragmented message, and one that sends more than 2 control frames per second beyond the ping it answers. Usage and the traffic quota MUST count payload bytes only.
+
+- **Acceptance**: With relay user U's bandwidth limit at 64 KiB/s, a test client of U sends one-byte messages as fast as it can for 10 seconds: at most 1408 of them are forwarded (ten seconds at 128 messages per second, and the one second's worth the bucket holds), and U's cumulative bytes sent grow by the number forwarded. A test client sends a binary message with no payload: its data connection is closed with a protocol error. A test client sends one ping per second for a minute: it receives a pong for each, and its data connection stays open. A test client sends 100 pings within one second: it receives at most one pong for them, and its data connection is closed with a protocol error. A test client sends a message in two fragments, and another sends a message of empty fragments that never ends: each data connection is closed with a protocol error, and nothing of either message is forwarded.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-093
+
+With no per-user limits in its configuration, a relay MUST allow each relay user at most 32 relayed connections, at most 1 MiB of bytes sent per second, at most 600 registration and dial attempts per minute and at most 120 dials per minute to one rendezvous id. These rates MUST admit the redials of a Broker that re-establishes links with several peers through the relay at `link.reconnect_min` while each peer is reconnecting.
+
+- **Acceptance**: With the default configuration, relay user U holds 32 relayed connections, reached without meeting the share of one target relay user's limit or the allowance of pending dials, by spreading the dials over several target relay users, or by completing the handshakes of dials to one target more than 20 seconds apart; the 33rd dial is refused, naming the limit and the value 32. A single transfer from a Broker of U proceeds at no more than 1 MiB/s. A test client of U dials one rendezvous id 121 times within one minute: the 121st dial is refused, naming the limit on dials to one rendezvous id and the value 120. A Broker of U is linked through the relay with three peers whose Brokers are registered there; stop the three peer Brokers, keep `link.reconnect_min` at `1s` and `link.reconnect_grace` at `2m`: during the grace period no dial of U's Broker is refused for a limit, and each peer Broker started again within it is linked again at the next redial.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-094
+
+A relayed connection whose dialer and target authenticated as the same relay user MUST count twice against that relay user's limit on relayed connections once its data connections are joined.
+
+- **Acceptance**: With relay user U's limit on relayed connections at 4, test clients of U dial a registration of U twice and both are joined; a third such dial is refused, naming the limit.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-103
+
+A relay MUST check, at start and before adopting a changed file, its configuration file and its users and keys file: at user level each MUST be a regular file owned by the account the relay runs as and granting group and others no permission (mode 0600); at system level each MUST be a regular file owned by root, with the relay account's group as its group, writable by root only and granting others no permission. At start it MUST also check that its data directory is owned by the account it runs as and grants group and others no permission. A failing check at start MUST stop the relay from starting (`REQ-relay-060`), naming the file, its owner, group and mode, and the owner, group and mode required; at a reload the relay MUST keep the content it adopted before and show the failure in its status and its log. While `relay.address` is not set, the relay checks only the owner of its configuration file, and states a group or mode of that file that it would refuse once `relay.address` is set (`REQ-relay-060`).
+
+- **Acceptance**: At user level, with `relay.address` set, with the users and keys file at mode 0664, and separately with the configuration file at mode 0640, the relay does not start, and the error names the file, its owner, group and mode and the mode required. While the relay runs, set the file to mode 0620 and issue a key by editing the file: the key is refused, and the status and the log state the file, its mode and that the change was not adopted. Restore mode 0600: the key is accepted. At system level, with the users and keys file at mode 0644, or with its group other than the relay account's group, the relay does not start, and the error names the required owner, group and mode. A users and keys file that is a symbolic link is refused at either level.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-104
+
+A relay whose configuration file sets `relay.tls_cert_file` or `relay.tls_key_file` MUST start, treat those keys as no longer used and ignore them, and warn at every start and every adoption of the file, in its log and in its status, naming each such key. Any other key the relay does not know MUST still make the file invalid.
+
+- **Acceptance**: Add `relay.tls_cert_file` and `relay.tls_key_file` to a valid relay configuration file and start the relay: it starts, and its log and `peers service status` with the parameter that selects the relay service carry a warning for each key that names it and states that it is no longer used and ignored. Add an unknown key `relay.example`: the relay does not start, naming that key.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-A relay keeps relay registrations in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file keeps a revoked key's hash, marked revoked. The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. The certificate and its private key are stored in files the user supplies and the relay's configuration names (`REQ-relay-059`). Its log holds one line per connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
+A relay keeps relay registrations, nonces, dials and relay tokens in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file keeps a revoked key's hash, marked revoked. The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. In its data directory the relay keeps the certificate and key it generates in `self_signed` mode and the secret from which it computes dialer tags. Its log holds one line per relayed connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
 
 ## External Interface Requirements
 
-Public certificate authorities: a Broker verifies the certificate of a relay or its gateway against them (`REQ-relay-006`), unless the entry's self-signed trust control accepts the relay's self-signed certificate (`REQ-relay-078`).
+Public certificate authorities: a Broker verifies the certificate of a relay or its gateway against them (`REQ-relay-006`), unless the entry's self-signed trust control accepts the relay's self-signed certificate (`REQ-relay-078`). Gateway: when one is deployed, it forwards HTTP/1.1 including WebSocket upgrades, streams event responses without buffering, keeps an idle timeout of at least 30 seconds on streamed responses and WebSocket connections, appends the client's address to `relay.client_address_header` or writes over it on every request, and does not log the `Authorization` header.
 
 ## Assumptions and Dependencies
 
-- A relay runs only with a certificate file and a key file named in its configuration (`REQ-relay-060`); every acceptance in this document in which a relay runs has them named.
-- A relay sees who connects to whom, when and how much. It can refuse, drop, delay or cut connections and claim that a target is not registered. None of this lets it read or alter content or impersonate a Broker.
-- A relay API key is a bearer secret: whoever holds it can use the relay as its relay user. It does not let its holder pair with or reach a Broker (`REQ-relay-005`).
+- A relay and its gateway see who connects to whom, when and how much, and every relay API key and relay token presented. From a registration's public key a relay computes the Broker's fingerprint, so it can recognize one Broker at every relay where it registers; a rendezvous id per relay does not make a Broker's registrations unlinkable. A relay can link a dialer to a relay registration when the dialer also registers there, since registrations are per rendezvous id. A relay user can learn whether a Broker is registered at its relay by dialing its rendezvous id, rate-limited per dialer and rendezvous id. A party that holds both relay tokens of one dial, as the relay and its gateway do, can join the two data connections to each other. A relay user can hold up to half of another relay user's relayed connections with connections whose end-to-end handshake never completes, each for as long as the target Broker waits for that handshake, and can make the target Broker send the first bytes of that handshake, charged to the target's relay user. A relay can refuse, drop, delay or cut connections and claim that a target is not registered. None of this lets it read or alter content or impersonate a Broker.
+- A relay API key is a bearer secret: whoever holds it can use the relay as its relay user. The key travels in every control-plane request, inside HTTPS, and is valid only at the relay that issued it. It does not let its holder pair with or reach a Broker (`REQ-relay-005`).
 - A send in flight when a link moves from relayed to direct may return "Delivery unknown" (`REQ-agent-messaging-027`).
 - A relay address in a public card reveals which relay a Broker uses and its rendezvous id there.
-- A relay holds a relayed connection that exceeds the bandwidth limit of either relay user, the dialer's or the dialed Broker's, to that limit and does not refuse it (`REQ-relay-024`, `REQ-relay-066`). Neither Broker is told, since the relay cannot speak inside the end-to-end encrypted connection; the slowing shows only in the relay's own log and status.
-- Restarting the relay service, including the restart an update performs, drops every relay registration and relayed connection on that relay; Brokers register again and re-establish their links as `REQ-relay-012`, `REQ-relay-030` and `REQ-broker-pairing-018` specify.
+- A relay slows a side of a relayed connection whose sending relay user exceeds its bandwidth limit, and every side when the relay-wide limit is reached; it refuses nothing for bandwidth (`REQ-relay-066`, `REQ-relay-091`). Neither Broker is told, since the relay cannot speak inside the end-to-end encrypted connection; the slowing shows only in the relay's own log and status.
+- Restarting the relay service, including the restart an update performs, drops every relay registration and relayed connection and every relay token on that relay; Brokers register again and re-establish their links as `REQ-relay-012`, `REQ-relay-030` and `REQ-broker-pairing-018` specify.
+- The self-signed trust control gives up the protection of the relay API key against an active network attacker in exchange for needing no certificate authority; the end-to-end protection of links is the same either way.
+- A trusted gateway's address list must not be a wide range, since every address in it can name its own source (`REQ-relay-089`).

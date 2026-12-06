@@ -735,9 +735,9 @@ When the relay configuration makes the relay items of the advertised address lis
 
 `peers service install` MUST install the relay service when given the parameter that selects the relay service, and the Broker service otherwise.
 
-- **Acceptance**: On a host with no peers service installed and a relay configuration file that names a certificate file and a key file (`REQ-relay-059`), run `peers service install` with the parameter that selects the relay service: the relay service runs and accepts relay registrations from Brokers, and no Broker service is installed. On another such host, run `peers service install` without the parameter: the Broker service is installed and running, and no relay service is installed.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`
+- **Acceptance**: On a host with no peers service installed and a relay configuration file that sets `relay.address`, run `peers service install` with the parameter that selects the relay service: the relay service runs and accepts relay registrations from Brokers, and no Broker service is installed. On another such host, run `peers service install` without the parameter: the Broker service is installed and running, and no relay service is installed.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-config-081
 
@@ -751,9 +751,9 @@ When the relay configuration makes the relay items of the advertised address lis
 
 The Broker service and the relay service MUST be installable, controllable and removable on one host independently of each other.
 
-- **Acceptance**: On a host with only the relay service installed, the relay service runs and accepts relay registrations, and `peers service status` without the parameter that selects the relay service states that no Broker service is installed. On a host with both services installed, stopping or restarting either service, or removing it with `peers service remove` with the parameter that selects the relay service (relay service) or without it (Broker service), leaves the other running with the same process id and with its service definition unchanged.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceControl`, `TestRelayServiceAlone`
+- **Acceptance**: On a host with only the relay service installed, its configuration setting `relay.address`, the relay service runs and accepts relay registrations, and `peers service status` without the parameter that selects the relay service states that no Broker service is installed. On a host with both services installed, stopping or restarting either service, or removing it with `peers service remove` with the parameter that selects the relay service (relay service) or without it (Broker service), leaves the other running with the same process id and with its service definition unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-config-083
 
@@ -1029,11 +1029,11 @@ Reading configuration in the terminal MUST cover the relay list, the direct prob
 
 ### REQ-broker-config-123
 
-When the relay's configuration does not name both a certificate file and a key file (`REQ-relay-059`), `peers service install` with the parameter that selects the relay service MUST install the relay service without starting it, and state which configuration items to set and the command that starts the relay service.
+When the relay's configuration does not set `relay.address`, `peers service install` with the parameter that selects the relay service MUST install the relay service without starting it, and state which configuration item to set and the command that starts the relay service.
 
-- **Acceptance**: As an ordinary account, and on another host with sudo, run `peers service install` with the parameter that selects the relay service while the relay's configuration names no certificate file and no key file: the service manager knows the relay service, no relay process runs, and the output names the configuration items for the certificate file and the key file and the `peers service start` command with the parameter that selects the relay service. Set both items to a valid certificate and its key and run that command: the relay service runs and accepts relay registrations from Brokers.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallWithoutCertificate`
+- **Acceptance**: As an ordinary account, and on another host with sudo, run `peers service install` with the parameter that selects the relay service while the relay's configuration does not set `relay.address`: the service manager knows the relay service, no relay process runs, and the output names `relay.address` and the `peers service start` command with the parameter that selects the relay service. Set `relay.address` and run that command: the relay service runs and accepts relay registrations from Brokers.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-config-124
 
@@ -1108,7 +1108,7 @@ Each Broker instance has its own configuration and audit log, and several Broker
 - The model in a session can, with the file access permission its session has, directly read and write the configuration file and audit log the account is permitted to access. The system does not guard against this path; Claude Code's permission confirmation for file operations covers it.
 - Generating pairing keys, initiating pairing and unpairing do not write to the configuration file, and they likewise require write permission on the configuration file.
 - `peers update` rewrites the service definitions of the level it updates (`REQ-update-009`), and rerunning the install script rewrites the definition of the Broker service, the service it installs. Replacing the binary by any other means leaves the service definitions as they were written. A service definition that starts a peers service with a parameter that selects the level is not supported by `peers service run` (`REQ-broker-config-097`); rerunning the install script, under sudo for a system-level installation, rewrites it.
-- A relay service runs only with a certificate file and a key file named in the relay's configuration (`REQ-relay-060`); every acceptance in this document in which a relay service runs has them named.
+- A relay service serves only with `relay.address` set; without it the relay runs, serves nothing and states the item to set (`REQ-relay-060`). Every acceptance in this document in which a relay service serves has it set.
 - The address of the default route's interface cannot be reached from outside a network that translates addresses; this case needs an advertised address containing a host configured, added advertised addresses, or a relay at which the Broker keeps a relay registration.
 - An account that can write the Broker's configuration file can modify `broker.offline`, equivalent to running the online and offline commands.
 - An agent that runs terminal commands through its own shell can run `peers config relay add` and `change`; whether it may is decided by the permissions of that shell, not by peers.
