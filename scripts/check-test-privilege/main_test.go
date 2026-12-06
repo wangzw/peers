@@ -2658,3 +2658,56 @@ func TestSuiteLaunchKeepsOtherFindings(t *testing.T) {
 		})
 	}
 }
+
+// TestRootRequirementPhrase checks that a requirement counts as root only when
+// its statement says the behaviour runs as root, not when it names root only to
+// exclude it.
+func TestRootRequirementPhrase(t *testing.T) {
+	cases := []struct {
+		name      string
+		statement string
+		want      bool
+	}{
+		{"run-as-root", "The helper MUST run as root.", true},
+		{"runs-as-root", "The system Broker runs as root.", true},
+		{"running-as-root", "A helper running as root checks the group.", true},
+		{"mixed-case", "The helper RUNS AS ROOT.", true},
+		{"non-root", "The helper runs as a non-root account.", false},
+		{"without-root-or-sudo", "The suite runs without root or sudo.", false},
+		{"other-than-root", "Tests run as an account other than root.", false},
+		{"owned-by-root", "The file is owned by root.", false},
+		{"must-not", "The helper MUST NOT run as root.", false},
+		{"never", "The helper never runs as root.", false},
+		{"cannot", "An ordinary user cannot run as root.", false},
+		{"no", "No helper runs as root.", false},
+		{"acceptance-only", "Nothing privileged here.\n\n- **Acceptance**: the helper runs as root.", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reqs := map[string]bool{}
+			parseRequirements("### REQ-phrase-001\n\n"+tc.statement+"\n", reqs)
+			got, ok := reqs["REQ-phrase-001"]
+			if !ok {
+				t.Fatalf("requirement not parsed")
+			}
+			if got != tc.want {
+				t.Fatalf("root = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNonRootRequirementReported checks that a marker and an AsRoot citing a
+// requirement that does not say the behaviour runs as root are reported.
+func TestNonRootRequirementReported(t *testing.T) {
+	f := newFixture(t)
+	f.writeAbsolute(filepath.Join(f.prd, "prd-phrase.md"), "### REQ-phrase-002\n\nThe suite runs without root or sudo.\n")
+	f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow REQ-phrase-002 because\n\t_ = exec.Command(\"sudo\", \"true\")\n\tAsRoot(\"REQ-phrase-002\")"))
+	out, _ := f.report()
+	if !hasRule(out, "marker-req-not-root") {
+		t.Fatalf("marker-req-not-root missing:\n%s", out)
+	}
+	if !hasRule(out, "asroot-req-not-root") {
+		t.Fatalf("asroot-req-not-root missing:\n%s", out)
+	}
+}

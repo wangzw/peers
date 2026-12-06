@@ -29,9 +29,12 @@
 //	# rootreq:suite <dir> REQ-<id> <reason>   a workflow step's run binary
 //
 // A marker may name several requirement ids. An id must be a ### REQ- heading
-// under -prd, the statement before its - **Acceptance** line must contain the
-// word root, and the reason must not be empty. A marker that exempts nothing
-// fails, so an exemption left behind after the use is removed is reported.
+// under -prd, the statement before its - **Acceptance** line must say the
+// behaviour runs as root, in the words "run as root", "runs as root" or
+// "running as root", not negated, and the reason must not be empty. A
+// statement that names root only to exclude it, such as "non-root" or "without
+// root", does not count. A marker that exempts nothing fails, so an exemption
+// left behind after the use is removed is reported.
 //
 // In a workflow a rootreq:suite marker on a step's - name: or run: line, or on
 // the line directly above either, covers the whole step; a rootreq:allow marker
@@ -233,7 +236,7 @@ func resolveIPObject(sub string) (string, bool) {
 var (
 	reqHeading = regexp.MustCompile(`^###\s+(REQ-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]{3,})\s*$`)
 	reqID      = regexp.MustCompile(`^REQ-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]{3,}$`)
-	rootWord   = regexp.MustCompile(`(?i)\broot\b`)
+	rootPhrase = regexp.MustCompile(`(?i)\b(?:run|runs|running)\s+as\s+root\b`)
 	kFlag      = regexp.MustCompile(`^-[A-Za-z]*K[A-Za-z]*$`)
 	targetLine = regexp.MustCompile(`^([A-Za-z0-9_.-]+):`)
 )
@@ -1041,7 +1044,7 @@ func (s *goScanner) checkAsRoot(call *ast.CallExpr) {
 	case !exists:
 		s.add(call.Pos(), "asroot-unknown-req", id)
 	case !hasRoot:
-		s.add(call.Pos(), "asroot-req-not-root", id)
+		s.add(call.Pos(), "asroot-req-not-root", id+" (the statement does not say the behaviour runs as root)")
 	}
 }
 
@@ -2981,7 +2984,7 @@ func parseRequirements(text string, reqs map[string]bool) {
 			statement.WriteString(lines[j])
 			statement.WriteByte('\n')
 		}
-		reqs[m[1]] = rootWord.MatchString(statement.String())
+		reqs[m[1]] = statementRunsAsRoot(statement.String())
 	}
 }
 
@@ -3543,6 +3546,36 @@ func dirMarkerIDs(markers []marker) map[string][]string {
 	return out
 }
 
+// statementRunsAsRoot reports whether a requirement statement says the
+// behaviour runs as root. The phrase "run as root", "runs as root" or "running
+// as root" must appear, and the two words before it must not negate it: "MUST
+// NOT run as root", "never runs as root", "cannot run as root" and "no helper
+// runs as root" do not count. A statement that names root only to exclude it,
+// such as "non-root", "without root", "other than root" or "owned by root",
+// carries no such phrase and does not count.
+func statementRunsAsRoot(statement string) bool {
+	for _, loc := range rootPhrase.FindAllStringIndex(statement, -1) {
+		if !negatedBefore(statement[:loc[0]]) {
+			return true
+		}
+	}
+	return false
+}
+
+// negatedBefore reports whether one of the two words ending at the match is a
+// negation.
+func negatedBefore(before string) bool {
+	fields := strings.Fields(before)
+	negations := map[string]bool{"not": true, "never": true, "cannot": true, "no": true}
+	for i := len(fields) - 1; i >= 0 && i >= len(fields)-2; i-- {
+		word := strings.ToLower(strings.Trim(fields[i], `.,;:!?"'()[]`))
+		if negations[word] {
+			return true
+		}
+	}
+	return false
+}
+
 func ruleClass(rule string) byte {
 	switch {
 	case networkRules[rule] || noExemptRules[rule]:
@@ -3565,7 +3598,7 @@ func applyMarkers(findings []finding, markers []marker, reqs map[string]bool, su
 		rules := markerProblems(m, reqs, suites)
 		valid[i] = len(rules) == 0
 		for _, rule := range rules {
-			problems = append(problems, finding{File: m.File, Line: m.Line, Class: ruleClass(rule), Rule: rule, Text: m.describe()})
+			problems = append(problems, finding{File: m.File, Line: m.Line, Class: ruleClass(rule), Rule: rule, Text: markerProblemText(rule, m)})
 		}
 	}
 	used := make([]bool, len(markers))
@@ -3592,6 +3625,16 @@ func applyMarkers(findings []finding, markers []marker, reqs map[string]bool, su
 		}
 	}
 	return kept, problems
+}
+
+// markerProblemText describes a marker problem. A requirement whose statement
+// does not say the behaviour runs as root says so, since the marker text alone
+// does not tell the reader what is wrong with it.
+func markerProblemText(rule string, m marker) string {
+	if rule == "marker-req-not-root" {
+		return m.describe() + " (the requirement statement does not say the behaviour runs as root)"
+	}
+	return m.describe()
 }
 
 func markerProblems(m marker, reqs map[string]bool, suites map[string][]string) []string {
