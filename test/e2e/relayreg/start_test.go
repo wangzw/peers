@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,6 +72,11 @@ func TestREQRelay060_StartFailures(t *testing.T) {
 			replaceFileAsAccount(t, relayNode.Exec, paths.ConfigFile, []byte(tc.config), 0o600)
 			start := c.StartRelayProc(t, "relay1", harness.RelayProcSpec{StatusFile: paths.StatusFile})
 			if start.Running {
+				// A version 2 relay may start (or hold) where the version 1
+				// expectation is a refusal; stop it so the next subtest starts
+				// from no running relay.
+				c.SignalRelayProc(t, "relay1", syscall.SIGTERM)
+				c.WaitRelayProc(t, "relay1", 0)
 				t.Fatalf("the relay started with %s", tc.name)
 			}
 			if start.ExitCode == 0 {
