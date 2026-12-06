@@ -107,6 +107,20 @@ var obsoleteKeys = map[string]bool{
 	"relay.tls_key_file":  true,
 }
 
+// quotaKeys are the traffic quota's keys. The quota is not implemented, so a
+// file setting one is refused with its own reason; the keys stay out of the key
+// table so the reference page does not list them.
+var quotaKeys = map[string]bool{
+	"limits.quota":                    true,
+	"limits.quota_period":             true,
+	"user_limits.<user>.quota":        true,
+	"user_limits.<user>.quota_period": true,
+}
+
+// quotaNotImplemented is the reason a file setting a traffic quota key is
+// refused.
+const quotaNotImplemented = "the traffic quota is not implemented in this release"
+
 var configKeyTable = []configKey{
 	{name: "relay.address", format: formatAddress, empty: true},
 	{name: "relay.tls", format: formatTLSMode, def: string(relayserver.ModeSelfSigned)},
@@ -642,6 +656,9 @@ func (c *Config) applySection(key, node *yaml.Node) error {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		leaf := node.Content[i]
 		full := key.Value + "." + leaf.Value
+		if quotaKeys[full] {
+			return keyError(full, leaf.Line, quotaNotImplemented)
+		}
 		if obsoleteKeys[full] {
 			c.markObsolete(full)
 			continue
@@ -679,6 +696,9 @@ func (c *Config) applyUserLimits(key, node *yaml.Node) error {
 		var limits limitSet
 		for j := 0; j+1 < len(entry.Content); j += 2 {
 			leaf := entry.Content[j]
+			if quotaKeys["user_limits.<user>."+leaf.Value] {
+				return keyError("user_limits."+user.Value+"."+leaf.Value, leaf.Line, quotaNotImplemented)
+			}
 			spec, ok := configKeySpecs["user_limits.<user>."+leaf.Value]
 			if !ok {
 				return fmt.Errorf("user_limits.%s.%s at line %d: unknown key", user.Value, leaf.Value, leaf.Line)

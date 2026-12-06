@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -245,8 +246,10 @@ func TestConfigValueRules(t *testing.T) {
 		{"invalid log level", "log:\n  level: verbose\n", "log.level", "must be one of debug, info, warn, error"},
 		{"empty listen", "relay:\n  listen: \"\"\n", "relay.listen", "missing value"},
 		{"relay.example", "relay:\n  example: 1\n", "relay.example", "unknown key"},
-		{"limits.quota", "limits:\n  quota: 1\n", "limits.quota", "unknown key"},
-		{"limits.quota_period", "limits:\n  quota_period: day\n", "limits.quota_period", "unknown key"},
+		{"limits.quota", "limits:\n  quota: 1\n", "limits.quota", "the traffic quota is not implemented in this release"},
+		{"limits.quota_period", "limits:\n  quota_period: day\n", "limits.quota_period", "the traffic quota is not implemented in this release"},
+		{"user quota", "user_limits:\n  alice:\n    quota: 1\n", "user_limits.alice.quota", "the traffic quota is not implemented in this release"},
+		{"user quota_period", "user_limits:\n  alice:\n    quota_period: day\n", "user_limits.alice.quota_period", "the traffic quota is not implemented in this release"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,6 +270,85 @@ func TestConfigValueRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+// quotaReasonText is the reason a configuration file setting a key of the
+// traffic quota is refused.
+const quotaReasonText = "the traffic quota is not implemented in this release"
+
+// TestConfigQuotaKeys checks that each key of the traffic quota is refused with
+// its own reason in the form of the unknown-key error, that another unknown key
+// keeps the unknown-key reason, and that a reload with a quota key is not
+// adopted and sets config_error.
+func TestConfigQuotaKeys(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		key     string
+	}{
+		{"limits.quota", "limits:\n  quota: 10485760\n", "limits.quota"},
+		{"limits.quota_period", "limits:\n  quota_period: day\n", "limits.quota_period"},
+		{"user quota", "user_limits:\n  alice:\n    quota: 10485760\n", "user_limits.alice.quota"},
+		{"user quota_period", "user_limits:\n  alice:\n    quota_period: day\n", "user_limits.alice.quota_period"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeRelayConfig(t, tc.content)
+			_, err := LoadConfig(path)
+			if err == nil {
+				t.Fatalf("LoadConfig accepted %q", tc.content)
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, path+": ") {
+				t.Errorf("error %q does not begin with the file path", msg)
+			}
+			if !strings.Contains(msg, tc.key+" at line ") {
+				t.Errorf("error %q does not name %q with its line", msg, tc.key)
+			}
+			if !strings.Contains(msg, quotaReasonText) {
+				t.Errorf("error %q does not contain the quota reason", msg)
+			}
+			if strings.Contains(msg, "unknown key") {
+				t.Errorf("error %q uses the unknown-key reason", msg)
+			}
+		})
+	}
+
+	t.Run("another unknown key keeps its reason", func(t *testing.T) {
+		path := writeRelayConfig(t, "limits:\n  quota_bytes: 1\n")
+		_, err := LoadConfig(path)
+		if err == nil {
+			t.Fatal("LoadConfig accepted an unknown key")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "limits.quota_bytes at line 2: unknown key") {
+			t.Errorf("error %q does not keep the unknown-key reason", msg)
+		}
+		if strings.Contains(msg, quotaReasonText) {
+			t.Errorf("error %q used the quota reason for an unknown key", msg)
+		}
+	})
+
+	t.Run("reload is not adopted", func(t *testing.T) {
+		path := writeRelayConfig(t, "limits:\n  quota: 1\n")
+		var buf bytes.Buffer
+		p := &program{configPath: path}
+		p.log = testRelayLog(&buf)
+		w := &configWatcher{
+			prog:  p,
+			paths: Paths{ConfigFile: path},
+			rule:  fileRuleFor(LevelUser, os.Geteuid()),
+			log:   p.log,
+		}
+		w.applyConfig()
+		configError, _, _ := p.configStatus()
+		if want := "limits.quota at line 2: " + quotaReasonText; !strings.Contains(configError, want) {
+			t.Errorf("config_error = %q, want it to contain %q", configError, want)
+		}
+		if _, pending, _ := p.configStatus(); len(pending) != 0 {
+			t.Errorf("pending_restart = %v, want none", pending)
+		}
+	})
 }
 
 // TestConfigCrossKeyRules checks that each rule spanning two keys refuses the
