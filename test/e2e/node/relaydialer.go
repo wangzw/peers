@@ -191,6 +191,7 @@ func (a *Agent) newRelayDialer(spec RelayDialerSpec) *relayDialer {
 		Settings:   relayDialerSettings{entry: entry},
 		OnAccepted: func(conn net.Conn) { _ = conn.Close() },
 		RootCAs:    a.relayRootCAs(),
+		Version:    "e2e",
 	})
 	if err != nil {
 		a.tb.Fatalf("node: creating the relay dialer client: %v", err)
