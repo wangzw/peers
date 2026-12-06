@@ -192,12 +192,13 @@ func TestRelayCannotAlter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issuing the faulty relay certificate: %v", err)
 	}
+	faultyAddr := net.JoinHostPort(c.Addr("relay1", "net"), "17444")
 	faulty := c.StartFaultyRelay(t, "relay1", harness.FaultyRelaySpec{
 		Listen:  ":17444",
+		Address: faultyAddr,
 		CertPEM: leaf.CertPEM,
 		KeyPEM:  leaf.KeyPEM,
 	})
-	faultyAddr := net.JoinHostPort(c.Addr("relay1", "net"), "17444")
 	if faulty.Addr() != faultyAddr && faulty.Addr() != "0.0.0.0:17444" && faulty.Addr() != "[::]:17444" {
 		t.Fatalf("the faulty relay listens at %q, want %q", faulty.Addr(), faultyAddr)
 	}
@@ -291,6 +292,73 @@ func TestRelayCannotAlter(t *testing.T) {
 		frame := bravo.WaitFrame(t, harness.EventTimeout)
 		if !strings.Contains(frame.Content, intact) {
 			t.Fatalf("the delivered content %q does not carry the intact marker %q", frame.Content, intact)
+		}
+	})
+
+	// A flip this far into the dialer-to-target stream lands after the
+	// end-to-end TLS handshake and the peers handshake, inside a later
+	// application message. The link comes up; the message carrying the flipped
+	// byte and every message after it are lost, and neither side receives
+	// altered content.
+	t.Run("REQ-relay-002 a message under a tampered relay", func(t *testing.T) {
+		defer faulty.Tamper(t, -1)
+		const tamperOffset = 256 << 10
+		faulty.Tamper(t, tamperOffset)
+
+		dials := rdcDialLegs(t, faulty)
+		conn := rdcOneRelayConn(t, c, "hostB", faultyAddr)
+		c.ResetConn(t, "hostB", conn)
+		harness.Eventually(t, rdcRelinkBound, "the dialer to reach the tampered relay again", func() (bool, string) {
+			return rdcDialLegs(t, faulty) > dials, fmt.Sprintf("%d dial legs", rdcDialLegs(t, faulty))
+		})
+		harness.Eventually(t, rdcRelinkBound, "the link to come up before the flip is reached", func() (bool, string) {
+			if state, ok := rdcPeerConnected(t, hostA, "hostB.peer"); !ok {
+				return false, "hostA: " + state
+			}
+			if state, ok := rdcPeerConnected(t, hostB, "hostA.peer"); !ok {
+				return false, "hostB: " + state
+			}
+			return true, ""
+		})
+		rdcWaitAgent(t, bravo, "rdalpha", "hostA.peer")
+
+		// Send from the dialer more than the tampered offset, so the flipped
+		// byte falls inside one of these messages. The receiving Broker admits a
+		// burst of ten messages per peer, so four large messages carry the bytes.
+		// A send may fail once the tampering is reached, which is itself an
+		// outcome of the tampering; the assertions below judge it.
+		var bodies []string
+		sent := 0
+		for i := 0; sent <= tamperOffset; i++ {
+			body := fmt.Sprintf("alter-%03d-%s", i, strings.Repeat("m", 70000))
+			r := bravo.Call(t, "send_message", map[string]any{"to": "rdalpha@hostA.peer", "message": body})
+			if r.IsError {
+				t.Logf("the dialer's send stopped after %d bytes: %s", sent, r.Text)
+				break
+			}
+			bodies = append(bodies, body)
+			sent += len(body)
+		}
+
+		// The altered TLS record fails the receiver's integrity check, so the
+		// relayed connection closes and the Broker redials.
+		harness.Eventually(t, rdcRelinkBound, "the tampered link to break", func() (bool, string) {
+			return rdcDialLegs(t, faulty) > dials+1, fmt.Sprintf("%d dial legs", rdcDialLegs(t, faulty))
+		})
+
+		// Every delivered message is one the dialer sent, byte for byte: the
+		// flipped byte reached neither side as altered content.
+		intact := map[string]bool{}
+		for _, body := range bodies {
+			intact[body] = true
+		}
+		for _, frame := range alpha.Fake().Frames() {
+			if !strings.Contains(frame.Content, "alter-") {
+				continue
+			}
+			if body := vrEnvelopeBody(t, frame.Content); !intact[body] {
+				t.Errorf("the receiver got an altered message whose body is %.80q", body)
+			}
 		}
 	})
 
@@ -531,7 +599,7 @@ func rdcDialLegs(t *testing.T, faulty *harness.FaultyRelay) int {
 	t.Helper()
 	count := 0
 	for _, leg := range faulty.Legs(t) {
-		if leg.Kind == "dial" {
+		if leg.Kind == "dials" {
 			count++
 		}
 	}
