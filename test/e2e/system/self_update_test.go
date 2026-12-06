@@ -324,7 +324,8 @@ func selfUpdateWaitUserBrokerVersion(t *testing.T, account, want string) {
 	})
 }
 
-// REQ-update-038: the system-level update runs as root.
+// REQ-update-038: the system-level update runs as root; this helper changes
+// the group and mode of the system configuration file as root.
 func selfUpdateRunRoot(t *testing.T, argv ...string) {
 	t.Helper()
 
