@@ -39,42 +39,71 @@ type Warning struct {
 	Message string `json:"message"`
 }
 
+// UserUsage is one relay user's usage in the status record.
+type UserUsage struct {
+	// User is the relay user's name.
+	User string
+	// Registrations is the number of registrations the user holds.
+	Registrations int
+	// RelayedConnections is the number of relayed connections the user holds.
+	RelayedConnections int
+	// ControlConnections is the number of control-plane connections the user
+	// holds.
+	ControlConnections int
+	// BytesSent is the cumulative payload bytes the user sent.
+	BytesSent int64
+	// RelayedConnectionsOpened is the cumulative number of relayed connections
+	// the user opened.
+	RelayedConnectionsOpened int64
+	// Throttled is the time the user's sides waited for bandwidth.
+	Throttled time.Duration
+	// Since is when the relay began counting the user; zero while it has not.
+	Since time.Time
+	// QuotaUsed is the payload bytes the user sent in the current quota
+	// period; set only for a user with a quota.
+	QuotaUsed int64
+	// QuotaResetsAt is when the user's current quota period ends; set only for
+	// a user with a quota.
+	QuotaResetsAt time.Time
+}
+
 // Status is the relay's status record file. Readers ignore unknown fields. The
 // writer writes every field even at zero except the conditional ones, so a
 // reader never sees a missing key for a zero value.
 type Status struct {
-	PID                       int        `json:"pid"`
-	Version                   string     `json:"version"`
-	AvailableVersion          string     `json:"available_version"`
-	Level                     string     `json:"level"`
-	StartedAt                 time.Time  `json:"started_at"`
-	UpdatedAt                 time.Time  `json:"updated_at"`
-	Listen                    string     `json:"listen"`
-	Address                   string     `json:"address"`
-	TLS                       string     `json:"tls"`
-	SelfSignedNotAfter        *time.Time `json:"self_signed_not_after,omitempty"`
-	ProtocolVersions          []int      `json:"protocol_versions"`
-	Users                     int        `json:"users"`
-	Keys                      int        `json:"keys"`
-	UsersDigest               string     `json:"users_digest"`
-	UsersWatch                string     `json:"users_watch"`
-	UsersWatchFailedSince     *time.Time `json:"users_watch_failed_since,omitempty"`
-	UsersCheckedAt            *time.Time `json:"users_checked_at"`
-	UsersError                string     `json:"users_error,omitempty"`
-	ConfigError               string     `json:"config_error,omitempty"`
-	PendingRestart            []string   `json:"pending_restart"`
-	ObsoleteKeys              []string   `json:"obsolete_keys"`
-	Connections               int        `json:"connections"`
-	Unauthenticated           int        `json:"unauthenticated"`
-	Evictions                 int        `json:"evictions"`
-	Registrations             int        `json:"registrations"`
-	PendingDials              int        `json:"pending_dials"`
-	RelayedConnections        int        `json:"relayed_connections"`
-	MaxRelayedConnections     int        `json:"max_relayed_connections"`
-	ThrottledConnections      int        `json:"throttled_connections"`
-	RelayThrottledConnections int        `json:"relay_throttled_connections"`
-	BytesForwarded            int64      `json:"bytes_forwarded"`
-	Warnings                  []Warning  `json:"warnings"`
+	PID                       int         `json:"pid"`
+	Version                   string      `json:"version"`
+	AvailableVersion          string      `json:"available_version"`
+	Level                     string      `json:"level"`
+	StartedAt                 time.Time   `json:"started_at"`
+	UpdatedAt                 time.Time   `json:"updated_at"`
+	Listen                    string      `json:"listen"`
+	Address                   string      `json:"address"`
+	TLS                       string      `json:"tls"`
+	SelfSignedNotAfter        *time.Time  `json:"self_signed_not_after,omitempty"`
+	ProtocolVersions          []int       `json:"protocol_versions"`
+	Users                     int         `json:"users"`
+	Keys                      int         `json:"keys"`
+	UsersDigest               string      `json:"users_digest"`
+	UsersWatch                string      `json:"users_watch"`
+	UsersWatchFailedSince     *time.Time  `json:"users_watch_failed_since,omitempty"`
+	UsersCheckedAt            *time.Time  `json:"users_checked_at"`
+	UsersError                string      `json:"users_error,omitempty"`
+	ConfigError               string      `json:"config_error,omitempty"`
+	PendingRestart            []string    `json:"pending_restart"`
+	ObsoleteKeys              []string    `json:"obsolete_keys"`
+	Connections               int         `json:"connections"`
+	Unauthenticated           int         `json:"unauthenticated"`
+	Evictions                 int         `json:"evictions"`
+	Registrations             int         `json:"registrations"`
+	PendingDials              int         `json:"pending_dials"`
+	RelayedConnections        int         `json:"relayed_connections"`
+	MaxRelayedConnections     int         `json:"max_relayed_connections"`
+	ThrottledConnections      int         `json:"throttled_connections"`
+	RelayThrottledConnections int         `json:"relay_throttled_connections"`
+	BytesForwarded            int64       `json:"bytes_forwarded"`
+	Warnings                  []Warning   `json:"warnings"`
+	Usage                     []UserUsage `json:"usage"`
 }
 
 // ReadStatus reads the status record file at path. It opens the file without
