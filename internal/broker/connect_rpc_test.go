@@ -1111,6 +1111,69 @@ func TestConnectFailureDoesNotRecordReachability(t *testing.T) {
 	}
 }
 
+// TestConnectStatusDetailMatchesListBrokers checks that the status detail of a
+// Connect reply that did not establish the link is the text ListBrokers gives
+// the peer at that moment, composed from the reachability record.
+func TestConnectStatusDetailMatchesListBrokers(t *testing.T) {
+	peer := connectSuccessPeer()
+	since := time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC)
+	const reason = "the connection was lost"
+	links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+		return PeerLinkStatus{Phase: LinkBackoff}
+	}}
+	p := &fakePairing{
+		peers:     []pairing.Peer{peer},
+		connectFn: connectFunc(peer, "hostA", nil),
+	}
+	reach := newFakeReachabilityOps()
+	reach.records[peer.Fingerprint] = Reachability{State: ReachReconnecting, Since: since, Reason: reason}
+	tb := newTestBroker(t, withPeers(p, links), func(d *Deps) { d.Reachability = reach })
+	base := tb.clock.createdTimers()
+
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	done := startConnect(tb, ctx)
+
+	waitForTimers(t, tb.clock, base+2)
+	tb.clock.Advance(16 * time.Second)
+
+	var r connectResult
+	select {
+	case r = <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return after the wait limit passed")
+	}
+	if r.err != nil {
+		t.Fatalf("Connect: %v", r.err)
+	}
+	if got := r.resp.GetStatusDetail(); got != reason {
+		t.Fatalf("Connect status_detail = %q, want %q", got, reason)
+	}
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	var listed *localpb.BrokerInfo
+	for _, info := range resp.GetBrokers() {
+		if bytes.Equal(info.GetFingerprint(), peer.Fingerprint[:]) {
+			listed = info
+		}
+	}
+	if listed == nil {
+		t.Fatalf("ListBrokers = %v, want the paired peer", resp.GetBrokers())
+	}
+	if got, want := listed.GetStatusDetail(), r.resp.GetStatusDetail(); got != want {
+		t.Fatalf("ListBrokers status_detail = %q, want the Connect reply's %q", got, want)
+	}
+	if got := listed.GetReachability(); got != localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING {
+		t.Fatalf("ListBrokers reachability = %v, want RECONNECTING", got)
+	}
+	if got := listed.GetReachabilitySince(); got == nil || !got.AsTime().Equal(since) {
+		t.Fatalf("ListBrokers reachability_since = %v, want %v", got, since)
+	}
+}
+
 // TestConnectWithoutPairing checks that Connect returns internal when no pairing
 // is wired in.
 func TestConnectWithoutPairing(t *testing.T) {
