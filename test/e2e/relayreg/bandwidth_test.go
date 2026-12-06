@@ -15,14 +15,27 @@ import (
 // connection closes.
 const bandwidthDrain = 2 * time.Second
 
-// TestREQRelay066_BandwidthThrottlesAndStaysOpen checks the three acceptance
-// cases of REQ-relay-066 through the relay's throttled-connection record and the
-// open connection: the target user's limit below the dialer's slows the
-// connection, the dialer's limit below the target's slows it, and a second
-// connection of the target's user using its whole bandwidth slows this one
-// though the dialer is below its limit. The rate the lower limit implies is
-// asserted by the relay's TestSpliceBandwidthTargetLower,
-// TestSpliceBandwidthDialerLower and TestSpliceBandwidthSharedTarget.
+const (
+	// sharedTargetUserRate is U's (erin's) bandwidth limit and
+	// sharedTargetPeerRate is V's (bob's), matching the user_limits below. V is
+	// below U so that charging V for B's transfer would slow B below U's limit.
+	sharedTargetUserRate = 131072
+	sharedTargetPeerRate = 32768
+	// sharedTargetDrainBytes spends four seconds of V's bandwidth on another
+	// connection before B sends.
+	sharedTargetDrainBytes = 4 * sharedTargetPeerRate
+	// sharedTargetTransferBytes is four seconds of U's bandwidth, enough that
+	// the measured rate reflects U's limit rather than a burst from a full
+	// bucket.
+	sharedTargetTransferBytes = 4 * sharedTargetUserRate
+)
+
+// TestREQRelay066_BandwidthThrottlesAndStaysOpen checks the acceptance cases of
+// REQ-relay-066 where a per-user limit slows a side and the connection stays
+// open, and that a transfer is charged to the relay user of the side that sends
+// it only. The shared-target case first spends V's whole bandwidth on another
+// connection of V's, then measures B's end-to-end rate to A: a relay that
+// charged the target's bucket for those bytes would slow B below U's limit.
 func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -80,29 +93,46 @@ func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
 	})
 
 	t.Run("shared target bucket", func(t *testing.T) {
-		// Another connection of bob's uses his whole bandwidth.
+		// V (bob) spends its whole bandwidth on another relayed connection
+		// first, so its bucket is empty when B sends.
 		drain, drainAccept := openPair(t, "bwDrainTarget", rc.key(t, "relay1", "bob"), rc.key(t, "relay1", "bob"))
-		rc.c.RelayClientPump(t, "hostA", drain, harness.RelayClientPumpSpec{Duration: bandwidthDrain})
+		drainStart := time.Now()
+		rc.c.RelayClientSend(t, "hostA", drain, sharedTargetDrainBytes, 0)
+		harness.Eventually(t, harness.EventTimeout, "V's other connection to carry its whole bucket", func() (bool, string) {
+			if got := rc.c.RelayClientStats(t, "hostA", drainAccept).BytesRead; got < sharedTargetDrainBytes {
+				return false, fmt.Sprintf("the other connection has carried %d of %d bytes", got, sharedTargetDrainBytes)
+			}
+			return true, ""
+		})
+		if min := time.Duration(sharedTargetDrainBytes/sharedTargetPeerRate) * time.Second / 2; time.Since(drainStart) < min {
+			t.Fatalf("V's other connection carried its whole bucket in %v, below %v, so its bandwidth was not spent", time.Since(drainStart), min)
+		}
 
-		// The dialer is erin, below her own limit; the target is bob, whose
-		// bandwidth the drain connection already uses.
+		// B (erin, U's key) sends to A (bob's registration, V). The bytes are
+		// charged to U alone, so V having spent its whole bandwidth must not
+		// slow this transfer below U's limit less the tolerance.
 		leg, accept := openPair(t, "bwSharedTarget", rc.key(t, "relay1", "erin"), rc.key(t, "relay1", "bob"))
-		pumpRelayLeg(t, rc, leg)
+		start := time.Now()
+		if written := rc.c.RelayClientSend(t, "hostA", leg, sharedTargetTransferBytes, 0); written != sharedTargetTransferBytes {
+			t.Fatalf("B sent %d bytes of %d", written, sharedTargetTransferBytes)
+		}
+		harness.Eventually(t, harness.EventTimeout, "A to receive B's whole transfer", func() (bool, string) {
+			if got := rc.c.RelayClientStats(t, "hostA", accept).BytesRead; got < sharedTargetTransferBytes {
+				return false, fmt.Sprintf("A has read %d of %d bytes", got, sharedTargetTransferBytes)
+			}
+			return true, ""
+		})
+		rate := float64(sharedTargetTransferBytes) / time.Since(start).Seconds()
+		if min := float64(sharedTargetUserRate) * 3 / 4; rate < min {
+			t.Fatalf("B to A ran at %.0f bytes per second, below U's %d limit less tolerance %.0f: the relay charged the target's bandwidth", rate, sharedTargetUserRate, min)
+		}
 		if events := rc.c.RelayClientEvents(t, "hostA", leg); events.Closed {
-			t.Errorf("the connection slowed by the target user's shared bandwidth closed")
+			t.Errorf("the connection charged to the sender closed")
 		}
-		if events := rc.c.RelayClientEvents(t, "hostA", drain); events.Closed {
-			t.Errorf("the connection using the target user's bandwidth closed")
-		}
-		// Closing the accept legs ends the copies at once, so the record is
-		// written without draining the slow connection's buffered data.
 		rc.c.RelayClientClose(t, "hostA", accept)
 		rc.c.RelayClientClose(t, "hostA", leg)
 		rc.c.RelayClientClose(t, "hostA", drainAccept)
 		rc.c.RelayClientClose(t, "hostA", drain)
-		// The user's bucket is shared by its connections, which relayserver's
-		// TestLedgerBandwidthSumsWaits and TestLedgerBandwidthFullThenEmpty hold.
-		harness.WaitRelayThrottledRecord(t, harness.EventTimeout, "erin", "bob", relayRecords(t, rn))
 	})
 }
 
