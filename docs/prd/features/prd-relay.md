@@ -125,8 +125,8 @@ A relay address MUST be written `relay://<host:port>/<rendezvous id>`.
 
 After its relay registration at a relay at which it is set to register (`REQ-broker-config-073`) fails or is lost, a Broker MUST register there again without user action, except where `REQ-relay-034` stops it.
 
-- **Acceptance**: Restart the relay, and separately cut the connection between the Broker and the relay and restore it. In each case, without user action, the relay state of that relay returns to registered, and a dialer reaches the Broker through the relay again.
-- **Status**: Implemented
+- **Acceptance**: Restart the relay; separately cut the connection between the Broker and the relay and restore it; separately make the test gateway keep the Broker's registration stream open while forwarding nothing on it, then resume forwarding. In each case, without user action, the relay state of that relay returns to registered, and a dialer reaches the Broker through the relay again.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay012_ReconnectsWithoutUserAction`
 
 ### REQ-relay-013
@@ -155,10 +155,10 @@ While a link is relayed, the dialer MUST try the peer's direct addresses at the 
 
 ### REQ-relay-016
 
-When a pairing through a relay fails for one of the following reasons, the result MUST name that reason, distinguishable from each other reason in this list: relay unreachable; relay certificate could not be verified; relay rejected the API key; no API key for the relay named in the address; target not registered at the relay; endpoint reached through the relay is not the Broker the address names; relay refused: this relay user exceeded a limit; relay cannot join the connection at this time.
+When a pairing through a relay fails for one of the following reasons, the result MUST name that reason, distinguishable from each other reason in this list: relay unreachable; relay certificate could not be verified; relay rejected the API key; no API key for the relay named in the address; target not registered at the relay; endpoint reached through the relay is not the Broker the address names; relay refused: this relay user exceeded a limit; relay refused: this relay user's traffic quota is used up; relay is full; relay cannot join the connection at this time. "relay rejected the API key" MUST state which cause applies: the relay does not know the key, the key was revoked, or the relay user of the key is disabled. "relay refused: this relay user exceeded a limit" MUST name the limit and, when the relay reported it, its value. "relay refused: this relay user's traffic quota is used up" MUST state when the period ends. "relay certificate could not be verified" for a self-signed certificate MUST name the self-signed trust control as the remedy. "relay cannot join the connection at this time" MUST NOT name another relay user or which of its limits was reached.
 
-- **Acceptance**: Build one case per reason and initiate pairing through `connect_broker` and through `peers broker connect`. Each case fails with its own reason, distinguishable from each other reason in the list, in both results. Build the case "relay refused: this relay user exceeded a limit" by exhausting a per-user limit of the dialer's relay user (`REQ-relay-024`). Build the case "relay cannot join the connection at this time" twice, once by exhausting a per-user limit of the target's relay user and once by reaching the relay's total connection limit (`REQ-relay-026`): both give the same reason, and neither result names the other relay user or which limit was reached. A pairing through a relay that fails for a reason unrelated to the relay, such as a wrong pairing key, states the reason the pairing requirements give for it (`REQ-broker-pairing-011`).
-- **Status**: Implemented
+- **Acceptance**: Build one case per reason and initiate pairing through `connect_broker` and through `peers broker connect`. Each case fails with its own reason, distinguishable from each other reason in the list, in both results. Build "relay rejected the API key" three times, with a key the relay never issued, a revoked key and a key of a disabled relay user: each result states its own cause. Build "relay refused: this relay user exceeded a limit" once for each per-user limit the dialer's relay user can exceed when dialing (`REQ-relay-024`) once for the allowance of pending dials (`REQ-relay-085`; the target relay user's limit on relayed connections is at least 18 in this case, so that the share of it does not refuse first) and once for the share of a target relay user's relayed connections (`REQ-relay-086`): each result names that limit and the value where the relay reported it, the limit on dials to one rendezvous id with the value the relay reports for it to the dialer's relay user; the share case reports no value. Build "relay refused: this relay user's traffic quota is used up" by using up the dialer's relay user's quota (`REQ-relay-099`); the result states when the period ends; this case is built once the quota is implemented. Build "relay is full" by reaching `relay.max_relayed_connections` with other relay users' connections (`REQ-relay-090`). Build "relay cannot join the connection at this time" by exhausting a per-user limit of the target's relay user: the result names neither that relay user nor the limit. Build "relay certificate could not be verified" with a self-signed relay and the trust control off: the result names `peers config relay change <name> --trust-self-signed` and `relays.<name>.trust_self_signed`. A pairing through a relay that fails for a reason unrelated to the relay, such as a wrong pairing key, states the reason the pairing requirements give for it (`REQ-broker-pairing-011`).
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relay_pair_failures_test.go` `TestRelayPairingFailureReasons`; `test/e2e/relay_pair_limits_test.go` `TestRelayPairingLimitRefusals`; `test/e2e/relay_wrong_endpoint_test.go` `TestRelayWrongEndpoint`
 
 ### REQ-relay-017
@@ -235,10 +235,10 @@ The relay MUST be provided by the `peers` binary, with no binary of its own.
 
 ### REQ-relay-030
 
-After a relay registration fails or is lost, for a failure that `REQ-relay-033` and `REQ-relay-034` do not cover, a Broker MUST space its registration attempts by a wait that grows from `link.reconnect_min` to `link.reconnect_max` and returns to `link.reconnect_min` after a successful registration.
+After a relay registration fails or is lost, for a failure that `REQ-relay-033` and `REQ-relay-034` do not cover, a Broker MUST make its first attempt after losing a registration it held after only a random offset, space later attempts by `link.reconnect_min` during `link.reconnect_grace` after that loss, and otherwise space them by a wait that grows from `link.reconnect_min` to `link.reconnect_max` and returns to `link.reconnect_min` after a successful registration.
 
-- **Acceptance**: Make the relay unreachable and record the times at which the Broker's registration attempts reach the relay's address: apart from the random offset of `REQ-relay-031`, the first wait equals `link.reconnect_min`, the waits grow, and they reach and then stay at `link.reconnect_max`. Make the relay reachable so that the Broker registers, then make it unreachable again: apart from the offset, the first wait equals `link.reconnect_min` again.
-- **Status**: Implemented
+- **Acceptance**: Set `link.reconnect_grace` to 20 seconds. Make a relay at which the Broker is registered unreachable and record the times at which its registration attempts reach the relay's address: the first attempt comes within 1 second of the loss; apart from the random offset of `REQ-relay-031`, every later wait during the first 20 seconds equals `link.reconnect_min`, and the later waits grow and reach and then stay at `link.reconnect_max`. Start a Broker while its relay is unreachable: its waits grow from the first failure on. With default settings, two Brokers registered at R are linked through R and the test's forwarder drops packets on the direct path between them; restart R so that it is back 30 seconds later: both are registered again within 3 seconds of R's return, and the link is established within 5 seconds of R's return, with no user action.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay030_WaitGrowsToReconnectMax`
 
 ### REQ-relay-031
@@ -251,10 +251,10 @@ Each wait between a Broker's attempts to register at a relay MUST carry a random
 
 ### REQ-relay-032
 
-When a relay's refusal of a registration states a time to wait, the Broker MUST wait at least the longer of that time and its own backoff interval before its next attempt.
+When a relay's refusal of a registration states a time to wait, the Broker MUST wait at least the longer of its own backoff interval and that time capped as `REQ-relay-106` specifies, before its next attempt.
 
-- **Acceptance**: A test relay refuses a registration and states a wait longer than `link.reconnect_max`: the Broker's next attempt reaches the relay no earlier than that wait after the refusal. A test relay refuses and states a wait shorter than the Broker's current backoff interval: the next attempt comes no earlier than that backoff interval after the refusal.
-- **Status**: Implemented
+- **Acceptance**: A test relay refuses a registration and states a wait longer than `link.reconnect_max` and shorter than the cap: the Broker's next attempt reaches the relay no earlier than that wait after the refusal. A test relay states a wait of one day: the next attempt reaches the relay no later than the cap plus the offset of `REQ-relay-031` after the refusal. A test relay states a wait shorter than the Broker's current backoff interval: the next attempt comes no earlier than that backoff interval after the refusal.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relayreg/waits_test.go` `TestREQRelay032_RefusalRetryAfterBoundsWaits`
 
 ### REQ-relay-033
@@ -267,10 +267,10 @@ When a relay refuses a registration because the relay user exceeded a limit, or 
 
 ### REQ-relay-034
 
-When a relay rejects the Broker's relay API key, on a registration attempt or on a dial, or supersedes the relay registration the Broker currently uses (`REQ-relay-047`), the Broker MUST open no further connection to that relay, neither to register nor to dial, whether its registration there is set on or off.
+When a relay rejects the Broker's relay API key, on any request or by a statement on the Broker's registration stream that the key is no longer valid, or supersedes the relay registration the Broker currently uses (`REQ-relay-047`), the Broker MUST send no further request to that relay, neither to register nor to dial, whether its registration there is set on or off.
 
-- **Acceptance**: (a) Relay R, at which the Broker is set to register, rejects the Broker's key on a registration attempt: after that refusal no connection from the Broker reaches R for longer than the longest wait `REQ-relay-030` and `REQ-relay-031` allow, also when the direct path to a peer whose advertised address list has a relay address at R is blocked and the link with that peer is cut, and that peer stays not connected; the relay state of R is registration failed, with a detail stating that the relay rejected the API key (`REQ-broker-discovery-022`). (b) A test relay R ends the relay registration the Broker currently uses, stating that it was superseded by another registration under the same identity: no connection from the Broker reaches R for the same period, the relay state of R is registration failed, and its detail states that the registration was superseded by another registration under the same identity. (c) Relay R, at which the Broker's registration is set off, rejects the Broker's key on a dial made after the direct path to a peer whose advertised address list has a relay address at R is blocked and the link is cut: after that dial no connection from the Broker reaches R for the same period, and the relay state of R stays registration off (`REQ-broker-discovery-025`).
-- **Status**: Implemented
+- **Acceptance**: (a) Relay R, at which the Broker is set to register, rejects the Broker's key on a registration attempt: after that refusal no request from the Broker reaches R for longer than the longest wait `REQ-relay-030` and `REQ-relay-031` allow, also when the direct path to a peer whose advertised address list has a relay address at R is blocked and the link with that peer is cut, and that peer stays not connected; the relay state of R is registration failed, with a detail stating that the relay rejected the API key (`REQ-broker-discovery-022`). (b) A test relay R ends the relay registration the Broker currently uses, stating that it was superseded by another registration under the same identity: no request from the Broker reaches R for the same period, the relay state of R is registration failed, and its detail states that the registration was superseded by another registration under the same identity. (c) Relay R, at which the Broker's registration is set off, rejects the Broker's key on a dial made after the direct path to a peer whose advertised address list has a relay address at R is blocked and the link is cut: after that dial no request from the Broker reaches R for the same period, and the relay state of R stays registration off (`REQ-broker-discovery-025`). (d) The Broker holds a relay registration at R under key K; revoke K: after the statement on its registration stream, no request from the Broker reaches R for the same period, the relay state of R is registration failed, and its detail states that R rejected the API key because the key was revoked.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relayreg/stop_test.go` `TestREQRelay034_KeyRefusedStopsConnections`, `TestREQRelay034_SupersededStopsConnections`, `TestREQRelay034_RegistrationOffDialRefused`
 
 ### REQ-relay-036
@@ -379,34 +379,34 @@ Relayed connections that a relay joined under a relay registration MUST stay ope
 
 ### REQ-relay-050
 
-A Broker MUST NOT stop trying to register at a relay because of a statement that its registration was superseded, arriving on a connection it no longer uses for its relay registration.
+A Broker MUST NOT stop trying to register at a relay because of a statement that its registration was superseded, arriving on a registration stream it no longer uses.
 
-- **Acceptance**: Make a Broker register at R again while R still holds its earlier registration connection, for example by blocking traffic on the earlier connection so that the Broker abandons it and registers over a new one. R supersedes the earlier registration and states it on the earlier connection. The relay state of R is registered, not registration failed, and a dialer reaches the Broker through R.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/supersede_test.go` `TestREQRelay050_SupersededOnOldConnectionIsIgnored` (the end-to-end case; the earlier connection's Superseded is not observable there, so that the Broker ignores it is asserted by `internal/relayclient/register_test.go` `TestRegSupersededStaleLeg`)
+- **Acceptance**: Make a Broker register at R again while R still holds its earlier registration stream, for example by blocking traffic on the earlier registration stream so that the Broker abandons it and registers over a new one. R supersedes the earlier registration and states it on the earlier registration stream. The relay state of R is registered, not registration failed, and a dialer reaches the Broker through R.
+- **Status**: Not implemented
+- **E2E test**: `test/e2e/relayreg/supersede_test.go` `TestREQRelay050_SupersededOnOldConnectionIsIgnored` (the end-to-end case; the earlier registration stream's `superseded` event is not observable there, so that the Broker ignores it is asserted by `internal/relayclient/stream_test.go` `TestSupersededOnStaleStreamIsIgnored`)
 
 ### REQ-relay-051
 
-When a pairing through a relay fails because the relay refused the dial for a limit, the dialer MUST NOT retry the pairing automatically.
+When a pairing through a relay fails because the relay refused the dial for a limit, for a used-up traffic quota or because the relay is full, the dialer MUST NOT retry the pairing automatically.
 
-- **Acceptance**: Pair through R while the dialer's relay user is at its limit on relayed connections: the pairing fails with "relay refused: this relay user exceeded a limit", and without a new pairing call no further connection from the dialer for that pairing reaches R for longer than `link.reconnect_max`. Repeat with the target's relay user at its limit: the pairing fails with "relay cannot join the connection at this time", with the same result.
-- **Status**: Implemented
+- **Acceptance**: Pair through R while the dialer's relay user is at its limit on relayed connections: the pairing fails with "relay refused: this relay user exceeded a limit", and without a new pairing call no further connection from the dialer for that pairing reaches R for longer than `link.reconnect_max`. Repeat with the target's relay user at its limit: the pairing fails with "relay cannot join the connection at this time", with the same result. Repeat with R at `relay.max_relayed_connections`: the pairing fails with "relay is full", and without a new pairing call no further request from the dialer for that pairing reaches R for longer than `link.reconnect_max`.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relay_pair_limits_test.go` `TestRelayPairingLimitRefusals`
 
 ### REQ-relay-052
 
-When a relay refuses, because of a limit, a dialer's attempt to re-establish the link with a peer, the dialer MUST keep trying to re-establish it as `REQ-broker-pairing-018` specifies.
+When a relay refuses, for a limit, for a used-up traffic quota or because it is full, a dialer's attempt to re-establish the link with a peer, the dialer MUST keep trying to re-establish it as `REQ-broker-pairing-018` specifies.
 
-- **Acceptance**: R refuses every attempt of B to re-establish its link with A for a limit: B's attempts keep reaching R, once `link.reconnect_grace` has passed since the link went down the waits between them grow until they reach `link.reconnect_max`, and while R keeps refusing no wait between two consecutive attempts exceeds 1.5 times `link.reconnect_max`. When the limit no longer applies, the link is re-established with no user action.
-- **Status**: Implemented
+- **Acceptance**: R refuses every attempt of B to re-establish its link with A, once for a per-user limit and once because R is at `relay.max_relayed_connections`: in each case B's attempts keep reaching R, once `link.reconnect_grace` has passed since the link went down the waits between them grow until they reach `link.reconnect_max`, and while R keeps refusing no wait between two consecutive attempts exceeds 1.5 times `link.reconnect_max`. When the limit no longer applies, the link is re-established with no user action.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits`
 
 ### REQ-relay-053
 
-When a relay's refusal of a dial for a limit states a time to wait, the dialer re-establishing a link MUST wait at least that time before its next attempt.
+When a relay's refusal of a dial for a limit states a time to wait, the dialer re-establishing a link MUST wait at least that time, capped as `REQ-relay-106` specifies, before its next attempt.
 
-- **Acceptance**: A test relay refuses B's attempt to re-establish its link and states a wait longer than `link.reconnect_max`: B's next attempt reaches the relay no earlier than that wait after the refusal.
-- **Status**: Implemented
+- **Acceptance**: A test relay refuses B's attempt to re-establish its link and states a wait longer than `link.reconnect_max` and shorter than the cap: B's next attempt reaches the relay no earlier than that wait after the refusal. With a stated wait of one day, B's next attempt reaches the relay no later than the cap after the refusal.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits`
 
 ### REQ-relay-054
@@ -553,6 +553,14 @@ A relay MUST let its configuration set a traffic quota, for every relay user and
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-relay-100
+
+A relay MUST tell a Broker whose relay API key it refuses which of three causes applies: it does not know the key, the key was revoked, or the key's relay user is disabled. The Broker MUST show that cause in the relay's detail and in the result of a pairing through the relay.
+
+- **Acceptance**: Three Brokers present, respectively, a key the relay never issued, a revoked key and a key of a disabled relay user: each relay detail states its own cause, and a pairing through the relay from each fails with "relay rejected the API key" stating that cause. A key of a removed relay user is reported as unknown.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ### REQ-relay-101
 
 Besides watching its users and keys file, a relay MUST compare that file's digest with the content it adopted at least once a minute and adopt a changed file. While watching the file fails, the relay MUST read the file often enough that a change is adopted within the bound of `REQ-relay-039`, and MUST show in its status that watching the file failed and why.
@@ -577,6 +585,22 @@ Besides watching its users and keys file, a relay MUST compare that file's diges
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay105_UserAddIssuesKey`
 
+### REQ-relay-106
+
+A Broker MUST cap at 10 minutes a wait that a relay states in a refusal. While it waits before its next attempt at a relay, it MUST show in that relay's detail that it is waiting and until when, and while a dialer waits before its next attempt to re-establish a link through a relay, it MUST show the same in that peer's status detail.
+
+- **Acceptance**: A test relay refuses a registration and states a wait of one day: the Broker's next attempt reaches the relay no later than 10 minutes plus the offset of `REQ-relay-031` after the refusal, and meanwhile the relay's detail states that the Broker waits and a time no later than that. A test relay refuses B's attempt to re-establish its link with A, stating a wait of one day: B's next attempt reaches the relay no later than 10 minutes after the refusal, and A's status detail in B's `list_brokers` result and in `peers broker list` states until when B waits.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-107
+
+A Broker MUST check every value a relay sends against a fixed form before it shows, logs or uses it, MUST treat a value of any other form as a protocol error, reporting the relay unreachable and naming the field but never its content, and MUST NOT follow a redirect from a relay.
+
+- **Acceptance**: A test relay answers with, in turn, a relay user name holding a newline and an instruction to agents, a canonical address with a space in it, a limit name the protocol does not define, a dial id of 200 characters, and a 307 redirect to `http://` at the same host: in each case the relay's detail states a protocol error naming the field, none of these values appears in any `list_brokers` result, terminal output or the Broker's run log above level `debug`, no request reaches the redirect's target, and no request path the test relay receives contains the long dial id.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ### REQ-relay-069
 
 A relay MUST serve relay protocol version 2, an HTTP/1.1 API through which a Broker authenticates with its relay API key, registers, receives dial notifications, dials and accepts, and MUST offer no other HTTP version. A Broker MUST send every request to a relay over HTTPS, to the relay itself or to a gateway in front of it.
@@ -585,11 +609,27 @@ A relay MUST serve relay protocol version 2, an HTTP/1.1 API through which a Bro
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-relay-070
+
+A relay MUST answer a request under another protocol version's path with the protocol versions it supports, and a Broker that reaches a relay that does not speak relay protocol version 2 MUST report the relay unreachable, stating that the relay does not speak relay protocol version 2.
+
+- **Acceptance**: A request to a path under `/v1/` on a relay is answered 404 with the supported versions `[2]`. A Broker's relay entry names a test server that answers every `/v2/` path with 404 and the supported versions `[3]`: the relay state is registering, its detail states that the relay does not speak relay protocol version 2, and a pairing through that address fails with "relay unreachable" stating the same.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ### REQ-relay-071
 
 A relay MUST refuse a request that carries an `Origin` header before it checks the request's credential, and close its connection, and MUST send `Cache-Control: no-store` and no CORS header on every response.
 
 - **Acceptance**: A test client sends `GET /v2/me` with a valid relay API key and an `Origin` header: the answer is a refusal, the connection is closed, and the relay counts no request against the key's relay user. Every response the test client receives in the acceptance of `REQ-relay-069` carries `Cache-Control: no-store` and no header beginning with `Access-Control-`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-072
+
+A relay MUST end a relay registration that has received no keepalive for `relay.registration_timeout`, and a Broker MUST treat its relay registration as lost when nothing arrives on its registration stream for three heartbeat intervals, or when the relay answers a keepalive that the registration has ended.
+
+- **Acceptance**: Make the test gateway keep a registered Broker's connections open while forwarding nothing on them: within three heartbeat intervals the Broker's relay state is registering, within `relay.registration_timeout` a dial to its rendezvous id is refused with "target not registered at the relay", and once forwarding resumes the Broker registers again without user action.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -606,6 +646,14 @@ A relay registration and an idle relayed link MUST stay up through a gateway who
 A relay MUST join a data connection to a relayed connection only when the data connection presents, as its first credential, a relay token the relay issued through its control plane for that dial and that side, within the token's lifetime and not used before. A relay token MUST be bound to the relay user and the relay API key that obtained it, to one dial and to its purpose, dial or accept, and MUST NOT be bound to a client address.
 
 - **Acceptance**: With a test client holding a valid key: a data connection presenting a relay token after `relay.token_lifetime` is refused as expired; presenting a token whose slot another data connection already took is refused as used; presenting a token with its purpose byte or dial id altered is refused as invalid; presenting a token obtained before a relay restart is refused as invalid. A token presented from a source address other than the one that obtained it, through the dial proxy, is accepted. In every refused case nothing is forwarded.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-075
+
+A relay MUST state, in the dial notification, in its answer to a dial and in its answer to an accept, the same list of data-plane protocols at which the relay token is valid, in its order of preference. A Broker MUST open its data connection with the first stated protocol it supports, only at the host and port of its relay entry; a dialer that supports none of them MUST open no data connection, and a target that supports none of them MUST decline the dial without accepting it, giving as its reason that it supports none of the stated protocols.
+
+- **Acceptance**: A test relay states only an unknown protocol: the dialer opens no data connection and reports "relay unreachable" with the cause that no data-plane protocol is supported, and the target declines the dial with the reason that it supports none of the stated protocols and sends no accept for it. A test relay states an unknown protocol followed by `websocket`: the link is established over WebSocket. A test relay states a `websocket` endpoint at another host: the Broker opens no connection to that host.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
@@ -630,6 +678,14 @@ A relay whose configuration sets `relay.tls` to `self_signed` MUST listen with H
 A relay whose configuration sets `relay.tls` to `off` MUST listen with plain HTTP, by default on the loopback interface, and, when its listen address is not a loopback address, MUST warn at every start, in its log and in its status, that the hop from the gateway must be the loopback interface or an encrypted network, naming `relay.listen`.
 
 - **Acceptance**: Start a relay with `relay.tls` set to `off` and `relay.listen` not set: it listens on `127.0.0.1:17444`, with no warning. Set `relay.listen` to `:17444` and restart: the log and `peers service status` with the parameter that selects the relay service carry the warning, naming `relay.listen`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-080
+
+A relay MUST require `relay.address` and report it, in canonical form, to every authenticated Broker. It MUST refuse a relay registration that names the relay by any other address, stating its canonical address, and the Broker MUST then stop registering at that relay until the entry changes or the Broker restarts, stating that the relay names itself by its canonical address while the entry names it otherwise, and that the two must match. A text that suggests a command setting the entry's address to the canonical address MUST present that address as the relay's own statement and tell the reader to check that it is the relay they intend before running the command.
+
+- **Acceptance**: R's `relay.address` is `relay.example.test:443`. A Broker's entry names R as `203.0.113.9:443`: the relay state of R is registration failed, the detail names both addresses and states that they must match, and no further registration attempt reaches R; where the detail suggests `peers config relay change <name> --address relay.example.test:443`, it says that this is the address the relay states for itself and tells the reader to check it before running the command. Change the entry's address to `relay.example.test:443` in the configuration file: the Broker registers without a restart, and its relay address at R names `relay.example.test:443`.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
