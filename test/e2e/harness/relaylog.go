@@ -17,22 +17,69 @@ const (
 // RelayStatus is the relay's status record, decoded from design-relay
 // "Status Record File". Unknown fields are ignored.
 type RelayStatus struct {
-	PID                    int
-	Version                string
-	AvailableVersion       string
-	Level                  string
-	StartedAt              time.Time
-	UpdatedAt              time.Time
-	Listen                 string
-	CertificateFingerprint string
-	CertificateNotAfter    time.Time
-	Users                  int
-	Keys                   int
-	UsersWatch             string
-	UsersWatchFailedSince  time.Time
-	Registrations          int
-	RelayedConnections     int
-	ThrottledConnections   int
+	PID                       int
+	Version                   string
+	AvailableVersion          string
+	Level                     string
+	StartedAt                 time.Time
+	UpdatedAt                 time.Time
+	Listen                    string
+	Address                   string
+	TLS                       string
+	SelfSignedNotAfter        time.Time
+	ProtocolVersions          []int
+	Users                     int
+	Keys                      int
+	UsersDigest               string
+	UsersWatch                string
+	UsersWatchFailedSince     time.Time
+	UsersCheckedAt            time.Time
+	UsersError                string
+	ConfigError               string
+	PendingRestart            []string
+	ObsoleteKeys              []string
+	Connections               int
+	Unauthenticated           int
+	Evictions                 int
+	Registrations             int
+	PendingDials              int
+	RelayedConnections        int
+	MaxRelayedConnections     int
+	ThrottledConnections      int
+	RelayThrottledConnections int
+	BytesForwarded            int64
+	Memory                    RelayMemory
+	Warnings                  []RelayWarning
+	Usage                     []RelayUsageRecord
+}
+
+// RelayMemory is the status record's memory object.
+type RelayMemory struct {
+	Available            int64
+	Source               string
+	Required             int64
+	Share                int
+	PerRelayedConnection int64
+}
+
+// RelayWarning is one entry of the status record's warnings array.
+type RelayWarning struct {
+	Code    string
+	Message string
+}
+
+// RelayUsageRecord is one relay user's usage entry in the status record.
+type RelayUsageRecord struct {
+	User                     string
+	Registrations            int
+	RelayedConnections       int
+	ControlConnections       int
+	BytesSent                int64
+	RelayedConnectionsOpened int64
+	ThrottledMS              int64
+	Since                    time.Time
+	QuotaUsed                int64
+	QuotaResetsAt            time.Time
 }
 
 // ParseRelayStatus decodes one status record JSON object. pid, version, level
@@ -65,12 +112,6 @@ func ParseRelayStatus(data []byte) (RelayStatus, error) {
 	if status.Listen, err = relayString(fields, "listen", false); err != nil {
 		return RelayStatus{}, relayStatusError(err)
 	}
-	if status.CertificateFingerprint, err = relayString(fields, "certificate_fingerprint", false); err != nil {
-		return RelayStatus{}, relayStatusError(err)
-	}
-	if status.CertificateNotAfter, err = relayTime(fields, "certificate_not_after", false); err != nil {
-		return RelayStatus{}, relayStatusError(err)
-	}
 	if status.Users, err = relayInt(fields, "users", false); err != nil {
 		return RelayStatus{}, relayStatusError(err)
 	}
@@ -101,17 +142,23 @@ func ParseRelayStatus(data []byte) (RelayStatus, error) {
 type RelayConnRecord struct {
 	Time                                   time.Time
 	Kind, User, KeyID, PeerUser, PeerKeyID string
-	RendezvousID, Source, CloseReason      string
+	RendezvousID, Source, TargetSource     string
+	DialID, Endpoint, Code, Limit, Cause   string
+	CloseReason                            string
 	BytesUp, BytesDown                     int64
 	Duration, Throttled                    time.Duration
+	Count                                  int
 	Fields                                 map[string]any
 }
 
 // RelayUnauthRecord is one summary of legs that never presented a valid key.
 type RelayUnauthRecord struct {
-	Time   time.Time
-	Source string
-	Count  int
+	Time                time.Time
+	Source              string
+	Count               int
+	Sources             int
+	Reasons             map[string]int
+	UntrustedForwarding int
 }
 
 // ParseRelayConnLog reads the relay's run log into its connection records and
