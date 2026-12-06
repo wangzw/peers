@@ -20,9 +20,6 @@ type RelayProbe struct {
 	// ServerName overrides the name verified in the relay's certificate; empty
 	// uses the host of Addr.
 	ServerName string
-	// Fingerprint is the relay protocol version 1 certificate pin. Version 2
-	// pins no certificate, so setting it fails the test.
-	Fingerprint string
 	// RootCAsPEM holds the roots the chain is verified against; nil reads the
 	// node's system bundle and trust directory at this probe.
 	RootCAsPEM []byte
@@ -85,9 +82,6 @@ type RelayProbeResult struct {
 // infrastructure failure and fails the test.
 func (c *Cluster) ProbeRelay(t testing.TB, node string, p RelayProbe) RelayProbeResult {
 	t.Helper()
-	if p.Fingerprint != "" {
-		t.Fatalf("harness: RelayProbe.Fingerprint is a relay protocol version 1 facility")
-	}
 	dialID := p.DialID
 	if p.KeyOnly {
 		dialID = ""

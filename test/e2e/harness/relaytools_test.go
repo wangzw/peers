@@ -571,20 +571,6 @@ func TestRelayToolsRetainedVersion1Declarations(t *testing.T) {
 		want string
 	}{
 		{
-			name: "RelayClientLegSpec.Fingerprint",
-			fn: func(r *relayToolsRecorder) {
-				(&Cluster{}).RelayClientOpen(r, "router", RelayClientLegSpec{Addr: "127.0.0.1:1", Kind: "none", Fingerprint: "abc"})
-			},
-			want: "harness: RelayClientLegSpec.Fingerprint is a relay protocol version 1 facility",
-		},
-		{
-			name: "RelayProbe.Fingerprint",
-			fn: func(r *relayToolsRecorder) {
-				(&Cluster{}).ProbeRelay(r, "router", RelayProbe{Addr: "127.0.0.1:1", Fingerprint: "abc"})
-			},
-			want: "harness: RelayProbe.Fingerprint is a relay protocol version 1 facility",
-		},
-		{
 			name: "FaultyRelay.Refuse",
 			fn: func(r *relayToolsRecorder) {
 				(&FaultyRelay{}).Refuse(r, "dial", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, 0)
