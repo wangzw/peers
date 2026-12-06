@@ -196,6 +196,7 @@ func TestRewriteDefinitionsCoversBothKinds(t *testing.T) {
 			}
 			var cmds []string
 			opts.Run = recordCommands(&cmds)
+			opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return true, nil }, nil)
 
 			brokerRendered, err := tc.broker(opts)
 			if err != nil {
@@ -298,6 +299,7 @@ func TestRewriteDefinitionsRewritesOnlyTheRelayDefinition(t *testing.T) {
 			}
 			var cmds []string
 			opts.Run = recordCommands(&cmds)
+			opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return true, nil }, nil)
 			relayFS := writeRootedFile(t, opts, tc.relayPath, "stale relay\n", 0o600)
 
 			if err := RewriteDefinitions(opts); err != nil {
@@ -374,6 +376,7 @@ func TestSaveDefinitionsAndRestoreCoversBothKinds(t *testing.T) {
 			}
 			var cmds []string
 			opts.Run = recordCommands(&cmds)
+			opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return true, nil }, nil)
 			brokerFS := writeRootedFile(t, opts, tc.brokerPath, "old broker\n", 0o640)
 			relayFS := writeRootedFile(t, opts, tc.relayPath, "old relay\n", 0o600)
 

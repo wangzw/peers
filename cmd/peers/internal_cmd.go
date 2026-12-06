@@ -120,6 +120,10 @@ func (a *app) postUpdateCmd(_ context.Context, args []string) int {
 		_, _ = fmt.Fprintf(a.stderr, "peers internal post-update: %s\n", err)
 		return exitFailure
 	}
+	// The step binds the relay hooks the service commands bind, with the level's
+	// relay home: PostUpdateOptions leaves it empty at the system level, so a
+	// system service environment without HOME still rewrites its definitions.
+	opts.Relay = bindRelayHooks(opts.Relay, opts.Home)
 	if err := postUpdateFn(opts); err != nil {
 		_, _ = fmt.Fprintf(a.stderr, "peers internal post-update: %s\n", err)
 		return exitFailure

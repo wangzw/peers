@@ -42,6 +42,19 @@ func (h RelayHooks) relayStatusHooksError() error {
 	return nil
 }
 
+// rewriteHooksError names the first relay hook the post-update step needs to
+// decide whether to rewrite a relay definition, and does not have. The hooks are
+// needed only when a relay definition exists at the level.
+func (h RelayHooks) rewriteHooksError() error {
+	switch {
+	case h.Paths == nil:
+		return errors.New("the Paths relay hook is not set")
+	case h.AddressSet == nil:
+		return errors.New("the AddressSet relay hook is not set")
+	}
+	return nil
+}
+
 // installHooksError names the first relay hook an installation needs and does
 // not have.
 func (h RelayHooks) installHooksError() error {
