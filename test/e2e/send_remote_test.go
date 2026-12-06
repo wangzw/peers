@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -100,30 +101,46 @@ func TestRemoteSendFaults(t *testing.T) {
 	// fills them and the never-delivered case reads them after its own restore.
 	var failedFromA, failedFromB string
 
-	t.Run("REQ-agent-messaging-017 unreachable within budget", func(t *testing.T) {
-		srUseShortRequestTimeout(t, opA, opB)
+	t.Run("REQ-agent-messaging-017 unreachable fails at once", func(t *testing.T) {
+		rsSetConfig(t, opA, "link.reconnect_grace", "10s")
+		rsSetConfig(t, opB, "link.reconnect_grace", "10s")
+		oldA := srSetSendTimeout(t, opA, "20s")
+		oldB := srSetSendTimeout(t, opB, "20s")
+		defer srSetSendTimeout(t, opA, oldA)
+
 		srCutAndWaitDown(t, c, aNode, bNode)
+		rsWaitGrace(t, 10*time.Second, time.Now())
 
 		failedFromB = srMark("unreachable-b-")
 		r, elapsed := srSendWithin(t, b1, "a1@hostA.peer", failedFromB)
 		r.MustCode(t, "peer_unreachable")
-		if !r.HasPrefix("Not sent") {
-			t.Fatalf("the dialer's error is %q, want it to start with Not sent", r.Text)
-		}
-		if elapsed > srSendAssertBound {
-			t.Fatalf("the send returned after %s, want at most %s (configured send.request_timeout %s + measurement margin %s; the wait fallback is %s)",
-				elapsed, srSendAssertBound, srShortRequestTimeout, srSendMargin, srSendBudget)
+		if elapsed > 2*time.Second {
+			t.Fatalf("the dialer's send returned after %s, want at once on an unreachable record", elapsed)
 		}
 
 		failedFromA = srMark("unreachable-a-")
 		r, elapsed = srSendWithin(t, a1, "b1@hostB.peer", failedFromA)
 		r.MustCode(t, "peer_unreachable")
-		if !r.HasPrefix("Not sent") {
-			t.Fatalf("the acceptor's error is %q, want it to start with Not sent", r.Text)
+		if elapsed > 2*time.Second {
+			t.Fatalf("the acceptor's send returned after %s, want at once on an unreachable record", elapsed)
 		}
-		if elapsed > srSendAssertBound {
-			t.Fatalf("the acceptor's send returned after %s, want at most %s (configured send.request_timeout %s + measurement margin %s; the wait fallback is %s)",
-				elapsed, srSendAssertBound, srShortRequestTimeout, srSendMargin, srSendBudget)
+
+		// Restart the dialer's Broker with the path still cut and send from it at
+		// once. Restore the timeout first so the stale operator session is not
+		// used after the restart.
+		srSetSendTimeout(t, opB, oldB)
+		if code := bNode.StopBroker(t, syscall.SIGTERM); code != 0 {
+			t.Fatalf("stopping the dialer's Broker exited %d", code)
+		}
+		srStartBroker(t, bNode, srConfig())
+		b1.StopMCP(t, syscall.SIGTERM)
+		b1.RestartMCP(t)
+		srWaitRegistered(t, b1, "b1")
+		srJoin(t, b1, srTopic)
+		r, elapsed = srSendWithin(t, b1, "a1@hostA.peer", srMark("unreachable-restart-"))
+		r.MustCode(t, "peer_unreachable")
+		if elapsed > 2*time.Second {
+			t.Fatalf("the send after the dialer's restart returned after %s, want at once", elapsed)
 		}
 	})
 
