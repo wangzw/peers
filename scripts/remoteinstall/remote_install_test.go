@@ -306,7 +306,7 @@ func TestUnsupportedPlatform(t *testing.T) {
 func TestUsesWgetWhenCurlIsMissing(t *testing.T) {
 	f := newFixture(t)
 	dir := f.toolDir(
-		[]string{"sh", "mktemp", "rm", "tar", "gzip", "sed", "awk", "tail", "tr", "cp"},
+		[]string{"sh", "mktemp", "rm", "rmdir", "tar", "gzip", "sed", "awk", "tail", "tr", "cp", "sort", "cut", "uniq"},
 		map[string]string{
 			"uname":     fakeUname,
 			"wget":      fakeWget,
@@ -359,6 +359,9 @@ func TestUsesWgetWhenCurlIsMissing(t *testing.T) {
 	if curl := f.readLog(f.curlLog); curl != "" {
 		t.Fatalf("curl ran although it was not on PATH; log:\n%s", curl)
 	}
+	if entries := f.tempEntries(); len(entries) != 0 {
+		t.Fatalf("temporary files were left behind by the wget run: %q", entries)
+	}
 }
 
 // TestWgetRefusesHTTPRedirect checks that a wget download whose redirect ends
@@ -368,7 +371,7 @@ func TestUsesWgetWhenCurlIsMissing(t *testing.T) {
 func TestWgetRefusesHTTPRedirect(t *testing.T) {
 	f := newFixture(t)
 	dir := f.toolDir(
-		[]string{"sh", "mktemp", "rm", "tar", "gzip", "sed", "awk", "tail", "tr", "cp"},
+		[]string{"sh", "mktemp", "rm", "rmdir", "tar", "gzip", "sed", "awk", "tail", "tr", "cp", "sort", "cut", "uniq"},
 		map[string]string{
 			"uname":     fakeUname,
 			"wget":      fakeWget,
@@ -715,7 +718,7 @@ func TestUsesShasumWhenSha256sumIsMissing(t *testing.T) {
 	f := newFixture(t)
 	realSha256sum := mustLookPath(t, "sha256sum")
 	dir := f.toolDir(
-		[]string{"sh", "mktemp", "rm", "tar", "gzip", "sed", "awk", "tail", "tr", "cp"},
+		[]string{"sh", "mktemp", "rm", "rmdir", "tar", "gzip", "sed", "awk", "tail", "tr", "cp", "sort", "cut", "uniq"},
 		map[string]string{
 			"uname":  fakeUname,
 			"curl":   fakeCurl,
@@ -837,6 +840,74 @@ func TestInterruptRemovesTemporaryDirectory(t *testing.T) {
 	}
 }
 
+// TestInterruptDuringPackagedInstallRemovesTemporaryFiles sends a signal while
+// the packaged install.sh runs and checks that the extracted members and the
+// temporary directory are gone.
+func TestInterruptDuringPackagedInstallRemovesTemporaryFiles(t *testing.T) {
+	f := newFixture(t)
+	started := filepath.Join(f.base, "install-started")
+	cmd := exec.Command("sh", f.script, "--version", "0.1.1")
+	cmd.Dir = f.base
+	cmd.Env = f.environ(map[string]string{
+		"FAKE_INSTALL_SLEEP":   "30",
+		"FAKE_INSTALL_STARTED": started,
+	})
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting remote-install.sh: %v", err)
+	}
+
+	waitForFile(t, started, interruptStartTimeout)
+	if entries := f.tempEntries(); len(entries) == 0 {
+		t.Fatalf("the temporary directory did not exist while install.sh was running")
+	}
+	if cmd.Process.Pid <= 1 {
+		t.Fatalf("invalid process id %d: negating it would signal init", cmd.Process.Pid)
+	}
+	//procsig:allow signals the whole process group this test started
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		t.Fatalf("sending SIGTERM: %v", err)
+	}
+
+	err := cmd.Wait()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
+		t.Fatalf("wait returned %v, want a non-zero exit", err)
+	}
+	if entries := f.tempEntries(); len(entries) != 0 {
+		t.Fatalf("temporary files were left after the interrupt: %q", entries)
+	}
+}
+
+// TestArchiveMemberWithParentDoesNotRemoveAnOutsideFile checks that a member
+// named ../<name> never removes a file planted outside TMPDIR. The temporary
+// directory the script makes is one level below TMPDIR, so ../../planted
+// resolves to the planted file.
+func TestArchiveMemberWithParentDoesNotRemoveAnOutsideFile(t *testing.T) {
+	f := newFixture(t)
+	planted := filepath.Join(f.base, "planted")
+	mustWriteFile(t, planted, []byte("keep\n"), 0o644)
+
+	dir := filepath.Join(f.releaseDir, "download", "v0.1.1")
+	name := "peers_0.1.1_linux_amd64.tar.gz"
+	data := archiveMembers(t, true, []string{"../../planted"})
+	mustWriteFile(t, filepath.Join(dir, name), data, 0o644)
+	sum := sha256.Sum256(data)
+	checksums := fmt.Sprintf("%x  %s\n", sum, name)
+	mustWriteFile(t, filepath.Join(dir, "checksums.txt"), []byte(checksums), 0o644)
+
+	f.run(nil, "--version", "0.1.1")
+
+	if got, err := os.ReadFile(planted); err != nil {
+		t.Fatalf("the planted file was removed: %v", err)
+	} else if string(got) != "keep\n" {
+		t.Errorf("the planted file changed to %q, want it untouched", got)
+	}
+	if entries := f.tempEntries(); len(entries) != 0 {
+		t.Errorf("temporary files were left behind: %q", entries)
+	}
+}
+
 func waitForFile(t *testing.T, path string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -885,9 +956,17 @@ func mustLookPath(t *testing.T, name string) string {
 }
 
 // archiveData returns a tar.gz with the layout the release archives use: the
-// installer next to the binary. withInstall controls whether install.sh is
+// installer next to the binary, plus the top-level files and nested directory
+// the installer must remove by name. withInstall controls whether install.sh is
 // present, so a release package that lacks it can be tested.
 func archiveData(t *testing.T, withInstall bool) []byte {
+	t.Helper()
+	return archiveMembers(t, withInstall, nil)
+}
+
+// archiveMembers builds the archive and appends extra member names, each
+// holding a placeholder body.
+func archiveMembers(t *testing.T, withInstall bool, extra []string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -905,6 +984,13 @@ func archiveData(t *testing.T, withInstall bool) []byte {
 		add("install.sh", fakePackagedInstall)
 	}
 	add("peers", "#!/bin/sh\nexit 0\n")
+	add("LICENSE", "license\n")
+	add("README.md", "readme\n")
+	add("man/peers.1", "man page\n")
+	add("THIRD_PARTY_LICENSES/example/LICENSE", "license\n")
+	for _, name := range extra {
+		add(name, "extra\n")
+	}
 	if err := tw.Close(); err != nil {
 		t.Fatalf("closing the tar writer: %v", err)
 	}
@@ -920,6 +1006,12 @@ if [ -n "${FAKE_INSTALL_ARGS:-}" ]; then
 	for arg in "$@"; do
 		printf '%s\n' "$arg" >> "$FAKE_INSTALL_ARGS"
 	done
+fi
+if [ -n "${FAKE_INSTALL_STARTED:-}" ]; then
+	: > "$FAKE_INSTALL_STARTED"
+fi
+if [ -n "${FAKE_INSTALL_SLEEP:-}" ]; then
+	sleep "$FAKE_INSTALL_SLEEP"
 fi
 exit "${FAKE_INSTALL_EXIT:-0}"
 `

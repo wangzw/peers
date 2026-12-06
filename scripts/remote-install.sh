@@ -153,6 +153,40 @@ __WGET_HEADERS_END__
 	printf '%s\n' "$_headers" | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tail -n 1
 }
 
+# remove_member_file removes one archive member from the temporary directory.
+# A name that is absolute, ends in / (a directory entry) or carries a ..
+# component is never removed.
+remove_member_file() {
+	case $1 in
+	''|/*|*/) return 0 ;;
+	esac
+	case /$1/ in
+	*/../*) return 0 ;;
+	esac
+	rm -f "${tmp:?}/$1"
+}
+
+# member_directories reads the member names on stdin and prints the directory
+# entries and every parent, deepest first, so rmdir can remove them bottom-up.
+# Absolute names and names with a .. component are skipped.
+member_directories() {
+	awk '
+		{
+			name = $0
+			sub(/\/+$/, "", name)
+			if (name == "" || name ~ /^\//) next
+			if (name ~ /(^|\/)\.\.(\/|$)/) next
+			n = split(name, part, "/")
+			if ($0 ~ /\/$/) print name
+			for (i = n - 1; i >= 1; i--) {
+				dir = part[1]
+				for (j = 2; j <= i; j++) dir = dir "/" part[j]
+				if (dir != ".") print dir
+			}
+		}
+	' | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2- | uniq
+}
+
 main() {
 	version=
 	version_requested=0
@@ -248,7 +282,27 @@ main() {
 	# supported platform.
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/peers-install.XXXXXXXXXX") \
 		|| fail "cannot create a temporary directory"
-	trap 'rm -rf "$tmp"' EXIT
+	# The EXIT trap removes the downloads by name and, once the archive's table
+	# of contents has been recorded, exactly those members. It never lists the
+	# temporary directory, the removal never changes the exit status, and a
+	# member that is absolute or carries a .. component is never removed.
+	remove_temporary_files() {
+		rm -f "${tmp:?}/$archive" "${tmp:?}/checksums.txt" \
+			"${tmp:?}/$archive.headers" "${tmp:?}/checksums.txt.headers"
+		if [ -n "${members:-}" ]; then
+			while IFS= read -r member; do
+				remove_member_file "$member"
+			done <<EOF
+$members
+EOF
+			printf '%s\n' "$members" | member_directories | while IFS= read -r dir; do
+				rmdir "${tmp:?}/$dir" || true
+			done
+		fi
+		rmdir "${tmp:?}" || true
+		return 0
+	}
+	trap remove_temporary_files EXIT
 	trap 'exit 129' HUP
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
@@ -298,10 +352,13 @@ main() {
 		fail "checksum mismatch for $archive: checksums.txt lists $_expected, but the download hashes to $_actual"
 	fi
 
-	# 6. Extract and hand over to the packaged install.sh. Its exit status is
-	# the status this script returns: with set -e an exiting installer ends this
-	# shell with the same value, and the EXIT trap still removes the temporary
-	# directory.
+	# 6. Record the archive's table of contents before extracting, so the exit
+	# trap removes exactly those members; it never lists the temporary
+	# directory. Then extract and hand over to the packaged install.sh. Its
+	# exit status is the status this script returns: with set -e an exiting
+	# installer ends this shell with the same value, and the EXIT trap still
+	# removes the temporary files.
+	members=$(tar -tzf "$tmp/$archive") || fail "cannot list $archive"
 	if ! tar -xzf "$tmp/$archive" -C "$tmp"; then
 		fail "cannot extract $archive"
 	fi
