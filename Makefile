@@ -305,15 +305,18 @@ SYSTEMD_REBUILD_LEDGER ?= /tmp/ape2e-systemd-rebuilds.log
 # succeeds, and a failed preparation removes the still empty round with rmdir,
 # so a failure leaves no world-writable directory behind. A previous round is
 # moved aside into a fresh e2e.old.XXXXXX directory under COVER_DIR, never
-# deleted. When the round ends, success or failure, the directory loses group
-# and other write before cover-check reads it, and the exit trap does the same
-# if the run is interrupted. The report binary comes from
-# go run ./scripts/testreport in the pipeline, so the recipe creates no
-# temporary directory.
+# deleted. When the round ends, success or failure, the round directory, every
+# directory beneath it and every file this user owns there lose group and other
+# write before cover-check reads it, and the exit trap does the same if the run
+# is interrupted. A counter file written by a container account is owned by
+# that account, so this user cannot chmod it and leaves it alone; the group bits
+# it shows are the inherited access ACL's mask, not a group permission. The
+# report binary comes from go run ./scripts/testreport in the pipeline, so the
+# recipe creates no temporary directory.
 e2e:
 	@status=0; \
 	coverdir='$(COVER_DIR)'; \
-	cleanup() { case "$$coverdir" in /*) if [ -d "$$coverdir/e2e" ]; then chmod go-w "$$coverdir/e2e" 2>/dev/null || true; fi ;; esac; }; \
+	cleanup() { case "$$coverdir" in /*) if [ -d "$$coverdir/e2e" ]; then find "$$coverdir/e2e" \( -type d -o -user "$$(id -u)" \) -exec chmod go-w {} + 2>/dev/null || true; fi ;; esac; }; \
 	trap cleanup EXIT HUP INT TERM; \
 	if [ -n '$(COVER_DIR)' ]; then \
 		case '$(COVER_DIR)' in /*) ;; *) echo "e2e: COVER_DIR must name an absolute path (got '$(COVER_DIR)')" >&2; exit 2 ;; esac; \
@@ -339,7 +342,7 @@ e2e:
 	fi; \
 	go test -tags e2e -count=1 -run '^$$' ./test/e2e/ >/dev/null 2>&1 || true; \
 	if [ -n '$(COVER_DIR)' ] && [ -d '$(COVER_DIR)/e2e' ]; then \
-		chmod go-w '$(COVER_DIR)/e2e' || { echo "e2e: removing write access from group and other on '$(COVER_DIR)/e2e' failed" >&2; if [ $$status -eq 0 ]; then status=1; fi; }; \
+		find '$(COVER_DIR)/e2e' \( -type d -o -user "$$(id -u)" \) -exec chmod go-w {} + || { echo "e2e: removing write access from group and other on '$(COVER_DIR)/e2e' failed" >&2; if [ $$status -eq 0 ]; then status=1; fi; }; \
 	fi; \
 	exit $$status
 
