@@ -1,0 +1,657 @@
+package relayserver
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/netip"
+	"time"
+
+	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/relayws"
+)
+
+// Registration close reasons reported by RegistrationClosed.
+const (
+	regStreamClosed     = "stream_closed"
+	regKeepaliveTimeout = "keepalive_timeout"
+	regWriteTimeout     = "write_timeout"
+	regSuperseded       = "superseded"
+	regKeyInvalid       = "key_invalid"
+	regRelayStopping    = "relay_stopping"
+)
+
+// keepaliveSpacing is the least time between two keepalives that reset the
+// registration timeout.
+const keepaliveSpacing = 5 * time.Second
+
+// registration is one live registration, holding its event stream.
+type registration struct {
+	id           string
+	rendezvousID string
+	user         string
+	keyID        string
+	keyHash      [32]byte
+	client       netip.Addr
+	created      time.Time
+	heartbeat    time.Duration
+	timeout      time.Duration
+
+	queue     chan streamEvent
+	keepalive chan struct{}
+	done      chan struct{}
+
+	// guarded by ledger.mu
+	stopped       bool
+	superseded    bool
+	closeReason   string
+	lastKeepalive time.Time
+	dialsNotified int
+	refusedAt     map[relayproto.Limit]time.Time
+}
+
+// streamEvent is one event queued for a registration stream.
+type streamEvent struct {
+	name   string
+	data   any
+	closes bool
+	reason string
+}
+
+// send queues an event without blocking, reporting false when the queue is full.
+func (r *registration) send(ev streamEvent) bool {
+	select {
+	case r.queue <- ev:
+		return true
+	default:
+		return false
+	}
+}
+
+// handleRegistrations answers POST /v2/registrations.
+func (c *reqContext) handleRegistrations() {
+	body, tooLarge, err := readLimitedBody(c.r, requestBodyLimit)
+	if err != nil {
+		c.noteRefusal(relayproto.CodeBadRendezvousID, "", "", "")
+		c.refuse(relayproto.CodeBadRendezvousID, relayproto.ErrorObject{Message: "the body could not be read"})
+		return
+	}
+	if tooLarge {
+		c.refuse(relayproto.CodeRequestTooLarge, relayproto.ErrorObject{Message: "the request body is over 4 KiB"})
+		return
+	}
+	var req relayproto.RegistrationRequest
+	if err := json.Unmarshal(body, &req); err != nil || !relayproto.ValidRendezvousID(req.RendezvousID) {
+		c.noteRefusal(relayproto.CodeBadRendezvousID, "", "", "")
+		c.refuse(relayproto.CodeBadRendezvousID, relayproto.ErrorObject{Message: "the rendezvous id is missing or of the wrong form"})
+		return
+	}
+	cfg := c.s.config()
+
+	c.s.ledger.mu.Lock()
+	attempt := c.s.ledger.attempt(c.user)
+	c.s.ledger.mu.Unlock()
+	if !attempt.ok() {
+		c.refuseLedger(attempt, req.RendezvousID)
+		return
+	}
+
+	if req.Address != cfg.Address {
+		c.noteRefusal(relayproto.CodeAddressMismatch, "", "", "")
+		c.refuse(relayproto.CodeAddressMismatch, relayproto.ErrorObject{
+			Message:          "the registration names another relay address",
+			CanonicalAddress: cfg.Address,
+		})
+		return
+	}
+
+	nonceBytes, ok := decodeNonce(req.Nonce)
+	if !ok {
+		c.refuse(relayproto.CodeNonceInvalid, relayproto.ErrorObject{Message: "the nonce is of the wrong form"})
+		return
+	}
+	now := c.s.clock.Now()
+	c.s.ledger.mu.Lock()
+	entry := c.s.nonces[req.Nonce]
+	valid := entry != nil && entry.user == c.user && !entry.used && now.Before(entry.expires)
+	if valid {
+		entry.used = true
+	}
+	c.s.ledger.mu.Unlock()
+	if !valid {
+		c.refuse(relayproto.CodeNonceInvalid, relayproto.ErrorObject{Message: "the nonce is unknown, expired or used"})
+		return
+	}
+
+	publicKey, err := base64.RawURLEncoding.DecodeString(req.PublicKey)
+	if err != nil || relayproto.CheckPublicKey(publicKey) != nil {
+		c.refuseBadRegistration(relayproto.DetailPublicKey)
+		return
+	}
+	fingerprint := relayproto.Fingerprint(ed25519.PublicKey(publicKey))
+	derived, derr := relayaddr.ID(cfg.Address, fingerprint)
+	if derr != nil || derived != req.RendezvousID {
+		c.refuseBadRegistration(relayproto.DetailRendezvousID)
+		return
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(req.Signature)
+	if err != nil || len(signature) != ed25519.SignatureSize {
+		c.refuseBadRegistration(relayproto.DetailSignature)
+		return
+	}
+	statement := relayproto.RegistrationStatement(nonceBytes, cfg.Address, req.RendezvousID)
+	if !ed25519.Verify(ed25519.PublicKey(publicKey), statement, signature) {
+		c.refuseBadRegistration(relayproto.DetailSignature)
+		return
+	}
+
+	reg, err := c.s.newRegistration(c.user, c.keyID, c.keyHash, req.RendezvousID, c.cl)
+	if err != nil {
+		c.refuse(relayproto.CodeBadRequest, relayproto.ErrorObject{Message: "the registration id could not be generated"})
+		return
+	}
+
+	c.s.ledger.mu.Lock()
+	existing := c.s.regsByRendezvous[req.RendezvousID]
+	takesOver := existing != nil && !existing.stopped
+	limit := c.s.ledger.addRegistration(c.user, takesOver)
+	c.s.ledger.mu.Unlock()
+	if !limit.ok() {
+		c.refuseLedger(limit, req.RendezvousID)
+		return
+	}
+
+	if err := c.s.writeRegistered(c, reg, cfg.StreamWriteTimeout); err != nil {
+		c.s.ledger.mu.Lock()
+		if !takesOver {
+			c.s.ledger.endRegistration(c.user)
+		}
+		c.s.ledger.mu.Unlock()
+		return
+	}
+	c.s.ledger.mu.Lock()
+	c.s.regsByID[reg.id] = reg
+	c.s.regsByRendezvous[reg.rendezvousID] = reg
+	old := existing
+	if old != nil && old.stopped {
+		old = nil
+	}
+	c.s.ledger.mu.Unlock()
+	if old != nil {
+		c.s.supersede(old)
+	}
+	c.s.runRegistration(c, reg)
+}
+
+// refuseBadRegistration refuses a bad registration with its detail.
+func (c *reqContext) refuseBadRegistration(detail string) {
+	c.noteRefusal(relayproto.CodeBadRegistration, "", "", "")
+	c.refuse(relayproto.CodeBadRegistration, relayproto.ErrorObject{
+		Message: "the registration is not valid",
+		Detail:  detail,
+	})
+}
+
+// handleKeepalive answers POST /v2/registrations/{registration_id}/keepalive.
+func (c *reqContext) handleKeepalive(id string) {
+	now := c.s.clock.Now()
+	c.s.ledger.mu.Lock()
+	reg := c.s.regsByID[id]
+	live := reg != nil && !reg.stopped && reg.user == c.user
+	ignored := false
+	if live {
+		if now.Sub(reg.lastKeepalive) < keepaliveSpacing {
+			ignored = true
+		} else {
+			reg.lastKeepalive = now
+		}
+	}
+	c.s.ledger.mu.Unlock()
+	if !live {
+		c.refuse(relayproto.CodeRegistrationNotFound, relayproto.ErrorObject{Message: "no such registration"})
+		return
+	}
+	if !ignored {
+		select {
+		case reg.keepalive <- struct{}{}:
+		default:
+		}
+	}
+	c.w.Header().Set("Cache-Control", "no-store")
+	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// newRegistration builds a registration with a fresh id.
+func (s *Server) newRegistration(user, keyID string, keyHash [32]byte, rendezvousID string, client netip.Addr) (*registration, error) {
+	var raw [16]byte
+	if _, err := io.ReadFull(s.rand, raw[:]); err != nil {
+		return nil, err
+	}
+	cfg := s.config()
+	now := s.clock.Now()
+	return &registration{
+		id:            base64.RawURLEncoding.EncodeToString(raw[:]),
+		rendezvousID:  rendezvousID,
+		user:          user,
+		keyID:         keyID,
+		keyHash:       keyHash,
+		client:        client,
+		created:       now,
+		heartbeat:     cfg.HeartbeatInterval,
+		timeout:       cfg.RegistrationTimeout,
+		queue:         make(chan streamEvent, 64),
+		keepalive:     make(chan struct{}, 1),
+		done:          make(chan struct{}),
+		lastKeepalive: now,
+	}, nil
+}
+
+// supersede tells a registration that another took its place.
+func (s *Server) supersede(reg *registration) {
+	s.ledger.mu.Lock()
+	if reg.stopped {
+		s.ledger.mu.Unlock()
+		return
+	}
+	reg.superseded = true
+	s.ledger.mu.Unlock()
+	if !reg.send(streamEvent{name: relayproto.EventSuperseded, data: relayproto.Superseded{}, closes: true, reason: regSuperseded}) {
+		s.stopRegistration(reg, regSuperseded)
+	}
+}
+
+// stopRegistration removes a registration, releases its count unless it was
+// superseded, and reports it closed.
+func (s *Server) stopRegistration(reg *registration, reason string) {
+	s.ledger.mu.Lock()
+	if reg.stopped {
+		s.ledger.mu.Unlock()
+		return
+	}
+	reg.stopped = true
+	reg.closeReason = reason
+	if s.regsByID[reg.id] == reg {
+		delete(s.regsByID, reg.id)
+	}
+	if s.regsByRendezvous[reg.rendezvousID] == reg {
+		delete(s.regsByRendezvous, reg.rendezvousID)
+	}
+	if !reg.superseded {
+		s.ledger.endRegistration(reg.user)
+	}
+	duration := s.clock.Now().Sub(reg.created)
+	dials := reg.dialsNotified
+	close(reg.done)
+	s.ledger.mu.Unlock()
+	s.emit(RegistrationClosed{
+		RegistrationID: reg.id,
+		User:           reg.user,
+		KeyID:          reg.keyID,
+		RendezvousID:   reg.rendezvousID,
+		Client:         reg.client,
+		Duration:       duration,
+		DialsNotified:  dials,
+		CloseReason:    reason,
+	})
+}
+
+// readLimitedBody reads a request body up to limit bytes.
+func readLimitedBody(r *http.Request, limit int) ([]byte, bool, error) {
+	if r.Body == nil {
+		return nil, false, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(data) > limit {
+		return nil, true, nil
+	}
+	return data, false, nil
+}
+
+// decodeNonce returns the 32 bytes a nonce encodes.
+func decodeNonce(nonce string) ([]byte, bool) {
+	if !relayproto.ValidNonce(nonce) {
+		return nil, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(nonce)
+	if err != nil || len(raw) != 32 {
+		return nil, false
+	}
+	return raw, true
+}
+
+// dialOutcome is how a waiting dial request ended.
+type dialOutcome int
+
+const (
+	dialAcceptedOutcome dialOutcome = iota + 1
+	dialDeclinedOutcome
+	dialNoAnswerOutcome
+	dialAbandonedOutcome
+	dialRelayStoppingOutcome
+	dialKeyInvalidOutcome
+)
+
+// dialResult is delivered to the waiting dialer request.
+type dialResult struct {
+	outcome     dialOutcome
+	dialerToken string
+	expiresMS   int64
+	endpoints   []relayproto.Endpoint
+	address     string
+	keyCode     relayproto.Code
+}
+
+// dial is one pending or accepted dial.
+type dial struct {
+	id            string
+	rendezvousID  string
+	dialerUser    string
+	dialerKeyID   string
+	dialerKeyHash [32]byte
+	targetUser    string
+	reg           *registration
+	regKeyHash    [32]byte
+	client        netip.Addr
+	created       time.Time
+	expiresAt     time.Time
+	dialerTag     string
+	reservation   *reservation
+	result        chan dialResult
+	pairCh        chan struct{}
+	pairSignal    chan struct{}
+	endCh         chan struct{}
+
+	// guarded by ledger.mu
+	done             bool
+	accepted         bool
+	acceptingKeyID   string
+	acceptingKeyHash [32]byte
+	dialerConn       *relayws.Conn
+	targetConn       *relayws.Conn
+	dialerClient     netip.Addr
+	targetClient     netip.Addr
+	arrivals         int
+	paired           bool
+	failed           bool
+	ended            bool
+	cancel           context.CancelCauseFunc
+}
+
+// endpoints returns the data-plane endpoints this relay offers.
+func (s *Server) endpoints() []relayproto.Endpoint {
+	return []relayproto.Endpoint{{
+		Protocol: relayproto.ProtocolWebSocket,
+		URL:      "wss://" + s.config().Address + relayproto.PathConnect,
+	}}
+}
+
+// randomID returns a fresh 22-character id.
+func (s *Server) randomID() (string, error) {
+	var raw [16]byte
+	if _, err := io.ReadFull(s.rand, raw[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+// handleDials answers POST /v2/dials.
+func (c *reqContext) handleDials() {
+	body, tooLarge, err := readLimitedBody(c.r, requestBodyLimit)
+	if err != nil || tooLarge {
+		c.refuse(relayproto.CodeBadRendezvousID, relayproto.ErrorObject{Message: "the body could not be read"})
+		return
+	}
+	var req relayproto.DialRequest
+	if err := json.Unmarshal(body, &req); err != nil || !relayproto.ValidRendezvousID(req.RendezvousID) {
+		c.noteRefusal(relayproto.CodeBadRendezvousID, "", "", "")
+		c.refuse(relayproto.CodeBadRendezvousID, relayproto.ErrorObject{Message: "the rendezvous id is missing or of the wrong form"})
+		return
+	}
+	cfg := c.s.config()
+	id, err := c.s.randomID()
+	if err != nil {
+		c.refuse(relayproto.CodeBadRequest, relayproto.ErrorObject{Message: "the dial id could not be generated"})
+		return
+	}
+
+	c.s.ledger.mu.Lock()
+	reg := c.s.regsByRendezvous[req.RendezvousID]
+	target := ""
+	if reg != nil && !reg.stopped {
+		target = reg.user
+	}
+	reservation, ref := c.s.ledger.dial(dialReq{dialer: c.user, rendezvousID: req.RendezvousID, target: target})
+	if !ref.ok() {
+		if ref.limit == limitRelayedConnections && ref.target && reg != nil && !reg.stopped {
+			c.s.refuseDialOnRegistrationLocked(reg, relayproto.LimitRelayedConnections, dialerTag(c.s.deps.DialerTagKey, c.user, reg.user))
+		}
+		c.s.ledger.mu.Unlock()
+		c.refuseLedger(ref, req.RendezvousID)
+		return
+	}
+	d := &dial{
+		id:            id,
+		rendezvousID:  req.RendezvousID,
+		dialerUser:    c.user,
+		dialerKeyID:   c.keyID,
+		dialerKeyHash: c.keyHash,
+		targetUser:    target,
+		reg:           reg,
+		regKeyHash:    reg.keyHash,
+		client:        c.cl,
+		created:       c.s.clock.Now(),
+		expiresAt:     c.s.clock.Now().Add(cfg.AcceptTimeout),
+		dialerTag:     dialerTag(c.s.deps.DialerTagKey, c.user, target),
+		reservation:   reservation,
+		result:        make(chan dialResult, 1),
+		pairCh:        make(chan struct{}),
+		pairSignal:    make(chan struct{}),
+		endCh:         make(chan struct{}),
+	}
+	c.s.dials[id] = d
+	reg.dialsNotified++
+	c.s.ledger.mu.Unlock()
+
+	endpoints := c.s.endpoints()
+	ev := streamEvent{name: relayproto.EventDial, data: relayproto.Dial{
+		DialID:      d.id,
+		DialerTag:   d.dialerTag,
+		ExpiresInMS: cfg.AcceptTimeout.Milliseconds(),
+		Endpoints:   endpoints,
+	}}
+	if !reg.send(ev) {
+		c.s.ledger.mu.Lock()
+		delete(c.s.dials, d.id)
+		c.s.ledger.release(d.reservation)
+		c.s.ledger.mu.Unlock()
+		c.noteDialOutcome(d, dialNoAnswerOutcome)
+		c.answerDial(d, dialResult{outcome: dialNoAnswerOutcome})
+		return
+	}
+	c.waitDial(d, cfg)
+}
+
+// waitDial holds the dialer's request open until the dial ends.
+func (c *reqContext) waitDial(d *dial, cfg Config) {
+	timeout := c.s.clock.NewTimer(cfg.AcceptTimeout)
+	defer timeout.Stop()
+	select {
+	case res := <-d.result:
+		c.answerDial(d, res)
+	case <-timeout.C():
+		c.s.finishDial(d, dialResult{outcome: dialNoAnswerOutcome}, true)
+		c.answerDial(d, <-d.result)
+	case <-c.r.Context().Done():
+		c.s.abandonDial(d)
+	case <-c.s.stopCh:
+		c.s.finishDial(d, dialResult{outcome: dialRelayStoppingOutcome}, true)
+		c.answerDial(d, <-d.result)
+	}
+}
+
+// finishDial ends a dial once. It returns false when another path already ended
+// it.
+func (s *Server) finishDial(d *dial, res dialResult, release bool) bool {
+	s.ledger.mu.Lock()
+	if d.done {
+		s.ledger.mu.Unlock()
+		return false
+	}
+	d.done = true
+	if release {
+		s.ledger.release(d.reservation)
+		delete(s.dials, d.id)
+	}
+	s.ledger.mu.Unlock()
+	select {
+	case d.result <- res:
+	default:
+	}
+	return true
+}
+
+// abandonDial drops a dial whose dialer abandoned the request.
+func (s *Server) abandonDial(d *dial) {
+	if s.finishDial(d, dialResult{outcome: dialAbandonedOutcome}, true) {
+		if d.reg != nil {
+			d.reg.send(streamEvent{name: relayproto.EventDialCancelled, data: relayproto.DialCancelled{
+				DialID: d.id,
+				Reason: relayproto.ReasonDialerGone,
+			}})
+		}
+	}
+}
+
+// answerDial writes the dialer's answer.
+func (c *reqContext) answerDial(d *dial, res dialResult) {
+	switch res.outcome {
+	case dialAcceptedOutcome:
+		c.writeJSON(http.StatusOK, relayproto.DialResponse{
+			DialID:      d.id,
+			Token:       res.dialerToken,
+			ExpiresInMS: res.expiresMS,
+			Endpoints:   res.endpoints,
+			Address:     res.address,
+		})
+	case dialDeclinedOutcome:
+		c.noteDialOutcome(d, dialDeclinedOutcome)
+		c.refuse(relayproto.CodeTargetUnavailable, relayproto.ErrorObject{
+			Message: "the target declined the dial",
+			Cause:   relayproto.CauseDeclined,
+		})
+	case dialNoAnswerOutcome:
+		c.noteDialOutcome(d, dialNoAnswerOutcome)
+		c.refuse(relayproto.CodeTargetUnavailable, relayproto.ErrorObject{
+			Message: "the target did not answer the dial",
+			Cause:   relayproto.CauseNoAnswer,
+		})
+	case dialRelayStoppingOutcome:
+		c.refuse(relayproto.CodeRelayStopping, relayproto.ErrorObject{Message: "the relay is stopping"})
+	case dialKeyInvalidOutcome:
+		c.refuse(res.keyCode, relayproto.ErrorObject{Message: "a key of the dial is no longer valid"})
+	}
+}
+
+// noteDialOutcome reports a refused dialer request.
+func (c *reqContext) noteDialOutcome(d *dial, outcome dialOutcome) {
+	switch outcome {
+	case dialDeclinedOutcome:
+		c.noteRefusal(relayproto.CodeTargetUnavailable, "", relayproto.CauseDeclined, d.rendezvousID)
+	case dialNoAnswerOutcome:
+		c.noteRefusal(relayproto.CodeTargetUnavailable, "", relayproto.CauseNoAnswer, d.rendezvousID)
+	}
+}
+
+// refuseDialOnRegistrationLocked writes dial_refused on a registration at most
+// once per minute per limit. The caller holds ledger.mu.
+func (s *Server) refuseDialOnRegistrationLocked(reg *registration, limit relayproto.Limit, tag string) {
+	now := s.clock.Now()
+	if reg.refusedAt == nil {
+		reg.refusedAt = map[relayproto.Limit]time.Time{}
+	}
+	if last, ok := reg.refusedAt[limit]; ok && now.Sub(last) < time.Minute {
+		return
+	}
+	reg.refusedAt[limit] = now
+	reg.send(streamEvent{name: relayproto.EventDialRefused, data: relayproto.DialRefused{Limit: limit, DialerTag: tag}})
+}
+
+// refuseAcceptDecline answers an accept or decline that names no dial for the
+// caller, counting an attempt.
+func (c *reqContext) refuseAcceptDecline() {
+	c.s.ledger.mu.Lock()
+	ref := c.s.ledger.attempt(c.user)
+	c.s.ledger.mu.Unlock()
+	if !ref.ok() {
+		c.refuseLedger(ref, "")
+		return
+	}
+	c.refuse(relayproto.CodeDialNotFound, relayproto.ErrorObject{Message: "no such dial for this relay user"})
+}
+
+// handleAccept answers POST /v2/dials/{dial_id}/accept.
+func (c *reqContext) handleAccept(id string) {
+	cfg := c.s.config()
+	now := c.s.clock.Now()
+	c.s.ledger.mu.Lock()
+	d := c.s.dials[id]
+	valid := d != nil && !d.done && !d.accepted && d.targetUser == c.user && now.Before(d.expiresAt)
+	if !valid {
+		c.s.ledger.mu.Unlock()
+		c.refuseAcceptDecline()
+		return
+	}
+	d.done = true
+	d.accepted = true
+	d.acceptingKeyID = c.keyID
+	d.acceptingKeyHash = c.keyHash
+	expires := now.Add(cfg.TokenLifetime)
+	targetToken := issueToken(c.s.macKey, tokenTarget, d.id, expires, d.targetUser, c.keyID)
+	dialerToken := issueToken(c.s.macKey, tokenDialer, d.id, expires, d.dialerUser, d.dialerKeyID)
+	c.s.ledger.mu.Unlock()
+	go c.s.watchTokenLifetime(d, cfg.TokenLifetime)
+
+	endpoints := c.s.endpoints()
+	d.result <- dialResult{
+		outcome:     dialAcceptedOutcome,
+		dialerToken: dialerToken,
+		expiresMS:   cfg.TokenLifetime.Milliseconds(),
+		endpoints:   endpoints,
+		address:     cfg.Address,
+	}
+	c.writeJSON(http.StatusOK, relayproto.AcceptResponse{
+		Token:       targetToken,
+		ExpiresInMS: cfg.TokenLifetime.Milliseconds(),
+		Endpoints:   endpoints,
+	})
+}
+
+// handleDecline answers POST /v2/dials/{dial_id}/decline.
+func (c *reqContext) handleDecline(id string) {
+	now := c.s.clock.Now()
+	c.s.ledger.mu.Lock()
+	d := c.s.dials[id]
+	valid := d != nil && !d.done && !d.accepted && d.targetUser == c.user && now.Before(d.expiresAt)
+	if !valid {
+		c.s.ledger.mu.Unlock()
+		c.refuseAcceptDecline()
+		return
+	}
+	d.done = true
+	c.s.ledger.release(d.reservation)
+	delete(c.s.dials, d.id)
+	c.s.ledger.mu.Unlock()
+	select {
+	case d.result <- dialResult{outcome: dialDeclinedOutcome}:
+	default:
+	}
+	c.w.Header().Set("Cache-Control", "no-store")
+	c.w.WriteHeader(http.StatusNoContent)
+}
