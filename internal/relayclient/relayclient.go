@@ -204,6 +204,13 @@ type Error struct {
 	Code string
 	// Cause is the underlying network, TLS or protocol error, if any.
 	Cause error
+
+	// sentence is the fixed text a validated protocol value contributes to
+	// Error; empty when Cause supplies the text instead.
+	sentence string
+	// noKeyEntry is the address of the entry that reaches Relay by another
+	// spelling, for the "no API key" text; empty otherwise.
+	noKeyEntry string
 }
 
 // Error returns the reason text alone.
