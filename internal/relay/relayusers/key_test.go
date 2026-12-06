@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/relayproto"
 )
 
 const testAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -111,5 +113,17 @@ func TestNewKeyRandomSourceError(t *testing.T) {
 	}
 	if _, err := newKeyID(); !errors.Is(err, failure) {
 		t.Fatalf("newKeyID error = %v, want %v", err, failure)
+	}
+}
+
+// TestNewKeyPassesRelayProto checks that the key the users file generates is a
+// valid relay API key of relay protocol version 2.
+func TestNewKeyPassesRelayProto(t *testing.T) {
+	key, err := newKey()
+	if err != nil {
+		t.Fatalf("newKey: %v", err)
+	}
+	if !relayproto.ValidAPIKey(key) {
+		t.Fatalf("newKey() = %q, which relayproto.ValidAPIKey refuses", key)
 	}
 }
