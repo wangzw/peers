@@ -138,7 +138,7 @@ func (s *Store) Rename(nameOrID, newName string) error {
 	if !found {
 		return noSuchSession(nameOrID)
 	}
-	run, err := lockRun(dir)
+	run, err := trySharedRun(dir)
 	if errors.Is(err, errLocked) {
 		return s.runningError(dir, nameOrID)
 	}
@@ -189,7 +189,7 @@ func (s *Store) Delete(nameOrID string) error {
 	if !found {
 		return noSuchSession(nameOrID)
 	}
-	run, err := lockRun(dir)
+	run, err := trySharedRun(dir)
 	if errors.Is(err, errLocked) {
 		return s.runningError(dir, nameOrID)
 	}
@@ -442,9 +442,9 @@ func removeLeftovers(chatDir string) {
 	}
 }
 
-// lockRun takes a session's run.lock, retrying briefly because List holds the
-// lock only for the moment of its probe while a running session holds it for
-// its whole life.
+// lockRun takes a session's run.lock exclusively for Resume, retrying briefly
+// because a List probe holds the same lock shared for the moment of its probe
+// while a running session holds it exclusively for its whole life.
 func lockRun(dir string) (*fileLock, error) {
 	const attempts = 5
 	const pause = 10 * time.Millisecond
@@ -462,15 +462,24 @@ func lockRun(dir string) (*fileLock, error) {
 	return nil, err
 }
 
+// probeHold, when set, pauses a List probe between taking run.lock and
+// releasing it, so a test can run another operation against a session that is
+// being listed.
+var probeHold func(dir string)
+
 // probeRunning reports whether a program holds the session in dir, releasing
-// the probe's lock at once.
+// the probe's lock at once. The probe takes the lock shared, so it never looks
+// like a holder to an operation that checks the same lock.
 func probeRunning(dir string) (bool, error) {
-	lock, err := tryLockRun(dir)
+	lock, err := trySharedRun(dir)
 	if errors.Is(err, errLocked) {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if probeHold != nil {
+		probeHold(dir)
 	}
 	return false, lock.release()
 }
