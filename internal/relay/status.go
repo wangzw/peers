@@ -3,8 +3,10 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/relayserver"
 )
@@ -314,15 +317,103 @@ func ReadV1SystemStatus(path string) (Status, error) {
 	return readStatusOwnedBy(path, 0, true)
 }
 
-// ReadUsage reads the usage file at path.
+// readCheckedFile reads a relay record file at path with the checks the status
+// record and the usage file share: no symbolic link is followed, the file is a
+// regular file owned by the account reading it, granting group and others no
+// write permission and no larger than maxSize. kind names the file in a
+// refusal, which never quotes the content. A missing file returns an error for
+// which errors.Is(err, fs.ErrNotExist) holds.
+func readCheckedFile(path, kind string, maxSize int64) ([]byte, error) {
+	owner := uint32(os.Geteuid())
+	f, info, err := openOwned(path, owner, func(problem openProblem, info os.FileInfo, uid uint32) error {
+		switch problem {
+		case openSymlinkRefused:
+			return fmt.Errorf("%s is a symbolic link; the %s must be a regular file", path, kind)
+		case openNotRegularRefused:
+			return fmt.Errorf("%s is not a regular file; the %s must be a regular file", path, kind)
+		default:
+			return fmt.Errorf("%s is owned by user %d, not by the account reading it (%d); the %s must be owned by the account that reads it", path, uid, owner, kind)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if mode := info.Mode().Perm(); mode&0o022 != 0 {
+		return nil, fmt.Errorf("%s has mode %04o; the %s must grant no write permission for group or others", path, mode, kind)
+	}
+	if info.Size() > maxSize {
+		return nil, fmt.Errorf("%s is %d bytes; the %s must be at most %d bytes", path, info.Size(), kind, maxSize)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the %s %s: %w", kind, path, err)
+	}
+	if int64(len(data)) > maxSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes; the %s must be at most %d bytes", path, maxSize, kind, maxSize)
+	}
+	return data, nil
+}
+
+// ReadUsage reads the usage file at path. It opens the file without following
+// a symbolic link and accepts only a regular file owned by the account running
+// the command, granting group and others no write permission and no larger than
+// 16 MiB; a refusal names the path and the condition and never quotes the
+// file's content. A missing file returns an error for which
+// errors.Is(err, fs.ErrNotExist) holds. The counters are the persisted ones,
+// with the held counts zero.
 func ReadUsage(path string) (SavedUsage, error) {
-	return SavedUsage{}, nil
+	data, err := readCheckedFile(path, "usage file", usageMaxSize)
+	if err != nil {
+		return SavedUsage{}, err
+	}
+	file, err := decodeUsage(data)
+	if err != nil {
+		return SavedUsage{}, fmt.Errorf("%s %s", path, err)
+	}
+	saved := SavedUsage{
+		SavedAt: file.SavedAt,
+		Users:   make(map[string]UserUsage, len(file.Users)),
+	}
+	for name, user := range file.Users {
+		saved.Users[name] = UserUsage{
+			User:                     name,
+			BytesSent:                user.BytesSent,
+			RelayedConnectionsOpened: user.RelayedConnectionsOpened,
+			Throttled:                time.Duration(user.ThrottledMS) * time.Millisecond,
+			Since:                    user.Since,
+			QuotaUsed:                user.QuotaUsed,
+		}
+	}
+	return saved, nil
 }
 
 // UsageForListing decides where `peers relay user list` reads each relay
-// user's usage from.
+// user's usage from: the status record of a live relay, or the usage file when
+// no relay runs. A record that exists but cannot be read sets Unavailable and
+// the command does not fall back to the usage file, since whether the relay
+// runs is then unknown.
 func UsageForListing(p Paths) UsageListing {
-	return UsageListing{}
+	st, err := ReadStatus(p.StatusFile)
+	switch {
+	case err == nil && procsig.Alive(st.PID):
+		users := make(map[string]UserUsage, len(st.Usage))
+		for _, u := range st.Usage {
+			users[u.User] = u
+		}
+		return UsageListing{Running: true, Users: users}
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return UsageListing{Unavailable: err.Error()}
+	}
+	saved, err := ReadUsage(filepath.Join(p.DataDir, usageName))
+	switch {
+	case err == nil:
+		return UsageListing{SavedAt: saved.SavedAt, Users: saved.Users}
+	case errors.Is(err, fs.ErrNotExist):
+		return UsageListing{NoneSaved: true}
+	default:
+		return UsageListing{Unavailable: err.Error()}
+	}
 }
 
 // statusDecodeError returns the refusal of a record that does not decode. A

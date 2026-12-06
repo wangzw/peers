@@ -25,6 +25,16 @@ func newRelayWireApp(t *testing.T, lvl relay.Level, path string) (*app, *bytes.B
 	missingStatus := filepath.Join(t.TempDir(), "relay-status.json")
 	d.relayStatusFile = func(int) (string, error) { return missingStatus, nil }
 	d.relayWaitAdopted = relay.WaitAdopted
+	// The user listing reads the status record and the usage file from a
+	// temporary data directory, never the real one.
+	dataDir := filepath.Join(t.TempDir(), "relay")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatalf("create the data directory: %v", err)
+	}
+	d.relayPaths = func(int) (relay.Paths, error) {
+		return relay.Paths{Level: lvl, DataDir: dataDir, StatusFile: missingStatus}, nil
+	}
+	d.relayUsage = relay.UsageForListing
 	stdout := new(bytes.Buffer)
 	stderr := new(bytes.Buffer)
 	return &app{
@@ -452,6 +462,65 @@ func TestRelayWireRefusesAKeyValueAsUserName(t *testing.T) {
 			}
 			if !bytes.Equal(before, after) {
 				t.Error("the users file changed after a key-valued user name")
+			}
+		})
+	}
+}
+
+// TestRelayWireUserListUsage runs the real peers relay user list over a users
+// file and a saved usage file with no relay running, and checks the first line
+// and the usage columns.
+func TestRelayWireUserListUsage(t *testing.T) {
+	for _, lvl := range []relay.Level{relay.LevelSystem, relay.LevelUser} {
+		t.Run(relayLevelName(lvl), func(t *testing.T) {
+			dir := t.TempDir()
+			usersPath := filepath.Join(dir, "relay-users.yaml")
+			if err := os.WriteFile(usersPath, relayusers.Template(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := relayusers.AddUser(usersPath, "alice", "home lab", nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := relayusers.AddUser(usersPath, "bob", "", nil); err != nil {
+				t.Fatal(err)
+			}
+			dataDir := filepath.Join(dir, "relay")
+			if err := os.MkdirAll(dataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			body := `{"format":1,"saved_at":"2026-12-05T10:15:00Z",` +
+				`"relay":{"since":"2026-11-01T08:00:00Z","bytes_forwarded":98765432100,"relayed_connections_opened":4211},` +
+				`"users":{"alice":{"since":"2026-11-01T08:00:00Z","bytes_sent":245760,"relayed_connections_opened":37,"throttled_ms":5120,"quota_used":0}}}`
+			if err := os.WriteFile(filepath.Join(dataDir, "usage.json"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			statusPath := filepath.Join(dir, "relay-status.json")
+
+			d := realDeps("dev")
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return lvl, usersPath, nil }
+			d.relayStatusFile = func(int) (string, error) { return statusPath, nil }
+			d.relayWaitAdopted = relay.WaitAdopted
+			d.relayPaths = func(int) (relay.Paths, error) {
+				return relay.Paths{Level: lvl, DataDir: dataDir, StatusFile: statusPath}, nil
+			}
+			d.relayUsage = relay.UsageForListing
+			stdout := new(bytes.Buffer)
+			stderr := new(bytes.Buffer)
+			a := &app{stdin: strings.NewReader(""), stdout: stdout, stderr: stderr, version: "dev", deps: d}
+
+			if code := a.run(context.Background(), []string{"relay", "user", "list"}); code != exitOK {
+				t.Fatalf("run(relay user list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			want := "Relay users in the " + relayLevelName(lvl) + "-level relay's users file " + usersPath +
+				" (the relay is not running; usage as saved at 2026-12-05T10:15:00Z):\n" +
+				"  NAME   STATE    KEYS  REGISTRATIONS  CONNECTIONS  SENT     QUOTA  NOTE\n" +
+				"  alice  enabled  0     -              -            240 KiB  -      home lab\n" +
+				"  bob    enabled  0     -              -            0 B      -      -\n"
+			if got := stdout.String(); got != want {
+				t.Errorf("stdout = %q, want %q", got, want)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
 			}
 		})
 	}

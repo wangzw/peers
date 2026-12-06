@@ -29,6 +29,8 @@ func newRelayTestApp(euid int, bind func(*deps)) (*app, *bytes.Buffer, *bytes.Bu
 	d := deps{
 		euid:            func() int { return euid },
 		relayStatusFile: func(int) (string, error) { return "/run/peers/relay-status.json", nil },
+		relayPaths:      func(int) (relay.Paths, error) { return relay.Paths{}, nil },
+		relayUsage:      func(relay.Paths) relay.UsageListing { return relay.UsageListing{NoneSaved: true} },
 		relayWaitAdopted: func(context.Context, relay.AdoptionRequest) (relay.AdoptionResult, error) {
 			return relay.AdoptionResult{Adoption: relay.NotRunning}, nil
 		},
@@ -221,28 +223,96 @@ func TestRelayUserRemove(t *testing.T) {
 }
 
 func TestRelayUserList(t *testing.T) {
-	t.Run("sorted table", func(t *testing.T) {
-		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
-			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
-			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
-				return []relayUserRow{
-					{Name: "carol", Disabled: true, Keys: 0},
-					{Name: "alice", Note: "home lab", Keys: 2},
-				}, nil, nil
+	users := []relayUserRow{
+		{Name: "carol", Disabled: true, Keys: 0},
+		{Name: "alice", Note: "home lab", Keys: 2},
+	}
+	tests := []struct {
+		name  string
+		usage func(relay.Paths) relay.UsageListing
+		want  string
+	}{
+		{
+			name: "running relay",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Running: true, Users: map[string]relay.UserUsage{
+					"alice": {User: "alice", Registrations: 2, RelayedConnections: 1, BytesSent: 4096},
+				}}
+			},
+			want: "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
+				"  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA  NOTE\n" +
+				"  alice  enabled   2     2              1            4 KiB  -      home lab\n" +
+				"  carol  disabled  0     -              -            -      -      -\n",
+		},
+		{
+			name: "usage as saved at",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{SavedAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
+					Users: map[string]relay.UserUsage{"alice": {BytesSent: 245760}}}
+			},
+			want: "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml" +
+				" (the relay is not running; usage as saved at 2026-12-05T10:15:00Z):\n" +
+				"  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT     QUOTA  NOTE\n" +
+				"  alice  enabled   2     -              -            240 KiB  -      home lab\n" +
+				"  carol  disabled  0     -              -            0 B      -      -\n",
+		},
+		{
+			name:  "no usage saved",
+			usage: func(relay.Paths) relay.UsageListing { return relay.UsageListing{NoneSaved: true} },
+			want: "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml" +
+				" (the relay is not running; no usage saved yet):\n" +
+				"  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT  QUOTA  NOTE\n" +
+				"  alice  enabled   2     -              -            0 B   -      home lab\n" +
+				"  carol  disabled  0     -              -            0 B   -      -\n",
+		},
+		{
+			name: "usage unavailable",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Unavailable: "/run/peers/relay-status.json does not parse"}
+			},
+			want: "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml" +
+				" (usage not shown: /run/peers/relay-status.json does not parse):\n" +
+				"  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT  QUOTA  NOTE\n" +
+				"  alice  enabled   2     -              -            -     -      home lab\n" +
+				"  carol  disabled  0     -              -            -     -      -\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotEUID int
+			var gotPaths relay.Paths
+			pathsCalled := false
+			a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return users, nil, nil }
+				d.relayPaths = func(euid int) (relay.Paths, error) {
+					gotEUID = euid
+					pathsCalled = true
+					return relay.Paths{Level: relay.LevelSystem}, nil
+				}
+				d.relayUsage = func(p relay.Paths) relay.UsageListing {
+					gotPaths = p
+					return tc.usage(p)
+				}
+			})
+
+			if code := a.run(context.Background(), []string{"relay", "user", "list"}); code != exitOK {
+				t.Fatalf("run(relay user list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if got := stdout.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+			if !pathsCalled {
+				t.Fatal("relayPaths was not called")
+			}
+			if gotEUID != 0 {
+				t.Errorf("relayPaths received euid %d, want 0", gotEUID)
+			}
+			if gotPaths.Level != relay.LevelSystem {
+				t.Errorf("relayUsage received level %v, want %v", gotPaths.Level, relay.LevelSystem)
 			}
 		})
-
-		if code := a.run(context.Background(), []string{"relay", "user", "list"}); code != exitOK {
-			t.Fatalf("run(relay user list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
-		}
-		want := "Relay users in the system-level relay's users file /etc/peers/relay-users.yaml:\n" +
-			"  NAME   STATE     KEYS  NOTE\n" +
-			"  alice  enabled   2     home lab\n" +
-			"  carol  disabled  0     -\n"
-		if got := stdout.String(); got != want {
-			t.Errorf("stdout = %q, want %q", got, want)
-		}
-	})
+	}
 
 	t.Run("empty", func(t *testing.T) {
 		a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
@@ -253,7 +323,8 @@ func TestRelayUserList(t *testing.T) {
 		if code := a.run(context.Background(), []string{"relay", "user", "list"}); code != exitOK {
 			t.Fatalf("run(relay user list) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 		}
-		want := "Relay users in the user-level relay's users file /home/alice/.peers/relay-users.yaml:\n" +
+		want := "Relay users in the user-level relay's users file /home/alice/.peers/relay-users.yaml" +
+			" (the relay is not running; no usage saved yet):\n" +
 			"Relay users: none\n"
 		if got := stdout.String(); got != want {
 			t.Errorf("stdout = %q, want %q", got, want)
