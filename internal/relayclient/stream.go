@@ -58,8 +58,10 @@ func (s *sseStream) nextEvent() (name, data string, err error) {
 }
 
 // readStream reads events until the stream ends, signalling the loss or the
-// halt on lost.
-func (r *record) readStream(ctx context.Context, sse *sseStream, lost chan<- *Error) {
+// halt on lost. token names the registration this stream carries; a superseded
+// or key_invalid event on a stream the record no longer uses is ignored
+// (REQ-relay-050).
+func (r *record) readStream(ctx context.Context, sse *sseStream, token uint64, lost chan<- *Error) {
 	for {
 		if ctx.Err() != nil {
 			return
@@ -93,10 +95,16 @@ func (r *record) readStream(ctx context.Context, sse *sseStream, lost chan<- *Er
 			r.setNotice(e.Limit)
 			r.logWarn("dial_refused", "relay "+r.entry.Name+": a dial to this Broker was refused because this relay user is at its "+limitName(string(e.Limit))+" limit")
 		case relayproto.Superseded:
+			if !r.isCurrentStream(token) {
+				continue
+			}
 			r.haltSuperseded()
 			signalLost(lost, &Error{Stopped: StoppedSuperseded, Name: r.entry.Name, Relay: r.entry.Address})
 			return
 		case relayproto.KeyInvalid:
+			if !r.isCurrentStream(token) {
+				continue
+			}
 			err := &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected,
 				KeyRefusal: keyRefusalFor(e.Code), Name: r.entry.Name, Relay: r.entry.Address}
 			r.haltKey(err)
@@ -108,6 +116,13 @@ func (r *record) readStream(ctx context.Context, sse *sseStream, lost chan<- *Er
 			return
 		}
 	}
+}
+
+// isCurrentStream reports whether token names the record's live registration.
+func (r *record) isCurrentStream(token uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.phase == phaseLive && r.liveToken == token
 }
 
 // signalLost delivers a loss or halt to the live loop without blocking.
