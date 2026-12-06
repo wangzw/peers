@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -271,7 +271,11 @@ func TestREQRelay032_RefusalRetryAfterBoundsWaits(t *testing.T) {
 		Listen: ":17444", CertPEM: leaf.CertPEM, KeyPEM: leaf.KeyPEM,
 	})
 	const retry = 6 * time.Second
-	faulty.Refuse(t, "register", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, retry)
+	faulty.RefuseEndpoint(t, "registrations", harness.FaultyRefusal{
+		Code:       string(relayproto.CodeUserLimit),
+		Limit:      string(relayproto.LimitRegistrations),
+		RetryAfter: retry,
+	})
 	addr := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
 	hostA := c.Node("hostA")
 	mustStartBroker(t, hostA, harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
@@ -281,7 +285,11 @@ func TestREQRelay032_RefusalRetryAfterBoundsWaits(t *testing.T) {
 	legs := waitLegs(t, faulty, 2)
 	checkBackoff(t, "the wait after a retry_after longer than reconnect_max", legs[1].At.Sub(legs[0].At), max(retry, reconnectMax))
 
-	faulty.Refuse(t, "register", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, time.Second)
+	faulty.RefuseEndpoint(t, "registrations", harness.FaultyRefusal{
+		Code:       string(relayproto.CodeUserLimit),
+		Limit:      string(relayproto.LimitRegistrations),
+		RetryAfter: time.Second,
+	})
 	before := waitLegs(t, faulty, len(legs)+2)
 	checkBackoff(t, "the wait after a retry_after shorter than the backoff",
 		before[len(before)-1].At.Sub(before[len(before)-2].At), reconnectMax)
