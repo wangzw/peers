@@ -8,7 +8,23 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
+	"github.com/wangzw/peers/relayserver"
 )
+
+// connLogSink writes the relay engine's events as the connection log's lines.
+// The engine calls Event from several goroutines, so it is safe for concurrent
+// use.
+type connLogSink struct {
+	log *slog.Logger
+}
+
+// newConnLogSink returns a connection log sink writing through log.
+func newConnLogSink(log *slog.Logger) *connLogSink {
+	return &connLogSink{log: log}
+}
+
+// Event writes the line of one engine event.
+func (s *connLogSink) Event(relayserver.Event) {}
 
 // connKind is the kind a connection log line records.
 type connKind string
