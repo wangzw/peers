@@ -1012,9 +1012,8 @@ func TestRelayClientCloseSendsNormalClosure(t *testing.T) {
 }
 
 // relayClientStallingStandIn answers a dial and a WebSocket data connection. It
-// reads stopAfter binary messages, then stops reading until resume is closed,
-// so the client's writes have to wait. After resume it writes one binary
-// message and reads again.
+// reads nothing until resume is closed, so the client's writes fill the socket
+// and block; after that it reads without waiting and writes one binary message.
 type relayClientStallingStandIn struct {
 	addr        string
 	resume      chan struct{}
@@ -1023,22 +1022,22 @@ type relayClientStallingStandIn struct {
 	closed      chan struct{}
 }
 
-// release lets the stand-in read again. It is safe to call more than once.
+// release lets the stand-in read without waiting from now on. It is safe to
+// call more than once.
 func (s *relayClientStallingStandIn) release() {
 	s.releaseOnce.Do(func() { close(s.resume) })
 }
 
-func startRelayClientStallingStandIn(t *testing.T, stopAfter int64) *relayClientStallingStandIn {
+func startRelayClientStallingStandIn(t *testing.T) *relayClientStallingStandIn {
 	t.Helper()
 	cert, err := NewSelfSignedCert()
 	if err != nil {
 		t.Fatalf("node: NewSelfSignedCert: %v", err)
 	}
 	// A small receive buffer on the listening socket, which the accepted
-	// sockets inherit, together with the small send buffer the test sets on
-	// the client's data connection keeps the buffers between the two sides to a
-	// few kilobytes: once the stand-in stops reading, the client's writes
-	// block after a few writes.
+	// sockets inherit, only shortens the fill: the test writes until a write is
+	// held back, whatever buffer sizes the machine gives it, so it does not
+	// depend on this.
 	listenConfig := net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
 		var serr error
 		if err := rc.Control(func(fd uintptr) {
@@ -1088,16 +1087,12 @@ func startRelayClientStallingStandIn(t *testing.T, stopAfter int64) *relayClient
 		}
 		defer func() { _ = conn.Close() }()
 		defer close(standIn.closed)
+		<-standIn.resume
+		if err := conn.WriteBinary([]byte("after-resume")); err != nil {
+			return
+		}
 		buf := make([]byte, relayws.MaxMessage)
-		resumed := false
 		for {
-			if !resumed && standIn.read.Load() >= stopAfter {
-				resumed = true
-				<-standIn.resume
-				if err := conn.WriteBinary([]byte("after-resume")); err != nil {
-					return
-				}
-			}
 			frame, err := conn.NextFrame(buf)
 			if err != nil {
 				return
@@ -1123,14 +1118,13 @@ func startRelayClientStallingStandIn(t *testing.T, stopAfter int64) *relayClient
 // pump returns within a second past its duration while the peer holds its
 // writes back, and that the leg still reads and writes afterwards.
 func TestRelayClientPumpReturnsWithinItsDurationWhileWriteBlocked(t *testing.T) {
-	standIn := startRelayClientStallingStandIn(t, 2)
+	standIn := startRelayClientStallingStandIn(t)
 	agent := newRelayAgent(t)
 	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
 		Addr: standIn.addr,
 		Kind: "dial",
-		// A send buffer this small, with the stand-in's small receive buffer,
-		// makes the third write block once the stand-in stops reading, whatever
-		// the machine's speed.
+		// A small send buffer only shortens the fill; the test does not depend
+		// on it.
 		DataSendBuffer: 4 << 10,
 		APIKey:         relayClientTestAPIKey,
 		DialID:         strings.Repeat("a", relayaddr.IDLength),
@@ -1148,26 +1142,51 @@ func TestRelayClientPumpReturnsWithinItsDurationWhileWriteBlocked(t *testing.T) 
 		// pumpMargin is the most a pump may spend past its duration before it
 		// leaves the write in the background.
 		pumpMargin = 500 * time.Millisecond
+		// fillDuration must exceed the time to fill any socket buffer while the
+		// peer reads nothing, so a write is still held back at its end.
+		fillDuration = time.Second
 	)
+
+	// While the peer reads nothing the client writes until the socket holds a
+	// write back; a pump that ends with a write in flight proves it and leaves
+	// that write held.
+	held, err := agent.RelayClientPumpObserved(result.Leg, fillDuration)
+	if err != nil {
+		t.Fatalf("node: filling the socket buffers: %v", err)
+	}
+	if !held {
+		t.Fatalf("node: a %s fill pump ended with no write in flight while the peer read nothing; the peer did not hold the writes back", fillDuration)
+	}
+
+	// The held write is still in flight, so a single connection serializes the
+	// measured pump's write behind it; the pump must return within its margin
+	// rather than wait for the peer to read.
+	type observed struct {
+		held bool
+		err  error
+	}
 	started := time.Now()
-	pumped := make(chan error, 1)
+	pumped := make(chan observed, 1)
 	go func() {
-		pumped <- agent.RelayClientPump(result.Leg, duration)
+		h, e := agent.RelayClientPumpObserved(result.Leg, duration)
+		pumped <- observed{held: h, err: e}
 	}()
+	var result2 observed
 	select {
-	case err := <-pumped:
-		if err != nil {
-			t.Fatalf("node: pumping the dial leg: %v", err)
-		}
+	case result2 = <-pumped:
 	case <-time.After(1100 * time.Millisecond):
 		// Let the blocked write return before failing, so the test does not hang.
 		standIn.release()
-		if err := <-pumped; err != nil {
-			t.Logf("node: the pump returned %v once the stall was released", err)
-		}
+		<-pumped
 		t.Fatalf("node: a %s pump had not returned after 1.1 s while the peer held its writes back", duration)
 	}
 	elapsed := time.Since(started)
+	if result2.err != nil {
+		t.Fatalf("node: pumping the dial leg: %v", result2.err)
+	}
+	if !result2.held {
+		t.Fatalf("node: a %s pump returned after %s with no write in flight; the peer did not hold its writes back", duration, elapsed)
+	}
 	if elapsed > 1100*time.Millisecond {
 		t.Fatalf("node: a %s pump returned after %s, want within 1.1 s", duration, elapsed)
 	}
