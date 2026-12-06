@@ -84,7 +84,12 @@ type Status struct {
 // never quotes the file's content. A missing file returns an error for which
 // errors.Is(err, fs.ErrNotExist) holds. Unknown fields are ignored.
 func ReadStatus(path string) (Status, error) {
-	owner := uint32(os.Geteuid())
+	return readStatusOwnedBy(path, uint32(os.Geteuid()), false)
+}
+
+// readStatusOwnedBy opens and decodes the record at path, requiring a regular
+// file owned by owner. ownerIsRoot names the owner as root in a refusal.
+func readStatusOwnedBy(path string, owner uint32, ownerIsRoot bool) (Status, error) {
 	f, info, err := openOwned(path, owner, func(problem openProblem, info os.FileInfo, uid uint32) error {
 		switch problem {
 		case openSymlinkRefused:
@@ -92,6 +97,9 @@ func ReadStatus(path string) (Status, error) {
 		case openNotRegularRefused:
 			return fmt.Errorf("%s is not a regular file; the status record must be a regular file", path)
 		default:
+			if ownerIsRoot {
+				return fmt.Errorf("%s is owned by user %d, not by root; the status record must be owned by root", path, uid)
+			}
 			return fmt.Errorf("%s is owned by user %d, not by the account reading it (%d); the status record must be owned by the account that reads it", path, uid, owner)
 		}
 	})
@@ -124,7 +132,7 @@ func ReadStatus(path string) (Status, error) {
 // as root, or a relay of relay protocol version 1 at the system level, writes
 // it.
 func ReadV1SystemStatus(path string) (Status, error) {
-	return Status{}, fmt.Errorf("relay: reading the version 1 system status record at %s is not implemented", path)
+	return readStatusOwnedBy(path, 0, true)
 }
 
 // statusDecodeError returns the refusal of a record that does not decode. A
@@ -415,4 +423,100 @@ func writeStatusFile(path string, st Status) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// holdingStatusWriter writes the status record of a relay that holds without a
+// listener. The record is static while it holds, so the writer rewrites it at
+// least every statusMaxAge and removes it on stop.
+type holdingStatusWriter struct {
+	path      string
+	version   string
+	level     string
+	obsolete  []string
+	warnings  []Warning
+	log       *slog.Logger
+	now       func() time.Time
+	ticker    func(time.Duration) relayTicker
+	startedAt time.Time
+	lastWrite time.Time
+
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	done     chan struct{}
+}
+
+// startHoldingStatus writes the first holding record and starts the writer.
+func startHoldingStatus(ctx context.Context, path, version, level string, obsolete []string, warnings []Warning, log *slog.Logger) (*holdingStatusWriter, error) {
+	w := &holdingStatusWriter{
+		path:      path,
+		version:   version,
+		level:     level,
+		obsolete:  obsolete,
+		warnings:  warnings,
+		log:       log,
+		now:       statusNow,
+		ticker:    newStatusTicker,
+		startedAt: statusNow().UTC(),
+		stopCh:    make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	if err := w.write(w.now()); err != nil {
+		return nil, err
+	}
+	go w.run(ctx)
+	return w, nil
+}
+
+// run keeps the record fresh until the context or stop ends it.
+func (w *holdingStatusWriter) run(ctx context.Context) {
+	defer close(w.done)
+	defer w.remove()
+	ticker := w.ticker(statusInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.stopCh:
+			return
+		case <-ticker.C():
+			if w.now().Sub(w.lastWrite) >= statusMaxAge {
+				if err := w.write(w.now()); err != nil {
+					w.log.Warn("relay: cannot write the status record", "path", w.path, "error", err)
+				}
+			}
+		}
+	}
+}
+
+// stop ends the writer and waits until it has returned.
+func (w *holdingStatusWriter) stop() {
+	w.stopOnce.Do(func() { close(w.stopCh) })
+	<-w.done
+}
+
+// write snapshots the holding record and atomically replaces the file.
+func (w *holdingStatusWriter) write(now time.Time) error {
+	st := Status{
+		PID:              os.Getpid(),
+		Version:          w.version,
+		Level:            w.level,
+		StartedAt:        w.startedAt,
+		UpdatedAt:        now.UTC(),
+		ProtocolVersions: []int{2},
+		ObsoleteKeys:     append([]string(nil), w.obsolete...),
+		Warnings:         append([]Warning(nil), w.warnings...),
+	}
+	if err := writeStatusFile(w.path, st); err != nil {
+		return fmt.Errorf("cannot write the status record %s: %w", w.path, err)
+	}
+	w.lastWrite = now
+	return nil
+}
+
+// remove deletes the record, ignoring a missing file.
+func (w *holdingStatusWriter) remove() {
+	if err := os.Remove(w.path); err != nil && !os.IsNotExist(err) {
+		w.log.Warn("relay: cannot remove the status record", "path", w.path, "error", err)
+	}
 }

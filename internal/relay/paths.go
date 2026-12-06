@@ -67,7 +67,7 @@ func v1SystemLockFile() string {
 // V1SystemStatusFile returns the status record path a relay of relay protocol
 // version 1, or a relay holding as root, writes at the system level.
 func V1SystemStatusFile() string {
-	return ""
+	return filepath.Join(v1SystemDir(), "relay-status.json")
 }
 
 // PathsFor returns the files of the relay service at the level the effective

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -217,6 +218,165 @@ func decodeRelayConfig(path string, data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// loadConfigForStart opens the configuration file at path without following a
+// symbolic link, checks the owner only, reads and parses it, and applies every
+// key. It returns the validation errors in file order rather than the first, so
+// a holding relay can name them all. A file that cannot be read or does not
+// parse refuses the start.
+func loadConfigForStart(path string, rule fileRule) (Config, []error, error) {
+	f, err := openAndCheck(path, rule)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxRelayConfigFileBytes+1))
+	if err != nil {
+		return Config{}, nil, fmt.Errorf("cannot read the relay configuration %s: %w", path, err)
+	}
+	if len(data) > maxRelayConfigFileBytes {
+		return Config{}, nil, fmt.Errorf("%s: the file is larger than 1 MiB", path)
+	}
+	root, err := parseRelayConfig(data)
+	if err != nil {
+		return Config{}, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	cfg, errs := decodeRelayConfigCollecting(path, root)
+	return cfg, errs, nil
+}
+
+// configError pairs a validation error with the line it belongs to, so the
+// holding warning can list the errors in file order.
+type configError struct {
+	line int
+	err  error
+}
+
+// decodeRelayConfigCollecting applies every key and returns the key and
+// cross-key errors in file order, each wrapped with the path as a start with
+// relay.address set reports it. The valid keys are applied, so AddressSet and
+// the obsolete keys are known even when another key fails.
+func decodeRelayConfigCollecting(path string, root *yaml.Node) (Config, []error) {
+	cfg := defaultConfig()
+	var collected []configError
+	if root != nil {
+		cfg.applyCollecting(root, &collected)
+	}
+	// Cross-key rules run only when every key is valid, as a start with
+	// relay.address set reports a key error before it reaches them.
+	if len(collected) == 0 {
+		cfg.validateCrossKeysCollecting(&collected)
+	}
+	sort.SliceStable(collected, func(i, j int) bool { return collected[i].line < collected[j].line })
+	if len(collected) == 0 {
+		return cfg, nil
+	}
+	errs := make([]error, len(collected))
+	for i, c := range collected {
+		errs[i] = fmt.Errorf("%s: %w", path, c.err)
+	}
+	return cfg, errs
+}
+
+// applyCollecting applies every section, collecting each key error instead of
+// stopping at the first.
+func (c *Config) applyCollecting(root *yaml.Node, errs *[]configError) {
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := root.Content[i]
+		value := root.Content[i+1]
+		switch key.Value {
+		case "relay", "limits", "log", "update":
+			c.applySectionCollecting(key, value, errs)
+		case "user_limits":
+			c.applyUserLimitsCollecting(key, value, errs)
+		default:
+			*errs = append(*errs, configError{key.Line, fmt.Errorf("%s at line %d: unknown section", key.Value, key.Line)})
+		}
+	}
+}
+
+// applySectionCollecting applies one section, collecting each key error.
+func (c *Config) applySectionCollecting(key, node *yaml.Node, errs *[]configError) {
+	if node.Kind != yaml.MappingNode {
+		*errs = append(*errs, configError{node.Line, fmt.Errorf("%s at line %d: section must be a mapping", key.Value, key.Line)})
+		return
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		leaf := node.Content[i]
+		full := key.Value + "." + leaf.Value
+		if obsoleteKeys[full] {
+			c.markObsolete(full, node.Content[i+1])
+			continue
+		}
+		spec, ok := configKeySpecs[full]
+		if !ok {
+			*errs = append(*errs, configError{leaf.Line, fmt.Errorf("%s at line %d: unknown key", full, leaf.Line)})
+			continue
+		}
+		if err := c.setKey(spec, leaf.Line, node.Content[i+1]); err != nil {
+			*errs = append(*errs, configError{leaf.Line, err})
+			continue
+		}
+		c.keyLines[full] = leaf.Line
+	}
+}
+
+// applyUserLimitsCollecting applies the per-user limits, collecting each error.
+func (c *Config) applyUserLimitsCollecting(key, node *yaml.Node, errs *[]configError) {
+	if node.Kind != yaml.MappingNode {
+		*errs = append(*errs, configError{node.Line, fmt.Errorf("%s at line %d: section must be a mapping", key.Value, key.Line)})
+		return
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		user := node.Content[i]
+		entry := node.Content[i+1]
+		if !validRelayUserName(user.Value) {
+			*errs = append(*errs, configError{user.Line, fmt.Errorf("user_limits.%s at line %d: invalid relay user name", user.Value, user.Line)})
+			continue
+		}
+		if entry.Kind != yaml.MappingNode {
+			*errs = append(*errs, configError{entry.Line, fmt.Errorf("user_limits.%s at line %d: must be a mapping", user.Value, user.Line)})
+			continue
+		}
+		var limits limitSet
+		for j := 0; j+1 < len(entry.Content); j += 2 {
+			leaf := entry.Content[j]
+			full := "user_limits.<user>." + leaf.Value
+			spec, ok := configKeySpecs[full]
+			if !ok {
+				*errs = append(*errs, configError{leaf.Line, fmt.Errorf("user_limits.%s.%s at line %d: unknown key", user.Value, leaf.Value, leaf.Line)})
+				continue
+			}
+			value, err := parseInt(spec, leaf.Line, entry.Content[j+1])
+			if err != nil {
+				*errs = append(*errs, configError{leaf.Line, err})
+				continue
+			}
+			setUserLimit(&limits, leaf.Value, value)
+		}
+		c.userLimits[user.Value] = limits
+	}
+}
+
+// validateCrossKeysCollecting checks the cross-key rules, collecting each
+// violation.
+func (c *Config) validateCrossKeysCollecting(errs *[]configError) {
+	if c.maxUnauth > c.maxConns {
+		*errs = append(*errs, configError{c.keyLines["relay.max_unauthenticated"],
+			crossKeyError("relay.max_unauthenticated", c.keyLines["relay.max_unauthenticated"],
+				"must not exceed relay.max_connections at line %d", c.keyLines["relay.max_connections"])})
+	}
+	if c.registration < 2*c.heartbeat {
+		*errs = append(*errs, configError{c.keyLines["relay.registration_timeout"],
+			crossKeyError("relay.registration_timeout", c.keyLines["relay.registration_timeout"],
+				"must be at least twice relay.heartbeat_interval at line %d", c.keyLines["relay.heartbeat_interval"])})
+	}
+	if c.tokenLifetime < c.pair {
+		*errs = append(*errs, configError{c.keyLines["relay.token_lifetime"],
+			crossKeyError("relay.token_lifetime", c.keyLines["relay.token_lifetime"],
+				"must be at least relay.pair_timeout at line %d", c.keyLines["relay.pair_timeout"])})
+	}
 }
 
 func readRelayConfigFile(path string) ([]byte, error) {
@@ -625,6 +785,7 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 			panic("relay: unhandled boolean key " + spec.name)
 		}
 	case formatAddress:
+		c.addressSet = true
 		value, err := parseConfigString(spec, line, node)
 		if err != nil {
 			return err
@@ -634,7 +795,6 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 			return keyError(spec.name, line, err.Error())
 		}
 		c.address = canonical
-		c.addressSet = true
 	case formatTLSMode:
 		value, err := parseConfigString(spec, line, node)
 		if err != nil {
