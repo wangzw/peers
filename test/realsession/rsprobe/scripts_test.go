@@ -170,7 +170,7 @@ func TestRealSessionWorkflowShape(t *testing.T) {
 			for _, want := range []string{
 				`-z "$CLAUDE_CODE_OAUTH_TOKEN"`,
 				`"$RUNNER_TEMP/build/rsprobe" scan-secret --dir "$R/out" --env CLAUDE_CODE_OAUTH_TOKEN`,
-				`rm -rf "$R/out"`,
+				"rm -rf " + tc.root + "/out",
 				// A scan that could not run fails the step like a hit, so
 				// nothing is uploaded unscanned.
 				`if [ "$status" -ne 0 ]; then`,

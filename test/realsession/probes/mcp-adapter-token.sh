@@ -32,9 +32,10 @@ source "$(dirname "$0")/lib.sh"
 # $R/cfg. On macOS these keys are written n/a-macos. A token found under $OUT
 # fails the run and removes the evidence, as #37's token rule requires.
 #
-# The trace file holds the child token and the message, so it lives in a 0700
-# directory $R/trace/$PROBE outside $OUT, $R/cfg, $R/home and $WORK, and the
-# directory is removed after each witness and on every exit path.
+# The trace file holds the child token and the message, so it lives in a fresh
+# 0700 mktemp directory under $R outside $OUT, $R/cfg, $R/home and $WORK. Each
+# case's traces are removed after its witness, and any case directory still
+# present is removed on every exit path.
 
 case "$(uname -s)" in
 Linux) platform=linux ;;
@@ -135,10 +136,20 @@ if [[ "$is_linux" == yes ]]; then
 	BROKER_DIR="$account_home/.peers"
 fi
 
-TRACE_DIR="$R/trace/$PROBE"
+TRACE_DIR="$(rs_private_dir "trace-$PROBE")"
+declare -A CASE_TRACE_DIR=()
 trace_dir_cleanup() {
-	rm -rf "$TRACE_DIR"
-	rmdir "$R/trace" 2>/dev/null || true
+	local case dir
+	if ((${#CASE_TRACE_DIR[@]} > 0)); then
+		for case in "${!CASE_TRACE_DIR[@]}"; do
+			dir="${CASE_TRACE_DIR[$case]}"
+			[[ -d "$dir" ]] || continue
+			rs_remove_suffixes "$dir" .trace || true
+		done
+	fi
+	if [[ -d "$TRACE_DIR" ]]; then
+		rs_remove_suffixes "$TRACE_DIR" .trace || true
+	fi
 }
 rs_on_exit trace_dir_cleanup
 
@@ -223,7 +234,7 @@ scan_value() {
 # cases into the two token_in_* keys.
 run_witness() {
 	local case="$1" trace="$2" pid="$3" socket="$4" marker="$5"
-	local out="$OUT/$case.authwitness.txt" status=0 auth scans
+	local out="$OUT/$case.authwitness.txt" status=0 auth scans withheld
 	scans=(--scan "$OUT")
 	if [[ -n "$BROKER_DIR" ]]; then
 		scans+=(--scan "$BROKER_DIR")
@@ -248,9 +259,14 @@ run_witness() {
 	esac
 	rs_obs "$case: auth ${AUTH[$case]}, scan \$OUT $(scan_value "$out" "$OUT"), broker $(scan_value "$out" "$BROKER_DIR"), home $(scan_value "$out" "$R/home"), cfg $(scan_value "$out" "$R/cfg")"
 	if [[ "$(scan_value "$out" "$OUT")" == found ]]; then
-		rs_obs "$case: the child token was found under \$OUT; removing the evidence and failing"
-		echo "the child token was found in the evidence; removed it" >&2
-		rm -rf "$OUT"
+		rs_obs "$case: the child token was found under \$OUT; withholding the evidence and failing"
+		echo "the child token was found in the evidence; withheld it" >&2
+		withheld="$(rs_withhold_out || true)"
+		if [[ -n "$withheld" ]]; then
+			rs_obs "$case: evidence withheld at $withheld"
+		else
+			rs_obs "$case: withholding the evidence failed"
+		fi
 		exit 1
 	fi
 	case "$case" in
@@ -381,7 +397,7 @@ observe_case() {
 		esac
 	fi
 	if [[ "$is_linux" == yes && -n "$adapter_pid" && -n "$socket" ]]; then
-		trace_file="$TRACE_DIR/$case/$adapter_pid.trace"
+		trace_file="${CASE_TRACE_DIR[$case]:-}/$adapter_pid.trace"
 		if wait_tracer "$adapter_pid" "$ATTACH_WAIT" && [[ -e "$trace_file" ]]; then
 			tracing=yes
 		else
@@ -407,7 +423,8 @@ observe_case() {
 	if [[ "$tracing" == yes ]]; then
 		stop_trace "$adapter_pid" "$trace_file"
 		run_witness "$case" "$trace_file" "$adapter_pid" "$socket" "$marker"
-		rm -rf "${TRACE_DIR:?}/${case:?}"
+		rs_remove_suffixes "${CASE_TRACE_DIR[$case]:-}" .trace || true
+		unset "CASE_TRACE_DIR[$case]"
 	fi
 }
 
@@ -480,10 +497,8 @@ run_bypass() {
 	local cfg="$OUT/mcp-$case.json" address idle=no case_trace_dir
 	case_trace_dir=""
 	if [[ "$is_linux" == yes ]]; then
-		case_trace_dir="$TRACE_DIR/$case"
-		rm -rf "$case_trace_dir"
-		mkdir -p "$case_trace_dir"
-		chmod 700 "$case_trace_dir"
+		case_trace_dir="$(mktemp -d "$TRACE_DIR/$case.XXXXXX")"
+		CASE_TRACE_DIR[$case]="$case_trace_dir"
 	fi
 	rs_adapter_mcp_config "$cfg" "$variant" "$case_trace_dir"
 	rs_window "$name" claude --model haiku -n "$name" --dangerously-skip-permissions \
@@ -514,10 +529,8 @@ run_headless() {
 	local cfg="$OUT/mcp-$case.json" address case_trace_dir
 	case_trace_dir=""
 	if [[ "$is_linux" == yes ]]; then
-		case_trace_dir="$TRACE_DIR/$case"
-		rm -rf "$case_trace_dir"
-		mkdir -p "$case_trace_dir"
-		chmod 700 "$case_trace_dir"
+		case_trace_dir="$(mktemp -d "$TRACE_DIR/$case.XXXXXX")"
+		CASE_TRACE_DIR[$case]="$case_trace_dir"
 	fi
 	rs_adapter_mcp_config "$cfg" "$variant" "$case_trace_dir"
 	launch_headless "$name" "$cfg"

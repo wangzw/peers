@@ -41,9 +41,7 @@ sub_ctl="$WORK/sub-inbox.ctl"
 # The exported child token lives in a directory with mode 0700 that is not a
 # session's working directory and not under one, so the model's own commands in
 # the session cannot read it.
-TOKEN_DIR="$R/token-$PROBE"
-mkdir -p "$TOKEN_DIR"
-chmod 700 "$TOKEN_DIR"
+TOKEN_DIR="$(rs_private_dir "token-$PROBE")"
 token_file="$TOKEN_DIR/main.token"
 
 main_token_present=unknown
@@ -83,7 +81,7 @@ rs_on_exit write_summary
 # token_dir_cleanup is registered after the token scan, so the file exported for
 # the token frame is still available to the scan when the probe ends.
 token_dir_cleanup() {
-	rm -rf "$TOKEN_DIR"
+	rs_remove_suffixes "$TOKEN_DIR" .token .scan.txt
 }
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%S%z; }
@@ -243,7 +241,7 @@ save_standin_token() {
 # saved while its stand-in was alive. A token found removes the evidence and
 # sets the failure status; a scan that cannot run also sets it.
 scan_saved_tokens() {
-	local file tag value scan_status status=0
+	local file tag value scan_status status=0 withheld
 	for file in "$TOKEN_DIR"/*.token; do
 		[[ -s "$file" ]] || continue
 		tag="$(basename "$file" .token)"
@@ -253,9 +251,14 @@ scan_saved_tokens() {
 		CLAUDE_CODE_MESSAGING_TOKEN="$value" "$R/bin/rsprobe" scan-secret \
 			--dir "$OUT" --env CLAUDE_CODE_MESSAGING_TOKEN >"$TOKEN_DIR/$tag.scan.txt" 2>&1 || scan_status=$?
 		if ((scan_status == 1)); then
-			rs_obs "$tag: the child token was found in \$OUT; removing the evidence and failing"
-			echo "the child token was found in the evidence; removed it" >&2
-			rm -rf "$OUT"
+			rs_obs "$tag: the child token was found in \$OUT; withholding the evidence and failing"
+			echo "the child token was found in the evidence; withheld it" >&2
+			withheld="$(rs_withhold_out || true)"
+			if [[ -n "$withheld" ]]; then
+				rs_obs "$tag: evidence withheld at $withheld"
+			else
+				rs_obs "$tag: withholding the evidence failed"
+			fi
 			status=1
 			break
 		elif ((scan_status != 0)); then

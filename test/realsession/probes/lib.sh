@@ -81,6 +81,47 @@ rs_run_exit_hooks() {
 }
 trap rs_run_exit_hooks EXIT
 
+# rs_private_dir prints a fresh directory under $R named PREFIX.XXXXXX. It sits
+# outside $OUT, $R/cfg, $R/home and the working directory, and mktemp gives it
+# mode 0700.
+rs_private_dir() {
+	local prefix="$1"
+	mktemp -d "$R/$prefix.XXXXXX"
+}
+
+# rs_remove_suffixes removes the files of DIR whose names end in one of the
+# given suffixes, then DIR itself with rmdir. An empty DIR is refused. A
+# directory that still holds another entry is left in place and the call fails.
+rs_remove_suffixes() {
+	local dir="$1"
+	shift
+	if [[ -z "$dir" ]]; then
+		echo "rs_remove_suffixes: refusing an empty directory name" >&2
+		return 1
+	fi
+	local suffix
+	for suffix in "$@"; do
+		rm -f -- "${dir:?}"/*"$suffix"
+	done
+	if ! rmdir "${dir:?}"; then
+		echo "rs_remove_suffixes: $dir still holds other entries; left it in place" >&2
+		return 1
+	fi
+}
+
+# rs_withhold_out moves the evidence at $OUT into a fresh directory under $R,
+# outside the upload path, and prints that directory's path. The probe still
+# fails; rsprobe env clean removes the withheld directory later.
+rs_withhold_out() {
+	local withheld
+	withheld="$(mktemp -d "$R/withheld-$PROBE.XXXXXX")" || return 1
+	if ! mv "$OUT" "$withheld/out"; then
+		rmdir "$withheld" || true
+		return 1
+	fi
+	printf '%s\n' "$withheld"
+}
+
 rs_tmux_start() {
 	"$R/run" tmux -L "$TMUX_SERVER" -f /dev/null new-session -d -s base -c "$WORK"
 }

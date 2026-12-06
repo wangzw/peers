@@ -13,14 +13,11 @@ mkdir -p "$OUT"
 rs_tmux_start
 
 # The stub runs under the launcher's strace. The trace holds the stub's
-# syscalls, so it lives outside $OUT as mcp-adapter-token's does, and every
-# exit path removes it.
-TRACE_DIR="$R/trace/$PROBE"
-mkdir -p "$TRACE_DIR/stub"
-chmod 700 "$TRACE_DIR" "$TRACE_DIR/stub"
+# syscalls, so it lives in a fresh mktemp directory under $R outside $OUT, as
+# mcp-adapter-token's does, and every exit path removes it.
+TRACE_DIR="$(rs_private_dir "trace-$PROBE")"
 trace_dir_cleanup() {
-	rm -rf "$TRACE_DIR"
-	rmdir "$R/trace" 2>/dev/null || true
+	rs_remove_suffixes "${TRACE_DIR:?}" .trace || true
 }
 rs_on_exit trace_dir_cleanup
 
@@ -114,7 +111,7 @@ mt_wait_prompt() {
 }
 
 
-jq -n --arg probe "$R/bin/rsprobe" --arg log "$OUT/sig.jsonl" --arg dir "$TRACE_DIR/stub" \
+jq -n --arg probe "$R/bin/rsprobe" --arg log "$OUT/sig.jsonl" --arg dir "$TRACE_DIR" \
 	'{mcpServers: {stub: {command: $probe, args: ["traced-exec", "--signals", "--", $probe, "sigstub", "--log", $log], env: {RS_TRACE_DIR: $dir}}}}' \
 	>"$OUT/stub.json"
 
@@ -134,7 +131,7 @@ rs_obs "step 1: first stub pid=$stub_pid messaging_socket=${stub_socket:-<empty>
 # The launcher names the trace after the pid it started, which is the stub's
 # pid because -D keeps the tracee in place. Wait for the trace before sending
 # the disable, so the kill is recorded from the start.
-trace_file="$TRACE_DIR/stub/$stub_pid.trace"
+trace_file="$TRACE_DIR/$stub_pid.trace"
 tracing=no
 for _ in {1..50}; do
 	if grep -qE '^TracerPid:[[:space:]]*[1-9][0-9]*' "/proc/$stub_pid/status" 2>/dev/null && [[ -e "$trace_file" ]]; then

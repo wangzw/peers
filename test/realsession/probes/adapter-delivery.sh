@@ -693,12 +693,10 @@ record_refuse() {
 # under one while the stand-in is ready, because the headless and variant
 # stand-ins exit before the exit hook runs and export-token would then fail. The
 # exit hook scans each saved token and removes it.
-TOKEN_DIR="$R/token-$PROBE"
-mkdir -p "$TOKEN_DIR"
-chmod 700 "$TOKEN_DIR"
+TOKEN_DIR="$(rs_private_dir "token-$PROBE")"
 
 scan_out_for_tokens() {
-	local file tag value scan_status status=0
+	local file tag value scan_status status=0 withheld
 	for file in "$TOKEN_DIR"/*.token; do
 		[[ -s "$file" ]] || continue
 		tag="$(basename "$file" .token)"
@@ -708,16 +706,21 @@ scan_out_for_tokens() {
 		CLAUDE_CODE_MESSAGING_TOKEN="$value" "$R/bin/rsprobe" scan-secret \
 			--dir "$OUT" --env CLAUDE_CODE_MESSAGING_TOKEN >"$TOKEN_DIR/$tag.scan.txt" 2>&1 || scan_status=$?
 		if ((scan_status == 1)); then
-			rs_obs "$tag: the child token was found in \$OUT; restoring settings, removing the evidence and failing"
-			# The settings backup lives in $OUT, so restore from it before removing
+			rs_obs "$tag: the child token was found in \$OUT; restoring settings, withholding the evidence and failing"
+			# The settings backup lives in $OUT, so restore from it before moving
 			# the evidence, and stop the exit hook from rerunning against a missing
 			# backup.
 			if ((RS_INBOUND_SETTINGS_HOOKED == 1)); then
 				rs_restore_inbound_settings || true
 				RS_INBOUND_SETTINGS_HOOKED=0
 			fi
-			echo "the child token was found in the evidence; removed it" >&2
-			rm -rf "$OUT"
+			echo "the child token was found in the evidence; withheld it" >&2
+			withheld="$(rs_withhold_out || true)"
+			if [[ -n "$withheld" ]]; then
+				rs_obs "$tag: evidence withheld at $withheld"
+			else
+				rs_obs "$tag: withholding the evidence failed"
+			fi
 			status=1
 			break
 		fi
@@ -732,7 +735,7 @@ scan_out_for_tokens() {
 }
 
 token_dir_cleanup() {
-	rm -rf "$TOKEN_DIR"
+	rs_remove_suffixes "$TOKEN_DIR" .token .scan.txt
 }
 
 # Registered after stop_headless, so the headless sessions have ended before the
