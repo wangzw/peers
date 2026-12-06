@@ -109,6 +109,9 @@ var TopoSingle = Topology{
 	nodes:    []string{"hostA"},
 	networks: map[string]string{"hostA": "net"},
 	views:    map[string]NetView{"hostA": {}},
+	envFunc: func(t *testing.T) map[string]string {
+		return map[string]string{"SINGLE_NET_SUBNET": allocPrivateSubnet(t)}
+	},
 }
 
 // Cluster is one running compose project. A test drives its nodes through the

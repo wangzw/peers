@@ -13,8 +13,16 @@ services:
     networks:
       - net
 
+# The subnet is pinned inside 10.213.0.0/16, a private range the product treats
+# as private, so this private-network topology gets the checks a private address
+# gets; it also avoids this k8s node's own networks. The harness overrides it
+# per project so concurrent projects never draw one from Docker's default
+# address pools.
 networks:
   net:
     internal: true
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: ${SINGLE_NET_SUBNET:-10.213.10.0/24}
