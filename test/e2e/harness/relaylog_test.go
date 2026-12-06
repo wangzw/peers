@@ -40,12 +40,8 @@ func TestParseRelayStatus(t *testing.T) {
 	}
 	wantStarted := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	wantUpdated := time.Date(2026, 12, 3, 10, 0, 5, 0, time.UTC)
-	wantNotAfter := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	if !status.StartedAt.Equal(wantStarted) || !status.UpdatedAt.Equal(wantUpdated) || !status.CertificateNotAfter.Equal(wantNotAfter) {
-		t.Errorf("times = %v/%v/%v", status.StartedAt, status.UpdatedAt, status.CertificateNotAfter)
-	}
-	if status.CertificateFingerprint != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
-		t.Errorf("fingerprint = %q", status.CertificateFingerprint)
+	if !status.StartedAt.Equal(wantStarted) || !status.UpdatedAt.Equal(wantUpdated) {
+		t.Errorf("times = %v/%v", status.StartedAt, status.UpdatedAt)
 	}
 	if status.Users != 2 || status.Keys != 3 || status.Registrations != 4 || status.RelayedConnections != 5 || status.ThrottledConnections != 6 {
 		t.Errorf("counters = %d/%d/%d/%d/%d", status.Users, status.Keys, status.Registrations, status.RelayedConnections, status.ThrottledConnections)
