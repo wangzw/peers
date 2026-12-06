@@ -34,6 +34,9 @@ type RelayProbe struct {
 	KeyOnly bool
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool
+	// ALPN lists the protocols the probe offers, in preference order; empty
+	// offers http/1.1. NoALPN overrides it.
+	ALPN []string
 	// APIKey authenticates the request the probe sends; empty sends GET
 	// /v2/info, a key with no DialID sends GET /v2/me.
 	APIKey string
@@ -98,6 +101,7 @@ func (c *Cluster) ProbeRelay(t testing.TB, node string, p RelayProbe) RelayProbe
 		RootCAsPEM:      p.RootCAsPEM,
 		TrustSelfSigned: p.TrustSelfSigned,
 		NoALPN:          p.NoALPN,
+		ALPN:            p.ALPN,
 		APIKey:          p.APIKey,
 		DialID:          dialID,
 		TimeoutMS:       p.Timeout.Milliseconds(),
