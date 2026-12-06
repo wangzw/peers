@@ -87,24 +87,68 @@ func TestAccessCheckChildKeepsRootRealIdentity(t *testing.T) {
 func accessTestCallerAccount(t *testing.T) Account {
 	t.Helper()
 
-	var candidates []uint32
-	if raw := os.Getenv("SUDO_UID"); raw != "" {
-		if uid, err := strconv.ParseUint(raw, 10, 32); err == nil && uid != 0 {
-			candidates = append(candidates, uint32(uid))
-		}
-	}
+	// The account comes from the base operating system's nobody, never from
+	// SUDO_UID or the other variables sudo sets: a test run under sudo must not
+	// choose an account the image may not provide.
 	if u, err := user.Lookup("nobody"); err == nil {
 		if uid, err := strconv.ParseUint(u.Uid, 10, 32); err == nil && uid != 0 {
-			candidates = append(candidates, uint32(uid))
-		}
-	}
-	for _, uid := range candidates {
-		if acct, err := LookupAccount(uid); err == nil {
-			return acct
+			if acct, err := LookupAccount(uint32(uid)); err == nil {
+				return acct
+			}
 		}
 	}
 	t.Skip("no non-root account is available for the access-check child")
 	return Account{}
+}
+
+// TestAccessTestCallerAccountIgnoresSudoUID checks that the real-identity
+// tests pick the image's nobody account and never the account SUDO_UID names:
+// a run under sudo must not choose an account the image may not provide.
+func TestAccessTestCallerAccountIgnoresSudoUID(t *testing.T) {
+	t.Setenv("SUDO_UID", strconv.FormatUint(uint64(anotherAccountUID(t)), 10))
+
+	acct := accessTestCallerAccount(t)
+
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skipf("the system has no nobody account: %v", err)
+	}
+	want, err := strconv.ParseUint(nobody.Uid, 10, 32)
+	if err != nil || want == 0 {
+		t.Skipf("nobody has no non-root uid (%q): %v", nobody.Uid, err)
+	}
+	if acct.UID != uint32(want) {
+		t.Fatalf("account = %s (uid %d), want nobody (uid %d): SUDO_UID chose the account", acct.Name, acct.UID, want)
+	}
+}
+
+// anotherAccountUID returns the uid of a non-root account other than nobody,
+// read from /etc/passwd so the test needs no privilege and no external program.
+func anotherAccountUID(t *testing.T) uint32 {
+	t.Helper()
+	var nobodyUID uint32
+	if u, err := user.Lookup("nobody"); err == nil {
+		if uid, err := strconv.ParseUint(u.Uid, 10, 32); err == nil {
+			nobodyUID = uint32(uid)
+		}
+	}
+	data, err := os.ReadFile("/etc/passwd")
+	if err != nil {
+		t.Skipf("reading /etc/passwd: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) < 4 {
+			continue
+		}
+		uid, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil || uid == 0 || uint32(uid) == nobodyUID {
+			continue
+		}
+		return uint32(uid)
+	}
+	t.Skip("the system has no non-root account other than nobody")
+	return 0
 }
 
 func accessTestExecutable(t *testing.T) string {
