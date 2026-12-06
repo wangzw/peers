@@ -223,6 +223,10 @@ func TestBrokerListenAddressUnavailable(t *testing.T) {
 func TestBrokerInvalidConfig(t *testing.T) {
 	t.Parallel()
 
+	if os.Geteuid() == 0 {
+		t.Skip("root runs the system Broker, which reads /etc/peers/config.yaml instead of the account's config file, so a malformed or unreadable account config cannot be exercised as root")
+	}
+
 	t.Run("malformed YAML", func(t *testing.T) {
 		t.Parallel()
 
@@ -313,6 +317,10 @@ func helloLocalSocket(t *testing.T, sock string) error {
 func TestBrokerUsesTestHome(t *testing.T) {
 	t.Parallel()
 
+	if os.Geteuid() == 0 {
+		t.Skip("root runs the system Broker, which writes /var/lib/peers instead of the test home, so the user-level Broker's data directory cannot be observed as root")
+	}
+
 	account, err := user.Current()
 	if err != nil {
 		t.Fatalf("find the developer account: %v", err)
@@ -401,6 +409,10 @@ func TestBrokerInvalidListenValue(t *testing.T) {
 // SIGINT.
 func TestBrokerShutsDownOnSIGINT(t *testing.T) {
 	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root runs the system Broker, which writes /var/lib/peers outside the test's temporary directory, so the user-level Broker cannot be exercised as root")
+	}
 
 	sb := newSandbox(t)
 	p, _ := startBrokerTerminalOnFreePort(t, sb)
