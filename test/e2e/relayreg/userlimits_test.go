@@ -181,6 +181,84 @@ func TestREQRelay024_AttemptsPerMinute(t *testing.T) {
 	}
 }
 
+// TestREQRelay024_DialsPerTargetPerMinute checks that a user over its limit on
+// dials to one rendezvous id is refused while that id has nothing registered
+// under it, and that another user is unaffected.
+func TestREQRelay024_DialsPerTargetPerMinute(t *testing.T) {
+	rc := startRelayCluster(t, relayClusterSpec{
+		Brokers: 4,
+		Relays:  1,
+		Users:   map[string][]string{"relay1": {"alice", "bob"}},
+		RelayConfig: map[string]string{"relay1": `user_limits:
+  alice:
+    dials_per_target_per_minute: 2
+`},
+	})
+	rn := rc.relay(t, "relay1")
+	aliceKey := rc.key(t, "relay1", "alice")
+	bobKey := rc.key(t, "relay1", "bob")
+
+	for node, key := range map[string]string{"hostA": aliceKey, "hostB": bobKey, "hostC": bobKey, "hostD": bobKey} {
+		setRelayEntry(t, rc.broker(t, node), rn.Entry("home", key, node != "hostA"))
+	}
+	for _, node := range []string{"hostB", "hostC", "hostD"} {
+		waitRelayState(t, rc.broker(t, node), "home", "registered", "")
+	}
+
+	// Two dials to the target's rendezvous id fill alice's limit; the pairing
+	// from alice's Broker is the third and is refused.
+	id := relayaddrIDOf(t, rc, "hostB")
+	for i := 0; i < 2; i++ {
+		leg := dialWithoutData(t, rc.c, "hostA", rn, aliceKey, id)
+		if leg.Answer.Kind != "dialed" && leg.Answer.Kind != "refused" {
+			t.Fatalf("dial %d to the target answered %q (%s)", i+1, leg.Answer.Kind, leg.Answer.Reason)
+		}
+	}
+
+	dialA := rc.peer(t, "hostA", "dial24a")
+	targetB := rc.peer(t, "hostB", "dial24b")
+	failure := connectThroughRelay(t, rc.c, dialA, targetB, rn)
+	if failure == "" {
+		t.Fatalf("a dial over the dials-to-one-rendezvous-id limit was joined")
+	}
+	if code, _, ok := harness.ToolError(failure); !ok || code != "relay_failed" {
+		t.Errorf("the pairing failure has code %q, want relay_failed: %s", code, failure)
+	}
+	for _, want := range []string{"exceeded a limit", "dials to this target per minute", "(2)"} {
+		if !strings.Contains(failure, want) {
+			t.Errorf("the pairing failure does not state %q: %s", want, failure)
+		}
+	}
+
+	// A dial to an id with nothing registered is refused the same way.
+	unregistered := scriptedRendezvousID(t, rc.c, "hostA", "unregistered24", rn)
+	for i := 0; i < 2; i++ {
+		if leg := dialWithoutData(t, rc.c, "hostA", rn, aliceKey, unregistered); leg.Answer.Reason != "target_not_registered" {
+			t.Fatalf("alice's dial %d to an unregistered id answered %q (%s), want target_not_registered", i+1, leg.Answer.Kind, leg.Answer.Reason)
+		}
+	}
+	if leg := dialWithoutData(t, rc.c, "hostA", rn, aliceKey, unregistered); leg.Answer.Reason != "dial_rate_limited" {
+		t.Errorf("alice's third dial to an unregistered id answered %q (%s), want dial_rate_limited", leg.Answer.Kind, leg.Answer.Reason)
+	}
+
+	// Another user's dial is joined.
+	dialC := rc.peer(t, "hostC", "dial24c")
+	targetD := rc.peer(t, "hostD", "dial24d")
+	if failure := connectThroughRelay(t, rc.c, dialC, targetD, rn); failure != "" {
+		t.Errorf("another user's dial failed: %s", failure)
+	}
+}
+
+// relayaddrIDOf returns the rendezvous id of the Broker on node.
+func relayaddrIDOf(t *testing.T, rc *relayCluster, node string) string {
+	t.Helper()
+	id, err := relayaddr.ID(rc.relay(t, "relay1").Address(), brokerFingerprint(t, rc.broker(t, node)))
+	if err != nil {
+		t.Fatalf("deriving the rendezvous id of %s: %v", node, err)
+	}
+	return id
+}
+
 // TestREQRelay054_PerUserOverride checks each per-user limit override: relay
 // user U is held to its own smaller value while relay user V gets the value
 // from the relay's limits block.
@@ -313,6 +391,89 @@ user_limits:
 		leg = openScriptedRegistration(t, rc.c, "hostA", rn, "vattthree", vKey)
 		if leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" {
 			t.Errorf("V's third attempt answered %q (%s), want the global limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
+		}
+	})
+
+	t.Run("control connections", func(t *testing.T) {
+		rc := startRelayCluster(t, relayClusterSpec{
+			Brokers:   2,
+			Relays:    1,
+			RelayMode: harness.RelayModeSelfSigned,
+			RelayConfig: map[string]string{"relay1": `limits:
+  control_connections: 3
+user_limits:
+  uctl:
+    control_connections: 1
+`},
+		})
+		rn := rc.relay(t, "relay1")
+		rn.AddUser(t, "uctl")
+		rn.AddUser(t, "vctl")
+		uKey, _ := rn.IssueKey(t, "uctl")
+		vKey, _ := rn.IssueKey(t, "vctl")
+		waitRelayAdopted(t, rn, 2, 2)
+
+		// keepOpenMe opens a control connection that sends one GET /v2/me and
+		// stays open.
+		keepOpenMe := func(key string) harness.RelayClientLeg {
+			return rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+				Addr: rn.Address(), Kind: "request", Bound: harness.EventTimeout,
+				Request: &harness.RelayClientRequest{Method: "GET", Path: "/v2/me", Header: authHeader(key), KeepOpen: true},
+			})
+		}
+		if leg := keepOpenMe(uKey); leg.Answer.Kind != "answered" || leg.Answer.Status != 200 {
+			t.Fatalf("U's first control connection answered %q (%s), want 200", leg.Answer.Kind, leg.Answer.Reason)
+		}
+		if leg := keepOpenMe(uKey); leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" || leg.Answer.Limit != "control_connections" {
+			t.Errorf("U's second control connection answered %q (%s/%s), want its own limit's refusal", leg.Answer.Kind, leg.Answer.Reason, leg.Answer.Limit)
+		}
+
+		// V holds the global value of three.
+		for i := 0; i < 3; i++ {
+			if leg := keepOpenMe(vKey); leg.Answer.Kind != "answered" || leg.Answer.Status != 200 {
+				t.Fatalf("V's control connection %d answered %q (%s), want 200", i+1, leg.Answer.Kind, leg.Answer.Reason)
+			}
+		}
+		if leg := keepOpenMe(vKey); leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" || leg.Answer.Limit != "control_connections" {
+			t.Errorf("V's fourth control connection answered %q (%s/%s), want the global limit's refusal", leg.Answer.Kind, leg.Answer.Reason, leg.Answer.Limit)
+		}
+	})
+
+	t.Run("dials to one rendezvous id per minute", func(t *testing.T) {
+		rc := startRelayCluster(t, relayClusterSpec{
+			Brokers: 2,
+			Relays:  1,
+			RelayConfig: map[string]string{"relay1": `limits:
+  dials_per_target_per_minute: 3
+user_limits:
+  udial:
+    dials_per_target_per_minute: 1
+`},
+		})
+		rn := rc.relay(t, "relay1")
+		rn.AddUser(t, "udial")
+		rn.AddUser(t, "vdial")
+		uKey, _ := rn.IssueKey(t, "udial")
+		vKey, _ := rn.IssueKey(t, "vdial")
+		waitRelayAdopted(t, rn, 2, 2)
+
+		// Nothing is registered under the id; the rate is checked before the
+		// registration is looked up.
+		id := scriptedRendezvousID(t, rc.c, "hostA", "unregistered", rn)
+		if leg := dialWithoutData(t, rc.c, "hostA", rn, uKey, id); leg.Answer.Reason != "target_not_registered" {
+			t.Fatalf("U's first dial answered %q (%s), want target_not_registered", leg.Answer.Kind, leg.Answer.Reason)
+		}
+		if leg := dialWithoutData(t, rc.c, "hostA", rn, uKey, id); leg.Answer.Reason != "dial_rate_limited" {
+			t.Errorf("U's second dial answered %q (%s), want its own limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
+		}
+
+		for i := 0; i < 3; i++ {
+			if leg := dialWithoutData(t, rc.c, "hostA", rn, vKey, id); leg.Answer.Reason != "target_not_registered" {
+				t.Fatalf("V's dial %d answered %q (%s), want target_not_registered", i+1, leg.Answer.Kind, leg.Answer.Reason)
+			}
+		}
+		if leg := dialWithoutData(t, rc.c, "hostA", rn, vKey, id); leg.Answer.Reason != "dial_rate_limited" {
+			t.Errorf("V's fourth dial answered %q (%s), want the global limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
 		}
 	})
 
