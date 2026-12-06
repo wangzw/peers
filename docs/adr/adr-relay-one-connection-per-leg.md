@@ -1,5 +1,7 @@
 # Carry each relayed connection on its own pair of connections to the relay
 
+Superseded by [adr-relay-http-control-plane.md](adr-relay-http-control-plane.md).
+
 ## Context
 
 Through a relay, a dialer reaches a [Broker](../glossary.md) that holds a relay registration ([ADR-connection-layer-relay](adr-connection-layer-relay.md)). The registered Broker is typically behind NAT, so the relay can reach it only over connections the Broker opened. A link expects a byte stream: it runs TLS 1.3 and a gRPC stream over a `net.Conn` ([ADR-grpc-stream-links](adr-grpc-stream-links.md)), and the relay must not parse or depend on what that stream carries.
