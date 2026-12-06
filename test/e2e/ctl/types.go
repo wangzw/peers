@@ -1105,6 +1105,9 @@ type RelayClientAnswer struct {
 	At time.Time `json:"at"`
 	// Status is the HTTP status of the answer read.
 	Status int `json:"status,omitempty"`
+	// Close reports whether the answer states that the connection closes
+	// after it.
+	Close bool `json:"close,omitempty"`
 	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
 	Limit            string `json:"limit,omitempty"`
 	Cause            string `json:"cause,omitempty"`

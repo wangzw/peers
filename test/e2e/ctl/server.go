@@ -1372,6 +1372,7 @@ func relayClientOpenResult(result node.RelayClientOpenResult) RelayClientOpenRes
 			RetryAfterMS:     result.Answer.RetryAfter.Milliseconds(),
 			At:               result.Answer.At,
 			Status:           result.Answer.Status,
+			Close:            result.Answer.Close,
 			Limit:            result.Answer.Limit,
 			Cause:            result.Answer.Cause,
 			CanonicalAddress: result.Answer.CanonicalAddress,
