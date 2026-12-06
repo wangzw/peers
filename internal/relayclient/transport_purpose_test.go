@@ -69,12 +69,28 @@ func TestDialsCarryPurpose(t *testing.T) {
 			if _, ok := want[purpose]; !ok {
 				t.Fatalf("the child dialed with unexpected purpose %q", purpose)
 			}
-			want[purpose] = true
-			seen++
+			if !want[purpose] {
+				want[purpose] = true
+				seen++
+			}
 		case <-deadline:
-			t.Fatalf("the child dialed with purposes %v, want every of %v", want, want)
+			t.Fatalf("the child dialed with purposes seen %v; missing %v", want, missingPurposes(want))
 		}
 	}
+	if missing := missingPurposes(want); len(missing) != 0 {
+		t.Fatalf("the child never dialed with %v", missing)
+	}
+}
+
+// missingPurposes returns the purposes not yet seen.
+func missingPurposes(want map[string]bool) []string {
+	var missing []string
+	for purpose, ok := range want {
+		if !ok {
+			missing = append(missing, purpose)
+		}
+	}
+	return missing
 }
 
 // runPurposeChild performs one dial of each kind against the relay the parent

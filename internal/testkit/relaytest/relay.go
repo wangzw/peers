@@ -371,6 +371,19 @@ func (r *Relay) SetKeyState(user, keyID string, state KeyState) {
 // before the restart are refused.
 func (r *Relay) Restart(t testing.TB) { t.Helper(); r.srv.restart(t) }
 
+// ReplaceCertificate generates a new certificate for the same hosts with its
+// own key and restarts the relay on the same address, so registrations and
+// connections drop and a client registers again against the new certificate.
+func (r *Relay) ReplaceCertificate(t testing.TB) {
+	t.Helper()
+	r.srv.mu.Lock()
+	r.srv.auth = newAuthority(t, r.srv.opts.Hosts, r.srv.opts.SelfSigned)
+	r.srv.rootCAs = r.srv.auth.pool
+	r.srv.caPEM = r.srv.auth.pem
+	r.srv.mu.Unlock()
+	r.srv.restart(t)
+}
+
 // usersWithKeyState returns users with one key's state changed.
 func usersWithKeyState(users []User, user, keyID string, state KeyState) []User {
 	out := make([]User, len(users))
