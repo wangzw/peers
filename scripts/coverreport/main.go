@@ -14,6 +14,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -35,7 +36,10 @@ The status column shows ok or FAIL only for a threshold that is given:
 -package sets package rows and -total sets the total row. A row without a
 threshold shows -.
 
-  -i DIR[,DIR...]  covdata directories, comma separated (required)
+  -i DIR[,DIR...]  covdata directories, comma separated (required); each names
+                   itself and every directory beneath it that holds a covmeta.*
+                   or covcounters.* file. An input beneath which no directory
+                   holds both kinds is an error.
   -root DIR        module root (default ".")
   -o FILE          write the merged profile to this file
   -format FORMAT   output format: text or markdown (default "text")
@@ -65,7 +69,7 @@ func parseConfig(args []string) (*config, error) {
 	fs := flag.NewFlagSet("coverreport", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var inputs stringList
-	fs.Var(&inputs, "i", "covdata directories, comma separated (required)")
+	fs.Var(&inputs, "i", "covdata directories, comma separated (required); each names itself and every directory beneath it that holds covdata files")
 	root := fs.String("root", ".", "module root")
 	out := fs.String("o", "", "write the merged profile to this file")
 	format := fs.String("format", "text", "output format: text or markdown; the status column shows ok or FAIL only for a threshold that is given, and - otherwise")
@@ -227,10 +231,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func buildReport(cfg *config) (*report, error) {
-	for _, dir := range cfg.inputs {
-		if err := validateInputDir(dir); err != nil {
-			return nil, err
-		}
+	inputs, err := expandInputDirs(cfg.inputs)
+	if err != nil {
+		return nil, err
 	}
 	modPath, err := modulePath(cfg.root)
 	if err != nil {
@@ -240,7 +243,7 @@ func buildReport(cfg *config) (*report, error) {
 	if err != nil {
 		return nil, err
 	}
-	text, err := covdataTextfmt(cfg.inputs)
+	text, err := covdataTextfmt(inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -305,47 +308,98 @@ func buildReport(cfg *config) (*report, error) {
 	return rep, nil
 }
 
-func validateInputDir(dir string) error {
-	st, err := os.Stat(dir)
-	if err != nil {
-		return fmt.Errorf("-i directory %s: %v", dir, err)
-	}
-	if !st.IsDir() {
-		return fmt.Errorf("-i path %s is not a directory", dir)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("-i directory %s: %v", dir, err)
-	}
-	hasMeta, hasCounters := false, false
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, "covmeta.") {
-			hasMeta = true
-		}
-		if strings.HasPrefix(name, "covcounters.") {
-			hasCounters = true
-		}
-		info, err := entry.Info()
+// expandInputDirs expands each -i directory to itself and every directory
+// beneath it that holds covmeta.* or covcounters.* files, and drops duplicate
+// directories so a parent and one of its children named together are read
+// once. An input beneath which no directory holds both kinds is an error,
+// because there is nothing to merge there. The returned paths are absolute.
+func expandInputDirs(inputs []string) ([]string, error) {
+	seen := make(map[string]bool)
+	var out []string
+	for _, input := range inputs {
+		st, err := os.Stat(input)
 		if err != nil {
-			return fmt.Errorf("-i directory %s: %v", dir, err)
+			return nil, fmt.Errorf("-i directory %s: %v", input, err)
 		}
-		if info.IsDir() {
-			continue
+		if !st.IsDir() {
+			return nil, fmt.Errorf("-i path %s is not a directory", input)
 		}
-		f, err := os.Open(filepath.Join(dir, name))
+		dirs, hasMeta, hasCounters, both, err := scanCovdata(input)
 		if err != nil {
-			return fmt.Errorf("-i directory %s: unreadable file %s: %v", dir, name, err)
+			return nil, fmt.Errorf("-i directory %s: %v", input, err)
 		}
-		_ = f.Close()
+		switch {
+		case !hasMeta:
+			return nil, fmt.Errorf("-i directory %s has no covmeta.* file", input)
+		case !hasCounters:
+			return nil, fmt.Errorf("-i directory %s has no covcounters.* file", input)
+		case !both:
+			return nil, fmt.Errorf("-i directory %s: no directory beneath it holds both a covmeta.* and a covcounters.* file", input)
+		}
+		for _, dir := range dirs {
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return nil, fmt.Errorf("-i directory %s: %v", dir, err)
+			}
+			if seen[abs] {
+				continue
+			}
+			seen[abs] = true
+			out = append(out, abs)
+		}
 	}
-	if !hasMeta {
-		return fmt.Errorf("-i directory %s has no covmeta.* file", dir)
-	}
-	if !hasCounters {
-		return fmt.Errorf("-i directory %s has no covcounters.* file", dir)
-	}
-	return nil
+	return out, nil
+}
+
+// scanCovdata walks root and reports every directory that holds a covmeta.* or
+// covcounters.* file, whether any directory holds each kind, and whether any
+// one holds both. It opens every covdata file so an unreadable one is caught
+// here rather than by the merge.
+func scanCovdata(root string) (dirs []string, hasMeta, hasCounters, both bool, err error) {
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		dirMeta, dirCounters := false, false
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			meta := strings.HasPrefix(name, "covmeta.")
+			counters := strings.HasPrefix(name, "covcounters.")
+			if !meta && !counters {
+				continue
+			}
+			full := filepath.Join(p, name)
+			f, err := os.Open(full)
+			if err != nil {
+				return fmt.Errorf("unreadable file %s: %v", full, err)
+			}
+			_ = f.Close()
+			if meta {
+				dirMeta = true
+			}
+			if counters {
+				dirCounters = true
+			}
+		}
+		if dirMeta || dirCounters {
+			dirs = append(dirs, p)
+		}
+		hasMeta = hasMeta || dirMeta
+		hasCounters = hasCounters || dirCounters
+		both = both || dirMeta && dirCounters
+		return nil
+	})
+	return dirs, hasMeta, hasCounters, both, walkErr
 }
 
 func modulePath(root string) (string, error) {

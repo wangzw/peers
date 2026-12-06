@@ -562,6 +562,8 @@ func TestHelpStatesStatusRule(t *testing.T) {
 		"-package sets package rows",
 		"-total sets the total row",
 		"-format FORMAT",
+		"-i DIR[,DIR...]",
+		"every directory beneath it",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("usage text lacks %q:\n%s", want, stderr)
@@ -731,6 +733,118 @@ func TestInputDirectoryErrors(t *testing.T) {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 	})
+}
+
+// copyCovdata copies the files of the covdata directory src into dst, which it
+// creates.
+func copyCovdata(t *testing.T, dst, src string) {
+	t.Helper()
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", dst, err)
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatalf("read %s: %v", src, err)
+	}
+	copied := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", filepath.Join(src, e.Name()), err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", filepath.Join(dst, e.Name()), err)
+		}
+		copied++
+	}
+	if copied == 0 {
+		t.Fatalf("%s holds no covdata files", src)
+	}
+}
+
+// TestInputDirectoryRecurses checks that a round directory that holds only
+// per-container subdirectories merges the coverage in every one of them.
+func TestInputDirectoryRecurses(t *testing.T) {
+	fx := buildFixture(t)
+	round := t.TempDir()
+	copyCovdata(t, filepath.Join(round, "container-a"), fx.inputs[0])
+	copyCovdata(t, filepath.Join(round, "container-b"), fx.inputs[1])
+
+	code, want, stderr := runTool(t, fx.args()...)
+	if code != 0 {
+		t.Fatalf("flat inputs: exit %d, stderr:\n%s", code, stderr)
+	}
+	code, got, stderr := runTool(t, "-i", round, "-root", fx.root)
+	if code != 0 {
+		t.Fatalf("round input: exit %d, stderr:\n%s", code, stderr)
+	}
+	if got != want {
+		t.Fatalf("round directory report differs from the flat inputs:\n--- flat ---\n%s\n--- round ---\n%s", want, got)
+	}
+}
+
+// TestInputDirectoryDeduplicates checks that naming a parent and one of its
+// children gives the same report and merged profile as naming the parent
+// alone. The profile comparison is what catches a missing deduplication: a
+// directory read twice doubles its counts, which the percentage report hides.
+func TestInputDirectoryDeduplicates(t *testing.T) {
+	fx := buildFixture(t)
+	round := t.TempDir()
+	child := filepath.Join(round, "container-a")
+	copyCovdata(t, child, fx.inputs[0])
+	copyCovdata(t, filepath.Join(round, "container-b"), fx.inputs[1])
+
+	parentProfile := filepath.Join(t.TempDir(), "parent.txt")
+	bothProfile := filepath.Join(t.TempDir(), "both.txt")
+
+	code, parent, stderr := runTool(t, "-i", round, "-root", fx.root, "-o", parentProfile)
+	if code != 0 {
+		t.Fatalf("parent: exit %d, stderr:\n%s", code, stderr)
+	}
+	code, both, stderr := runTool(t, "-i", round+","+child, "-root", fx.root, "-o", bothProfile)
+	if code != 0 {
+		t.Fatalf("parent and child: exit %d, stderr:\n%s", code, stderr)
+	}
+	if parent != both {
+		t.Fatalf("naming a parent and its child differs from naming the parent:\n--- parent ---\n%s\n--- both ---\n%s", parent, both)
+	}
+	parentData, err := os.ReadFile(parentProfile)
+	if err != nil {
+		t.Fatalf("read the parent profile: %v", err)
+	}
+	bothData, err := os.ReadFile(bothProfile)
+	if err != nil {
+		t.Fatalf("read the parent-and-child profile: %v", err)
+	}
+	if !bytes.Equal(parentData, bothData) {
+		t.Fatalf("naming a parent and its child produced a different merged profile, so a directory was read twice")
+	}
+}
+
+// TestInputDirectoryNoCovdataBeneath checks that an input whose whole tree
+// holds no covdata is an error.
+func TestInputDirectoryNoCovdataBeneath(t *testing.T) {
+	fx := buildFixture(t)
+	round := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(round, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(round, "nested", "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := runTool(t, "-i", round, "-root", fx.root)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if out != "" {
+		t.Errorf("printed a table with no covdata:\n%s", out)
+	}
+	if !strings.Contains(stderr, "no covmeta") {
+		t.Errorf("stderr %q does not explain the missing covdata", stderr)
+	}
 }
 
 func TestCovdataModeClash(t *testing.T) {
