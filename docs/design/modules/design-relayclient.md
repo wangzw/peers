@@ -529,7 +529,7 @@ A usable endpoint is an entry of a dial's `endpoints` whose protocol is `websock
 
 ### Test Hooks
 
-Every connection goes through `netdial`, and a binary built with the `peers_testenv` build tag sends it to the test dial proxy with its purpose, `relay-request` for the request client, `relay-stream` for the stream client and `relay-data` for a data connection, so a proxy rule can target one kind of connection. Protocol faults, a refusal with a given code, a false supersession or a dropped dial notification, come from the fake relay in `internal/testkit/relaytest`, which runs the relay server engine behind a scriptable middleware. End-to-end Brokers trust the cluster test authority through the node's trust directory, which names it with `Cluster.TrustCA`.
+Every connection goes through `netdial`, and a binary built with the `peers_testenv` build tag sends it to the test dial proxy with its purpose, `relay-request` for the request client, `relay-stream` for the stream client and `relay-data` for a data connection, so a proxy rule can target one kind of connection. Protocol faults, a refusal with a given code, a false supersession or a dropped dial notification, come from the fake relay in `internal/testkit/relaytest`, which runs the relay server engine behind a scriptable middleware. End-to-end Brokers trust the cluster test authority through the node's trust directory, `node.TrustDir`, which the node adds to `SSL_CERT_DIR`.
 
 ## Error and Failure Semantics
 
