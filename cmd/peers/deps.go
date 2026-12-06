@@ -121,6 +121,8 @@ type deps struct {
 	relayRemoveUser  func(path, name string) (removedKeys int, digest string, err error)
 	relayIssueKey    func(path, user, note, keyFile string) (relayusers.Issued, error)
 	relayStatusFile  func(euid int) (string, error)
+	relayPaths       func(euid int) (relay.Paths, error)
+	relayUsage       func(paths relay.Paths) relay.UsageListing
 	relayWaitAdopted func(ctx context.Context, req relay.AdoptionRequest) (relay.AdoptionResult, error)
 	relayRevokeKey   func(path, id string) (relayusers.Revoked, error)
 }
