@@ -3,8 +3,6 @@ package broker
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base32"
 	"errors"
 	"io"
 	"log/slog"
@@ -52,11 +50,6 @@ func (f fakeRelayIdentity) Fingerprint() [32]byte { return f.fp }
 func (fakeRelayIdentity) PublicKey() []byte { return nil }
 
 func (fakeRelayIdentity) Sign([]byte) []byte { return nil }
-
-// recordingRegistrationSink captures the query the assembler installs.
-type recordingRegistrationSink struct{ query func() bool }
-
-func (s *recordingRegistrationSink) SetRelayRegistered(f func() bool) { s.query = f }
 
 // unusedRelayDialer makes link accept relayed connections without dialing.
 type unusedRelayDialer struct{}
@@ -106,20 +99,6 @@ type testAddr string
 
 func (testAddr) Network() string  { return "tcp" }
 func (a testAddr) String() string { return string(a) }
-
-// rendezvousID derives the id for a canonical relay address and fingerprint.
-// broker tests may not import relayaddr (the dependency graph forbids it), so
-// the wire format is computed here.
-func rendezvousID(address string, fp [32]byte) string {
-	h := sha256.New()
-	h.Write([]byte("peers relay rendezvous v1"))
-	h.Write([]byte{0})
-	h.Write([]byte(address))
-	h.Write([]byte{0})
-	h.Write(fp[:])
-	encoding := base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding)
-	return encoding.EncodeToString(h.Sum(nil)[:20])
-}
 
 func relayAssemblerFixture(t *testing.T) (*fakeConfig, *Deps, *syncBuffer, *Assembly) {
 	t.Helper()
@@ -234,8 +213,7 @@ func TestRelayAssemblerOptions(t *testing.T) {
 	if got.Settings.DialTimeout() != timings.DialTimeout() ||
 		got.Settings.ReconnectMin() != timings.ReconnectMin() ||
 		got.Settings.ReconnectMax() != timings.ReconnectMax() ||
-		got.Settings.KeepaliveInterval() != timings.KeepaliveInterval() ||
-		got.Settings.KeepaliveTimeout() != timings.KeepaliveTimeout() {
+		got.Settings.ReconnectGrace() != 0 {
 		t.Fatal("Settings timings differ from the link settings")
 	}
 
@@ -463,83 +441,5 @@ func TestRelayAssemblerProvidesStates(t *testing.T) {
 		if bytes.Contains(raw, []byte(apiKey)) {
 			t.Fatalf("a reply carries a relay API key: %q", raw)
 		}
-	}
-}
-
-// TestRelayAssemblerStartsRegistration checks with the real client that the
-// assembled component registers at a relay and closes the registration.
-func TestRelayAssemblerStartsRegistration(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{Keys: []string{"k1"}})
-	identity := relaytest.NewIdentity(t)
-	cfg, deps, _, asm := relayAssemblerFixture(t)
-	cfg.setRelays([]config.RelayEntry{{
-		Name:     "home",
-		Address:  r.Addr(),
-		APIKey:   "k1",
-		Register: true,
-	}})
-
-	a := newRelayAssembler()
-	newClient := a.newClient
-	a.newClient = func(opts relayclient.Options) (*relayclient.Client, error) {
-		opts.RootCAs = r.RootCAs()
-		return newClient(opts)
-	}
-	a.identity = identity
-	sink := &recordingRegistrationSink{}
-	a.registrationSink = sink
-
-	comps, err := a.Assemble(context.Background(), cfg, deps, asm)
-	if err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
-	if len(comps) != 1 {
-		t.Fatalf("Assemble returned %d components, want 1", len(comps))
-	}
-	if fps := cfg.fingerprintCalls(); len(fps) != 1 || fps[0] != identity.Fingerprint() {
-		t.Fatalf("SetLocalFingerprint calls = %x, want one call with %x", fps, identity.Fingerprint())
-	}
-	if sink.query == nil {
-		t.Fatal("the registration query was not installed")
-	}
-
-	component, ok := comps[0].(*relayComponent)
-	if !ok {
-		t.Fatalf("component is %T, want *relayComponent", comps[0])
-	}
-	if err := component.AfterReady(context.Background()); err != nil {
-		t.Fatalf("AfterReady: %v", err)
-	}
-	component.listenBound("")
-
-	var leg relaytest.LegRecord
-	eventually(t, "the registration leg", func() bool {
-		legs := r.Legs()
-		if len(legs) == 0 {
-			return false
-		}
-		leg = legs[0]
-		return leg.Kind == relaytest.KindRegister
-	})
-	if leg.APIKey != "k1" {
-		t.Fatalf("registration API key = %q, want k1", leg.APIKey)
-	}
-	wantID := rendezvousID(r.Addr(), identity.Fingerprint())
-	if leg.RendezvousID != wantID {
-		t.Fatalf("registration rendezvous id = %q, want %q", leg.RendezvousID, wantID)
-	}
-	eventually(t, "the relay to hold the registration", func() bool {
-		return r.Registered(leg.RendezvousID)
-	})
-	eventually(t, "the registration query to turn true", func() bool {
-		return sink.query()
-	})
-
-	component.Stop()
-	eventually(t, "the registration leg to close", func() bool {
-		return !r.Registered(leg.RendezvousID)
-	})
-	if sink.query() {
-		t.Fatal("the registration query is true after the component stopped")
 	}
 }

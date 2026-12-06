@@ -1,17 +1,22 @@
-// Package relayclient is the Broker's side of the relay protocol. For every
-// relay entry in the Broker's configuration it keeps one record: it holds the
-// relay registration there when the entry is set to register, computes the
-// relay state and its detail, dials through the relay when link or pairing
-// asks it to, and answers the relay's join offers by opening accept legs.
+// Package relayclient is the Broker's side of relay protocol version 2. For
+// every relay entry in the Broker's configuration it keeps one record: it holds
+// the relay registration there when the entry is set to register, reports the
+// relay's state and facts, dials through the relay when link or pairing asks it
+// to, and answers the relay's dial events by accepting relayed connections.
 package relayclient
 
 import (
-	"errors"
-	"fmt"
+	"crypto/x509"
+	"log/slog"
+	"math/rand/v2"
+	"net"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/relayproto"
 )
 
-// Status is one configured relay's name, canonical address, state and detail.
+// Status is one configured relay's name, address, state, detail and facts.
 type Status struct {
 	// Name is the entry's name.
 	Name string
@@ -21,6 +26,41 @@ type Status struct {
 	State State
 	// Detail is the text of the latest failure or stop shown with the state.
 	Detail string
+	// RegisteredSince is when the current registration began; zero unless the
+	// record is registered.
+	RegisteredSince time.Time
+	// NextAttempt is when the next registration attempt is due; zero when none
+	// is scheduled.
+	NextAttempt time.Time
+	// RelayAsked is the wait the relay stated for the next attempt, uncapped;
+	// zero when the relay stated none.
+	RelayAsked time.Time
+	// Capped reports whether the wait the relay asked for was capped.
+	Capped bool
+	// DialWaitUntil is when the record's dial wait ends; zero when none runs.
+	DialWaitUntil time.Time
+	// Notice is the whole sentence about a refused dial of the last hour, or
+	// empty.
+	Notice string
+	// Facts holds the validated GET /v2/me answer for the current record, or
+	// nil until one has answered.
+	Facts *RelayFacts
+}
+
+// RelayFacts is the validated GET /v2/me answer for one relay record.
+type RelayFacts struct {
+	// Canonical is the relay's canonical host:port.
+	Canonical string
+	// User is the relay user of the presented key.
+	User string
+	// KeyID is the id of the presented key.
+	KeyID string
+	// Limits are the limits in force for the relay user.
+	Limits relayproto.MeLimits
+	// Usage is the usage of the relay user.
+	Usage relayproto.MeUsage
+	// AsOf is when the answer was received.
+	AsOf time.Time
 }
 
 // State is a relay's registration state.
@@ -73,7 +113,37 @@ const (
 	UserLimit
 	// CannotJoin means the relay cannot join the connection at this time.
 	CannotJoin
+	// RelayFull means the relay is full.
+	RelayFull
+	// QuotaExhausted means this relay user's traffic quota is used up.
+	QuotaExhausted
 )
+
+// reasonText returns the sentence that names the reason alone.
+func reasonText(r Reason) string {
+	switch r {
+	case Unreachable:
+		return "relay unreachable"
+	case CertificateUnverified:
+		return "relay certificate could not be verified"
+	case KeyRejected:
+		return "relay rejected the API key"
+	case NoKey:
+		return "no API key for the relay named in the address"
+	case TargetNotRegistered:
+		return "target not registered at the relay"
+	case UserLimit:
+		return "relay refused: this relay user exceeded a limit"
+	case CannotJoin:
+		return "relay cannot join the connection at this time"
+	case RelayFull:
+		return "relay is full"
+	case QuotaExhausted:
+		return "relay refused: this relay user's traffic quota is used up"
+	default:
+		return ""
+	}
+}
 
 // StopCause is why the Broker stopped using a relay; NotStopped means it is in
 // use.
@@ -90,6 +160,20 @@ const (
 	StoppedSuperseded
 )
 
+// KeyRefusal is the cause the relay gave for rejecting the API key; the zero
+// value means none.
+type KeyRefusal uint8
+
+// The key refusals.
+const (
+	// KeyUnknown means the relay does not know the key.
+	KeyUnknown KeyRefusal = iota + 1
+	// KeyRevoked means the key was revoked.
+	KeyRevoked
+	// UserDisabled means the relay user of the key is disabled.
+	UserDisabled
+)
+
 // Error is every failure Dial returns.
 type Error struct {
 	// Reason is the reason the operation failed.
@@ -97,84 +181,92 @@ type Error struct {
 	// Stopped is set when the relay is not used because the Broker stopped
 	// using it.
 	Stopped StopCause
-	// Relay is the relay's canonical host:port.
+	// KeyRefusal is the cause of a KeyRejected failure.
+	KeyRefusal KeyRefusal
+	// Relay is the canonical host:port the operation named.
 	Relay string
 	// Name is the entry's name; empty for NoKey.
 	Name string
-	// RetryAfter is the wait the relay stated, for UserLimit.
+	// RetryAfter is the wait still to run when the failure states one.
 	RetryAfter time.Duration
-	// Cause is the underlying network or TLS error, if any.
+	// Limit is the relay's limit the failure names, or empty.
+	Limit string
+	// LimitValue is the value GET /v2/me reported for that limit; zero means
+	// the value is unknown.
+	LimitValue int64
+	// ResetsAt is when the traffic quota period ends, for QuotaExhausted.
+	ResetsAt time.Time
+	// Canonical is the relay's canonical address when the client knows one that
+	// differs from the entry's address.
+	Canonical string
+	// Code is the relay's validated error code; empty for a failure the Broker
+	// detected itself.
+	Code string
+	// Cause is the underlying network, TLS or protocol error, if any.
 	Cause error
 }
 
-// Error returns the reason text, then the relay and the cause. A certificate
-// failure names the kind of failure in a fixed sentence instead of showing the
-// certificate's own text. A set Stopped decides the text before Reason.
-func (e *Error) Error() string {
-	relay := fmt.Sprintf("relay %s (%s)", e.Name, e.Relay)
+// Error returns the reason text alone.
+func (e *Error) Error() string { return reasonText(e.Reason) }
 
-	switch e.Stopped {
-	case StoppedKeyRejected:
-		return fmt.Sprintf("relay rejected the API key: %s is not used until its entry in the configuration file changes or the Broker restarts", relay)
-	case StoppedSuperseded:
-		return fmt.Sprintf("%s is not used: its registration was superseded by another registration under the same identity; it is used again when its entry in the configuration file changes or the Broker restarts", relay)
-	}
-
-	switch e.Reason {
-	case Unreachable:
-		return withCause("relay unreachable: "+relay, e.Cause)
-	case CertificateUnverified:
-		return certificateUnverifiedText("relay certificate could not be verified: "+relay, e.Cause)
-	case KeyRejected:
-		return "relay rejected the API key: " + relay
-	case NoKey:
-		return fmt.Sprintf("no API key for the relay named in the address: %s has no entry in the configuration file", e.Relay)
-	case TargetNotRegistered:
-		return "target not registered at the relay: " + relay
-	case UserLimit:
-		msg := "relay refused: this relay user exceeded a limit: " + relay
-		if e.RetryAfter > 0 {
-			msg += "; retry after " + roundUpSecond(e.RetryAfter).String()
-		}
-		return msg
-	case CannotJoin:
-		return "relay cannot join the connection at this time: " + relay
-	default:
-		return relay
-	}
-}
-
-// withCause appends cause to text when cause is not nil.
-func withCause(text string, cause error) string {
-	if cause == nil {
-		return text
-	}
-	return text + ": " + cause.Error()
-}
-
-// Unwrap returns the underlying network or TLS error, so the cause stays
-// reachable through errors.As and errors.Is.
+// Unwrap returns the underlying cause, so it stays reachable through errors.As
+// and errors.Is.
 func (e *Error) Unwrap() error { return e.Cause }
 
-// certificateUnverifiedText appends the fixed sentence the check chose. The
-// cause is built from the relay's certificate, whose names and strings the relay
-// controls, so no text of the cause is shown; a failure outside the check, such
-// as a certificate the handshake cannot parse, uses the generic sentence.
-func certificateUnverifiedText(text string, cause error) string {
-	if cause == nil {
-		return text
-	}
-	var sentence *certificateSentenceError
-	if errors.As(cause, &sentence) {
-		return text + ": " + sentence.sentence
-	}
-	return text + ": the certificate could not be verified"
+// Options configures New.
+type Options struct {
+	// Identity is the Broker's relay identity; required.
+	Identity Identity
+	// Settings supplies the configured relays and the link timings; required.
+	Settings Settings
+	// OnAccepted receives each accepted relayed connection; required.
+	OnAccepted func(conn net.Conn)
+	// RootCAs verifies relay certificates; nil means the system roots.
+	RootCAs *x509.CertPool
+	// Clock is the time source of every wait and time limit; nil means real time.
+	Clock Clock
+	// Rand is the source of wait offsets; nil means a source seeded from the
+	// operating system. It is not safe for concurrent use.
+	Rand *rand.Rand
+	// Logger receives diagnostic logs; nil means slog.Default.
+	Logger *slog.Logger
+	// Version is sent as the User-Agent version; empty means peers/dev.
+	Version string
+	// OnRegistered is called with the entry's address each time a record
+	// becomes live; nil means no call.
+	OnRegistered func(relay string)
 }
 
-// roundUpSecond rounds d up to a whole second.
-func roundUpSecond(d time.Duration) time.Duration {
-	if rest := d % time.Second; rest != 0 {
-		return d + time.Second - rest
-	}
-	return d
+// Clock is the time source of every wait and time limit of the client.
+type Clock interface {
+	// Now returns the current time.
+	Now() time.Time
+	// AfterFunc calls f after d and returns a function that stops the timer and
+	// reports whether it prevented the call.
+	AfterFunc(d time.Duration, f func()) (stop func() bool)
+}
+
+// Identity is the Broker's relay identity.
+type Identity interface {
+	// PublicKey returns the Ed25519 identity public key.
+	PublicKey() []byte
+	// Fingerprint returns the identity fingerprint.
+	Fingerprint() [32]byte
+	// Sign signs data with the identity key.
+	Sign(data []byte) []byte
+}
+
+// Settings is the configuration view the client depends on.
+type Settings interface {
+	// Relays returns the configured relay entries in file order.
+	Relays() []config.RelayEntry
+	// ReconnectMin returns the base wait between registration attempts.
+	ReconnectMin() time.Duration
+	// ReconnectMax returns the maximum wait between registration attempts.
+	ReconnectMax() time.Duration
+	// ReconnectGrace returns how long after a lost registration later attempts
+	// are spaced by ReconnectMin.
+	ReconnectGrace() time.Duration
+	// DialTimeout returns the TCP and TLS timeout of one connection.
+	DialTimeout() time.Duration
 }

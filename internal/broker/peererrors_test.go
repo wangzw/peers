@@ -213,27 +213,23 @@ func TestConnectErrorRelayReasons(t *testing.T) {
 	}
 }
 
-// TestConnectErrorRelayStopped checks the two stop causes, whose texts name the
-// entry and address, REQ-relay-058's remedy, and decide the reason before
-// Reason.
+// TestConnectErrorRelayStopped checks the two stop causes and that each decides
+// the reason before Reason.
 func TestConnectErrorRelayStopped(t *testing.T) {
 	tests := []struct {
 		name       string
 		stopped    relayclient.StopCause
 		wantReason localpb.RelayFailureReason
-		contains   []string
 	}{
 		{
 			name:       "key rejected",
 			stopped:    relayclient.StoppedKeyRejected,
 			wantReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED,
-			contains:   []string{"relay rejected the API key", "lab", "relay.example:17444", "configuration file", "restarts"},
 		},
 		{
 			name:       "superseded",
 			stopped:    relayclient.StoppedSuperseded,
 			wantReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED,
-			contains:   []string{"superseded", "lab", "relay.example:17444", "configuration file", "restarts"},
 		},
 	}
 
@@ -258,11 +254,6 @@ func TestConnectErrorRelayStopped(t *testing.T) {
 			}
 			if got.Message != relayErr.Error() {
 				t.Errorf("Message = %q, want the relay client text %q", got.Message, relayErr.Error())
-			}
-			for _, want := range tt.contains {
-				if !strings.Contains(got.Message, want) {
-					t.Errorf("Message = %q, want it to contain %q", got.Message, want)
-				}
 			}
 		})
 	}
