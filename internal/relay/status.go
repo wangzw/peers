@@ -33,27 +33,55 @@ var (
 	newStatusTicker = func(d time.Duration) relayTicker { return realRelayTicker{time.NewTicker(d)} }
 )
 
-// Status is the relay's status record file. Readers ignore unknown fields.
+// statusFileStat returns the owner, group and permission bits of a status
+// record's file. Tests replace it to present a record owned by another account;
+// production code never replaces it.
+var statusFileStat = statOwner
+
+// Warning is one entry of the status record's warnings.
+type Warning struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// Status is the relay's status record file. Readers ignore unknown fields. The
+// writer writes every field even at zero except the conditional ones, so a
+// reader never sees a missing key for a zero value.
 type Status struct {
-	PID                    int        `json:"pid"`
-	Version                string     `json:"version"`
-	AvailableVersion       string     `json:"available_version"`
-	Level                  string     `json:"level"`
-	StartedAt              time.Time  `json:"started_at"`
-	UpdatedAt              time.Time  `json:"updated_at"`
-	Listen                 string     `json:"listen"`
-	CertificateFingerprint string     `json:"certificate_fingerprint"`
-	CertificateNotAfter    time.Time  `json:"certificate_not_after"`
-	Users                  int        `json:"users"`
-	Keys                   int        `json:"keys"`
-	UsersDigest            string     `json:"users_digest"`
-	UsersWatch             string     `json:"users_watch,omitempty"`
-	UsersWatchFailedSince  *time.Time `json:"users_watch_failed_since,omitempty"`
-	UsersCheckedAt         *time.Time `json:"users_checked_at,omitempty"`
-	UsersError             string     `json:"users_error,omitempty"`
-	Registrations          int        `json:"registrations"`
-	RelayedConnections     int        `json:"relayed_connections"`
-	ThrottledConnections   int        `json:"throttled_connections"`
+	PID                       int        `json:"pid"`
+	Version                   string     `json:"version"`
+	AvailableVersion          string     `json:"available_version"`
+	Level                     string     `json:"level"`
+	StartedAt                 time.Time  `json:"started_at"`
+	UpdatedAt                 time.Time  `json:"updated_at"`
+	Listen                    string     `json:"listen"`
+	Address                   string     `json:"address"`
+	TLS                       string     `json:"tls"`
+	SelfSignedNotAfter        *time.Time `json:"self_signed_not_after,omitempty"`
+	ProtocolVersions          []int      `json:"protocol_versions"`
+	CertificateFingerprint    string     `json:"certificate_fingerprint"`
+	CertificateNotAfter       time.Time  `json:"certificate_not_after"`
+	Users                     int        `json:"users"`
+	Keys                      int        `json:"keys"`
+	UsersDigest               string     `json:"users_digest"`
+	UsersWatch                string     `json:"users_watch"`
+	UsersWatchFailedSince     *time.Time `json:"users_watch_failed_since,omitempty"`
+	UsersCheckedAt            *time.Time `json:"users_checked_at"`
+	UsersError                string     `json:"users_error,omitempty"`
+	ConfigError               string     `json:"config_error,omitempty"`
+	PendingRestart            []string   `json:"pending_restart"`
+	ObsoleteKeys              []string   `json:"obsolete_keys"`
+	Connections               int        `json:"connections"`
+	Unauthenticated           int        `json:"unauthenticated"`
+	Evictions                 int        `json:"evictions"`
+	Registrations             int        `json:"registrations"`
+	PendingDials              int        `json:"pending_dials"`
+	RelayedConnections        int        `json:"relayed_connections"`
+	MaxRelayedConnections     int        `json:"max_relayed_connections"`
+	ThrottledConnections      int        `json:"throttled_connections"`
+	RelayThrottledConnections int        `json:"relay_throttled_connections"`
+	BytesForwarded            int64      `json:"bytes_forwarded"`
+	Warnings                  []Warning  `json:"warnings"`
 }
 
 // ReadStatus reads the status record file at path. A missing file returns an
