@@ -270,24 +270,3 @@ func lostRegistrationError(entry config.RelayEntry) *Error {
 	return &Error{Reason: Unreachable, Name: entry.Name, Relay: entry.Address,
 		Cause: errors.New("no event arrived on the registration stream")}
 }
-
-// onDial handles a dial notification. Until the accepting item replaces it, it
-// declines the dial busy.
-func (r *record) onDial(ev relayproto.Dial) {
-	r.decline(ev.DialID, relayproto.DeclineBusy)
-}
-
-// decline sends a decline for a dial.
-func (r *record) decline(id string, reason relayproto.DeclineReason) {
-	body, _ := json.Marshal(relayproto.DeclineRequest{Reason: reason})
-	reqCtx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost,
-		"https://"+r.entry.Address+"/v2/dials/"+id+"/decline", bytes.NewReader(body))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+r.entry.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-	_, _ = doRequest(reqCtx, r.http.request, r.entry, r.factsSnapshot(), req)
-}

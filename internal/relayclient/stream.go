@@ -89,8 +89,13 @@ func (r *record) readStream(ctx context.Context, sse *sseStream, token uint64, l
 		switch e := ev.(type) {
 		case relayproto.Heartbeat:
 		case relayproto.Dial:
-			r.onDial(e)
+			if r.isCurrentStream(token) {
+				r.onDial(e)
+			}
 		case relayproto.DialCancelled:
+			if r.isCurrentStream(token) {
+				r.cancelAccept(e.DialID)
+			}
 		case relayproto.DialRefused:
 			r.setNotice(e.Limit)
 			r.logWarn("dial_refused", "relay "+r.entry.Name+": a dial to this Broker was refused because this relay user is at its "+limitName(string(e.Limit))+" limit")
