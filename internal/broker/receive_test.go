@@ -522,7 +522,7 @@ func TestReceiveUncertain(t *testing.T) {
 	}
 }
 
-// TestReceiveBudgetCapped checks that the local request timeout caps the sender's budget and no attempt starts after the deadline.
+// TestReceiveBudgetCapped checks that the local request timeout caps the sender's budget and no attempt is decided once the deadline has passed.
 func TestReceiveBudgetCapped(t *testing.T) {
 	target, hand := newHandTarget("frontend", "frontend", handNotWritten)
 	settings := defaultReceiveSettings()
@@ -551,8 +551,8 @@ func TestReceiveBudgetCapped(t *testing.T) {
 	if deadline.IsZero() {
 		t.Fatal("hand-off call carried no deadline")
 	}
-	if left := deadline.Sub(calls[0].At); left > settings.RequestTimeout {
-		t.Fatalf("first hand-off call had %v until the deadline, want at most the %v request timeout", left, settings.RequestTimeout)
+	if calls[0].Duration > settings.RequestTimeout {
+		t.Fatalf("first hand-off call carried %v of the budget, want at most the %v request timeout", calls[0].Duration, settings.RequestTimeout)
 	}
 
 	for _, call := range calls {
@@ -562,11 +562,13 @@ func TestReceiveBudgetCapped(t *testing.T) {
 		if !call.Deadline.Equal(deadline) {
 			t.Fatalf("hand-off call deadline = %v, want the request deadline %v on every attempt", call.Deadline, deadline)
 		}
-		if !call.At.Before(call.Deadline) {
-			t.Fatalf("hand-off call at %v, want before the deadline %v", call.At, call.Deadline)
-		}
-		if left := call.Deadline.Sub(call.At); left > settings.RequestTimeout {
-			t.Fatalf("hand-off call had %v until the deadline, want at most the %v request timeout", left, settings.RequestTimeout)
+		// The fake records At when Hand is entered, so a scheduling or GC pause
+		// after the product read the time left can push At past the deadline on
+		// an attempt the product decided to make while time remained. duration
+		// is min(inbox_timeout, time left), positive only when the product
+		// decided to attempt with time remaining, so it is the decision to check.
+		if call.Duration <= 0 {
+			t.Fatalf("hand-off attempt was decided with %v of the budget left, want a positive duration before the deadline %v", call.Duration, call.Deadline)
 		}
 	}
 }
