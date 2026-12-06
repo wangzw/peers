@@ -1,1 +1,10 @@
-REQ-broker-config-118 the system container's test process runs as root to start the system Broker, act as several accounts, and read the root-only image presets in TestHarnessSystemImagePresets
+REQ-broker-config-118 the test process runs peers service run as root to start the system Broker and drops to the accounts it serves
+REQ-broker-config-096 the system-level service install, control and uninstall run as root
+REQ-broker-config-119 the system container runs the system-level relay as root
+REQ-broker-config-088 the system-level relay control and uninstall run as root
+REQ-broker-config-089 the system-level relay install, control and uninstall run as root
+REQ-broker-config-045 the install script runs as root and does not ask for a level
+REQ-broker-config-054 the system-level uninstall runs as root and reports another account's user Broker
+REQ-broker-config-129 the helper's real-identity tests run as root
+REQ-update-038 the system-level update runs as root
+REQ-update-028 the system-level installation is set up as root before the non-root update refusal
