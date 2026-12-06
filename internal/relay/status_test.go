@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -57,18 +58,19 @@ func readStatusNoFail(path string) Status {
 	return st
 }
 
-// statusRecordKeys are the design's JSON field names.
+// statusRecordKeys are the JSON field names a record carries with every field
+// set, shared with the version 1 record.
 var statusRecordKeys = []string{
 	"pid", "version", "available_version", "level", "started_at", "updated_at",
-	"listen", "certificate_fingerprint", "certificate_not_after", "users", "keys",
-	"registrations", "relayed_connections", "throttled_connections", "users_digest",
+	"listen", "users", "keys", "registrations", "relayed_connections",
+	"throttled_connections", "users_digest",
 }
 
 // TestStatusRecordFields checks the first record's fields, mode, JSON keys and
 // that it holds no secret, and that an orderly stop removes it.
 func TestStatusRecordFields(t *testing.T) {
 	dir := t.TempDir()
-	cert, certPath, keyPath := writeTestCertificate(t, dir)
+	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
 	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
 	paths := testPaths(dir, configPath, usersPath)
@@ -96,16 +98,6 @@ func TestStatusRecordFields(t *testing.T) {
 	if st.Listen != run.addr {
 		t.Errorf("listen = %q, want %q", st.Listen, run.addr)
 	}
-	wantFingerprint, err := certificateFingerprint(cert.Leaf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.CertificateFingerprint != wantFingerprint {
-		t.Errorf("certificate_fingerprint = %q, want %q", st.CertificateFingerprint, wantFingerprint)
-	}
-	if !st.CertificateNotAfter.Equal(cert.Leaf.NotAfter.UTC()) {
-		t.Errorf("certificate_not_after = %v, want %v", st.CertificateNotAfter, cert.Leaf.NotAfter.UTC())
-	}
 	if st.Users != 2 || st.Keys != 2 {
 		t.Errorf("users, keys = %d, %d; want 2, 2 (a disabled user and its key counted)", st.Users, st.Keys)
 	}
@@ -127,6 +119,11 @@ func TestStatusRecordFields(t *testing.T) {
 	for _, key := range statusRecordKeys {
 		if _, ok := raw[key]; !ok {
 			t.Errorf("the record has no %q field", key)
+		}
+	}
+	for _, key := range []string{"certificate_fingerprint", "certificate_not_after"} {
+		if _, ok := raw[key]; ok {
+			t.Errorf("the record holds %q, which version 2 does not write", key)
 		}
 	}
 	usersData, err := os.ReadFile(usersPath)
@@ -381,8 +378,9 @@ func TestStatusRecordAtomicRead(t *testing.T) {
 	run.stop(t)
 }
 
-// TestReadStatusErrors checks unknown fields, a missing file and a malformed
-// file.
+// TestReadStatusErrors checks unknown fields, a missing file and malformed
+// files. A refusal names the path and at most the field, never the value that
+// failed.
 func TestReadStatusErrors(t *testing.T) {
 	path := t.TempDir() + "/relay-status.json"
 	if _, err := ReadStatus(path); !errors.Is(err, fs.ErrNotExist) {
@@ -398,10 +396,228 @@ func TestReadStatusErrors(t *testing.T) {
 	if st.PID != 1 || st.Version != "x" {
 		t.Errorf("ReadStatus(unknown field) = %+v, want pid 1 version x", st)
 	}
-	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+
+	const content = "prk-x-4c1d"
+	for _, tc := range []struct {
+		name  string
+		body  string
+		field string
+	}{
+		{"not JSON", "not json " + content, ""},
+		{"a bad time", `{"started_at":"` + content + `"}`, "started_at"},
+		{"a bad field type", `{"pid":"` + content + `"}`, "pid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ReadStatus(path)
+			if err == nil {
+				t.Fatalf("ReadStatus(%s) = nil, want an error", tc.name)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, path) {
+				t.Errorf("the refusal does not name the path: %q", msg)
+			}
+			if strings.Contains(msg, content) {
+				t.Errorf("the refusal quotes the record's content: %q", msg)
+			}
+			if tc.field != "" && !strings.Contains(msg, tc.field) {
+				t.Errorf("the refusal does not name the field %q: %q", tc.field, msg)
+			}
+		})
+	}
+}
+
+// writeStatusRecord writes body at a fresh 0600 file and returns its path.
+func writeStatusRecord(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "relay-status.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadStatus(path); err == nil {
-		t.Error("ReadStatus(malformed) = nil, want an error")
+	return path
+}
+
+// assertStatusRefused checks that ReadStatus refuses path, naming the path and
+// condition and never quoting content.
+func assertStatusRefused(t *testing.T, path, condition, content string) {
+	t.Helper()
+	_, err := ReadStatus(path)
+	assertStatusErrorRefused(t, path, err, condition, content)
+}
+
+// assertStatusErrorRefused checks a refusal error names the path and condition
+// and never quotes content.
+func assertStatusErrorRefused(t *testing.T, path string, err error, condition, content string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("ReadStatus(%s) = nil error, want a refusal naming %q", path, condition)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, path) {
+		t.Errorf("the refusal does not name the path: %q", msg)
+	}
+	if !strings.Contains(msg, condition) {
+		t.Errorf("the refusal does not name %q: %q", condition, msg)
+	}
+	if content != "" && strings.Contains(msg, content) {
+		t.Errorf("the refusal quotes the record's content: %q", msg)
+	}
+}
+
+// TestReadStatusRefusesUnsafeFiles checks that ReadStatus refuses a symbolic
+// link, a FIFO, a record owned by another account, one writable by group or
+// others, and one over 16 MiB.
+func TestReadStatusRefusesUnsafeFiles(t *testing.T) {
+	const secret = "status-secret-content-4c1d"
+
+	t.Run("symbolic link", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target.json")
+		if err := os.WriteFile(target, []byte(`{"pid":1,"version":"`+secret+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "relay-status.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		assertStatusRefused(t, link, "symbolic link", secret)
+	})
+
+	t.Run("fifo", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "relay-status.json")
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Skipf("cannot create a FIFO: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := ReadStatus(path)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			assertStatusErrorRefused(t, path, err, "regular file", "")
+		case <-time.After(2 * time.Second):
+			t.Fatal("ReadStatus blocked on a FIFO instead of refusing it")
+		}
+	})
+
+	t.Run("owned by another account", func(t *testing.T) {
+		path := writeStatusRecord(t, `{"pid":1,"version":"`+secret+`"}`)
+		previous := fileOwner
+		fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+			uid, gid, mode, err := statOwner(info)
+			if err != nil {
+				return 0, 0, 0, err
+			}
+			return uid + 1, gid, mode, nil
+		}
+		t.Cleanup(func() { fileOwner = previous })
+		assertStatusRefused(t, path, "owned by", secret)
+	})
+
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"writable by group", 0o660},
+		{"writable by others", 0o602},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeStatusRecord(t, `{"pid":1,"version":"`+secret+`"}`)
+			if err := os.Chmod(path, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			assertStatusRefused(t, path, "write permission", secret)
+		})
+	}
+
+	t.Run("over 16 MiB", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "relay-status.json")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(16<<20 + 1); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertStatusRefused(t, path, "at most", "")
+	})
+}
+
+// statusRelease080 is release 0.8.0's status record type, copied to check that
+// a version 2 record still decodes into it.
+type statusRelease080 struct {
+	PID                    int       `json:"pid"`
+	Version                string    `json:"version"`
+	AvailableVersion       string    `json:"available_version"`
+	Level                  string    `json:"level"`
+	StartedAt              time.Time `json:"started_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
+	Listen                 string    `json:"listen"`
+	CertificateFingerprint string    `json:"certificate_fingerprint"`
+	CertificateNotAfter    time.Time `json:"certificate_not_after"`
+	Users                  int       `json:"users"`
+	Keys                   int       `json:"keys"`
+	UsersDigest            string    `json:"users_digest"`
+	Registrations          int       `json:"registrations"`
+	RelayedConnections     int       `json:"relayed_connections"`
+	ThrottledConnections   int       `json:"throttled_connections"`
+}
+
+// TestReadStatusDecodesRelease080 checks that a version 2 record decodes into
+// release 0.8.0's status record type with the shared fields equal.
+func TestReadStatusDecodesRelease080(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay-status.json")
+	notAfter := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
+	want := Status{
+		PID:                  4242,
+		Version:              "0.9.0",
+		AvailableVersion:     "0.9.1",
+		Level:                "user",
+		StartedAt:            time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:            time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
+		Listen:               ":17444",
+		Address:              "relay.example.test:17444",
+		TLS:                  "self_signed",
+		SelfSignedNotAfter:   &notAfter,
+		ProtocolVersions:     []int{2},
+		Users:                2,
+		Keys:                 3,
+		UsersDigest:          "sha256:" + strings.Repeat("0", 64),
+		Registrations:        4,
+		RelayedConnections:   5,
+		ThrottledConnections: 6,
+	}
+	if err := writeStatusFile(path, want); err != nil {
+		t.Fatalf("writeStatusFile: %v", err)
+	}
+	got, err := ReadStatus(path)
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old statusRelease080
+	if err := json.Unmarshal(data, &old); err != nil {
+		t.Fatalf("a version 2 record does not decode into release 0.8.0's type: %v", err)
+	}
+	if old.PID != got.PID || old.Version != got.Version || old.Level != got.Level ||
+		!old.StartedAt.Equal(got.StartedAt) || !old.UpdatedAt.Equal(got.UpdatedAt) ||
+		old.AvailableVersion != got.AvailableVersion || old.Listen != got.Listen ||
+		old.Users != got.Users || old.Keys != got.Keys || old.UsersDigest != got.UsersDigest ||
+		old.Registrations != got.Registrations || old.RelayedConnections != got.RelayedConnections ||
+		old.ThrottledConnections != got.ThrottledConnections {
+		t.Errorf("release 0.8.0's type reads %+v, want the record's shared fields from %+v", old, got)
 	}
 }

@@ -136,7 +136,7 @@ func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, erro
 			if err != nil {
 				return AdoptionResult{}, &NotAdoptedError{
 					PID:    pid,
-					Reason: fmt.Sprintf("cannot read its status record %s: %v", req.StatusFile, err),
+					Reason: fmt.Sprintf("cannot read its status record: %v", err),
 				}
 			}
 			if usersError != "" {

@@ -461,8 +461,8 @@ func TestWaitAdoptedUnreadableStatus(t *testing.T) {
 	if notAdopted.PID != 0 {
 		t.Errorf("PID = %d, want 0 (no record was read)", notAdopted.PID)
 	}
-	if want := "cannot read its status record " + dir + ": "; !strings.HasPrefix(notAdopted.Reason, want) {
-		t.Errorf("Reason = %q, want it to begin %q", notAdopted.Reason, want)
+	if want := "cannot read its status record: " + dir + " is not a regular file"; !strings.HasPrefix(notAdopted.Reason, want) {
+		t.Errorf("Reason = %q, want it to begin %q (the path appears once)", notAdopted.Reason, want)
 	}
 }
 
