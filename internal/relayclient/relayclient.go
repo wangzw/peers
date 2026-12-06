@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
@@ -213,8 +215,100 @@ type Error struct {
 	noKeyEntry string
 }
 
-// Error returns the reason text alone.
-func (e *Error) Error() string { return reasonText(e.Reason) }
+// Error returns the failure's text: the reason of REQ-relay-016, then the
+// entry and relay, then the specifics of P3 §11.
+func (e *Error) Error() string {
+	return e.text("relay " + e.Name + " (" + e.Relay + ")")
+}
+
+// text returns the failure's text with label, the entry and relay part; an
+// empty label gives the detail text without that part.
+func (e *Error) text(label string) string {
+	const (
+		keyStopTail   = "; this relay is not used until its entry changes, with peers config relay change "
+		resumeTail    = "; it is used again when its entry changes, with peers config relay change "
+		configFileEnd = " or in the configuration file, or the Broker restarts"
+	)
+	switch e.Stopped {
+	case StoppedKeyRejected:
+		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal)) + keyStopTail + e.Name + configFileEnd
+	case StoppedSuperseded:
+		superseded := "its registration was superseded by another registration under the same identity" + resumeTail + e.Name + configFileEnd
+		if label == "" {
+			return superseded
+		}
+		return label + " is not used: " + superseded
+	}
+	switch e.Reason {
+	case Unreachable:
+		return join("relay unreachable", label, e.extra())
+	case CertificateUnverified:
+		return join("relay certificate could not be verified", label, e.extra())
+	case KeyRejected:
+		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal))
+	case NoKey:
+		text := "no API key for the relay named in the address: " + e.Relay + " has no entry in the configuration file"
+		if e.noKeyEntry != "" {
+			return text + "; the relay of entry " + e.Name + " (" + e.noKeyEntry + ") states that its address is " + e.Relay + ", and the addresses must match"
+		}
+		return text + "; add one with peers config relay add"
+	case TargetNotRegistered:
+		text := join("target not registered at the relay", label, "")
+		if e.Canonical != "" {
+			text += "; the relay states that its address is " + e.Canonical + ", and relay addresses must use the spelling of the relay's own address"
+		}
+		return text
+	case UserLimit:
+		text := join("relay refused: this relay user exceeded a limit", label, "")
+		if limit := limitText(e.Limit); limit != "" {
+			text += ": " + limit
+			if e.LimitValue != 0 {
+				text += " (" + strconv.FormatInt(e.LimitValue, 10) + ")"
+			}
+		}
+		if e.RetryAfter > 0 {
+			text += "; retry after " + roundUpSecond(e.RetryAfter).String()
+		}
+		return text
+	case QuotaExhausted:
+		return join("relay refused: this relay user's traffic quota is used up", label, "until "+formatTime(e.ResetsAt))
+	case RelayFull:
+		if label == "" {
+			return "relay is full: carries as many connections as it allows"
+		}
+		return "relay is full: " + label + " carries as many connections as it allows"
+	case CannotJoin:
+		return join("relay cannot join the connection at this time", label, e.sentence)
+	default:
+		if text := reasonText(e.Reason); text != "" {
+			return text
+		}
+		return label
+	}
+}
+
+// extra returns the fixed sentence a validated protocol value contributes, or
+// the cause's text when there is none.
+func (e *Error) extra() string {
+	if e.sentence != "" {
+		return e.sentence
+	}
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return ""
+}
+
+// join joins the non-empty parts with ": ".
+func join(parts ...string) string {
+	kept := parts[:0]
+	for _, part := range parts {
+		if part != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, ": ")
+}
 
 // Unwrap returns the underlying cause, so it stays reachable through errors.As
 // and errors.Is.
