@@ -6,17 +6,19 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeRelayTarget struct {
-	mu     sync.Mutex
-	calls  []string
-	ctx    context.Context
-	relay  string
-	id     string
-	conn   net.Conn
-	err    error
-	usable map[string]bool
+	mu        sync.Mutex
+	calls     []string
+	ctx       context.Context
+	relay     string
+	id        string
+	conn      net.Conn
+	err       error
+	usable    map[string]bool
+	registers map[string]time.Time
 }
 
 func (f *fakeRelayTarget) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
@@ -34,6 +36,13 @@ func (f *fakeRelayTarget) Usable(relay string) bool {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "Usable "+relay)
 	return f.usable[relay]
+}
+
+func (f *fakeRelayTarget) RegisteredSince(relay string) time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "RegisteredSince "+relay)
+	return f.registers[relay]
 }
 
 func (f *fakeRelayTarget) gotCalls() []string {

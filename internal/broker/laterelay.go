@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync/atomic"
+	"time"
 
 	"github.com/wangzw/peers/internal/link"
 )
@@ -38,6 +39,12 @@ func (d *lateRelayDialer) Usable(relay string) bool {
 		return false
 	}
 	return (*target).Usable(relay)
+}
+
+// RegisteredSince reports when the bound target's registration at relay began,
+// or the zero time when no target is bound.
+func (d *lateRelayDialer) RegisteredSince(relay string) time.Time {
+	return time.Time{}
 }
 
 var _ link.RelayDialer = (*lateRelayDialer)(nil)

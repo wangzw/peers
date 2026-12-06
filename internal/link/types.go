@@ -72,6 +72,14 @@ const (
 	// RelayFailCannotJoin means the relay cannot join the connection at this
 	// time.
 	RelayFailCannotJoin
+	// RelayFailTargetNotRegistered means the relay states that the target is not
+	// registered there.
+	RelayFailTargetNotRegistered
+	// RelayFailRelayFull means the relay is full.
+	RelayFailRelayFull
+	// RelayFailQuotaExhausted means this side's relay user's traffic quota is
+	// used up.
+	RelayFailQuotaExhausted
 )
 
 // RelayFailure is the latest dial attempt through a relay.
@@ -80,6 +88,12 @@ type RelayFailure struct {
 	Reason RelayFailReason
 	// Relay is the relay's canonical host:port; empty with RelayFailNone.
 	Relay string
+	// Limit is the Broker's name for the limit; RelayFailUserLimit only.
+	Limit string
+	// LimitValue is the limit's value; zero when the relay has not reported it.
+	LimitValue int64
+	// Until is when a used-up quota resets; zero when unknown.
+	Until time.Time
 }
 
 // FailureReport describes a dial round that ended in backoff or rejected, or an

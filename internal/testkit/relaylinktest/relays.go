@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/wangzw/peers/internal/relayclient"
 )
@@ -16,12 +17,13 @@ import (
 // registered under that pair. It implements the method set link requires of its
 // relay dialer, without importing internal/link. Safe for concurrent use.
 type FakeRelays struct {
-	mu       sync.Mutex
-	accepts  map[fakeRelayKey]func(net.Conn)
-	dialErrs map[string]error
-	usable   map[string]bool
-	dials    map[string]int
-	usables  map[string]int
+	mu        sync.Mutex
+	accepts   map[fakeRelayKey]func(net.Conn)
+	dialErrs  map[string]error
+	usable    map[string]bool
+	dials     map[string]int
+	usables   map[string]int
+	registers map[string]time.Time
 }
 
 type fakeRelayKey struct {
@@ -32,11 +34,12 @@ type fakeRelayKey struct {
 // NewFakeRelays returns an empty relay dialer whose relays are all usable.
 func NewFakeRelays() *FakeRelays {
 	return &FakeRelays{
-		accepts:  make(map[fakeRelayKey]func(net.Conn)),
-		dialErrs: make(map[string]error),
-		usable:   make(map[string]bool),
-		dials:    make(map[string]int),
-		usables:  make(map[string]int),
+		accepts:   make(map[fakeRelayKey]func(net.Conn)),
+		dialErrs:  make(map[string]error),
+		usable:    make(map[string]bool),
+		dials:     make(map[string]int),
+		usables:   make(map[string]int),
+		registers: make(map[string]time.Time),
 	}
 }
 
@@ -117,6 +120,22 @@ func (r *FakeRelays) Dial(ctx context.Context, relay, id string) (net.Conn, erro
 	dialEnd, acceptEnd := net.Pipe()
 	go accept(RelayConn(acceptEnd, relay))
 	return RelayConn(dialEnd, relay), nil
+}
+
+// SetRegisteredSince sets the time RegisteredSince reports for relay; every
+// relay starts at the zero time.
+func (r *FakeRelays) SetRegisteredSince(relay string, t time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.registers[relay] = t
+}
+
+// RegisteredSince returns what SetRegisteredSince set for relay, or the zero
+// time.
+func (r *FakeRelays) RegisteredSince(relay string) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.registers[relay]
 }
 
 // Usable reports whether relay is usable: true unless a test set it false.
