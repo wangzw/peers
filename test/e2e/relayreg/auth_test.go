@@ -4,9 +4,12 @@ package relayreg
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
@@ -106,6 +109,29 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 	if second.Answer.Kind != "refused" || second.Answer.Reason != "token_used" {
 		t.Errorf("a reused token answered %q (%s), want refused token_used",
 			second.Answer.Kind, second.Answer.Reason)
+	}
+
+	// A Broker dialing through the relay with an invalid key reports the relay's
+	// rejection in the text REQ-relay-008's acceptance quotes.
+	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
+	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", unissuedKey, false))
+	waitRelayState(t, rc.broker(t, "hostB"), "home", "registration off", "")
+	targetPeer := rc.peer(t, "hostA", "keytext008target")
+	dialerPeer := rc.peer(t, "hostB", "keytext008dialer")
+	pairing := targetPeer.sess.Call(t, "create_pairing_key", map[string]any{})
+	pairing.MustOK(t)
+	out, err := harness.Decode[mcpserver.CreatePairingKeyOut](string(pairing.Structured))
+	if err != nil {
+		t.Fatalf("decoding create_pairing_key: %v", err)
+	}
+	address := relayAddressIn(t, out.Addresses, rn.Address())
+	refused := dialerPeer.sess.Call(t, "connect_broker", map[string]any{"address": address, "key": out.Key})
+	if !refused.IsError {
+		t.Fatalf("a Broker with an invalid relay key paired through the relay: %s", refused.Text)
+	}
+	if !strings.Contains(refused.Text, "relay rejected the API key") {
+		t.Errorf("the pairing failure %q does not state that the relay rejected the API key", refused.Text)
 	}
 }
 
@@ -223,6 +249,15 @@ func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 	if joined.Answer.Kind != "joined" {
 		t.Fatalf("the dial answered %q (%s), want joined", joined.Answer.Kind, joined.Answer.Reason)
 	}
+	var acceptLeg string
+	for _, event := range rc.c.RelayClientEvents(t, "hostA", registered.Leg).Events {
+		if event.Kind == "dial" && event.AcceptLeg != "" {
+			acceptLeg = event.AcceptLeg
+		}
+	}
+	if acceptLeg == "" {
+		t.Fatalf("the AutoAccept registration opened no accept leg")
+	}
 	// Client pings flow on the relayed connection while it carries no payload
 	// byte and the relay answers them. They arrive late in the idle window, so a
 	// relay that let a ping reset the idle timer would keep the connection open
@@ -248,6 +283,10 @@ func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 	})
 	harness.Eventually(t, harness.EventTimeout, "the dial leg to close", func() (bool, string) {
 		events := rc.c.RelayClientEvents(t, "hostA", joined.Leg)
+		return events.Closed, "the leg is open"
+	})
+	harness.Eventually(t, harness.EventTimeout, "the accept leg to close", func() (bool, string) {
+		events := rc.c.RelayClientEvents(t, "hostA", acceptLeg)
 		return events.Closed, "the leg is open"
 	})
 }
@@ -284,5 +323,19 @@ func TestREQRelay025_RegistrationTimeout(t *testing.T) {
 	})
 	if probe.Answer != "target_not_registered" {
 		t.Errorf("a dial naming the timed-out registration answered %q, want target_not_registered", probe.Answer)
+	}
+
+	// A Broker dialing the rendezvous id reports the text REQ-relay-025's
+	// acceptance quotes.
+	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", key, false))
+	waitRelayState(t, rc.broker(t, "hostB"), "home", "registration off", "")
+	dialer := rc.peer(t, "hostB", "regtimeouttext")
+	address := relayaddr.Format(rn.Address(), id)
+	res := dialer.sess.Call(t, "connect_broker", map[string]any{"address": address, "key": "definitely-not-the-key"})
+	if !res.IsError {
+		t.Fatalf("a pairing with a timed-out target succeeded: %s", res.Text)
+	}
+	if !strings.Contains(res.Text, "target not registered at the relay") {
+		t.Errorf("the pairing failure %q does not state that the target is not registered at the relay", res.Text)
 	}
 }
