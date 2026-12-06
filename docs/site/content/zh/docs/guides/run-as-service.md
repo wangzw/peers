@@ -96,12 +96,15 @@ peers service start --relay
 Relay service, user level
   state:        running (pid 4242)
   version:      peers <version>
+  address:      relay.example.com:17444
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       :17444
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        3 (4 API keys)
+  connections:  5 (1 unauthenticated; 0 evicted since start)
   registrations: 2
-  relayed connections: 1 (0 held to a bandwidth limit)
+  pending dials: 0
+  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)
 ```
 
-服务管理器已经在运行中继、但中继还没写出状态记录时，`state` 显示 `starting`；中继已停止或处于禁用状态时，显示 `not running; start it with peers service start --relay`。中继正在运行或正在启动时，命令以退出码 0 结束，其余情形以 1 结束；本级别没有安装中继服务时，命令打印 `No relay service is installed at the user level; install one with peers service install --relay.`。各种状态与退出码见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-status)。
+服务管理器已经在运行中继、但中继还没写出状态记录时，`state` 显示 `starting`；配置里没有设置 `relay.address` 时，中继运行但不提供任何服务，`state` 显示 `running (pid <pid>), not serving`，命令以退出码 1 结束；中继已停止或处于禁用状态时，显示 `not running; start it with peers service start --relay`。中继正在运行或正在启动时，命令以退出码 0 结束，其余情形以 1 结束；本级别没有安装中继服务时，命令打印 `No relay service is installed at the user level; install one with peers service install --relay.`。各种状态与退出码见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-status)。

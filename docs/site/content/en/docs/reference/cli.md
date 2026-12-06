@@ -366,20 +366,32 @@ With `--relay` the command prints the relay service and its status record:
 ```
 Relay service, <level> level
   state:        running (pid <pid>)
+  note:         the relay has not updated its status since <RFC 3339 UTC>
   version:      peers <version>
+  address:      <address>
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       <listen address>
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        <n> (<k> API keys)
+  connections:  <n> (<u> unauthenticated; <e> evicted since start)
   registrations: <n>
-  relayed connections: <n> (<m> held to a bandwidth limit)
+  pending dials: <n>
+  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+  pending restart: <key>, <key> (take effect at the next start)
+
+Warnings:
+  <message>
 
 Update: <available> available (running <version>); run [sudo ]peers update
 ```
 
-`state` is `running (pid <pid>)` when the relay's status record describes the running service, `starting` when the service manager runs it and no record does yet, and `not running; start it with [sudo ]peers service start --relay` when it is installed but stopped or disabled; only `running` prints the remaining lines. When the record's `updated_at` is more than 30 seconds old, a `note:` line gives that time. The `Update:` line appears after a blank line only when the relay reports an available version. The output has no `Agents` or `Peers` table and names no relay user or key. Times are written in RFC 3339 UTC.
+`state` is `running (pid <pid>)` when the relay's status record describes the running service and it serves, `running (pid <pid>), not serving` when the record describes a relay that holds because its `listen` is empty, `running (pid <pid>); its status record cannot be read: <reason>` when a record exists at one of the level's paths but the reader refused it, `starting` when the service manager runs the relay and no record describes it, and `not running; start it with [sudo ]peers service start --relay` when it is installed but stopped or disabled.
 
-With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. With `--relay` the command exits with code 0 when the relay is running or starting and 1 otherwise.
+`note:` appears only when the record's `updated_at` is more than 30 seconds old and gives that time. `address:` appears only when the record carries an address, and `tls:` only when it carries a deployment mode: `self_signed`, with the date until which the generated certificate is valid when the record carries one, or `off` behind a gateway. `listen:` is the bound address. `pending restart:` appears only when `pending_restart` is not empty and names the changed keys that take effect at the next start, in record order, joined by `, `. `Warnings:` appears after a blank line only when the record carries warnings, one message per line in record order. `Update:` appears after a blank line only when the relay reports an available version. Only a serving relay prints `address:`, `tls:`, `listen:` and the counts; a holding relay prints only `note:`, `version:`, `started:`, `Warnings:` and `Update:`; an unreadable record prints nothing else.
+
+Text the relay supplies is printed with the same escapes as text the Broker supplies, described above. The output names no certificate fingerprint, has no `Agents` or `Peers` table and names no relay user or key. Times are written in RFC 3339 UTC.
+
+With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. With `--relay` the command exits with code 0 when the relay is running or starting, 1 when it holds, its record cannot be read, it is not running or no relay service is installed, and 2 for a usage error.
 
 A usage error exits with code 2; any other failure exits with code 1.
 

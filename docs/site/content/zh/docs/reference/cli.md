@@ -366,20 +366,32 @@ Broker 应答时命令以退出码 0 结束，仅本机降级时同样如此；�
 ```
 Relay service, <level> level
   state:        running (pid <pid>)
+  note:         the relay has not updated its status since <RFC 3339 UTC>
   version:      peers <version>
+  address:      <address>
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       <listen address>
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        <n> (<k> API keys)
+  connections:  <n> (<u> unauthenticated; <e> evicted since start)
   registrations: <n>
-  relayed connections: <n> (<m> held to a bandwidth limit)
+  pending dials: <n>
+  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+  pending restart: <key>, <key> (take effect at the next start)
+
+Warnings:
+  <message>
 
 Update: <available> available (running <version>); run [sudo ]peers update
 ```
 
-`state` 为 `running (pid <pid>)` 表示中继的状态记录描述了正在运行的服务，为 `starting` 表示服务管理器在运行它而尚无记录描述，为 `not running; start it with [sudo ]peers service start --relay` 表示已安装但已停止或被禁用；只有 `running` 会打印其余各行。记录的 `updated_at` 已超过 30 秒时，会多出一行 `note:` 给出该时间。`Update:` 一行只在有可用版本时出现，并且前面空一行。输出没有 `Agents` 或 `Peers` 表，也不列出任何中继用户或密钥。时间按 RFC 3339 UTC 写出。
+`state` 为 `running (pid <pid>)` 表示中继的状态记录描述了正在运行并对外提供服务的中继；为 `running (pid <pid>), not serving` 表示记录描述的中继因 `listen` 为空而运行、不提供任何服务；为 `running (pid <pid>); its status record cannot be read: <reason>` 表示该级别的某个路径上存在记录、但读取器拒绝了它；为 `starting` 表示服务管理器在运行中继而尚无记录描述它；为 `not running; start it with [sudo ]peers service start --relay` 表示已安装但已停止或被禁用。
 
-该级别没有中继服务时，命令输出 `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`；调用者不是 root 而系统级有一个时，改为输出控制命令的 `sudo` 提示。带 `--relay` 时，中继正在运行或正在启动以退出码 0 结束，其余情况以退出码 1 结束。
+`note:` 一行只在记录的 `updated_at` 已超过 30 秒时出现，并给出该时间。`address:` 只在记录带有地址时出现，`tls:` 只在记录带有部署模式时出现：`self_signed`，记录带有有效期时附上生成证书的有效期截止时间；放在网关后面时为 `off`。`listen:` 是绑定的地址。`pending restart:` 只在 `pending_restart` 非空时出现，按记录顺序列出将在下次启动时生效的改动键，各键以 `, ` 连接。`Warnings:` 只在记录带有警告时出现，前面空一行，每条警告一行，按记录顺序排列。`Update:` 只在有可用版本时出现，前面空一行。只有对外提供服务的中继会打印 `address:`、`tls:`、`listen:` 和各计数；运行但不提供服务的中继只打印 `note:`、`version:`、`started:`、`Warnings:` 与 `Update:`；记录读不出来时不打印其余任何行。
+
+中继提供的文字与 Broker 提供的文字按上面的规则同样转义。输出不含证书指纹，没有 `Agents` 或 `Peers` 表，也不列出任何中继用户或密钥。时间按 RFC 3339 UTC 写出。
+
+该级别没有中继服务时，命令输出 `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`；调用者不是 root 而系统级有一个时，改为输出控制命令的 `sudo` 提示。带 `--relay` 时，中继正在运行或正在启动时命令以退出码 0 结束；中继运行但不提供服务、记录读不出来、未在运行，或者根本没有中继服务时，以退出码 1 结束；用法错误以退出码 2 结束。
 
 用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 

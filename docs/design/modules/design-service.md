@@ -116,9 +116,10 @@ type RelayReport struct {
     PID     int    // the pid the record names
     Version string // the record's version without a leading v
 }
-// ReadRelayReport reports the record's process when it is alive; it compares
-// neither the pid with the service's main process id nor the version with
-// another, which the update procedure does.
+// ReadRelayReport reads the level's record and then each version 1 record that
+// V1StatusFiles names, and reports the process of the first that names a live
+// process; it compares neither the pid with the service's main process id nor
+// the version with another, which the update procedure does.
 func ReadRelayReport(Options) (RelayReport, error)
 
 func Install(Options) (Result, error)
@@ -243,7 +244,7 @@ Readiness is a property of `running`, checked by the injected probe: the Broker 
 
 ### The Relay Status Record Fields Read Here
 
-[relay](design-relay.md) defines `relay-status.json` in the runtime directory of the relay's level. This module reads these fields and ignores the rest: `pid`, `version`, `available_version`, `started_at`, `updated_at`, `listen`, `certificate_fingerprint`, `certificate_not_after`, `users`, `keys`, `users_watch`, `users_watch_failed_since`, `registrations`, `relayed_connections`, `throttled_connections`. A record counts as describing the running relay service only when `pid` equals the main process id the service manager reports and that process is alive (`procsig.Alive`); a record that fails this test is ignored.
+[relay](design-relay.md) defines `relay-status.json` in the runtime directory of the relay's level. This module reads these fields and ignores the rest: `pid`, `version`, `available_version`, `started_at`, `updated_at`, `listen`, `address`, `tls`, `self_signed_not_after`, `users`, `keys`, `pending_restart`, `connections`, `unauthenticated`, `evictions`, `registrations`, `pending_dials`, `relayed_connections`, `max_relayed_connections`, `throttled_connections`, `relay_throttled_connections`, `warnings`. The module looks for the record at the level's path, then at each version 1 path the relay hook `V1StatusFiles` names for the level, where a relay holding under a version 1 service definition writes it, and reads each through the relay module's reader; the status display, the readiness probe and the relay report use this lookup. A record counts as describing the running relay service only when `pid` equals the main process id the service manager reports and that process is alive (`procsig.Alive`); a record that fails this test is ignored. A record whose `listen` is empty describes a relay that holds: it runs and serves nothing.
 
 ## Core Algorithms and Flows
 
@@ -369,23 +370,30 @@ Completions and man pages. The script writes the fish completion only when fish 
 ```
 Relay service, <level> level
   state:        running (pid <pid>)
+  note:         the relay has not updated its status since <RFC 3339 UTC>
   version:      peers <version>
+  address:      <address>
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       <listen address>
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        <n> (<k> API keys)
+  connections:  <n> (<u> unauthenticated; <e> evicted since start)
   registrations: <n>
-  relayed connections: <n> (<m> held to a bandwidth limit)
+  pending dials: <n>
+  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+  pending restart: <key>, <key> (take effect at the next start)
 
 Warnings:
-  watching the users and keys file has failed since <RFC 3339 UTC>: <reason>; the relay reads the file every 2 seconds
+  <message>
 
 Update: <available> available (running <version>); run [sudo ]peers update
 ```
 
-The `Warnings:` block is printed only while `users_watch` reports a failure; `<reason>` is `users_watch` without its `failed: ` prefix.
+`note:` appears only when the record's `updated_at` is more than 30 seconds old and gives that time. `address:` and `tls:` appear only when the record carries the value; `tls` is `self_signed`, with the date until which the generated certificate is valid when the record carries one, or `off` behind a gateway. `listen:` is the bound address. `users`, `connections`, `registrations`, `pending dials` and `relayed connections` give the record's counts; `connections` splits out the unauthenticated ones and those evicted since start, and `relayed connections` gives those forwarding now against `relay.max_relayed_connections`, how many wait for bandwidth and how many of those wait for the relay-wide limit. `pending restart:` names the changed keys that take effect at the next start, in record order, joined by `, `. `Warnings:` appears after a blank line only when the record carries warnings, one message per line in record order. `Update:` appears after a blank line only when `available_version` is not empty.
 
-`state` is `running (pid N)` when the record describes the running service; `starting` when the service manager runs it and no record does yet; `not running; start it with [sudo ]peers service start --relay` when the slot is stopped or disabled, followed by nothing else. When the record's `updated_at` is more than 30 seconds old, `  note:         the relay has not updated its status since <time>` follows `state`. The update line appears when `available_version` is not empty. The output has no Agents table and no Relays table and names no relay user or key (`REQ-broker-config-114`). With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. Exit codes: 0 running or starting, 1 otherwise.
+`state` is `running (pid N)` when the record describes the running service. A record whose `listen` is empty describes a relay that holds: it runs and serves nothing, and `state` is `running (pid N), not serving`, with only `note:`, `version:`, `started:`, `Warnings:` and `Update:` following. When the service manager runs the relay, no record describes it and a record exists at one of the level's paths but the reader refused it, `state` is `running (pid N); its status record cannot be read: <reason>`, `<reason>` naming the record's path and the failed condition, and nothing else follows. `starting` appears when the service manager runs the relay and no such record exists. `not running; start it with [sudo ]peers service start --relay` appears when the slot is stopped or disabled, followed by nothing else.
+
+Text taken from the record and the reader's error are printed with the rule `reference/cli.md` states for text the Broker supplies, so a relay process cannot write terminal control sequences into the terminal of root. The output names no certificate fingerprint. The output has no Agents table and no Relays table and names no relay user or key (`REQ-broker-config-114`). With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. Exit codes: 0 for a running relay, stale or not, and for a starting one; 1 for one that holds, whose record cannot be read, that is not running, or for no relay service.
 
 ### Rewriting Definitions After an Update
 
@@ -451,7 +459,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Broker service removal | Implemented | `internal/service/uninstall.go` `Uninstall` |
 | Installed query, definition binary, main process id | Implemented | `internal/service/installed.go` `Installed`, `internal/service/remove.go` `ServiceBinary`, `internal/service/mainpid.go` `MainPID` |
 | Relay service kind: definitions, install, install without `relay.address`, control, removal | Implemented | `internal/service/units.go` (relay renderers), `internal/service/install_relay.go`, `internal/service/control.go`, `cmd/peers/service_cmd.go` |
-| `peers service status --relay` | Implemented | `internal/service/relay.go` `DescribeRelay`, `cmd/peers/relay_status_cmd.go` |
+| `peers service status --relay` of the version 2 status record, a holding relay included | Implemented | `internal/service/relay.go` `DescribeRelay`, `internal/service/relaystatus.go`, `cmd/peers/relay_status_cmd.go` |
 | Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Implemented | `internal/service` `NotInstalledError`, `cmd/peers/service_cmd.go`, `cmd/peers/uninstall_cmd.go` |
 | Post-update step without arguments, rewriting every installed definition of the level | Implemented | `internal/service/postupdate.go` `RewriteDefinitions` |
 | Broker configuration file without a service, `peers internal write-config` | Implemented | `internal/service/install.go` `CreateConfig`; `cmd/peers/internal_cmd.go` |

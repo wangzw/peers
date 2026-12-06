@@ -85,15 +85,23 @@ peers relay user add alice --issue-key
 Relay service, <level> level
   state:        running (pid <pid>)
   version:      peers <version>
+  address:      <address>
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       <listen address>
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        <n> (<k> API keys)
+  connections:  <n> (<u> unauthenticated; <e> evicted since start)
   registrations: <n>
-  relayed connections: <n> (<m> held to a bandwidth limit)
+  pending dials: <n>
+  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+
+Warnings:
+  <message>
 ```
 
-`certificate:` 一行给出中继证书的指纹，可以把它交给不用公共证书颁发机构、改用固定指纹的 Broker 用户。`state` 在服务管理器报告的进程与状态记录一致时为 `running (pid <pid>)`，状态记录尚未出现时为 `starting`，该级别的服务已停止或未启用时为 `not running; start it with ... peers service start --relay`。这个级别没有中继服务时，命令会直接说明。
+`tls` 是部署模式：`self_signed` 后面给出中继生成的证书有效期截止时间，放在网关后面时为 `off`。`connections` 给出打开的 TCP 连接数、其中尚未认证的连接数，以及启动以来被逐出的连接数。`relayed connections` 给出当前正在转发的中继连接数及其上限 `relay.max_relayed_connections`，以及有多少条在等待带宽。`pending restart` 列出改动后将在下次启动时生效的键。`Warnings:` 逐行列出中继提出的每条警告。
+
+配置里没有设置 `relay.address` 时，中继运行但不提供任何服务：`state` 显示 `running (pid <pid>), not serving`，一条警告指出该键、中继一旦设置该键就会拒绝的其他键，以及应当运行的命令，命令以退出码 1 结束。状态记录存在但读不出来时，`state` 显示 `running (pid <pid>); its status record cannot be read: <reason>`，给出记录的路径和失败的情形，命令以退出码 1 结束。服务管理器报告的进程与状态记录一致时，`state` 为 `running (pid <pid>)`；记录尚未出现时为 `starting`；该级别的服务已停止或未启用时为 `not running; start it with ... peers service start --relay`。这个级别没有中继服务时，命令会直接说明。
 
 中继为每条认证过的连接或中继连接写一行 `relay: connection closed`，写明类型、中继用户与密钥 id、会合标识（rendezvous id）、字节数、持续时间和关闭原因。日志里不会出现中继 API 密钥，也不会出现中继连接承载的任何内容。对于没有出示有效密钥的来源，中继每分钟为每个来源写一行 `relay: unauthenticated connections`，写明 `source` 和 `count`；当其中一些连接的 TLS 握手失败时，这一行还按原因分别计数，每个字段只在计数不为零时写出。
 
@@ -121,7 +129,7 @@ Relay service, <level> level
 openssl s_client -connect <host>:<port> -alpn peers-relay/1 </dev/null | openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
 ```
 
-这里的 `<host>:<port>` 是 Broker 使用的地址。命令把指纹打印为 64 个十六进制数字，后面跟一个 `-`，其值与 `peers service status --relay` 的 `certificate:` 行相同，也是交给固定证书的 Broker 用户的值。`openssl x509 -fingerprint -sha256` 打印的是另一个值，因为它对整份证书求哈希，Broker 不接受这个值作为指纹。
+这里的 `<host>:<port>` 是 Broker 使用的地址。命令把指纹打印为 64 个十六进制数字，后面跟一个 `-`，这是交给固定证书的 Broker 用户的值。`openssl x509 -fingerprint -sha256` 打印的是另一个值，因为它对整份证书求哈希，Broker 不接受这个值作为指纹。
 
 值 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` 是空输入的 SHA-256，它表示没有收到证书：要么没有任何应答，要么中继前面的某个东西结束了连接，终止 TLS 的共享地址就是这样。探测必须提供 ALPN `peers-relay/1`，就像 `-alpn` 那样：不提供 ALPN 或提供其他 ALPN 的客户端会在 TLS 握手时失败，客户端看到的是 `internal error` 警报。
 

@@ -85,15 +85,23 @@ Run `peers service status --relay`, with `sudo` for the system-level service. Th
 Relay service, <level> level
   state:        running (pid <pid>)
   version:      peers <version>
+  address:      <address>
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       <listen address>
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        <n> (<k> API keys)
+  connections:  <n> (<u> unauthenticated; <e> evicted since start)
   registrations: <n>
-  relayed connections: <n> (<m> held to a bandwidth limit)
+  pending dials: <n>
+  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+
+Warnings:
+  <message>
 ```
 
-The `certificate:` line gives the fingerprint to hand to Broker users who pin it instead of using a public certificate authority. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
+`tls` is the deployment mode: `self_signed` with the date until which the relay's generated certificate is valid, or `off` behind a gateway. `connections` counts open TCP connections, the unauthenticated ones and those evicted since start. `relayed connections` gives those forwarding now against `relay.max_relayed_connections` and how many wait for bandwidth. `pending restart` names changed keys that apply at the next start. `Warnings:` lists each warning the relay raises, one per line.
+
+While the configuration does not set `relay.address`, the relay runs and serves nothing: `state` reads `running (pid <pid>), not serving`, a warning names the key, any other key the relay would refuse once it is set, and the commands to run, and the command exits 1. When the record exists but cannot be read, `state` reads `running (pid <pid>); its status record cannot be read: <reason>`, naming the record's path and the failed condition, and the command exits 1. `state` is `running (pid <pid>)` when the service manager's process matches the status record, `starting` before the record appears, and `not running; start it with ... peers service start --relay` when the slot is stopped or disabled. With no relay service at the level, the command says so.
 
 The relay writes one `relay: connection closed` line for each authenticated connection or relayed connection when it closes, giving the kind, the relay user and key id, the rendezvous id, the byte counts, the duration and the close reason. The log never holds a relay API key or anything a relayed connection carries. For sources that present no valid key, the relay writes one `relay: unauthenticated connections` line per source once a minute with `source` and `count`, and when some of those connections failed the TLS handshake, the line also counts them by reason, each field written only when it is not zero.
 
@@ -121,7 +129,7 @@ From another host, confirm that the relay is reachable by raw TCP and read its f
 openssl s_client -connect <host>:<port> -alpn peers-relay/1 </dev/null | openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
 ```
 
-Here `<host>:<port>` is the address Brokers use. The command prints the fingerprint as 64 hexadecimal digits followed by `-`, the same value as the `certificate:` line of `peers service status --relay`, and the value to give Broker users who pin the certificate. `openssl x509 -fingerprint -sha256` prints another value, because it hashes the whole certificate, and a Broker does not accept that value as the fingerprint.
+Here `<host>:<port>` is the address Brokers use. The command prints the fingerprint as 64 hexadecimal digits followed by `-`, the value to give Broker users who pin the certificate. `openssl x509 -fingerprint -sha256` prints another value, because it hashes the whole certificate, and a Broker does not accept that value as the fingerprint.
 
 The value `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`, the SHA-256 of empty input, means no certificate arrived: nothing answered, or something in front of the relay ended the connection, as a TLS-terminating shared address does. A probe must offer ALPN `peers-relay/1`, as `-alpn` does: a client that offers no ALPN, or another one, fails the TLS handshake, and the client sees an `internal error` alert.
 
