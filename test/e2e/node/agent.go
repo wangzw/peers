@@ -22,6 +22,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
+	"github.com/wangzw/peers/relayproto"
 )
 
 const (
@@ -169,8 +170,51 @@ type AgentBrokerSpec struct {
 type AgentFaultyRelaySpec struct {
 	// Listen is the TCP address the faulty relay accepts connections on.
 	Listen string
-	// CertPEM and KeyPEM are the certificate the faulty relay presents.
+	// CertPEM and KeyPEM are the certificate the faulty relay presents; empty
+	// serves plain HTTP/1.1.
 	CertPEM, KeyPEM []byte
+	// Address is the canonical address the relay states; empty uses the bound
+	// listen address.
+	Address string
+}
+
+// AgentFaultyRelayControl is one control applied to the running faulty relay.
+type AgentFaultyRelayControl struct {
+	// Op names the control.
+	Op string
+	// DialID and TargetID are the ids of a join_to rule; DialID is also the
+	// value state_values states in place of the dial id.
+	DialID, TargetID string
+	// Offset is the tamper offset.
+	Offset int64
+	// Endpoint names the endpoint a refuse or redirect rule applies to.
+	Endpoint string
+	// Refusal is the refusal a refuse rule answers with.
+	Refusal FaultyRefusal
+	// Location is the redirect target.
+	Location string
+	// Endpoints are the data-plane endpoints later answers state.
+	Endpoints []FaultyEndpoint
+	// Values are the values state_values states.
+	Values FaultyValues
+	// On turns fresh_dialer_tags or close_at_accept on or off.
+	On bool
+	// ID names the registration supersede, registered and close_relayed act on.
+	ID string
+	// APIKey and Code name the key invalidate_key invalidates and the code it
+	// answers with.
+	APIKey string
+	Code   relayproto.Code
+	// CloseCode is the close code close_relayed closes with.
+	CloseCode relayproto.CloseCode
+}
+
+// AgentFaultyRelayControlResult reports a control's answer.
+type AgentFaultyRelayControlResult struct {
+	// OK is the answer of supersede, registered and invalidate_key.
+	OK bool
+	// Count is the number of connections close_relayed closed.
+	Count int
 }
 
 // AgentLocalRequest is one call of the local interface probe.
@@ -1504,9 +1548,13 @@ func (a *Agent) CertRecorderStats() (CertRecorderStats, error) {
 func (a *Agent) StartFaultyRelay(spec AgentFaultyRelaySpec) (string, error) {
 	var addr string
 	err := Guard(func() {
-		cert, err := tls.X509KeyPair(spec.CertPEM, spec.KeyPEM)
-		if err != nil {
-			a.tb.Fatalf("node: parsing the faulty relay certificate: %v", err)
+		var cert tls.Certificate
+		if len(spec.CertPEM) > 0 || len(spec.KeyPEM) > 0 {
+			var err error
+			cert, err = tls.X509KeyPair(spec.CertPEM, spec.KeyPEM)
+			if err != nil {
+				a.tb.Fatalf("node: parsing the faulty relay certificate: %v", err)
+			}
 		}
 
 		a.mu.Lock()
@@ -1516,7 +1564,7 @@ func (a *Agent) StartFaultyRelay(spec AgentFaultyRelaySpec) (string, error) {
 		}
 		a.faultySeq++
 		logPath := filepath.Join(a.logDir, fmt.Sprintf("faultyrelay-%d.log", a.faultySeq))
-		relay, err := StartFaultyRelay(FaultyRelaySpec{Listen: spec.Listen, Cert: cert, LogPath: logPath})
+		relay, err := StartFaultyRelay(FaultyRelaySpec{Listen: spec.Listen, Cert: cert, Address: spec.Address, LogPath: logPath})
 		if err != nil {
 			a.tb.Fatalf("%v", err)
 		}
@@ -1530,8 +1578,8 @@ func (a *Agent) StartFaultyRelay(spec AgentFaultyRelaySpec) (string, error) {
 }
 
 // FaultyRelayControl applies one control to the running faulty relay.
-func (a *Agent) FaultyRelayControl(req FaultyRelayControl) (bool, error) {
-	var result bool
+func (a *Agent) FaultyRelayControl(req AgentFaultyRelayControl) (AgentFaultyRelayControlResult, error) {
+	var result AgentFaultyRelayControlResult
 	err := Guard(func() {
 		a.mu.Lock()
 		relay := a.faultyRelay
@@ -1539,16 +1587,49 @@ func (a *Agent) FaultyRelayControl(req FaultyRelayControl) (bool, error) {
 		if relay == nil {
 			a.tb.Fatalf("node: no faulty relay has been started")
 		}
-		ok, err := relay.Control(req)
+		ok, count, err := applyFaultyRelayControl(relay, req)
 		if err != nil {
 			a.tb.Fatalf("%v", err)
 		}
-		result = ok
+		result.OK, result.Count = ok, count
 	})
 	if err != nil {
-		return false, err
+		return AgentFaultyRelayControlResult{}, err
 	}
 	return result, nil
+}
+
+// applyFaultyRelayControl applies one control to relay.
+func applyFaultyRelayControl(relay *FaultyRelay, req AgentFaultyRelayControl) (bool, int, error) {
+	switch req.Op {
+	case "join_to":
+		relay.JoinTo(req.DialID, req.TargetID)
+	case "tamper":
+		relay.Tamper(req.Offset)
+	case "refuse":
+		return false, 0, relay.Refuse(req.Endpoint, req.Refusal)
+	case "redirect":
+		return false, 0, relay.Redirect(req.Endpoint, req.Location)
+	case "endpoints":
+		relay.Endpoints(req.Endpoints)
+	case "state_values":
+		relay.StateValues(req.Values)
+	case "fresh_dialer_tags":
+		relay.FreshDialerTags(req.On)
+	case "close_at_accept":
+		relay.CloseAtAccept(req.On)
+	case "supersede":
+		return relay.Supersede(req.ID), 0, nil
+	case "registered":
+		return relay.Registered(req.ID), 0, nil
+	case "invalidate_key":
+		return relay.InvalidateKey(req.APIKey, req.Code), 0, nil
+	case "close_relayed":
+		return false, relay.CloseRelayed(req.ID, req.CloseCode), nil
+	default:
+		return false, 0, fmt.Errorf("node: faulty relay: unknown control %q", req.Op)
+	}
+	return false, 0, nil
 }
 
 // FaultyRelayLegs lists the connections the running faulty relay accepted.
