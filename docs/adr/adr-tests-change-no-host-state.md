@@ -56,13 +56,13 @@ Adopt the following rules, for every test of the project together with the harne
 - No test captures packets.
 - A test assumes neither that sudo is available nor which account runs it. An ordinary test needs no privilege and passes under any account, root included; a test whose behaviour can only be observed from an unprivileged account skips with a stated reason when run as root; no test picks its account from how it was started.
 - No test, helper or harness code calls `sudo`, `su`, `doas`, `runuser`, `pkexec`, `setpriv`, `gosu`, `su-exec` or `nsenter`. A test that needs root on the machine that runs it runs only when a privileged account starts it from outside, and otherwise skips its whole package before any setup with one line that says how to start it; its steps that must run as an ordinary account drop privileges to an account the run names.
-- Root, started from outside or inside a container the test starts, is used only to exercise behaviour that a requirement in the [requirements documentation](../prd/README.md) explicitly says runs as root, and every such use names that requirement. Root inside a container the test starts is not privilege on the machine that runs the test. The test process of a system container, which runs as root and drops to the accounts the system Broker under test serves, counts as behaviour a requirement says runs as root.
+- Root, started from outside or inside a container the test starts, is used only to exercise behaviour that a requirement in the [requirements documentation](../prd/README.md) explicitly says runs as root, and every such use names that requirement. Root inside a container the test starts is not privilege on the machine that runs the test. The test process of a system container, which runs as root and drops to the accounts the system Broker under test serves, counts as behaviour a requirement says runs as root. A requirement says so only when its statement says, not negated, that the behaviour runs as root; a statement that names root only to exclude it, such as "non-root" or "without root", does not.
 - The unit and testenv suites also run as root inside a container, beside their run as an ordinary account, to show that a test needing no privilege does not depend on the account that runs it. That root exercises no product behaviour and is the one root use that names no requirement; it is confined to one make target, holds no added capability and no network, and mounts the source read-only.
 - Product behaviour that itself runs sudo is exercised inside a container the test starts, whose image installs sudo and its sudoers entries; a scenario in which an administrator ran a command through sudo starts the command as root in that container with the environment sudo would set.
 - Creating docker containers, and the networks docker creates for them from compose definitions, is allowed.
 - A scenario that relied on a network change is rebuilt with test tools, product injection points and mocks; a product injection point exists only in a test build and is absent from a release build.
 
-The rules are enforced by checks in `make lint`, and a call of a sudo-family program has no exemption.
+The rules are enforced by checks in `make lint`, in which a call of a sudo-family program has no exemption, and by the root guard that `make test` runs, which fails a run as root in a system container that performs no behaviour a requirement says runs as root.
 
 ## Consequences
 
@@ -78,6 +78,7 @@ An end-to-end scenario that needs a fault, recorded bytes or a given address vie
 - A test that observes a permission denial does not run when the suite runs as root.
 - A root test cannot be added before a requirement says the behaviour it exercises runs as root.
 - The unit and testenv suites run twice in CI, once as root, and the root run adds nothing to the coverage figures.
+- A file that uses root under a directory exemption names the requirement it exercises, and a requirement whose behaviour runs as root says so in the words "run as root", "runs as root" or "running as root".
 
 ## Invalidation Conditions
 
