@@ -511,7 +511,7 @@ func relayToolsHTTPSLocation(t *testing.T, addr, path string) string {
 }
 
 // relayToolsRecorder records the messages a harness method passes to Fatalf and
-// panics with relayToolsFatal, which relayToolsFailure recovers.
+// panics with relayToolsFatal, which the test recovers.
 type relayToolsRecorder struct {
 	testing.TB
 	mu   sync.Mutex
@@ -528,33 +528,6 @@ func (r *relayToolsRecorder) Fatalf(format string, args ...any) {
 	r.msgs = append(r.msgs, fmt.Sprintf(format, args...))
 	r.mu.Unlock()
 	panic(relayToolsFatal{})
-}
-
-func (r *relayToolsRecorder) take() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.msgs) == 0 {
-		return ""
-	}
-	msg := r.msgs[len(r.msgs)-1]
-	r.msgs = nil
-	return msg
-}
-
-// relayToolsFailure runs fn and returns the message it failed the test with.
-func relayToolsFailure(t *testing.T, r *relayToolsRecorder, fn func()) string {
-	t.Helper()
-	func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				if _, ok := recovered.(relayToolsFatal); !ok {
-					panic(recovered)
-				}
-			}
-		}()
-		fn()
-	}()
-	return r.take()
 }
 
 // TestRelayToolsRelayClientOperations drives the scripted relay client
