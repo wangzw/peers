@@ -27,12 +27,10 @@ const (
 )
 
 const (
-	relayDialerDialTimeout     = 5 * time.Second
-	relayDialerReconnectMin    = 100 * time.Millisecond
-	relayDialerReconnectMax    = 400 * time.Millisecond
-	relayDialerKeepalive       = 30 * time.Second
-	relayDialerKeepaliveExpiry = 10 * time.Second
-	relayDialerRetryGap        = 50 * time.Millisecond
+	relayDialerDialTimeout  = 5 * time.Second
+	relayDialerReconnectMin = 100 * time.Millisecond
+	relayDialerReconnectMax = 400 * time.Millisecond
+	relayDialerRetryGap     = 50 * time.Millisecond
 )
 
 // RelayDialerSpec describes one relay dialer run. The dialer holds a relay
@@ -363,11 +361,8 @@ type relayDialerSettings struct{ entry config.RelayEntry }
 func (s relayDialerSettings) Relays() []config.RelayEntry { return []config.RelayEntry{s.entry} }
 func (relayDialerSettings) ReconnectMin() time.Duration   { return relayDialerReconnectMin }
 func (relayDialerSettings) ReconnectMax() time.Duration   { return relayDialerReconnectMax }
-func (relayDialerSettings) KeepaliveInterval() time.Duration {
-	return relayDialerKeepalive
-}
-func (relayDialerSettings) KeepaliveTimeout() time.Duration { return relayDialerKeepaliveExpiry }
-func (relayDialerSettings) DialTimeout() time.Duration      { return relayDialerDialTimeout }
+func (relayDialerSettings) ReconnectGrace() time.Duration { return relayDialerReconnectMax }
+func (relayDialerSettings) DialTimeout() time.Duration    { return relayDialerDialTimeout }
 
 // relayDialerIdentity is a fresh Ed25519 relay identity.
 type relayDialerIdentity struct {

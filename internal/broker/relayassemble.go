@@ -44,9 +44,7 @@ func (s relaySettings) ReconnectMin() time.Duration { return s.timings.Reconnect
 
 func (s relaySettings) ReconnectMax() time.Duration { return s.timings.ReconnectMax() }
 
-func (s relaySettings) KeepaliveInterval() time.Duration { return s.timings.KeepaliveInterval() }
-
-func (s relaySettings) KeepaliveTimeout() time.Duration { return s.timings.KeepaliveTimeout() }
+func (relaySettings) ReconnectGrace() time.Duration { return 0 }
 
 func (s relaySettings) DialTimeout() time.Duration { return s.timings.DialTimeout() }
 

@@ -129,7 +129,7 @@ graph TD
     link --> netdial
     pairing --> config
     pairing --> relayaddr
-    relayclient --> relaypb
+    relayclient --> relayproto
     relayclient --> config
     relayclient --> relayaddr
     relayclient --> netdial

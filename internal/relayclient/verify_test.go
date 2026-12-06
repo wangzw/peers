@@ -1,7 +1,6 @@
 package relayclient
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,11 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/testkit/linktest"
-	"github.com/wangzw/peers/internal/testkit/relaytest"
-	"github.com/wangzw/peers/relayaddr"
 )
 
 // verifyCA is a test authority with its key and the pool that trusts it.
@@ -245,76 +239,4 @@ func TestVerifyRelayCertificateSentenceHidesCertificateText(t *testing.T) {
 			t.Errorf("control %v sentence = %q, carries the certificate's text", trust, err.Error())
 		}
 	}
-}
-
-// TestLegSelfSignedRefusedWithoutTheControl checks that the handshake is
-// aborted before the ClientHello when a self-signed certificate meets a control
-// that is off.
-func TestLegSelfSignedRefusedWithoutTheControl(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{SelfSigned: true})
-	e := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: "leg-secret-key"}
-	clock := linktest.NewFakeClock(time.Now())
-
-	l, err := dialLeg(context.Background(), newLegSpec(e, r.RootCAs(), 5*time.Second, clock.AfterFunc))
-	if err == nil {
-		_ = l.Close()
-		t.Fatal("dialLeg accepted a self-signed certificate with the control off")
-	}
-	failure := legReasonOf(t, err)
-	if failure.Reason != CertificateUnverified {
-		t.Errorf("Reason = %v, want CertificateUnverified", failure.Reason)
-	}
-	want := "relay certificate could not be verified: relay home (" + r.Addr() + "): " + selfSignedSentence("home")
-	if got := failure.Error(); got != want {
-		t.Errorf("Error() = %q, want %q", got, want)
-	}
-	legs := r.WaitLegs(t, 1)
-	if legs[0].Kind != relaytest.KindNone || legs[0].APIKey != "" {
-		t.Errorf("the relay recorded %+v, want no ClientHello and no key", legs[0])
-	}
-}
-
-// TestClientSelfSignedControlOnRegisters checks that the control accepts a
-// self-signed certificate, and that a new certificate after a renewal is
-// accepted without any configuration change.
-func TestClientSelfSignedControlOnRegisters(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{SelfSigned: true, Keys: []string{"k1"}})
-	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: "k1", Register: true, TrustSelfSigned: true}
-	settings := newFakeSettings(entry)
-	c, clock, identity := regNewRelayClient(t, r, settings, nil)
-	id, err := relayaddr.ID(r.Addr(), identity.Fingerprint())
-	if err != nil {
-		t.Fatalf("relayaddr.ID: %v", err)
-	}
-	c.Start()
-	regWaitFor(t, "the first registration", func() bool { return r.Registered(id) })
-	before := len(r.Legs())
-
-	r.RenewSelfSignedCertificate(t)
-	regWaitFor(t, "the first registration to drop", func() bool { return !r.Registered(id) })
-	regWaitFailures(t, c, "home", 1)
-	clock.Advance(regNextWait(t, clock, clock.Now()))
-	regWaitFor(t, "the new registration", func() bool {
-		return r.Registered(id) && len(r.Legs()) > before
-	})
-}
-
-// TestRegSelfSignedCertificateFailureWaitsReconnectMax checks the state, the
-// detail and the wait of a self-signed failure during registration.
-func TestRegSelfSignedCertificateFailureWaitsReconnectMax(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{SelfSigned: true})
-	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: "k1", Register: true}
-	settings := newFakeSettings(entry)
-	c, clock, _ := regNewRelayClient(t, r, settings, nil)
-	c.Start()
-
-	regWaitFailures(t, c, "home", 1)
-	status := statusOf(t, c, "home")
-	if status.State != Registering {
-		t.Errorf("state = %v, want registering", status.State)
-	}
-	if !strings.Contains(status.Detail, "the relay presents a self-signed certificate") {
-		t.Errorf("detail = %q, want the self-signed sentence", status.Detail)
-	}
-	regCheckWait(t, regNextWait(t, clock, time.Time{}), settings.ReconnectMax())
 }

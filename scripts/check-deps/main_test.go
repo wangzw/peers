@@ -259,8 +259,8 @@ func TestCheckEdge(t *testing.T) {
 			from: project("internal/relay"), to: project("internal/accountdb"),
 		},
 		{
-			name: "relayclient may import relaypb",
-			from: project("internal/relayclient"), to: project("internal/relay/relaypb"),
+			name: "relayclient may import relayproto",
+			from: project("internal/relayclient"), to: project("relayproto"),
 		},
 		{
 			name: "relayclient may import config",
@@ -296,6 +296,12 @@ func TestCheckEdge(t *testing.T) {
 			name:    "relayclient may not import pairing",
 			from:    project("internal/relayclient"),
 			to:      project("internal/pairing"),
+			wantErr: true,
+		},
+		{
+			name:    "relayclient may not import relaypb",
+			from:    project("internal/relayclient"),
+			to:      project("internal/relay/relaypb"),
 			wantErr: true,
 		},
 		{

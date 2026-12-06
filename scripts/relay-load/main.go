@@ -256,11 +256,10 @@ type clientSettings struct {
 
 func (s clientSettings) Relays() []config.RelayEntry { return []config.RelayEntry{s.entry} }
 
-func (clientSettings) ReconnectMin() time.Duration      { return reconnectMin }
-func (clientSettings) ReconnectMax() time.Duration      { return reconnectMax }
-func (clientSettings) KeepaliveInterval() time.Duration { return keepaliveInterval }
-func (clientSettings) KeepaliveTimeout() time.Duration  { return keepaliveTimeout }
-func (clientSettings) DialTimeout() time.Duration       { return dialTimeout }
+func (clientSettings) ReconnectMin() time.Duration   { return reconnectMin }
+func (clientSettings) ReconnectMax() time.Duration   { return reconnectMax }
+func (clientSettings) ReconnectGrace() time.Duration { return reconnectMax }
+func (clientSettings) DialTimeout() time.Duration    { return dialTimeout }
 
 // attemptClock records the fire time of every timer whose duration is not one
 // of the client's fixed keepalive and dial timers. Those timers are the waits
