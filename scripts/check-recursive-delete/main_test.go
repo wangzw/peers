@@ -948,3 +948,361 @@ func runChecker(t *testing.T, root string) (string, string, int) {
 	}
 	return stdout.String(), stderr.String(), code
 }
+
+func TestMakefilePrivateModifier(t *testing.T) {
+	const text = "private X = rm -rf $(D)\n" +
+		"t: private VAR = rm -rf $(X)\n" +
+		"override private X := rm -rf $(D)\n" +
+		"private X = rm -rf /fixed\n"
+	got, err := scanMakefile("Makefile", []byte(text))
+	if err != nil {
+		t.Fatalf("scanMakefile: %v", err)
+	}
+	byLine := map[int]string{}
+	for _, f := range got {
+		byLine[f.line] = f.reason
+	}
+	for _, line := range []int{1, 2, 3} {
+		if byLine[line] != "variable" {
+			t.Errorf("line %d: reason = %q, want variable (findings: %v)", line, byLine[line], got)
+		}
+	}
+	if _, ok := byLine[4]; ok {
+		t.Errorf("the fixed path was reported: %v", got)
+	}
+}
+
+func TestMakefileModifiedDefine(t *testing.T) {
+	for _, keyword := range []string{"export define", "override define", "private define"} {
+		text := keyword + " body\nrm -rf $(DIR)\nendef\n"
+		got, err := scanMakefile("Makefile", []byte(text))
+		if err != nil {
+			t.Fatalf("%s: scanMakefile: %v", keyword, err)
+		}
+		if len(got) != 1 || got[0].line != 2 {
+			t.Errorf("%s: findings = %v, want exactly one on line 2", keyword, got)
+		}
+	}
+}
+
+func TestMakefileAssignmentContinuation(t *testing.T) {
+	found := "CLEAN = rm \\\n-rf $(D)\n"
+	got, err := scanMakefile("Makefile", []byte(found))
+	if err != nil {
+		t.Fatalf("scanMakefile: %v", err)
+	}
+	if len(got) == 0 {
+		t.Errorf("%q produced no finding", found)
+	}
+	clean := "CLEAN = rm -rf \\\n/fixed\n"
+	got, err = scanMakefile("Makefile", []byte(clean))
+	if err != nil {
+		t.Fatalf("scanMakefile: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("%q produced %v, want no finding", clean, got)
+	}
+}
+
+func TestMakefileTripleColonAssignment(t *testing.T) {
+	found := "X :::= rm -rf $(D)\n"
+	got, err := scanMakefile("Makefile", []byte(found))
+	if err != nil {
+		t.Fatalf("scanMakefile: %v", err)
+	}
+	if len(got) == 0 {
+		t.Errorf("%q produced no finding", found)
+	}
+	clean := "X :::= rm -rf /fixed\n"
+	got, err = scanMakefile("Makefile", []byte(clean))
+	if err != nil {
+		t.Fatalf("scanMakefile: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("%q produced %v, want no finding", clean, got)
+	}
+}
+
+func TestTwoHeredocsOnOneLine(t *testing.T) {
+	parts := []physLine{
+		{line: 1, text: "cat <<A <<B"},
+		{line: 2, text: "a"},
+		{line: 3, text: "A"},
+		{line: 4, text: "it's"},
+		{line: 5, text: "B"},
+		{line: 6, text: `rm -rf "$x"`},
+	}
+	got := analyzeShellParts("x.sh", parts)
+	if len(got) != 1 || got[0].line != 6 {
+		t.Fatalf("findings = %v, want exactly one on line 6", got)
+	}
+}
+
+func TestDoubleQuotedArithmeticDoesNotHideFollowingCommands(t *testing.T) {
+	for _, first := range []string{
+		`echo "$((n+1))"`,
+		`echo "$((n<<2))"`,
+		`echo "n=$((n+1))" >> "$GITHUB_OUTPUT"`,
+	} {
+		parts := []physLine{
+			{line: 1, text: first},
+			{line: 2, text: `rm -rf "$x"`},
+			{line: 3, text: `echo "(done)"`},
+		}
+		got := analyzeShellParts("x.sh", parts)
+		if len(got) != 1 || got[0].line != 2 || got[0].reason != "variable" {
+			t.Errorf("%q: findings = %v, want exactly one variable on line 2", first, got)
+		}
+	}
+}
+
+func TestBacktickSubstitutionSkipsQuotedHeredocLookalikes(t *testing.T) {
+	cases := map[string]string{
+		"quoted heredoc lookalike":     `  grep '<<EOF' f`,
+		"quoted here-string lookalike": `  echo '\<<<EOF'`,
+	}
+	for name, second := range cases {
+		parts := []physLine{
+			{line: 1, text: "out=\"`\n"},
+			{line: 2, text: second},
+			{line: 3, text: `  rm -rf "$tmp"`},
+			{line: 4, text: "`\""},
+		}
+		got := analyzeShellParts("x.sh", parts)
+		if len(got) != 1 || got[0].line != 3 || got[0].reason != "variable" {
+			t.Errorf("%s: findings = %v, want exactly one variable on line 3", name, got)
+		}
+	}
+}
+
+func TestQuotedHeredocDelimiterBodyIsPhysical(t *testing.T) {
+	for _, delim := range []string{"'EOF'", `"EOF"`} {
+		parts := []physLine{
+			{line: 1, text: "cat > out <<" + delim},
+			{line: 2, text: `it's \`},
+			{line: 3, text: "EOF"},
+			{line: 4, text: `rm -rf "$x"`},
+		}
+		got := analyzeShellParts("x.sh", parts)
+		if len(got) != 1 || got[0].line != 4 {
+			t.Errorf("delimiter %s: findings = %v, want exactly one on line 4", delim, got)
+		}
+	}
+}
+
+func TestBackslashQuotedHeredocDelimiter(t *testing.T) {
+	for _, op := range []string{"<<\\EOF", "<<-\\EOF"} {
+		parts := []physLine{
+			{line: 1, text: "cat " + op},
+			{line: 2, text: "it's done"},
+			{line: 3, text: "EOF"},
+			{line: 4, text: `rm -rf "$x"`},
+		}
+		got := analyzeShellParts("x.sh", parts)
+		if len(got) != 1 || got[0].line != 4 {
+			t.Errorf("operator %s: findings = %v, want exactly one on line 4", op, got)
+		}
+	}
+}
+
+func TestDoubleParenArithmeticForms(t *testing.T) {
+	findings := []string{
+		`((cd /tmp && rm -rf "$x"); echo done)`,
+		`n=$(( $(find "$d" -delete -print | wc -l) ))`,
+	}
+	for _, script := range findings {
+		if got := shellFindings(script); len(got) == 0 {
+			t.Errorf("%q produced no finding", script)
+		}
+	}
+	if got := shellFindings(`(( x << 2 ))`); len(got) != 0 {
+		t.Errorf("plain arithmetic produced %v, want no finding", got)
+	}
+	keywords := map[string]string{
+		"for":   `for((i=1;i<<2;)); do :; done`,
+		"while": `while((i=1;i<<2;)); do :; done`,
+		"until": `until((i=1;i<<2;)); do :; done`,
+		"if":    `if((i=1;i<<2;)); then :; fi`,
+	}
+	for name, first := range keywords {
+		parts := []physLine{
+			{line: 1, text: first},
+			{line: 2, text: `rm -rf "$x"`},
+		}
+		got := analyzeShellParts("x.sh", parts)
+		if len(got) != 1 || got[0].line != 2 {
+			t.Errorf("%s arithmetic: findings = %v, want exactly one on line 2", name, got)
+		}
+	}
+}
+
+func TestDoubleParenWithoutSecondCloseIsSubshell(t *testing.T) {
+	cases := map[string][]physLine{
+		"subshell": {
+			{line: 1, text: "((cat <<EOF"},
+			{line: 2, text: "it's done"},
+			{line: 3, text: "EOF"},
+			{line: 4, text: `rm -rf "$x"); echo done)`},
+		},
+		"command substitution": {
+			{line: 1, text: "n=$((cat <<EOF"},
+			{line: 2, text: "it's done"},
+			{line: 3, text: "EOF"},
+			{line: 4, text: `rm -rf "$x"); echo done)`},
+		},
+	}
+	for name, parts := range cases {
+		got := analyzeShellParts("x.sh", parts)
+		if len(got) != 1 || got[0].line != 4 {
+			t.Errorf("%s: findings = %v, want exactly one on line 4", name, got)
+		}
+	}
+}
+
+func TestDockerfileArithmeticKeyword(t *testing.T) {
+	const doc = "FROM x\n" +
+		"RUN for((i=1;i<<2;)); do :; done\n" +
+		"RUN rm -rf \"$X\"\n"
+	got, err := scanDockerfile("Dockerfile", []byte(doc))
+	if err != nil {
+		t.Fatalf("scanDockerfile: %v", err)
+	}
+	if len(got) != 1 || got[0].line != 3 {
+		t.Fatalf("findings = %v, want exactly one on line 3", got)
+	}
+}
+
+func TestDockerfileArithmeticKeywords(t *testing.T) {
+	for _, first := range []string{
+		"RUN while((i=1;i<<2;)); do :; done",
+		"RUN until((i=1;i<<2;)); do :; done",
+		"RUN if((i=1;i<<2;)); then :; fi",
+		"RUN for i in 1 2; do((i<<2)); done",
+		"RUN if true; then((i<<2)); fi",
+		"RUN if false; then :; else((i<<2)); fi",
+		"RUN if false; then :; elif((i<<2)); then :; fi",
+	} {
+		doc := "FROM x\n" + first + "\nRUN rm -rf \"$X\"\n"
+		got, err := scanDockerfile("Dockerfile", []byte(doc))
+		if err != nil {
+			t.Fatalf("%q: scanDockerfile: %v", first, err)
+		}
+		if len(got) != 1 || got[0].line != 3 {
+			t.Errorf("%q: findings = %v, want exactly one on line 3", first, got)
+		}
+	}
+}
+
+func TestHeredocLookalikesInsideCommandSubstitution(t *testing.T) {
+	forms := []struct {
+		name  string
+		open  string
+		close string
+	}{
+		{"command substitution", `out="$(` + "\n", `)"`},
+		{"backtick substitution", "out=\"`\n", "`\""},
+	}
+	cases := map[string]string{
+		"shift":           "  n=$((1 << 20))",
+		"bare arithmetic": "  (( n = 1 << 20 ))",
+		"here-string":     "  tr a-z A-Z <<< abc",
+	}
+	for _, form := range forms {
+		for name, second := range cases {
+			parts := []physLine{
+				{line: 1, text: form.open},
+				{line: 2, text: second},
+				{line: 3, text: `  rm -rf $tmp`},
+				{line: 4, text: form.close},
+			}
+			got := analyzeShellParts("x.sh", parts)
+			if len(got) != 1 || got[0].line != 3 {
+				t.Errorf("%s %s: findings = %v, want exactly one on line 3", form.name, name, got)
+			}
+		}
+	}
+}
+
+func TestKeywordArithmeticInsideCommandSubstitution(t *testing.T) {
+	forms := []struct {
+		name  string
+		open  string
+		close string
+	}{
+		{"command substitution", `out="$(` + "\n", `)"`},
+		{"backtick substitution", "out=\"`\n", "`\""},
+	}
+	keywords := map[string]string{
+		"for":   `  for((i=0;i<<2;i++)); do :; done`,
+		"while": `  while((i=0;i<<2;i++)); do :; done`,
+		"until": `  until((i=0;i<<2;i++)); do :; done`,
+		"if":    `  if((i=0;i<<2;i++)); then :; fi`,
+		"do":    `  for i in 1 2; do((i<<2)); done`,
+		"then":  `  if true; then((i<<2)); fi`,
+		"else":  `  if false; then :; else((i<<2)); fi`,
+		"elif":  `  if false; then :; elif((i<<2)); then :; fi`,
+	}
+	for _, form := range forms {
+		for name, first := range keywords {
+			parts := []physLine{
+				{line: 1, text: form.open},
+				{line: 2, text: first},
+				{line: 3, text: `  rm -rf $tmp`},
+				{line: 4, text: form.close},
+			}
+			got := analyzeShellParts("x.sh", parts)
+			if len(got) != 1 || got[0].line != 3 {
+				t.Errorf("%s %s: findings = %v, want exactly one on line 3", form.name, name, got)
+			}
+		}
+	}
+}
+
+func TestEscapedLessThanBeforeHeredoc(t *testing.T) {
+	parts := []physLine{
+		{line: 1, text: `cat \<<<EOF`},
+		{line: 2, text: "it's done"},
+		{line: 3, text: "EOF"},
+		{line: 4, text: `rm -rf "$x"`},
+	}
+	got := analyzeShellParts("x.sh", parts)
+	if len(got) != 1 || got[0].line != 4 {
+		t.Fatalf("findings = %v, want exactly one on line 4", got)
+	}
+}
+
+func TestUnquotedHeredocDelimiterJoinsContinuations(t *testing.T) {
+	parts := []physLine{
+		{line: 1, text: "cat <<EOF"},
+		{line: 2, text: `foo \`},
+		{line: 3, text: "EOF"},
+		{line: 4, text: "it's prose"},
+		{line: 5, text: "EOF"},
+		{line: 6, text: `rm -rf "$x"`},
+	}
+	got := analyzeShellParts("x.sh", parts)
+	if len(got) != 1 || got[0].line != 6 {
+		t.Fatalf("findings = %v, want exactly one on line 6", got)
+	}
+}
+
+func TestMakefilePrivateVariableName(t *testing.T) {
+	const text = "private = rm -rf $(D)\n" +
+		"private := rm -rf $(D)\n"
+	got, err := scanMakefile("Makefile", []byte(text))
+	if err != nil {
+		t.Fatalf("scanMakefile: %v", err)
+	}
+	byLine := map[int]string{}
+	for _, f := range got {
+		byLine[f.line] = f.reason
+	}
+	for _, line := range []int{1, 2} {
+		if byLine[line] != "variable" {
+			t.Errorf("line %d: reason = %q, want variable (findings: %v)", line, byLine[line], got)
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("findings = %v, want exactly one on each of lines 1 and 2", got)
+	}
+}

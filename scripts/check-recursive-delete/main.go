@@ -277,33 +277,61 @@ func shellCommands(parts []physLine) [][]shellWord {
 	return tokenizeLines(parts)
 }
 
-// tokenizeLines joins continuation lines and tokenizes the result.
+// tokenizeLines maps every physical line and tokenizes the text. Newlines stay
+// in the text so the tokenizer decides where a backslash continues a line. A
+// here-document body whose delimiter is quoted is cut on physical lines; one
+// whose delimiter is unquoted is cut after a backslash-newline joins a line
+// with the next.
 func tokenizeLines(parts []physLine) [][]shellWord {
 	var text strings.Builder
 	var lineOf []int
 	for _, part := range parts {
 		body := strings.TrimRight(part.text, " \t\r")
-		cont := strings.HasSuffix(body, "\\")
-		if cont {
-			body = strings.TrimSuffix(body, "\\")
-		}
 		text.WriteString(body)
 		for range len(body) {
 			lineOf = append(lineOf, part.line)
 		}
-		if !cont {
-			text.WriteByte('\n')
-			lineOf = append(lineOf, part.line)
-		}
+		text.WriteByte('\n')
+		lineOf = append(lineOf, part.line)
 	}
 	return tokenizeShell(text.String(), lineOf)
 }
 
+// escapedAt reports whether the character at text[pos] is literal because an
+// odd number of backslashes precedes it.
+func escapedAt(text string, pos int) bool {
+	n := 0
+	for pos-n-1 >= 0 && text[pos-n-1] == '\\' {
+		n++
+	}
+	return n%2 == 1
+}
+
 // heredocSpec is a here-document operator the tokenizer recognized: the
-// delimiter and whether <<- strips leading tabs from the body's closing line.
+// delimiter, whether <<- strips leading tabs from the body's closing line, and
+// whether the delimiter was quoted, so the body is read literally.
 type heredocSpec struct {
 	delim     string
 	stripTabs bool
+	quoted    bool
+}
+
+// heredocOperatorAt reports whether the '<' at text[i] begins a here-document
+// operator and parses it. Only exactly two '<' in a row start one, so the last
+// two of '<<<' and the second '<' of a pair do not; a '<' escaped by a
+// backslash is literal and does not join the run. A << inside arithmetic text
+// is a shift, not a here-document.
+func heredocOperatorAt(text string, i int, arith bool) (heredocSpec, int, bool) {
+	if arith || text[i] != '<' || i+1 >= len(text) || text[i+1] != '<' {
+		return heredocSpec{}, 0, false
+	}
+	if i > 0 && text[i-1] == '<' && !escapedAt(text, i-1) {
+		return heredocSpec{}, 0, false
+	}
+	if i+2 < len(text) && text[i+2] == '<' {
+		return heredocSpec{}, 0, false
+	}
+	return parseHeredocOperator(text, i)
 }
 
 // parseHeredocOperator reads the here-document operator whose << is at text[i],
@@ -324,6 +352,11 @@ func parseHeredocOperator(text string, i int) (heredocSpec, int, bool) {
 	if j < len(text) && (text[j] == '\'' || text[j] == '"') {
 		quote = text[j]
 		j++
+	} else if j < len(text) && text[j] == '\\' {
+		// A backslash quotes the delimiter and turns off expansion, as a
+		// quoted delimiter does; it has no closing character.
+		quote = '\\'
+		j++
 	}
 	start := j
 	for j < len(text) && isDelimiterChar(text[j]) {
@@ -333,7 +366,8 @@ func parseHeredocOperator(text string, i int) (heredocSpec, int, bool) {
 		return heredocSpec{}, 0, false
 	}
 	spec.delim = text[start:j]
-	if quote != 0 && j < len(text) && text[j] == quote {
+	spec.quoted = quote != 0
+	if (quote == '\'' || quote == '"') && j < len(text) && text[j] == quote {
 		j++
 	}
 	return spec, j, true
@@ -345,38 +379,79 @@ func parseHeredocOperator(text string, i int) (heredocSpec, int, bool) {
 // just past the closing delimiter line. A document with no closing delimiter
 // runs to the end of the text.
 func consumeHeredocBody(text string, lineOf []int, start int, spec heredocSpec) (string, []int, int) {
-	var b strings.Builder
+	end, next := heredocBoundary(text, start, spec)
+	body := text[start:end]
 	var bodyLines []int
+	if len(lineOf) > 0 {
+		last := lineOf[len(lineOf)-1]
+		bodyLines = make([]int, 0, len(body))
+		for i := start; i < end; i++ {
+			if i < len(lineOf) {
+				bodyLines = append(bodyLines, lineOf[i])
+			} else {
+				bodyLines = append(bodyLines, last)
+			}
+		}
+	}
+	return body, bodyLines, next
+}
+
+// heredocBoundary returns the index where a here-document body ends, at the
+// start of its closing delimiter line, and the index just past that line. A
+// quoted delimiter is matched on physical lines. An unquoted delimiter is
+// matched after a backslash-newline joins its line with the next, as bash does,
+// so the body does not end before its closing line.
+func heredocBoundary(text string, start int, spec heredocSpec) (end, next int) {
 	i := start
 	for i < len(text) {
-		lineEnd := strings.IndexByte(text[i:], '\n')
-		lineText := text[i:]
-		next := len(text)
-		if lineEnd >= 0 {
-			lineText = text[i : i+lineEnd]
-			next = i + lineEnd + 1
+		var logical strings.Builder
+		lineEnd := len(text)
+		for j := i; j < len(text); {
+			c := text[j]
+			if spec.quoted {
+				if c == '\n' {
+					lineEnd = j
+					break
+				}
+				logical.WriteByte(c)
+				j++
+				continue
+			}
+			if c == '\\' && j+1 < len(text) {
+				switch text[j+1] {
+				case '\n':
+					j += 2
+					continue
+				case '$', '`', '\\':
+					logical.WriteByte(text[j+1])
+					j += 2
+					continue
+				}
+			}
+			if c == '\n' {
+				lineEnd = j
+				break
+			}
+			logical.WriteByte(c)
+			j++
 		}
-		check := lineText
+		check := logical.String()
 		if spec.stripTabs {
 			check = strings.TrimLeft(check, "\t")
 		}
 		if strings.TrimSpace(check) == spec.delim {
-			return b.String(), bodyLines, next
+			next = lineEnd
+			if next < len(text) && text[next] == '\n' {
+				next++
+			}
+			return i, next
 		}
-		b.WriteString(lineText)
-		b.WriteByte('\n')
-		lineAt := 0
-		if i < len(lineOf) {
-			lineAt = lineOf[i]
-		} else if len(lineOf) > 0 {
-			lineAt = lineOf[len(lineOf)-1]
+		if lineEnd >= len(text) {
+			break
 		}
-		for range len(lineText) + 1 {
-			bodyLines = append(bodyLines, lineAt)
-		}
-		i = next
+		i = lineEnd + 1
 	}
-	return b.String(), bodyLines, i
+	return len(text), len(text)
 }
 
 func isDelimiterChar(c byte) bool {
@@ -392,6 +467,13 @@ func tokenizeShell(text string, lineOf []int) [][]shellWord {
 	return commands
 }
 
+// tokenizeArith tokenizes arithmetic text, where << is a shift and not a
+// here-document operator.
+func tokenizeArith(text string, lineOf []int) [][]shellWord {
+	commands, _ := tokenizeShellDocsMode(text, lineOf, true)
+	return commands
+}
+
 // tokenizeShellDocs is tokenizeShell and also reports the here-documents it
 // recognized at its own level. A << is a here-document only where the scan is
 // reading command text, so one inside a quoted word, a comment, a command
@@ -399,6 +481,12 @@ func tokenizeShell(text string, lineOf []int) [][]shellWord {
 // from the same scan, so the quote, comment and substitution state that carries
 // across a line is the tokenizer's own and cannot disagree with it.
 func tokenizeShellDocs(text string, lineOf []int) ([][]shellWord, []heredocSpec) {
+	return tokenizeShellDocsMode(text, lineOf, false)
+}
+
+// tokenizeShellDocsMode is tokenizeShellDocs with arithmetic text selected, so
+// a << in it is never read as a here-document.
+func tokenizeShellDocsMode(text string, lineOf []int, arith bool) ([][]shellWord, []heredocSpec) {
 	var commands [][]shellWord
 	var docs []heredocSpec
 	var current []shellWord
@@ -467,7 +555,14 @@ func tokenizeShellDocs(text string, lineOf []int) ([][]shellWord, []heredocSpec)
 			i++
 		case '#':
 			if !haveWord {
-				for i < len(text) && text[i] != '\n' {
+				for i < len(text) {
+					if text[i] == '\n' {
+						if i > 0 && text[i-1] == '\\' {
+							i++
+							continue
+						}
+						break
+					}
 					i++
 				}
 			} else {
@@ -475,12 +570,11 @@ func tokenizeShellDocs(text string, lineOf []int) ([][]shellWord, []heredocSpec)
 				i++
 			}
 		case '(':
-			if !haveWord && i+1 < len(text) && text[i+1] == '(' {
-				if k := matchParen(text, i); k > 0 {
-					end()
-					i = k + 1
-					continue
-				}
+			if inner, stop, ok := arithSpanAt(text, i); ok {
+				end()
+				commands = append(commands, tokenizeArith(text[inner:stop-2], sliceLines(lineOf, inner, stop-2))...)
+				i = stop
+				continue
 			}
 			end()
 			i++
@@ -498,12 +592,13 @@ func tokenizeShellDocs(text string, lineOf []int) ([][]shellWord, []heredocSpec)
 			}
 		case '$':
 			start(i)
-			if i+2 < len(text) && text[i+1] == '(' && text[i+2] == '(' {
-				if k := matchParen(text, i+1); k > 0 {
-					b.WriteString("$()")
-					i = k + 1
-					continue
+			if inner, stop, ok := arithSpanAt(text, i); ok {
+				b.WriteString("$()")
+				if stop-2 > inner {
+					commands = append(commands, tokenizeArith(text[inner:stop-2], sliceLines(lineOf, inner, stop-2))...)
 				}
+				i = stop
+				continue
 			}
 			if i+1 < len(text) && text[i+1] == '(' {
 				if k := matchParen(text, i+1); k > 0 {
@@ -530,6 +625,10 @@ func tokenizeShellDocs(text string, lineOf []int) ([][]shellWord, []heredocSpec)
 			start(i)
 			j := i + 1
 			for j < len(text) && text[j] != '\'' {
+				if text[j] == '\\' && j+1 < len(text) && text[j+1] == '\n' {
+					j += 2
+					continue
+				}
 				j++
 			}
 			b.WriteString(text[i+1 : j])
@@ -539,7 +638,9 @@ func tokenizeShellDocs(text string, lineOf []int) ([][]shellWord, []heredocSpec)
 			j := i + 1
 			for j < len(text) && text[j] != '"' {
 				if text[j] == '\\' && j+1 < len(text) {
-					b.WriteByte(text[j+1])
+					if text[j+1] != '\n' {
+						b.WriteByte(text[j+1])
+					}
 					j += 2
 					continue
 				}
@@ -569,23 +670,24 @@ func tokenizeShellDocs(text string, lineOf []int) ([][]shellWord, []heredocSpec)
 				start(i)
 				b.WriteByte(text[i+1])
 				i += 2
+			} else if i+1 < len(text) {
+				// A backslash-newline continues the line and is dropped.
+				i += 2
 			} else {
 				i++
 			}
 		case '<':
 			start(i)
+			if spec, next, ok := heredocOperatorAt(text, i, arith); ok {
+				b.WriteString(text[i:next])
+				pending = append(pending, spec)
+				docs = append(docs, spec)
+				i = next
+				continue
+			}
 			run := i
 			for run < len(text) && text[run] == '<' {
 				run++
-			}
-			if run-i == 2 {
-				if spec, next, ok := parseHeredocOperator(text, i); ok {
-					b.WriteString(text[i:next])
-					pending = append(pending, spec)
-					docs = append(docs, spec)
-					i = next
-					continue
-				}
 			}
 			b.WriteString(text[i:run])
 			i = run
@@ -617,6 +719,49 @@ func isShellSeparator(c byte) bool {
 		return true
 	}
 	return false
+}
+
+// arithSpan reports whether the parenthesis at open starts an arithmetic
+// expansion ((...)) and returns the index just past its closing '))'. Without
+// the second closing parenthesis it is a subshell or a command substitution.
+func arithSpan(text string, open int) (int, bool) {
+	if open+1 >= len(text) || text[open] != '(' || text[open+1] != '(' {
+		return 0, false
+	}
+	k := matchParen(text, open)
+	if k <= open+1 || text[k] != ')' || text[k-1] != ')' {
+		return 0, false
+	}
+	return k + 1, true
+}
+
+// arithStartAt reports whether the two '(' at text[i] begin a bare arithmetic
+// command ((...)). bash reads a (( directly after a word, whether for, while,
+// until, if, do, then, else, elif or any other, only as that command, and a
+// (( at the start of a word is that command too, so any (( that closes with
+// '))' is arithmetic.
+func arithStartAt(text string, i int) bool {
+	return i+1 < len(text) && text[i] == '(' && text[i+1] == '('
+}
+
+// arithSpanAt reports an arithmetic section that begins at text[i], either the
+// expansion $((...)) or a bare ((...) arithStartAt admits. It returns the index
+// of the first character inside the parentheses and the index just past the
+// closing '))'. The tokenizer uses this one report, so a << inside arithmetic
+// is never read as a here-document.
+func arithSpanAt(text string, i int) (inner, end int, ok bool) {
+	if i+2 < len(text) && text[i] == '$' && text[i+1] == '(' && text[i+2] == '(' {
+		if stop, ok := arithSpan(text, i+1); ok {
+			return i + 3, stop, true
+		}
+		return 0, 0, false
+	}
+	if arithStartAt(text, i) {
+		if stop, ok := arithSpan(text, i); ok {
+			return i + 2, stop, true
+		}
+	}
+	return 0, 0, false
 }
 
 // matchParen returns the index of the parenthesis closing the one at open,
@@ -1171,7 +1316,7 @@ func scanMakefile(rel string, data []byte) ([]finding, error) {
 			i = j
 			continue
 		}
-		if trimmed == "define" || strings.HasPrefix(trimmed, "define ") {
+		if makeDefines(trimmed) {
 			inDefine = true
 			continue
 		}
@@ -1200,9 +1345,72 @@ func scanMakefile(rel string, data []byte) ([]finding, error) {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		out = append(out, makeAdjust(analyzeText(rel, makeValue(line), i+1))...)
+		text, lineOf, last := joinMakeContinuation(lines, i)
+		if value := makeValue(text); value != "" {
+			off := strings.Index(text, value)
+			if off < 0 {
+				off = 0
+			}
+			out = append(out, makeAdjust(analyzeCommands(rel, tokenizeShell(value, sliceLines(lineOf, off, off+len(value)))))...)
+		}
+		i = last
 	}
 	return out, nil
+}
+
+// makeDefines reports whether line opens a define body, behind the override,
+// export and private modifiers in any order.
+func makeDefines(line string) bool {
+	s := strings.TrimSpace(line)
+	for {
+		rest, ok := cutMakeModifier(s)
+		if !ok {
+			break
+		}
+		s = rest
+	}
+	return s == "define" || strings.HasPrefix(s, "define ")
+}
+
+// cutMakeModifier removes one leading make modifier. rest is trimmed and ok is
+// false when s starts with none of them.
+func cutMakeModifier(s string) (rest string, ok bool) {
+	for _, name := range []string{"override", "export", "private"} {
+		prefix := name + " "
+		if strings.HasPrefix(s, prefix) {
+			return strings.TrimSpace(s[len(prefix):]), true
+		}
+	}
+	return s, false
+}
+
+// joinMakeContinuation joins a logical line with its backslash continuations.
+// It returns the joined text, a line map for each byte, and the index of the
+// last physical line consumed. A continuation is replaced by one space, and
+// the space is attributed to the line it continues from.
+func joinMakeContinuation(lines []string, start int) (string, []int, int) {
+	var b strings.Builder
+	var lineOf []int
+	i := start
+	for {
+		body := strings.TrimRight(lines[i], " \t\r")
+		cont := strings.HasSuffix(body, "\\")
+		if cont {
+			body = strings.TrimSuffix(body, "\\")
+		}
+		if i > start {
+			b.WriteByte(' ')
+			lineOf = append(lineOf, i)
+		}
+		b.WriteString(body)
+		for range len(body) {
+			lineOf = append(lineOf, i+1)
+		}
+		if !cont || i+1 >= len(lines) {
+			return b.String(), lineOf, i
+		}
+		i++
+	}
 }
 
 // makeAdjust reports a Makefile $(…) as a variable: make expands it before the
@@ -1223,16 +1431,15 @@ func makeAdjust(findings []finding) []finding {
 // colon; only a ':' before the operator can introduce a rule.
 func makeValue(line string) string {
 	s := strings.TrimSpace(line)
+	if _, end, ok := assignmentOp(s); ok {
+		return strings.TrimSpace(s[end:])
+	}
 	for {
-		switch {
-		case strings.HasPrefix(s, "override "):
-			s = strings.TrimSpace(s[len("override "):])
-			continue
-		case strings.HasPrefix(s, "export "):
-			s = strings.TrimSpace(s[len("export "):])
-			continue
+		rest, ok := cutMakeModifier(s)
+		if !ok {
+			break
 		}
-		break
+		s = rest
 	}
 	if _, end, ok := assignmentOp(s); ok {
 		return strings.TrimSpace(s[end:])
@@ -1271,6 +1478,9 @@ func assignmentOp(s string) (start, end int, ok bool) {
 			start = eq - 1
 			if s[eq-1] == ':' && eq > 1 && s[eq-2] == ':' {
 				start = eq - 2
+				if eq > 2 && s[eq-3] == ':' {
+					start = eq - 3
+				}
 			}
 		case '=':
 			return 0, 0, false
@@ -1285,15 +1495,11 @@ func assignmentOp(s string) (start, end int, ok bool) {
 		prefix = strings.TrimSpace(prefix[i:])
 	}
 	for {
-		switch {
-		case strings.HasPrefix(prefix, "override "):
-			prefix = strings.TrimSpace(prefix[len("override "):])
-			continue
-		case strings.HasPrefix(prefix, "export "):
-			prefix = strings.TrimSpace(prefix[len("export "):])
-			continue
+		rest, ok := cutMakeModifier(prefix)
+		if !ok {
+			break
 		}
-		break
+		prefix = rest
 	}
 	if !assignmentName.MatchString(prefix) {
 		return 0, 0, false
