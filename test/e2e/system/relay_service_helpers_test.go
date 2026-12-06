@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -417,11 +416,7 @@ func selfUpdateRunSudo(t *testing.T, account, apiURL string, args ...string) sys
 func accountHome(t *testing.T, account string) string {
 	t.Helper()
 
-	u, err := user.Lookup(account)
-	if err != nil {
-		t.Fatalf("looking up account %q: %v", account, err)
-	}
-	return u.HomeDir
+	return syscontainer.AccountHome(t, account)
 }
 
 func brokerConfigFile(t *testing.T, account string) string {

@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	// aliasSysHostname carries a domain so the assertions prove the alias keeps
-	// only the first label.
-	aliasSysHostname    = "hostA.example.com"
+	// aliasSysHostname is the container hostname. RunHostname accepts one DNS
+	// label, so the alias equals it.
+	aliasSysHostname    = "hostA"
 	aliasSysSystemAlias = "hostA"
 	aliasSysUserAlias   = "hostA.alice"
 	aliasSysTopic       = "alias"

@@ -88,6 +88,8 @@ func imagePresetsHostA(t *testing.T) {
 	})
 
 	t.Run("claude keeps one registration per host", func(t *testing.T) {
+		defer syscontainer.PairGuard(t)()
+
 		if res := runWithEnv(t, "peer", nil, imageClaudeLink, "mcp", "get", "peer"); res.ExitCode != 1 ||
 			!strings.Contains(res.Stderr, "No MCP server found with name: peer") {
 			t.Fatalf("mcp get peer on a fresh state: exit %d\nstdout: %s\nstderr: %s",

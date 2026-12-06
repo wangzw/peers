@@ -37,8 +37,13 @@ type relayStatusRelay struct {
 	stop  func()
 }
 
-// relay072InfoFile carries the relay address and key from role A to role B.
-const relay072InfoFile = "relay-072-info"
+// relay072InfoFile carries the relay address and key from role A to role B, and
+// relay072DoneFile tells role A that role B's Broker has finished, so role A
+// keeps its relay alive until then.
+const (
+	relay072InfoFile = "relay-072-info"
+	relay072DoneFile = "relay-072-done"
+)
 
 // TestREQBrokerConfig072_RelayEntriesInStatus checks that two relay entries,
 // one registered and one unreachable, appear under their names with their
@@ -126,6 +131,8 @@ update:
 	if strings.Contains(text, r.key) {
 		t.Errorf("get_config returned the relay API key")
 	}
+	// Keep the relay alive until role B has registered its Broker against it.
+	syscontainer.PairAwait(t, relay072DoneFile, harness.EventTimeout)
 }
 
 func relayStatus072HostB(t *testing.T) {
@@ -189,6 +196,7 @@ update:
 	if !strings.Contains(other.Stderr.String(), "relays.live.fingerprint is no longer used and is ignored") {
 		t.Errorf("the run log does not carry the ignored key warning:\n%s", other.Stderr.String())
 	}
+	syscontainer.PairWrite(t, relay072DoneFile, []byte("done\n"))
 }
 
 // relayStatusRunBounded runs the release binary as account and fails the test

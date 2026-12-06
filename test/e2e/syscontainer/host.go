@@ -235,6 +235,14 @@ func AccountUID(t *testing.T, account string) uint32 {
 	return uid
 }
 
+// AccountHome returns account's home directory from the account database,
+// reaching NSS for an extrausers account the cgo-free os/user cannot see.
+func AccountHome(t *testing.T, account string) string {
+	t.Helper()
+	u, _, _ := accountIDs(t, account)
+	return u.HomeDir
+}
+
 func accountIDs(t *testing.T, account string) (*user.User, uint32, uint32) {
 	t.Helper()
 	u, uid, gid, err := systemAccount(account)

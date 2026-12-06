@@ -653,6 +653,8 @@ func relayApartHostA(t *testing.T) {
 	auditBefore := readFile(t, auditPath)
 
 	t.Run("REQ-broker-config-091", func(t *testing.T) {
+		defer syscontainer.PairGuard(t)()
+
 		setRelayConfig(t, relayControlUserAccount, map[string]string{"update.check_interval": "2h"})
 		harness.Consistently(t, relayControlSettle, "the Broker to keep its configuration, audit log and process",
 			func() (bool, string) {
