@@ -478,8 +478,8 @@ The result of a successful pairing initiated through `connect_broker` or `peers 
 A Broker MUST hold each peer in exactly one reachability state: connected, while a link with it is established; reconnecting, from the moment its link goes down until a link is established again or `link.reconnect_grace` has passed; unreachable, when `link.reconnect_grace` has passed without a link, when no link with it has been established since this Broker started, when the latest attempt to link with it ended in a refusal that no redial can overcome (the peer does not recognize this Broker as its peer, both Brokers consider themselves the dialer, or their link protocol versions are incompatible), or as `REQ-relay-068` provides. Establishing a link makes the peer connected from either other state.
 
 - **Acceptance**: Set `link.reconnect_grace` to 10 seconds on both Brokers. After pairing, each side's `list_brokers` shows the other as connected. Cut the path between the hosts: once the link is down each side shows the other as reconnecting, since the time the link went down; 10 seconds later each shows the other as unreachable, since the time the grace period ended. Restart the dialer's Broker with the path still cut: it shows the acceptor as unreachable since its start. Restore the path: both sides show connected, with no user action. With the link established and the grace period at 60 seconds, unpair B on A: B's next attempt is rejected and B shows A as unreachable within 2 seconds of the rejection, without waiting for the grace period.
-- **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with the unit that implements it.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/peer_reachability_list_test.go` `TestPeerReachabilityListed` (the states read from `list_brokers` and `peers broker list`); `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-broker-pairing-062 a refused link is unreachable at once` (the refusal by unpairing, observed through a send)
 
 ### REQ-broker-pairing-063
 

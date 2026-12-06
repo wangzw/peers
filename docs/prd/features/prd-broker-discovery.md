@@ -123,7 +123,7 @@ An agent MUST be able to list every Broker the local Broker knows, including all
 
 ### REQ-broker-discovery-013
 
-Each listed Broker MUST be marked with exactly one status: connected, connectable or unreachable. Connected means there is currently a link to it; connectable means there is currently no link and at least one usable advertised address of it is known; unreachable means there is currently no link and no usable advertised address of it is known. A direct address is usable; which relay addresses are usable is specified by `REQ-broker-discovery-021`.
+Each listed Broker MUST be marked with exactly one status: connected, connectable or not directly reachable. Connected means there is currently a link to it; connectable means there is currently no link and at least one usable advertised address of it is known; not directly reachable means there is currently no link and no usable advertised address of it is known. A direct address is usable; which relay addresses are usable is specified by `REQ-broker-discovery-021`.
 
 - **Acceptance**: Construct Brokers for each of these situations, and the status in the result corresponds one-to-one with the situation.
 - **Status**: Implemented
@@ -189,7 +189,7 @@ For each connected peer, `list_brokers` MUST show whether the link is direct or 
 
 A relay address MUST count as a usable advertised address under `REQ-broker-discovery-013` exactly when this Broker holds a relay API key for that relay.
 
-- **Acceptance**: A Broker with no link whose only known advertised address is a relay address at relay R is marked connectable when this Broker holds a relay API key for R, and unreachable when it holds none.
+- **Acceptance**: A Broker with no link whose only known advertised address is a relay address at relay R is marked connectable when this Broker holds a relay API key for R, and not directly reachable when it holds none.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_cards_test.go` `TestREQBrokerDiscovery021_RelayAddressUsableWithKey`
 
@@ -296,6 +296,30 @@ For each connected peer, `peers broker list` MUST show whether the link is direc
 - **Acceptance**: On a system Broker with relays R1 and R2 configured, an account without read permission on the Broker's configuration file runs `peers service status`: the Relays table lists R1 and R2 with the same relay state and detail as the output of `peers service status` run by an account with read permission. Neither output contains the relay API key of R1 or R2 (`REQ-broker-config-076`).
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_status_test.go` `TestREQBrokerDiscovery034_SystemBrokerRelays`
+
+### REQ-broker-discovery-035
+
+`list_brokers` MUST give each peer its reachability state (`REQ-broker-pairing-062`) as one of `connected`, `reconnecting` and `unreachable` and, for `reconnecting` and `unreachable`, since when the peer has been in that state.
+
+- **Acceptance**: The acceptance of `REQ-broker-pairing-062`, read from `list_brokers`. A non-peer listed from its card carries no reachability state.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/peer_reachability_list_test.go` `TestPeerReachabilityListed`; the non-peer half is covered by `test/e2e/discovery_test.go` `TestDiscoveryCardReachesWholeNetwork`
+
+### REQ-broker-discovery-036
+
+For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers` and `DETAIL` in `peers broker list` MUST state the latest reason a link with it is not established, in the words the error of `REQ-agent-messaging-105` uses.
+
+- **Acceptance**: In each case of `REQ-broker-pairing-062`, `REQ-relay-068`, `REQ-broker-discovery-024` and `REQ-broker-discovery-028`, while the peer is reconnecting or unreachable, its `status_detail` states the reason, and a send to its agent made while it is unreachable states the same reason. The detail is text for people; the check is that each reason is stated.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/peer_reachability_list_test.go` `TestPeerReachabilityListed` (the cases of `REQ-broker-pairing-062` and the send); `test/e2e/relay_wrong_endpoint_test.go` `TestRelayWrongEndpoint` (`REQ-broker-discovery-024`); `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits` (`REQ-broker-discovery-028`); the "target not registered" case of `REQ-relay-068` is added by the unit of task #209 that implements `REQ-relay-068`
+
+### REQ-broker-discovery-037
+
+`peers broker list` MUST show for each peer the reachability state and the time that `list_brokers` gives for it.
+
+- **Acceptance**: In each state of `REQ-broker-pairing-062`, `peers broker list` shows the same state and time as `list_brokers` taken at the same moment; a non-peer shows `-` for both.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/peer_reachability_list_test.go` `TestPeerReachabilityListed`; the non-peer half is covered by `test/e2e/discovery_test.go` `TestDiscoveryCardReachesWholeNetwork`
 
 ## Data Requirements
 
