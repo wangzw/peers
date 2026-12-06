@@ -1,12 +1,20 @@
 package harness
 
 import (
+	"context"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/test/e2e/ctl"
+	e2enode "github.com/wangzw/peers/test/e2e/node"
 )
+
+// faultyRelayGatewayID names the test gateway the harness starts in front of a
+// faulty relay running in gateway mode.
+const faultyRelayGatewayID = "faultyrelay"
 
 // FaultyRelaySpec describes the faulty relay to start on a node.
 type FaultyRelaySpec struct {
@@ -64,11 +72,12 @@ type FaultyValues struct {
 // FaultyRelay is a faulty relay running on a node, optionally behind a test
 // gateway.
 type FaultyRelay struct {
-	cluster *Cluster
-	node    string
-	addr    string
-	gateway *TestGateway
-	stopped bool
+	cluster     *Cluster
+	node        string
+	addr        string
+	gateway     *TestGateway
+	stopped     bool
+	lastControl ctl.FaultyRelayControlRequest
 }
 
 // FaultyRelayLeg is one request or data connection the faulty relay handled.
@@ -89,11 +98,57 @@ type FaultyRelayLeg struct {
 }
 
 // StartFaultyRelay starts a faulty relay on node and stops it when the test
-// ends.
+// ends. Without Gateway the relay listens on Listen itself; with Gateway it
+// serves plain HTTP on a loopback port and a test gateway on Listen fronts it.
 func (c *Cluster) StartFaultyRelay(t testing.TB, node string, spec FaultyRelaySpec) *FaultyRelay {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return nil
+	if !spec.Gateway {
+		res, err := c.control(node).StartFaultyRelay(context.Background(), ctl.FaultyRelayStartRequest{
+			Listen:  spec.Listen,
+			CertPEM: spec.CertPEM,
+			KeyPEM:  spec.KeyPEM,
+			Address: spec.Address,
+		})
+		if err != nil {
+			t.Fatalf("harness: node %s: starting the faulty relay: %v", node, err)
+			return nil
+		}
+		f := &FaultyRelay{cluster: c, node: node, addr: res.Addr}
+		t.Cleanup(func() { f.Stop(t) })
+		return f
+	}
+
+	address := spec.Address
+	if address == "" {
+		_, port, err := net.SplitHostPort(spec.Listen)
+		if err != nil || port == "" || port == "0" {
+			t.Fatalf("harness: node %s: a faulty relay behind a gateway needs a concrete listen port or Address", node)
+			return nil
+		}
+		address = net.JoinHostPort(c.Addr(node, "net"), port)
+	}
+	upstream, err := c.control(node).StartFaultyRelay(context.Background(), ctl.FaultyRelayStartRequest{
+		Listen:  "127.0.0.1:0",
+		Address: address,
+	})
+	if err != nil {
+		t.Fatalf("harness: node %s: starting the faulty relay behind a gateway: %v", node, err)
+		return nil
+	}
+	var leaf *e2enode.Leaf
+	if len(spec.CertPEM) > 0 || len(spec.KeyPEM) > 0 {
+		leaf = &e2enode.Leaf{CertPEM: spec.CertPEM, KeyPEM: spec.KeyPEM}
+	}
+	f := &FaultyRelay{cluster: c, node: node, addr: address}
+	t.Cleanup(func() { f.Stop(t) })
+	gw := c.StartTestGateway(t, node, faultyRelayGatewayID, TestGatewaySpec{
+		Listen:   spec.Listen,
+		Upstream: upstream.Addr,
+		Leaf:     leaf,
+	})
+	f.addr = gw.Addr()
+	f.gateway = gw
+	return f
 }
 
 // Addr returns the address the faulty relay is reached at: its own listen
@@ -108,7 +163,7 @@ func (f *FaultyRelay) Gateway() *TestGateway { return f.gateway }
 // targetID removes the rule.
 func (f *FaultyRelay) JoinTo(t testing.TB, dialID, targetID string) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "join_to", DialID: dialID, TargetID: targetID})
 }
 
 // Tamper flips every bit of the byte at offset in the dialer-to-target
@@ -116,7 +171,7 @@ func (f *FaultyRelay) JoinTo(t testing.TB, dialID, targetID string) {
 // tampering off.
 func (f *FaultyRelay) Tamper(t testing.TB, offset int64) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "tamper", Offset: offset})
 }
 
 // Refuse answers every later leg of kind with reason and closes it. It is the
@@ -130,55 +185,68 @@ func (f *FaultyRelay) Refuse(t testing.TB, kind string, reason relaypb.RefuseRea
 // removes the rule.
 func (f *FaultyRelay) RefuseEndpoint(t testing.TB, endpoint string, r FaultyRefusal) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	f.control(t, ctl.FaultyRelayControlRequest{
+		Op:               "refuse",
+		Endpoint:         endpoint,
+		Code:             r.Code,
+		Limit:            r.Limit,
+		Cause:            r.Cause,
+		Detail:           r.Detail,
+		CanonicalAddress: r.CanonicalAddress,
+		RetryAfterMS:     r.RetryAfter.Milliseconds(),
+		Supported:        r.Supported,
+		Status:           r.Status,
+	})
 }
 
 // Redirect answers every later request to endpoint with a 307 to location. An
 // empty location removes the rule.
 func (f *FaultyRelay) Redirect(t testing.TB, endpoint, location string) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "redirect", Endpoint: endpoint, Location: location})
 }
 
 // Endpoints states eps in later dial events, dial answers and accept answers.
 // Nil restores the default websocket endpoint.
 func (f *FaultyRelay) Endpoints(t testing.TB, eps []FaultyEndpoint) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	var converted []ctl.FaultyEndpoint
+	for _, ep := range eps {
+		converted = append(converted, ctl.FaultyEndpoint{Protocol: ep.Protocol, URL: ep.URL})
+	}
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "endpoints", Endpoints: converted})
 }
 
 // StateValues states v in place of the relay's own values from now on.
 func (f *FaultyRelay) StateValues(t testing.TB, v FaultyValues) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "state_values", User: v.User, Address: v.Address, DialID: v.DialID})
 }
 
 // FreshDialerTags gives every dial a dialer tag of its own when on, and a tag
 // fixed per presented key otherwise.
 func (f *FaultyRelay) FreshDialerTags(t testing.TB, on bool) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "fresh_dialer_tags", On: on})
 }
 
 // CloseAtAccept closes every TCP connection accepted afterwards at once.
 func (f *FaultyRelay) CloseAtAccept(t testing.TB, on bool) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "close_at_accept", On: on})
 }
 
 // Supersede writes superseded on id's registration and ends its stream,
 // reporting false when there is none.
 func (f *FaultyRelay) Supersede(t testing.TB, id string) bool {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return false
+	return f.control(t, ctl.FaultyRelayControlRequest{Op: "supersede", ID: id}).OK
 }
 
 // Registered reports whether id has an open registration.
 func (f *FaultyRelay) Registered(t testing.TB, id string) bool {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return false
+	return f.control(t, ctl.FaultyRelayControlRequest{Op: "registered", ID: id}).OK
 }
 
 // InvalidateKey writes key_invalid with code on every registration of apiKey,
@@ -186,27 +254,57 @@ func (f *FaultyRelay) Registered(t testing.TB, id string) bool {
 // requests with code. It reports false when no request ever presented the key.
 func (f *FaultyRelay) InvalidateKey(t testing.TB, apiKey string, code relayproto.Code) bool {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return false
+	return f.control(t, ctl.FaultyRelayControlRequest{Op: "invalidate_key", APIKey: apiKey, Code: string(code)}).OK
 }
 
 // CloseRelayed closes every relayed connection notified on the registration of
 // id with code and returns how many.
 func (f *FaultyRelay) CloseRelayed(t testing.TB, id string, code relayproto.CloseCode) int {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return 0
+	return f.control(t, ctl.FaultyRelayControlRequest{Op: "close_relayed", ID: id, CloseCode: uint16(code)}).Count
 }
 
 // Legs lists every request and data connection in arrival order.
 func (f *FaultyRelay) Legs(t testing.TB) []FaultyRelayLeg {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return nil
+	res, err := f.cluster.control(f.node).FaultyRelayLegs(context.Background())
+	if err != nil {
+		t.Fatalf("harness: node %s: reading the faulty relay's legs: %v", f.node, err)
+		return nil
+	}
+	legs := make([]FaultyRelayLeg, 0, len(res.Legs))
+	for _, leg := range res.Legs {
+		legs = append(legs, FaultyRelayLeg{
+			At:           leg.At,
+			Remote:       leg.Remote,
+			Kind:         leg.Kind,
+			APIKey:       leg.APIKey,
+			RendezvousID: leg.RendezvousID,
+			Answer:       leg.Answer,
+		})
+	}
+	return legs
 }
 
 // Stop stops the faulty relay. It also runs from the test cleanup.
 func (f *FaultyRelay) Stop(t testing.TB) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	if f.stopped {
+		return
+	}
+	f.stopped = true
+	if err := f.cluster.control(f.node).StopFaultyRelay(context.Background()); err != nil {
+		t.Fatalf("harness: node %s: stopping the faulty relay: %v", f.node, err)
+	}
+}
+
+// control applies one control to the relay and fails the test on an error.
+func (f *FaultyRelay) control(t testing.TB, req ctl.FaultyRelayControlRequest) ctl.FaultyRelayControlResult {
+	t.Helper()
+	f.lastControl = req
+	res, err := f.cluster.control(f.node).FaultyRelayControl(context.Background(), req)
+	if err != nil {
+		t.Fatalf("harness: node %s: controlling the faulty relay: %v", f.node, err)
+	}
+	return res
 }
