@@ -146,3 +146,49 @@ func TestTopoRelayPanicsOutsideTheRanges(t *testing.T) {
 		})
 	}
 }
+
+// TestTopoRelaySelfSignedMatchesTopoRelay checks that the self-signed variant
+// has TopoRelay's nodes, compose file and profiles and runs its relay nodes in
+// self-signed mode where TopoRelay runs them behind the gateway.
+func TestTopoRelaySelfSignedMatchesTopoRelay(t *testing.T) {
+	for brokers := 2; brokers <= 4; brokers++ {
+		for relays := 1; relays <= 2; relays++ {
+			t.Run(fmt.Sprintf("brokers=%d,relays=%d", brokers, relays), func(t *testing.T) {
+				gateway := TopoRelay(brokers, relays)
+				signed := TopoRelaySelfSigned(brokers, relays)
+				if !slices.Equal(gateway.nodes, signed.nodes) {
+					t.Fatalf("nodes = %v, want TopoRelay's %v", signed.nodes, gateway.nodes)
+				}
+				if gateway.file != signed.file {
+					t.Fatalf("compose file = %q, want TopoRelay's %q", signed.file, gateway.file)
+				}
+				if gateway.env["COMPOSE_PROFILES"] != signed.env["COMPOSE_PROFILES"] {
+					t.Fatalf("profiles = %q, want TopoRelay's %q", signed.env["COMPOSE_PROFILES"], gateway.env["COMPOSE_PROFILES"])
+				}
+				if got := relayModeOfTopology(signed); got != RelayModeSelfSigned {
+					t.Fatalf("self-signed topology mode = %q, want self_signed", got)
+				}
+				if got := relayModeOfTopology(gateway); got != RelayModeGateway {
+					t.Fatalf("gateway topology mode = %q, want gateway", got)
+				}
+			})
+		}
+	}
+}
+
+// TestTopoRelaySelfSignedPanicsOutsideTheRanges checks that the self-signed
+// variant panics on the same out-of-range sizes as TopoRelay.
+func TestTopoRelaySelfSignedPanicsOutsideTheRanges(t *testing.T) {
+	for _, tc := range []struct{ brokers, relays int }{
+		{1, 1}, {5, 1}, {2, 0}, {2, 3},
+	} {
+		t.Run(fmt.Sprintf("brokers=%d,relays=%d", tc.brokers, tc.relays), func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("TopoRelaySelfSigned(%d, %d) did not panic", tc.brokers, tc.relays)
+				}
+			}()
+			TopoRelaySelfSigned(tc.brokers, tc.relays)
+		})
+	}
+}

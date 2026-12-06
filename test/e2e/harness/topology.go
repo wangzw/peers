@@ -216,7 +216,7 @@ func TopoRelay(brokers, relays int) Topology {
 // and panics of TopoRelay whose relay nodes run the product relay with a
 // self-signed certificate instead of behind the test gateway.
 func TopoRelaySelfSigned(brokers, relays int) Topology {
-	return Topology{}
+	return relayTopo(brokers, relays, RelayModeSelfSigned)
 }
 
 // relayTopo builds the relay topology for the given mode.
