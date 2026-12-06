@@ -36,8 +36,18 @@ const (
 	// after the cut, inside the 20 s grace.
 	lgrFixedRestoreDelay = 10 * time.Second
 	// lgrSimultaneousWindow gives each of the two dialers several rounds at
-	// 1 s waits.
-	lgrSimultaneousWindow = 8 * time.Second
+	// 1 s waits: twelve seconds leave the six waits lgrNotInStepError compares.
+	lgrSimultaneousWindow = 12 * time.Second
+	// lgrOffsetTolerance is how closely two waits must match to count as the
+	// same offset. During link.reconnect_grace a wait is link.reconnect_min plus
+	// an offset drawn uniformly from [0, link.reconnect_min/2) = [0, 500 ms), so
+	// two independently drawn offsets differ by more than 10 ms with probability
+	// above 0.96.
+	lgrOffsetTolerance = 10 * time.Millisecond
+	// lgrMinOffsetWaits is the number of waits each dialer must show so that all
+	// but one of them matching within lgrOffsetTolerance by chance is negligible:
+	// six waits give below 1e-6, and a normal run compares ten or more.
+	lgrMinOffsetWaits = 6
 	// lgrPollInterval paces the one observation that runs for minutes.
 	lgrPollInterval = 500 * time.Millisecond
 	// lgrRoundGap separates a round's attempts from the next round's: within a
@@ -135,6 +145,135 @@ func TestLinkGraceRedial(t *testing.T) {
 	})
 }
 
+// TestLinkGraceRedialWaitBound checks lgrRedialWaitError on constructed
+// attempt sequences: one wait inflated by a scheduler pause must pass, while a
+// dialer that keeps its doubling backoff inside the grace period or redials
+// faster than link.reconnect_min must fail.
+func TestLinkGraceRedialWaitBound(t *testing.T) {
+	cutAt := time.Now()
+	growth := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
+		16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+	}
+	constantGrace := func() []time.Duration {
+		waits := make([]time.Duration, 16)
+		for i := range waits {
+			waits[i] = 1250 * time.Millisecond
+		}
+		return waits
+	}
+	delayed := constantGrace()
+	delayed[3] = 1618 * time.Millisecond // one pause above 1.5 × reconnect_min
+
+	cases := []struct {
+		name     string
+		waits    []time.Duration
+		wantFail bool
+	}{
+		{"one wait delayed by a scheduler pause", append(delayed, growth...), false},
+		{"doubling backoff inside the grace period", append([]time.Duration{
+			time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		}, growth...), true},
+		{"redial faster than reconnect_min", append([]time.Duration{
+			500 * time.Millisecond, 500 * time.Millisecond, 500 * time.Millisecond,
+		}, growth...), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := lgrRedialWaitError(lgrSyntheticAttempts(cutAt, tc.waits), cutAt)
+			if (err != nil) != tc.wantFail {
+				t.Fatalf("lgrRedialWaitError = %v, want fail %v", err, tc.wantFail)
+			}
+		})
+	}
+}
+
+// lgrSyntheticAttempts returns the first attempt after cutAt and one attempt
+// per entry of waits, each closed ten milliseconds after it starts so that
+// lgrWaits measures the entry as the wait before the next attempt.
+func lgrSyntheticAttempts(cutAt time.Time, waits []time.Duration) []harness.DialConn {
+	at := cutAt.Add(500 * time.Millisecond)
+	attempts := []harness.DialConn{{At: at, ClosedAt: at.Add(10 * time.Millisecond)}}
+	for _, wait := range waits {
+		at = attempts[len(attempts)-1].ClosedAt.Add(wait)
+		attempts = append(attempts, harness.DialConn{At: at, ClosedAt: at.Add(10 * time.Millisecond)})
+	}
+	return attempts
+}
+
+// lgrAttemptsAt returns one attempt per offset from base, each closed ten
+// microseconds after it starts.
+func lgrAttemptsAt(base time.Time, offsets []time.Duration) []harness.DialConn {
+	attempts := make([]harness.DialConn, len(offsets))
+	for i, offset := range offsets {
+		at := base.Add(offset)
+		attempts[i] = harness.DialConn{At: at, ClosedAt: at.Add(10 * time.Microsecond)}
+	}
+	return attempts
+}
+
+// TestLinkGraceRedialNotInStep checks lgrNotInStepError on constructed attempt
+// sequences: absolute times that stay close because independent offsets
+// cancelled must pass, two dialers drawing different offsets must pass, and two
+// dialers sharing every offset must fail.
+func TestLinkGraceRedialNotInStep(t *testing.T) {
+	base := time.Now()
+	// The attempts a gate run measured when independent offsets cancelled:
+	// every pair of absolute times was within 100 ms, but single waits differed
+	// by up to 159 ms.
+	cancelledB := lgrAttemptsAt(base, []time.Duration{
+		0,
+		1226729855 * time.Nanosecond,
+		2464395996 * time.Nanosecond,
+		3953264530 * time.Nanosecond,
+		4986898974 * time.Nanosecond,
+		6467707544 * time.Nanosecond,
+		7867707544 * time.Nanosecond,
+	})
+	cancelledC := lgrAttemptsAt(base, []time.Duration{
+		94132480 * time.Nanosecond,
+		1244711033 * time.Nanosecond,
+		2528317607 * time.Nanosecond,
+		3858100589 * time.Nanosecond,
+		5024579162 * time.Nanosecond,
+		6431394608 * time.Nanosecond,
+		7881394608 * time.Nanosecond,
+	})
+	// Two dialers sharing every offset, cut ten milliseconds apart.
+	shared := []time.Duration{
+		500 * time.Millisecond, 1250 * time.Millisecond, 1100 * time.Millisecond,
+		1400 * time.Millisecond, 1200 * time.Millisecond, 1300 * time.Millisecond,
+	}
+	inStepB := lgrSyntheticAttempts(base, shared)
+	inStepC := lgrSyntheticAttempts(base.Add(10*time.Millisecond), shared)
+	// Two dialers drawing different offsets.
+	staggeredB := lgrSyntheticAttempts(base, []time.Duration{
+		1000 * time.Millisecond, 1050 * time.Millisecond, 1000 * time.Millisecond,
+		1050 * time.Millisecond, 1000 * time.Millisecond, 1050 * time.Millisecond,
+	})
+	staggeredC := lgrSyntheticAttempts(base, []time.Duration{
+		1450 * time.Millisecond, 1400 * time.Millisecond, 1450 * time.Millisecond,
+		1400 * time.Millisecond, 1450 * time.Millisecond, 1400 * time.Millisecond,
+	})
+	cases := []struct {
+		name     string
+		b, c     []harness.DialConn
+		wantFail bool
+	}{
+		{"absolute times close from cancelling offsets", cancelledB, cancelledC, false},
+		{"every offset shared", inStepB, inStepC, true},
+		{"different offsets", staggeredB, staggeredC, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := lgrNotInStepError(tc.b, tc.c)
+			if (err != nil) != tc.wantFail {
+				t.Fatalf("lgrNotInStepError = %v, want fail %v", err, tc.wantFail)
+			}
+		})
+	}
+}
+
 // lgrAssertSingleCandidate fails unless node holds exactly one direct address
 // for alias, the one the test paired through.
 func lgrAssertSingleCandidate(t *testing.T, label string, node *harness.Node, alias, addr string) {
@@ -207,41 +346,64 @@ func lgrAttemptsTo(attempts []harness.DialConn, targets ...string) []harness.Dia
 	return kept
 }
 
-// lgrAssertRedialWaits checks the attempt sequence of one dialer cut once: the
-// first attempt's delay, the waits inside the grace period, and the growth to
-// two waits in [link.reconnect_max, 1.5 × link.reconnect_max).
+// lgrAssertRedialWaits fails t on the first violation lgrRedialWaitError finds
+// in the attempt sequence of one dialer cut once.
 func lgrAssertRedialWaits(t *testing.T, attempts []harness.DialConn, cutAt time.Time) {
 	t.Helper()
+	if err := lgrRedialWaitError(attempts, cutAt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// lgrRedialWaitError checks the attempt sequence of one dialer cut once: the
+// first attempt's delay, the median of the waits inside the grace period, and
+// the growth to two waits in [link.reconnect_max, 1.5 × link.reconnect_max),
+// and returns the first violation, or nil.
+func lgrRedialWaitError(attempts []harness.DialConn, cutAt time.Time) error {
 	if len(attempts) < 3 {
-		t.Fatalf("the dialer made %d attempts after the cut, want at least three; attempts: %s",
+		return fmt.Errorf("the dialer made %d attempts after the cut, want at least three; attempts: %s",
 			len(attempts), lgrFormatAttempts(attempts))
 	}
 	if first := attempts[0].At.Sub(cutAt); first > lgrFirstAttemptBound+lgrMeasureTolerance {
-		t.Fatalf("the first attempt came %s after the cut, want within %s; attempts: %s",
+		return fmt.Errorf("the first attempt came %s after the cut, want within %s; attempts: %s",
 			first, lgrFirstAttemptBound, lgrFormatAttempts(attempts))
 	}
 
 	graceEnd := cutAt.Add(lgrGrace)
-	var grown []time.Duration
+	var graceWaits, grown []time.Duration
 	for _, wait := range lgrWaits(attempts) {
 		if wait.start.Before(graceEnd) {
-			if wait.wait < lgrReconnectMin-lgrMeasureTolerance || wait.wait >= 3*lgrReconnectMin/2+lgrMeasureTolerance {
-				t.Fatalf("a wait inside the grace period was %s, want between %s and %s; attempts: %s",
-					wait.wait, lgrReconnectMin, 3*lgrReconnectMin/2, lgrFormatAttempts(attempts))
+			if wait.wait < lgrReconnectMin-lgrMeasureTolerance {
+				return fmt.Errorf("a wait inside the grace period was %s, below %s; attempts: %s",
+					wait.wait, lgrReconnectMin, lgrFormatAttempts(attempts))
 			}
+			graceWaits = append(graceWaits, wait.wait)
 			continue
 		}
 		grown = append(grown, wait.wait)
 	}
+	if len(graceWaits) < 3 {
+		return fmt.Errorf("only %d waits began inside the grace period, want at least three; attempts: %s",
+			len(graceWaits), lgrFormatAttempts(attempts))
+	}
+	// A scheduler pause can inflate one measured wait, so the interval is
+	// checked by the median of the grace-period waits: a dialer that redials
+	// every link.reconnect_min keeps it below 1.5 × link.reconnect_min, while
+	// one that keeps its doubling backoff inside the grace period lifts it well
+	// above that.
+	if median := lgrMedian(graceWaits); median >= 3*lgrReconnectMin/2 {
+		return fmt.Errorf("the median wait inside the grace period was %s, at or above 1.5 × %s; waits: %v; attempts: %s",
+			median, lgrReconnectMin, graceWaits, lgrFormatAttempts(attempts))
+	}
 	if len(grown) < 3 {
-		t.Fatalf("only %d waits began after the grace period, want the growth to the maximum; attempts: %s",
+		return fmt.Errorf("only %d waits began after the grace period, want the growth to the maximum; attempts: %s",
 			len(grown), lgrFormatAttempts(attempts))
 	}
 
 	firstAtMax, atMax := -1, 0
 	for i, wait := range grown {
 		if wait >= 3*lgrReconnectMax/2+lgrMeasureTolerance {
-			t.Fatalf("a wait after the grace period was %s, above 1.5 × %s; attempts: %s",
+			return fmt.Errorf("a wait after the grace period was %s, above 1.5 × %s; attempts: %s",
 				wait, lgrReconnectMax, lgrFormatAttempts(attempts))
 		}
 		if wait >= lgrReconnectMax-lgrMeasureTolerance {
@@ -252,12 +414,12 @@ func lgrAssertRedialWaits(t *testing.T, attempts []harness.DialConn, cutAt time.
 			continue
 		}
 		if firstAtMax >= 0 {
-			t.Fatalf("a wait fell back to %s after the maximum was reached; waits after the grace period: %v",
+			return fmt.Errorf("a wait fell back to %s after the maximum was reached; waits after the grace period: %v",
 				wait, grown)
 		}
 	}
 	if firstAtMax <= 0 {
-		t.Fatalf("the waits did not grow below %s before reaching it: %v", lgrReconnectMax, grown)
+		return fmt.Errorf("the waits did not grow below %s before reaching it: %v", lgrReconnectMax, grown)
 	}
 	// A wait that began within a few milliseconds of the true grace end is
 	// classified here as grown but still carries the min interval, so two
@@ -270,32 +432,53 @@ func lgrAssertRedialWaits(t *testing.T, attempts []harness.DialConn, cutAt time.
 		if grown[i] < minBand && grown[i-1] < minBand {
 			continue
 		}
-		t.Fatalf("the waits did not grow: %v", grown)
+		return fmt.Errorf("the waits did not grow: %v", grown)
 	}
 	if atMax < 2 {
-		t.Fatalf("%d waits reached %s, want two: %v", atMax, lgrReconnectMax, grown)
+		return fmt.Errorf("%d waits reached %s, want two: %v", atMax, lgrReconnectMax, grown)
+	}
+	return nil
+}
+
+// lgrAssertNotInStep fails t on the first violation lgrNotInStepError finds.
+func lgrAssertNotInStep(t *testing.T, b, c []harness.DialConn) {
+	t.Helper()
+	if err := lgrNotInStepError(b, c); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// lgrAssertNotInStep fails unless some corresponding attempt of the two dialers
-// after their simultaneous cut lies more than lgrMeasureTolerance apart.
-func lgrAssertNotInStep(t *testing.T, b, c []harness.DialConn) {
-	t.Helper()
-	n := len(b)
-	if len(c) < n {
-		n = len(c)
+// lgrNotInStepError checks that two dialers cut together redial with their own
+// offsets rather than in step, and returns the first violation, or nil. During
+// link.reconnect_grace every wait is link.reconnect_min plus an offset drawn
+// independently from [0, link.reconnect_min/2), so two dialers in step keep
+// every pair of waits within lgrOffsetTolerance while independent ones differ
+// by more on almost every wait. The waits are compared rather than the attempt
+// times because independent offsets can cancel across several waits and leave
+// every pair of attempts close. One wait may be thrown off by the end of the
+// observation window or a scheduler pause, so only two or more waits differing
+// show independent offsets.
+func lgrNotInStepError(b, c []harness.DialConn) error {
+	bWaits, cWaits := lgrWaits(b), lgrWaits(c)
+	n := len(bWaits)
+	if len(cWaits) < n {
+		n = len(cWaits)
 	}
-	if n < 2 {
-		t.Fatalf("the dialers made %d and %d attempts after the simultaneous cut, want at least two each; B: %s; C: %s",
-			len(b), len(c), lgrFormatAttempts(b), lgrFormatAttempts(c))
+	if n < lgrMinOffsetWaits {
+		return fmt.Errorf("the dialers made %d and %d waits after the simultaneous cut, want at least %d each; B: %s; C: %s",
+			len(bWaits), len(cWaits), lgrMinOffsetWaits, lgrFormatAttempts(b), lgrFormatAttempts(c))
 	}
+	exceeded := 0
 	for i := 0; i < n; i++ {
-		if diff := b[i].At.Sub(c[i].At); diff > lgrMeasureTolerance || diff < -lgrMeasureTolerance {
-			return
+		if diff := bWaits[i].wait - cWaits[i].wait; diff > lgrOffsetTolerance || diff < -lgrOffsetTolerance {
+			exceeded++
 		}
 	}
-	t.Fatalf("every corresponding attempt of the two dialers was within %s; B: %s; C: %s",
-		lgrMeasureTolerance, lgrFormatAttempts(b), lgrFormatAttempts(c))
+	if exceeded <= 1 {
+		return fmt.Errorf("all but at most one corresponding wait of the two dialers was within %s, so they redialed in step; B waits: %v; C waits: %v",
+			lgrOffsetTolerance, lgrWaitDurations(bWaits), lgrWaitDurations(cWaits))
+	}
+	return nil
 }
 
 // lgrAttemptsSince returns the product dials the proxy received at or after
@@ -330,6 +513,29 @@ func lgrWaits(attempts []harness.DialConn) []lgrWait {
 		waits = append(waits, lgrWait{start: previous.ClosedAt, wait: attempts[i].At.Sub(previous.ClosedAt)})
 	}
 	return waits
+}
+
+// lgrWaitDurations returns the durations of waits for a failure message.
+func lgrWaitDurations(waits []lgrWait) []time.Duration {
+	durations := make([]time.Duration, len(waits))
+	for i, wait := range waits {
+		durations[i] = wait.wait
+	}
+	return durations
+}
+
+// lgrMedian returns the median of d, or zero when d is empty.
+func lgrMedian(d []time.Duration) time.Duration {
+	if len(d) == 0 {
+		return 0
+	}
+	sorted := append([]time.Duration(nil), d...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	middle := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[middle]
+	}
+	return (sorted[middle-1] + sorted[middle]) / 2
 }
 
 // lgrFormatAttempts renders attempts for a failure message.
