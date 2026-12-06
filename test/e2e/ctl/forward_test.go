@@ -206,8 +206,8 @@ func TestCtlForward(t *testing.T) {
 	if len(connsB.Conns) != 1 {
 		t.Fatalf("forwarder b has %d connections, want 1", len(connsB.Conns))
 	}
-	if connsB.Conns[0].Remote == rec.Remote {
-		t.Errorf("forwarders a and b report the same connection %q", rec.Remote)
+	if recB := connsB.Conns[0]; recB.Remote != down2.LocalAddr().String() {
+		t.Errorf("forwarder b's Remote = %q, want the downstream peer %q", recB.Remote, down2.LocalAddr())
 	}
 
 	if _, err := client.ForwardStart(ctx, ctl.ForwardStartRequest{
