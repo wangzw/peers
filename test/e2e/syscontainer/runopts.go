@@ -25,6 +25,23 @@ const (
 // that calls for it through AsRoot.
 const defaultRunAccount = "peer"
 
+// probeAccount is the ordinary account the readiness probes run as, so no
+// harness exec relies on the image's default user.
+const probeAccount = "peer"
+
+// sudoSecurePath is the PATH sudo under the image's sudoers drop-in gives a root
+// command, and the PATH SudoEnv sets. image_consistency_test.go checks the
+// drop-in against it.
+const sudoSecurePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// readinessExecArgs builds the compose exec that runs systemctl in service as
+// probeAccount. The caller appends the systemctl arguments.
+func readinessExecArgs(compose []string, service string, systemctl ...string) []string {
+	args := append([]string(nil), compose...)
+	args = append(args, "exec", "-T", "-u", probeAccount, service, "systemctl")
+	return append(args, systemctl...)
+}
+
 // runAccountEnv carries the account a run must execute as into the container.
 // The inner test process checks its effective uid against it at start, so a run
 // that lost its -u fails at once instead of exercising the wrong account.

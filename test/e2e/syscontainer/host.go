@@ -244,6 +244,22 @@ func accountIDs(t *testing.T, account string) (*user.User, uint32, uint32) {
 	return u, uid, gid
 }
 
+// SudoEnv returns the environment entries sudo under the image's sudoers drop-in
+// gives a root command that account started: SUDO_USER, SUDO_UID, SUDO_GID and
+// the image's secure_path. Callers pass them to Command("root", …) or a helper
+// built on it and append only variables the image's env_keep lists or that the
+// command line itself sets. An account it cannot resolve fails t.
+func SudoEnv(t *testing.T, account string) []string {
+	t.Helper()
+	u, uid, gid := accountIDs(t, account)
+	return []string{
+		"SUDO_USER=" + u.Username,
+		"SUDO_UID=" + strconv.FormatUint(uint64(uid), 10),
+		"SUDO_GID=" + strconv.FormatUint(uint64(gid), 10),
+		"PATH=" + sudoSecurePath,
+	}
+}
+
 // RunAs runs the release peers binary as account ("root" is allowed) and
 // returns its output and exit code.
 func RunAs(t *testing.T, account string, env []string, args ...string) Result {

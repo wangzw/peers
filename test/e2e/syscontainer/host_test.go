@@ -72,3 +72,34 @@ func TestSocketIdentitySameFile(t *testing.T) {
 		})
 	}
 }
+
+// TestSudoEnvEntries checks the entries SudoEnv gives a root command for an
+// account it resolves. It resolves root, which every host has, so the test needs
+// no image.
+func TestSudoEnvEntries(t *testing.T) {
+	got := SudoEnv(t, "root")
+	want := map[string]string{
+		"SUDO_USER": "root",
+		"SUDO_UID":  "0",
+		"SUDO_GID":  "0",
+		"PATH":      sudoSecurePath,
+	}
+	seen := map[string]bool{}
+	for _, entry := range got {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			t.Fatalf("entry %q is not NAME=value", entry)
+		}
+		if wantValue, ok := want[name]; ok {
+			if value != wantValue {
+				t.Errorf("%s = %q, want %q", name, value, wantValue)
+			}
+			seen[name] = true
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("SudoEnv is missing %s", name)
+		}
+	}
+}

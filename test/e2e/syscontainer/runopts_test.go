@@ -428,3 +428,18 @@ func TestRunRefusesRoleOptions(t *testing.T) {
 		t.Fatalf("resolveRunOptions accepted RoleOptions")
 	}
 }
+
+func TestReadinessExecRunsAsPeer(t *testing.T) {
+	got := readinessExecArgs(composePrefix, "systemd", "is-system-running", "--wait")
+	want := append(append([]string{}, composePrefix...),
+		"exec", "-T", "-u", "peer", "systemd", "systemctl", "is-system-running", "--wait")
+	if !slices.Equal(got, want) {
+		t.Fatalf("readinessExecArgs = %v, want %v", got, want)
+	}
+	got = readinessExecArgs(composePrefix, "hostB", "is-system-running")
+	want = append(append([]string{}, composePrefix...),
+		"exec", "-T", "-u", "peer", "hostB", "systemctl", "is-system-running")
+	if !slices.Equal(got, want) {
+		t.Fatalf("readinessExecArgs = %v, want %v", got, want)
+	}
+}

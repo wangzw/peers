@@ -875,7 +875,7 @@ func (c *container) probeSystemd(ctx context.Context, service string) systemdPro
 	probeCtx, cancel := context.WithTimeout(ctx, systemdProbeBound)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, "docker",
-		c.composeArgs("exec", "-T", service, "systemctl", "is-system-running", "--wait")...)
+		readinessExecArgs(c.composeArgs(), service, "is-system-running", "--wait")...)
 	cmd.Env = c.env
 	out, err := cmd.CombinedOutput()
 	timedOut := probeCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
@@ -886,7 +886,7 @@ func (c *container) systemdCurrentState(ctx context.Context, service string) str
 	probeCtx, cancel := context.WithTimeout(ctx, systemdProbeBound)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, "docker",
-		c.composeArgs("exec", "-T", service, "systemctl", "is-system-running")...)
+		readinessExecArgs(c.composeArgs(), service, "is-system-running")...)
 	cmd.Env = c.env
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
