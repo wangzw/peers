@@ -426,15 +426,21 @@ Relay service, <level> level
   registrations: <n>
   pending dials: <n>
   relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+  bytes forwarded: <bytes forwarded>
+  memory:       <bytes per relayed connection> per relayed connection
   pending restart: <key>, <key> (take effect at the next start)
 
 Warnings:
   <message>
 
+Usage (<n>):
+  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
+  <user>  <n>            <n>          <bytes>  -
+
 Update: <available> available (running <version>); run [sudo ]peers update
 ```
 
-`state` is `running (pid <pid>)` when the relay's status record describes the running service and it serves, `running (pid <pid>), not serving` when the record describes a relay that holds because its `listen` is empty, `running (pid <pid>); its status record cannot be read: <reason>` when a record exists at one of the level's paths but the reader refused it, `starting` when the service manager runs the relay and no record describes it, and `not running; start it with [sudo ]peers service start --relay` when it is installed but stopped or disabled.
+`state` is `running (pid <pid>)` when the relay's status record describes the running service and it serves, `running (pid <pid>), not serving` when the record describes a relay that holds because its `listen` is empty, `running (pid <pid>); its status record cannot be read: <reason>` when a record exists at one of the level's paths but the reader refused it, `starting` when the service manager runs the relay and no record describes it, and `not running; start it with [sudo ]peers service start --relay` when it is installed but stopped or disabled. The `bytes forwarded:` line, the `memory:` line and the `Usage` section appear only while the relay runs; the record gives one `Usage` row per relay user, and the section reads `Usage: none` when it lists none.
 
 `note:` appears only when the record's `updated_at` is more than 30 seconds old and gives that time. `address:` appears only when the record carries an address, and `tls:` only when it carries a deployment mode: `self_signed`, with the date until which the generated certificate is valid when the record carries one, or `off` behind a gateway. `listen:` is the bound address. `pending restart:` appears only when `pending_restart` is not empty and names the changed keys that take effect at the next start, in record order, joined by `, `. `Warnings:` appears after a blank line only when the record carries warnings, one message per line in record order. `Update:` appears after a blank line only when the relay reports an available version. Only a serving relay prints `address:`, `tls:`, `listen:` and the counts; a holding relay prints only `note:`, `version:`, `started:`, `Warnings:` and `Update:`; an unreadable record prints nothing else.
 
@@ -599,7 +605,9 @@ A usage error exits with code 2; any other failure exits with code 1.
 peers relay user list [flags]
 ```
 
-Prints the first line `Relay users in the <level>-level relay's users file <path>:`, then a table with the columns `NAME`, `STATE` (`enabled` or `disabled`), `KEYS` (the number of relay API keys that are not revoked) and `NOTE`, sorted by name. An empty note is written `-`. With no user the command prints `Relay users: none` after the first line.
+Prints a first line naming the users and keys file and where the usage columns came from, then a table with the columns `NAME`, `STATE` (`enabled` or `disabled`), `KEYS` (the number of relay API keys that are not revoked), `REGISTRATIONS`, `CONNECTIONS`, `SENT`, `QUOTA` and `NOTE`, sorted by name. `REGISTRATIONS` is the relay registrations the user holds, `CONNECTIONS` its open relayed connections, and `SENT` the payload bytes it has sent, in binary units; `QUOTA` is `-` in this release, because a traffic quota cannot be set. An empty note is written `-`. With no user the command prints `Relay users: none` after the first line.
+
+While a relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:`, and `REGISTRATIONS`, `CONNECTIONS` and `SENT` come from its status record; a user the record does not list shows `-` in all three. While no relay runs, `REGISTRATIONS` and `CONNECTIONS` are `-` and `SENT` comes from the saved usage, `0 B` for a user the saved usage does not hold or when nothing was saved, and the first line is one of `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`, `Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` and `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):`. An unreadable status record or usage file leaves the usage columns `-` and is not a failure of the command.
 
 The command takes no options apart from `-h`/`--help`. It needs read permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 

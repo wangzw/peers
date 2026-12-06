@@ -72,6 +72,9 @@ The relay service keeps its own files, with no path shared with the Broker servi
 | Generated certificate | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | The relay's account; `0600`; `self_signed` mode only. |
 | Generated private key | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | The relay's account; `0600`; `self_signed` mode only. |
 | Dialer tag key | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | The relay's account; `0600`; 32 bytes. |
+| Usage file | `~/.peers/relay/usage.json` | `/var/lib/peers/relay/usage.json` | As the configuration file; `0600`. |
+| Usage file backup | `~/.peers/relay/usage.json.bak` | `/var/lib/peers/relay/usage.json.bak` | As the usage file. |
+| Set-aside usage file | `~/.peers/relay/usage.json.unreadable-<UTC time>` | `/var/lib/peers/relay/usage.json.unreadable-<UTC time>` | As the usage file. |
 | Lock file | `<runtime dir>/relay.lock` | `/run/peers/relay.lock` (`/var/run/peers/relay.lock` on macOS) | The service's account; `0600`. |
 | Status record file | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS) | The service's account; `0600`. |
 
@@ -112,9 +115,11 @@ The relay writes the status record file once its listener is bound and removes i
 | `throttled_connections` | Relayed connections waiting for a relay user's bandwidth now. |
 | `relay_throttled_connections` | Relayed connections waiting for the relay-wide bandwidth now. |
 | `bytes_forwarded` | Payload bytes forwarded since the process started. |
+| `memory` | The memory the connection caps need and the memory available to the relay: `available` (bytes, 0 when unknown), `source` (`cgroup`, `system` or `unknown`), `required` (bytes), `share` (the percentage of `available` the caps may need) and `per_relayed_connection` (bytes one relayed connection holds). |
+| `usage` | One record per relay user of the adopted users and keys file, sorted by name: `user`, `registrations`, `relayed_connections`, `control_connections`, `bytes_sent`, `relayed_connections_opened`, `throttled_ms` and `since`; `quota_used` and `quota_resets_at` appear only for a relay user with a quota, so never in this release. |
 | `warnings` | Each warning's `code` and `message`, the engine's followed by the program's. |
 
-The record carries no user name, key, key id, token, rendezvous id or fingerprint, and its times are UTC. The serving relay writes it once its listener is bound; a relay holding without `relay.address` writes it once it takes the lock, and a relay holding as root writes it at `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS). Each write goes to a temporary file in the same directory, is synced and renamed over the record, so a reader never sees a partial record. The relay rewrites the record when a field other than `updated_at` changes, at most once per second, and at least every 10 seconds; a record whose `updated_at` is more than 30 seconds old is stale.
+The record carries no key, key id, key hash, token, rendezvous id or fingerprint, and its times are UTC; relay user names appear in `usage`. The serving relay writes it once its listener is bound; a relay holding without `relay.address` writes it once it takes the lock, and a relay holding as root writes it at `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS). Each write goes to a temporary file in the same directory, is synced and renamed over the record, so a reader never sees a partial record. The relay rewrites the record when a field other than `updated_at` changes, at most once per second, and at least every 10 seconds; a record whose `updated_at` is more than 30 seconds old is stale.
 
 ## Service definitions
 
