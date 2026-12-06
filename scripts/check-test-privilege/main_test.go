@@ -2324,3 +2324,144 @@ func TestMissingGoModIsError(t *testing.T) {
 	}
 }
 
+// validSuiteMarker is a valid rootreq:suite marker for the darwin system
+// suite.
+const validSuiteMarker = "# rootreq:suite test/e2e/darwinservice/system " + testReq + " the step starts the suite as root"
+
+// suiteLaunch is an accepted launch of the darwin system suite's binary.
+const suiteLaunch = `sudo -n env PEERS_TEST_ACCOUNT="$USER" "$BIN/system.test" -test.v -test.count=1`
+
+// workflowWithStep renders a workflow whose single step has the given name-line
+// text and run line.
+func workflowWithStep(name, run string) string {
+	return "name: t\non: push\njobs:\n  b:\n    runs-on: macos-14\n    steps:\n      - name: tests" + name + "\n        run: |\n          " + run + "\n"
+}
+
+// TestSuiteMarkerAccepted checks the accepted launch under a valid marker on
+// each position.
+func TestSuiteMarkerAccepted(t *testing.T) {
+	const dir = "test/e2e/darwinservice/system"
+	cases := []struct{ name, file string }{
+		{"name-line", workflowWithStep(" "+validSuiteMarker, suiteLaunch)},
+		{"run-line", "name: t\non: push\njobs:\n  b:\n    runs-on: macos-14\n    steps:\n      - name: tests\n        run: | " + validSuiteMarker + "\n          " + suiteLaunch + "\n"},
+		{"above-name", "name: t\non: push\njobs:\n  b:\n    runs-on: macos-14\n    steps:\n      " + validSuiteMarker + "\n      - name: tests\n        run: |\n          " + suiteLaunch + "\n"},
+		{"above-run", "name: t\non: push\njobs:\n  b:\n    runs-on: macos-14\n    steps:\n      - name: tests\n        " + validSuiteMarker + "\n        run: |\n          " + suiteLaunch + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.hostRootSuite(dir, testReq)
+			f.write(".github/workflows/ci.yml", tc.file)
+			out, _ := f.report()
+			for _, rule := range []string{"sudo", "root-suite-launch", "suite-marker-misplaced", "suite-marker-not-root-suite", "marker-unused"} {
+				if hasRule(out, rule) {
+					t.Fatalf("%s reported for a valid launch:\n%s", rule, out)
+				}
+			}
+		})
+	}
+
+	t.Run("composite-action", func(t *testing.T) {
+		f := newFixture(t)
+		f.hostRootSuite(dir, testReq)
+		f.write(".github/actions/run-suite/action.yml", "name: a\nruns:\n  using: composite\n  steps:\n    - name: tests "+validSuiteMarker+"\n      run: |\n        "+suiteLaunch+"\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") || hasRule(out, "root-suite-launch") || hasRule(out, "marker-unused") {
+			t.Fatalf("a valid composite-action launch was reported:\n%s", out)
+		}
+	})
+}
+
+// TestSuiteMarkerRejected checks each launch or marker defect that leaves a
+// finding.
+func TestSuiteMarkerRejected(t *testing.T) {
+	const dir = "test/e2e/darwinservice/system"
+	setup := func(t *testing.T, workflow string) *fixture {
+		f := newFixture(t)
+		f.hostRootSuite(dir, testReq)
+		f.write(".github/workflows/ci.yml", workflow)
+		return f
+	}
+	tests := []struct {
+		name     string
+		workflow string
+		rule     string
+	}{
+		{"other-binary", workflowWithStep(" "+validSuiteMarker, `sudo -n "$BIN/user.test"`), "root-suite-launch"},
+		{"option-u", workflowWithStep(" "+validSuiteMarker, `sudo -u nobody "$BIN/system.test"`), "sudo"},
+		{"doas", workflowWithStep(" "+validSuiteMarker, `doas "$BIN/system.test"`), "sudo"},
+		{"go-test", workflowWithStep(" "+validSuiteMarker, `sudo go test ./...`), "sudo"},
+		{"second-sudo", workflowWithStep(" "+validSuiteMarker, suiteLaunch+"\n          sudo rm -f /x"), "sudo"},
+		{"not-a-suite", workflowWithStep(" # rootreq:suite test/e2e/elsewhere "+testReq+" reason", `sudo -n "$BIN/system.test"`), "suite-marker-not-root-suite"},
+		{"not-listed-id", workflowWithStep(" # rootreq:suite test/e2e/darwinservice/system REQ-test-004 reason", suiteLaunch), "suite-marker-req-not-listed"},
+		{"allow-instead-of-suite", workflowWithStep(" # rootreq:allow "+testReq+" reason", suiteLaunch), "root-suite-launch"},
+		{"no-launch", workflowWithStep(" "+validSuiteMarker, "echo hi"), "marker-unused"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, tc.workflow)
+			if tc.name == "not-listed-id" {
+				f.writeAbsolute(filepath.Join(f.prd, "prd-more.md"), "### REQ-test-004\n\nThe helper runs as root.\n\n- **Acceptance**: root.\n")
+			}
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+		})
+	}
+
+	t.Run("marker-does-not-reach-next-step", func(t *testing.T) {
+		wf := "name: t\non: push\njobs:\n  b:\n    runs-on: macos-14\n    steps:\n      - name: first " + validSuiteMarker + "\n        run: echo hi\n      - name: second\n        run: |\n          " + suiteLaunch + "\n"
+		f := setup(t, wf)
+		out, _ := f.report()
+		if !hasRule(out, "root-suite-launch") {
+			t.Fatalf("a marker reached the next step:\n%s", out)
+		}
+	})
+
+	t.Run("container-root-marker", func(t *testing.T) {
+		f := newFixture(t)
+		f.hostRootSuite(dir, testReq)
+		f.suiteDir("test/e2e/syscontainer", testReq)
+		f.write("test/e2e/syscontainer/x_test.go", "package syscontainer\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n")
+		f.write(".github/workflows/ci.yml", workflowWithStep(" # rootreq:suite test/e2e/syscontainer "+testReq+" reason", `sudo -n "$BIN/syscontainer.test"`))
+		out, _ := f.report()
+		if !hasRule(out, "suite-marker-not-root-suite") {
+			t.Fatalf("a container-root marker was accepted:\n%s", out)
+		}
+	})
+}
+
+// TestSuiteMarkerMisplaced checks a rootreq:suite marker in a file that is no
+// workflow step.
+func TestSuiteMarkerMisplaced(t *testing.T) {
+	marker := "# rootreq:suite test/e2e/darwinservice/system " + testReq + " reason"
+	markerGo := "//rootreq:suite test/e2e/darwinservice/system " + testReq + " reason"
+	tests := []struct{ name, rel, content string }{
+		{"shell", "test/e2e/case/x.sh", marker + "\n"},
+		{"makefile", "Makefile", "e2e:\n\t" + marker + "\n"},
+		{"compose", "test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    " + marker + "\n"},
+		{"dockerfile", "test/e2e/case/Dockerfile", "FROM scratch\n" + marker + "\n"},
+		{"go", "test/e2e/case/x_test.go", "package e2e\n\n" + markerGo + "\n\nfunc TestX(t *testing.T) {}\n"},
+		{"workflow-nonstep", ".github/workflows/ci.yml", "name: t\n" + marker + "\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(tc.rel, tc.content)
+			out, _ := f.report()
+			if !hasRule(out, "suite-marker-misplaced") {
+				t.Fatalf("suite-marker-misplaced missing:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("accepted-words-outside-workflow", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/launch.sh", suiteLaunch+"\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a launch in a shell script was accepted:\n%s", out)
+		}
+	})
+}
