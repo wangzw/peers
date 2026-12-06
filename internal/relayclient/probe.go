@@ -17,6 +17,7 @@ const probeTimeout = 15 * time.Second
 func (r *record) probe() *Error {
 	err := r.doProbe()
 	if err != nil {
+		r.logRelayMessage(err)
 		if err.Reason == KeyRejected {
 			r.haltKey(err)
 		}

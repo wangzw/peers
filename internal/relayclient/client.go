@@ -276,6 +276,9 @@ func (c *Client) Close() {
 		rec.shutdown()
 	}
 	c.wg.Wait()
+	for _, rec := range records {
+		rec.closeIdle()
+	}
 	c.deliveryMu.Lock()
 	c.deliveryClosed = true
 	c.deliveryMu.Unlock()

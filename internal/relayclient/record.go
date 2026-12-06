@@ -76,6 +76,7 @@ type record struct {
 	pendingAccepts    map[string]*pendingAccept
 	stopping          bool
 	acceptWG          sync.WaitGroup
+	declineSem        chan struct{}
 	haltCh            chan struct{}
 	haltOnce          sync.Once
 	logLimits         map[string]*logLimit
@@ -103,31 +104,67 @@ func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 		dialWaits:      map[string]dialWaitEntry{},
 		acceptsByTag:   map[string]int{},
 		pendingAccepts: map[string]*pendingAccept{},
+		declineSem:     make(chan struct{}, maxDeclinesInFlight),
 		haltCh:         make(chan struct{}),
 		logLimits:      map[string]*logLimit{},
 	}
 }
 
-// cancelRun cancels the record's loop and every stream it holds and closes the
-// idle connections of its HTTP clients.
+// cancelRun cancels the record's loop and every stream it holds.
 func (r *record) cancelRun() {
 	r.cancel()
+}
+
+// closeIdle closes the record's pooled request and stream connections. It runs
+// after the record's loops and requests have stopped, so a connection returned
+// to a pool afterwards cannot stay open.
+func (r *record) closeIdle() {
 	r.http.stream.CloseIdleConnections()
 	r.http.request.CloseIdleConnections()
 }
 
-// shutdown stops the record and waits for its accept goroutines, so no callback
-// runs after it returns.
+// shutdown stops the record and waits for its accept, decline and probe
+// goroutines, so no callback runs after it returns, then closes idle
+// connections.
 func (r *record) shutdown() {
 	r.mu.Lock()
 	r.stopping = true
 	r.mu.Unlock()
 	r.cancelRun()
 	r.acceptWG.Wait()
+	r.closeIdle()
 }
 
-// haltNow signals the live loop that the record halted.
-func (r *record) haltNow() { r.haltOnce.Do(func() { close(r.haltCh) }) }
+// haltNow signals the live loop that the record halted and cancels every accept
+// still in flight, so a halt stops every request to the relay.
+func (r *record) haltNow() {
+	r.haltOnce.Do(func() {
+		close(r.haltCh)
+		r.mu.Lock()
+		for _, p := range r.pendingAccepts {
+			p.cancel()
+		}
+		r.mu.Unlock()
+	})
+}
+
+// startAsync runs fn in a goroutine the record waits for on shutdown, unless the
+// record is stopping. The wait-group Add is atomic with the stopping check, so
+// no goroutine is added after shutdown's Wait has begun.
+func (r *record) startAsync(fn func()) bool {
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return false
+	}
+	r.acceptWG.Add(1)
+	r.mu.Unlock()
+	go func() {
+		defer r.acceptWG.Done()
+		fn()
+	}()
+	return true
+}
 
 // boundedContext returns a context cancelled after d on the client's clock and
 // a function that stops the timer and releases the context.
