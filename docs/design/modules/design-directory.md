@@ -103,7 +103,7 @@ The description limits above constrain only local declarations, and an empty des
 |---|---|
 | connected | Its link is in the established state |
 | connectable | The link is not established, and at least one usable advertised address of it is known |
-| unreachable | The link is not established, and no usable advertised address of it is known |
+| not directly reachable | The link is not established, and no usable advertised address of it is known |
 
 A usable advertised address is a recognized, legally spelled direct item, or a recognized, legally spelled relay item whose relay `Settings.HasRelayKey` reports a relay API key for (`REQ-broker-discovery-021`). Whether this Broker has stopped using that relay does not change usability; the relay's state is shown with the relay, not with the Brokers reached through it. `broker` asks `UsableAddress` for each advertised address of a peer when it derives the peer's status.
 

@@ -29,7 +29,7 @@ C and A are each other's peers and are connected. The agent on C and the agent o
 ## Alternate Paths
 
 - A's advertised address used at step 5 is a host name or a globally routable IP address, and the other side presents a fingerprint that matches no card C's Broker holds for that address: the pairing fails with the reason, naming the publisher of the card C's Broker holds for that address, the other side does not receive C's Broker's certificate, and neither side stores the other's identity. For a private, link-local, loopback or unique-local address no such check is made.
-- A's listen address is configured empty: at step 1 A's advertised address list is empty and the status is unreachable. Pairing is then initiated by A's user: C's user generates a pairing key and hands it and C's Broker's address to A's user, and this address must be one A can reach.
+- A's listen address is configured empty: at step 1 A's advertised address list is empty and the status is not directly reachable. Pairing is then initiated by A's user: C's user generates a pairing key and hands it and C's Broker's address to A's user, and this address must be one A can reach.
 
 ## Requirements Exercised
 
